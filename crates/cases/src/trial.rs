@@ -6,6 +6,7 @@ use std::process::{Command, Output, Stdio};
 use anyhow::{Context, bail, ensure};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use tracker::Waiting;
 use wf::{UnitState, json};
 
 use crate::git;
@@ -59,6 +60,7 @@ struct Added {
 #[derive(Deserialize)]
 struct Shown {
     unit: ShownUnit,
+    waiting: Option<Waiting>,
     transitions: Vec<ShownTransition>,
 }
 
@@ -157,8 +159,8 @@ impl Trial<'_> {
                 .state
                 .parse()
                 .with_context(|| format!("no unit state is called {:?}", shown.unit.state))?;
-            if state == UnitState::Queued {
-                tracing::info!(name: "trial.lane_again", "trial.lane_again");
+            if a_lane_moves_it_on(state, shown.waiting.as_ref()) {
+                tracing::info!(name: "trial.lane_again", state = %state, "trial.lane_again");
                 continue;
             }
             let note = shown
@@ -206,6 +208,22 @@ impl Trial<'_> {
             );
         }
         Ok(output)
+    }
+}
+
+fn a_lane_moves_it_on(state: UnitState, waiting: Option<&Waiting>) -> bool {
+    match state {
+        UnitState::Queued | UnitState::Claimed => true,
+        UnitState::Waiting => {
+            waiting.is_some_and(|waiting| waiting.only_the_owner_moves().is_none())
+        }
+        UnitState::ReadyToLand
+        | UnitState::Landing
+        | UnitState::Recalling
+        | UnitState::Done
+        | UnitState::Stuck
+        | UnitState::Parked
+        | UnitState::Dropped => false,
     }
 }
 
