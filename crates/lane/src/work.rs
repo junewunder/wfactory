@@ -19,7 +19,7 @@ use crate::run::{Settled, run};
 use crate::session::{SESSION_STEP, left_work_message};
 use crate::session_build::{SessionBuildTag, session_build_place_of};
 use crate::session_jobs::kept_by_waits_anywhere;
-use crate::start::{stop_started_jobs_past_their_limit, stopped_unless_moved_on};
+use crate::start::stop_started_jobs_past_their_limit;
 use crate::take::{LaneKind, Take, TakeFailed, Took, queued_units};
 use crate::tools::{SESSION_ENDED, session_place_of};
 use crate::usage::{Pause, USAGE_RECHECK};
@@ -311,7 +311,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         } else {
             continue;
         };
-        if !stopped_unless_moved_on(jobs.stop(job.id, LANE_ACTOR, why, now))? {
+        if !jobs.stop(job.id, LANE_ACTOR, why, now)?.asked {
             continue;
         }
         tracing::info!(
