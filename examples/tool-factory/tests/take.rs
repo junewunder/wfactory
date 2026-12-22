@@ -339,6 +339,12 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     let tree = work_tree_asked(&asked);
     assert!(tree.starts_with(factory.root.join(".wf")), "{asked}");
     assert_eq!(Checkout::of(&checkout), before);
+    let (refused, text) = mcp.call("run_check", json!({"check": "has_notes"}));
+    assert!(refused, "{text}");
+    assert!(
+        text.ends_with("run_check's check is one of: says_done"),
+        "a session holding a unit keeps that unit's checks: {text}"
+    );
     let unit = factory.unit(id);
     assert_eq!(unit["state"], "claimed");
     assert_eq!(unit["holder"], format!("claude-session-{SESSION}"));

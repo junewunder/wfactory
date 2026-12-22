@@ -6,9 +6,9 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use lane::{
     ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, GithubRead, JOB_TOOL,
-    MAX_CHECK_WAIT, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
-    RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
-    TAKE_TOOL, TOOLS_SERVER, Unanswered,
+    MAX_CHECK_WAIT, OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare,
+    READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted,
+    Submitter, TAKE_TOOL, TOOLS_SERVER, Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
@@ -69,6 +69,7 @@ pub struct OwnerSession {
     pub instructions: String,
     pub taking: Option<Taking>,
     pub started: Vec<StartedHere>,
+    pub checks: OwnerChecks,
     pub session_lock: Option<Result<lane::NameGuard, String>>,
 }
 
@@ -477,6 +478,15 @@ impl Server<'_> {
             return self.taking_tools(owner);
         }
         let mut tools = vec![past_answers_tool()];
+        if !owner.scope.may_run.is_empty() {
+            tools.push(run_check_tool(
+                &format!(
+                    "Run a named check on this checkout as it stands. {}",
+                    owner_checks_words(&owner.scope)
+                ),
+                Some(owner.scope.check_names()),
+            ));
+        }
         if !owner.scope.may_start.is_empty() {
             tools.push(start_job_tool(
                 format!(
@@ -504,10 +514,23 @@ impl Server<'_> {
             [] => String::new(),
             runs => format!(" This session's own jobs: {}.", listed_runs(runs)),
         };
+        let own_checks = match owner.scope.may_run.as_slice() {
+            [] => String::new(),
+            _ => format!(
+                " While this session holds no unit, it runs a check on this checkout as it stands. {}",
+                owner_checks_words(&owner.scope)
+            ),
+        };
         let mut tools = vec![
             take_tool(),
             owners_submit_tool(),
-            run_check_tool("Use the check name from the prompt after take.", None),
+            run_check_tool(
+                &format!(
+                    "{}{own_checks}",
+                    unit_checks_words("Use the check name from the prompt after take.")
+                ),
+                None,
+            ),
             json!({
                 "name": READ_INPUTS_TOOL,
                 "description": "Return every input the program gathered for the unit this session took, in one call, when its prompt names inputs to read.",
@@ -558,7 +581,7 @@ impl Server<'_> {
                 })
                 .collect();
             tools.push(run_check_tool(
-                &format!("Checks: {}.", listed.join("; ")),
+                &unit_checks_words(&format!("Checks: {}.", listed.join("; "))),
                 Some(scope.check_names()),
             ));
         }
@@ -731,6 +754,7 @@ impl Server<'_> {
             },
             Served::Owner(owner) => match name {
                 PAST_ANSWERS_TOOL => true,
+                RUN_CHECK_TOOL => !owner.scope.may_run.is_empty(),
                 START_JOB_TOOL | JOB_TOOL => !owner.scope.may_start.is_empty(),
                 _ if lane::HARNESS_TOOLS.contains(&name) => false,
                 _ => factory_tool(true),
@@ -904,33 +928,65 @@ impl Server<'_> {
     }
 
     fn run_check(&mut self, arguments: Value) -> Answer {
+        if let Served::Owner(owner) = &self.session
+            && !owner.scope.may_run.is_empty()
+        {
+            match self.hold() {
+                Ok(None) => return self.run_owner_check(arguments),
+                Ok(Some(_)) => {}
+                Err(text) => return Answer::refused(text),
+            }
+        }
         let scope = match self.unit_scope() {
             Ok(scope) => scope,
             Err(text) => return Answer::refused(format!("run_check {text}")),
         };
-        let shape = format!(
-            "run_check takes check, one of: {}; wait_seconds, from 0 to {}; and restart, true or false",
-            scope.check_names().join(", "),
-            MAX_CHECK_WAIT.as_secs()
-        );
-        let args: RunCheckArgs = match serde_json::from_value(arguments) {
-            Ok(args) => args,
-            Err(error) => return Answer::refused(format!("{shape}: {error}")),
-        };
-        let wait = match crate::owner_take::waited(args.wait_seconds, &shape) {
-            Ok(wait) => wait,
+        let ask = match run_ask(arguments, &scope.check_names()) {
+            Ok(ask) => ask,
             Err(text) => return Answer::refused(text),
-        };
-        let ask = RunAsk {
-            check: args.check,
-            wait,
-            restart: args.restart,
         };
         let mut unanswered = std::mem::take(&mut self.unanswered);
         let ran = scope.run_check(&mut self.runner(), &ask, &mut unanswered);
         self.unanswered = unanswered;
         match ran {
             Ok(run) => Answer::ok(run.in_words()),
+            Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+
+    fn run_owner_check(&mut self, arguments: Value) -> Answer {
+        let Served::Owner(owner) = &mut self.session else {
+            return Answer::refused(format!("run_check {NEEDS_A_UNIT}"));
+        };
+        let scope = owner.scope.clone();
+        let takes_units = owner.taking.is_some();
+        let names = scope.check_names();
+        let ask = match run_ask(arguments, &names) {
+            Ok(ask) => ask,
+            Err(text) => return Answer::refused(text),
+        };
+        if takes_units && !names.contains(&ask.check.as_str()) {
+            return Answer::refused(format!(
+                "with no unit, run_check's check is one of: {}. The check {:?} {}",
+                names.join(", "),
+                ask.check,
+                self.no_unit_words()
+            ));
+        }
+        let mut checks = std::mem::take(&mut owner.checks);
+        let mut unanswered = std::mem::take(&mut self.unanswered);
+        let ran = scope.run_check(&mut self.runner(), &ask, &mut checks, &mut unanswered);
+        self.unanswered = unanswered;
+        if let Served::Owner(owner) = &mut self.session {
+            owner.checks = checks;
+        }
+        match ran {
+            Ok(run) => {
+                if let lane::OwnerCheckRun::Running { check, job, .. } = &run {
+                    self.remember_started(check, *job);
+                }
+                Answer::ok(run.in_words())
+            }
             Err(error) => Answer::refused(error.to_string()),
         }
     }
@@ -1307,6 +1363,7 @@ pub struct OwnerRules<'a> {
     pub state_dir: &'a Path,
     pub command: &'a str,
     pub jobs: &'a [lane::Run],
+    pub checks: &'a [lane::RunCheck],
     pub ground_rules: &'a [String],
     pub takes: Takes,
     pub other_code: Option<String>,
@@ -1365,6 +1422,17 @@ pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
     ];
     if let Some(other_code) = &rules.other_code {
         lines.insert(1, other_code.clone());
+    }
+    if !rules.checks.is_empty() {
+        lines.push(format!(
+            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Its checks: {}.",
+            rules
+                .checks
+                .iter()
+                .map(|check| check.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     match rules.takes {
         Takes::NoPrograms => {}
@@ -1463,14 +1531,43 @@ fn past_answers_tool() -> Value {
     })
 }
 
-fn run_check_tool(checks: &str, names: Option<Vec<&str>>) -> Value {
+fn run_ask(arguments: Value, names: &[&str]) -> Result<RunAsk, String> {
+    let shape = format!(
+        "run_check takes check, one of: {}; wait_seconds, from 0 to {}; and restart, true or false",
+        names.join(", "),
+        MAX_CHECK_WAIT.as_secs()
+    );
+    let args: RunCheckArgs =
+        serde_json::from_value(arguments).map_err(|error| format!("{shape}: {error}"))?;
+    Ok(RunAsk {
+        check: args.check,
+        wait: crate::owner_take::waited(args.wait_seconds, &shape)?,
+        restart: args.restart,
+    })
+}
+
+fn unit_checks_words(checks: &str) -> String {
+    format!(
+        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for this or another unit: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."
+    )
+}
+
+fn owner_checks_words(scope: &OwnerScope) -> String {
+    let runs: Vec<lane::Run> = scope.may_run.iter().map(lane::Run::from).collect();
+    format!(
+        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check passed in this session on the files as they stand, uncommitted ones included and ignored ones left out: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
+        listed_runs(&runs)
+    )
+}
+
+fn run_check_tool(description: &str, names: Option<Vec<&str>>) -> Value {
     let mut check = json!({"type": "string", "description": "Which check to run"});
     if let Some(names) = names {
         check["enum"] = json!(names);
     }
     json!({
         "name": RUN_CHECK_TOOL,
-        "description": format!("Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for this or another unit: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."),
+        "description": description,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1636,6 +1733,7 @@ mod tests {
             state_dir: Path::new("/repo/.wf"),
             command: "plain",
             jobs: &[],
+            checks: &[],
             ground_rules: &[],
             takes: super::Takes::NoPrograms,
             other_code: None,
@@ -1661,6 +1759,7 @@ mod tests {
             state_dir: Path::new("/repo/.wf"),
             command: "plain",
             jobs: &[],
+            checks: &[],
             ground_rules: &[],
             takes: super::Takes::NoPrograms,
             other_code: Some(String::from("This server is of other code.")),
