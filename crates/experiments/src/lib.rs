@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod closing;
+mod comparison;
 mod design;
 mod find;
 mod fingerprint;
@@ -15,6 +16,9 @@ mod trial;
 mod trials;
 
 pub use crate::closing::Closing;
+pub use crate::comparison::{
+    Answer, CompareError, ComparedCase, Comparison, FEWEST_CLEAN_CASES, Reading, Summary,
+};
 pub use crate::design::{Design, Lack};
 pub use crate::find::{Found, Matched};
 pub use crate::goal::{BadGoal, Goal};

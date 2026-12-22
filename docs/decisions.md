@@ -138,6 +138,10 @@ A trial's sessions are the dear part, and its own factory loses none when the ru
 
 Usage windows and the machine's load drift during a run, so the two arms of a case run back to back and a coin per pair says which goes first. Every case runs once before any is repeated, so an experiment its stop rule ends early has still tried its cases about equally often. Each draw is a hash of the seed, the repeat and the case, not a step of a generator: a program that replays gets the same order from any build, and raising the repeats or adding a case leaves the other pairs in the order they had.
 
+### Two arms are compared case by case, and a noisy case counts for neither
+
+Two pass rates can agree while cases moved both ways, so the comparison names each case that flipped. A case the baseline both passed and failed would have flipped with no change made; taking the majority of its repeats would report that as an effect. The arm with the change has to pass every repeat, because a case it passes only sometimes is not one it fixed. Below five clean cases one lucky case could decide the direction, so none is given. An arm that changed between trials is two arms, and the comparison is refused, since choosing one would quietly drop trials.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
