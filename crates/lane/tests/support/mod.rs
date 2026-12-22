@@ -1264,6 +1264,7 @@ impl Checkout {
 pub enum Answer {
     Writes(&'static str),
     Says(Submitted),
+    WaitsOn(&'static str),
 }
 
 impl Harness {
@@ -1303,6 +1304,9 @@ impl Harness {
     pub fn session_answers(&self, taken: &lane::TakenBy, answers: Vec<Answer>) {
         let handover = taken.handover.clone();
         let db = self.db.clone();
+        let os = Arc::downgrade(&self.os);
+        let clock = Arc::downgrade(&self.clock);
+        let state_dir = self.state_dir.clone();
         let answers = Mutex::new(VecDeque::from(answers));
         let answered = Mutex::new(std::collections::BTreeSet::new());
         self.clock.on_sleep(move |now| {
@@ -1331,6 +1335,29 @@ impl Harness {
                             prompted.effect,
                             outcome,
                             "the owner's session says so",
+                            now,
+                        )
+                        .unwrap();
+                        return;
+                    }
+                    Some(Answer::WaitsOn(job)) => {
+                        let mut store = Store::open(&db, Uuid::from_u128(STORE_ID)).unwrap();
+                        let session = (prompted.unit.id, prompted.attempt, prompted.effect);
+                        let started = started_jobs(
+                            &mut store,
+                            &os.upgrade().unwrap(),
+                            &clock.upgrade().unwrap(),
+                            &state_dir,
+                            session,
+                            &[job.to_owned()],
+                        );
+                        lane::submit_waits(
+                            &mut store,
+                            session.0,
+                            session.1,
+                            session.2,
+                            started[0],
+                            "the owner's session reads the result when it ends",
                             now,
                         )
                         .unwrap();

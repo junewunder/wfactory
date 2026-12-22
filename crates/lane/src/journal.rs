@@ -342,6 +342,22 @@ impl Cx<'_> {
             .optional()?)
     }
 
+    pub(crate) fn next_session_was_an_owners(&self) -> Result<bool, Error> {
+        Ok(self.store.sql()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3
+             AND kind = ?4 AND json_valid(result)
+             AND json_extract(result, '$.owner.provider') = ?5)",
+            params![
+                self.unit.id.0,
+                self.attempt,
+                self.next_seq,
+                crate::session::SESSION_STEP,
+                crate::session::OWNERS_SESSION
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn next_step_is(
         &self,
         kind: &str,
