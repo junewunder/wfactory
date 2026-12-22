@@ -1045,6 +1045,10 @@ struct ClaimedAgain {
 }
 
 fn claimed_again_with_no_room(harness: &Harness) -> ClaimedAgain {
+    claimed_again_after(harness, SignedDuration::ZERO)
+}
+
+fn claimed_again_after(harness: &Harness, clock_moves: SignedDuration) -> ClaimedAgain {
     builds_the_greeting(harness);
     harness
         .os
@@ -1077,6 +1081,7 @@ fn claimed_again_with_no_room(harness: &Harness) -> ClaimedAgain {
         .map(|(_, state, _)| state)
         .collect();
     assert_eq!(states, ["absent", "published"]);
+    harness.clock.suspend(clock_moves);
     std::fs::write(session.workspace.join("greeting.txt"), "hello, world").unwrap();
     harness.os.set_available(os::Memory::Known { bytes: 0 });
     let answer = run(harness, &session, &at_once, &mut Unanswered::new());
@@ -1118,10 +1123,10 @@ fn session_tree(harness: &Harness) -> PathBuf {
 }
 
 #[test]
-fn a_session_build_whose_tree_was_made_again_for_its_next_run_before_its_job_started_publishes_nothing()
+fn a_session_build_that_a_clock_set_back_dates_after_a_newer_claim_publishes_nothing_of_the_tree_made_again()
  {
     let harness = Harness::new();
-    let again = claimed_again_with_no_room(&harness);
+    let again = claimed_again_after(&harness, SignedDuration::from_hours(-1));
     let tree = session_tree(&harness);
     std::fs::create_dir_all(tree.join("out")).unwrap();
     std::fs::write(tree.join("out/lib.a"), "another run's").unwrap();
@@ -1134,10 +1139,126 @@ fn a_session_build_whose_tree_was_made_again_for_its_next_run_before_its_job_sta
         matches!(answer, CheckRun::WaitingForRoom { .. }),
         "{answer:?}"
     );
+    let notes = entry_notes(&harness, &again.key);
+    assert!(
+        notes.iter().any(|(_, note)| note == lane::TREE_REMADE),
+        "the tree marker stopped nothing: {notes:?}"
+    );
     let found = entries_in_claim_order(&harness);
     assert_eq!(found[0].0, again.key);
     assert_ne!(found[0].1, "published", "{found:?}");
     holds_its_own_content_or_nothing(&harness, &again.key);
+}
+
+fn entry_notes(harness: &Harness, key: &str) -> Vec<(String, String)> {
+    harness
+        .sql()
+        .prepare(
+            "SELECT transition.event, transition.note FROM transition
+             JOIN cache_entry ON cache_entry.id = transition.subject
+             WHERE transition.machine = 'entry' AND cache_entry.key = ?1 ORDER BY transition.id",
+        )
+        .unwrap()
+        .query_map([key], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn keeps_its_claim_until_there_is_room_and_then_builds(harness: &Harness, again: &ClaimedAgain) {
+    let at_once = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("uses out")
+    };
+    let claimed = entry_notes(harness, &again.key);
+    assert_eq!(claimed.last().unwrap().0, "claim", "{claimed:?}");
+    let started = starts_of(harness, MAKE).len();
+    for _ in 0..2 {
+        harness.clock.advance(SignedDuration::from_secs(1));
+        let answer = run(harness, &again.session, &at_once, &mut Unanswered::new());
+        assert!(
+            matches!(answer, CheckRun::WaitingForRoom { .. }),
+            "{answer:?}"
+        );
+        assert_eq!(entry_notes(harness, &again.key), claimed);
+    }
+    harness
+        .os
+        .set_available(os::Memory::Known { bytes: 100 * GIB });
+    *ends_the_first_builds(harness, &harness.clock)
+        .lock()
+        .unwrap() = usize::MAX;
+    let answer = run(
+        harness,
+        &again.session,
+        &Asked::of("uses out"),
+        &mut Unanswered::new(),
+    );
+    assert!(passed(&answer), "{answer:?}");
+    assert_eq!(starts_of(harness, MAKE).len(), started + 1);
+}
+
+#[test]
+fn a_session_that_claimed_a_key_again_after_its_build_passed_never_judges_the_old_job_for_it() {
+    let harness = Harness::new();
+    let again = claimed_again_with_no_room(&harness);
+    keeps_its_claim_until_there_is_room_and_then_builds(&harness, &again);
+}
+
+#[test]
+fn a_session_build_started_after_the_clock_was_set_back_is_followed_by_the_next_call_and_not_built_twice()
+ {
+    let harness = Harness::new();
+    let again = claimed_again_after(&harness, SignedDuration::from_hours(-1));
+    harness
+        .os
+        .set_available(os::Memory::Known { bytes: 100 * GIB });
+    let at_once = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("uses out")
+    };
+    let answer = run(&harness, &again.session, &at_once, &mut Unanswered::new());
+    assert!(matches!(answer, CheckRun::Building { .. }), "{answer:?}");
+    let started = starts_of(&harness, MAKE);
+    harness.os.set(&started.last().unwrap().name, exited(0));
+    let answer = run(
+        &harness,
+        &again.session,
+        &Asked::of("uses out"),
+        &mut Unanswered::new(),
+    );
+    assert!(passed(&answer), "{answer:?}");
+    assert_eq!(starts_of(&harness, MAKE).len(), started.len());
+}
+
+#[test]
+fn a_session_that_claimed_a_key_again_after_its_build_failed_never_judges_the_old_job_for_it() {
+    let harness = Harness::new();
+    builds_the_greeting(&harness);
+    harness
+        .os
+        .set_available(os::Memory::Known { bytes: 100 * GIB });
+    let session = open_session(&harness, vec![needs_a_gib()]);
+    std::fs::write(session.workspace.join("greeting.txt"), "hello, world").unwrap();
+    std::fs::write(session.workspace.join("notes.txt"), "notes").unwrap();
+    let at_once = Asked {
+        wait: SignedDuration::ZERO,
+        ..Asked::of("uses out")
+    };
+    let answer = run(&harness, &session, &at_once, &mut Unanswered::new());
+    assert!(matches!(answer, CheckRun::Building { .. }), "{answer:?}");
+    let key = entries_in_claim_order(&harness)[0].0.clone();
+    harness
+        .os
+        .set(&starts_of(&harness, MAKE)[0].name, exited(1));
+    harness.clock.advance(SignedDuration::from_secs(1));
+    harness.os.set_available(os::Memory::Known { bytes: 0 });
+    let answer = run(&harness, &session, &at_once, &mut Unanswered::new());
+    assert!(
+        matches!(answer, CheckRun::WaitingForRoom { .. }),
+        "{answer:?}"
+    );
+    keeps_its_claim_until_there_is_room_and_then_builds(&harness, &ClaimedAgain { session, key });
 }
 
 #[test]

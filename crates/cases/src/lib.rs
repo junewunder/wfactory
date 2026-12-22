@@ -1,27 +1,37 @@
+mod check;
 mod git;
 mod journal;
 mod manifest;
 mod materialize;
 mod split;
 
-use wf::clap::{ArgMatches, Command};
-use wf::{CommandFn, Factory, Hand};
+use std::process::ExitCode;
 
+use wf::clap::{ArgMatches, Command};
+use wf::{ExitCodeFn, Factory, Hand};
+
+pub use check::{Candidate, Checked, check};
 pub use materialize::{ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize};
 pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
 
 struct Verb {
     command: fn() -> Command,
-    run: CommandFn,
+    run: ExitCodeFn,
 }
 
-const VERBS: &[Verb] = &[Verb {
-    command: materialize::command,
-    run: materialize::run,
-}];
+const VERBS: &[Verb] = &[
+    Verb {
+        command: materialize::command,
+        run: materialize::run,
+    },
+    Verb {
+        command: check::command,
+        run: check::run,
+    },
+];
 
 pub fn register(factory: Factory) -> Factory {
-    factory.command(command(), run)
+    factory.command_with_exit_code(command(), check::NO_VERDICT, run)
 }
 
 fn command() -> Command {
@@ -32,7 +42,7 @@ fn command() -> Command {
         .subcommands(VERBS.iter().map(|verb| (verb.command)()))
 }
 
-fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
     let asked = matches.subcommand().and_then(|(name, matches)| {
         let verb = VERBS
             .iter()

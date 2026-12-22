@@ -10,7 +10,11 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+jiff.workspace = true
+jobs.workspace = true
+lane.workspace = true
 os.workspace = true
+proof.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -21,8 +25,6 @@ tracing.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
-jiff.workspace = true
-lane.workspace = true
 logdb.workspace = true
 store.workspace = true
 tracing-subscriber.workspace = true

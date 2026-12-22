@@ -2033,7 +2033,7 @@ fn settled(id: u32) -> Promise {
 }
 
 #[test]
-fn six_settled_jobs_hold_one_margin_between_them_not_one_each() {
+fn six_settled_jobs_hold_one_margin_and_the_two_largest_returns_between_them_not_one_each() {
     let room = Room {
         disk: os::Disk {
             free: 40 * GIB,
@@ -2045,13 +2045,14 @@ fn six_settled_jobs_hold_one_margin_between_them_not_one_each() {
         promised: (1..=6).map(settled).collect(),
         slots: Vec::new(),
         unseen: None,
-    };
-    assert_eq!(room.held_for_others(), 6 * (PEAK - IN_USE));
+    }
+    .holding_only_the_largest_returns();
+    assert_eq!(room.held_for_others(), 2 * (PEAK - IN_USE));
     assert_eq!(room.margin(), margin_for(PEAK));
     assert_eq!(room.margin(), PEAK / 2);
     assert_eq!(
         room.left(),
-        Some(18 * GIB - 3 * GIB - 6 * (PEAK - IN_USE) - PEAK / 2)
+        Some(18 * GIB - 3 * GIB - 2 * (PEAK - IN_USE) - PEAK / 2)
     );
 }
 
@@ -2083,10 +2084,88 @@ fn the_incidents_room_admits_a_4_gib_first_run_beside_six_settled_jobs_that_decl
     }
     let room = jobs.room(at(1400)).unwrap();
     assert_eq!(room.promised.len(), 6);
-    let left = available - 3 * GIB - 6 * (PEAK - IN_USE) - PEAK / 2;
+    let left = available - 3 * GIB - 2 * (PEAK - IN_USE) - PEAK / 2;
     assert_eq!(room.left(), Some(left));
     assert!(left > 7 * GIB, "{}", bytes_in_words(left));
     jobs.launch(&fan(6), "lane", at(1400)).unwrap();
+}
+
+#[test]
+fn five_commands_start_beside_thirteen_settled_first_runs_that_are_each_below_their_own_peak() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(31));
+    let fan = |n: u32, needed: u64| Request {
+        command: vec![String::from("fan"), format!("part-{n}")],
+        ..fixture.needing(needed)
+    };
+    for n in 0..13 {
+        let job = jobs
+            .launch(&fan(n, 2), "lane", at(i64::from(n) * 200))
+            .unwrap();
+        fixture.os.set(&job.name, running_using(None));
+        fixture
+            .os
+            .set_held(&job.name, Memory::Known { bytes: IN_USE });
+        fixture.os.set_peak(&job.name, PEAK);
+    }
+    fixture
+        .os
+        .set_available(Memory::Known { bytes: 16281 * MIB });
+    let room = jobs.room(at(3600)).unwrap();
+    assert_eq!(room.held_for_others(), 2 * (PEAK - IN_USE));
+    let not_held = room
+        .promised
+        .iter()
+        .filter(|promise| promise.held_back == 0 && promise.return_not_held == PEAK - IN_USE);
+    assert_eq!(not_held.count(), 11);
+    for (n, needed) in (13..).zip([1, 1, 1, 1, 2]) {
+        jobs.launch(&fan(n, needed), "lane", at(3600)).unwrap();
+    }
+}
+
+#[test]
+fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps_its_own() {
+    let using = |id: u32, peak: u64, launched: i64, curve: Option<&str>| {
+        let service = Promised {
+            name: JobName::new(format!("wf-0bad0001-{id}")).unwrap(),
+            memory_needed: Some(GIB),
+            slots: Vec::new(),
+            held: Memory::Known { bytes: GIB },
+            peak: Some(peak),
+            earlier_peak: Some(GIB),
+            earlier_curve: curve.map(|curve| os::Curve::parse(curve).unwrap()),
+            launched_at: Some(at(launched)),
+        };
+        Promise::of(&service, GIB, at(3600), DEFAULT_MEMORY_SETTLE)
+    };
+    let curve = format!("0:{},90:0", 5 * GIB);
+    let room = Room {
+        disk: os::Disk {
+            free: 40 * GIB,
+            total: 100 * GIB,
+        }
+        .into(),
+        available: Memory::Known { bytes: 60 * GIB },
+        reserve: 3 * GIB,
+        promised: vec![
+            using(1, 2 * GIB, 0, None),
+            using(2, 4 * GIB, 0, None),
+            using(3, 3 * GIB, 0, None),
+            using(4, 2 * GIB, 3590, None),
+            using(5, 2 * GIB, 0, Some(&curve)),
+        ],
+        slots: Vec::new(),
+        unseen: None,
+    }
+    .holding_only_the_largest_returns();
+    let held: Vec<(u64, u64)> = room
+        .promised
+        .iter()
+        .map(|promise| (promise.held_back / GIB, promise.return_not_held / GIB))
+        .collect();
+    assert_eq!(held, [(0, 1), (3, 0), (2, 0), (1, 0), (4, 0)]);
 }
 
 #[test]
