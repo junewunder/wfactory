@@ -1,22 +1,23 @@
 use std::io::ErrorKind;
 use std::path::Path;
+use std::process::ExitCode;
 
 use anyhow::{Context, bail};
 use wf::Hand;
 use wf::clap::{ArgMatches, Command};
 
 use crate::manifest::Manifest;
-use crate::materialize::{ID, id_arg};
+use crate::materialize::{ID, id};
 use crate::{CASES_DIR, GIVEN_FILE, Given};
 
 pub(crate) fn command() -> Command {
     Command::new("show")
         .about("Print what the session of a materialized case was given, and what the journal does not hold of it")
         .long_about("Print given.json of a materialized case: the prompt, the prompt as sent, the inputs offered first, the checks and jobs offered, the time limit, the worker choice and the wf build of the attempt's first session. A field the journal does not hold is unknown, with the reason, and never filled from today's defaults.")
-        .arg(id_arg())
+        .arg(id())
 }
 
-pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
     let id = matches.get_one::<String>(ID).context("name a case")?;
     let manifest = Manifest::read(hand.root()?, id)?;
     let given = given(hand.state_dir(), id)
@@ -24,7 +25,8 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<(
     hand.show(
         &format!("# {} ({id})\n\n{}", manifest.title, given.in_words()),
         &serde_json::to_value(&given)?,
-    )
+    )?;
+    Ok(ExitCode::SUCCESS)
 }
 
 pub fn given(state_dir: &Path, id: &str) -> anyhow::Result<Given> {
