@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mining::{
     Friction, FrictionList, Kind, MAX_EXAMPLES, NotJudged, Reason, StateLog, UnjudgedSession,
@@ -25,16 +25,18 @@ fn served(tool: &str, input: Value) -> ToolCall {
 }
 
 struct Fixture {
-    state: tempfile::TempDir,
+    root: tempfile::TempDir,
+    state_dir: PathBuf,
 }
 
 impl Fixture {
     fn with_units(titles: &[&str]) -> Fixture {
-        let state = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
         for title in titles {
-            wf::add_unit(state.path(), title, "", "fix").unwrap();
+            wf::add_unit(root.path(), title, "", "fix").unwrap();
         }
-        Fixture { state }
+        let state_dir = root.path().to_path_buf();
+        Fixture { root, state_dir }
     }
 
     fn log(self, sessions: &[(i64, i64, Vec<ToolCall>)]) -> Fixture {
@@ -64,7 +66,7 @@ impl Fixture {
     }
 
     fn found(&self) -> FrictionList {
-        let log = StateLog::open(self.state.path()).unwrap();
+        let log = StateLog::open(&self.state_dir).unwrap();
         friction(&log.calls(None, &[]).unwrap())
     }
 }
@@ -184,10 +186,10 @@ fn every_kind_is_found_and_counted_as_report_tools_counts_it() {
     titled(&found, Kind::Read, "src/a.rs");
     titled(&found, Kind::Request, "start_job test -p lane --lib");
 
-    let log = wf::log_path(fixture.state.path());
-    let store = fixture.state.path().join(wf::DATABASE_FILE);
+    let log = wf::log_path(&fixture.state_dir);
+    let store = fixture.state_dir.join(wf::DATABASE_FILE);
     let reader = logdb::Reader::open(&log, Some(&store)).unwrap();
-    let sources = wf::report::load(&reader, true, fixture.state.path(), None).unwrap();
+    let sources = wf::report::load(&reader, true, &fixture.state_dir, None).unwrap();
     let report = wf::report::tools_report(&sources, None, usize::MAX);
     assert_eq!(report.kinds.len(), 1);
     let tools = &report.kinds[0];
@@ -235,7 +237,7 @@ fn a_period_without_sessions_says_so() {
     assert_eq!(fixture.found().human(), "no sessions in this period");
 
     let fixture = fixture.log(&[(1, 10, vec![bash("git status"); 2])]);
-    let log = StateLog::open(fixture.state.path()).unwrap();
+    let log = StateLog::open(&fixture.state_dir).unwrap();
     let later = friction(&log.calls(Some(i64::MAX), &[]).unwrap());
     assert_eq!(later.human(), "no sessions in this period");
 }
@@ -258,7 +260,7 @@ struct Partial {
 impl Fixture {
     fn writes(self, write: impl FnOnce()) -> Fixture {
         let (layer, guard) = logdb::open(
-            &wf::log_path(self.state.path()),
+            &wf::log_path(&self.state_dir),
             String::from("fixture"),
             |error| panic!("{error}"),
         )
@@ -269,7 +271,7 @@ impl Fixture {
     }
 
     fn log_partial(self, spelled: Spelled, sessions: &[Partial]) -> Fixture {
-        let state = self.state.path().to_path_buf();
+        let state = self.state_dir.clone();
         self.writes(|| {
             for session in sessions {
                 let (unit, task) = match spelled {
@@ -382,7 +384,13 @@ fn a_session_with_fewer_rows_than_calls_is_listed_as_missing_calls() {
     let found = Fixture::with_units(&["one", "two"])
         .log_partial(Spelled::Unit, &two_complete_and_two_incomplete())
         .found();
-    let every_kind = vec![Kind::Command, Kind::InlineScript, Kind::Read, Kind::Request];
+    let every_kind = vec![
+        Kind::Command,
+        Kind::InlineScript,
+        Kind::Read,
+        Kind::Request,
+        Kind::Detour,
+    ];
     let unjudged = |job, calls_logged, calls_ran| UnjudgedSession {
         unit_title: Some(String::from("two")),
         unit: Some(2),
@@ -524,7 +532,7 @@ fn a_cut_input_leaves_a_session_unjudged_only_where_nothing_matched() {
     assert_eq!(found.unjudged[0].job, Some(11));
     assert_eq!(
         found.unjudged[0].not_judged_by,
-        [Kind::InlineScript, Kind::Read]
+        [Kind::InlineScript, Kind::Read, Kind::Detour]
     );
 }
 
@@ -565,6 +573,157 @@ fn a_thread_logs_its_calls_before_its_end_and_each_take_is_a_session_of_its_own(
         ),
         (2, 1)
     );
+}
+
+const DETOUR: &str = "detour:jobs-directory-search";
+
+impl Fixture {
+    fn at(state: &str) -> Fixture {
+        let mut fixture = Fixture::with_units(&[]);
+        fixture.state_dir = fixture.root.path().join(state);
+        std::fs::create_dir(&fixture.state_dir).unwrap();
+        for title in ["one", "two", "three"] {
+            wf::add_unit(&fixture.state_dir, title, "", "fix").unwrap();
+        }
+        fixture
+    }
+
+    fn jobs(&self) -> String {
+        self.state_dir.join(lane::JOBS_DIR).display().to_string()
+    }
+
+    fn detour_calls_of(self, command: &str) -> usize {
+        let found = self.log(&[(1, 10, vec![bash(command); 2])]).found();
+        found.named(DETOUR).map_or(0, |detour| detour.calls)
+    }
+}
+
+#[test]
+fn listing_and_searching_the_jobs_directory_is_a_detour_and_tailing_one_output_is_not() {
+    let fixture = Fixture::at(".wf");
+    let jobs = fixture.jobs();
+    let list = format!("ls -t {jobs} | head");
+    let search = format!("grep -rn FAILED {jobs}");
+    let found = fixture
+        .log(&[
+            (1, 10, vec![bash(&list)]),
+            (2, 11, vec![bash(&search)]),
+            (
+                3,
+                12,
+                vec![
+                    bash(&format!("tail -n 40 {jobs}/41.out")),
+                    bash("cat crates/jobs/src/lib.rs"),
+                    read("/w/t3/crates/jobs/src/lib.rs"),
+                ],
+            ),
+        ])
+        .found();
+    let detour = found.named(DETOUR).unwrap();
+    assert_eq!(
+        (
+            detour.kind,
+            detour.sessions,
+            detour.coverage.sessions_judged,
+            detour.calls
+        ),
+        (Kind::Detour, 2, 3, 2)
+    );
+    let examples: Vec<&str> = detour.examples.iter().map(|e| e.input.as_str()).collect();
+    assert_eq!(examples, [list, search]);
+}
+
+#[test]
+fn every_way_to_name_the_jobs_directory_counts_whatever_the_state_directory_is_called() {
+    for state in [".wf", "factory-state"] {
+        for command in [
+            "ls -t {jobs} | head",
+            "ls -t {jobs}/ | head",
+            "ls -t {state}/jobs | head",
+            "ls ./{state}/work/../jobs",
+            "cd {jobs} && ls -t",
+            "cd {root} && ls {state}/jobs",
+            "cd {root}/{state}; grep -rl FAILED jobs",
+            "find {jobs} -newer x -name '*.out'",
+            "grep -l FAILED {jobs}/*.out",
+            "grep -rn 463 {jobs}",
+            "grep -rn -A 3 463 {jobs}",
+            "grep -rl \"65\" {jobs}",
+            "rg 101 {jobs}",
+            "grep -l 463 {jobs}/*.out",
+            "for f in {jobs}/4?.out; do tail $f; done",
+            "tail -n 40 $(ls -t {jobs} | head -1)",
+            "tail -n 40 \"{jobs}/$(ls -t {jobs} | head -1)\"",
+            "newest=$(ls -t {jobs} | head -1); tail $newest",
+            "out={jobs}; ls -t $out",
+            "export out={jobs}; ls -t $out",
+            "ls \"$WF_STATE_DIR/jobs\"",
+            "ls ${WF_STATE_DIR}/jobs",
+        ] {
+            let fixture = Fixture::at(state);
+            let command = spelled(command, &fixture, state);
+            assert_eq!(fixture.detour_calls_of(&command), 2, "{command}");
+        }
+    }
+}
+
+#[test]
+fn naming_one_output_another_jobs_directory_or_the_path_as_text_is_no_detour() {
+    for command in [
+        "tail -n 40 {jobs}/41.out",
+        "tail -n 40 {state}/jobs/41.out",
+        "grep -n FAILED {jobs}/41.out",
+        "ls crates/jobs",
+        "ls crates/jobs/*",
+        "ls jobs",
+        "ls {jobs}-old",
+        "ls /elsewhere/{state}/jobs",
+        "cd /elsewhere && ls {state}/jobs",
+        "cd $unknown && ls {state}/jobs",
+        "ls {state}",
+        "grep -rn {jobs} docs",
+        "grep -n 463 {jobs}/41.out",
+        "echo {jobs}",
+        "echo 'run $(ls {jobs})'",
+        "ls $unknown/jobs",
+    ] {
+        let fixture = Fixture::at(".wf");
+        let command = spelled(command, &fixture, ".wf");
+        assert_eq!(fixture.detour_calls_of(&command), 0, "{command}");
+    }
+}
+
+#[test]
+fn a_relative_path_out_of_the_work_tree_into_the_jobs_directory_counts() {
+    let found = Fixture::at("factory-state");
+    let state_dir = found.state_dir.clone();
+    let found = found
+        .writes(|| {
+            let transcript = json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": "ls ../../jobs"}},
+                {"type": "tool_use", "name": "Bash", "input": {"command": "ls ../jobs"}},
+                {"type": "tool_use", "name": "Bash", "input": {"command": "cd ../.. && ls jobs"}}
+            ]}});
+            lane::log_session_ended(&lane::SessionEnded {
+                unit: tracker::UnitId(1),
+                attempt: 1,
+                effect: 10,
+                job: jobs::JobId(10),
+                workspace: &lane::work_tree(&state_dir, tracker::UnitId(1), 1),
+                submit_command: &[],
+                said: &lane::Said::Silent,
+                transcript: &lane::parse_stream_json(&transcript.to_string()),
+            });
+        })
+        .found();
+    assert_eq!(found.named(DETOUR).unwrap().calls, 2);
+}
+
+fn spelled(command: &str, fixture: &Fixture, state: &str) -> String {
+    command
+        .replace("{jobs}", &fixture.jobs())
+        .replace("{root}", &fixture.root.path().display().to_string())
+        .replace("{state}", state)
 }
 
 struct Owner<'a>(&'a str);
@@ -632,7 +791,7 @@ impl Fixture {
 
     fn found_offering(&self, jobs: &[&str], since_micros: Option<i64>) -> FrictionList {
         let jobs: Vec<_> = jobs.iter().copied().map(String::from).collect();
-        let log = StateLog::open(self.state.path()).unwrap();
+        let log = StateLog::open(&self.state_dir).unwrap();
         friction(&log.calls(since_micros, &jobs).unwrap())
     }
 }
@@ -740,7 +899,7 @@ fn an_owner_session_in_the_period_counts_whole_and_one_silent_since_before_it_do
         pause();
         goes_on.called(lane::JOB_TOOL, false);
     });
-    let log = logdb::Reader::open(&wf::log_path(fixture.state.path()), None).unwrap();
+    let log = logdb::Reader::open(&wf::log_path(&fixture.state_dir), None).unwrap();
     let last = log.query("SELECT MAX(at) FROM event").unwrap().rows[0][0].as_i64();
     let owners = fixture.found_with_owner_jobs(last).owner_sessions;
     assert_eq!((owners.sessions_started, owners.harness_tool_calls), (1, 2));
