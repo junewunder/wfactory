@@ -1,0 +1,41 @@
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
+mod borrowed;
+mod command;
+mod git;
+mod with_base;
+
+use clap::{ArgMatches, Command};
+
+pub use with_base::{WithBase, with_base};
+
+struct Verb {
+    command: fn() -> Command,
+    run: fn(&ArgMatches) -> anyhow::Result<u8>,
+}
+
+const VERBS: &[Verb] = &[Verb {
+    command: with_base::command,
+    run: with_base::run,
+}];
+
+pub fn command() -> Command {
+    Command::new("proof")
+        .about("Ask what a candidate's result depends on, by running commands on altered copies of its files")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommands(VERBS.iter().map(|verb| (verb.command)()))
+}
+
+pub fn run(matches: &ArgMatches) -> anyhow::Result<u8> {
+    let asked = matches.subcommand().and_then(|(name, matches)| {
+        let verb = VERBS
+            .iter()
+            .find(|verb| (verb.command)().get_name() == name)?;
+        Some((verb, matches))
+    });
+    match asked {
+        Some((verb, matches)) => (verb.run)(matches),
+        None => anyhow::bail!("proof needs a subcommand: see proof --help"),
+    }
+}

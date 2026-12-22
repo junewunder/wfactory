@@ -45,6 +45,7 @@ const ASSIGNMENT: &str = "assignment.json";
 const GATE_STATUS: &str = "wfactory/xtask";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
+const PROOF_NO_VERDICT: u8 = 75;
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
 const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with cargo xtask machines and commit the Machine and diagram on their own before the implementation. To run one test file, call start_job with test and a target such as -p lane --test check_runs. For a build or Clippy of the workspace, call it with build or clippy. Pass the returned id to job. Let wf wait for room. A target with no job, such as one test by name with cargo test -p PACKAGE NAME, may run in the shell. Format Rust changes with cargo fmt --all before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Never run it or the whole test suite in the shell, where wf cannot make it wait for room. Leave pushes, issue and PR updates and merging to wf.";
 
@@ -116,8 +117,13 @@ fn parts(mut factory: Factory) -> Factory {
     factory = mining::register(factory, &owner_job_names());
     factory = experiment::register(factory);
     factory = cost::register(factory);
+    factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
     factory = flaky_tests::register(factory);
     factory
+}
+
+fn prove(matches: &wf::clap::ArgMatches, _: &mut wf::Hand<'_>) -> wf::anyhow::Result<ExitCode> {
+    proof::run(matches).map(ExitCode::from)
 }
 
 fn offered_to_sessions(factory: Factory) -> Factory {
