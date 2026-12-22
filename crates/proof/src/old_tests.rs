@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 
 use crate::git;
-use crate::rust_tests::{RustTests, may_hold_tests};
+use crate::rust_tests::{ModuleBody, RustTests, may_hold_tests};
 
 const A_REGULAR_FILE: &str = "100";
+const CRATE_ROOTS: [&str; 2] = ["lib.rs", "main.rs"];
 const EVERY_TEST: &str = "every test";
 
 pub struct OldTests {
@@ -85,9 +86,13 @@ impl OldTests {
             match RustTests::read(&candidate) {
                 Err(error) => cannot = Some(format!("cannot read the candidate's file: {error:#}")),
                 Ok(new) if new.trailing_text() != old.trailing_text() => {
-                    if let Some(text) = new.with_trailing_of(&old) {
-                        self.rewritten.push((change.path.clone(), text));
-                        self.changed_around_tests.insert(change.path.clone());
+                    match new.with_trailing_of(&old) {
+                        Ok(Some(text)) => {
+                            self.rewritten.push((change.path.clone(), text));
+                            self.changed_around_tests.insert(change.path.clone());
+                        }
+                        Ok(None) => {}
+                        Err(error) => cannot = Some(format!("{error:#}")),
                     }
                 }
                 Ok(_) => {}
@@ -179,6 +184,53 @@ pub fn name_in_its_crate(top: &Path, file: &Path, name: &str) -> String {
         .copied()
         .collect::<Vec<_>>()
         .join("::")
+}
+
+pub fn is_replaced_by_an_inline_module(top: &Path, file: &Path) -> bool {
+    let is_root = |name: &OsStr| CRATE_ROOTS.iter().any(|root| name == *root);
+    if file.file_name().is_none_or(is_root) {
+        return false;
+    }
+    let module = match file.file_name() {
+        Some(name) if name == "mod.rs" => file.parent().unwrap_or(file).to_owned(),
+        _ => file.with_extension(""),
+    };
+    let mut inline = false;
+    for dir in module
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(package(top, file)))
+    {
+        let Ok(below) = module.strip_prefix(dir) else {
+            continue;
+        };
+        let name = below
+            .iter()
+            .map(OsStr::to_string_lossy)
+            .collect::<Vec<_>>()
+            .join("::");
+        let parents = CRATE_ROOTS
+            .iter()
+            .chain(&["mod.rs"])
+            .map(|parent| dir.join(parent))
+            .chain([dir.with_extension("rs")]);
+        for parent in parents {
+            let Ok(text) = std::fs::read_to_string(top.join(&parent)) else {
+                continue;
+            };
+            let body = RustTests::read(&text)
+                .ok()
+                .and_then(|read| read.body_of_module(&name));
+            if body.is_none() || is_replaced_by_an_inline_module(top, &parent) {
+                continue;
+            }
+            if body == Some(ModuleBody::InItsOwnFile) {
+                return false;
+            }
+            inline = true;
+        }
+    }
+    inline
 }
 
 pub fn test_target(top: &Path, file: &Path) -> Option<(PathBuf, String)> {

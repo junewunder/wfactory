@@ -1,8 +1,8 @@
 use std::ops::{Range, RangeInclusive};
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
 use proc_macro2::Span;
-use syn::{Attribute, Item, ItemFn, ItemMod};
+use syn::{AttrStyle, Attribute, Item, ItemFn, ItemMod};
 
 const TESTED_ONCE: &str = "test";
 const TESTED_BY_CASE: [&str; 2] = ["rstest", "test_case"];
@@ -12,6 +12,27 @@ pub struct RustTests<'a> {
     text: &'a str,
     pub tests: Vec<Test>,
     pub trailing_module: Option<usize>,
+    modules: Vec<Module>,
+}
+
+struct Module {
+    name: String,
+    at: Range<usize>,
+    inline: bool,
+    built: Built,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Built {
+    OnlyInTests,
+    OnlyOutsideTests,
+    Always,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleBody {
+    Inline,
+    InItsOwnFile,
 }
 
 pub struct Test {
@@ -28,13 +49,14 @@ impl<'a> RustTests<'a> {
         );
         let file: syn::File = syn::parse_str(text).context("it does not parse as Rust")?;
         let mut tests = Vec::new();
-        collect(&file.items, "", &mut tests);
+        let mut modules = Vec::new();
+        collect(&file.items, "", &mut tests, &mut modules);
         let trailing_module = file
             .items
             .iter()
             .rev()
             .map_while(|item| match item {
-                Item::Mod(module) if only_in_tests(module) => start(&module.attrs),
+                Item::Mod(module) if built(module) == Built::OnlyInTests => start(&module.attrs),
                 _ => None,
             })
             .last();
@@ -42,6 +64,7 @@ impl<'a> RustTests<'a> {
             text,
             tests,
             trailing_module,
+            modules,
         })
     }
 
@@ -72,12 +95,58 @@ impl<'a> RustTests<'a> {
             .count()
     }
 
-    pub fn with_trailing_of(&self, other: &RustTests<'_>) -> Option<String> {
-        let trailing = other.trailing_text()?;
-        Some(match self.trailing_module {
-            Some(start) => format!("{}{trailing}", self.text.get(..start)?),
-            None => format!("{}\n{trailing}", self.text),
+    pub fn body_of_module(&self, name: &str) -> Option<ModuleBody> {
+        let mut found = self.modules.iter().filter(|module| module.name == name);
+        let first = found.next()?;
+        Some(if first.inline && found.all(|module| module.inline) {
+            ModuleBody::Inline
+        } else {
+            ModuleBody::InItsOwnFile
         })
+    }
+
+    pub fn with_trailing_of(&self, other: &RustTests<'_>) -> anyhow::Result<Option<String>> {
+        let (Some(trailing), Some(trailing_from)) = (other.trailing_text(), other.trailing_module)
+        else {
+            return Ok(None);
+        };
+        let comes_back = |name: &str| {
+            other.modules.iter().any(|module| {
+                module.at.start >= trailing_from && module.is_top_level() && module.name == name
+            })
+        };
+        let kept_to = self.trailing_module.unwrap_or(self.text.len());
+        let mut text = String::new();
+        let mut from = 0;
+        for module in &self.modules {
+            if module.at.start >= kept_to || !comes_back(&module.name) {
+                continue;
+            }
+            match module.built {
+                Built::OnlyOutsideTests => {}
+                Built::Always => bail!(
+                    "the candidate has a module {} that is not only built in tests, so the old one of that name cannot be put beside it",
+                    module.name
+                ),
+                Built::OnlyInTests => {
+                    text += self.text.get(from..module.at.start).unwrap_or_default();
+                    let taken = self.text.get(module.at.clone()).unwrap_or_default();
+                    text += &"\n".repeat(taken.matches('\n').count());
+                    from = module.at.end;
+                }
+            }
+        }
+        text += self.text.get(from..kept_to).unwrap_or_default();
+        if self.trailing_module.is_none() {
+            text.push('\n');
+        }
+        Ok(Some(text + trailing))
+    }
+}
+
+impl Module {
+    fn is_top_level(&self) -> bool {
+        !self.name.contains("::")
     }
 }
 
@@ -85,15 +154,30 @@ pub fn may_hold_tests(text: &str) -> bool {
     MARKS_A_TEST.iter().any(|mark| text.contains(mark))
 }
 
-fn collect(items: &[Item], inside: &str, tests: &mut Vec<Test>) {
+fn collect(items: &[Item], inside: &str, tests: &mut Vec<Test>, modules: &mut Vec<Module>) {
     for item in items {
         match item {
             Item::Fn(function) => tests.extend(test(function, inside)),
-            Item::Mod(ItemMod {
-                ident,
-                content: Some((_, items)),
-                ..
-            }) => collect(items, &format!("{inside}{ident}::"), tests),
+            Item::Mod(module) => {
+                let name = format!("{inside}{}", module.ident);
+                let within = format!("{name}::");
+                let end = match (&module.content, &module.semi) {
+                    (Some((brace, _)), _) => brace.span.close(),
+                    (None, Some(semicolon)) => semicolon.span,
+                    (None, None) => module.ident.span(),
+                };
+                modules.push(Module {
+                    name,
+                    at: start(&module.attrs)
+                        .unwrap_or_else(|| module.ident.span().byte_range().start)
+                        ..end.byte_range().end,
+                    inline: module.content.is_some(),
+                    built: built(module),
+                });
+                if let Some((_, items)) = &module.content {
+                    collect(items, &within, tests, modules);
+                }
+            }
             _ => {}
         }
     }
@@ -128,19 +212,29 @@ fn start(attributes: &[Attribute]) -> Option<usize> {
     })
 }
 
-fn only_in_tests(module: &ItemMod) -> bool {
-    module.attrs.iter().any(|attribute| {
-        let Ok(list) = attribute.meta.require_list() else {
-            return false;
-        };
-        let condition = list.tokens.to_string();
-        let says = |wanted: &str| {
-            condition
-                .split(|letter: char| !letter.is_alphanumeric() && letter != '_')
-                .any(|word| word == wanted)
-        };
-        attribute.path().is_ident("cfg") && says("test") && !says("not")
-    })
+fn built(module: &ItemMod) -> Built {
+    module
+        .attrs
+        .iter()
+        .filter(|attribute| {
+            matches!(attribute.style, AttrStyle::Outer) && attribute.path().is_ident("cfg")
+        })
+        .find_map(|attribute| {
+            let condition = attribute.meta.require_list().ok()?.tokens.to_string();
+            let says = |wanted: &str| {
+                condition
+                    .split(|letter: char| !letter.is_alphanumeric() && letter != '_')
+                    .any(|word| word == wanted)
+            };
+            says("test").then(|| {
+                if says("not") {
+                    Built::OnlyOutsideTests
+                } else {
+                    Built::OnlyInTests
+                }
+            })
+        })
+        .unwrap_or(Built::Always)
 }
 
 #[cfg(test)]
@@ -184,7 +278,38 @@ mod tests {
             "fn new() {}\n",
         ] {
             let candidate = RustTests::read(candidate).unwrap();
-            assert_eq!(candidate.with_trailing_of(&base).as_deref(), Some(after));
+            let text = candidate.with_trailing_of(&base).unwrap();
+            assert_eq!(text.as_deref(), Some(after));
+        }
+    }
+
+    #[test]
+    fn a_trailing_module_never_stands_beside_another_of_its_name() {
+        let base = "#[cfg(test)]\nmod a { fn old() {} }\n#[cfg(test)]\nmod b { fn old() {} }\n";
+        let read = RustTests::read(base).unwrap();
+        for (candidate, kept) in [
+            (
+                "#[cfg(test)]\nmod a {\n}\nfn more() {}\n",
+                "\n\n\nfn more() {}\n\n",
+            ),
+            (
+                "#[cfg(test)]\nmod a;\nfn more() {}\n#[cfg(test)]\nmod b {}\n",
+                "\n\nfn more() {}\n",
+            ),
+            (
+                "#[cfg(not(test))]\nmod a;\nfn more() {}\n",
+                "#[cfg(not(test))]\nmod a;\nfn more() {}\n\n",
+            ),
+        ] {
+            let candidate = RustTests::read(candidate).unwrap();
+            assert_eq!(
+                candidate.with_trailing_of(&read).unwrap(),
+                Some(format!("{kept}{base}"))
+            );
+        }
+        for candidate in ["mod a {}\n", "mod b {\n    #![cfg(test)]\n}\n"] {
+            let candidate = RustTests::read(candidate).unwrap();
+            assert!(candidate.with_trailing_of(&read).is_err());
         }
     }
 }

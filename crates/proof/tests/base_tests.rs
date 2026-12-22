@@ -276,3 +276,103 @@ fn a_changed_test_that_cannot_be_put_back_is_named_with_the_reason() {
         ],
     );
 }
+
+#[test]
+fn code_added_after_a_test_module_leaves_one_module_of_that_name() {
+    let reformatted = "    #[test]\n    fn answers() {\n        assert_eq!(\n            answer(),\n            1,\n        );\n    }\n";
+    let more = "pub fn more() {}\n";
+    let other = "#[cfg(test)]\nmod other {}\n";
+    for (base_ends, candidate_ends) in [
+        (String::new(), more.to_owned()),
+        (other.to_owned(), format!("{more}{other}")),
+    ] {
+        let base = format!("{}{base_ends}", source(1, &expects(1)));
+        let candidate = format!("{}{candidate_ends}", source(1, reformatted));
+        let fixture = Fixture::new(
+            &[PACKAGE, ("src/lib.rs", &base)],
+            &[PACKAGE, ("src/lib.rs", &candidate)],
+        );
+        let report = fixture.asks(&format!(
+            "NAME=tests::answers\ngrep -q 'fn more' src/lib.rs || exit 1\nif [ $(grep -c '^mod tests' src/lib.rs) != 1 ]; then printf 'error[E0428]: defined twice\\n --> src/lib.rs:%s:1\\n' $(grep -n '^mod tests' src/lib.rs | tail -n 1 | cut -d: -f1); exit 101; fi\n{COMPARES}"
+        ));
+        assert_says(&report, 0, &["- still passes: tests::answers (src/lib.rs)"]);
+    }
+}
+
+#[test]
+fn an_old_module_whose_name_the_candidate_gave_to_other_code_is_not_put_back() {
+    let fixture = Fixture::new(
+        &[PACKAGE, ("src/lib.rs", &source(1, &expects(1)))],
+        &[PACKAGE, ("src/lib.rs", "pub mod tests {}\n")],
+    );
+    assert_says(
+        &fixture.asks("exit 0"),
+        75,
+        &[
+            "- could not tell: tests::answers (src/lib.rs): the candidate has a module tests that is not only built in tests",
+            "was not run",
+        ],
+    );
+}
+
+#[test]
+fn an_old_inline_module_is_judged_when_the_candidate_moved_it_to_its_own_file() {
+    let declares = "#[cfg(test)]\nmod tests;\n";
+    let inline = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn answers() { 1; }\n    mod deep {\n        #[test]\n        fn one() { 1; }\n    }\n}\n";
+    let moved = "mod deep;\n#[test]\nfn answers() { 2; }\n";
+    let deep = "#[test]\nfn one() { 2; }\n";
+    for (from, to, to_deep, inside) in [
+        ("src/lib.rs", "src/tests.rs", "src/tests/deep.rs", ""),
+        ("src/lib.rs", "src/tests/mod.rs", "src/tests/deep.rs", ""),
+        (
+            "src/part.rs",
+            "src/part/tests.rs",
+            "src/part/tests/deep.rs",
+            "part::",
+        ),
+    ] {
+        let fixture = Fixture::new(
+            &[PACKAGE, (from, inline)],
+            &[PACKAGE, (from, declares), (to, moved), (to_deep, deep)],
+        );
+        for (outcome, exit_code, says) in [
+            ("ok", 0, "still passes"),
+            ("FAILED", 1, "fails on the candidate"),
+        ] {
+            let report = fixture.asks(&format!(
+                "echo 'test {inside}tests::answers ... {outcome}'; echo 'test {inside}tests::deep::one ... {outcome}'"
+            ));
+            assert_says(
+                &report,
+                exit_code,
+                &[
+                    &format!("- {says}: {inside}tests::answers ({from})"),
+                    &format!("- {says}: {inside}tests::deep::one ({from})"),
+                ],
+            );
+        }
+    }
+}
+
+#[test]
+fn a_moved_test_file_another_crate_root_still_declares_counts_as_sharing_the_name() {
+    let declares = "#[cfg(test)]\nmod tests;\n";
+    let fixture = Fixture::new(
+        &[
+            PACKAGE,
+            ("src/lib.rs", &source(1, &expects(1))),
+            ("src/main.rs", "fn main() {}\n"),
+        ],
+        &[
+            PACKAGE,
+            ("src/lib.rs", declares),
+            ("src/main.rs", &format!("fn main() {{}}\n{declares}")),
+            ("src/tests.rs", &expects(2)),
+        ],
+    );
+    assert_says(
+        &fixture.asks("echo 'test tests::answers ... ok'"),
+        75,
+        &["tests in 2 files have this name"],
+    );
+}

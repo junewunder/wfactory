@@ -10,7 +10,10 @@ use clap::{Arg, ArgMatches, Command, value_parser};
 use crate::borrowed::Tree;
 use crate::command::output_of;
 use crate::git;
-use crate::old_tests::{OldTest, OldTests, is_test_file, name_in_its_crate, test_target};
+use crate::old_tests::{
+    OldTest, OldTests, is_replaced_by_an_inline_module, is_test_file, name_in_its_crate,
+    test_target,
+};
 use crate::results::{Outcome, Results};
 use crate::rust_tests::RustTests;
 
@@ -299,6 +302,7 @@ fn files_with(top: &Path, name: &str) -> anyhow::Result<usize> {
                     .iter()
                     .any(|test| name_in_its_crate(top, file, &test.name) == name)
             })
+            && !is_replaced_by_an_inline_module(top, file)
     };
     Ok(git::fields(&listed)
         .map(Path::new)
