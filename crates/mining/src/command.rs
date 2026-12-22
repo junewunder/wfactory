@@ -1,0 +1,96 @@
+use anyhow::Context;
+use clap::{Arg, ArgAction, ArgMatches, Command};
+use jiff::SignedDuration;
+use wf::{Factory, Hand};
+
+use crate::calls::StateLog;
+use crate::friction::friction;
+
+const OWNER_JOB: &str = "owner-job";
+
+pub fn register(factory: Factory, owner_jobs: &[String]) -> Factory {
+    factory.command(command(owner_jobs), run)
+}
+
+fn command(owner_jobs: &[String]) -> Command {
+    Command::new("friction")
+        .about("What recurs across sessions, with the sessions, units and example calls behind it")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .arg(
+            Arg::new(OWNER_JOB)
+                .long(OWNER_JOB)
+                .hide(true)
+                .action(ArgAction::Append)
+                .default_values(owner_jobs.to_vec()),
+        )
+        .subcommand(
+            Command::new("list")
+                .about("Rank commands, inline scripts, reads, and check and job requests called more than once")
+                .after_help("Most sessions first, then most units, then most calls. A session is one run of a lane's session or of a reviewer that logged a tool call. A call that repeats a shape within itself counts once, where report tools counts each time. A name is its kind and a hash of its title, so it stays the same from run to run.")
+                .arg(
+                    Arg::new("since")
+                        .long("since")
+                        .value_parser(wf::parse_report_window)
+                        .help("Only tool calls logged this recently, such as 2h or 7d (each day is 24 hours)"),
+                ),
+        )
+        .subcommand(
+            Command::new("show")
+                .about("Show one friction record with up to five example calls, counted over the whole log")
+                .arg(
+                    Arg::new("name")
+                        .value_name("NAME")
+                        .required(true)
+                        .help("The name friction list gives, such as command:1a2b3c4d"),
+                ),
+        )
+}
+
+fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let owner_jobs: Vec<String> = matches
+        .get_many::<String>(OWNER_JOB)
+        .unwrap_or_default()
+        .cloned()
+        .collect();
+    let log = StateLog::open(hand.state_dir())?;
+    match matches.subcommand() {
+        Some(("list", asked)) => {
+            let since = asked.get_one::<SignedDuration>("since").copied();
+            let since_micros = wf::since_micros(hand.now(), since)?;
+            let found = friction(&log.calls(since_micros, &owner_jobs)?);
+            hand.show(&found.human(), &serde_json::to_value(&found)?)
+        }
+        Some(("show", asked)) => {
+            let name = asked
+                .get_one::<String>("name")
+                .context("friction show needs a NAME")?;
+            let found = friction(&log.calls(None, &owner_jobs)?);
+            let shown = found.named(name).with_context(|| {
+                format!("no friction is named {name}: friction list shows every name")
+            })?;
+            hand.show(&shown.human(), &serde_json::to_value(shown)?)
+        }
+        _ => anyhow::bail!("friction needs list or show"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OWNER_JOB, command};
+
+    #[test]
+    fn the_owner_jobs_given_at_registration_reach_the_command_that_runs() {
+        let names = ["gate", "build"].map(String::from);
+        let matches = command(&names)
+            .try_get_matches_from(["friction", "list"])
+            .unwrap();
+        let given: Vec<&String> = matches.get_many(OWNER_JOB).unwrap().collect();
+        assert_eq!(given, names.iter().collect::<Vec<_>>());
+        assert!(
+            command(&[])
+                .try_get_matches_from(["friction", "list"])
+                .is_ok()
+        );
+    }
+}
