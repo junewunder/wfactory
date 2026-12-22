@@ -21,7 +21,7 @@ const KIND: &str = "issue";
 const GATE_STATUS: &str = "wfactory/xtask";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
-const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with cargo xtask machines and make a separate intermediate commit of the Machine and diagram before implementation. Use the shell to explore. For focused tests, builds and Clippy, pass the listed name to start_job and its returned id to job. Let wf wait for room. Format Rust changes with cargo fmt --all before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Leave pushes, PR updates and merging to wf.";
+const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with `cargo xtask machines` and make a separate intermediate commit of the Machine and diagram, with `git add` and `git commit`, before implementation. Use the shell to explore. For focused tests, builds and Clippy, pass the listed name to start_job and its returned id to job. Let wf wait for room. Format Rust changes with `cargo fmt --all`, or one file with `rustfmt --edition 2024`, before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Leave pushes, PR updates and merging to wf.";
 
 fn main() -> ExitCode {
     let share = match CodexShare::from_env() {

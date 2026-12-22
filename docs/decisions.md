@@ -144,6 +144,10 @@ An owner may want none of Codex's plan spent. Unsetting its model would do that,
 
 An alias such as `opus` lets the provider change the model between two sessions of one unit, with no commit to show for it. A quality or usage change then has no cause anyone can find. So the harness names a full model id, and a new model comes in by a pull request. The cost: a better model waits until someone writes it down. wf's own default stays an alias, since a factory that names no worker has asked for no particular model.
 
+### This factory's sessions may run only the shell commands their rules order
+
+A session under Claude Code is refused any shell command that changes something and is not allowed by name. The rules ordered `cargo fmt` and nothing allowed it, so most sessions were refused it, some after they had already started the gate. The list now holds what the rules order, and a test keeps the two the same. The whole shell would also let edit scripts through, but issue text is untrusted, a session holds the owner's signed-in `gh` and `git`, and a denied prefix does not stop a script. The list is no sandbox: a session can already run code through its checks. Widening it to the whole shell is the owner's decision.
+
 ## Jobs, memory and systemd
 
 ### A unit of work has jobs; systemd's unit is a service
