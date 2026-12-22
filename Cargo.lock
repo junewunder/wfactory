@@ -1017,6 +1017,8 @@ dependencies = [
  "clap",
  "jiff",
  "jobs",
+ "lane",
+ "logdb",
  "machines",
  "os",
  "rusqlite",
@@ -1026,6 +1028,9 @@ dependencies = [
  "tempfile",
  "test-services",
  "toml",
+ "tracing",
+ "tracing-subscriber",
+ "tracker",
  "uuid",
 ]
 

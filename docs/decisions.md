@@ -102,6 +102,10 @@ Across 252 Rust threads, 222 both searched for declarations and read line ranges
 
 Claude Code writes a person's message, a tool's result and a program's notice all as `user` lines. A message counts as typed unless a mark says otherwise: `isMeta`, an `origin` that is not a person, a headless entrypoint, or a known opening such as T3 Code's. So a program that marks nothing passes for a person. A message sent while the agent works is an attachment, and the reason given with a refusal is inside a tool result, so both are read too. After an interruption Claude Code often writes a reply of its own, which is no turn. The records hold a person's words, so the log gets only counts, and no error quotes a line.
 
+### A soak judges its run from what the run recorded
+
+A job belongs to the attempt its tag names, read by the function the lanes use, so a session's checks and jobs count with its steps. A second claim is told as two holders only, since the break in the unit's states is the same fault. The store and the log share no row id, so rows are matched on everything both hold and identical ones, such as renewals, are counted. Losing one renewal while an identical one is logged twice therefore goes unseen. Times are not compared: the two clocks are read at different moments. Experiment records are left out: they live in files, not in the store.
+
 ## Programs, units and claims
 
 ### A program is ordinary Rust, replayed from its journal
