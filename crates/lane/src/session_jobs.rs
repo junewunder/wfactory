@@ -315,6 +315,15 @@ impl SessionScope {
             .collect()
     }
 
+    pub fn jobs_started(&self, store: &Store) -> Result<String, Error> {
+        Ok(job_list(&started_by_session(
+            store.sql()?,
+            self.unit.id,
+            self.attempt,
+            self.effect,
+        )?))
+    }
+
     pub fn start_job(
         &self,
         runner: &mut CheckRunner<'_>,

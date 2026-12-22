@@ -935,7 +935,7 @@ impl Server<'_> {
         }
     }
 
-    fn runner(&mut self) -> CheckRunner<'_> {
+    pub(crate) fn runner(&mut self) -> CheckRunner<'_> {
         CheckRunner {
             store: &mut self.store,
             os: self.os,
