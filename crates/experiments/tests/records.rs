@@ -1,0 +1,260 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use experiments::{Event, New, Outcome, Record, Records, Relation, State};
+use tracing::field::{Field, Visit};
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+const EVERY_KEY: &str = r##"id = "E-001"
+name = "Made-up reminder"
+former_names = ["Made-up nudge"]
+status = "closed"
+goal = "made/up#12"
+question = "Does a made-up reminder help?"
+baseline = "no reminder"
+change = "one reminding sentence"
+friction = "made-up friction"
+cases = ["first", "second"]
+session_budget = 12
+stop_rule = "stop after two failures"
+outcome = "refuted"
+learned = ["it did not help", "it was read"]
+uncertain = "whether two help"
+next = "try two"
+
+[parent]
+id = "E-002"
+relation = "contradicts"
+
+[arms]
+baseline = "plain"
+changed = "reminded"
+repeats = 3
+compare_whole_arms = true
+max_cases_flipped_to_fail = 1
+"##;
+
+struct Checkout {
+    dir: tempfile::TempDir,
+    records: Records,
+}
+
+impl Checkout {
+    fn new() -> Checkout {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::of_checkout(dir.path());
+        Checkout { dir, records }
+    }
+
+    fn creates(&self, name: &str) -> Record {
+        self.records
+            .create(&New {
+                name: name.to_owned(),
+                question: String::from("Does it help?"),
+                goal: "#12".parse().unwrap(),
+            })
+            .unwrap()
+    }
+
+    fn holds(&self, file: &str, text: &str) -> PathBuf {
+        let directory = self.dir.path().join("experiments");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(file);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn refusal(&self) -> String {
+        self.records.all().unwrap_err().to_string()
+    }
+}
+
+#[derive(Clone, Default)]
+struct Transitions(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+
+struct Fields<'a>(&'a mut BTreeMap<String, String>);
+
+impl Visit for Fields<'_> {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name().to_owned(), value.to_owned());
+    }
+}
+
+impl<S: tracing::Subscriber> Layer<S> for Transitions {
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+        if event.metadata().name() == "transition" {
+            let mut fields = BTreeMap::new();
+            event.record(&mut Fields(&mut fields));
+            self.0.lock().unwrap().push(fields);
+        }
+    }
+}
+
+#[test]
+fn records_are_numbered_from_one_and_a_new_one_follows_the_highest() {
+    let checkout = Checkout::new();
+    assert_eq!(checkout.records.all().unwrap(), []);
+    let first = checkout.creates("First");
+    assert_eq!(first.title(), "First (E-001)");
+    assert_eq!(first.status(), State::Open);
+    assert_eq!(checkout.creates("Second").title(), "Second (E-002)");
+    std::fs::remove_file(checkout.records.path(first.id())).unwrap();
+    let third = checkout.creates("Third");
+    assert_eq!(third.id().to_string(), "E-003");
+    assert_eq!(checkout.records.read(third.id()).unwrap(), third);
+}
+
+#[test]
+fn new_ones_made_at_once_each_get_an_id_of_their_own() {
+    let checkout = Checkout::new();
+    std::thread::scope(|scope| {
+        for n in 0..8 {
+            let checkout = &checkout;
+            scope.spawn(move || checkout.creates(&format!("Made-up {n}")));
+        }
+    });
+    let names: std::collections::BTreeSet<String> = checkout
+        .records
+        .all()
+        .unwrap()
+        .into_iter()
+        .map(|record| record.name)
+        .collect();
+    assert_eq!(names.len(), 8, "{names:?}");
+}
+
+#[test]
+fn a_blank_field_or_a_name_over_two_lines_is_refused_and_writes_nothing() {
+    let checkout = Checkout::new();
+    for (name, question, says) in [
+        (" ", "Does it help?", "the name is blank"),
+        ("Made-up", "", "the question is blank"),
+        ("Made\nup", "Does it help?", "give it on one line"),
+    ] {
+        let refused = checkout
+            .records
+            .create(&New {
+                name: name.to_owned(),
+                question: question.to_owned(),
+                goal: "#12".parse().unwrap(),
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(says), "{refused}");
+    }
+    assert_eq!(checkout.records.all().unwrap(), []);
+}
+
+#[test]
+fn every_key_is_read_and_written_back_as_it_was() {
+    let checkout = Checkout::new();
+    let path = checkout.holds("E-001.toml", EVERY_KEY);
+    let read = checkout.records.all().unwrap().remove(0);
+    assert_eq!(read.outcome, Some(Outcome::Refuted));
+    let parent = read.parent.clone().unwrap();
+    assert_eq!(parent.relation, Relation::Contradicts);
+    assert_eq!(
+        read.arms.clone().unwrap().max_cases_flipped_to_fail,
+        Some(1)
+    );
+    let reopened = checkout.records.transition(read, Event::Reopen).unwrap();
+    let written = std::fs::read_to_string(path).unwrap();
+    let expected = EVERY_KEY.replace("\"closed\"", "\"open\"");
+    let table = |text: &str| text.parse::<toml::Table>().unwrap();
+    assert_eq!(table(&written), table(&expected));
+    assert_eq!(checkout.records.all().unwrap(), [reopened]);
+}
+
+#[test]
+fn an_unknown_key_is_refused_wherever_it_stands_with_the_file_and_the_keys_there_are() {
+    for (known, unknown, offered) in [
+        ("stop_rule", "stop_rul", "`stop_rule`"),
+        ("relation", "relashun", "`relation`"),
+        ("repeats", "repeat", "`repeats`"),
+    ] {
+        let checkout = Checkout::new();
+        checkout.holds(
+            "E-001.toml",
+            &EVERY_KEY.replace(&format!("\n{known} ="), &format!("\n{unknown} =")),
+        );
+        let refused = checkout.refusal();
+        for part in [
+            "experiments/E-001.toml",
+            "removing or respelling",
+            &format!("unknown field `{unknown}`"),
+            offered,
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    }
+}
+
+#[test]
+fn a_status_the_machine_does_not_have_is_refused_with_the_ones_it_has() {
+    let checkout = Checkout::new();
+    checkout.holds("E-001.toml", &EVERY_KEY.replace("\"closed\"", "\"done\""));
+    let refused = checkout.refusal();
+    assert!(refused.contains("open, running, closed"), "{refused}");
+}
+
+#[test]
+fn a_file_named_otherwise_than_its_id_is_refused() {
+    let checkout = Checkout::new();
+    let path = checkout.holds("E-003.toml", EVERY_KEY);
+    let refused = checkout.refusal();
+    assert!(refused.contains("says its id is E-001"), "{refused}");
+    std::fs::remove_file(path).unwrap();
+    checkout.holds("reminder.toml", EVERY_KEY);
+    let refused = checkout.refusal();
+    assert!(refused.contains("rename it to its id"), "{refused}");
+}
+
+#[test]
+fn a_transition_is_written_and_logged_once_and_a_refused_one_is_neither() {
+    let checkout = Checkout::new();
+    let seen = Transitions::default();
+    let subscriber = tracing_subscriber::registry().with(seen.clone());
+    let open = checkout.creates("Made-up");
+    let path = checkout.records.path(open.id());
+    tracing::subscriber::with_default(subscriber, || {
+        let mut designed = open.clone();
+        designed.baseline = Some(String::from("no reminder"));
+        let running = checkout.records.transition(designed, Event::Start).unwrap();
+        assert_eq!(running.status(), State::Running);
+        assert_eq!(checkout.records.read(open.id()).unwrap(), running);
+        checkout.records.transition(running, Event::Close).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let refused = checkout
+            .records
+            .transition(open, Event::Start)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(refused, "E-001: experiment: cannot start while closed");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    });
+    let logged: Vec<String> = seen
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|fields| {
+            ["machine", "id", "from", "event", "to"]
+                .map(|field| fields[field].as_str())
+                .join(" ")
+        })
+        .collect();
+    assert_eq!(
+        logged,
+        [
+            "experiment E-001 open start running",
+            "experiment E-001 running close closed",
+        ]
+    );
+}
