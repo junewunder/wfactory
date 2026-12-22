@@ -365,7 +365,12 @@ impl Status {
     }
 
     pub fn with_queue(&mut self, queue: Queue) {
-        let idle = queue.idle_because();
+        let labels = self
+            .run
+            .as_ref()
+            .map(|run| tracker::LabelFilter::only(&run.only))
+            .unwrap_or_default();
+        let idle = queue.idle_because(&labels);
         for lane in &mut self.lanes {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
         }

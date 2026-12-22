@@ -6,7 +6,7 @@ use machines::unit::State;
 use serde::Serialize;
 use serde_json::Value;
 use store::Store;
-use tracker::{Tracker, UnitId};
+use tracker::{LabelFilter, Tracker, UnitId};
 
 use super::clock_time;
 use crate::logging::log_path;
@@ -122,28 +122,34 @@ fn counted(count: usize, one: &str, many: &str) -> String {
 }
 
 impl Queue {
-    pub fn nothing_to_take(&self) -> bool {
-        self.takeable.is_empty() && self.new.is_empty()
-    }
-
-    pub fn idle_because(&self) -> String {
+    pub fn idle_because(&self, labels: &LabelFilter) -> String {
+        let takeable = self
+            .takeable
+            .iter()
+            .filter(|unit| labels.takes(&unit.labels))
+            .count();
+        let new = self
+            .new
+            .iter()
+            .filter(|issue| labels.takes(std::slice::from_ref(&issue.label)))
+            .count();
         let held_issues = self
             .held_elsewhere
             .iter()
             .filter(|held| held.unit.is_none())
             .count();
-        if !self.nothing_to_take() {
+        if takeable + new > 0 {
             let mut take = Vec::new();
-            if !self.takeable.is_empty() {
+            if takeable > 0 {
                 take.push(counted(
-                    self.takeable.len(),
+                    takeable,
                     "queued unit is takeable",
                     "queued units are takeable",
                 ));
             }
-            if !self.new.is_empty() {
+            if new > 0 {
                 take.push(counted(
-                    self.new.len(),
+                    new,
                     "listed issue has no unit yet",
                     "listed issues have no unit yet",
                 ));
@@ -154,6 +160,17 @@ impl Queue {
             );
         }
         let mut parts = Vec::new();
+        for (count, one, many) in [
+            (self.takeable.len(), "queued unit", "queued units"),
+            (self.new.len(), "listed issue", "listed issues"),
+        ] {
+            if count > 0 {
+                parts.push(format!(
+                    "{} under labels this run does not take ({labels})",
+                    counted(count, one, many)
+                ));
+            }
+        }
         let held = self.queued.held_elsewhere as usize + held_issues;
         if held > 0 {
             parts.push(format!("{held} held elsewhere"));
