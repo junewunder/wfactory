@@ -25,6 +25,7 @@ use crate::up::Upped;
 use tracker::Tracker;
 
 pub const DEFAULT_MODEL: &str = "opus";
+const DEFAULT_IDLE: SignedDuration = SignedDuration::from_secs(5);
 pub const SESSION_LOCK_TRIES: u32 = 15;
 pub const SESSION_LOCK_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
 
@@ -70,6 +71,7 @@ pub struct Factory {
     prepare: Option<Prepare>,
     memory_reserve: u64,
     poll: SignedDuration,
+    idle: SignedDuration,
     commands: Vec<OwnCommand>,
     scheduled: Vec<Scheduled>,
     probes: Vec<tracker::Probe>,
@@ -115,6 +117,7 @@ impl Factory {
             prepare: None,
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             poll: lane::DEFAULT_POLL,
+            idle: DEFAULT_IDLE,
             commands: Vec::new(),
             scheduled: Vec::new(),
             probes: Vec::new(),
@@ -404,6 +407,16 @@ impl Factory {
             crate::cli::MIN_ROOM_POLL
         );
         self.poll = poll;
+        self
+    }
+
+    pub fn looks_for_work_every(mut self, idle: SignedDuration) -> Factory {
+        assert!(
+            idle >= crate::cli::MIN_ROOM_POLL,
+            "{idle:#} is less than {:#}, the least looks_for_work_every takes: every idle lane and lander reads the store at each look",
+            crate::cli::MIN_ROOM_POLL
+        );
+        self.idle = idle;
         self
     }
 
@@ -892,7 +905,7 @@ impl Factory {
                     return Ok(ExitCode::SUCCESS);
                 }
                 if settled.is_empty() && !ran_scheduled {
-                    clock.sleep(args.idle);
+                    clock.sleep(args.idle.unwrap_or(self.idle));
                 }
             }
         };
@@ -1387,7 +1400,7 @@ impl Factory {
                     if args.until_empty && of.is_quiet(setup.store, clock.now())? {
                         return Ok(ExitCode::SUCCESS);
                     }
-                    clock.sleep(args.idle);
+                    clock.sleep(args.idle.unwrap_or(self.idle));
                 }
             }
         };
@@ -2065,6 +2078,17 @@ mod tests {
             assert!(why.contains("is less than 100ms"), "{why}");
         }
         assert_eq!(refused(crate::cli::MIN_ROOM_POLL), None);
+    }
+
+    #[test]
+    fn a_factory_may_not_look_for_work_more_than_ten_times_a_second() {
+        let looks_every = |ms| {
+            std::panic::catch_unwind(|| {
+                Factory::new("f").looks_for_work_every(jiff::SignedDuration::from_millis(ms))
+            })
+        };
+        assert!(looks_every(99).is_err());
+        assert!(looks_every(100).is_ok());
     }
 
     #[test]
