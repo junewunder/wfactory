@@ -29,6 +29,7 @@ Each wake item is one *incident*. Get the evidence, act, then verify the effect 
   - Lanes idle while approved work sits untaken, or stale rows padding the count, are a fault. Find why: a missing label, a prerequisite that never resolves, a closed issue still queued.
   - Lanes are for queued issues, not idle cores. Add lanes only while takeable work waits unclaimed, and remove them when a machine runs out (`resize RUN FROM TO`).
 - **Resources.** A low disk and a lane waiting long for room wake you as standing faults. A job's memory claim comes from a measured peak, not a guess. Low disk is yours to fix: `status --disk` measures what takes the space. Delete build directories no running job uses.
+- **A refused sign-in.** Its fault gives the command to run. Only the owner can sign in, so tell them at once. Requeue nothing: the lanes keep their units and try again by themselves.
 - **The run ended.** Go to step 5.
 
 ## Authority

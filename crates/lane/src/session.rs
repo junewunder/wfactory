@@ -15,7 +15,10 @@ use crate::tools::{
     ASK_OWNER_TOOL, JOB_TOOL, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, START_JOB_TOOL,
     SUBMIT_TOOL, served_name,
 };
-use crate::usage::{RateLimits, SessionRan, Unserved, take_limit_hit, take_outage, take_served};
+use crate::usage::{
+    RateLimits, SessionRan, Unserved, take_limit_hit, take_outage, take_served,
+    take_sign_in_refused,
+};
 use crate::wait::{Launch, Waited, Watch, ended_in_words};
 use crate::work::SessionJobTag;
 use crate::workspace::Workspace;
@@ -467,12 +470,15 @@ pub struct Transcript {
     pub rate_limits: RateLimits,
     pub limit_ended: Option<String>,
     pub outage_ended: Option<String>,
+    pub sign_in_refused: Option<String>,
 }
 
 impl Transcript {
     fn unserved(&self) -> Option<Unserved> {
-        let limit = self.limit_ended.clone().map(Unserved::Limit);
-        limit.or_else(|| self.outage_ended.clone().map(Unserved::Outage))
+        let sign_in = self.sign_in_refused.clone().map(Unserved::SignIn);
+        sign_in
+            .or_else(|| self.limit_ended.clone().map(Unserved::Limit))
+            .or_else(|| self.outage_ended.clone().map(Unserved::Outage))
     }
 }
 
@@ -545,6 +551,13 @@ pub trait Worker {
         Ok(())
     }
     fn plan(&self) -> Option<crate::Plan> {
+        None
+    }
+    fn sign_in(
+        &self,
+        _dir: &Path,
+        _lanes_env: &BTreeMap<String, String>,
+    ) -> Option<crate::WorkerSignIn> {
         None
     }
     fn provider(&self) -> &str {
@@ -1054,6 +1067,7 @@ impl<'a> Cx<'a> {
         self.keep_in_usage_file(plan, |path| match unserved {
             Unserved::Limit(words) => take_limit_hit(path, words, ran.ended_at, now),
             Unserved::Outage(words) => take_outage(path, words, ran, now),
+            Unserved::SignIn(words) => take_sign_in_refused(path, words, ran, now),
         });
         if self.fence != crate::Fence::Claim {
             return Ok(());

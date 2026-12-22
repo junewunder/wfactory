@@ -205,6 +205,7 @@ pub enum Cause {
     AnotherBuild,
     ProviderLimit,
     ProviderUnreachable,
+    ProviderSignIn,
     StopTime,
     Disk,
     Network,
@@ -225,6 +226,7 @@ impl Cause {
             | Cause::GithubRateLimit
             | Cause::AnotherBuild
             | Cause::ProviderLimit
+            | Cause::ProviderSignIn
             | Cause::Disk
             | Cause::Network => true,
             Cause::ProviderUnreachable
@@ -248,6 +250,7 @@ impl Display for Cause {
             Cause::AnotherBuild => "another build",
             Cause::ProviderLimit => "provider limit",
             Cause::ProviderUnreachable => "provider unreachable",
+            Cause::ProviderSignIn => "provider sign-in",
             Cause::StopTime => "stop time",
             Cause::Disk => "disk",
             Cause::Network => "network",

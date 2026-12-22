@@ -374,6 +374,8 @@ pub struct UpLine {
     pub no_stack_lander: bool,
     pub settings: Vec<SettingChange>,
     pub in_flight: Vec<Preview>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sign_ins: Vec<SignInLine>,
     #[serde(skip)]
     pub now: Timestamp,
 }
@@ -393,6 +395,8 @@ pub struct InFlightLine {
     pub cannot_tell: usize,
     pub in_flight: Vec<Preview>,
     pub lingering: Lingering,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sign_ins: Vec<SignInLine>,
     #[serde(skip)]
     pub now: Timestamp,
 }
@@ -443,7 +447,13 @@ impl InFlight {
             .count()
     }
 
-    pub fn line(self, build: os::Build, lingering: Lingering, now: Timestamp) -> InFlightLine {
+    pub fn line(
+        self,
+        build: os::Build,
+        lingering: Lingering,
+        sign_ins: Vec<SignInLine>,
+        now: Timestamp,
+    ) -> InFlightLine {
         InFlightLine {
             moves: self.moves(&build),
             hands_back: self.hands_back(),
@@ -458,6 +468,7 @@ impl InFlight {
             settings: self.settings,
             in_flight: self.units,
             lingering,
+            sign_ins,
             now,
         }
     }
@@ -522,6 +533,66 @@ pub fn missing_github_sign_in(host: &str) -> String {
     )
 }
 
+pub const SIGN_IN_WARNED_AHEAD: SignedDuration = SignedDuration::from_hours(7 * 24);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SignInLine {
+    pub provider: lane::Plan,
+    pub signed_in: bool,
+    pub ends_at: Option<Timestamp>,
+    pub says: String,
+}
+
+impl SignInLine {
+    pub fn of(
+        provider: lane::Plan,
+        sign_in: lane::WorkerSignIn,
+        stop: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Option<SignInLine> {
+        let name = provider.name();
+        let found = if sign_in.signed_in {
+            let ends_at = sign_in.ends_at?;
+            let week = now
+                .saturating_add(SIGN_IN_WARNED_AHEAD)
+                .unwrap_or(Timestamp::MAX);
+            if ends_at >= stop.unwrap_or(week) {
+                return None;
+            }
+            let before = match stop {
+                _ if ends_at <= now => "so its lanes may start no session",
+                Some(_) => "before the run stops",
+                None => "within a week, and the run has no stop time",
+            };
+            format!(
+                "the sign-in of {name} ends at {}, {before}",
+                local_time(ends_at)
+            )
+        } else {
+            format!("{name} is not signed in where the lanes run, so its lanes will pause")
+        };
+        Some(SignInLine {
+            provider,
+            signed_in: sign_in.signed_in,
+            ends_at: sign_in.ends_at,
+            says: format!("warning: {found}: {}", provider.how_to_sign_in()),
+        })
+    }
+}
+
+fn local_time(at: Timestamp) -> String {
+    at.to_zoned_datetime(TimeZone::system())
+        .strftime("%Y-%m-%d %H:%M %Z")
+        .to_string()
+}
+
+fn sign_in_lines(sign_ins: &[SignInLine]) -> String {
+    sign_ins
+        .iter()
+        .map(|line| format!("\n{}", line.says))
+        .collect()
+}
+
 pub const PREVIEW_FAILED: &str = "up could not replay the units in flight to say which this wf build would hand back, so it moved nothing; run up again with --hand-back to move without knowing";
 
 impl Render for InFlightLine {
@@ -567,6 +638,7 @@ impl Render for InFlightLine {
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
         }
+        text.push_str(&sign_in_lines(&self.sign_ins));
         text
     }
 }
@@ -655,6 +727,7 @@ impl Render for UpLine {
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
         }
+        text.push_str(&sign_in_lines(&self.sign_ins));
         text
     }
 }
@@ -676,12 +749,7 @@ pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
         None => lanes,
     };
     let until = match run.until {
-        Some(until) => format!(
-            "until {}",
-            until
-                .to_zoned_datetime(TimeZone::system())
-                .strftime("%Y-%m-%d %H:%M %Z")
-        ),
+        Some(until) => format!("until {}", local_time(until)),
         None => String::from("until down"),
     };
     let only = if run.only.is_empty() {
@@ -942,7 +1010,7 @@ mod tests {
                 }),
             ],
         }
-        .line(os::Build::of(b"next"), os::Lingering::On, now);
+        .line(os::Build::of(b"next"), os::Lingering::On, Vec::new(), now);
         assert_eq!(line.hands_back, 1);
         let text = line.human();
         let lines: Vec<&str> = text.lines().collect();

@@ -78,8 +78,8 @@ pub use crate::lane_waits::{
 pub use crate::left_running::LeftRunning;
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, NotAsOf,
-    SETTLED_AFTER, Tier, broken_branch, failing_checks, landed_since, last_run_start, news,
-    news_up_to, run_start_as_of,
+    SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks, landed_since,
+    last_run_start, news, news_up_to, run_start_as_of,
 };
 pub use crate::outside::Outside;
 pub use crate::probes::{

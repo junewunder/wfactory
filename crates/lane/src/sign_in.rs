@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use jiff::Timestamp;
+
 use crate::git::{Git, ToolError, ran_with_limit};
 use crate::pull_request::Gh;
 
@@ -15,6 +17,12 @@ pub const SIGN_IN_ENV: [&str; 6] = [
     "GH_CONFIG_DIR",
     "XDG_CONFIG_HOME",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerSignIn {
+    pub signed_in: bool,
+    pub ends_at: Option<Timestamp>,
+}
 
 impl Gh {
     pub fn holds_sign_in(
