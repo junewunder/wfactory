@@ -6,7 +6,7 @@ use jiff::SignedDuration;
 use machines::job;
 use machines::unit::State;
 use strum::IntoEnumIterator;
-use tracker::{LabelChange, On, QuestionOption, QuestionRef};
+use tracker::{Acting, LabelChange, OWNER_ACTOR, On, OwnerAction, QuestionOption, QuestionRef};
 
 use crate::logging::Verbosity;
 
@@ -38,6 +38,31 @@ pub struct FactoryCli {
     pub global: Global,
     #[command(subcommand)]
     pub command: FactoryCommand,
+}
+
+impl Cli {
+    pub fn acting(&self) -> anyhow::Result<Acting> {
+        self.global.acting(self.command.owner_act())
+    }
+}
+
+impl FactoryCli {
+    pub fn acting(&self) -> anyhow::Result<Acting> {
+        self.global.acting(self.command.owner_act())
+    }
+}
+
+impl FactoryCommand {
+    pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
+        let (action, note) = match self {
+            FactoryCommand::Up(args) => (OwnerAction::Up, &args.note),
+            FactoryCommand::Resize { note, .. } => (OwnerAction::Resize, note),
+            FactoryCommand::Down(args) => (OwnerAction::Down, &args.note),
+            FactoryCommand::Wf(command) => return command.owner_act(),
+            _ => return None,
+        };
+        Some(OwnerAct { action, note })
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -80,7 +105,13 @@ pub enum FactoryCommand {
     #[command(
         about = "Change only the number of lanes in a running factory. Removed lanes finish their work. Supply the run id and current count from status"
     )]
-    Resize { run: i64, from: u32, to: u32 },
+    Resize {
+        run: i64,
+        from: u32,
+        to: u32,
+        #[arg(long, default_value = "", help = "Why the number of lanes changes")]
+        note: String,
+    },
     #[command(
         about = "Stop the run: lanes stop claiming now, and sessions still running and units still waiting get the grace period",
         after_help = "Sets the run's stop time to now. With --now, sessions still running are stopped at once, their work kept on the unit's branch and their attempt not counted. The keeper closes the run once no lane or lander is left, and news then says what the run left."
@@ -88,7 +119,7 @@ pub enum FactoryCommand {
     Down(DownArgs),
     #[command(
         about = "Show how the factory is doing: what waits on the owner, whether the branch is broken, what runs, what waits and on what, and what landed",
-        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck, the cause and how many times in a row it stuck for it, every requeue and note since the first of those, and every unit waiting on it up to the top, those stuck for one machine-wide cause under their incident; free disk space at the state directory, listed under \"waits on the owner\" when less than the smaller of 10% and 20 GiB is free; standing faults with a stable key, when each began and why; the commit since which the branch is broken and the checks that fail there; the open run, each lane with the unit and step it is on and since when, the lander and the owner's sessions; how much work is takeable under the labels the run takes for how many running lanes that still claim, and when it runs out at the rate lanes claimed over the last six hours of the run, unless a lane takes from a tracker of its own; queued units waiting on a need, units whose session waits and on what, each lane waiting for disk space, memory or a slot to start a job and since when, and each lane paused for its provider's usage or outage, why and until when; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWhile GitHub refuses gh calls for its rate limit, a line near the top says since when, GitHub's words and until when no gh call is made. Every factory on the machine shares that wait in one file, ~/.local/state/wf/github.json (WF_GITHUB_FILE sets another): the first refusal waits a minute, each refusal that follows doubles the wait up to 8 minutes, and a spent hourly limit is waited out to its reset. A lane that takes GitHub issues, and a probe of a pull request, skip their calls until then; a call a unit's program makes waits where it is, up to 15 minutes, and an attempt that still ended on the rate limit does not count.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, github while GitHub refuses, needs_the_owner, disk, faults, broken_branch, run, lanes, lander, owner_sessions, waits, landed and counts."
+        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck, the cause and how many times in a row it stuck for it, every requeue and note since the first of those, and every unit waiting on it up to the top, those stuck for one machine-wide cause under their incident; free disk space at the state directory, listed under \"waits on the owner\" when less than the smaller of 10% and 20 GiB is free; standing faults with a stable key, when each began and why; the commit since which the branch is broken and the checks that fail there; the open run, each lane with the unit and step it is on and since when, the lander and the owner's sessions; how much work is takeable under the labels the run takes for how many running lanes that still claim, and when it runs out at the rate lanes claimed over the last six hours of the run, unless a lane takes from a tracker of its own; queued units waiting on a need, units whose session waits and on what, each lane waiting for disk space, memory or a slot to start a job and since when, and each lane paused for its provider's usage or outage, why and until when, with the unit it holds or that it claims nothing, grouped by provider when the factory uses more than one, with a provider no lane waits for shown as free; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWhile GitHub refuses gh calls for its rate limit, a line near the top says since when, GitHub's words and until when no gh call is made. Every factory on the machine shares that wait in one file, ~/.local/state/wf/github.json (WF_GITHUB_FILE sets another): the first refusal waits a minute, each refusal that follows doubles the wait up to 8 minutes, and a spent hourly limit is waited out to its reset. A lane that takes GitHub issues, and a probe of a pull request, skip their calls until then; a call a unit's program makes waits where it is, up to 15 minutes, and an attempt that still ended on the rate limit does not count.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, github while GitHub refuses, needs_the_owner, disk, faults, broken_branch, run, lanes, lander, owner_sessions, waits, landed and counts."
     )]
     Status(StatusArgs),
     #[command(
@@ -174,6 +205,8 @@ pub struct UpArgs {
         help = "Keep the factory's stack lander with this run, which lands the finished pull requests of every machine: give it to one machine's run only, as a second would gate the same work again and land nothing ungated. A new run keeps none unless told; an open run keeps its answer, and =false hands the job to another machine once the gate running now is through"
     )]
     pub stack_lander: Option<bool>,
+    #[arg(long, default_value = "", help = "Why the run starts or changes")]
+    pub note: String,
 }
 
 #[derive(Debug, Args)]
@@ -202,6 +235,8 @@ pub struct DownArgs {
         help = "Skip the grace period: stop sessions still running at once"
     )]
     pub now: bool,
+    #[arg(long, default_value = "", help = "Why the run stops")]
+    pub note: String,
 }
 
 #[derive(Debug, Args)]
@@ -339,9 +374,38 @@ pub struct Global {
         help = "Log only warnings and errors to stderr"
     )]
     pub quiet: bool,
+    #[arg(
+        long,
+        global = true,
+        value_name = "NAME",
+        default_value = OWNER_ACTOR,
+        help = "Who runs an owner's command: the log names them, and anyone but owner must say why with --note"
+    )]
+    pub by: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnerAct<'a> {
+    pub action: OwnerAction,
+    pub note: &'a str,
 }
 
 impl Global {
+    pub fn acting(&self, act: Option<OwnerAct<'_>>) -> anyhow::Result<Acting> {
+        match act {
+            Some(act) => Ok(Acting::new(&self.by, act.note)?),
+            None if self.by == OWNER_ACTOR => Ok(Acting::default()),
+            None => anyhow::bail!(
+                "this command does not record who runs it, so it takes no --by {}: run it without --by, which is for {}",
+                self.by,
+                OwnerAction::iter()
+                    .map(|action| action.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+
     pub fn verbosity(&self) -> Verbosity {
         Verbosity {
             verbose: self.verbose,
@@ -441,6 +505,13 @@ pub enum Command {
 }
 
 impl Command {
+    pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
+        match self {
+            Command::Tracker(tracker) => tracker.owner_act(),
+            _ => None,
+        }
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Command::Tracker(tracker) => tracker.name(),
@@ -578,6 +649,8 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(allow_negative_numbers = true, help = "The new priority")]
         priority: i64,
+        #[arg(long, default_value = "", help = "Why it moves in the queue")]
+        note: String,
     },
     #[command(
         about = "Hold a unit back until another unit is done, a question is resolved, a probe says met or a time passes",
@@ -775,6 +848,21 @@ pub enum TrackerCommand {
 }
 
 impl TrackerCommand {
+    pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
+        let (action, note) = match self {
+            TrackerCommand::Requeue { note, .. } => (OwnerAction::Requeue, note),
+            TrackerCommand::Park { note, .. } => (OwnerAction::Park, note),
+            TrackerCommand::Unpark { note, .. } => (OwnerAction::Unpark, note),
+            TrackerCommand::Recall { note, .. } => (OwnerAction::Recall, note),
+            TrackerCommand::Drop { note, .. } => (OwnerAction::Drop, note),
+            TrackerCommand::Prioritize { note, .. } => (OwnerAction::Prioritize, note),
+            TrackerCommand::Answer { note, .. } => (OwnerAction::Answer, note),
+            TrackerCommand::Withdraw { note, .. } => (OwnerAction::Withdraw, note),
+            _ => return None,
+        };
+        Some(OwnerAct { action, note })
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             TrackerCommand::Add { .. } => "tracker add",

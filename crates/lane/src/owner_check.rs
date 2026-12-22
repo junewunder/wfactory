@@ -1,0 +1,392 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use jiff::{SignedDuration, Timestamp};
+use jobs::{JobId, NoRoom};
+
+use crate::Error;
+use crate::check::{Judged, RunCheck, verdict_of};
+use crate::command::Run;
+use crate::owner::OwnerScope;
+use crate::session_jobs::{JobNow, follow_job};
+use crate::tools::{
+    Budget, CheckRunner, RESTARTED, RunAsk, SESSION_ACTOR, Unanswered, ended_job, tree_as_it_stands,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierPass {
+    pub job: JobId,
+    pub at: Timestamp,
+    pub output: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct PassedOn {
+    command: Vec<String>,
+    tree: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unreported {
+    offered: usize,
+    started_on: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnerChecks {
+    unreported: BTreeMap<JobId, Unreported>,
+    passes: BTreeMap<PassedOn, EarlierPass>,
+}
+
+impl OwnerChecks {
+    pub fn new() -> OwnerChecks {
+        OwnerChecks::default()
+    }
+
+    fn unreported_run_of(&self, offered: usize) -> Option<JobId> {
+        self.unreported
+            .iter()
+            .find(|(_, run)| run.offered == offered)
+            .map(|(job, _)| *job)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassReuse {
+    WhileFilesStay,
+    FilesChanged,
+    FilesUnknown,
+}
+
+impl PassReuse {
+    fn in_words(self) -> &'static str {
+        match self {
+            PassReuse::WhileFilesStay => {
+                " While the files stay as they are, run_check answers with this pass and starts nothing."
+            }
+            PassReuse::FilesChanged => {
+                " This pass is not reused: the files changed while it ran, counting untracked ones git does not ignore. Call run_check again to check them as they are now."
+            }
+            PassReuse::FilesUnknown => {
+                " This pass is not reused: which files it ran on could not be read."
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnerCheckRun {
+    AlreadyPassed {
+        check: String,
+        earlier: EarlierPass,
+    },
+    Ended {
+        check: String,
+        job: JobId,
+        judged: Judged,
+        ran: SignedDuration,
+        output: PathBuf,
+        output_tail: String,
+        reuse: Option<PassReuse>,
+    },
+    Running {
+        check: String,
+        job: JobId,
+        since: Timestamp,
+        ran: SignedDuration,
+        time_limit: SignedDuration,
+        output: PathBuf,
+        output_tail: String,
+    },
+    WaitingForRoom {
+        check: String,
+        no_room: Box<NoRoom>,
+    },
+}
+
+fn whole_seconds(duration: SignedDuration) -> SignedDuration {
+    SignedDuration::from_secs(duration.as_secs())
+}
+
+impl OwnerCheckRun {
+    pub fn in_words(&self) -> String {
+        match self {
+            OwnerCheckRun::AlreadyPassed { check, earlier } => format!(
+                "the check {check} was not run: it already passed on exactly these files, as job {} at {}. Its full output is in {}. To run it on these files anyway, call run_check with restart.",
+                earlier.job,
+                earlier.at,
+                earlier.output.display()
+            ),
+            OwnerCheckRun::Ended {
+                check,
+                job,
+                judged,
+                ran,
+                output,
+                output_tail,
+                reuse,
+            } => {
+                let verdict = match judged {
+                    Judged::Pass => String::from("passed"),
+                    Judged::Fail { why, .. } => format!("failed: {why}"),
+                    Judged::NoVerdict { why } => format!("gave no verdict: {why}"),
+                };
+                format!(
+                    "the check {check} {verdict}. It ran {:#}.{} Full output for job {job} is in {}.\n{output_tail}",
+                    whole_seconds(*ran),
+                    reuse.map_or("", PassReuse::in_words),
+                    output.display()
+                )
+            }
+            OwnerCheckRun::Running {
+                check,
+                job,
+                since,
+                ran,
+                time_limit,
+                output,
+                output_tail,
+            } => format!(
+                "the check {check} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}, or when this session ends. Call run_check with the same check to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. Its output so far ends:\n{output_tail}",
+                whole_seconds(*ran),
+                output.display()
+            ),
+            OwnerCheckRun::WaitingForRoom { check, no_room } => format!(
+                "the check {check} has not started: it waits for memory, {no_room}. Call run_check with the same check to try again."
+            ),
+        }
+    }
+
+    pub fn verdict(&self) -> &'static str {
+        match self {
+            OwnerCheckRun::AlreadyPassed { .. } => "already_passed",
+            OwnerCheckRun::Ended { judged, .. } => match judged {
+                Judged::Pass => "pass",
+                Judged::Fail { .. } => "fail",
+                Judged::NoVerdict { .. } => "no_verdict",
+            },
+            OwnerCheckRun::Running { .. } => "running",
+            OwnerCheckRun::WaitingForRoom { .. } => "waiting_for_room",
+        }
+    }
+
+    pub fn job(&self) -> Option<JobId> {
+        match self {
+            OwnerCheckRun::AlreadyPassed { earlier, .. } => Some(earlier.job),
+            OwnerCheckRun::Ended { job, .. } | OwnerCheckRun::Running { job, .. } => Some(*job),
+            OwnerCheckRun::WaitingForRoom { .. } => None,
+        }
+    }
+}
+
+struct Asked<'a> {
+    check: &'a RunCheck,
+    offered: usize,
+    budget: Budget,
+}
+
+impl OwnerScope {
+    pub fn check_names(&self) -> Vec<&str> {
+        self.may_run
+            .iter()
+            .map(|check| check.name.as_str())
+            .collect()
+    }
+
+    pub fn run_check(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        ask: &RunAsk,
+        checks: &mut OwnerChecks,
+        unanswered: &mut Unanswered,
+    ) -> Result<OwnerCheckRun, Error> {
+        let Some((index, check)) = self
+            .may_run
+            .iter()
+            .enumerate()
+            .find(|(_, check)| check.name == ask.check)
+        else {
+            return Err(Error::NotMayRun {
+                name: ask.check.clone(),
+                names: self.check_names().join(", "),
+            });
+        };
+        let span = tracing::info_span!(
+            "owner_check",
+            owner_session = self.server,
+            check = check.name
+        );
+        let _entered = span.enter();
+        let asked = Asked {
+            check,
+            offered: self.offer_of_check(index),
+            budget: Budget::start(runner.clock, ask.wait),
+        };
+        let answer = self.answer_check(runner, &asked, ask.restart, checks, unanswered)?;
+        tracing::info!(
+            name: "check.tried_by_owner_session",
+            owner_session = self.server,
+            check = check.name,
+            job = answer.job().map(|job| job.0),
+            verdict = answer.verdict(),
+            "check.tried_by_owner_session"
+        );
+        Ok(answer)
+    }
+
+    fn answer_check(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        asked: &Asked<'_>,
+        restart: bool,
+        checks: &mut OwnerChecks,
+        unanswered: &mut Unanswered,
+    ) -> Result<OwnerCheckRun, Error> {
+        let check = asked.check;
+        let run = Run::from(check);
+        let earlier = self.earlier_runs(runner, asked.offered, &run)?;
+        let unreported = checks.unreported_run_of(asked.offered);
+        if restart {
+            if let Some(job) = earlier.live {
+                let now = runner.clock.now();
+                runner.jobs().stop(job, SESSION_ACTOR, RESTARTED, now)?;
+            }
+            for job in [earlier.live, unreported].into_iter().flatten() {
+                checks.unreported.remove(&job);
+                unanswered.ran.remove(&job);
+            }
+        } else if let Some(job) = unreported.or(earlier.live) {
+            return self.follow_check(runner, asked, job, checks, unanswered);
+        }
+        let started_on = self.checkout_tree(asked.offered);
+        if let Some(tree) = &started_on {
+            let on = PassedOn {
+                command: check.command.clone(),
+                tree: tree.clone(),
+            };
+            if restart {
+                checks.passes.remove(&on);
+            } else if let Some(earlier) = checks.passes.get(&on) {
+                return Ok(OwnerCheckRun::AlreadyPassed {
+                    check: check.name.clone(),
+                    earlier: earlier.clone(),
+                });
+            }
+        }
+        let nth = earlier.last_run + 1;
+        match self.begin(runner, asked.offered, &run, nth, asked.budget)? {
+            Ok(job) => {
+                checks.unreported.insert(
+                    job.id,
+                    Unreported {
+                        offered: asked.offered,
+                        started_on,
+                    },
+                );
+                self.follow_check(runner, asked, job.id, checks, unanswered)
+            }
+            Err(no_room) => Ok(OwnerCheckRun::WaitingForRoom {
+                check: check.name.clone(),
+                no_room,
+            }),
+        }
+    }
+
+    fn follow_check(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        asked: &Asked<'_>,
+        id: JobId,
+        checks: &mut OwnerChecks,
+        unanswered: &mut Unanswered,
+    ) -> Result<OwnerCheckRun, Error> {
+        let check = asked.check;
+        let run = Run::from(check);
+        let (ran, output_tail) = match follow_job(runner, &run, id, asked.budget, unanswered)? {
+            JobNow::Ended { ran, output_tail } => (ran, output_tail),
+            JobNow::Running {
+                name,
+                job,
+                since,
+                ran,
+                time_limit,
+                output,
+                output_tail,
+            } => {
+                checks.unreported.entry(id).or_insert(Unreported {
+                    offered: asked.offered,
+                    started_on: None,
+                });
+                return Ok(OwnerCheckRun::Running {
+                    check: name,
+                    job,
+                    since,
+                    ran,
+                    time_limit,
+                    output,
+                    output_tail,
+                });
+            }
+        };
+        let job = jobs::load_job(runner.store.sql()?, id)?;
+        let (ending, stopped_past_limit) = ended_job(&job, runner.store)?;
+        let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
+        unanswered.ran.remove(&id);
+        let started_on = checks
+            .unreported
+            .remove(&id)
+            .and_then(|run| run.started_on)
+            .map(|tree| PassedOn {
+                command: check.command.clone(),
+                tree,
+            });
+        let reuse = match (&judged, started_on) {
+            (Judged::Pass, Some(on)) => Some(match self.checkout_tree(asked.offered) {
+                Some(tree) if on.tree == tree => {
+                    checks.passes.insert(
+                        on,
+                        EarlierPass {
+                            job: id,
+                            at: job.ended_at.unwrap_or_else(|| runner.clock.now()),
+                            output: ran.output.clone(),
+                        },
+                    );
+                    PassReuse::WhileFilesStay
+                }
+                Some(_) => PassReuse::FilesChanged,
+                None => PassReuse::FilesUnknown,
+            }),
+            (Judged::Pass, None) => Some(PassReuse::FilesUnknown),
+            (Judged::Fail { .. }, Some(on)) => {
+                checks.passes.remove(&on);
+                None
+            }
+            (Judged::Fail { .. }, None) | (Judged::NoVerdict { .. }, _) => None,
+        };
+        Ok(OwnerCheckRun::Ended {
+            check: check.name.clone(),
+            job: id,
+            judged,
+            ran: SignedDuration::from_millis(ran.ms),
+            output: ran.output,
+            output_tail,
+            reuse,
+        })
+    }
+
+    fn checkout_tree(&self, offered: usize) -> Option<String> {
+        match tree_as_it_stands(&self.checkout, &format!("{}-{offered}", self.server)) {
+            Ok(tree) => Some(tree),
+            Err(error) => {
+                tracing::warn!(
+                    name: "check.checkout_tree_unread",
+                    owner_session = self.server,
+                    checkout = %self.checkout.display(),
+                    why = %error,
+                    "check.checkout_tree_unread"
+                );
+                None
+            }
+        }
+    }
+}

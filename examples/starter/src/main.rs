@@ -1,0 +1,63 @@
+use std::path::Path;
+use std::process::{Command, ExitCode};
+
+use wf::{Checkout, Factory, Run, SessionTool, SignedDuration, ToolFn, Value, json};
+
+const GROUND_RULES: &str = "Call where_work_stands before the first edit, so the work builds on what is already under way.";
+
+fn main() -> ExitCode {
+    Factory::new("starter")
+        .built_from("examples/starter/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .ground_rules(GROUND_RULES)
+        .tool(SessionTool {
+            name: String::from("where_work_stands"),
+            description: String::from(
+                "Show this checkout's branch and uncommitted files, and every work tree of the repository with the branch it is on",
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            call: ToolFn::Anywhere(where_work_stands),
+        })
+        .owner_job(Run {
+            name: String::from("verify_objects"),
+            command: ["git", "fsck", "--full", "--no-progress"]
+                .map(String::from)
+                .to_vec(),
+            time_limit: SignedDuration::from_mins(30),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        })
+        .main()
+}
+
+fn where_work_stands(checkout: &Checkout<'_>, _: &Value) -> Result<String, String> {
+    let status = git(
+        checkout.root,
+        &["--no-optional-locks", "status", "--short", "--branch"],
+    )?;
+    let work_trees = git(checkout.root, &["worktree", "list"])?;
+    Ok(format!(
+        "This checkout, {}:\n{status}\nEvery work tree:\n{work_trees}",
+        checkout.root.display()
+    ))
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let asked = args.join(" ");
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|error| format!("cannot run git {asked}: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {asked} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}

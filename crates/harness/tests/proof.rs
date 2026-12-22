@@ -149,6 +149,22 @@ fn an_unknown_revision_a_dirty_tree_and_a_state_that_cannot_open_give_no_verdict
 }
 
 #[test]
+fn a_run_told_who_acts_for_the_owner_is_refused_with_no_verdict() {
+    let candidate = Candidate::new();
+    let refused = wfactory()
+        .args(["--by", "overseer", "proof", "with-base", "--base", "base"])
+        .args(["--path", "named", "--", "echo", "ran"])
+        .current_dir(candidate.repo())
+        .env("WF_STATE_DIR", candidate.dir.path().join("state"))
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(NO_VERDICT), "{refused:?}");
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("takes no --by overseer"));
+    candidate.assert_put_back();
+}
+
+#[test]
 fn a_run_told_to_stop_ends_its_command_and_puts_the_tree_back() {
     let candidate = Candidate::new();
     let started = candidate.dir.path().join("started");

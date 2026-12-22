@@ -10,10 +10,9 @@ use tracker::{On, Stands, UnitId, Woke};
 
 use crate::clock::{Clock, Stopwatch};
 use crate::command::{HowItRan, Ran, Run};
-use crate::session_build::SessionBuildTag;
 use crate::session_jobs::may_start_limits_of;
 use crate::tools::past_its_limit;
-use crate::work::{CheckRunTag, SessionJobTag, StepTag};
+use crate::work::{SessionJobTag, StepTag, attempt_of_job};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Fence, LANE_ACTOR, Stop, Watched};
 
@@ -284,14 +283,7 @@ pub(crate) fn jobs_of_attempt(
         .collect::<Result<_, _>>()?;
     Ok(live
         .into_iter()
-        .filter(|(_, tag)| {
-            StepTag::parse(tag)
-                .map(|step| (step.unit, step.attempt))
-                .or_else(|| CheckRunTag::parse(tag).map(|run| (run.unit, run.attempt)))
-                .or_else(|| SessionJobTag::parse(tag).map(|job| (job.unit, job.attempt)))
-                .or_else(|| SessionBuildTag::parse(tag).map(|built| (built.unit, built.attempt)))
-                == Some((unit, attempt))
-        })
+        .filter(|(_, tag)| attempt_of_job(tag) == Some((unit, attempt)))
         .map(|(id, _)| JobId(id))
         .collect())
 }

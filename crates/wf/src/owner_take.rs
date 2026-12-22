@@ -1,11 +1,12 @@
+use std::fmt::{self, Display};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    ByKey, DEFAULT_CHECK_WAIT, Gh, Handing, Handover, LaneKind, MAX_CHECK_WAIT, Prompted, Repo,
-    SessionScope, Submitted, Submitter, TAKE_TOOL,
+    ByKey, DEFAULT_CHECK_WAIT, Gh, Handing, Handover, LaneKind, MAX_CHECK_WAIT, Pause, Plan,
+    Prompted, Repo, SessionScope, Settings, Submitted, Submitter, TAKE_TOOL,
 };
 use machines::unit::Event;
 use serde::Deserialize;
@@ -32,6 +33,18 @@ pub struct Taking {
     pub repo: Repo,
     pub git_limit: std::time::Duration,
     pub gh: Gh,
+    pub held_while_paused: Option<LanesPlan>,
+}
+
+pub struct LanesPlan {
+    pub plan: Plan,
+    pub settings: Settings,
+}
+
+impl LanesPlan {
+    fn pause(&self, now: Timestamp) -> Option<Pause> {
+        self.plan.pause(&self.settings, now)
+    }
 }
 
 #[derive(Deserialize)]
@@ -77,6 +90,15 @@ impl Named {
         match self {
             Named::Id(id) => *id == claim.unit.id,
             Named::Key(key) => claim.unit.key.as_deref() == Some(key.as_str()),
+        }
+    }
+}
+
+impl Display for Named {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Named::Id(id) => write!(f, "{id}"),
+            Named::Key(key) => f.write_str(key),
         }
     }
 }
@@ -365,6 +387,22 @@ impl Server<'_> {
         let holder = taking.holder.clone().unwrap_or_default();
         let lease = taking.lease;
         let now = self.clock.now();
+        if let Some(pause) = taking
+            .held_while_paused
+            .as_ref()
+            .and_then(|lanes| lanes.pause(now))
+        {
+            tracing::info!(
+                name: "mcp.owner_take_held",
+                asked = %named,
+                until = %pause.until,
+                why = pause.why,
+                "mcp.owner_take_held"
+            );
+            return Err(format!(
+                "unit {named} is not taken: this factory holds an owner's take while its lanes are paused for the plan's usage. {pause}. Call take again then, or sooner if a new reading leaves room"
+            ));
+        }
         jobs::Jobs::new(&mut self.store, self.os)
             .observe_all(now)
             .map_err(|error| error.to_string())?;

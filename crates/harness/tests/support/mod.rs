@@ -95,7 +95,7 @@ impl World {
         self.at("repo")
     }
 
-    fn installs(&self, program: &str, script: &str) {
+    pub fn installs(&self, program: &str, script: &str) {
         os::write_program(
             self.at("bin").join(program),
             format!("#!/bin/sh\nset -eu\n{script}\n"),

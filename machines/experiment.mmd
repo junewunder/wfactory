@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> open
+    open --> running: start
+    open --> closed: close
+    running --> closed: close
+    closed --> open: reopen
