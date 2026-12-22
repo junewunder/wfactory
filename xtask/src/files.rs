@@ -54,13 +54,25 @@ pub fn with_extension(root: &Path, extension: &str) -> anyhow::Result<Vec<PathBu
     Ok(files)
 }
 
+pub fn is_source(relative: &Path) -> bool {
+    let mut parts = relative.components().map(|part| part.as_os_str());
+    matches!(
+        (
+            parts.next().and_then(|top| top.to_str()),
+            parts.next(),
+            parts.next().and_then(|dir| dir.to_str())
+        ),
+        (Some("crates" | "examples"), Some(_), Some("src"))
+    )
+}
+
 #[cfg(test)]
 pub mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use super::with_extension;
+    use super::{is_source, with_extension};
 
     pub fn git(root: &Path, args: &[&str]) -> anyhow::Result<()> {
         let status = Command::new("git")
@@ -108,5 +120,13 @@ pub mod tests {
             ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn only_crate_and_example_sources_are_read() {
+        assert!(is_source(Path::new("crates/lane/src/run.rs")));
+        assert!(is_source(Path::new("examples/toy/src/lib.rs")));
+        assert!(!is_source(Path::new("crates/lane/tests/run.rs")));
+        assert!(!is_source(Path::new("xtask/src/branch_lint.rs")));
     }
 }

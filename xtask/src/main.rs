@@ -7,6 +7,7 @@ mod machine_first;
 mod machine_list;
 mod migration_lint;
 mod program_lint;
+mod state_lint;
 mod test_run;
 #[cfg(test)]
 mod workspace_members;
@@ -28,6 +29,7 @@ const STEPS: &[Step] = &[
     Step::reads("machines list", machine_list::check),
     Step::reads("comment lint", check_comments),
     Step::reads("branch name lint", check_branch_names),
+    Step::reads("state enum lint", state_lint::check),
     Step::reads("fake program lint", check_programs),
     Step::reads("store migration lint", check_migrations),
     Step::reads("docs lint", check_docs),
