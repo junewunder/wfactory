@@ -444,6 +444,10 @@ GitHub refused calls with most of the hourly budget left. Each refusal ended an 
 
 Chosen by the owner over requeueing the units: at seconds a session, a short outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from it costs an attempt, cheaper than pausing every lane. Codex without a network never fails, so five minutes of only its reconnect events count too. It tries about once a minute, so a two-minute gap means it got through. Only a session launched after the last failure's wait doubles the next, so lanes that fail together count once. An older one repeats the same wait.
 
+### A worker's missing program pauses this factory's lanes, not the machine's
+
+A program updated during a run is gone for seconds, and each launch in that time used to cost an attempt. It is now a worker that could not be served, with the same growing wait. The record is in the factory's state directory, by program, because another factory's PATH may still have it. Only a session's or review's own program counts. A check that cannot start is a fault in the factory or the work, and waiting would hide it. systemd's exit 203 with no output counts too: a file still being written can be found and yet not executed. A worker that exits so itself cannot be told apart.
+
 ### A refused sign-in is an outage that names itself
 
 A sign-in that had ended made 60 units stuck in 82 seconds. The same refusal can also pass by itself, as a proxy's 403 did after half an hour, so the lanes keep trying instead of waiting for the owner. It is known only by the CLI's `error` field together with a failed result, since a command can print the same words. Other failures leave it standing, because a lost network says nothing about the sign-in. `up` only warns of a sign-in that will end, because the owner may renew it during the run. It asks the CLI for the date, so wf never reads a credential.

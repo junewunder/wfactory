@@ -719,6 +719,7 @@ mod tests {
         for unserved in [
             Unserved::Limit(String::from("You've hit your limit")),
             Unserved::Outage(String::from("API Error: Overloaded")),
+            Unserved::ProgramMissing(String::from("claude")),
             Unserved::SignIn(String::from("Failed to authenticate")),
         ] {
             let why = unserved.to_string();

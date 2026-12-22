@@ -341,32 +341,40 @@ impl ProviderLine {
 }
 
 fn paused_on_one_provider(text: &mut String, paused: &[PausedLane]) {
-    let mut pauses: Vec<(Timestamp, &str, Vec<&str>)> = Vec::new();
-    for lane in paused.iter().filter(|lane| lane.unit.is_none()) {
+    let mut pauses: Vec<Vec<&PausedLane>> = Vec::new();
+    for lane in paused {
         match pauses
             .iter_mut()
-            .find(|(until, why, _)| *until == lane.until && *why == lane.why)
+            .find(|alike| alike[0].until == lane.until && alike[0].why == lane.why)
         {
-            Some((_, _, lanes)) => lanes.push(&lane.lane),
-            None => pauses.push((lane.until, &lane.why, vec![&lane.lane])),
+            Some(alike) => alike.push(lane),
+            None => pauses.push(vec![lane]),
         }
     }
-    for (until, why, lanes) in pauses {
-        text.push_str(&format!(
-            "  {} {} nothing until {}: {why}\n",
-            lanes.join(", "),
-            if lanes.len() == 1 { "claims" } else { "claim" },
-            clock_time(until)
-        ));
-    }
-    for lane in paused.iter().filter(|lane| lane.unit.is_some()) {
-        text.push_str(&format!(
-            "  {} {} until {}: {}\n",
-            lane.lane,
-            lane.does_not(),
-            clock_time(lane.until),
-            lane.why
-        ));
+    for alike in pauses {
+        let (until, why) = (clock_time(alike[0].until), &alike[0].why);
+        if alike.iter().all(|lane| lane.unit.is_none()) {
+            let lanes: Vec<&str> = alike.iter().map(|lane| lane.lane.as_str()).collect();
+            text.push_str(&format!(
+                "  {} {} nothing until {until}: {why}\n",
+                lanes.join(", "),
+                if lanes.len() == 1 { "claims" } else { "claim" },
+            ));
+        } else if let [lane] = alike[..] {
+            text.push_str(&format!(
+                "  {} {} until {until}: {why}\n",
+                lane.lane,
+                lane.does_not()
+            ));
+        } else {
+            text.push_str(&format!(
+                "  {} lanes wait until {until}: {why}\n",
+                alike.len()
+            ));
+            for lane in alike {
+                text.push_str(&format!("    {} {}\n", lane.lane, lane.does_not()));
+            }
+        }
     }
 }
 
