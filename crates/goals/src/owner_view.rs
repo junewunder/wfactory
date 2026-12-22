@@ -1,0 +1,309 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use machines::Machine;
+use machines::owner_view::{Event, State};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use store::{Change, Transition};
+use tracker::{FACTORY_ACTOR, OWNER_ACTOR};
+use wf::{Timestamp, UnitId, UnitState, anyhow, json};
+
+use crate::grouped::{Goal, Goals};
+use crate::listing::Listing;
+use crate::work::{Work, opened};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ViewError {
+    #[error("the text of {0} is blank: say it in words")]
+    Blank(&'static str),
+    #[error(
+        "the issue list read at {read_at} has no goal #{number}: goals list shows the ones there are, and goals refresh reads the issues again"
+    )]
+    NoSuchGoal { number: u64, read_at: Timestamp },
+    #[error("#{number} is not a goal but an issue of {goal}: give the goal's number")]
+    IssueOfAGoal { number: u64, goal: String },
+    #[error(
+        "#{number} is a goal in another repo, {url}: the owner's view is kept only for goals in this one"
+    )]
+    Elsewhere { number: u64, url: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remark {
+    pub misunderstood: String,
+    pub wanted: Option<String>,
+    pub issue: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Correction {
+    pub at: Timestamp,
+    #[serde(flatten)]
+    pub remark: Remark,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Seen {
+    pub goal: u64,
+    pub already: bool,
+    pub closed: Vec<Correction>,
+}
+
+#[derive(Debug, Default)]
+struct Recorded {
+    state: Option<State>,
+    last: i64,
+    open: Vec<Correction>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct OwnerViews {
+    by_goal: BTreeMap<u64, Recorded>,
+    done_by: BTreeMap<UnitId, i64>,
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl Remark {
+    fn checked(self) -> Result<Remark, ViewError> {
+        for (flag, text) in [
+            ("--misunderstood", Some(&self.misunderstood)),
+            ("--wanted", self.wanted.as_ref()),
+        ] {
+            if text.is_some_and(|text| text.trim().is_empty()) {
+                return Err(ViewError::Blank(flag));
+            }
+        }
+        Ok(self)
+    }
+}
+
+impl Correction {
+    pub fn words(&self) -> String {
+        let mut words = format!("misunderstood: {}", one_line(&self.remark.misunderstood));
+        if let Some(wanted) = &self.remark.wanted {
+            words.push_str(&format!("; wanted: {}", one_line(wanted)));
+        }
+        if let Some(issue) = self.remark.issue {
+            words.push_str(&format!("; issue #{issue}"));
+        }
+        format!("{words} (recorded {})", self.at)
+    }
+}
+
+impl Seen {
+    pub fn words(&self) -> String {
+        let goal = self.goal;
+        match (self.already, self.closed.len()) {
+            (true, _) => format!("Goal #{goal} was already seen, and nothing landed since"),
+            (false, 0) => format!("Goal #{goal} is seen"),
+            (false, 1) => format!("Goal #{goal} is seen, which closed 1 correction"),
+            (false, more) => format!("Goal #{goal} is seen, which closed {more} corrections"),
+        }
+    }
+}
+
+impl Recorded {
+    fn of(history: Vec<Transition>) -> Result<Recorded, store::Error> {
+        let mut recorded = Recorded::default();
+        for moved in history {
+            let corrupt = |column: &'static str, value: String| store::Error::Corrupt {
+                table: "transition",
+                id: moved.id,
+                column,
+                value,
+            };
+            let event: Event = moved
+                .event
+                .parse()
+                .map_err(|_| corrupt("event", moved.event.clone()))?;
+            let to: State = moved
+                .to
+                .parse()
+                .map_err(|_| corrupt("to_state", moved.to.clone()))?;
+            match event {
+                Event::See => recorded.open.clear(),
+                Event::Correct => recorded.open.push(Correction {
+                    at: moved.at,
+                    remark: serde_json::from_value(moved.detail.clone())
+                        .map_err(|_| corrupt("detail", moved.detail.to_string()))?,
+                }),
+                Event::Change => {}
+            }
+            recorded.state = Some(to);
+            recorded.last = moved.id;
+        }
+        Ok(recorded)
+    }
+}
+
+impl OwnerViews {
+    pub(crate) fn read(conn: &Connection) -> Result<OwnerViews, store::Error> {
+        let mut views = OwnerViews::default();
+        let goals: Vec<i64> = conn
+            .prepare("SELECT DISTINCT subject FROM transition WHERE machine = ?1")?
+            .query_map([State::NAME], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for goal in goals {
+            let recorded = Recorded::of(store::transitions(conn, State::NAME, goal)?)?;
+            views.by_goal.insert(goal.unsigned_abs(), recorded);
+        }
+        views.done_by = conn
+            .prepare(
+                "SELECT subject, max(id) FROM transition WHERE machine = ?1 AND to_state = ?2 GROUP BY subject",
+            )?
+            .query_map(
+                params![UnitState::NAME, UnitState::Done.to_string()],
+                |row| Ok((UnitId(row.get(0)?), row.get(1)?)),
+            )?
+            .collect::<Result<_, _>>()?;
+        Ok(views)
+    }
+
+    fn recorded(&self, goal: u64) -> State {
+        self.by_goal
+            .get(&goal)
+            .and_then(|recorded| recorded.state)
+            .unwrap_or(State::INITIAL)
+    }
+
+    fn changed_to(&self, goal: &Goal) -> Option<State> {
+        let last = self.by_goal.get(&goal.number)?.last;
+        goal.issues
+            .iter()
+            .flat_map(|issue| &issue.units)
+            .any(|work| {
+                self.done_by
+                    .get(&work.unit)
+                    .is_some_and(|done| *done > last)
+            })
+            .then(|| self.recorded(goal.number).on(Event::Change))
+            .flatten()
+    }
+
+    pub(crate) fn view(&self, goal: &Goal) -> State {
+        self.changed_to(goal)
+            .unwrap_or_else(|| self.recorded(goal.number))
+    }
+
+    pub(crate) fn open_corrections(&self, goal: u64) -> &[Correction] {
+        self.by_goal
+            .get(&goal)
+            .map_or(&[], |recorded| recorded.open.as_slice())
+    }
+}
+
+impl Goals {
+    fn kept_here(&self, number: u64) -> Result<&Goal, ViewError> {
+        let numbered = || self.goals.iter().filter(|goal| goal.number == number);
+        if let Some(goal) = numbered().find(|goal| !goal.elsewhere()) {
+            return Ok(goal);
+        }
+        let holds = |goal: &&Goal| goal.issues.iter().any(|issue| issue.number == number);
+        if let Some(goal) = self.goals.iter().find(holds) {
+            return Err(ViewError::IssueOfAGoal {
+                number,
+                goal: goal.name(),
+            });
+        }
+        Err(match numbered().next() {
+            Some(goal) => ViewError::Elsewhere {
+                number,
+                url: goal.url.clone(),
+            },
+            None => ViewError::NoSuchGoal {
+                number,
+                read_at: self.read_at,
+            },
+        })
+    }
+}
+
+fn moves(
+    change: &mut Change<'_>,
+    goal: u64,
+    from: State,
+    event: Event,
+    detail: wf::Value,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    let (actor, note) = match event {
+        Event::See | Event::Correct => (OWNER_ACTOR, ""),
+        Event::Change => (FACTORY_ACTOR, "a unit of the goal is done since"),
+    };
+    change.transition(i64::try_from(goal)?, from, event, actor, note, detail, now)?;
+    Ok(())
+}
+
+fn settle(change: &mut Change<'_>, goals: &Goals, now: Timestamp) -> anyhow::Result<OwnerViews> {
+    let views = OwnerViews::read(change.sql())?;
+    for goal in goals.goals.iter().filter(|goal| !goal.elsewhere()) {
+        if views.changed_to(goal).is_some() {
+            let from = views.recorded(goal.number);
+            moves(change, goal.number, from, Event::Change, json!({}), now)?;
+        }
+    }
+    Ok(OwnerViews::read(change.sql())?)
+}
+
+pub fn record_changes(state_dir: &Path, listing: &Listing, now: Timestamp) -> anyhow::Result<()> {
+    let mut store = opened(state_dir)?;
+    let goals = Goals::of(listing, &Work::of(&mut store)?);
+    let mut change = store.change()?;
+    settle(&mut change, &goals, now)?;
+    change.commit()?;
+    Ok(())
+}
+
+pub fn see(
+    state_dir: &Path,
+    listing: &Listing,
+    numbers: &BTreeSet<u64>,
+    now: Timestamp,
+) -> anyhow::Result<Vec<Seen>> {
+    let mut store = opened(state_dir)?;
+    let goals = Goals::of(listing, &Work::of(&mut store)?);
+    for number in numbers {
+        goals.kept_here(*number)?;
+    }
+    let mut change = store.change()?;
+    let views = settle(&mut change, &goals, now)?;
+    let mut seen = Vec::new();
+    for &goal in numbers {
+        let from = views.recorded(goal);
+        let already = from == State::Seen;
+        if !already {
+            moves(&mut change, goal, from, Event::See, json!({}), now)?;
+        }
+        seen.push(Seen {
+            goal,
+            already,
+            closed: views.open_corrections(goal).to_vec(),
+        });
+    }
+    change.commit()?;
+    Ok(seen)
+}
+
+pub fn correct(
+    state_dir: &Path,
+    listing: &Listing,
+    number: u64,
+    remark: Remark,
+    now: Timestamp,
+) -> anyhow::Result<Correction> {
+    let remark = remark.checked()?;
+    let mut store = opened(state_dir)?;
+    let goals = Goals::of(listing, &Work::of(&mut store)?);
+    goals.kept_here(number)?;
+    let mut change = store.change()?;
+    let views = settle(&mut change, &goals, now)?;
+    let detail = serde_json::to_value(&remark)?;
+    let from = views.recorded(number);
+    moves(&mut change, number, from, Event::Correct, detail, now)?;
+    change.commit()?;
+    Ok(Correction { at: now, remark })
+}

@@ -394,12 +394,15 @@ dependencies = [
 name = "goals"
 version = "0.1.0"
 dependencies = [
+ "machines",
  "os",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_path_to_error",
  "store",
  "tempfile",
+ "thiserror",
  "tracing",
  "tracker",
  "uuid",
