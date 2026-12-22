@@ -1007,6 +1007,7 @@ impl<'a> Cx<'a> {
             unit = self.unit.id.0,
             attempt = self.attempt,
             job = job.id.0,
+            session = pinned.as_ref().map(SessionStart::id),
             worker = ask.choice.name.as_deref().unwrap_or("default"),
             provider = worker.provider(),
             model = worker.asked_model(&ask.choice),

@@ -465,7 +465,7 @@ fn the_claimed_issue_is_gathered_with_who_wrote_each_comment_and_when() {
         .unwrap();
     assert_eq!(reviewed.len(), 1, "a gather logs one readiness review");
     let counts = ["yes", "no", "unknown"].map(|answer| reviewed[0].fields[answer].as_u64());
-    assert_eq!(counts, [Some(2), Some(6), Some(0)]);
+    assert_eq!(counts, [Some(2), Some(7), Some(0)]);
 
     let read = Assignment::from_gathered(&gathered).unwrap();
     assert_eq!(read.body_voice, Some(Voice::SomeoneElse));

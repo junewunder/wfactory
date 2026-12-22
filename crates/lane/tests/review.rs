@@ -122,6 +122,7 @@ fn a_reviews_findings_reach_the_same_session_continued_and_the_unit_lands() {
     assert!(!reviewing.contains("--outcome done"), "{reviewing}");
     let second_review = prompt_of(&starts[3]);
     assert!(second_review.contains("+hello, world"), "{second_review}");
+    assert!(second_review.contains(FINDINGS), "{second_review}");
 }
 
 #[test]
@@ -459,6 +460,221 @@ fn a_diff_too_long_for_the_prompt_is_handed_to_the_reviewer_as_a_file() {
     assert!(prompt.contains("long.txt"), "{prompt}");
     let handed = std::fs::read_to_string(workspace.path.join(".wf-gathered/review.diff")).unwrap();
     assert!(handed.contains("+a line of the long file"));
+}
+
+fn done_with(cx: &mut Cx<'_>, workspace: &lane::Workspace) -> lane::Candidate {
+    match cx.session(workspace, &ask("fix it")).unwrap() {
+        Said::Done { candidate, .. } => candidate,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn whole_change_file(workspace: &lane::Workspace) -> String {
+    std::fs::read_to_string(
+        workspace
+            .path
+            .join(lane::GATHERED_DIR)
+            .join(lane::REVIEW_DIFF),
+    )
+    .unwrap()
+}
+
+fn reviews_prompt(harness: &Harness) -> String {
+    prompt_of(claude_starts(harness).last().unwrap())
+}
+
+#[test]
+fn a_review_after_a_fix_gets_the_findings_and_only_the_fix_and_a_file_with_the_whole_change() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    harness.plan(SessionPlan::writes("first.txt", "seen by the first review"));
+    let first = done_with(&mut cx, &workspace);
+    harness.plan(SessionPlan::says(Submitted::Fix, FINDINGS));
+    cx.review(&workspace, &first, &review_ask()).unwrap();
+    harness.plan(SessionPlan::writes("second.txt", "the fix"));
+    let second = done_with(&mut cx, &workspace);
+    harness.plan(SessionPlan::ends(vec![support::exited(0)]));
+    let unserved = cx.review(&workspace, &second, &review_ask()).unwrap();
+    assert!(
+        matches!(unserved, Reviewed::NoVerdict { .. }),
+        "{unserved:?}"
+    );
+    harness.plan(SessionPlan::says(Submitted::Pass, "fixed"));
+    cx.review(&workspace, &second, &review_ask()).unwrap();
+    let prompt = reviews_prompt(&harness);
+    let verdict = prompt.find(FINDINGS).unwrap();
+    let fix = prompt.find("+the fix").unwrap();
+    assert!(verdict < fix, "{prompt}");
+    assert!(prompt.contains(first.commit()), "{prompt}");
+    assert!(prompt.contains(second.commit()), "{prompt}");
+    assert!(!prompt.contains("first.txt"), "{prompt}");
+    assert!(prompt.contains("`.wf-gathered/review.diff`"), "{prompt}");
+    let whole = whole_change_file(&workspace);
+    assert!(whole.contains("+seen by the first review"), "{whole}");
+    assert!(whole.contains("+the fix"), "{whole}");
+}
+
+fn merges_the_moved_branch(greeting: &str) -> SessionPlan {
+    let words = |args: &[&str]| args.iter().map(|arg| String::from(*arg)).collect();
+    SessionPlan {
+        git_first: vec![
+            words(&["fetch", "-q", "origin"]),
+            words(&["merge", "-q", "--no-commit", "-s", "ours", "origin/main"]),
+            words(&["checkout", "-q", "origin/main", "--", "other.txt"]),
+        ],
+        ..SessionPlan::done(greeting)
+    }
+}
+
+#[test]
+fn a_review_after_a_resolved_conflict_shows_the_resolution_and_not_what_the_branch_brought() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let first = done_with(&mut cx, &workspace);
+    harness.plan(SessionPlan::says(Submitted::Pass, "right"));
+    cx.review(&workspace, &first, &review_ask()).unwrap();
+    support::push_elsewhere(&harness.origin, GREETING, "hi");
+    support::push_elsewhere(&harness.origin, "other.txt", "brought by the branch");
+    harness.plan(merges_the_moved_branch("hi, world"));
+    let resolved = done_with(&mut cx, &workspace);
+    let parents = support::git(&workspace.path, &["log", "-1", "--format=%P"]);
+    assert_eq!(parents.split(' ').count(), 2, "{parents}");
+    harness.plan(SessionPlan::says(Submitted::Pass, "both sides are kept"));
+    cx.review(&workspace, &resolved, &review_ask()).unwrap();
+    let prompt = reviews_prompt(&harness);
+    assert!(prompt.contains("passed it"), "{prompt}");
+    assert!(prompt.contains("\n+hi, world"), "{prompt}");
+    assert!(prompt.contains("\n-hello, world"), "{prompt}");
+    assert!(prompt.contains("\n-hi\n"), "{prompt}");
+    assert!(prompt.contains("CONFLICT (content)"), "{prompt}");
+    assert!(
+        !prompt.contains("other.txt") && !prompt.contains("brought by the branch"),
+        "a diff between the two reviewed commits shows what the branch brought: {prompt}"
+    );
+    let whole = whole_change_file(&workspace);
+    assert!(whole.contains("\n+hi, world"), "{whole}");
+    assert!(!whole.contains("other.txt"), "{whole}");
+}
+
+#[test]
+fn a_review_after_a_conflict_resolved_as_git_left_it_shows_the_conflict_and_the_whole_change() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let first = done_with(&mut cx, &workspace);
+    harness.plan(SessionPlan::says(Submitted::Pass, "right"));
+    cx.review(&workspace, &first, &review_ask()).unwrap();
+    support::push_elsewhere(&harness.origin, "other.txt", "brought by the branch");
+    let elsewhere = harness.origin.with_file_name("elsewhere");
+    support::git(&elsewhere, &["rm", "-q", GREETING]);
+    support::git(&elsewhere, &["commit", "-q", "-m", "drop the greeting"]);
+    support::git(&elsewhere, &["push", "-q", "origin", "main"]);
+    harness.plan(merges_the_moved_branch("hello, world"));
+    let resolved = done_with(&mut cx, &workspace);
+    let parents = support::git(&workspace.path, &["log", "-1", "--format=%P"]);
+    assert_eq!(parents.split(' ').count(), 2, "{parents}");
+    harness.plan(SessionPlan::says(Submitted::Pass, "the file is wanted"));
+    cx.review(&workspace, &resolved, &review_ask()).unwrap();
+    let prompt = reviews_prompt(&harness);
+    assert!(prompt.contains("passed it"), "{prompt}");
+    assert!(prompt.contains("CONFLICT (modify/delete)"), "{prompt}");
+    assert!(prompt.contains("holds exactly what git left"), "{prompt}");
+    assert!(!prompt.contains("Nothing changed since"), "{prompt}");
+    assert!(!prompt.contains("conflict markers"), "{prompt}");
+    assert!(prompt.contains("\n+hello, world"), "{prompt}");
+}
+
+#[test]
+fn a_review_whose_only_earlier_one_gave_no_verdict_is_asked_as_the_first_was() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let candidate = done_with(&mut cx, &workspace);
+    let base = support::remote_head(&harness);
+    let diff = support::git(&workspace.path, &["diff", &base, candidate.commit()]);
+    let expected = lane::review_prompt(
+        &review_ask().prompt,
+        &format!(
+            "\n\n## The change under review\n\nCommit {}, against {base}, where it meets the branch it lands on. The work tree you are in holds it.\n\n```diff\n{diff}\n```\n",
+            candidate.commit()
+        ),
+        false,
+        &[String::from("/opt/wf/bin/wf"), String::from("submit")],
+    );
+    harness.plan(SessionPlan::ends(vec![support::exited(0)]));
+    cx.review(&workspace, &candidate, &review_ask()).unwrap();
+    assert_eq!(reviews_prompt(&harness), expected);
+    harness.plan(SessionPlan::says(Submitted::Pass, "right"));
+    cx.review(&workspace, &candidate, &review_ask()).unwrap();
+    assert_eq!(reviews_prompt(&harness), expected);
+}
+
+#[test]
+fn a_second_review_of_the_same_commit_gets_the_verdict_and_the_whole_change() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let candidate = done_with(&mut cx, &workspace);
+    for _ in 0..2 {
+        harness.plan(SessionPlan::says(Submitted::Pass, "right"));
+        cx.review(&workspace, &candidate, &review_ask()).unwrap();
+    }
+    let prompt = reviews_prompt(&harness);
+    assert!(prompt.contains("passed it"), "{prompt}");
+    assert!(prompt.contains("Nothing changed since"), "{prompt}");
+    assert!(prompt.contains("\n+hello, world"), "{prompt}");
+}
+
+#[test]
+fn a_fix_too_long_for_the_prompt_is_a_file_beside_the_whole_change() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let first = done_with(&mut cx, &workspace);
+    harness.plan(SessionPlan::says(Submitted::Fix, FINDINGS));
+    cx.review(&workspace, &first, &review_ask()).unwrap();
+    let long = "a line of the long fix\n".repeat(4000);
+    harness.plan(SessionPlan::writes("long.txt", &long));
+    let second = done_with(&mut cx, &workspace);
+    harness.plan(SessionPlan::says(Submitted::Pass, "read it"));
+    cx.review(&workspace, &second, &review_ask()).unwrap();
+    let prompt = reviews_prompt(&harness);
+    assert!(prompt.len() < lane::DIFF_IN_PROMPT_MAX, "{}", prompt.len());
+    assert!(prompt.contains(FINDINGS), "{prompt}");
+    assert!(
+        prompt.contains("`.wf-gathered/since-review.diff`"),
+        "{prompt}"
+    );
+    let gathered = workspace.path.join(lane::GATHERED_DIR);
+    let since = std::fs::read_to_string(gathered.join(lane::SINCE_REVIEW_DIFF)).unwrap();
+    assert!(since.contains("+a line of the long fix"));
+    assert!(!since.contains(GREETING));
+    assert!(whole_change_file(&workspace).contains("\n+hello, world"));
 }
 
 const REVIEWER_OUTPUT: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"greeting.txt"}},{"type":"tool_use","name":"Bash","input":{"command":"git log -1"}},{"type":"tool_use","name":"Bash","input":{"command":"wf submit --outcome pass --report right"}}]}}

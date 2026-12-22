@@ -56,6 +56,10 @@ A harness tuned on the cases it is judged on looks better than it is. wf cannot 
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.
 
+### A sealed check does not trust exit 0 alone
+
+A runner that finds no tests exits 0, so a candidate that leaves the sealed test unbuilt would pass having tested nothing. A check can therefore name the results it must show. One that never appears gives no verdict rather than a fail, because nothing was learned about the work. The sealed files are compared after the command, not before it, because the candidate's code runs inside the check and can rewrite them. A candidate that puts a file back before the end, or prints a result it never earned, is not caught.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
@@ -93,6 +97,10 @@ A negative or abandoned experiment teaches as much as one that worked, and is th
 ### A trial record stays in the state directory
 
 A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
+
+### A trial is one attempt, and only the work can fail it
+
+A second attempt starts from what the first left and what ended it, so it is no longer the arm on the case. So a unit handed back ends its trial, and a usage limit is not waited out. A session that was lost, silent or stopped by a limit says nothing about the arm, and counting it as a fail would charge the arm for the machine's bad day; giving up, by the worker or by running out of rounds, is the arm's own doing. What an experiment would refuse at the end is refused before the first session, because by then the sessions are spent.
 
 ### An experiment's trials run in rounds, in an order drawn from its id
 
@@ -384,6 +392,10 @@ Anyone can comment on a public repo, and a session acts on what it reads. `Gh::w
 
 The factory posts under the owner's login, so neither the login nor the association tells a worker's suggestion from the owner's request. A gathered text is the factory's if it carries the factory's mark, and only then the owner's by association. Anyone can copy the mark, but that only gives up a claim to be the owner. The mark counts on a line of its own, so an owner who quotes it in a sentence keeps their voice.
 
+### A choice reserved for the owner is found by words, and never called settled
+
+Readers in a pilot always knew a choice was the owner's when asked, yet 10 of 18 asked only to plan made one. So code points at each such choice by a fixed table of phrases and quotes it, so a reader can dismiss it. An owner answers in the same words ("Owner's decision: hello"), so their comment after the first reservation is cited as speaking and reserves nothing. Whether a comment answers takes judgement, so the review says unknown. Given up: a new choice reserved in such a comment is only cited, and the record does not say when a text was edited, so an owner's comment from before an edit that added the choice counts as after it.
+
 ### A proposal is checked against every issue, closed ones too
 
 Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template differ in a word or two and must stay apart. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
@@ -418,6 +430,10 @@ The markers show the other side's lines but not their purpose, and a wrong guess
 
 The owner chose a review of every fix. After the push would be too late: GitHub's checks could pass there and what the reviewer refused would land. A commit status posted before the review would call a refused commit passed, so such a check has a place of its own after it. The next session corrects the refused fix instead of starting from the pushed head, since the findings are about that fix and a conflict would otherwise be resolved again. The cost: the refused commit stays in the branch's history, as a refused first candidate does. The reviewer is chosen once per landing, so a fix's review can wait for a held plan.
 
+### A later review starts from git's own merge of the reviewed commit
+
+A diff between the two reviewed commits shows everything the base branch brought in. `git show --remerge-diff` avoids that but covers one merge commit: a fix committed after it, or commits someone else pushed that merged cleanly, would go unseen. So git merges the reviewed commit with the base again, conflict markers and all, and the diff runs from that tree to the new commit. The one diff holds every fix and resolution since, and nothing the base did alone. A resolution that keeps what git left, such as a file the base deleted, has no lines in it, so git's conflict notices are shown too.
+
 ### Finished pull requests land as one stack
 
 A unit that merges its own pull request must be gated again after every other landing, so ten finished ones cost up to fifty-five gates. One stack costs one. Halving finds a bad one, also when it fails only beside another. The lander keeps no record: GitHub and git say what is finished and what landed. Only a gated commit is pushed, never by force, so a second or restarted lander does no harm.
@@ -451,6 +467,10 @@ On a live run the pile of finished pull requests grew for hours while no gap bet
 ### A factory's resolver is not taken at its word
 
 A conflict goes to a session only for the files the factory's resolvers did not settle first. A resolver is a function because a factory is Rust already and can run a command from it. wf takes from a resolver only what it staged for the files it was handed, without markers: its word alone could push a half-made merge.
+
+### The stack lander settles a conflict the way a lane would
+
+The gates after a night's resolver-settled conflicts all passed and cost hours, and the stack's own gate judges the same merge. A resolver is written for a lane, where the pull request is checked out and the base branch comes in. The lander merges the other way round, so it repeats the merge as a lane does, keeps only the files that gives, and commits them with the stack first. A resolver that fails leaves its pull request to a lane rather than ending the round. One GitHub already calls conflicting stays with its lane, which may be pushing to it.
 
 ### A gh call GitHub refuses for its rate limit waits, and the machine waits with it
 
