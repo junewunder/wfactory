@@ -93,6 +93,7 @@ machines! {
     pub mod seat;
     pub mod provider;
     pub mod attendance;
+    pub mod experiment;
 }
 
 #[cfg(test)]

@@ -1,0 +1,216 @@
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use machines::Machine;
+use machines::experiment::{Event, State};
+
+use crate::{BadId, Goal, Id, Record};
+
+pub const DIRECTORY: &str = "experiments";
+const EXTENSION: &str = "toml";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("the {0} is blank: say it in words")]
+    Blank(&'static str),
+    #[error("the name {0:?} spans lines: give it on one line")]
+    NameSpansLines(String),
+    #[error("there is no experiment {id}: {} does not exist, and experiment list shows the ones there are", path.display())]
+    Missing { id: Id, path: PathBuf },
+    #[error("{} is named for no experiment: rename it to its id: {why}", path.display())]
+    BadFileName { path: PathBuf, why: BadId },
+    #[error(
+        "{} says its id is {says}: a record's file is named by its id, so correct the id or the file's name", path.display()
+    )]
+    OtherId { path: PathBuf, says: Id },
+    #[error(
+        "{} is not an experiment record: correct it where the message points, removing or respelling a key it does not know: {why}", path.display()
+    )]
+    Unparsed {
+        path: PathBuf,
+        why: Box<toml::de::Error>,
+    },
+    #[error("cannot write {id} as TOML: {why}")]
+    Unwritten { id: Id, why: toml::ser::Error },
+    #[error("{id}: {why}")]
+    Refused { id: Id, why: machines::Illegal },
+    #[error("cannot {doing} {}: {why}", path.display())]
+    Io {
+        doing: &'static str,
+        path: PathBuf,
+        why: std::io::Error,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct New {
+    pub name: String,
+    pub question: String,
+    pub goal: Goal,
+}
+
+impl New {
+    fn check(&self) -> Result<(), Error> {
+        for (field, text) in [("name", &self.name), ("question", &self.question)] {
+            if text.trim().is_empty() {
+                return Err(Error::Blank(field));
+            }
+        }
+        if self.name.contains(['\n', '\r']) {
+            return Err(Error::NameSpansLines(self.name.clone()));
+        }
+        Ok(())
+    }
+
+    fn record(&self, id: Id) -> Record {
+        Record {
+            id,
+            name: self.name.trim().to_owned(),
+            former_names: Vec::new(),
+            status: State::INITIAL,
+            goal: self.goal.clone(),
+            question: self.question.trim().to_owned(),
+            baseline: None,
+            change: None,
+            friction: None,
+            cases: Vec::new(),
+            session_budget: None,
+            stop_rule: None,
+            outcome: None,
+            learned: Vec::new(),
+            uncertain: None,
+            next: None,
+            parent: None,
+            arms: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Records {
+    directory: PathBuf,
+}
+
+impl Records {
+    pub fn of_checkout(root: &Path) -> Records {
+        Records {
+            directory: root.join(DIRECTORY),
+        }
+    }
+
+    pub fn path(&self, id: Id) -> PathBuf {
+        self.directory.join(format!("{id}.{EXTENSION}"))
+    }
+
+    pub fn create(&self, new: &New) -> Result<Record, Error> {
+        new.check()?;
+        std::fs::create_dir_all(&self.directory)
+            .map_err(|why| io("create", &self.directory, why))?;
+        let mut id = self.ids()?.last().map_or(Id::FIRST, |last| last.next());
+        loop {
+            let record = new.record(id);
+            let path = self.path(id);
+            match self.written(&record)?.persist_noclobber(&path) {
+                Ok(_) => {
+                    tracing::info!(name: "experiment.created", id = %id, goal = %record.goal, "experiment.created");
+                    return Ok(record);
+                }
+                Err(taken) if taken.error.kind() == ErrorKind::AlreadyExists => id = id.next(),
+                Err(failed) => return Err(io("write", &path, failed.error)),
+            }
+        }
+    }
+
+    pub fn all(&self) -> Result<Vec<Record>, Error> {
+        self.ids()?.into_iter().map(|id| self.read(id)).collect()
+    }
+
+    pub fn read(&self, id: Id) -> Result<Record, Error> {
+        let path = self.path(id);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(why) if why.kind() == ErrorKind::NotFound => {
+                return Err(Error::Missing { id, path });
+            }
+            Err(why) => return Err(io("read", &path, why)),
+        };
+        let record: Record = toml::from_str(&text).map_err(|why| Error::Unparsed {
+            path: path.clone(),
+            why: Box::new(why),
+        })?;
+        if record.id != id {
+            return Err(Error::OtherId {
+                path,
+                says: record.id,
+            });
+        }
+        Ok(record)
+    }
+
+    pub fn transition(&self, mut record: Record, event: Event) -> Result<Record, Error> {
+        let id = record.id;
+        let from = self.read(id)?.status;
+        let to = machines::step(from, event).map_err(|why| Error::Refused { id, why })?;
+        record.status = to;
+        let path = self.path(id);
+        self.written(&record)?
+            .persist(&path)
+            .map_err(|failed| io("write", &path, failed.error))?;
+        tracing::info!(
+            name: "transition",
+            machine = State::NAME,
+            id = %id,
+            from = %from,
+            event = %event,
+            to = %to,
+            "transition"
+        );
+        Ok(record)
+    }
+
+    fn ids(&self) -> Result<Vec<Id>, Error> {
+        let entries = match std::fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(why) if why.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(why) => return Err(io("list", &self.directory, why)),
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            let path = entry
+                .map_err(|why| io("list", &self.directory, why))?
+                .path();
+            if path.extension().is_none_or(|found| found != EXTENSION) {
+                continue;
+            }
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            match stem.parse() {
+                Ok(id) => ids.push(id),
+                Err(why) => return Err(Error::BadFileName { path, why }),
+            }
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
+    fn written(&self, record: &Record) -> Result<tempfile::NamedTempFile, Error> {
+        let text = toml::to_string_pretty(record)
+            .map_err(|why| Error::Unwritten { id: record.id, why })?;
+        let write = || {
+            let mut file = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o666))
+                .tempfile_in(&self.directory)?;
+            file.write_all(text.as_bytes())?;
+            Ok(file)
+        };
+        write().map_err(|why| io("write in", &self.directory, why))
+    }
+}
+
+fn io(doing: &'static str, path: &Path, why: std::io::Error) -> Error {
+    Error::Io {
+        doing,
+        path: path.to_path_buf(),
+        why,
+    }
+}
