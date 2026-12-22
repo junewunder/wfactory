@@ -197,6 +197,7 @@ impl LanderSettled {
         match &self.ended {
             Ok(Ok(_)) => "landed",
             Ok(Err(Refusal::BranchBroken { .. })) => "branch_broken",
+            Err(Stop::Broken(Error::BringsBack { .. })) => "brings_back",
             Ok(Err(refusal)) if refusal.is_verdict_on_the_work() => "refused",
             Ok(Err(_)) => "put_back",
             Err(Stop::ClaimLost) => "lost",
@@ -469,7 +470,12 @@ fn settle_after_stopping(
     let now = setup.clock.now();
     let unserved = match &ended {
         Ok(Ok(_) | Err(Refusal::BranchBroken { .. }))
-        | Err(Stop::ClaimLost | Stop::Recalled | Stop::SessionsUsedUp(_)) => None,
+        | Err(
+            Stop::ClaimLost
+            | Stop::Recalled
+            | Stop::SessionsUsedUp(_)
+            | Stop::Broken(Error::BringsBack { .. }),
+        ) => None,
         _ => setup
             .store
             .sql()
@@ -527,14 +533,18 @@ fn settle_after_stopping(
                 .map(Some)
                 .map_err(Error::from),
             Err(stop) => {
-                let refusal = Refusal::Broken {
-                    why: stop.to_string(),
+                let why = stop.to_string();
+                let brings_back = matches!(stop, Stop::Broken(Error::BringsBack { .. }));
+                let refusal = if brings_back {
+                    Refusal::BringsBack { why }
+                } else {
+                    Refusal::Broken { why }
                 };
                 serde_json::to_value(&refusal)
                     .map_err(Error::from)
                     .and_then(|recorded| {
                         let (note, cause) = (refusal.describe(), stop.cause());
-                        if matches!(stop, Stop::SessionsUsedUp(_)) {
+                        if brings_back || matches!(stop, Stop::SessionsUsedUp(_)) {
                             tracker.escalate_landing(unit, candidate, &recorded, &note, cause, now)
                         } else {
                             tracker
@@ -709,6 +719,7 @@ mod tests {
         for unserved in [
             Unserved::Limit(String::from("You've hit your limit")),
             Unserved::Outage(String::from("API Error: Overloaded")),
+            Unserved::ProgramMissing(String::from("claude")),
             Unserved::SignIn(String::from("Failed to authenticate")),
         ] {
             let why = unserved.to_string();

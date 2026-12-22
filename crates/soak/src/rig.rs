@@ -10,6 +10,7 @@ use test_services::{OwnedServices, own_services};
 
 use crate::Programs;
 use crate::landed::{Remote, unchecked_landings};
+use crate::promises::breaches;
 use crate::report::{Ended, Report, Status, Unit};
 use crate::solutions::SOLUTIONS;
 
@@ -98,13 +99,13 @@ impl<'a> Rig<'a> {
     }
 
     pub fn report(&self, ended: Ended) -> anyhow::Result<Report> {
-        let breaches = unchecked_landings(&self.remote, &self.toy.store()?.read_only()?)?;
-        Ok(Report::new(
-            ended,
-            self.toy.units()?,
-            self.toy.status()?,
-            breaches,
-        ))
+        let (units, status) = (self.toy.units()?, self.toy.status()?);
+        let mut breaches = breaches(&self.toy.state_dir())?;
+        breaches.extend(unchecked_landings(
+            &self.remote,
+            &self.toy.store()?.read_only()?,
+        )?);
+        Ok(Report::new(ended, units, status, breaches))
     }
 }
 
@@ -143,8 +144,12 @@ impl Toy {
         self.json(&["status"])
     }
 
+    fn state_dir(&self) -> PathBuf {
+        self.repo.join(".wf")
+    }
+
     fn store(&self) -> anyhow::Result<store::Store> {
-        let db = self.repo.join(".wf").join("state.db");
+        let db = self.state_dir().join("state.db");
         ensure!(db.is_file(), "the toy made no store at {}", db.display());
         Ok(store::Store::open(&db, uuid::Uuid::nil())?)
     }

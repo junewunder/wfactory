@@ -123,7 +123,7 @@ impl Report {
         }
     }
 
-    pub fn holds(&self) -> bool {
+    pub fn passes(&self) -> bool {
         self.unexplained() == 0 && self.breaches.is_empty()
     }
 
@@ -160,12 +160,13 @@ impl fmt::Display for Report {
                 None => writeln!(f, ": status gives no reason")?,
             }
         }
-        if !self.breaches.is_empty() {
+        if self.breaches.is_empty() {
             writeln!(
                 f,
-                "broken promise, only checked work lands: {} found",
-                self.breaches.len()
+                "every unit had one holder at a time, every state change is in the log, and only checked work landed"
             )?;
+        } else {
+            writeln!(f, "{} breaches of what wf promises", self.breaches.len())?;
             for breach in &self.breaches {
                 writeln!(f, "  {breach}")?;
             }
@@ -217,26 +218,28 @@ mod tests {
              Write a (unit 9): done, attempts 2\n  \
              Write b (unit 4): stuck, attempts 3: no route to host\n  \
              Write b (unit 5): waiting, attempts 1: status gives no reason\n  \
-             Write c (unit 2): queued, attempts 0: waits on unit 4 (stuck), q:key (open)\n"
+             Write c (unit 2): queued, attempts 0: waits on unit 4 (stuck), q:key (open)\n\
+             every unit had one holder at a time, every state change is in the log, and only checked work landed\n"
         );
         assert_eq!(report.unexplained(), 1);
+        assert!(!report.passes());
     }
 
     #[test]
-    fn a_breach_fails_a_run_whose_units_are_all_done_and_is_listed_after_them() {
-        let report = |breaches| {
-            let units = vec![unit(1, "Write a", "done", 1)];
+    fn a_breach_fails_a_run_whose_units_are_all_done_and_is_printed() {
+        let ended = |breaches| {
+            let units = vec![unit(9, "Write a", "done", 2)];
             Report::new(Ended::Drained, units, status(), breaches)
         };
-        assert!(report(Vec::new()).holds());
-        let broken = report(vec![String::from("commit c belongs to no unit's landing")]);
-        assert!(!broken.holds());
+        assert!(ended(Vec::new()).passes());
+        let broken = ended(vec![String::from("Write a (unit 9) had two holders")]);
+        assert!(!broken.passes());
         assert_eq!(
             broken.to_string(),
             "1 of 1 units done, 0 neither done nor explained; the queue drained\n  \
-             Write a (unit 1): done, attempts 1\n\
-             broken promise, only checked work lands: 1 found\n  \
-             commit c belongs to no unit's landing\n"
+             Write a (unit 9): done, attempts 2\n\
+             1 breaches of what wf promises\n  \
+             Write a (unit 9) had two holders\n"
         );
     }
 

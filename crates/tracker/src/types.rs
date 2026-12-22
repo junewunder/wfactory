@@ -230,6 +230,10 @@ pub enum Cause {
 }
 
 impl Cause {
+    pub fn brings_back() -> Cause {
+        Cause::Named(String::from("would bring back a dropped commit"))
+    }
+
     pub fn is_machine_wide(&self) -> bool {
         match self {
             Cause::StoreLock
