@@ -5,6 +5,7 @@ use jiff::{SignedDuration, Timestamp};
 use machines::provider::{Event, State};
 use machines::{Illegal, Machine, step};
 use serde::{Deserialize, Serialize};
+use strum::{EnumIter, IntoEnumIterator};
 use tracker::Cause;
 
 use crate::Error;
@@ -407,7 +408,7 @@ fn ahead_of(at: Timestamp, now: Timestamp) -> bool {
     at > now.saturating_add(READING_AHEAD).unwrap_or(now)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, EnumIter, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Plan {
     Claude,
@@ -433,11 +434,23 @@ impl Plan {
         }
     }
 
-    pub(crate) fn pause(self, settings: &crate::Settings, now: Timestamp) -> Option<Pause> {
+    pub fn pause(self, settings: &crate::Settings, now: Timestamp) -> Option<Pause> {
         let file = self.file(settings.usage_file.as_ref()?);
         let mut pause = read_usage(&file).pause(now, settings.pause_below)?;
-        pause.why = format!("{}: {}", self.name(), pause.why);
+        pause.why = self.names_itself_in(&pause.why);
         Some(pause)
+    }
+
+    fn names_itself_in(self, why: &str) -> String {
+        format!("{}: {why}", self.name())
+    }
+
+    pub fn named_in(why: &str) -> Option<(Plan, &str)> {
+        Plan::iter().find_map(|plan| {
+            why.strip_prefix(plan.name())?
+                .strip_prefix(": ")
+                .map(|why| (plan, why))
+        })
     }
 }
 
@@ -567,8 +580,10 @@ pub fn take_served(path: &Path, since: Timestamp, now: Timestamp) -> Result<(), 
 mod tests {
     use jiff::{SignedDuration, Timestamp};
 
+    use strum::IntoEnumIterator;
+
     use super::{
-        LIMIT_WAIT, LimitHit, RateLimits, Reading, SessionRan, Usage, Window, used_percent,
+        LIMIT_WAIT, LimitHit, Plan, RateLimits, Reading, SessionRan, Usage, Window, used_percent,
     };
 
     fn at(minutes: i64) -> Timestamp {
@@ -677,6 +692,26 @@ mod tests {
             None,
             "a reading since says it is fine"
         );
+    }
+
+    #[test]
+    fn the_provider_read_from_a_pause_is_the_one_that_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("usage.json");
+        let mut settings = crate::Settings::new("lane-1", Vec::new(), os::Build::of(b"build"));
+        settings.usage_file = Some(base.clone());
+        for plan in Plan::iter() {
+            super::take_limit_hit(&plan.file(&base), "claude: codex: limit", at(0), at(0)).unwrap();
+            let unnamed = super::read_usage(&plan.file(&base))
+                .pause(at(1), settings.pause_below)
+                .unwrap();
+            let pause = plan.pause(&settings, at(1)).unwrap();
+            assert_eq!(
+                Plan::named_in(&pause.why),
+                Some((plan, unnamed.why.as_str()))
+            );
+            assert_eq!(Plan::named_in(&unnamed.why), None);
+        }
     }
 
     fn failed_at_once(usage: &mut Usage, now: Timestamp) -> bool {
