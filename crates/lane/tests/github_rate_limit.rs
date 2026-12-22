@@ -413,6 +413,192 @@ fn a_refused_issue_step_shares_the_wait_and_releases_the_attempt_without_countin
     assert_eq!(github.calls(), vec!["api rate_limit"; 3]);
 }
 
+const UNANSWERED: [&str; 2] = [
+    "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+    "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com",
+];
+const VERBS: [&str; 3] = ["view", "comment", "close"];
+
+fn started_issue_step(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let gh = gh_in(Path::new(&unit.body), Duration::ZERO);
+    let run = Issues::new(&gh, &workspace.path, "o/r").view_step(1);
+    let started = cx.start(&workspace, run)?;
+    let woke = cx.wait_on(lane::Wait::on([started.on()]))?;
+    Ok(Outcome::HandedBack {
+        why: format!("{:?}", started.ran(&woke)),
+    })
+}
+
+fn running() -> os::Observed {
+    os::Observed::Running {
+        pid: 7,
+        memory_in_use: None,
+    }
+}
+
+fn stopped_by_the_os_at_its_limit() -> os::Observed {
+    let os::Observed::Ended(end) = support::exited(143) else {
+        unreachable!()
+    };
+    os::Observed::Ended(os::End {
+        timed_out: true,
+        ..end
+    })
+}
+
+fn an_unanswered_job_is_not_counted(
+    program: lane::Program,
+    verb: &str,
+    says: &'static str,
+    then: Vec<os::Observed>,
+    expected: &str,
+) {
+    let harness = Harness::new();
+    let github = FakeGithub::new(harness.dir.path());
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.max_attempts = 1;
+    setup.settings.poll = jiff::SignedDuration::from_mins(1);
+    setup.settings.gh = github.gh(Duration::ZERO);
+    let issues = Issues::new(&setup.settings.gh, &harness.root, "o/r");
+    let run = match verb {
+        "view" => issues.view_step(1),
+        "comment" => issues.comment_step(1, "working"),
+        "close" => issues.close_step(1, "done"),
+        _ => unreachable!(),
+    };
+    harness
+        .os
+        .on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));
+    let clock = harness.clock.clone();
+    harness.check_does(&run.command.join(" "), move |spec| {
+        std::fs::write(&spec.output, says).unwrap();
+        if then == [stopped_by_the_os_at_its_limit()] {
+            clock.advance(lane::ISSUE_COMMAND_LIMIT);
+        }
+        then.clone()
+    });
+    let id = Tracker::new(setup.store)
+        .add(
+            verb,
+            github.dir.to_str().unwrap(),
+            "unit",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let claim = harness.claim_next("lane");
+    let settled = lane::run(&mut setup, program, &claim);
+    assert!(
+        matches!(&settled.ended, Err(Stop::Broken(error)) if error.unanswered().as_deref() == Some(expected)),
+        "{verb} saying {says:?}: {settled:?}"
+    );
+    assert_eq!(harness.unit(&claim).state, State::Queued);
+    let (_, transitions) = Tracker::new(setup.store).show(id).unwrap();
+    assert_eq!(transitions.last().unwrap().cause, tracker::Cause::Network);
+    assert_eq!(
+        tracker::counted_attempts(setup.store.sql().unwrap(), id, claim.attempt).unwrap(),
+        0
+    );
+    let outage = lane::read_github(&lane::outage_file(&github.file()));
+    assert_eq!(outage.state, Github::BackingOff);
+    assert_eq!(outage.last.unwrap().why, expected);
+    assert!(!github.file().exists(), "an outage is no rate limit");
+}
+
+#[test]
+fn an_issue_step_github_leaves_unanswered_begins_a_wait_and_is_not_counted() {
+    for verb in VERBS {
+        for says in UNANSWERED {
+            an_unanswered_job_is_not_counted(
+                issue_step,
+                verb,
+                says,
+                vec![support::exited(1)],
+                says.lines().next().unwrap(),
+            );
+        }
+        an_unanswered_job_is_not_counted(
+            issue_step,
+            verb,
+            "",
+            vec![running()],
+            &lane::past_its_limit(lane::ISSUE_COMMAND_LIMIT),
+        );
+    }
+}
+
+#[test]
+fn a_started_gh_job_github_leaves_unanswered_begins_a_wait_and_is_not_counted() {
+    for says in UNANSWERED {
+        an_unanswered_job_is_not_counted(
+            started_issue_step,
+            "view",
+            says,
+            vec![support::exited(1)],
+            says.lines().next().unwrap(),
+        );
+    }
+    an_unanswered_job_is_not_counted(
+        started_issue_step,
+        "view",
+        "",
+        vec![stopped_by_the_os_at_its_limit()],
+        &lane::past_its_limit(lane::ISSUE_COMMAND_LIMIT),
+    );
+}
+
+#[test]
+fn a_gh_job_that_watches_a_run_past_its_limit_or_quotes_an_outage_early_is_left_to_the_program() {
+    let harness = Harness::new();
+    let github = FakeGithub::new(harness.dir.path());
+    let claim = harness.claim("watch a run");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.poll = jiff::SignedDuration::from_mins(1);
+    setup.settings.gh = github.gh(Duration::ZERO);
+    harness
+        .os
+        .on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));
+    let limit = lane::ISSUE_COMMAND_LIMIT;
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    for (command, says, then, how) in [
+        (
+            "gh run watch 7",
+            "",
+            running(),
+            lane::HowItRan::TimedOut { limit },
+        ),
+        (
+            "gh pr checks 1 --watch",
+            "",
+            running(),
+            lane::HowItRan::TimedOut { limit },
+        ),
+        (
+            "gh run view 7 --log --exit-status",
+            "test: HTTP 502\none\ntwo\nthree\n",
+            support::exited(1),
+            lane::HowItRan::Exited { code: 1 },
+        ),
+    ] {
+        harness.check_does(command, move |spec| {
+            std::fs::write(&spec.output, says).unwrap();
+            vec![then.clone()]
+        });
+        let run = lane::Run {
+            name: String::from("watch"),
+            command: command.split(' ').map(str::to_owned).collect(),
+            time_limit: limit,
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        };
+        assert_eq!(cx.run(&workspace, run).unwrap().how, how, "{command}");
+    }
+}
+
 fn gather_from_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let gh = gh_in(Path::new(&unit.body), Duration::ZERO);
