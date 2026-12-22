@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use jiff::civil::DateTime;
@@ -468,6 +468,24 @@ pub struct Status {
 }
 
 impl Status {
+    pub fn with_sign_ins(
+        &mut self,
+        plans: impl IntoIterator<Item = lane::Plan>,
+        usage_file: Option<&std::path::Path>,
+    ) {
+        let now = self.evidence.now;
+        let plans: BTreeSet<lane::Plan> = plans.into_iter().collect();
+        self.evidence.sign_ins_refused = usage_file
+            .into_iter()
+            .flat_map(|file| plans.iter().map(|plan| (*plan, plan.file(file))))
+            .filter_map(|(plan, file)| {
+                let outage = lane::read_usage(&file).trusted(now).outage?;
+                Some((plan, outage.sign_in?))
+            })
+            .collect();
+        self.faults = faults::standing(self);
+    }
+
     pub fn with_github(&mut self, file: Option<&std::path::Path>) {
         let calls = file.map(lane::read_github).unwrap_or_default();
         let now = self.evidence.now;

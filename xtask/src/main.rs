@@ -1,4 +1,6 @@
 mod branch_lint;
+#[cfg(test)]
+mod build_profile;
 mod code_words;
 mod comment_lint;
 mod docs_lint;
@@ -36,6 +38,7 @@ const STEPS: &[Step] = &[
     Step::reads("fake program lint", check_programs),
     Step::reads("store migration lint", check_migrations),
     Step::reads("docs lint", check_docs),
+    Step::reads("experiment records", check_experiments),
     Step::reads("fault records", |root| {
         ledger::check(root, ledger::PROMISES)
     }),
@@ -349,6 +352,11 @@ fn check_docs(root: &Path) -> anyhow::Result<()> {
     bail!("{}", too_long.join("\n"))
 }
 
+fn check_experiments(root: &Path) -> anyhow::Result<()> {
+    experiments::Records::of_checkout(root).all()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,5 +533,37 @@ mod tests {
             "report lint findings as failures"
         );
         Ok(())
+    }
+
+    #[test]
+    fn the_experiment_step_passes_without_records_and_reports_every_problem_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let step = || {
+            STEPS
+                .iter()
+                .filter(|step| step.name == "experiment records")
+                .map(|step| Step::reads(step.name, step.run))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(step().len(), 1);
+        run_steps(root.path(), &step()).unwrap();
+        let directory = root.path().join(experiments::DIRECTORY);
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("E-001.toml"), "id = ").unwrap();
+        std::fs::write(
+            directory.join("E-003.toml"),
+            "id = \"E-004\"\nname = \"Made-up\"\nstatus = \"open\"\ngoal = \"#12\"\nquestion = \"Does it help?\"\n",
+        )
+        .unwrap();
+        let error = run_steps(root.path(), &step()).unwrap_err();
+        assert_eq!(error_exit(&error), ExitCode::FAILURE);
+        let refused = error.to_string();
+        for part in [
+            "E-001.toml is not an experiment record",
+            "E-002.toml is missing",
+            "E-003.toml says its id is E-004",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
     }
 }

@@ -50,7 +50,7 @@ use crate::lander_takes::TAKES;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
-pub use crate::acting::{Acting, NO_STOP_TIME, OwnerAction};
+pub use crate::acting::{Acting, NO_STOP_TIME, OWNER_ACTED_EVENT, OwnerAction};
 pub use crate::attendance::{
     Attendance, Attended, Attends, OverseerWait, UNATTENDED_AFTER, attended, superseded_by,
 };
@@ -78,8 +78,8 @@ pub use crate::lane_waits::{
 pub use crate::left_running::LeftRunning;
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, NotAsOf,
-    SETTLED_AFTER, Tier, broken_branch, failing_checks, landed_since, last_run_start, news,
-    news_up_to, run_start_as_of,
+    SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks, landed_since,
+    last_run_start, news, news_up_to, run_start_as_of,
 };
 pub use crate::outside::Outside;
 pub use crate::probes::{
@@ -92,7 +92,7 @@ pub use crate::questions::{
 };
 pub use crate::requeues::Requeued;
 pub use crate::runs::{
-    DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, Runs,
+    DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, RunSpan, Runs,
     StopTime, StopsClaiming, Up, Waited, counted_attempts, handed_back_by, lane_claims_since,
     lane_holder, lane_of_holder, median_finished_attempt, not_counted, queued_kinds,
     sessions_since_requeue,
@@ -114,8 +114,8 @@ pub use crate::types::{
     is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
 };
 pub use crate::waits::{
-    Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting, Woke,
-    landed_commit, refuse_wait_cycle, resolve_wait, wait_of,
+    Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting, WaitingSince,
+    Woke, landed_commit, refuse_wait_cycle, resolve_wait, wait_of, waiting_since,
 };
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;

@@ -68,7 +68,7 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 
 ### An experiment is a tracked file, not a row in the store
 
-What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber.
+What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber. A gap in the ids is refused because a deleted experiment looks like one nobody tried; one given up is closed as abandoned instead.
 
 ### A trial record stays in the state directory
 
@@ -254,6 +254,10 @@ A job that will not stop may still write in its attempt's work tree, so the next
 
 A server cannot tell a dead session from a quiet one, and a `claude -p` inside a thread has the thread's ids, so only the lock says whose jobs are whose: one server per session holds it, the thread's server takes it at start and keeps it, and a `claude -p` beside it is refused. The holder takes over the session's live jobs; a server without it reaches only its own. The cost: the lock is taken only at start, so a `claude -p` whose server starts between the thread's server ending and its replacement starting holds the thread's jobs, and stops them when it ends.
 
+### Whoever waits for disk space frees it
+
+Under the refusal floor every lane can be stuck waiting to start a job, so `tidy` alone would never run, and the gate that would land the finished units waits too. So each wait for disk space gives their build output back itself. The work tree lock and a second look at the unit's state keep it out of a unit that just resumed. A resumed unit takes that lock before its program runs. A note in the work tree's git directory tells it to run `prepare` again; it goes with the tree and needs no migration. Files from a `place` step are kept, because a replay does not place them again.
+
 ## Cache keys and files
 
 ### The cache is a crate of its own, below the lanes
@@ -419,6 +423,10 @@ GitHub refused calls with most of the hourly budget left. Each refusal ended an 
 ### A provider that cannot serve pauses its lanes
 
 Chosen by the owner over requeueing the units: at seconds a session, a short outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from it costs an attempt, cheaper than pausing every lane. Codex without a network never fails, so five minutes of only its reconnect events count too. It tries about once a minute, so a two-minute gap means it got through. Only a session launched after the last failure's wait doubles the next, so lanes that fail together count once. An older one repeats the same wait.
+
+### A refused sign-in is an outage that names itself
+
+A sign-in that had ended made 60 units stuck in 82 seconds. The same refusal can also pass by itself, as a proxy's 403 did after half an hour, so the lanes keep trying instead of waiting for the owner. It is known only by the CLI's `error` field together with a failed result, since a command can print the same words. Other failures leave it standing, because a lost network says nothing about the sign-in. `up` only warns of a sign-in that will end, because the owner may renew it during the run. It asks the CLI for the date, so wf never reads a credential.
 
 ### A refused gh job hands the attempt back
 

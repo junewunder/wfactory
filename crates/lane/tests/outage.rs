@@ -6,6 +6,7 @@ use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
@@ -32,6 +33,15 @@ const SERVED_THEN_DROPPED: &str = r#"{"type":"assistant","message":{"content":[{
 "#;
 const CODEX_AT_CAPACITY: &str = r#"{"type":"turn.started"}
 {"type":"turn.failed","error":{"message":"Selected model is at capacity. Please try a different model."}}
+"#;
+
+const NOT_SIGNED_IN: &str = r#"{"type":"system","subtype":"init","session_id":"s"}
+{"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Failed to authenticate: this login reached its time limit and cannot be renewed"}]},"session_id":"s"}
+{"type":"result","subtype":"success","is_error":true,"duration_ms":900,"num_turns":1,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed","session_id":"s"}
+"#;
+const PRINTED_A_REFUSED_SIGN_IN: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"cat old-session.jsonl"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"{\"type\":\"assistant\",\"error\":\"authentication_failed\"} Failed to authenticate: this login reached its time limit and cannot be renewed","is_error":true}]}}
+{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed"}
 "#;
 
 fn add(harness: &Harness, title: &str) -> UnitId {
@@ -144,9 +154,11 @@ fn sessions_served_and_then_dropped_each_wait_a_minute_and_cost_no_attempt() {
 fn a_session_that_printed_a_provider_failure_and_ended_in_its_own_error_costs_its_attempt() {
     let harness = Harness::new();
     let unit = add(&harness, "greet");
-    harness.plan(ended_by_the_limit("half a draft", ITS_OWN_ERROR));
-    work(&harness, &harness.worker, Mode::Once);
-    assert_eq!(counted(&harness, unit, 1), 1);
+    for (attempt, printed) in [(1, ITS_OWN_ERROR), (2, PRINTED_A_REFUSED_SIGN_IN)] {
+        harness.plan(ended_by_the_limit("half a draft", printed));
+        work(&harness, &harness.worker, Mode::Once);
+        assert_eq!(counted(&harness, unit, attempt), attempt, "{printed}");
+    }
     let usage = lane::read_usage(&usage_path(&harness));
     assert_eq!(usage.outage, None);
     assert_eq!(usage.pause(harness.clock.now(), 8), None);
@@ -475,4 +487,87 @@ fn a_lane_that_dies_after_ending_a_reconnecting_session_still_counts_it_as_an_ou
     assert_eq!(counted(&harness, unit, 1), 0);
     assert!(codex_outage(&harness).is_some());
     assert_eq!(starts_of(&harness, "codex").len(), 1);
+}
+
+fn ten_lanes_try_once(harness: &Harness) {
+    std::thread::scope(|scope| {
+        for lane in 1..=10 {
+            scope.spawn(move || {
+                let mut store = harness.store();
+                let mut setup = harness.setup(&mut store, &harness.worker);
+                setup.settings.holder = format!("lane-{lane}");
+                setup.settings.usage_file = Some(usage_path(harness));
+                let programs = Programs::new().with("unit", one_session);
+                lane::work(&mut setup, &programs, Mode::Once).unwrap();
+            });
+        }
+    });
+}
+
+fn units_in(harness: &Harness, state: State) -> usize {
+    let mut store = harness.store();
+    Tracker::new(&mut store).list(Some(state)).unwrap().len()
+}
+
+#[test]
+fn ten_lanes_not_signed_in_leave_no_unit_stuck_and_work_all_sixty_once_served_again() {
+    let harness = Harness::new();
+    for n in 0..60 {
+        add(&harness, &format!("greet {n}"));
+    }
+    let served = Arc::new(AtomicBool::new(false));
+    let signed_in = served.clone();
+    harness.sessions_know_their_unit(move |unit, _| {
+        if signed_in.load(Ordering::SeqCst) {
+            SessionPlan::done(&format!("hello, {unit}"))
+        } else {
+            ended_by_the_limit("half a draft", NOT_SIGNED_IN)
+        }
+    });
+    let began = harness.clock.now();
+    while harness.clock.now() < began + SignedDuration::from_mins(60) {
+        ten_lanes_try_once(&harness);
+    }
+    assert_eq!(units_in(&harness, State::Stuck), 0);
+    assert_eq!(units_in(&harness, State::Queued), 60);
+    let refused = lane::read_usage(&usage_path(&harness))
+        .outage
+        .unwrap()
+        .sign_in
+        .unwrap();
+    assert!(refused.why.contains("this login reached its time limit"));
+    let news = tracker::news(
+        harness.store().sql().unwrap(),
+        tracker::Cursor::START,
+        harness.clock.now() + SignedDuration::from_mins(1),
+        lane::USAGE_LIMIT_ENDED,
+    )
+    .unwrap();
+    let [told] = news.items.as_slice() else {
+        panic!("one refusal is one item: {:?}", news.items);
+    };
+    assert_eq!(told.kind, tracker::NewsKind::SignInRefused);
+    for part in [
+        "claude: ",
+        "sign-in",
+        "cannot be renewed",
+        "claude auth login",
+    ] {
+        assert!(told.says.contains(part), "{part}: {}", told.says);
+    }
+
+    served.store(true, Ordering::SeqCst);
+    let served_at = harness.clock.now();
+    while units_in(&harness, State::Done) == 0 {
+        ten_lanes_try_once(&harness);
+    }
+    assert!(harness.clock.now() < served_at + SignedDuration::from_mins(45));
+    for _ in 0..1000 {
+        if units_in(&harness, State::Done) == 60 {
+            break;
+        }
+        ten_lanes_try_once(&harness);
+    }
+    assert_eq!(units_in(&harness, State::Done), 60);
+    assert_eq!(lane::read_usage(&usage_path(&harness)).outage, None);
 }

@@ -33,12 +33,14 @@ pub enum Call {
 pub const NOT_SCRIPTED: &str = "the scripted OS was not told";
 
 pub type OnStart = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
+pub type OnDisk = Arc<dyn Fn() -> Result<Disk, String> + Send + Sync>;
 pub type OnStop = Arc<dyn Fn(&JobName) -> Option<Observed> + Send + Sync>;
 
 #[derive(Clone)]
 struct Hooks {
     on_start: Option<OnStart>,
     on_stop: Option<OnStop>,
+    on_disk: Option<OnDisk>,
 }
 
 impl Debug for Hooks {
@@ -46,6 +48,7 @@ impl Debug for Hooks {
         f.debug_struct("Hooks")
             .field("on_start", &self.on_start.is_some())
             .field("on_stop", &self.on_stop.is_some())
+            .field("on_disk", &self.on_disk.is_some())
             .finish()
     }
 }
@@ -89,6 +92,7 @@ impl Default for Script {
             hooks: Hooks {
                 on_start: None,
                 on_stop: None,
+                on_disk: None,
             },
         }
     }
@@ -129,6 +133,10 @@ impl Scripted {
 
     pub fn set_disk(&self, disk: Result<Disk, String>) {
         self.script().disk = Some(disk);
+    }
+
+    pub fn on_disk(&self, reads: impl Fn() -> Result<Disk, String> + Send + Sync + 'static) {
+        self.script().hooks.on_disk = Some(Arc::new(reads));
     }
 
     pub fn set_cores(&self, cores: Cores) {
@@ -296,6 +304,10 @@ impl Os for Scripted {
     fn disk(&self, dir: &Path) -> Result<Disk, String> {
         let mut script = self.script();
         script.calls.push(Call::Disk(dir.to_owned()));
+        if let Some(reads) = script.hooks.on_disk.clone() {
+            drop(script);
+            return reads();
+        }
         script
             .disk
             .clone()

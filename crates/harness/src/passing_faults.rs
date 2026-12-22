@@ -72,6 +72,7 @@ fn passing(cause: &Cause) -> Option<&'static str> {
         Cause::AnotherBuild
         | Cause::ProviderLimit
         | Cause::ProviderUnreachable
+        | Cause::ProviderSignIn
         | Cause::StopTime
         | Cause::Disk
         | Cause::Harness
@@ -245,6 +246,7 @@ mod tests {
             (Cause::AnotherBuild, false),
             (Cause::ProviderLimit, false),
             (Cause::ProviderUnreachable, false),
+            (Cause::ProviderSignIn, false),
             (Cause::StopTime, false),
             (Cause::Disk, false),
             (Cause::Harness, false),

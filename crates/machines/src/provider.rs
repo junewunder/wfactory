@@ -7,12 +7,14 @@ use crate::Machine;
 pub enum State {
     Serving,
     Out,
+    SignedOut,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, EnumIter, IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Event {
     Failed,
+    SignInRefused,
     Served,
 }
 
@@ -25,8 +27,13 @@ impl Machine for State {
     const INITIAL: Self = S::Serving;
     const TABLE: &'static [(Self, Event, Self)] = &[
         (S::Serving, E::Failed, S::Out),
+        (S::Serving, E::SignInRefused, S::SignedOut),
         (S::Out, E::Failed, S::Out),
+        (S::Out, E::SignInRefused, S::SignedOut),
         (S::Out, E::Served, S::Serving),
+        (S::SignedOut, E::Failed, S::SignedOut),
+        (S::SignedOut, E::SignInRefused, S::SignedOut),
+        (S::SignedOut, E::Served, S::Serving),
     ];
 }
 
@@ -55,5 +62,14 @@ mod tests {
         assert_eq!(State::Out.on(Event::Failed), Some(State::Out));
         assert_eq!(State::Out.on(Event::Served), Some(State::Serving));
         assert_eq!(State::Serving.on(Event::Served), None);
+    }
+
+    #[test]
+    fn a_refused_sign_in_stands_through_other_failures_until_a_session_is_served() {
+        for state in State::iter() {
+            assert_eq!(state.on(Event::SignInRefused), Some(State::SignedOut));
+        }
+        assert_eq!(State::SignedOut.on(Event::Failed), Some(State::SignedOut));
+        assert_eq!(State::SignedOut.on(Event::Served), Some(State::Serving));
     }
 }

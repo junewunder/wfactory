@@ -100,6 +100,15 @@ pub fn execute(
             Some(transcripts) => tools_in_transcripts(transcripts, asked, now)?,
             None => tools_in_log(state_dir, asked, now)?,
         }),
+        Command::Report(ReportCommand::Decisions(asked)) => {
+            let mut store = open_store(state_dir, now)?;
+            let log = log_path(state_dir);
+            let reader = logdb::Reader::open(&log, None)
+                .with_context(|| format!("cannot read the log at {}", log.display()))?;
+            out.show(&crate::report::decisions::decisions(
+                &mut store, &reader, asked,
+            )?)
+        }
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),
