@@ -684,3 +684,111 @@ fn a_job_past_its_limit_while_its_session_still_runs_is_stopped_by_the_lane() {
         [lane::past_its_limit(SignedDuration::from_mins(1))]
     );
 }
+
+struct AnotherProvider(lane::ClaudeCode);
+
+impl lane::Worker for AnotherProvider {
+    fn provider(&self) -> &str {
+        "another"
+    }
+
+    fn accepts_legacy_step(&self, _command: Option<&[String]>, _finished: bool) -> bool {
+        false
+    }
+
+    fn can_continue(&self, _id: &str, _workspace: &std::path::Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn command(&self, prompt: &str, env: &lane::SessionEnv) -> Vec<String> {
+        self.0.command(prompt, env)
+    }
+
+    fn read(&self, output: &std::path::Path) -> lane::Transcript {
+        self.0.read(output)
+    }
+}
+
+fn a_lane_goes_on_with_a_wait_of_the_owners(
+    harness: &Harness,
+    worker: &dyn lane::Worker,
+    kind: &str,
+) {
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    harness.check_ends(
+        "build",
+        vec![Observed::Running {
+            pid: 11,
+            memory_in_use: None,
+        }],
+    );
+    let built = add(harness, "build the thing", kind);
+    let claim = harness.take(built);
+    let taken = harness.owners_session();
+    harness.session_answers(&taken, vec![support::Answer::WaitsOn("build")]);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, worker);
+    setup.taken_by = Some(taken);
+    let settled = lane::work_one(&mut setup, &programs(), &claim);
+    assert!(
+        matches!(settled.ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    drop(setup);
+    let unit = harness.unit(&claim);
+    assert_eq!((unit.state, unit.holder), (State::Waiting, None));
+    let build = job_named(harness, "build");
+    assert!(stop_notes(harness, build.id).is_empty());
+
+    let tree = lane::work_tree(&harness.state_dir, built, 1);
+    let transcripts = harness
+        .dir
+        .path()
+        .join(support::CLAUDE_PROJECTS)
+        .join(lane::project_dir_name(&tree));
+    std::fs::create_dir_all(&transcripts).unwrap();
+    std::fs::write(transcripts.join("claude-test.jsonl"), "{}\n").unwrap();
+
+    harness.os.set(&build.name, exited(0));
+    harness.plan(SessionPlan::says(Submitted::Done, "the build passed"));
+    let mut setup = harness.setup(&mut store, worker);
+    setup.named_workers.insert(
+        String::from("editor"),
+        std::sync::Arc::new(AnotherProvider(harness.worker.clone())),
+    );
+    let settled = lane::work(&mut setup, &programs(), Mode::Once).unwrap();
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Finished { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(harness.unit(&claim).attempt, 1);
+    let sessions = starts_of(harness, "claude");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(arg_after(&sessions[0], "--resume"), None);
+    assert!(arg_after(&sessions[0], "--session-id").is_some());
+    assert_eq!(sessions[0].dir, tree);
+    let prompt = prompt_of(&sessions[0]);
+    assert!(
+        prompt.contains(JOB_ENDED)
+            && prompt.contains(&format!(
+                "- the job build (job {}) succeeded (exit 0), after ",
+                build.id
+            )),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_lane_taking_a_unit_an_owners_session_let_wait_starts_a_fresh_session_that_hears_the_job() {
+    let harness = Harness::new();
+    a_lane_goes_on_with_a_wait_of_the_owners(&harness, &harness.worker, "builder");
+}
+
+#[test]
+fn a_lane_of_another_provider_goes_on_with_an_owners_wait_at_the_same_attempt() {
+    for kind in ["builder", "named-builder"] {
+        let harness = Harness::new();
+        let worker = AnotherProvider(harness.worker.clone());
+        a_lane_goes_on_with_a_wait_of_the_owners(&harness, &worker, kind);
+    }
+}

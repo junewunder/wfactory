@@ -1428,13 +1428,19 @@ impl Factory {
                         scopes: scopes.clone(),
                     };
                     let settled = lane::work_one(&mut setup, &programs, &claim);
+                    let next = match &settled.settle {
+                        lane::Settle::Suspended { .. } => format!(
+                            "Its work tree is kept, and this session holds no unit now. Once what it waits on has ended, call take with unit {} to go on with it, unless a lane took it first.",
+                            settled.unit
+                        ),
+                        _ => String::from(
+                            "This session holds no unit now: call take with a unit to work another.",
+                        ),
+                    };
                     handover.set(lane::Handing::Ended {
                         unit: settled.unit,
                         attempt: settled.attempt,
-                        how: format!(
-                            "{}. This session holds no unit now: call take with a unit to work another.",
-                            SettledLine::from(&settled).human()
-                        ),
+                        how: format!("{}. {next}", SettledLine::from(&settled).human()),
                         heard: false,
                     });
                 }
