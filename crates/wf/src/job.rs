@@ -113,7 +113,12 @@ pub fn execute(
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Stop { id, note } => {
-            out.show(&Moved(jobs.stop(JobId(*id), OWNER_ACTOR, note, now)?))?;
+            out.show(&Moved(jobs.stop_or_refuse(
+                JobId(*id),
+                OWNER_ACTOR,
+                note,
+                now,
+            )?))?;
             Ok(ExitCode::SUCCESS)
         }
         JobCommand::Observe { id: Some(id) } => {

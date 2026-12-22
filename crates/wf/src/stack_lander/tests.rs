@@ -12,7 +12,7 @@ use lane::{
     Gated, LEFT_BY_AN_EARLIER_LANDER, RunCheck, STACK_GATE_TAG, StackLander, ToGate, stack_gate_tag,
 };
 use machines::job::State;
-use os::{End, How, Memory, Observed, Scripted};
+use os::{AnotherLooksFirst, End, How, Memory, Observed, Scripted};
 use store::Store;
 use tracker::{RunId, Runs, Up};
 use uuid::Uuid;
@@ -234,6 +234,52 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
     }
     assert_eq!(fixture.os.starts().len(), 1);
     assert_eq!(fixture.os.stops().len(), 1);
+}
+
+#[test]
+fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_stopping_it() {
+    for (other_stops_it, ends_as) in [(false, State::Exited), (true, State::Stopped)] {
+        let fixture = Fixture::new();
+        fixture.os.on_start(|_| vec![running()]);
+        let looks = Cell::new(0);
+        let mut other_store = fixture.store();
+        let os = AnotherLooksFirst::after(&fixture.os, |os| {
+            let mut jobs = Jobs::new(&mut other_store, os);
+            let gate = jobs.tagged_from(STACK_GATE_TAG).unwrap().remove(0);
+            assert_eq!(gate.state, State::Running);
+            if other_stops_it {
+                jobs.stop(gate.id, "owner", "", now()).unwrap();
+            } else {
+                os.set(&gate.name, ended(How::Exited { code: 0 }));
+                jobs.observe(gate.id, now()).unwrap();
+            }
+            fixture.signals.send(TERM).unwrap();
+        })
+        .once(|_| looks.replace(looks.get() + 1) == 1);
+        let mut store = fixture.store();
+        let gated = GateJobs {
+            os: &os,
+            ..fixture.jobs(&mut store, &now)
+        }
+        .gate(&ToGate {
+            tree: fixture.dir.path(),
+            commit: COMMIT,
+            pull_requests: &[3],
+        })
+        .unwrap();
+        assert_eq!(
+            gated,
+            Gated::Stopped {
+                why: crate::job::interrupted_by(TERM)
+            }
+        );
+        let gate = Jobs::new(&mut store, &fixture.os)
+            .tagged_from(STACK_GATE_TAG)
+            .unwrap()
+            .remove(0);
+        assert_eq!(gate.state, ends_as);
+        assert_eq!(fixture.os.stops().len(), usize::from(other_stops_it));
+    }
 }
 
 #[test]

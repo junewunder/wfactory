@@ -140,7 +140,7 @@ pub enum FactoryCommand {
     },
     #[command(
         about = "Show what happened since a cursor, in two tiers, and with --wait block until something wakes whoever reads it",
-        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck (units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read), a unit stuck again for the cause it had before its latest requeue (in place of a unit stuck; in an incident, its unit is marked instead), the branch broken, a lane left down, the run ended (with each unit it left waiting and on what, and how many it left ready to land, stuck and queued), and every unit left waiting on the owner. Summary: units landed (by the lander or through their pull request), finished, refused or handed back, the branch mended, a session the usage limit ended, a session that has waited 30 minutes, and lanes paused for their provider's usage or outage (lanes that paused since the last read until the same time for the same reason share one item), and a requeue that worked (told once, at the unit's first hand-off, finish or landing after it, unless it got stuck first). A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news unless the state moved; a lane left down, the run's end and a pause are told once they are 5 seconds old.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane, commit, lanes, until, cause and requeued (the requeue's actor, at and note) where they apply. In place of unit and title, an incident's item has incident (its id, the same at every read), cause, units (each with unit, title and why, and stuck_again, the requeue it is stuck again after, if it is) and held_before (how many other units it held before). A wait ended because another overseer attends has superseded_by, their name, no items, and the cursor it was given."
+        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck (units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read), a unit stuck again for the cause it had before its latest requeue (in place of a unit stuck; in an incident, its unit is marked instead), the branch broken, a lane left down, the run ended (with each unit it left waiting and on what, and how many it left ready to land, stuck and queued), and every unit left waiting on the owner. Summary: units landed (by the lander or through their pull request), finished, refused or handed back, the branch mended, a session the usage limit ended, a session that has waited 30 minutes, and lanes paused for their provider's usage or outage (lanes that paused since the last read until the same time for the same reason share one item), and a requeue that worked (told once, at the unit's first hand-off, finish or landing after it, unless it got stuck first). A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news unless the state moved; a lane left down, the run's end and a pause are told once they are 5 seconds old.\n\nWith --upto, the state is read as it stood at that time: a question answered or withdrawn since counts as open, and a branch mended since as broken. A question or a break that began and ended between two readings is told by neither. What cannot be read as of then is listed last, or in the not_as_of field with --json, each with what: lane_left_down (with run, lane, at and why), a lane left down at that time and brought back since, probe_check (with unit, probe, arg and checked_at), whether a probe that a session told as waiting 30 minutes waits on had been checked by then, and what it said, since a probe keeps only its latest check and that came later, at checked_at, units_waiting, what each unit needs, read from the needs there are now, so how many units wait on a blocker may have differed, and draft_close (with units, those queued then after an earlier claim), whether a draft pull request that failed to close kept a unit from being claimed. A need or a failed close that came or went since can also add or hide the news that every unit left waits on the owner.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane, commit, lanes, until, cause and requeued (the requeue's actor, at and note) where they apply. In place of unit and title, an incident's item has incident (its id, the same at every read), cause, units (each with unit, title and why, and stuck_again, the requeue it is stuck again after, if it is) and held_before (how many other units it held before). A wait ended because another overseer attends has superseded_by, their name, no items, and the cursor it was given."
     )]
     News(NewsArgs),
     #[command(
@@ -237,6 +237,8 @@ pub struct NewsArgs {
     pub after: Option<tracker::Cursor>,
     #[arg(long, value_parser = crate::status::parse_wait, help = "Block up to this long, such as 30m, until something in the wake tier happens; return at once if something already has")]
     pub wait: Option<SignedDuration>,
+    #[arg(long, value_name = "TIME", value_parser = crate::status::parse_upto, conflicts_with = "wait", help = "Show the news a reader would have been given at this time: a date and time such as 2026-12-10T07:30, or a length such as 8h for that long ago; without --after, since the start of the run open then")]
+    pub upto: Option<crate::status::Since>,
     #[arg(long, value_name = "NAME", requires = "wait", value_parser = parse_overseer, help = "Wait as the run's overseer, the name given to `attend`, so status says until when you wait; returns at once, with superseded_by and no items, when another name attends")]
     pub attended_by: Option<String>,
 }
@@ -510,7 +512,7 @@ pub enum Command {
     Report(ReportCommand),
     #[command(
         about = "List the latest verdict of each check at a commit",
-        after_help = "Reads the check_run view of state.db: every check a gate, a landing or a measurement ran. For each check it shows the newest pass or fail at the commit, or else at its newest ancestor that has one, and says which commit that was. A verdict of the command the check last ran also counts at every commit with the same files, and the commit it ran on is named; a check with `reads` counts only at the commits it judged. A check that gave no verdict is skipped. Run it inside the factory's git checkout."
+        after_help = "Reads the check_run view of state.db: every check a gate, a landing or a measurement ran. For each check it shows the newest pass or fail at the commit, or else at its newest ancestor that has one, and says which commit that was. A verdict of the command the check last ran also counts at every commit with the same files, and the commit it ran on is named; a check with `reads` counts only at the commits it judged. A run that gave no verdict, such as one that could not start, never stands in for a pass or a fail: when one ran on a newer commit than the verdict shown, or later on the same commit, the line says so and --json gives it as `no_verdict_since`. A check with only such runs is listed as no verdict, with a null `verdict` in --json and the newest such run in its other fields. Run it inside the factory's git checkout."
     )]
     Checks {
         #[arg(
@@ -1314,6 +1316,29 @@ mod tests {
             assert_eq!(up.stack_lander, told, "{words:?}");
         }
         assert!(FactoryCli::try_parse_from(["toy", "up", "--stack-lander", "false"]).is_err());
+    }
+
+    #[test]
+    fn news_reads_up_to_a_time_or_waits_but_not_both() {
+        use clap::Parser;
+
+        use super::{FactoryCli, FactoryCommand};
+        let cli = FactoryCli::try_parse_from(["toy", "news", "--upto", "8h"]).unwrap();
+        assert!(
+            matches!(
+                cli.command,
+                FactoryCommand::News(super::NewsArgs { upto: Some(_), .. })
+            ),
+            "{cli:?}"
+        );
+        let refused = FactoryCli::try_parse_from(["toy", "news", "--upto", "8h", "--wait", "30m"])
+            .unwrap_err();
+        assert_eq!(refused.kind(), clap::error::ErrorKind::ArgumentConflict);
+        let unread = FactoryCli::try_parse_from(["toy", "news", "--upto", "soon"]).unwrap_err();
+        assert!(
+            unread.to_string().contains("not a time to read news up to"),
+            "{unread}"
+        );
     }
 
     #[test]

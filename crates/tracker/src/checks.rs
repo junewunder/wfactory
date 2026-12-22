@@ -25,7 +25,7 @@ impl CheckVerdict {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LatestCheck {
     pub check: String,
-    pub verdict: CheckVerdict,
+    pub verdict: Option<CheckVerdict>,
     pub commit: String,
     pub tree: Option<String>,
     pub holds_at: String,
@@ -33,6 +33,32 @@ pub struct LatestCheck {
     pub unit: UnitId,
     pub attempt: u32,
     pub at: Timestamp,
+    pub no_verdict_since: Option<NoVerdictRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NoVerdictRun {
+    pub commit: String,
+    pub tree: Option<String>,
+    pub holds_at: String,
+    pub commits_back: u32,
+    pub unit: UnitId,
+    pub attempt: u32,
+    pub at: Timestamp,
+}
+
+impl From<LatestCheck> for NoVerdictRun {
+    fn from(run: LatestCheck) -> NoVerdictRun {
+        NoVerdictRun {
+            commit: run.commit,
+            tree: run.tree,
+            holds_at: run.holds_at,
+            commits_back: run.commits_back,
+            unit: run.unit,
+            attempt: run.attempt,
+            at: run.at,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +88,8 @@ impl RanAs {
         self.command.is_some() && !self.keyed
     }
 }
+
+const NO_VERDICT: &str = "no_verdict";
 
 const IS_KEYED: &str =
     "(check_run.key IS NOT NULL OR json_extract(effect.input, '$.reads') IS NOT NULL)";
@@ -207,7 +235,8 @@ impl Tracker<'_> {
                check_run.verdict, check_run.unit, check_run.attempt, check_run.ended_at,
                json_extract(effect.input, '$.command'), {IS_KEYED}
              FROM check_run JOIN effect ON effect.id = check_run.effect
-             WHERE check_run.verdict IN ('pass', 'fail') AND check_run.check_name IS NOT NULL
+             WHERE check_run.verdict IN ('pass', 'fail', '{NO_VERDICT}')
+               AND check_run.check_name IS NOT NULL
                AND check_run.commit_id IS NOT NULL
              ORDER BY check_run.ended_at DESC, check_run.effect DESC"
         ))?;
@@ -230,7 +259,8 @@ impl Tracker<'_> {
         let mut latest_first: Vec<LatestCheck> = Vec::new();
         let mut on_commit: HashMap<String, Vec<usize>> = HashMap::new();
         let mut on_tree: HashMap<String, Vec<usize>> = HashMap::new();
-        let mut last_ran_as: HashMap<String, RanAs> = HashMap::new();
+        let mut last_run_as: HashMap<String, RanAs> = HashMap::new();
+        let mut last_judged_as: HashMap<String, RanAs> = HashMap::new();
         for row in rows {
             let (effect, check, commit, tree, verdict, unit, attempt, ended_at, ran_as) = row?;
             let corrupt = |column: &'static str, value: String| Error::CorruptCheckRun {
@@ -238,16 +268,25 @@ impl Tracker<'_> {
                 column,
                 value,
             };
-            let verdict = verdict_of_row((effect, verdict))?;
+            let verdict = match verdict.as_str() {
+                NO_VERDICT => None,
+                _ => Some(verdict_of_row((effect, verdict))?),
+            };
             let attempt =
                 u32::try_from(attempt).map_err(|_| corrupt("attempt", attempt.to_string()))?;
             let at = Timestamp::from_millisecond(ended_at)
                 .map_err(|_| corrupt("ended_at", ended_at.to_string()))?;
             let run = latest_first.len();
             on_commit.entry(commit.clone()).or_default().push(run);
-            let last = last_ran_as
+            let last_run = last_run_as
                 .entry(check.clone())
                 .or_insert_with(|| ran_as.clone());
+            let last = match verdict {
+                Some(_) => last_judged_as
+                    .entry(check.clone())
+                    .or_insert_with(|| ran_as.clone()),
+                None => last_run,
+            };
             if let Some(tree) = &tree
                 && ran_as.counts_on_its_tree()
                 && *last == ran_as
@@ -264,11 +303,13 @@ impl Tracker<'_> {
                 unit: UnitId(unit),
                 attempt,
                 at,
+                no_verdict_since: None,
             });
         }
         let mut found: BTreeMap<String, LatestCheck> = BTreeMap::new();
         for (commits_back, at) in (0..).zip(newest_first) {
-            if found.len() == last_ran_as.len() {
+            let judged = found.values().filter(|run| run.verdict.is_some()).count();
+            if found.len() == last_run_as.len() && judged == last_judged_as.len() {
                 break;
             }
             let here: BTreeSet<usize> = [on_commit.get(at.commit), on_tree.get(at.tree)]
@@ -278,16 +319,22 @@ impl Tracker<'_> {
                 .copied()
                 .collect();
             for run in here.into_iter().filter_map(|run| latest_first.get(run)) {
-                if !found.contains_key(&run.check) {
-                    found.insert(
-                        run.check.clone(),
-                        LatestCheck {
-                            holds_at: at.commit.to_owned(),
-                            commits_back,
-                            ..run.clone()
-                        },
-                    );
-                }
+                let no_verdict_since = match found.get(&run.check) {
+                    None => None,
+                    Some(newer) if newer.verdict.is_none() && run.verdict.is_some() => {
+                        Some(NoVerdictRun::from(newer.clone()))
+                    }
+                    Some(_) => continue,
+                };
+                found.insert(
+                    run.check.clone(),
+                    LatestCheck {
+                        holds_at: at.commit.to_owned(),
+                        commits_back,
+                        no_verdict_since,
+                        ..run.clone()
+                    },
+                );
             }
         }
         Ok(found.into_values().collect())
