@@ -204,6 +204,7 @@ fn pull_request(
     issue: &Gathered,
     repo: &str,
     red_base: &RedBase,
+    review: ReviewAsk,
 ) -> Result<PullRequest, Stop> {
     let description = match red_base {
         RedBase::Strict => GATE_PASSED,
@@ -218,10 +219,9 @@ fn pull_request(
             "Address the PR feedback and failing checks. Preserve the separate machine commit.",
             issue,
         ),
-        gate: vec![
-            Check::Run(gate(red_base)),
-            Check::Run(post_status(repo, description)),
-        ],
+        review: Some(review),
+        gate: vec![Check::Run(gate(red_base))],
+        after_review: vec![Check::Run(post_status(repo, description))],
         rounds: 3,
         base_moved: wf::BaseMoved::MergesAsChecked,
         conflict_rounds: wf::CONFLICT_ROUNDS,
@@ -388,6 +388,7 @@ fn maintain_with(
             &issue,
             &at.repo,
             red_base,
+            reviewer,
         )?;
         pr.fix.worker = attempt.writer();
         let description = if checked.red_at_base().is_empty() {
@@ -562,14 +563,23 @@ mod tests {
     }
 
     #[test]
-    fn the_factory_merges_reviewed_issues_and_posts_the_gate_on_fixes() -> wf::anyhow::Result<()> {
+    fn the_factory_lands_reviewed_issues_and_posts_the_gate_on_reviewed_fixes()
+    -> wf::anyhow::Result<()> {
         let issue: Gathered = serde_json::from_value(wf::json!({"name":ASSIGNMENT,"bytes":100}))?;
         let at = IssueRef {
             repo: "fork/repo".into(),
             number: 42,
         };
+        let reviewer = review(&at, &issue);
         let opened = |red_base: &RedBase| {
-            pull_request("change".into(), "report".into(), &issue, &at.repo, red_base)
+            pull_request(
+                "change".into(),
+                "report".into(),
+                &issue,
+                &at.repo,
+                red_base,
+                reviewer.clone(),
+            )
         };
         let pr = opened(&RedBase::Strict)?;
         let compare = RedBase::read(Some("compare")).map_err(wf::anyhow::Error::msg)?;
@@ -579,18 +589,22 @@ mod tests {
         ));
         let comparing = opened(&compare)?;
         assert_eq!(
-            comparing.gate,
-            [
-                Check::Run(gate(&compare)),
-                Check::Run(post_status(&at.repo, NO_NEW_FAILURES))
-            ],
+            (comparing.gate, comparing.after_review),
+            (
+                vec![Check::Run(gate(&compare))],
+                vec![Check::Run(post_status(&at.repo, NO_NEW_FAILURES))]
+            ),
             "Compare the gate alone, since post_status run at the base would post success there, and let the status say the head may be red"
         );
         assert_eq!(
             comparing.fix, pr.fix,
             "Ask sessions the same in both modes, or changing the mode starts the attempts in flight over"
         );
-        let reviewer = review(&at, &issue);
+        assert_eq!(
+            pr.review.as_ref(),
+            Some(&reviewer),
+            "Set review, or a fix no reviewer read lands"
+        );
         assert!(reviewer.prompt.contains(&at.key()));
         let initial = ask("issue", &issue);
         assert_eq!(initial.read_first, [issue]);
@@ -633,12 +647,12 @@ mod tests {
             "Post the status the stack lander looks for, or it lands nothing"
         );
         assert_eq!(
-            pr.gate,
-            [
-                Check::Run(check()),
-                Check::Run(post_status(&at.repo, GATE_PASSED))
-            ],
-            "Run xtask before reporting success on each repaired head"
+            (pr.gate, pr.after_review),
+            (
+                vec![Check::Run(check())],
+                vec![Check::Run(post_status(&at.repo, GATE_PASSED))]
+            ),
+            "Post success in after_review, not in gate: the stack lander trusts that status, and a fix the reviewer refuses must not get it"
         );
         assert_eq!(pr.fix.may_run, [check()]);
         assert_eq!(initial.may_run, [check()]);

@@ -302,6 +302,10 @@ The branch is shared with the owner, who may push to it. A rebase needs a force 
 
 The markers show the other side's lines but not their purpose, and a wrong guess removes landed work. So the session is told which commits there changed each file. The list is bounded over all files too, because a worker takes its prompt as one argument and Linux limits an argument's length.
 
+### A fix is reviewed before it is pushed, and a refused one stays in the tree
+
+The owner chose a review of every fix. After the push would be too late: GitHub's checks could pass there and what the reviewer refused would land. A commit status posted before the review would call a refused commit passed, so such a check has a place of its own after it. The next session corrects the refused fix instead of starting from the pushed head, since the findings are about that fix and a conflict would otherwise be resolved again. The cost: the refused commit stays in the branch's history, as a refused first candidate does. The reviewer is chosen once per landing, so a fix's review can wait for a held plan.
+
 ### Finished pull requests land as one stack
 
 A unit that merges its own pull request must be gated again after every other landing, so ten finished ones cost up to fifty-five gates. One stack costs one. Halving finds a bad one, also when it fails only beside another. The lander keeps no record: GitHub and git say what is finished and what landed. Only a gated commit is pushed, never by force, so a second or restarted lander does no harm.

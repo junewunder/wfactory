@@ -155,7 +155,8 @@ fn factory(from: WordsFrom, issue_by: &str) -> Factory {
     factory
         .session(wrote())
         .session(passes())
-        .session(SessionPlan::done("hello, world!"));
+        .session(SessionPlan::done("hello, world!"))
+        .session(passes());
     factory
 }
 
@@ -218,7 +219,7 @@ fn each_choice_opens_or_closes_every_route_by_which_github_text_reaches_a_sessio
         );
 
         let prompts = prompts(&factory);
-        assert_eq!(prompts.len(), 2 + fixes, "{from:?}: {prompts:?}");
+        assert_eq!(prompts.len(), 2 + 2 * fixes, "{from:?}: {prompts:?}");
         let reviewers: Vec<_> = comments.iter().filter(|who| **who != "keeper").collect();
         let prompts = prompts.join("\n");
         assert_eq!(

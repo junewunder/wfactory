@@ -11,7 +11,8 @@ use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
 use crate::resolver::Resolver;
-use crate::session::{Ask, Said};
+use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
+use crate::session::{Ask, Candidate, Said};
 use crate::wait_on::Wait;
 use crate::words::WordsFrom;
 use crate::workspace::Workspace;
@@ -170,7 +171,9 @@ pub struct PullRequest {
     pub merges: Merges,
     pub method: MergeMethod,
     pub fix: Ask,
+    pub review: Option<ReviewAsk>,
     pub gate: Vec<Check>,
+    pub after_review: Vec<Check>,
     pub rounds: u32,
     pub base_moved: BaseMoved,
     pub conflict_rounds: u32,
@@ -622,6 +625,17 @@ pub(crate) struct Synced {
     pub(crate) base_commits: Vec<BaseCommits>,
 }
 
+impl Synced {
+    fn at(head: String) -> Synced {
+        Synced {
+            head,
+            conflicted: Vec::new(),
+            base: None,
+            base_commits: Vec::new(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct RedAtBaseInput<'a> {
     number: u64,
@@ -655,6 +669,7 @@ pub const FIX_HEADING: &str = "## What the pull request needs";
 pub const CONFLICT_FINDINGS: &str = "The pull request's branch conflicts with the branch it lands on. The harness started merging that branch in, and these files hold conflict markers: resolve each one, keeping what both sides meant.";
 pub const STACK_FINDINGS: &str = "The stack lander merged this pull request onto the branch it lands on, and the gate failed on the two together. The harness merged that branch in, so the work tree now holds both: fix what fails there.";
 pub const PUSH_CONFLICT_FINDINGS: &str = "While the last fix was made, commits were pushed to the pull request's branch that conflict with it. The work tree now holds the branch as pushed; make the fix again on top of it. The fix that conflicted is commit";
+pub const REFUSED_FIX_FINDINGS: &str = "A review refused an earlier fix, so the harness has not pushed it. The work tree holds that fix and every change made to it since: correct it there. The review's findings:";
 
 impl Cx<'_> {
     pub fn land_by_pull_request(
@@ -697,7 +712,9 @@ impl Cx<'_> {
         let mut conflicts = 0;
         let mut undecided = 0;
         let mut rechecks = 0;
+        let mut refused: Option<RefusedFix> = None;
         let method = pull_request.method;
+        let whole_gate = [&pull_request.gate[..], &pull_request.after_review].concat();
         let mut findings: Option<String> = opened
             .redo
             .as_ref()
@@ -711,7 +728,7 @@ impl Cx<'_> {
                 if let Some(commit) = self.merged_already(&opened, &pushed)? {
                     return self.landed(&opened, &commit);
                 }
-                match self.gate_pushed(workspace, &pushed, &pull_request.gate)? {
+                match self.gate_pushed(workspace, &pushed, &whole_gate)? {
                     Ok(red_at_base) => {
                         self.say_red_at_base(workspace, &opened, &pushed, &red_at_base)?;
                     }
@@ -829,24 +846,37 @@ impl Cx<'_> {
                 if fixes == pull_request.rounds {
                     return Ok(Outcome::Cant {
                         why: format!(
-                            "pull request {} still needs fixing after {fixes} rounds",
-                            opened.url
+                            "pull request {} still needs fixing after {fixes} rounds{}",
+                            opened.url,
+                            refused
+                                .as_ref()
+                                .map(RefusedFix::left_unpushed)
+                                .unwrap_or_default()
                         ),
                     });
                 }
                 fixes += 1;
             }
-            let synced: Synced = self.step(
-                PULL_REQUEST_SYNC_STEP,
-                &SyncInput {
-                    number: opened.number,
-                    head: &head,
-                    merge_base_branch,
-                },
-                |cx, _| Ok(cx.sync(workspace, merge_base_branch)?),
-            )?;
-            let synced =
-                self.resolve_conflicts(workspace, opened.number, synced, &pull_request.resolvers)?;
+            let synced = match &refused {
+                Some(refused) => Synced::at(refused.commit.clone()),
+                None => {
+                    let synced: Synced = self.step(
+                        PULL_REQUEST_SYNC_STEP,
+                        &SyncInput {
+                            number: opened.number,
+                            head: &head,
+                            merge_base_branch,
+                        },
+                        |cx, _| Ok(cx.sync(workspace, merge_base_branch)?),
+                    )?;
+                    self.resolve_conflicts(
+                        workspace,
+                        opened.number,
+                        synced,
+                        &pull_request.resolvers,
+                    )?
+                }
+            };
             let found = match said {
                 Fix::Findings(found) => found,
                 Fix::Said(PrSaid::Conflicts) if synced.conflicted.is_empty() => {
@@ -902,37 +932,102 @@ impl Cx<'_> {
                     });
                 }
             };
-            let checked = match self.check(workspace, &candidate, &pull_request.gate)? {
-                Verdict::Pass(checked) => checked,
-                Verdict::Fail(failed) => {
-                    findings = Some(format!(
-                        "The fix fails the check {} ({}):\n{}",
-                        failed.check, failed.why, failed.output_tail
-                    ));
+            let checked = match self.gate_fix(workspace, &candidate, &pull_request.gate)? {
+                Ok(checked) => checked,
+                Err(Gated::Fails(mut found)) => {
+                    if let Some(refused) = &refused {
+                        found = format!("{found}\n\n{}", refused.findings());
+                    }
+                    findings = Some(found);
                     continue;
                 }
-                Verdict::NoVerdict { check, why } => {
-                    return Ok(Outcome::HandedBack {
-                        why: format!("the check {check} gave no verdict on the fix: {why}"),
-                    });
-                }
+                Err(Gated::NoVerdict(outcome)) => return Ok(outcome),
             };
+            let a_session_changed_it = checked.commit() != synced.head;
             let merged_the_base_in = fails_on_the_base && synced.head != head;
-            if checked.commit() == synced.head && !merged_the_base_in {
+            if !a_session_changed_it && !merged_the_base_in {
                 return Ok(Outcome::Cant {
-                    why: format!(
-                        "the fix session for pull request {} changed nothing, so GitHub would say the same again",
-                        opened.url
-                    ),
+                    why: match &refused {
+                        Some(refused) => format!(
+                            "the fix session for pull request {} changed nothing{}",
+                            opened.url,
+                            refused.left_unpushed()
+                        ),
+                        None => format!(
+                            "the fix session for pull request {} changed nothing, so GitHub would say the same again",
+                            opened.url
+                        ),
+                    },
                 });
+            }
+            if let Some(review) = &pull_request.review
+                && a_session_changed_it
+                && !self.journal_goes_on_without_a_review()?
+            {
+                match self.review(workspace, &candidate, review)? {
+                    Reviewed::Pass { .. } => {}
+                    Reviewed::Fix { findings: asked } => {
+                        let fix = RefusedFix {
+                            commit: candidate.commit().to_owned(),
+                            asked,
+                        };
+                        findings = Some(fix.findings());
+                        refused = Some(fix);
+                        continue;
+                    }
+                    Reviewed::NoVerdict { why } => {
+                        return Ok(Outcome::HandedBack {
+                            why: format!(
+                                "the review of the fix for pull request {} gave no verdict: {why}",
+                                opened.url
+                            ),
+                        });
+                    }
+                }
+            }
+            refused = None;
+            let mut red_at_base = checked.red_at_base().to_vec();
+            if !pull_request.after_review.is_empty() {
+                match self.gate_fix(workspace, &candidate, &pull_request.after_review)? {
+                    Ok(checked) => red_at_base.extend_from_slice(checked.red_at_base()),
+                    Err(Gated::Fails(found)) => {
+                        findings = Some(found);
+                        continue;
+                    }
+                    Err(Gated::NoVerdict(outcome)) => return Ok(outcome),
+                }
             }
             head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
             if head == checked.commit() {
-                self.say_red_at_base(workspace, &opened, &head, checked.red_at_base())?;
+                self.say_red_at_base(workspace, &opened, &head, &red_at_base)?;
             }
             ungated = (head != checked.commit()).then(|| head.clone());
             merges = pull_request.merges;
         }
+    }
+
+    fn journal_goes_on_without_a_review(&self) -> Result<bool, Stop> {
+        Ok(self
+            .next_step_kind()?
+            .is_some_and(|kind| kind != REVIEW_STEP))
+    }
+
+    fn gate_fix(
+        &mut self,
+        workspace: &Workspace,
+        candidate: &Candidate,
+        gate: &[Check],
+    ) -> Result<Result<Checked, Gated>, Stop> {
+        Ok(match self.check(workspace, candidate, gate)? {
+            Verdict::Pass(checked) => Ok(checked),
+            Verdict::Fail(failed) => Err(Gated::Fails(format!(
+                "The fix fails the check {} ({}):\n{}",
+                failed.check, failed.why, failed.output_tail
+            ))),
+            Verdict::NoVerdict { check, why } => Err(Gated::NoVerdict(Outcome::HandedBack {
+                why: format!("the check {check} gave no verdict on the fix: {why}"),
+            })),
+        })
     }
 
     fn say_red_at_base(
@@ -994,7 +1089,7 @@ impl Cx<'_> {
             head = pushed,
             "pull_request.gating_pushed_head"
         );
-        let candidate = crate::session::Candidate::of(pushed.to_owned());
+        let candidate = Candidate::of(pushed.to_owned());
         Ok(match self.check(workspace, &candidate, gate)? {
             Verdict::Pass(checked) => Ok(checked.red_at_base().to_vec()),
             Verdict::Fail(failed) => Err(Gated::Fails(format!(
@@ -1285,12 +1380,7 @@ impl Cx<'_> {
         git.run(path, &["clean", "-q", "-f", "-d"])?;
         let head = git.head(path)?;
         if !merge_base_branch {
-            return Ok(Synced {
-                head,
-                conflicted: Vec::new(),
-                base: None,
-                base_commits: Vec::new(),
-            });
+            return Ok(Synced::at(head));
         }
         git.run(path, &["fetch", "-q", remote])?;
         let upstream = format!("{remote}/{}", self.repo.branch);
@@ -1298,12 +1388,7 @@ impl Cx<'_> {
         args.extend(["merge", "-q", "--no-edit", &upstream]);
         let ran = git.ran(path, &args)?;
         if ran.code == Some(0) {
-            return Ok(Synced {
-                head: git.head(path)?,
-                conflicted: Vec::new(),
-                base: None,
-                base_commits: Vec::new(),
-            });
+            return Ok(Synced::at(git.head(path)?));
         }
         let conflicted = unmerged(&git, path)?;
         if conflicted.is_empty() {
@@ -1577,6 +1662,24 @@ fn comments_on_lines(gh: &Gh, dir: &Path, number: u64, head: &str) -> Result<Str
 enum Fix {
     Said(PrSaid),
     Findings(String),
+}
+
+struct RefusedFix {
+    commit: String,
+    asked: String,
+}
+
+impl RefusedFix {
+    fn findings(&self) -> String {
+        format!("{REFUSED_FIX_FINDINGS}\n\n{}", self.asked)
+    }
+
+    fn left_unpushed(&self) -> String {
+        format!(
+            "; its last fix was not pushed, because a review refused it: {}",
+            self.asked
+        )
+    }
 }
 
 enum BaseSeen {
