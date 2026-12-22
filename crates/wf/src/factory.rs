@@ -398,6 +398,11 @@ impl Factory {
     }
 
     pub fn looks_at_jobs_every(mut self, poll: SignedDuration) -> Factory {
+        assert!(
+            poll >= crate::cli::MIN_ROOM_POLL,
+            "{poll:#} is less than {:#}, the least looks_at_jobs_every takes: every look reads each running job from systemd",
+            crate::cli::MIN_ROOM_POLL
+        );
         self.poll = poll;
         self
     }
@@ -1426,8 +1431,24 @@ impl Factory {
                 .home(std::env::var_os("HOME").map(std::path::PathBuf::from));
         let ended_by = crate::job::ending_signals()?;
         let mut gate = crate::stack_lander::GateJobs {
-            store: &mut store,
-            os: &os,
+            kept_by,
+            ..self.gate_jobs(&mut store, &os, check, &state_dir, clock, &ended_by)
+        };
+        crate::stack_lander::land(&mut lander, &mut gate, args, out)
+    }
+
+    fn gate_jobs<'a>(
+        &self,
+        store: &'a mut store::Store,
+        os: &'a dyn Os,
+        check: &'a lane::RunCheck,
+        state_dir: &Path,
+        clock: &'a dyn Fn() -> Timestamp,
+        ended_by: &'a std::sync::mpsc::Receiver<i32>,
+    ) -> crate::stack_lander::GateJobs<'a> {
+        crate::stack_lander::GateJobs {
+            store,
+            os,
             policy: jobs::Policy {
                 memory_reserve: self.memory_reserve,
                 machine_file: Some(jobs::machine_file()),
@@ -1436,14 +1457,13 @@ impl Factory {
             check,
             env: self.passed_env(),
             output_dir: state_dir.join(lane::JOBS_DIR),
-            poll: lane::DEFAULT_POLL,
+            poll: self.poll,
             room_poll: lane::DEFAULT_ROOM_POLL,
             clock,
-            ended_by: &ended_by,
+            ended_by,
             ended: None,
-            kept_by,
-        };
-        crate::stack_lander::land(&mut lander, &mut gate, args, out)
+            kept_by: None,
+        }
     }
 
     fn lacks_a_stack_lander(&self, run: &tracker::Run) -> bool {
@@ -1998,6 +2018,42 @@ mod tests {
         assert!(!says_so(&lands_stacks(), &["--stack-lander"]));
         assert!(!says_so(&lands_stacks(), &["--lanes", "2"]));
         assert!(says_so(&lands_stacks(), &["--stack-lander=false"]));
+    }
+
+    #[test]
+    fn the_stack_lander_looks_at_its_gates_as_often_as_its_factory_looks_at_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = super::open_store(dir.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();
+        let (_signals, ended_by) = std::sync::mpsc::channel();
+        let every = jiff::SignedDuration::from_millis(250);
+        let factory = lands_stacks().looks_at_jobs_every(every);
+        let (check, _) = factory.stack_lander.as_ref().unwrap();
+        let gate = factory
+            .gate_jobs(
+                &mut store,
+                &os::Scripted::new(),
+                check,
+                dir.path(),
+                &|| jiff::Timestamp::UNIX_EPOCH,
+                &ended_by,
+            )
+            .poll;
+        assert_eq!(gate, every);
+    }
+
+    #[test]
+    fn a_factory_may_not_look_at_its_jobs_more_than_ten_times_a_second() {
+        let refused = |poll: jiff::SignedDuration| {
+            let asked = std::panic::catch_unwind(|| Factory::new("f").looks_at_jobs_every(poll));
+            asked
+                .err()
+                .map(|why| why.downcast_ref::<String>().unwrap().clone())
+        };
+        for ms in [-5, 0, 99] {
+            let why = refused(jiff::SignedDuration::from_millis(ms)).unwrap();
+            assert!(why.contains("is less than 100ms"), "{why}");
+        }
+        assert_eq!(refused(crate::cli::MIN_ROOM_POLL), None);
     }
 
     #[test]
