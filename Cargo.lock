@@ -341,6 +341,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "goals"
+version = "0.1.0"
+dependencies = [
+ "os",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "store",
+ "tempfile",
+ "tracing",
+ "tracker",
+ "uuid",
+ "wf",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1371,6 +1387,7 @@ name = "wfactory"
 version = "0.1.0"
 dependencies = [
  "cases",
+ "goals",
  "jiff",
  "jobs",
  "lane",

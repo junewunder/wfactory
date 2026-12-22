@@ -1,4 +1,5 @@
 mod arm;
+mod goal_commands;
 mod intake;
 mod lists;
 mod lock;
@@ -92,6 +93,7 @@ fn usual_factory() -> Factory {
 fn parts(mut factory: Factory) -> Factory {
     factory = focused_jobs(factory);
     factory = cases::register(factory);
+    factory = goal_commands::register(factory);
     factory
 }
 
