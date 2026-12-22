@@ -186,6 +186,7 @@ pub struct Leaving<'a> {
     keeper: Option<JobName>,
     keeper_stopped: bool,
     published: Option<Published>,
+    may_have_left: bool,
     nothing_kept: Option<String>,
 }
 
@@ -204,6 +205,7 @@ impl<'a> Leaving<'a> {
             keeper,
             keeper_stopped: false,
             published: None,
+            may_have_left: false,
             nothing_kept: None,
         }
     }
@@ -324,8 +326,14 @@ impl<'a> Leaving<'a> {
         Ok(())
     }
 
-    pub fn stays(self, migrated: bool) {
-        if !migrated && let Some(published) = self.published {
+    pub fn may_have_left(&mut self) {
+        self.may_have_left = true;
+    }
+
+    pub fn failed(self) {
+        if !self.may_have_left
+            && let Some(published) = self.published
+        {
             published.retract();
         }
         if self.keeper_stopped

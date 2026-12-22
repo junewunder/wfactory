@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use jiff::Timestamp;
-use os::{Build, Call, End, How, JobName, Observed, Scripted};
+use os::{Build, Call, End, How, JobName, Observed, Scripted, Unreachable};
 use rusqlite::{Connection, TransactionBehavior};
 use tracker::{Runs, Tracker};
 
@@ -342,6 +342,79 @@ fn an_up_whose_old_lane_will_not_stop_moves_nothing_and_starts_its_keeper_again(
         restart: false,
     };
     assert!(world.os.calls().contains(&restarted));
+}
+
+fn an_up_that_fails_once_the_new_keeper_is_installed_keeps_the_pair(fails_at: fn(&Call) -> bool) {
+    let world = World::on_build("build a");
+    let keeper = world.keeper();
+    world.os.set(&keeper, RUNNING);
+    world.os.on_stop(|_| Some(killed()));
+    world.os.refuse_service_once_installed(move |call| {
+        fails_at(call).then(|| Unreachable {
+            why: String::from("systemctl timed out"),
+        })
+    });
+    let refused = world.up(&[]).unwrap_err();
+    assert!(refused.contains("systemctl timed out"), "{refused}");
+    let calls = world.os.calls();
+    let installed = calls.iter().rev().find_map(|call| match call {
+        Call::InstallService(service) => Some(Path::new(&service.command[0])),
+        _ => None,
+    });
+    assert_eq!(
+        Build::of_file(installed.unwrap()).unwrap(),
+        Build::running().unwrap(),
+        "the installed keeper starts the new build"
+    );
+    let started_again = Call::StartService {
+        name: keeper,
+        restart: false,
+    };
+    assert_eq!(calls.last(), Some(&started_again));
+    let kept = world
+        .kept()
+        .expect("the installed keeper moves the run, so the pair it leaves stays");
+    assert_eq!(kept.build, Build::of(b"build a"));
+    assert_eq!(Build::of_file(&kept.dir.join("toy")).unwrap(), kept.build);
+    assert_eq!(units(&kept.dir.join("state.db")), units(&world.live()));
+}
+
+#[test]
+fn an_up_whose_new_keeper_does_not_start_keeps_the_build_the_run_leaves() {
+    an_up_that_fails_once_the_new_keeper_is_installed_keeps_the_pair(|call| {
+        matches!(call, Call::StartService { restart: true, .. })
+    });
+}
+
+#[test]
+fn an_up_whose_new_keeper_is_written_but_not_enabled_keeps_the_build_the_run_leaves() {
+    an_up_that_fails_once_the_new_keeper_is_installed_keeps_the_pair(|call| {
+        matches!(call, Call::InstallService(_))
+    });
+}
+
+#[test]
+fn an_up_that_fails_before_it_installs_the_new_keeper_leaves_the_last_pair() {
+    let world = World::on_build("build z");
+    world.up(&[]).unwrap();
+    let last = world.kept().unwrap();
+    world.runs_on("build a");
+    let new_copy = world
+        .state()
+        .join("run")
+        .join(Build::running().unwrap().hex());
+    std::fs::remove_dir_all(&new_copy).unwrap();
+    std::fs::write(&new_copy, "in the way").unwrap();
+    let installs = |os: &Scripted| {
+        os.calls()
+            .iter()
+            .filter(|call| matches!(call, Call::InstallService(_)))
+            .count()
+    };
+    let installed = installs(&world.os);
+    world.up(&[]).unwrap_err();
+    assert_eq!(installs(&world.os), installed);
+    assert_eq!(world.kept(), Some(last));
 }
 
 #[test]

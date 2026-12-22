@@ -1918,14 +1918,13 @@ impl Factory {
         let running_keeper = crate::up::open_runs_keeper(&state_dir)?;
         let mut leaving =
             crate::way_back::Leaving::new(&image, os, clock, &state_dir, running_keeper);
-        let mut migrated = false;
         let moved = (|| {
             let mut store =
                 crate::commands::open_store_to_move_the_run(&state_dir, now, |standing| {
                     leaving.leave(standing, &build)
                 })?;
-            migrated = store.migrated_on_open();
-            if migrated {
+            if store.migrated_on_open() {
+                leaving.may_have_left();
                 crate::up::warn_about_older_wf();
             }
             let mut runs = tracker::Runs::new(&mut store).acting(acting);
@@ -1941,6 +1940,7 @@ impl Factory {
                 root,
                 env: self.passed_env(),
             };
+            leaving.may_have_left();
             let started =
                 crate::up::start_keeper(os, &keeper.service(name.clone()), &opened.run, &build)?;
             anyhow::Ok((opened, name, started))
@@ -1948,7 +1948,7 @@ impl Factory {
         let (opened, name, started) = match moved {
             Ok(moved) => moved,
             Err(error) => {
-                leaving.stays(migrated);
+                leaving.failed();
                 return Err(error);
             }
         };

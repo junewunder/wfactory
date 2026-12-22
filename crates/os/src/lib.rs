@@ -57,7 +57,9 @@ pub use crate::promised::{
     PROMISED_PROPERTIES, Promised, SLOTS_ENV, parse_promised, runtime_dir,
 };
 pub use crate::run::{call_began, version_of, version_on_path};
-pub use crate::scripted::{Call, NOT_SCRIPTED, OnStart, OnStop, RefusesStart, Scripted};
+pub use crate::scripted::{
+    Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, Scripted,
+};
 pub use crate::service::{
     InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS, Service,
     WAIT_FOR_OWNER_EXIT, systemd_unit_env, systemd_unit_text,
