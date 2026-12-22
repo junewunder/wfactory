@@ -151,8 +151,8 @@ fn seal(
 }
 
 fn landed_tests(root: &Path, manifest: &Manifest) -> anyhow::Result<Vec<String>> {
-    let Manifest { base, landed, .. } = manifest;
     manifest.refuse_short_revisions()?;
+    let (base, landed) = (&manifest.base, manifest.landed()?);
     git::refuse_missing(root, "base", base)?;
     git::refuse_missing(root, "landed revision", landed)?;
     ensure!(
@@ -196,11 +196,11 @@ fn derive(
             repo: root,
             revision,
         };
-        carry_out(root, &manifest.landed, check, &candidate, &mut signals)
+        carry_out(root, manifest, check, &candidate, &mut signals)
     };
 
     let Ended { judged, output } =
-        ran_on(&check, &manifest.landed).context("cannot check the landed revision")?;
+        ran_on(&check, manifest.landed()?).context("cannot check the landed revision")?;
     refuse_unless_landed_passes(judged)?;
     let (Some(results), Some(mut output)) = (&mut check.results, output) else {
         bail!("the output of the command on the landed revision was not kept");

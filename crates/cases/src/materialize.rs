@@ -26,7 +26,7 @@ pub struct Materialized {
 pub(crate) fn command() -> Command {
     Command::new("materialize")
         .about("Write a case under the state directory: the files its worker was given, what its session was offered and a repository at its base revision")
-        .long_about("Write the case cases/<id>.toml names to cases/<id>/ under the state directory: assignment/ holds each file the attempt gathered, as the journal has it, given.json says what its first session was given, and repo/ is a git repository of its own at the base revision, without the landed one. In given.json a field the journal does not hold is unknown, with the reason. It refuses, writing nothing, when the journal or git cannot give exactly that.\n\nThe file has title, unit (the unit's key), goal (the key of the issue's parent, or the unit's own key when the issue has none), attempt, base and landed (full commit ids), split (development or held-out) and, for case check, a table sealed_check, which case seal can write from the landed tests. Cases of one goal share a split.")
+        .long_about("Write the case cases/<id>.toml names to cases/<id>/ under the state directory: assignment/ holds each file the attempt gathered, as the journal has it, given.json says what its first session was given, and repo/ is a git repository of its own at the base revision, without the landed one. In given.json a field the journal does not hold is unknown, with the reason. It refuses, writing nothing, when the journal or git cannot give exactly that.\n\nThe file has title, unit (the unit's key), goal (the key of the issue's parent, or the unit's own key when the issue has none), attempt, base and landed (full commit ids; landed is absent while the unit has not landed), split (development or held-out) and, for case check, a table sealed_check, which case seal can write from the landed tests. Cases of one goal share a split. case cut writes the file from the journal.")
         .arg(id())
         .arg(Use::arg())
 }
@@ -108,7 +108,9 @@ fn write_whole(
     );
     let assignment = journal::assignment(state_dir, manifest)?;
     git::refuse_missing(root, "base", &manifest.base)?;
-    git::refuse_missing(root, "landed revision", &manifest.landed)?;
+    if let Some(landed) = &manifest.landed {
+        git::refuse_missing(root, "landed revision", landed)?;
+    }
     git::refuse_missing(root, "attempt's first commit", &assignment.head)?;
     ensure!(
         git::adds_no_work(root, &manifest.base, &assignment.head)?,
@@ -131,11 +133,13 @@ fn write_whole(
     assignment.given.write(&whole.join(GIVEN_FILE))?;
     let repo = whole.join(REPO_DIR);
     git::make_repository_of_its_own(root, &repo, &manifest.base)?;
-    ensure!(
-        !git::can_read(&repo, &manifest.landed)?,
-        "its landed revision {} is in the history of its base, so a repository at the base gives the answer away: correct the revisions in its file",
-        manifest.landed
-    );
+    if let Some(landed) = &manifest.landed {
+        ensure!(
+            !git::can_read(&repo, landed)?,
+            "its landed revision {} is in the history of its base, so a repository at the base gives the answer away: correct the revisions in its file",
+            landed
+        );
+    }
     std::fs::create_dir_all(parent)
         .with_context(|| format!("cannot create {}", parent.display()))?;
     std::fs::rename(&whole, at).with_context(|| format!("cannot move it to {}", at.display()))?;

@@ -134,12 +134,12 @@ fn judge(root: &Path, manifest: &Manifest, candidate: &Candidate<'_>) -> anyhow:
         results.refuse_no_names()?;
     }
     let mut signals = HeldSignals::hold()?;
-    carry_out(root, &manifest.landed, check, candidate, &mut signals).map(|ended| ended.judged)
+    carry_out(root, manifest, check, candidate, &mut signals).map(|ended| ended.judged)
 }
 
 pub(crate) fn carry_out(
     root: &Path,
-    landed: &str,
+    manifest: &Manifest,
     check: &SealedCheck,
     candidate: &Candidate<'_>,
     signals: &mut HeldSignals,
@@ -152,7 +152,7 @@ pub(crate) fn carry_out(
         .ok()
         .filter(|limit| !limit.is_zero())
         .context("its sealed_check has a time_limit that is not above zero")?;
-    let sealed = sealed_files(root, landed, check)?;
+    let sealed = sealed_files(root, manifest, check)?;
     let repo = candidate
         .repo
         .canonicalize()
@@ -183,10 +183,13 @@ pub(crate) fn carry_out(
 
 fn sealed_files<'a>(
     root: &Path,
-    landed: &str,
+    manifest: &Manifest,
     check: &'a SealedCheck,
 ) -> anyhow::Result<Vec<Sealed<'a>>> {
-    let revision = check.revision.as_deref().unwrap_or(landed);
+    let revision = match &check.revision {
+        Some(revision) => revision,
+        None => manifest.landed()?,
+    };
     git::refuse_missing(root, "sealed files' revision", revision)?;
     check
         .files

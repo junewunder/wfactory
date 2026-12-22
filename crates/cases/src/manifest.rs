@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::fs::Permissions;
 use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
@@ -11,7 +13,9 @@ use crate::named_results::NamedResults;
 use crate::split::{Split, Use};
 use crate::test_paths::TestPaths;
 
-#[derive(Debug, Deserialize)]
+const READ_AND_WRITTEN_AS_THE_UMASK_ALLOWS: u32 = 0o666;
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
     pub(crate) title: String,
@@ -19,7 +23,7 @@ pub(crate) struct Manifest {
     pub(crate) goal: String,
     pub(crate) attempt: u32,
     pub(crate) base: String,
-    pub(crate) landed: String,
+    pub(crate) landed: Option<String>,
     pub(crate) split: Split,
     pub(crate) test_paths: Option<TestPaths>,
     pub(crate) sealed_check: Option<SealedCheck>,
@@ -131,23 +135,57 @@ impl Manifest {
         Manifest::as_written(root, id).map(|(manifest, _)| manifest)
     }
 
+    pub(crate) fn unused_path(root: &Path, id: &str) -> anyhow::Result<PathBuf> {
+        let path = path_of(root, id)?;
+        if path.symlink_metadata().is_ok() {
+            return Err(already_exists(&path));
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn write_new(&self, path: &Path) -> anyhow::Result<()> {
+        let cannot = || format!("cannot write {}", path.display());
+        let text = toml::to_string(self).context("cannot write the case as TOML")?;
+        let directory = path.parent().with_context(cannot)?;
+        std::fs::create_dir_all(directory).with_context(cannot)?;
+        let partial = tempfile::Builder::new()
+            .permissions(Permissions::from_mode(READ_AND_WRITTEN_AS_THE_UMASK_ALLOWS))
+            .tempfile_in(directory)
+            .with_context(cannot)?;
+        std::fs::write(partial.path(), text).with_context(cannot)?;
+        match partial.persist_noclobber(path) {
+            Ok(_) => Ok(()),
+            Err(failed) if failed.error.kind() == ErrorKind::AlreadyExists => {
+                Err(already_exists(path))
+            }
+            Err(failed) => Err(failed).with_context(cannot),
+        }
+    }
+
+    pub(crate) fn landed(&self) -> anyhow::Result<&str> {
+        self.landed.as_deref().context(
+            "its file names no landed revision, so its unit had not landed when the case was made: once it has, remove the file and run case cut again",
+        )
+    }
+
     pub(crate) fn as_written(root: &Path, id: &str) -> anyhow::Result<(Manifest, Written)> {
-        ensure!(
-            is_case_id(id),
-            "{id:?} is not a case id: use lowercase letters, digits and dashes, starting with a letter or digit"
-        );
-        let path = root.join(CASES_DIR).join(format!("{id}.toml"));
+        let path = path_of(root, id)?;
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("cannot read the case {id} at {}", path.display()))?;
         let manifest: Manifest = toml::from_str(&text)
             .with_context(|| format!("{} does not describe a case", path.display()))?;
-        ensure!(
-            !manifest.goal.is_empty() && !manifest.goal.contains(char::is_whitespace),
-            "{} ({id}) has the goal {:?}: write the key of its issue's parent, or its unit's own key when the issue has no parent",
-            manifest.title,
-            manifest.goal
-        );
+        manifest.refuse_goal_that_is_no_key(id)?;
         Ok((manifest, Written { path, text }))
+    }
+
+    pub(crate) fn refuse_goal_that_is_no_key(&self, id: &str) -> anyhow::Result<()> {
+        ensure!(
+            !self.goal.is_empty() && !self.goal.contains(char::is_whitespace),
+            "{} ({id}) has the goal {:?}: write the key of its issue's parent, or its unit's own key when the issue has no parent",
+            self.title,
+            self.goal
+        );
+        Ok(())
     }
 
     pub(crate) fn refuse_short_revisions(&self) -> anyhow::Result<()> {
@@ -156,8 +194,8 @@ impl Manifest {
             .as_ref()
             .and_then(|sealed| sealed.revision.as_ref())
             .map(|revision| ("sealed_check.revision", revision));
-        for (field, revision) in [("base", &self.base), ("landed", &self.landed)]
-            .into_iter()
+        for (field, revision) in std::iter::once(("base", &self.base))
+            .chain(self.landed.as_ref().map(|landed| ("landed", landed)))
             .chain(sealed)
         {
             ensure!(
@@ -167,6 +205,21 @@ impl Manifest {
         }
         Ok(())
     }
+}
+
+fn path_of(root: &Path, id: &str) -> anyhow::Result<PathBuf> {
+    ensure!(
+        is_case_id(id),
+        "{id:?} is not a case id: use lowercase letters, digits and dashes, starting with a letter or digit"
+    );
+    Ok(root.join(CASES_DIR).join(format!("{id}.toml")))
+}
+
+fn already_exists(path: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{} already exists: choose another id, or remove the file to cut the case again",
+        path.display()
+    )
 }
 
 fn is_case_id(id: &str) -> bool {

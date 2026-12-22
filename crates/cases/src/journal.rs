@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 use anyhow::{Context, bail, ensure};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tracker::PULL_REQUEST_LANDED_STEP;
 use wf::UnitId;
 
 use crate::given::{Began, Given};
@@ -18,6 +19,26 @@ pub(crate) struct Assignment {
     pub(crate) head: String,
     pub(crate) files: BTreeMap<String, String>,
     pub(crate) given: Given,
+}
+
+#[derive(Debug)]
+pub(crate) struct Worked {
+    pub(crate) unit_title: String,
+    pub(crate) base: String,
+    pub(crate) files: BTreeMap<String, String>,
+    pub(crate) landed: Option<String>,
+}
+
+struct Received {
+    base: String,
+    head: String,
+    files: BTreeMap<String, String>,
+}
+
+struct Attempt {
+    unit: i64,
+    steps: Vec<Step>,
+    received: Received,
 }
 
 struct Step {
@@ -78,29 +99,100 @@ impl Step {
 pub(crate) fn assignment(state_dir: &Path, manifest: &Manifest) -> anyhow::Result<Assignment> {
     let conn = open(&state_dir.join(DATABASE))?;
     let (key, attempt) = (&manifest.unit, manifest.attempt);
-    let units = units_with_the_attempt(&conn, key, attempt)?;
-    let read = |unit: i64| -> anyhow::Result<Assignment> {
-        let steps = steps(&conn, unit, attempt)?;
-        let (head, files) = as_its_worker_got_it(&steps, manifest)?;
-        let given = given(state_dir, UnitId(unit), attempt, &steps)?;
-        Ok(Assignment { head, files, given })
+    let Attempt {
+        unit,
+        steps,
+        received: Received { head, files, .. },
+    } = the_attempt(&conn, key, attempt, Some(&manifest.base))?;
+    let given = given(state_dir, UnitId(unit), attempt, &steps)?;
+    Ok(Assignment { head, files, given })
+}
+
+pub(crate) fn worked(
+    state_dir: &Path,
+    key: &str,
+    attempt: u32,
+    base: Option<&str>,
+) -> anyhow::Result<Worked> {
+    let conn = open(&state_dir.join(DATABASE))?;
+    let Attempt {
+        unit,
+        received: Received { base, files, .. },
+        ..
+    } = the_attempt(&conn, key, attempt, base)?;
+    Ok(Worked {
+        unit_title: conn.query_row("SELECT title FROM unit WHERE id = ?1", [unit], |row| {
+            row.get(0)
+        })?,
+        base,
+        files,
+        landed: landed_since(&conn, unit, attempt)
+            .context("cannot read which revision of the unit landed")?,
+    })
+}
+
+fn the_attempt(
+    conn: &Connection,
+    key: &str,
+    attempt: u32,
+    base: Option<&str>,
+) -> anyhow::Result<Attempt> {
+    let units = units_with_the_attempt(conn, key, attempt)?;
+    let read = |unit: i64| -> anyhow::Result<Attempt> {
+        let steps = steps(conn, unit, attempt)?;
+        let received = as_its_worker_got_it(&steps, base)?;
+        Ok(Attempt {
+            unit,
+            steps,
+            received,
+        })
     };
     match units[..] {
         [] => bail!("the journal holds no attempt {attempt} of a unit with the key {key:?}"),
         [unit] => read(unit),
         _ => {
-            let mut fitting: Vec<Assignment> =
+            let mut fitting: Vec<Attempt> =
                 units.iter().filter_map(|unit| read(*unit).ok()).collect();
-            match (fitting.pop(), fitting.is_empty()) {
-                (Some(only), true) => Ok(only),
-                _ => bail!(
-                    "{} units with the key {key:?} have an attempt {attempt}, and not exactly one of them holds a whole assignment at the base {}",
+            let bases: Vec<String> = fitting
+                .iter()
+                .map(|attempt| attempt.received.base.clone())
+                .collect();
+            match (fitting.pop(), fitting.is_empty(), base) {
+                (Some(only), true, _) => Ok(only),
+                (Some(_), false, None) => bail!(
+                    "{} units with the key {key:?} hold a whole assignment at attempt {attempt}: choose one by its base with --base: {}",
+                    bases.len(),
+                    bases.join(", ")
+                ),
+                (_, _, base) => bail!(
+                    "{} units with the key {key:?} have an attempt {attempt}, and not exactly one of them holds a whole assignment{}",
                     units.len(),
-                    manifest.base
+                    base.map(|base| format!(" at the base {base}"))
+                        .unwrap_or_default()
                 ),
             }
         }
     }
+}
+
+fn landed_since(conn: &Connection, unit: i64, attempt: u32) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "WITH landing (attempt, revision) AS (
+           SELECT attempt, CASE json_type(result)
+               WHEN 'object' THEN json_extract(result, '$.commit')
+               ELSE json_extract(result, '$') END
+             FROM effect WHERE unit = ?1 AND kind = ?3 AND result IS NOT NULL
+           UNION ALL
+           SELECT attempt, json_extract(input, '$.commit')
+             FROM effect WHERE unit = ?1 AND kind = 'push' AND json_extract(result, '$.push') = 'landed'
+           UNION ALL
+           SELECT attempt, landed FROM candidate WHERE unit = ?1 AND landed IS NOT NULL
+         )
+         SELECT revision FROM landing WHERE attempt >= ?2 ORDER BY attempt DESC LIMIT 1",
+        params![unit, attempt, PULL_REQUEST_LANDED_STEP],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 fn given(state_dir: &Path, unit: UnitId, attempt: u32, steps: &[Step]) -> anyhow::Result<Given> {
@@ -153,10 +245,7 @@ fn steps(conn: &Connection, unit: i64, attempt: u32) -> anyhow::Result<Vec<Step>
         .collect::<Result<_, _>>()?)
 }
 
-fn as_its_worker_got_it(
-    steps: &[Step],
-    manifest: &Manifest,
-) -> anyhow::Result<(String, BTreeMap<String, String>)> {
+fn as_its_worker_got_it(steps: &[Step], asked: Option<&str>) -> anyhow::Result<Received> {
     let workspace = steps
         .iter()
         .find(|step| step.kind == "workspace")
@@ -174,11 +263,11 @@ fn as_its_worker_got_it(
     let WorkspaceResult { base, head } = workspace
         .result()?
         .context("the attempt's workspace step never finished, so its base is not known")?;
-    ensure!(
-        base == manifest.base,
-        "its base is {}, and the journal has the attempt at {base}: correct the base in its file",
-        manifest.base
-    );
+    if let Some(asked) = asked.filter(|asked| *asked != base) {
+        bail!(
+            "its base is given as {asked}, and the journal has the attempt at {base}: correct the base"
+        );
+    }
     let mut files = BTreeMap::new();
     for step in steps.iter().filter(|step| step.kind == "gather") {
         let GatherInput { name } = step.input()?;
@@ -204,7 +293,7 @@ fn as_its_worker_got_it(
         !files.is_empty(),
         "the journal holds no finished gather of the attempt, and what its worker was given is read from nowhere else"
     );
-    Ok((head, files))
+    Ok(Received { base, head, files })
 }
 
 fn is_one_file_name(name: &str) -> bool {

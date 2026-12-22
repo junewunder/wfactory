@@ -1,4 +1,5 @@
 mod check;
+mod cut;
 mod git;
 mod given;
 mod journal;
@@ -19,6 +20,7 @@ use wf::clap::{ArgMatches, Command};
 use wf::{ExitCodeFn, Factory, Hand};
 
 pub use check::{Candidate, Checked, check};
+pub use cut::{Cut, CutCase, cut};
 pub use given::{Field, GIVEN_FILE, Given};
 pub use known::{known_title, refuse_held_out};
 pub use materialize::{
@@ -34,6 +36,10 @@ struct Verb {
 }
 
 const VERBS: &[Verb] = &[
+    Verb {
+        command: cut::command,
+        run: cut::run,
+    },
     Verb {
         command: materialize::command,
         run: materialize::run,

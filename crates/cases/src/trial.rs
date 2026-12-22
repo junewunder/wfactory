@@ -19,7 +19,7 @@ use crate::materialize::REPO_DIR;
 const ORIGIN_DIR: &str = "origin.git";
 const STATE_DIR: &str = "state";
 const PROGRAMS_DIR: &str = "bin";
-const ASSIGNMENT: &str = "assignment.json";
+pub(crate) const ASSIGNMENT: &str = "assignment.json";
 const BEGUN_FILE: &str = "begun.json";
 const GH: &str = "gh";
 
