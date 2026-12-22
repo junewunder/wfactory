@@ -30,6 +30,16 @@ asks() {
   eval "$WF_SUBMIT --outcome needs --report 'Greet whom?'"
   exit 0
 }
+calls() {
+  printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":%s}}\n' "$1" "$2" | "$wf" mcp
+}
+waits_on_jobs_first() {
+  [ "$(wc -l < "$saw")" -le "$1" ] || return 0
+  wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
+  job=$(calls start_job '{"name":"build"}' | sed -n 's/.* as job \([0-9]*\)\..*/\1/p')
+  calls submit '{"outcome":"waits","job":'"$job"',"report":"built first"}'
+  exit 0
+}
 if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then :
 elif grep -qF "$answer" "$WF_PROMPT_FILE"; then
   after_the_answer
@@ -363,4 +373,41 @@ fn a_second_question_ends_the_trial_without_a_verdict() {
     assert_eq!(questions[0]["answer"], json!({"note": ANSWER}));
     assert!(questions[1]["unanswered"].is_string(), "{trial:#}");
     assert_eq!(sessions(&trial), 2);
+}
+
+#[test]
+fn a_question_asked_once_the_waits_are_used_up_is_recorded_as_unanswered() {
+    let case = Case::new("development");
+    case.records_an_answer();
+
+    case.worker_asks(
+        "waits_on_jobs_first 1; echo 1 > first.txt",
+        "echo 2 > second.txt; asks",
+    );
+    let second = case.records(&[]);
+    let questions = second["facts"]["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 2, "{second:#}");
+    assert_eq!(questions[0]["answer"], json!({"note": ANSWER}));
+    assert_eq!(questions[0]["changed_paths"], json!(["first.txt"]));
+    assert_eq!(
+        questions[1]["changed_paths"],
+        json!(["first.txt", "second.txt"])
+    );
+
+    std::fs::remove_file(case.github.world.at("saw")).unwrap();
+    case.worker_asks("waits_on_jobs_first 2; echo 1 > first.txt", ":");
+    let first = case.records(&[]);
+    let questions = first["facts"]["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 1, "{first:#}");
+    assert_eq!(questions[0]["question"], "Greet whom?");
+    assert_eq!(questions[0]["changed_paths"], json!(["first.txt"]));
+
+    for trial in [&second, &first] {
+        assert_eq!(trial["verdict"]["is"], "no_verdict", "{trial:#}");
+        assert_eq!(trial["ending"]["how"], "asked_unanswered", "{trial:#}");
+        assert_eq!(sessions(trial), 3, "{trial:#}");
+        let last = trial["facts"]["questions"].as_array().unwrap().last();
+        let why = last.unwrap()["unanswered"].as_str().unwrap();
+        assert!(why.contains("used up its waits"), "{why}");
+    }
 }

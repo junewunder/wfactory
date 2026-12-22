@@ -104,7 +104,7 @@ A second attempt starts from what the first left and what ended it, so it is no 
 
 ### A trial's worker is answered once, from the case
 
-The answer sits in the case's file beside the sealed check because a worker that could read it would have no reason to ask. It is given once: after a second question the trial would measure how well one recorded answer happens to fit whatever the worker asks. When the question offers options that lack the recorded one, nothing is chosen for the owner. A worker that asked and got no answer did nothing wrong that the check could judge, so the trial has no verdict. The changed paths are read after the asking session ends, so work it did between filing the question and stopping counts too: `ask_owner` tells it to finish what does not depend on the answer.
+The answer sits in the case's file because a worker that could read it would have no reason to ask. It is given once: after a second question the trial would measure how well one answer happens to fit whatever is asked. When the options lack the recorded one, nothing is chosen for the owner. A worker that got no answer did nothing wrong the check could judge, so there is no verdict. A unit that used up its waits gets none either: that would take a round the usual factory does not give. Its changed paths come from its branch, since its tree may be gone. Work done after filing the question counts too, since `ask_owner` asks for it.
 
 ### An experiment's trials run in rounds, in an order drawn from its id
 

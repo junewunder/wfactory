@@ -172,20 +172,37 @@ pub(crate) fn adds_no_work(root: &Path, base: &str, head: &str) -> anyhow::Resul
 }
 
 pub(crate) fn changed_paths(tree: &Path, base: &str) -> anyhow::Result<Vec<String>> {
-    let mut changed = BTreeSet::new();
-    for listing in [
-        &["diff", "--name-only", "--no-renames", "-z", base, "--"][..],
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-    ] {
-        let listed = bytes(tree, listing)?;
-        changed.extend(
-            listed
-                .split(|byte| *byte == 0)
-                .filter(|path| !path.is_empty())
-                .map(|path| String::from_utf8_lossy(path).into_owned()),
-        );
-    }
-    Ok(changed.into_iter().collect())
+    let changed = ["diff", "--name-only", "--no-renames", "-z", base, "--"];
+    let untracked = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let mut paths = listed(tree, &changed)?;
+    paths.extend(listed(tree, &untracked)?);
+    Ok(paths.into_iter().collect())
+}
+
+pub(crate) fn changed_on_branch(
+    repo: &Path,
+    base: &str,
+    branch: &str,
+) -> anyhow::Result<Vec<String>> {
+    let tip = format!("refs/heads/{branch}");
+    let changed = [
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        base,
+        &tip,
+        "--",
+    ];
+    Ok(listed(repo, &changed)?.into_iter().collect())
+}
+
+fn listed(dir: &Path, args: &[&str]) -> anyhow::Result<BTreeSet<String>> {
+    Ok(bytes(dir, args)?
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect())
 }
 
 pub(crate) fn make_repository_of_its_own(

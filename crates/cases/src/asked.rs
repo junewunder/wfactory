@@ -1,11 +1,13 @@
 use anyhow::ensure;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use tracker::QuestionOption;
+use tracker::{AskedBy, QuestionId, QuestionOption};
 
 pub(crate) const NO_RECORDED_ANSWER: &str =
     "the case has no recorded answer: a table recorded_answer in its file would hold one";
 pub(crate) const ANSWERED_ONCE: &str =
     "the case's recorded answer is given once, and an earlier question had it";
+pub(crate) const NO_LONGER_WAITING: &str = "its unit had used up its waits when it asked, and stopped without waiting, so no answer could be given";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +19,9 @@ pub struct RecordedAnswer {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Question {
+    pub(crate) id: QuestionId,
+    pub(crate) asked_by: Option<AskedBy>,
+    pub(crate) resolution: Option<IgnoredAny>,
     pub(crate) title: String,
     pub(crate) detail: String,
     pub(crate) options: Vec<QuestionOption>,
@@ -37,6 +42,22 @@ pub struct Asked {
     pub changed_paths: Vec<String>,
     #[serde(flatten)]
     pub reply: Reply,
+}
+
+impl Question {
+    pub(crate) fn left_open_by(&self, asker: AskedBy) -> bool {
+        self.resolution.is_none() && self.asked_by == Some(asker)
+    }
+
+    pub(crate) fn replied(self, changed_paths: &[String], reply: &Reply) -> Asked {
+        Asked {
+            question: self.title,
+            detail: self.detail,
+            options: self.options,
+            changed_paths: changed_paths.to_vec(),
+            reply: reply.clone(),
+        }
+    }
 }
 
 impl Asked {
@@ -115,6 +136,9 @@ mod tests {
 
     fn question(keys: &[&str]) -> Question {
         Question {
+            id: QuestionId(4),
+            asked_by: None,
+            resolution: None,
             title: String::from("Greet whom?"),
             detail: String::new(),
             options: keys

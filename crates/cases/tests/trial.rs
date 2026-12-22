@@ -7,7 +7,7 @@ use std::process::Command;
 use cases::{Trial, TrialEnded};
 use jiff::Timestamp;
 use serde_json::{Value, json};
-use tracker::{On, QuestionId, QuestionRef, Standing, Stands, UnitId, Waiting};
+use tracker::{Cause, On, QuestionId, QuestionRef, Standing, Stands, UnitId, Waiting};
 use wf::UnitState;
 
 const FACTORY: &str = r#"#!/bin/sh
@@ -44,7 +44,7 @@ fn git(repo: &Path, args: &[&str]) -> String {
 fn shown(state: UnitState, note: &str, waiting: Option<&Waiting>) -> Value {
     let mut shown = json!({
         "unit": {"state": state.to_string(), "attempt": 1},
-        "transitions": [{"note": note}],
+        "transitions": [{"cause": Cause::Unclassified, "note": note}],
     });
     if let Some(waiting) = waiting {
         shown["waiting"] = json!(waiting);

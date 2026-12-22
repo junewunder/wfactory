@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, bail, ensure};
+use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use tracker::{On, Standing, UnitId, Waiting};
+use tracker::{AskedBy, Cause, On, QuestionRef, Standing, UnitId, Waiting};
 use wf::{UnitState, json};
 
-use crate::asked::{Asked, Question, Recorded, RecordedAnswer, Reply};
+use crate::asked::{Asked, NO_LONGER_WAITING, Question, Recorded, RecordedAnswer, Reply};
 use crate::git;
 use crate::materialize::REPO_DIR;
 
@@ -76,6 +77,7 @@ struct ShownUnit {
 
 #[derive(Deserialize)]
 struct ShownTransition {
+    cause: Cause,
     note: String,
 }
 
@@ -91,6 +93,17 @@ struct World {
     assignment: PathBuf,
     title: String,
     env: BTreeMap<OsString, OsString>,
+}
+
+impl World {
+    fn changed_on_the_branch_of(&self, unit: UnitId) -> anyhow::Result<Vec<String>> {
+        let state = Connection::open_with_flags(
+            self.state_dir.join(wf::DATABASE_FILE),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let branch = tracker::branch_of(&state, unit)?;
+        git::changed_on_branch(&self.repo, &self.base, &branch)
+    }
 }
 
 impl Trial<'_> {
@@ -178,24 +191,41 @@ impl Trial<'_> {
                 tracing::info!(name: "trial.lane_again", state = %state, "trial.lane_again");
                 continue;
             }
-            let questions = match (state, &shown.waiting) {
-                (UnitState::Waiting, Some(waiting)) => questions_the_owner_left_open(waiting),
-                _ => Vec::new(),
+            let last = shown.transitions.last();
+            let asker = AskedBy {
+                unit,
+                attempt: shown.unit.attempt,
             };
-            if !questions.is_empty() {
-                let tree = lane::work_tree(&world.state_dir, unit, shown.unit.attempt);
-                let (now_asked, answered) = self.hear(world, &questions, &tree, &recorded)?;
-                asked.extend(now_asked);
-                if answered {
+            let just_asked = match (state, &shown.waiting) {
+                (UnitState::Waiting, Some(waiting)) => {
+                    let questions = self.waited_on(world, waiting)?;
+                    let reply = recorded.reply_to(&questions);
+                    let tree = lane::work_tree(&world.state_dir, unit, asker.attempt);
+                    let changed_paths = git::changed_paths(&tree, &world.base);
+                    Some((questions, reply, changed_paths))
+                }
+                (UnitState::Stuck, _)
+                    if last.is_some_and(|last| last.cause == Cause::NeedsOwner) =>
+                {
+                    let questions = self.left_open_by(world, asker)?;
+                    let reply = Reply::Unanswered(NO_LONGER_WAITING.to_owned());
+                    let changed_paths = world.changed_on_the_branch_of(unit);
+                    Some((questions, reply, changed_paths))
+                }
+                _ => None,
+            };
+            if let Some((questions, reply, changed_paths)) =
+                just_asked.filter(|(questions, ..)| !questions.is_empty())
+            {
+                let changed_paths = changed_paths
+                    .context("cannot tell what the worker had changed when it asked")?;
+                asked.extend(self.hear(world, questions, &changed_paths, &reply)?);
+                if matches!(reply, Reply::Answer(_)) {
                     recorded = Recorded::Given;
                     continue;
                 }
             }
-            let note = shown
-                .transitions
-                .last()
-                .map(|last| last.note.clone())
-                .unwrap_or_default();
+            let note = last.map(|last| last.note.clone()).unwrap_or_default();
             return Ok(TrialEnded {
                 handed_in: handed_in(state, &note, &world.repo)?,
                 asked,
@@ -207,53 +237,51 @@ impl Trial<'_> {
         }
     }
 
-    fn hear(
-        &self,
-        world: &World,
-        open: &[&On],
-        tree: &Path,
-        recorded: &Recorded<'_>,
-    ) -> anyhow::Result<(Vec<Asked>, bool)> {
-        let changed_paths = git::changed_paths(tree, &world.base)
-            .context("cannot tell what the worker changed before its question was answered")?;
-        let questions = open
-            .iter()
+    fn waited_on(&self, world: &World, waiting: &Waiting) -> anyhow::Result<Vec<Question>> {
+        questions_the_owner_left_open(waiting)
+            .into_iter()
             .map(|on| {
                 let shown: ShownQuestion =
                     self.answer(world, &["tracker", "question", "show", &on.to_string()])?;
                 Ok(shown.question)
             })
-            .collect::<anyhow::Result<Vec<Question>>>()?;
-        let reply = recorded.reply_to(&questions);
-        if let (Reply::Answer(given), [on]) = (&reply, open) {
-            let reference = on.to_string();
+            .collect()
+    }
+
+    fn left_open_by(&self, world: &World, asker: AskedBy) -> anyhow::Result<Vec<Question>> {
+        let mut questions: Vec<Question> = self.answer(world, &["tracker", "question", "list"])?;
+        questions.retain(|question| question.left_open_by(asker));
+        Ok(questions)
+    }
+
+    fn hear(
+        &self,
+        world: &World,
+        questions: Vec<Question>,
+        changed_paths: &[String],
+        reply: &Reply,
+    ) -> anyhow::Result<Vec<Asked>> {
+        if let (Reply::Answer(given), [question]) = (reply, &questions[..]) {
+            let reference = On::Question(QuestionRef::Id(question.id)).to_string();
             let note = format!("--note={}", given.note);
             let mut args = vec!["tracker", "answer", &reference];
             args.extend(given.option.as_deref());
             args.push(&note);
             self.said(world, &args)?;
         }
-        let answered = matches!(reply, Reply::Answer(_));
         for question in &questions {
             tracing::info!(
                 name: "trial.asked",
                 question = question.title,
                 changed_paths = changed_paths.len(),
-                answered,
+                answered = matches!(reply, Reply::Answer(_)),
                 "trial.asked"
             );
         }
-        let asked = questions
+        Ok(questions
             .into_iter()
-            .map(|question| Asked {
-                question: question.title,
-                detail: question.detail,
-                options: question.options,
-                changed_paths: changed_paths.clone(),
-                reply: reply.clone(),
-            })
-            .collect();
-        Ok((asked, answered))
+            .map(|question| question.replied(changed_paths, reply))
+            .collect())
     }
 
     fn answer<T: DeserializeOwned>(&self, world: &World, args: &[&str]) -> anyhow::Result<T> {
