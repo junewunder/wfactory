@@ -160,11 +160,15 @@ pub fn tools_in_transcripts(
         .map(|checkout| {
             let projects = lane::default_projects_dir().with_context(|| {
                 format!(
-                    "cannot find Claude Code's projects directory, since neither {} nor HOME is set: name a folder with --transcripts DIR",
+                    "cannot find Claude Code's projects directory, since neither {} nor HOME is set: set one, or give only --transcripts DIR in place of --checkout",
                     lane::CONFIG_DIR_VAR
                 )
             })?;
-            crate::report::checkout::folders_of(checkout, state_dir, &projects)
+            let found = crate::report::checkout::folders_of(checkout, state_dir, &projects)?;
+            if asked.transcripts.is_empty() {
+                found.refuse_none_read(checkout, &projects)?;
+            }
+            anyhow::Ok(found)
         })
         .transpose()?;
     folders.extend(

@@ -881,6 +881,22 @@ struct Worktrees {
 
 impl Worktrees {
     fn new() -> Worktrees {
+        Worktrees::made_with(|_| vec![String::from("init"), String::from("-q")])
+    }
+
+    fn with_its_git_dir_at(store: &str) -> Worktrees {
+        Worktrees::made_with(|root| {
+            let store = root.join(store);
+            std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+            vec![
+                String::from("init"),
+                String::from("-q"),
+                format!("--separate-git-dir={}", store.display()),
+            ]
+        })
+    }
+
+    fn made_with(init: impl Fn(&Path) -> Vec<String>) -> Worktrees {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let main = root.join("site.example");
@@ -891,8 +907,11 @@ impl Worktrees {
             root,
             main,
         };
-        made.git(&["init", "-q"]);
-        made.git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        let init = init(&made.root);
+        made.git(&init.iter().map(String::as_str).collect::<Vec<_>>());
+        std::fs::write(made.main.join("tracked"), "x").unwrap();
+        made.git(&["add", "tracked"]);
+        made.git(&["commit", "-q", "-m", "first"]);
         made
     }
 
@@ -1083,4 +1102,90 @@ fn worktrees_of_a_bare_repository_are_read_without_a_main_checkout() {
             "worktrees_in_the_state_dir": [],
         })
     );
+}
+
+#[test]
+fn a_checkout_with_no_transcripts_is_read_with_the_folders_named_beside_it() {
+    let trees = Worktrees::new();
+    let linked = trees.linked("linked");
+    let moved_from = trees.root.join("moved-from");
+    trees.session_in(&moved_from);
+    let folder = trees.folder(&moved_from).display().to_string();
+    let asked = ["--checkout", "site.example", "--transcripts", &folder];
+    let report = trees.report(&asked);
+    assert_eq!(kind(&report, "transcript")["sessions"], 1);
+    assert_eq!(
+        report["checkout"],
+        json!({
+            "read": [],
+            "worktrees_without_transcripts": [trees.main, linked],
+            "worktrees_in_the_state_dir": [],
+        })
+    );
+    let text = String::from_utf8(trees.run(&asked).stdout).unwrap();
+    assert!(
+        text.starts_with("no transcript folder of the checkout or its worktrees was found\n"),
+        "{text}"
+    );
+    assert!(text.contains(linked.to_str().unwrap()), "{text}");
+}
+
+#[test]
+fn a_main_checkout_git_does_not_record_is_said_to_be_unread_and_its_store_is_no_worktree() {
+    for store in ["store/site.git", "store/.git"] {
+        let trees = Worktrees::with_its_git_dir_at(store);
+        let linked = trees.linked("linked");
+        let refused = trees.run(&["--checkout", "linked"]);
+        assert!(!refused.status.success(), "{store}");
+        let said = String::from_utf8(refused.stderr).unwrap();
+        assert!(said.contains("name the main checkout"), "{store}: {said}");
+        trees.session_in(&trees.main);
+        trees.session_in(&linked);
+        let report = trees.report(&["--checkout", "linked"]);
+        assert_eq!(
+            report["checkout"],
+            json!({
+                "read": [trees.read(&linked)],
+                "worktrees_without_transcripts": [],
+                "worktrees_in_the_state_dir": [],
+                "main_checkout_not_recorded_in": trees.root.join(store),
+            }),
+            "{store}"
+        );
+        let text = String::from_utf8(trees.run(&["--checkout", "linked"]).stdout).unwrap();
+        assert!(
+            text.contains("name the main checkout with --checkout DIR"),
+            "{store}: {text}"
+        );
+        let from_main = trees.report(&["--checkout", "site.example"]);
+        assert_eq!(
+            from_main["checkout"],
+            json!({
+                "read": [trees.read(&trees.main), trees.read(&linked)],
+                "worktrees_without_transcripts": [],
+                "worktrees_in_the_state_dir": [],
+            }),
+            "{store}"
+        );
+    }
+}
+
+#[test]
+fn a_main_checkout_git_does_not_record_is_found_from_the_state_directory_around_a_work_tree() {
+    let trees = Worktrees::with_its_git_dir_at("store/site.git");
+    let linked = trees.linked("linked");
+    let lanes = trees.linked("site.example/.wf/work/unit-1-a1");
+    for tree in [&trees.main, &linked, &lanes] {
+        trees.session_in(tree);
+    }
+    let report = trees.report(&["--checkout", "linked"]);
+    assert_eq!(
+        report["checkout"],
+        json!({
+            "read": [trees.read(&trees.main), trees.read(&linked)],
+            "worktrees_without_transcripts": [],
+            "worktrees_in_the_state_dir": [lanes],
+        })
+    );
+    assert_eq!(kind(&report, "transcript")["sessions"], 2);
 }

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde::Serialize;
 
-use crate::logging::{STATE_DIR_NAME, main_checkout_of, worktrees_of};
+use crate::logging::{RepositoryMain, STATE_DIR_NAME, worktrees_of};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorktreeFolder {
@@ -17,6 +17,8 @@ pub struct CheckoutFolders {
     pub read: Vec<WorktreeFolder>,
     pub worktrees_without_transcripts: Vec<String>,
     pub worktrees_in_the_state_dir: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_checkout_not_recorded_in: Option<String>,
 }
 
 fn resolved(path: &Path) -> PathBuf {
@@ -32,16 +34,20 @@ pub fn folders_of(
 ) -> anyhow::Result<CheckoutFolders> {
     let worktrees = worktrees_of(checkout)
         .with_context(|| format!("cannot list the worktrees of {}", checkout.display()))?;
+    let mut found = CheckoutFolders::default();
+    let main = match worktrees.main {
+        RepositoryMain::Checkout(main) => Some(main),
+        RepositoryMain::Bare => None,
+        RepositoryMain::Unrecorded { store } => {
+            found.main_checkout_not_recorded_in = Some(store.display().to_string());
+            None
+        }
+    };
     let state_dir = state_dir
         .map(Path::to_path_buf)
-        .or_else(|| {
-            main_checkout_of(checkout)
-                .ok()
-                .map(|main| main.join(STATE_DIR_NAME))
-        })
+        .or_else(|| main.as_ref().map(|main| main.join(STATE_DIR_NAME)))
         .map(|dir| resolved(&dir));
-    let mut found = CheckoutFolders::default();
-    for worktree in worktrees {
+    for worktree in main.into_iter().chain(worktrees.linked) {
         let shown = worktree.display().to_string();
         if state_dir
             .as_ref()
@@ -62,23 +68,44 @@ pub fn folders_of(
             Err(error) => return Err(error.into()),
         }
     }
-    anyhow::ensure!(
-        !found.read.is_empty(),
-        "no folder in {} holds a transcript of {} or its worktrees: name a folder with --transcripts DIR",
-        projects.display(),
-        checkout.display()
-    );
     Ok(found)
 }
 
 impl CheckoutFolders {
+    pub fn refuse_none_read(&self, checkout: &Path, projects: &Path) -> anyhow::Result<()> {
+        let unrecorded = self
+            .main_checkout_unread()
+            .map(|unread| format!("; {unread}"))
+            .unwrap_or_default();
+        anyhow::ensure!(
+            !self.read.is_empty(),
+            "no folder in {} holds a transcript of {} or its worktrees: name a folder with --transcripts DIR{unrecorded}",
+            projects.display(),
+            checkout.display()
+        );
+        Ok(())
+    }
+
+    fn main_checkout_unread(&self) -> Option<String> {
+        self.main_checkout_not_recorded_in.as_ref().map(|store| {
+            format!(
+                "the main checkout was not found and its sessions are not read, because git does not record where it is in {store}: name the main checkout with --checkout DIR to read it too"
+            )
+        })
+    }
+
     pub fn human(&self) -> String {
-        let mut lines = vec![String::from("transcript folders read:")];
+        let mut lines = vec![String::from(if self.read.is_empty() {
+            "no transcript folder of the checkout or its worktrees was found"
+        } else {
+            "transcript folders read:"
+        })];
         lines.extend(
             self.read
                 .iter()
                 .map(|read| format!("  {} (sessions in {})", read.folder, read.worktree)),
         );
+        lines.extend(self.main_checkout_unread());
         if !self.worktrees_without_transcripts.is_empty() {
             lines.push(String::from("worktrees with no transcripts:"));
             lines.extend(

@@ -153,18 +153,58 @@ fn first_worktree(listed: &[ListedWorktree]) -> Option<PathBuf> {
         .map(|first| first.path.clone())
 }
 
-pub fn worktrees_of(checkout: &Path) -> Result<Vec<PathBuf>, NoMainCheckout> {
-    let main = match main_checkout_of(checkout) {
-        Ok(main) => Some(main),
-        Err(NoMainCheckout::Unrecorded { .. }) => None,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepositoryMain {
+    Checkout(PathBuf),
+    Bare,
+    Unrecorded { store: PathBuf },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktrees {
+    pub main: RepositoryMain,
+    pub linked: Vec<PathBuf>,
+}
+
+pub fn worktrees_of(checkout: &Path) -> Result<Worktrees, NoMainCheckout> {
+    let main = main_checkout_of(checkout);
+    let listed = listed_worktrees(checkout).ok_or(NoMainCheckout::NotInCheckout)?;
+    let bare = listed.first().is_some_and(|first| first.bare);
+    let linked: Vec<PathBuf> = listed.into_iter().skip(1).map(|tree| tree.path).collect();
+    let main = match main {
+        Ok(main) => RepositoryMain::Checkout(main),
+        Err(NoMainCheckout::Unrecorded { .. }) if bare => RepositoryMain::Bare,
+        Err(NoMainCheckout::Unrecorded { store }) => main_with_a_state_dir_around(&linked, &store)
+            .map_or(
+                RepositoryMain::Unrecorded { store },
+                RepositoryMain::Checkout,
+            ),
         Err(outside) => return Err(outside),
     };
-    let listed = listed_worktrees(checkout).ok_or(NoMainCheckout::NotInCheckout)?;
-    let first = main.or_else(|| first_worktree(&listed));
-    Ok(first
-        .into_iter()
-        .chain(listed.into_iter().skip(1).map(|linked| linked.path))
-        .collect())
+    Ok(Worktrees { main, linked })
+}
+
+fn main_with_a_state_dir_around(linked: &[PathBuf], store: &Path) -> Option<PathBuf> {
+    linked
+        .iter()
+        .flat_map(|tree| tree.ancestors())
+        .filter(|above| above.file_name().is_some_and(|name| name == STATE_DIR_NAME))
+        .filter_map(Path::parent)
+        .find_map(|holder| {
+            let asked = git_lines(
+                holder,
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-dir",
+                    "--show-toplevel",
+                ],
+            )?;
+            match asked.as_slice() {
+                [own, top] if Path::new(own) == store => Some(PathBuf::from(top)),
+                _ => None,
+            }
+        })
 }
 
 fn git_lines(dir: &Path, args: &[&str]) -> Option<Vec<String>> {
