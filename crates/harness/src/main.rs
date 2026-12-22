@@ -103,6 +103,7 @@ fn usual_factory() -> Factory {
 fn parts(mut factory: Factory) -> Factory {
     factory = focused_jobs(factory);
     factory = cases::register(factory);
+    factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
     factory = mining::register(factory, &owner_job_names());
     factory = experiment::register(factory);

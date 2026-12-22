@@ -1,0 +1,20 @@
+[package]
+name = "follow-ups"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+wf.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

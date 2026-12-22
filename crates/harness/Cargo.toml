@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 cases.workspace = true
+follow-ups.workspace = true
 goals.workspace = true
 lane.workspace = true
 logdb.workspace = true
