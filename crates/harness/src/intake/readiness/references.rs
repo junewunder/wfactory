@@ -1,12 +1,3 @@
-const NOUNS: [&str; 6] = [
-    "issues",
-    "issue",
-    "prs",
-    "pr",
-    "pull requests",
-    "pull request",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Number,
@@ -96,22 +87,4 @@ impl<'a> Repository<'a> {
                 .map(|name| format!("{}/{name}/issues/{number}", self.host)),
         })
     }
-}
-
-pub fn before_reference(before: &str) -> &str {
-    let opening = |c: char| c.is_whitespace() || matches!(c, ':' | '*' | '_' | '(' | '[' | '<');
-    let before = before
-        .strip_suffix("](")
-        .and_then(|link| link.rsplit_once('['))
-        .map_or(before, |(before_link, _)| before_link)
-        .trim_end_matches(opening);
-    NOUNS
-        .into_iter()
-        .find_map(|noun| {
-            before
-                .strip_suffix(noun)
-                .filter(|before| before.ends_with(opening))
-        })
-        .unwrap_or(before)
-        .trim_end_matches(opening)
 }

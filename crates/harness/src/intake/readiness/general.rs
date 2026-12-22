@@ -1,4 +1,4 @@
-use super::markdown::{paragraphs, sections, with_code_masked, without_html_comments};
+use super::markdown::{on_one_line, paragraphs, sections, with_code_masked, without_html_comments};
 use super::phrases::PHRASES;
 use super::places::place;
 use super::prerequisites::prerequisites;
@@ -71,7 +71,7 @@ fn one_change(record: &Assignment) -> Reading {
         });
     let body = without_html_comments(&record.body);
     let tracking = std::iter::once(record.title.clone())
-        .chain(paragraphs(&body))
+        .chain(paragraphs(&body).into_iter().map(|text| on_one_line(&text)))
         .filter(|text| {
             let lowercase = with_code_masked(text).to_ascii_lowercase();
             PHRASES.tracking.iter().any(|phrase| {

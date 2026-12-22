@@ -147,33 +147,28 @@ fn one_bare_word_in_code_formatting_may_be_a_symbol() {
 }
 
 #[test]
-fn citing_no_issue_or_only_native_blockers_and_history_leaves_no_prerequisite_unlinked() {
+fn every_number_a_native_blocker_in_code_or_history_leaves_no_prerequisite_unlinked() {
     for (body, evidence) in [
         ("Greet the reader.", &[][..]),
-        ("The words `blocked by #12` are looked for.", &[]),
-        ("```\nblocked by #12\n```", &[]),
+        ("The words `Blocked by #12` are looked for.", &[]),
+        ("```\nBlocked by #12\n```", &[]),
         ("It&#39;s a greeting.", &[]),
         ("Blocked by #41.", &["Blocked by #41"]),
         ("Blocked by:\n- O/R#41", &["- O/R#41"]),
+        ("Do it after #41.", &["Do it after #41"]),
         (
             "See https://github.test/o/r/issues/41.",
             &["See https://github.test/o/r/issues/41"],
         ),
         (
-            "It greets. The name was fixed in #12.",
-            &["The name was fixed in #12"],
+            "It greets. The name was added in #12.",
+            &["The name was added in #12"],
         ),
+        ("Fixed in #12.", &["Fixed in #12"]),
+        ("It was introduced in\n#12.", &["It was introduced in #12"]),
         (
-            "Added in [#12](https://github.test/o/r/pull/12).",
-            &["Added in [#12](https://github.test/o/r/pull/12)"],
-        ),
-        (
-            "It is no longer blocked by #12.",
-            &["It is no longer blocked by #12"],
-        ),
-        (
-            "Depends on #41. It broke since #12.",
-            &["Depends on #41", "It broke since #12"],
+            "Depends on #41. The name landed in #12.",
+            &["Depends on #41", "The name landed in #12"],
         ),
     ] {
         assert_reads("prerequisites", body, Answer::Yes, evidence);
@@ -181,89 +176,56 @@ fn citing_no_issue_or_only_native_blockers_and_history_leaves_no_prerequisite_un
 }
 
 #[test]
-fn a_negated_prerequisite_or_a_past_event_is_history() {
-    for body in [
-        "It no longer depends on #12",
-        "This does not depend on #12",
-        "This doesn't depend on #12",
-        "It no longer waits for #12",
-        "It never waits on #12",
-        "It no longer requires #12",
-        "This isn't blocked by #12",
-        "This isn’t blocked by #12",
-        "This is **not** blocked by #12",
-        "This is not _blocked on_ #12",
-        "It broke after #12",
-        "It regressed after #12",
-        "It started failing after #12",
-        "It stopped working after #12",
+fn a_prerequisite_that_opens_a_sentence_a_line_or_an_item_needs_a_native_blocker() {
+    for (body, quoted) in [
+        ("Blocked by #12.", "Blocked by #12"),
+        ("Depends on #12, as said.", "Depends on #12, as said"),
+        ("It greets #13. Depends on #12. See #13.", "Depends on #12"),
+        ("Does it greet?\nBlocked by #12", "Blocked by #12"),
+        ("It greets\nDepends on #12", "It greets Depends on #12"),
+        ("- Blocked by #12", "- Blocked by #12"),
+        ("* [ ] Depends on #12", "* [ ] Depends on #12"),
+        ("1. Blocked by #12", "Blocked by #12"),
+        ("> Blocked by #12", "Blocked by #12"),
+        ("Blocked by #12 and #13", "Blocked by #12 and #13"),
+        ("Fixed in #13. Blocked by #12", "Blocked by #12"),
     ] {
-        let sentences = format!("It greets. {body}. It waves.");
-        assert_reads("prerequisites", &sentences, Answer::Yes, &[body]);
+        assert_reads("prerequisites", body, Answer::No, &[quoted]);
     }
 }
 
 #[test]
-fn a_word_between_a_negation_or_a_past_event_and_the_phrase_is_unknown() {
+fn every_other_issue_number_is_unknown_and_its_sentence_is_quoted() {
     for body in [
-        "This is not currently blocked by #12",
-        "It not only depends on #12",
-        "This won't be blocked by #12",
-        "It regressed right after #12",
-    ] {
-        assert_reads("prerequisites", body, Answer::Unknown, &[body]);
-    }
-}
-
-#[test]
-fn a_phrase_directly_before_an_issue_that_is_no_native_blocker_is_quoted() {
-    for body in [
-        "Blocked by #12",
-        "**Blocked by:** _#12_",
-        "Blocked by GH-12",
-        "Blocked by other/r#41",
-        "Blocked by PR #12",
-        "This depends on issue #12, as said",
-        "Depends on [the greeting](https://github.test/o/r/issues/12)",
-        "Requires https://github.test/o/r/pull/12",
-        "Do it after #12",
-        "We decided this starts after #12",
-        "Use `hello`, blocked by #12",
+        "After #12 landed, the greeting disappeared",
         "After #12",
-        "Do it right after #12",
-        "To be merged after #12",
-        "It is not ready, blocked by #12",
-        "It does not start until after #12",
-        "It regressed, and the fix depends on #12",
-    ] {
-        let sentences = format!("It greets #41. {body}. See #13.");
-        assert_reads("prerequisites", &sentences, Answer::No, &[body]);
-    }
-}
-
-#[test]
-fn any_other_cited_issue_is_unknown_and_its_sentence_is_quoted() {
-    for body in [
-        "Depends on #41 and the parser (#12)",
+        "Do it after #12",
+        "It broke since #12",
+        "This cannot start yet, since #12 is still open",
+        "It is not blocked by #12",
+        "It is not\nblocked by #12",
+        "This depends on #12",
+        "Blocked by issue #12",
+        "Blocked by: #12",
+        "Blocked by other/r#41",
+        "Blocked by parser#12",
+        "Unblocked by #12",
         "Depends on #41 and on #12",
-        "Depends on #41 and #12",
-        "Blocked by #41 and by #12",
-        "Blocked by #41 as well as #12",
-        "Depends on the greeting (#41) and the parser (#12)",
-        "- #41 and the parser (#12)",
+        "Depends on #41 and the parser (#12)",
+        "Fixed in #12 and #13",
+        "It was re-added in #12",
         "- #12",
         "#12 added the greeting",
-        "Fixed in #12 and #13",
-        "Blocked by parser#12",
+        "GH-12 added the greeting",
+        "See https://github.test/o/r/pull/12",
         "See https://elsewhere.test/o/r/issues/41",
         "Quote \\`#12\\`",
+        "Greet `the\nreader` as #12 said `hello`",
     ] {
-        let sentences = format!("{body}. It greets.");
-        assert_reads("prerequisites", &sentences, Answer::Unknown, &[body]);
+        let sentences = format!("It waves. {body}. It greets.");
+        let quoted = body.replace('\n', " ");
+        assert_reads("prerequisites", &sentences, Answer::Unknown, &[&quoted]);
     }
-    let across_lines = "Greet `the\nreader` as #12 said `hello`.";
-    let evidence = "Greet `the reader` as #12 said `hello`";
-    assert_reads("prerequisites", across_lines, Answer::Unknown, &[evidence]);
     let under_a_heading = "## Blocked by\n\n#12";
     assert_reads("prerequisites", under_a_heading, Answer::Unknown, &["#12"]);
 }
@@ -314,14 +276,14 @@ fn no_missing_blocker_is_unknown_while_comments_are_left_out() {
 #[test]
 fn a_prerequisite_stated_in_a_comment_is_quoted_from_it() {
     let mut answer = raw_answer(&[]);
-    answer["comments"][1]["body"] = json!("This depends on #12.");
+    answer["comments"][1]["body"] = json!("Keep it. Depends on #12.");
     assert_eq!(
         reading(&shaped(&answer), "prerequisites"),
         Reading {
             answer: Answer::No,
             evidence: vec![Quote {
                 url: format!("{ISSUE}#issuecomment-2"),
-                text: String::from("This depends on #12"),
+                text: String::from("Depends on #12"),
             }],
         }
     );

@@ -214,6 +214,10 @@ pub fn with_code_masked(text: &str) -> String {
     masked
 }
 
+pub fn on_one_line(text: &str) -> String {
+    text.replace('\n', " ")
+}
+
 pub fn paragraphs(text: &str) -> Vec<String> {
     let mut paragraphs = vec![String::new()];
     for (line, fenced) in lines(text) {
@@ -224,7 +228,7 @@ pub fn paragraphs(text: &str) -> Vec<String> {
         }
         if !fenced && let Some(paragraph) = paragraphs.last_mut() {
             if !paragraph.is_empty() {
-                paragraph.push(' ');
+                paragraph.push('\n');
             }
             paragraph.push_str(line);
         }
@@ -260,7 +264,7 @@ fn bold(line: &str) -> Option<&str> {
         .filter(|words| !words.contains("**"))
 }
 
-fn item(line: &str) -> Option<&str> {
+pub fn item(line: &str) -> Option<&str> {
     let line = line.trim();
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
     let after_mark = if digits > 0 {
