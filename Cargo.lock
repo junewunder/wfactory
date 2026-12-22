@@ -774,6 +774,7 @@ dependencies = [
  "os",
  "ra-ap-rustc_lexer",
  "rustix",
+ "serde",
  "signal-hook",
  "tempfile",
  "tracing",

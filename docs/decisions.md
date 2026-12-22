@@ -540,6 +540,10 @@ A step that runs gh as a job can post a comment. Repeating it inside the step wo
 
 The gate runs in the candidate's own tree, so work can pass a gate it weakened. The files that hold the gate change for good reasons too often to refuse. So the reviewer and the pull request are told and decide. The list starts where the branch meets the one it lands on: an attempt commits each round, and a comparison with the last commit would lose what an earlier round changed. The list is journaled as a value and then gathered as a file, because the pull request shows every round and the file holds only the last. The cost: a fix made after the pull request opened is not on the list, which names the commit it covers.
 
+### A lost test is named, not counted
+
+The cheapest way through a gate is to delete the test that fails. The list of judge edits names each one, because a count per file hides a test swapped for an easier one. It reads both revisions' sources and builds neither, so a test that stopped running because its file is no longer compiled, or that a macro wrote, is not on it. A test whose name turns up as new elsewhere reads as moved even when its body changed: the list gives both places, and the reviewer compares them.
+
 ### The overseer sits outside the factories it watches
 
 A run can need attention precisely because no lane is making progress. Putting supervision in a lane would leave it waiting on the same capacity, and a decision about a shared machine can depend on several factories. The owner can delegate recovery without delegating a larger scope of work. Being away changes when to hear about a decision. It gives no reason to widen those permissions.

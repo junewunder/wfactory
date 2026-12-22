@@ -418,7 +418,7 @@ fn judge_changes_reading(factory: &Factory, commit: &str, files: &str, lints: &s
     let first = support::git(&factory.harness.root, &["rev-list", "--reverse", commit]);
     let base = first.lines().next().unwrap();
     format!(
-        "What commit {commit} changed in what judges it since {base}, where it meets the branch it lands on. It covers no later commit.\n\nFiles that judge it:\n{files}\n\nAdded lines that allow or expect a lint:\n{lints}"
+        "What commit {commit} changed in what judges it since {base}, where it meets the branch it lands on. It covers no later commit.\n\nFiles that judge it:\n{files}\n\nAdded lines that allow or expect a lint:\n{lints}\n\nTest files removed:\nnone\n\nTests removed:\nnone\n\nTests newly marked #[ignore]:\nnone\n\nTests moved, matched by name:\nnone"
     )
 }
 

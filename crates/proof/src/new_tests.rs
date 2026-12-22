@@ -277,7 +277,7 @@ fn sources(top: &Path, change: &Change) -> anyhow::Result<(Option<String>, Optio
     Ok((before, after))
 }
 
-fn is_rust(path: &Path) -> bool {
+pub fn is_rust(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension == "rs")
 }
 
