@@ -1360,7 +1360,25 @@ impl Factory {
         let Some((check, gate_status)) = &self.stack_lander else {
             anyhow::bail!(crate::stack_lander::NOT_SET_UP);
         };
-        let _held = lane::hold_stack_lander(state_dir, &self.branch)?;
+        std::fs::create_dir_all(state_dir)?;
+        let mut store = open_store(state_dir, clock())?;
+        let kept_by = match args.run {
+            Some(run) => Some(crate::stack_lander::KeptBy {
+                run: tracker::RunId(run),
+                build: os::Build::running()?,
+            }),
+            None => None,
+        };
+        let _held = match crate::stack_lander::hold(
+            state_dir,
+            &self.branch,
+            kept_by.as_ref(),
+            &mut store,
+            args.idle,
+        )? {
+            Ok(held) => held,
+            Err(let_go) => return Ok(crate::stack_lander::ended_between_gates(let_go)),
+        };
         let _awake =
             crate::awake::stay_awake(&format!("the stack lander of {} is landing", self.branch));
         let root = crate::logging::main_checkout().context(
@@ -1368,7 +1386,6 @@ impl Factory {
         )?;
         let state_dir = std::path::absolute(state_dir)?;
         let os = Systemd::new();
-        let mut store = open_store(&state_dir, clock())?;
         let mut lander =
             lane::StackLander::new(self.gh.clone(), self.repo(root), &state_dir, gate_status)
                 .most(args.most)
@@ -1390,6 +1407,7 @@ impl Factory {
             clock,
             ended_by: &ended_by,
             ended: None,
+            kept_by,
         };
         crate::stack_lander::land(&mut lander, &mut gate, args, out)
     }
@@ -1693,6 +1711,11 @@ fn member_arguments(member: lane::Member, scoped: bool, run: &tracker::Run) -> V
             String::from(lane::SHARED_SCOPE),
         ],
         lane::Member::Lander => vec![String::from("lander")],
+        lane::Member::StackLander => vec![
+            String::from("stack-lander"),
+            String::from("--run"),
+            run.id.to_string(),
+        ],
         lane::Member::ScopeLander { scope, .. } => vec![
             String::from("lander"),
             String::from("--scope"),
@@ -2003,6 +2026,11 @@ mod tests {
                 zelda,
                 true,
                 vec!["lander", "--scope", "zelda", "--until-empty"],
+            ),
+            (
+                lane::Member::StackLander,
+                false,
+                vec!["stack-lander", "--run", "1"],
             ),
             (
                 lane::Member::Lane(2),

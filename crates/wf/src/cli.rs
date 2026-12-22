@@ -292,6 +292,8 @@ pub struct StackLanderArgs {
     pub idle: SignedDuration,
     #[arg(long, default_value_t = lane::DEFAULT_MOST_STACKED, value_parser = parse_most, help = "How many pull requests one stack holds at most; a bad one among N costs about 2 log2 N more gate runs")]
     pub most: usize,
+    #[arg(long, hide = true)]
+    pub run: Option<i64>,
 }
 
 fn parse_most(text: &str) -> Result<usize, String> {

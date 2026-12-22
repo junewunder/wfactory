@@ -1,24 +1,70 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, Jobs, Policy, Request};
-use lane::{Gated, Judged, RunCheck, StackLander, StackRound, ToGate};
+use lane::{
+    Gated, Judged, LEFT_BY_AN_EARLIER_LANDER, NameGuard, RunCheck, STACK_GATE_TAG, StackLander,
+    StackRound, ToGate,
+};
 use machines::Machine;
 use os::Os;
 use store::Store;
+use tracker::{RunId, Runs, STACK_LANDER_ACTOR};
 
 use crate::cli::StackLanderArgs;
 use crate::job::{Asking, ended_by_signal, interrupted_by, start_when_room};
 use crate::output::{Output, Render};
 
 pub const NOT_SET_UP: &str = "this factory lands no stacks: add .stack_lander(gate, status) with the check that gates a stack and the commit status that says a pull request's head passed it, and give its pull requests Merges::StackLander";
-pub const GATE_TAG: &str = "stack-lander:";
-pub const LEFT_BY_AN_EARLIER_LANDER: &str = "the stack lander that started it is gone";
-const ACTOR: &str = "stack-lander";
+
+#[derive(Debug, Clone)]
+pub struct KeptBy {
+    pub run: RunId,
+    pub build: os::Build,
+}
+
+impl KeptBy {
+    pub fn lets_go(&self, store: &mut Store) -> anyhow::Result<Option<&'static str>> {
+        let run = Runs::new(store).get(self.run)?;
+        Ok(if run.ended_at.is_some() {
+            Some("its run is closed")
+        } else if !run.stack_lander {
+            Some("its run no longer keeps a stack lander")
+        } else if !run.on_build(&self.build) {
+            Some("its run moved to another wf build, which starts it again")
+        } else {
+            None
+        })
+    }
+}
+
+pub fn hold(
+    state_dir: &Path,
+    branch: &str,
+    kept_by: Option<&KeptBy>,
+    store: &mut Store,
+    look_again_after: SignedDuration,
+) -> anyhow::Result<Result<NameGuard, &'static str>> {
+    loop {
+        let taken = match lane::hold_stack_lander(state_dir, branch) {
+            Ok(held) => return Ok(Ok(held)),
+            Err(taken @ lane::Error::StackLanderTaken { .. }) => taken,
+            Err(error) => return Err(error.into()),
+        };
+        let Some(kept_by) = kept_by else {
+            return Err(taken.into());
+        };
+        if let Some(why) = kept_by.lets_go(store)? {
+            return Ok(Err(why));
+        }
+        tracing::warn!(name: "stack_lander.waits_for_another", why = %taken, "stack_lander.waits_for_another");
+        std::thread::sleep(look_again_after.unsigned_abs());
+    }
+}
 
 pub struct GateJobs<'a> {
     pub store: &'a mut Store,
@@ -32,6 +78,7 @@ pub struct GateJobs<'a> {
     pub clock: &'a dyn Fn() -> Timestamp,
     pub ended_by: &'a Receiver<i32>,
     pub ended: Option<i32>,
+    pub kept_by: Option<KeptBy>,
 }
 
 impl GateJobs<'_> {
@@ -60,17 +107,24 @@ impl GateJobs<'_> {
                 std::thread::sleep(self.poll.unsigned_abs());
                 self.jobs().observe(job.id, clock())?
             } else {
-                self.jobs().stop(job.id, ACTOR, why, clock())?
+                self.jobs().stop(job.id, STACK_LANDER_ACTOR, why, clock())?
             };
         }
         Ok(())
     }
 
     pub fn stop_what_an_earlier_lander_left(&mut self) -> anyhow::Result<()> {
-        for job in self.jobs().tagged_from(GATE_TAG)? {
+        for job in self.jobs().tagged_from(STACK_GATE_TAG)? {
             self.stopped(&job, LEFT_BY_AN_EARLIER_LANDER)?;
         }
         Ok(())
+    }
+
+    fn let_go(&mut self) -> anyhow::Result<Option<&'static str>> {
+        match &self.kept_by {
+            Some(kept_by) => kept_by.lets_go(self.store),
+            None => Ok(None),
+        }
     }
 
     pub fn gate(&mut self, asked: &ToGate<'_>) -> anyhow::Result<Gated> {
@@ -82,10 +136,19 @@ impl GateJobs<'_> {
         {
             return Ok(interrupted(signal));
         }
+        if let Some(why) = self.let_go()? {
+            return Ok(Gated::Stopped {
+                why: String::from(why),
+            });
+        }
         std::fs::create_dir_all(&self.output_dir)
             .with_context(|| format!("cannot create {}", self.output_dir.display()))?;
         let clock = self.clock;
         let began = clock();
+        let tag = self.kept_by.as_ref().map_or_else(
+            || String::from(STACK_GATE_TAG),
+            |kept_by| lane::stack_gate_tag(kept_by.run),
+        );
         let request = Request {
             sandbox: None,
             command: self.check.command.clone(),
@@ -97,11 +160,7 @@ impl GateJobs<'_> {
             slots: self.check.slots.clone(),
             stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
             time_limit: Some(self.check.time_limit),
-            tag: Some(format!(
-                "{GATE_TAG}{}:{}",
-                asked.commit,
-                began.as_millisecond()
-            )),
+            tag: Some(format!("{tag}{}:{}", asked.commit, began.as_millisecond())),
         };
         let asking = Asking {
             patience: SignedDuration::MAX,
@@ -148,6 +207,11 @@ impl GateJobs<'_> {
     }
 }
 
+pub fn ended_between_gates(why: &str) -> ExitCode {
+    tracing::info!(name: "stack_lander.let_go", why, "stack_lander.let_go");
+    ExitCode::from(os::LOOK_AGAIN_EXIT)
+}
+
 pub fn land(
     lander: &mut StackLander,
     gate: &mut GateJobs<'_>,
@@ -180,6 +244,9 @@ pub fn land(
         };
         if let Some(signal) = gate.ended {
             return Ok(ended_by_signal(signal));
+        }
+        if let Some(why) = gate.let_go()? {
+            return Ok(ended_between_gates(why));
         }
         if args.once {
             return Ok(ExitCode::SUCCESS);
