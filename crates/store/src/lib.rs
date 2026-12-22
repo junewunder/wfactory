@@ -15,6 +15,8 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::schema::OpenRun;
+
 pub use crate::error::{Error, install_wf};
 pub use crate::schema::{
     BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION,
@@ -133,7 +135,15 @@ pub struct Change<'store> {
 
 impl Store {
     pub fn open(path: &Path, id_if_new: Uuid) -> Result<Store, Error> {
-        let (conn, id, migrated) = schema::open(path, id_if_new)?;
+        Store::open_with(path, id_if_new, OpenRun::KeepsItsSchema)
+    }
+
+    pub fn open_to_move_the_run(path: &Path, id_if_new: Uuid) -> Result<Store, Error> {
+        Store::open_with(path, id_if_new, OpenRun::IsMoved)
+    }
+
+    fn open_with(path: &Path, id_if_new: Uuid, open_run: OpenRun) -> Result<Store, Error> {
+        let (conn, id, migrated) = schema::open(path, id_if_new, open_run)?;
         Ok(Store {
             conn,
             state_dir: path
@@ -151,7 +161,7 @@ impl Store {
         let source = open_read_only(live)?;
         source.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
         drop(source);
-        let store = Store::open(copy, Uuid::nil())?;
+        let store = Store::open_to_move_the_run(copy, Uuid::nil())?;
         store.conn.pragma_update(None, "query_only", true)?;
         Ok(store)
     }

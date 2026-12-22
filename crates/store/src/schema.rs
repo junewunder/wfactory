@@ -944,11 +944,21 @@ pub fn rewrite_as_of(path: &Path, last: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid, bool), Error> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenRun {
+    KeepsItsSchema,
+    IsMoved,
+}
+
+pub fn open(
+    path: &Path,
+    id_if_new: Uuid,
+    open_run: OpenRun,
+) -> Result<(Connection, Uuid, bool), Error> {
     let tries = OPEN_RETRIED_FOR.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
     loop {
-        match open_once(path, id_if_new) {
+        match open_once(path, id_if_new, open_run) {
             Err(Error::Sqlite(error))
                 if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) && tried < tries =>
             {
@@ -962,12 +972,16 @@ pub fn open(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid, bool), Er
 
 pub const RUNNING_BUILD: &str = "CREATE TEMP TABLE running_build (hex TEXT NOT NULL)";
 
-fn open_once(path: &Path, id_if_new: Uuid) -> Result<(Connection, Uuid, bool), Error> {
+fn open_once(
+    path: &Path,
+    id_if_new: Uuid,
+    open_run: OpenRun,
+) -> Result<(Connection, Uuid, bool), Error> {
     let mut conn = Connection::open(path)?;
     conn.busy_handler(Some(os::retry_while_busy))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
-    let (id, migrated) = migrate(&mut conn, id_if_new, MIGRATIONS)?;
+    let (id, migrated) = migrate(&mut conn, id_if_new, MIGRATIONS, open_run)?;
     conn.execute_batch(RUNNING_BUILD)?;
     Ok((conn, id, migrated))
 }
@@ -1273,6 +1287,46 @@ fn give_the_unit_kind_its_new_default(tx: &Transaction<'_>, _: Uuid) -> Result<(
     Ok(())
 }
 
+fn refuse_to_strand_the_open_run(
+    tx: &Transaction<'_>,
+    found: i64,
+    supported: i64,
+) -> Result<(), Error> {
+    let has = |column: &str| {
+        tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('run') WHERE name = ?1)",
+            [column],
+            |row| row.get::<_, bool>(0),
+        )
+    };
+    if !has("ended_at")? {
+        return Ok(());
+    }
+    let build = if has("build")? { "build" } else { "NULL" };
+    let open: Option<(i64, Option<String>)> = tx
+        .query_row(
+            &format!("SELECT id, {build} FROM run WHERE ended_at IS NULL"),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((run, build)) = open else {
+        return Ok(());
+    };
+    let is_this_build = build
+        .as_deref()
+        .is_some_and(|hex| os::Build::running().is_ok_and(|running| running.hex() == hex));
+    if is_this_build {
+        return Ok(());
+    }
+    Err(Error::RunOnAnotherBuild {
+        run,
+        build: build.map(|hex| os::Build::parse(&hex).map_or(hex, |build| build.to_string())),
+        found,
+        supported,
+    })
+}
+
 pub fn stored_id(conn: &Connection) -> Result<Uuid, Error> {
     let stored: Option<String> = conn
         .query_row(
@@ -1296,6 +1350,7 @@ fn migrate(
     conn: &mut Connection,
     id_if_new: Uuid,
     migrations: &[Migration],
+    open_run: OpenRun,
 ) -> Result<(Uuid, bool), Error> {
     let supported = version_after(migrations);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1319,6 +1374,9 @@ fn migrate(
             supported,
             install: crate::install_wf(revision),
         });
+    }
+    if found < supported && open_run == OpenRun::KeepsItsSchema {
+        refuse_to_strand_the_open_run(&tx, found, supported)?;
     }
     let applied = apply_after(&tx, found, migrations, id_if_new)?;
     if !applied.is_empty() {
@@ -1345,13 +1403,14 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        MIGRATIONS, Migration, VERSION, create_as_of, migrate, rewrite_as_of, version_after,
+        MIGRATIONS, Migration, OpenRun, VERSION, create_as_of, migrate, rewrite_as_of,
+        version_after,
     };
 
     const LANDED_WITH_A_NUMBER: usize = 38;
 
     fn open(path: &std::path::Path, id: Uuid) -> Result<(Connection, Uuid), crate::Error> {
-        super::open(path, id).map(|(conn, id, _)| (conn, id))
+        super::open(path, id, OpenRun::IsMoved).map(|(conn, id, _)| (conn, id))
     }
 
     fn file_as_of(path: &std::path::Path, last: &str) -> Connection {
@@ -1482,6 +1541,80 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_build_leaves_a_store_whose_run_is_open_on_another_build_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::from_u128(1);
+        let other = os::Build::of(b"other");
+        let newer = [MIGRATIONS, &[GADGET]].concat();
+        let opened_run = |name: &str, last: &str, build: Option<&str>| {
+            let path = dir.path().join(format!("{name}.db"));
+            create_as_of(&path, id, last).unwrap();
+            let conn = Connection::open(&path).unwrap();
+            conn.execute(
+                "INSERT INTO run (id, started_at, upped_at, lanes, grace_ms) VALUES (7, 0, 0, 1, 0)",
+                [],
+            )
+            .unwrap();
+            if let Some(build) = build {
+                conn.execute("UPDATE run SET build = ?1, build_at = 0", [build])
+                    .unwrap();
+            }
+            conn
+        };
+        let latest = MIGRATIONS.last().unwrap().name;
+
+        let mut conn = opened_run("other", latest, Some(other.hex()));
+        let refused = migrate(&mut conn, id, &newer, OpenRun::KeepsItsSchema).unwrap_err();
+        let said = refused.to_string();
+        for part in [
+            format!("run 7 is open on wf build {other}"),
+            format!("is at schema version {VERSION}"),
+            format!("understands schema {}", VERSION + 1),
+            String::from("run up from this wf build"),
+            String::from("WF_STATE_DIR"),
+        ] {
+            assert!(said.contains(&part), "{part}: {said}");
+        }
+        assert_eq!(user_version(&conn), VERSION);
+        assert!(
+            !migrate(&mut conn, id, MIGRATIONS, OpenRun::KeepsItsSchema)
+                .unwrap()
+                .1,
+            "the run's own build still opens the store"
+        );
+        assert!(
+            migrate(&mut conn, id, &newer, OpenRun::IsMoved).unwrap().1,
+            "up migrates"
+        );
+
+        let mut conn = opened_run("closed", latest, Some(other.hex()));
+        conn.execute("UPDATE run SET ended_at = 1", []).unwrap();
+        assert!(
+            migrate(&mut conn, id, &newer, OpenRun::KeepsItsSchema)
+                .unwrap()
+                .1
+        );
+
+        let running = os::Build::running().unwrap();
+        let mut conn = opened_run("own", latest, Some(running.hex()));
+        assert!(
+            migrate(&mut conn, id, &newer, OpenRun::KeepsItsSchema)
+                .unwrap()
+                .1
+        );
+
+        for (name, last) in [("unnamed", latest), ("before_builds", "runs")] {
+            let mut conn = opened_run(name, last, None);
+            let found = user_version(&conn);
+            let said = migrate(&mut conn, id, &newer, OpenRun::KeepsItsSchema)
+                .unwrap_err()
+                .to_string();
+            assert!(said.contains("a wf build it does not name"), "{said}");
+            assert_eq!(user_version(&conn), found);
+        }
+    }
+
+    #[test]
     fn every_migration_has_a_name_of_its_own() {
         let names: std::collections::BTreeSet<&str> =
             MIGRATIONS.iter().map(|migration| migration.name).collect();
@@ -1561,19 +1694,35 @@ mod tests {
         let landed = "branch_renamed_until_claimed";
         let mut conn = file_as_of(&dir.path().join("one.db"), landed);
         assert_eq!((user_version(&conn), columns(&conn)), (38, None));
-        assert!(migrate(&mut conn, id, &one).unwrap().1);
+        assert!(
+            migrate(&mut conn, id, &one, OpenRun::KeepsItsSchema)
+                .unwrap()
+                .1
+        );
         assert_eq!(
             (user_version(&conn), columns(&conn).as_deref()),
             (39, Some("id"))
         );
-        assert!(migrate(&mut conn, id, &two).unwrap().1);
+        assert!(
+            migrate(&mut conn, id, &two, OpenRun::KeepsItsSchema)
+                .unwrap()
+                .1
+        );
         assert_eq!(
             (user_version(&conn), columns(&conn).as_deref()),
             (40, Some("id,size"))
         );
-        assert!(!migrate(&mut conn, id, &two).unwrap().1);
+        assert!(
+            !migrate(&mut conn, id, &two, OpenRun::KeepsItsSchema)
+                .unwrap()
+                .1
+        );
         let mut conn = file_as_of(&dir.path().join("two.db"), landed);
-        assert!(migrate(&mut conn, id, &two).unwrap().1);
+        assert!(
+            migrate(&mut conn, id, &two, OpenRun::KeepsItsSchema)
+                .unwrap()
+                .1
+        );
         assert_eq!(
             (user_version(&conn), columns(&conn).as_deref()),
             (40, Some("id,size"))

@@ -79,8 +79,7 @@ impl Calls {
     }
 
     pub fn in_work_tree(&self, call: &Call, path: &str) -> String {
-        let workspace = self.workspaces.get(&call.session.key).map(PathBuf::as_path);
-        wf::report::relative(path, workspace)
+        wf::report::relative(path, call.logged.directory(&self.workspaces))
     }
 }
 
