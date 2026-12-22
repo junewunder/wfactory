@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -168,6 +169,23 @@ pub(crate) fn directories_of(repo: &Path) -> anyhow::Result<Vec<PathBuf>> {
 
 pub(crate) fn adds_no_work(root: &Path, base: &str, head: &str) -> anyhow::Result<bool> {
     holds(root, &["diff", "--quiet", &format!("{base}...{head}")])
+}
+
+pub(crate) fn changed_paths(tree: &Path, base: &str) -> anyhow::Result<Vec<String>> {
+    let mut changed = BTreeSet::new();
+    for listing in [
+        &["diff", "--name-only", "--no-renames", "-z", base, "--"][..],
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    ] {
+        let listed = bytes(tree, listing)?;
+        changed.extend(
+            listed
+                .split(|byte| *byte == 0)
+                .filter(|path| !path.is_empty())
+                .map(|path| String::from_utf8_lossy(path).into_owned()),
+        );
+    }
+    Ok(changed.into_iter().collect())
 }
 
 pub(crate) fn make_repository_of_its_own(

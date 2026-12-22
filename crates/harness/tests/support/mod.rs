@@ -251,6 +251,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             assignment,
             arm: None,
             world,
+            recorded_answer: None,
             caller_env,
         }
         .run()

@@ -5,6 +5,7 @@ use anyhow::{Context, ensure};
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::{Hand, json};
 
+use crate::asked::RecordedAnswer;
 use crate::manifest::Manifest;
 use crate::split::Use;
 use crate::{GIVEN_FILE, git, journal};
@@ -21,12 +22,13 @@ pub struct Materialized {
     pub title: String,
     pub split: &'static str,
     pub files: Vec<String>,
+    pub recorded_answer: Option<RecordedAnswer>,
 }
 
 pub(crate) fn command() -> Command {
     Command::new("materialize")
         .about("Write a case under the state directory: the files its worker was given, what its session was offered and a repository at its base revision")
-        .long_about("Write the case cases/<id>.toml names to cases/<id>/ under the state directory: assignment/ holds each file the attempt gathered, as the journal has it, given.json says what its first session was given, and repo/ is a git repository of its own at the base revision, without the landed one. In given.json a field the journal does not hold is unknown, with the reason. It refuses, writing nothing, when the journal or git cannot give exactly that.\n\nThe file has title, unit (the unit's key), goal (the key of the issue's parent, or the unit's own key when the issue has none), attempt, base and landed (full commit ids), split (development or held-out) and, for case check, a table sealed_check. Cases of one goal share a split.")
+        .long_about("Write the case cases/<id>.toml names to cases/<id>/ under the state directory: assignment/ holds each file the attempt gathered, as the journal has it, given.json says what its first session was given, and repo/ is a git repository of its own at the base revision, without the landed one. In given.json a field the journal does not hold is unknown, with the reason. It refuses, writing nothing, when the journal or git cannot give exactly that.\n\nThe file has title, unit (the unit's key), goal (the key of the issue's parent, or the unit's own key when the issue has none), attempt, base and landed (full commit ids), split (development or held-out) and, for case check, a table sealed_check. A table recorded_answer holds what the owner answers the one question a trial's worker may ask: note, the owner's words, and option, the key chosen if the question offers options. Neither table is written with the case. Cases of one goal share a split.")
         .arg(id())
         .arg(Use::arg())
 }
@@ -144,5 +146,6 @@ fn write_whole(
         title: manifest.title.clone(),
         split: manifest.split.name(),
         files: assignment.files.into_keys().collect(),
+        recorded_answer: manifest.recorded_answer.clone(),
     })
 }

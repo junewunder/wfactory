@@ -14,8 +14,12 @@ const FACTORY: &str = r#"#!/bin/sh
 at=$(dirname "$0")
 case "$*" in
   *'tracker add'*) echo '{"id": 1}' ;;
+  *'question show'*) echo '{"question": {"id": 4, "name": null, "title": "Greet whom?", "detail": "", "options": [], "default": null, "asked_by": null, "created_at": "1970-01-01T00:00:00Z", "resolution": null, "waiting": 1}, "units": []}' ;;
   *'tracker show'*) exec cat "$at/shown-$(wc -l < "$at/lanes" | tr -d ' ').json" ;;
-  lane*) echo ran >> "$at/lanes" ;;
+  lane*)
+    echo ran >> "$at/lanes"
+    tree="$WF_STATE_DIR/work/unit-1-a1"
+    [ -d "$tree" ] || git worktree add -q --detach "$tree" ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 "#;
@@ -93,6 +97,7 @@ fn trial_shown_after_each_lane(shows: impl FnOnce(&str) -> Vec<Value>) -> (Trial
         assignment: &at("frozen.json"),
         arm: None,
         world: &at("world"),
+        recorded_answer: None,
         caller_env: BTreeMap::from([("PATH".into(), std::env::var_os("PATH").unwrap())]),
     }
     .run()
@@ -130,6 +135,11 @@ fn a_unit_waiting_on_the_owners_answer_is_how_the_trial_ended() {
     assert_eq!(ended.state, UnitState::Waiting, "{ended:?}");
     assert_eq!(ended.handed_in, None);
     assert_eq!(lanes, 1);
+    let [asked] = &ended.asked[..] else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(asked.question, "Greet whom?");
+    assert!(asked.unanswered().is_some(), "{asked:?}");
 }
 
 #[test]

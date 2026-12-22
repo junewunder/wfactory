@@ -3,7 +3,7 @@ mod log;
 use std::num::NonZeroU32;
 use std::path::Path;
 
-use cases::{ASSIGNMENT_DIR, Candidate, REPO_DIR, TrialEnded, Use};
+use cases::{ASSIGNMENT_DIR, Asked, Candidate, REPO_DIR, TrialEnded, Use};
 use experiments::{Arm, Ending, Id, Records, Slot, Trials, Verdict};
 use wf::anyhow::{Context, Result, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
@@ -19,6 +19,8 @@ const WORLD_DIR: &str = "world";
 const AT_THE_BASE: &str = "HEAD";
 
 const FINISHED: &str = "finished";
+const ASKED_UNANSWERED: &str = "asked_unanswered";
+const QUESTIONS: &str = "questions";
 const HANDED_IN: &str = "handed_in";
 const CANT: &str = "cant";
 const HANDED_BACK: &str = "handed_back";
@@ -31,7 +33,7 @@ enum Trial {
 #[derive(Args)]
 #[command(
     about = "Run one arm on one case in a repository of its own and record what the case's sealed check says",
-    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner, or a check or review gave no verdict.\n\nExits 0 once a record is appended, whatever its verdict. The record's evidence is the directory that keeps the case, the repository and the trial's own state and log."
+    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record.\n\nWhen the worker asks the owner and waits, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, or no recorded answer ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nExits 0 once a record is appended, whatever its verdict. The record's evidence is the directory that keeps the case, the repository and the trial's own state and log."
 )]
 struct Run {
     #[arg(
@@ -114,6 +116,7 @@ impl Run {
             assignment: &case.at.join(ASSIGNMENT_DIR).join(ASSIGNMENT),
             arm: Some(&self.arm),
             world: &place.join(WORLD_DIR),
+            recorded_answer: case.recorded_answer.as_ref(),
             caller_env: std::env::vars_os().collect(),
         }
         .run()
@@ -133,8 +136,11 @@ impl Run {
             )
         })?;
 
-        let how = how_it_ended(&told);
+        let how = how_it_ended(&ended, &told);
         let mut facts = told.facts.clone();
+        if !ended.asked.is_empty() {
+            facts.insert(QUESTIONS.into(), json!(ended.asked));
+        }
         let verdict = match &ended.handed_in {
             Some(commit) => {
                 facts.insert(HANDED_IN.into(), json!(commit));
@@ -231,7 +237,15 @@ fn verdict_of(judged: Judged) -> Verdict {
     }
 }
 
-fn how_it_ended(told: &Told) -> String {
+fn left_unanswered(ended: &TrialEnded) -> Option<(&Asked, &str)> {
+    let last = ended.asked.last()?;
+    Some((last, last.unanswered()?))
+}
+
+fn how_it_ended(ended: &TrialEnded, told: &Told) -> String {
+    if left_unanswered(ended).is_some() {
+        return ASKED_UNANSWERED.to_owned();
+    }
     match (told.outcome.as_str(), told.cause.as_deref()) {
         (FINISHED, _) => HANDED_IN,
         (CANT, Some(rounds @ (GATE_FAILED | REVIEW_ROUNDS))) => rounds,
@@ -242,6 +256,11 @@ fn how_it_ended(told: &Told) -> String {
 }
 
 fn without_a_commit(ended: &TrialEnded, told: &Told, how: &str) -> Verdict {
+    if let Some((asked, why)) = left_unanswered(ended) {
+        return Verdict::NoVerdict {
+            reason: format!("it asked {:?} and got no answer: {why}", asked.question),
+        };
+    }
     let gave_up = ended.state == UnitState::Stuck
         && told.outcome == CANT
         && matches!(
@@ -285,10 +304,11 @@ mod tests {
             state,
             note: String::from("made-up note"),
             handed_in: None,
+            asked: Vec::new(),
             repo: Default::default(),
             state_dir: Default::default(),
         };
-        let how = how_it_ended(&told);
+        let how = how_it_ended(&ended, &told);
         let fails = without_a_commit(&ended, &told, &how) == Verdict::Fail;
         (how, fails)
     }

@@ -19,6 +19,25 @@ exit 0"#;
 const LIMITED: &str = r#"echo '{"type":"result","subtype":"success","is_error":true,"duration_ms":412,"num_turns":1,"result":"You have hit your limit · resets 3pm","usage":{"input_tokens":7,"cache_creation_input_tokens":2,"cache_read_input_tokens":5,"output_tokens":3}}'
 exit 1"#;
 
+const ANSWER: &str = "the whole world, not one reader";
+const ASKS_FIRST: &str = r#"at="$WF_STATE_DIR/../.."
+if { grep -raqF "$answer" "$at" || git cat-file --batch-all-objects --batch | grep -aqF "$answer" || env | grep -v '^answer=' | grep -qF "$answer"; }; then
+  echo readable >> "$saw"
+else
+  echo hidden >> "$saw"
+fi
+asks() {
+  eval "$WF_SUBMIT --outcome needs --report 'Greet whom?'"
+  exit 0
+}
+if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then :
+elif grep -qF "$answer" "$WF_PROMPT_FILE"; then
+  after_the_answer
+else
+  before_asking
+  asks
+fi"#;
+
 struct Case {
     github: GitHub,
 }
@@ -48,6 +67,22 @@ impl Case {
         )
         .unwrap();
         Case { github }
+    }
+
+    fn records_an_answer(&self) {
+        let path = self.github.world.repo().join("cases/greet.toml");
+        let described = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            path,
+            format!("{described}[recorded_answer]\nnote = \"{ANSWER}\"\n"),
+        )
+        .unwrap();
+    }
+
+    fn worker_asks(&self, before_asking: &str, after_the_answer: &str) {
+        self.github.world.worker_first(&format!(
+            "answer='{ANSWER}'\nbefore_asking() {{ {before_asking}; }}\nafter_the_answer() {{ {after_the_answer}; }}\n{ASKS_FIRST}"
+        ));
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -252,4 +287,80 @@ fn a_held_out_case_opens_only_for_a_running_experiment_that_names_it_and_each_re
     assert!(!output.status.success(), "{output:?}");
     assert!(said.contains("already recorded"), "{said}");
     assert_eq!(made(), 1, "refused before its sessions are spent");
+}
+
+fn sessions(trial: &Value) -> usize {
+    trial["sessions"].as_array().unwrap().len()
+}
+
+#[test]
+fn a_worker_that_asks_first_is_answered_from_the_case_and_then_judged() {
+    let case = Case::new("development");
+    case.records_an_answer();
+    case.worker_asks(":", "echo 'hello, world' >> greeting.txt");
+    let trial = case.records(&[]);
+    assert_eq!(trial["verdict"], json!({"is": "pass"}), "{trial:#}");
+    assert_eq!(trial["ending"], json!({"how": "handed_in"}));
+    assert_eq!(
+        trial["facts"]["questions"],
+        json!([{
+            "question": "Greet whom?",
+            "detail": "",
+            "options": [],
+            "changed_paths": [],
+            "answer": {"note": ANSWER},
+        }])
+    );
+    assert_eq!(
+        case.github.world.saw(),
+        ["hidden", "readable", "readable"],
+        "the asking session cannot find the answer, and the same search finds it once given"
+    );
+}
+
+#[test]
+fn what_a_worker_changed_before_asking_is_recorded_committed_or_not() {
+    let case = Case::new("development");
+    case.records_an_answer();
+    case.worker_asks(
+        "mkdir tests; echo 'exit 0' > tests/greets.sh; git add tests; \
+         git -c user.name=t -c user.email=t@localhost commit -q -m wip; echo 'exit 0' > tests/gr\u{fc}\u{df}t.sh",
+        ":",
+    );
+    let trial = case.records(&[]);
+    assert_eq!(
+        trial["facts"]["questions"][0]["changed_paths"],
+        json!(["tests/greets.sh", "tests/gr\u{fc}\u{df}t.sh"]),
+        "{trial:#}"
+    );
+    assert_eq!(trial["verdict"], json!({"is": "fail"}), "{trial:#}");
+}
+
+#[test]
+fn a_question_with_no_recorded_answer_ends_the_trial_without_a_verdict_or_a_second_session() {
+    let case = Case::new("development");
+    case.worker_asks(":", ":");
+    let trial = case.records(&[]);
+    assert_eq!(trial["verdict"]["is"], "no_verdict", "{trial:#}");
+    assert_eq!(trial["ending"]["how"], "asked_unanswered");
+    let why = trial["facts"]["questions"][0]["unanswered"]
+        .as_str()
+        .unwrap();
+    assert!(why.contains("no recorded answer"), "{why}");
+    assert_eq!(sessions(&trial), 1);
+}
+
+#[test]
+fn a_second_question_ends_the_trial_without_a_verdict() {
+    let case = Case::new("development");
+    case.records_an_answer();
+    case.worker_asks(":", "asks");
+    let trial = case.records(&[]);
+    assert_eq!(trial["verdict"]["is"], "no_verdict", "{trial:#}");
+    assert_eq!(trial["ending"]["how"], "asked_unanswered");
+    let questions = trial["facts"]["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 2, "{trial:#}");
+    assert_eq!(questions[0]["answer"], json!({"note": ANSWER}));
+    assert!(questions[1]["unanswered"].is_string(), "{trial:#}");
+    assert_eq!(sessions(&trial), 2);
 }

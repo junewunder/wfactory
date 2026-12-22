@@ -102,6 +102,10 @@ A trial points at sessions and evidence that exist only on the machine that ran 
 
 A second attempt starts from what the first left and what ended it, so it is no longer the arm on the case. So a unit handed back ends its trial, and a usage limit is not waited out. A session that was lost, silent or stopped by a limit says nothing about the arm, and counting it as a fail would charge the arm for the machine's bad day; giving up, by the worker or by running out of rounds, is the arm's own doing. What an experiment would refuse at the end is refused before the first session, because by then the sessions are spent.
 
+### A trial's worker is answered once, from the case
+
+The answer sits in the case's file beside the sealed check because a worker that could read it would have no reason to ask. It is given once: after a second question the trial would measure how well one recorded answer happens to fit whatever the worker asks. When the question offers options that lack the recorded one, nothing is chosen for the owner. A worker that asked and got no answer did nothing wrong that the check could judge, so the trial has no verdict. The changed paths are read after the asking session ends, so work it did between filing the question and stopping counts too: `ask_owner` tells it to finish what does not depend on the answer.
+
 ### An experiment's trials run in rounds, in an order drawn from its id
 
 Usage windows and the machine's load drift during a run, so the two arms of a case run back to back and a coin per pair says which goes first. Every case runs once before any is repeated, so an experiment its stop rule ends early has still tried its cases about equally often. Each draw is a hash of the seed, the repeat and the case, not a step of a generator: a program that replays gets the same order from any build, and raising the repeats or adding a case leaves the other pairs in the order they had.

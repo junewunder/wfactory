@@ -1,3 +1,4 @@
+mod asked;
 mod check;
 mod git;
 mod given;
@@ -16,6 +17,7 @@ use std::process::ExitCode;
 use wf::clap::{ArgMatches, Command};
 use wf::{ExitCodeFn, Factory, Hand};
 
+pub use asked::{Asked, RecordedAnswer, Reply};
 pub use check::{Candidate, Checked, check};
 pub use given::{Field, GIVEN_FILE, Given};
 pub use known::refuse_unknown;

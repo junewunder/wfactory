@@ -6,9 +6,10 @@ use std::process::{Command, Output, Stdio};
 use anyhow::{Context, bail, ensure};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use tracker::Waiting;
+use tracker::{On, Standing, UnitId, Waiting};
 use wf::{UnitState, json};
 
+use crate::asked::{Asked, Question, Recorded, RecordedAnswer, Reply};
 use crate::git;
 use crate::materialize::REPO_DIR;
 
@@ -36,6 +37,7 @@ pub struct Trial<'a> {
     pub assignment: &'a Path,
     pub arm: Option<&'a str>,
     pub world: &'a Path,
+    pub recorded_answer: Option<&'a RecordedAnswer>,
     pub caller_env: BTreeMap<OsString, OsString>,
 }
 
@@ -44,6 +46,7 @@ pub struct TrialEnded {
     pub state: UnitState,
     pub note: String,
     pub handed_in: Option<String>,
+    pub asked: Vec<Asked>,
     pub repo: PathBuf,
     pub state_dir: PathBuf,
 }
@@ -76,7 +79,13 @@ struct ShownTransition {
     note: String,
 }
 
+#[derive(Deserialize)]
+struct ShownQuestion {
+    question: Question,
+}
+
 struct World {
+    base: String,
     repo: PathBuf,
     state_dir: PathBuf,
     assignment: PathBuf,
@@ -129,6 +138,7 @@ impl Trial<'_> {
         let programs = at.join(PROGRAMS_DIR);
         os::write_program(programs.join("gh"), REFUSING_GH)?;
         Ok(World {
+            base: base.to_owned(),
             env: env_within(&self.caller_env, &programs, &state_dir)?,
             repo,
             state_dir,
@@ -152,7 +162,10 @@ impl Trial<'_> {
                 &world.title,
             ],
         )?;
+        let unit = UnitId(id);
         let id = id.to_string();
+        let mut recorded = Recorded::of(self.recorded_answer);
+        let mut asked = Vec::new();
         loop {
             self.said(world, &["lane", "--name", LANE, "--once"])?;
             let shown: Shown = self.answer(world, &["tracker", "show", &id])?;
@@ -165,6 +178,19 @@ impl Trial<'_> {
                 tracing::info!(name: "trial.lane_again", state = %state, "trial.lane_again");
                 continue;
             }
+            let questions = match (state, &shown.waiting) {
+                (UnitState::Waiting, Some(waiting)) => questions_the_owner_left_open(waiting),
+                _ => Vec::new(),
+            };
+            if !questions.is_empty() {
+                let tree = lane::work_tree(&world.state_dir, unit, shown.unit.attempt);
+                let (now_asked, answered) = self.hear(world, &questions, &tree, &recorded)?;
+                asked.extend(now_asked);
+                if answered {
+                    recorded = Recorded::Given;
+                    continue;
+                }
+            }
             let note = shown
                 .transitions
                 .last()
@@ -172,12 +198,62 @@ impl Trial<'_> {
                 .unwrap_or_default();
             return Ok(TrialEnded {
                 handed_in: handed_in(state, &note, &world.repo)?,
+                asked,
                 state,
                 note,
                 repo: world.repo.clone(),
                 state_dir: world.state_dir.clone(),
             });
         }
+    }
+
+    fn hear(
+        &self,
+        world: &World,
+        open: &[&On],
+        tree: &Path,
+        recorded: &Recorded<'_>,
+    ) -> anyhow::Result<(Vec<Asked>, bool)> {
+        let changed_paths = git::changed_paths(tree, &world.base)
+            .context("cannot tell what the worker changed before its question was answered")?;
+        let questions = open
+            .iter()
+            .map(|on| {
+                let shown: ShownQuestion =
+                    self.answer(world, &["tracker", "question", "show", &on.to_string()])?;
+                Ok(shown.question)
+            })
+            .collect::<anyhow::Result<Vec<Question>>>()?;
+        let reply = recorded.reply_to(&questions);
+        if let (Reply::Answer(given), [on]) = (&reply, open) {
+            let reference = on.to_string();
+            let note = format!("--note={}", given.note);
+            let mut args = vec!["tracker", "answer", &reference];
+            args.extend(given.option.as_deref());
+            args.push(&note);
+            self.said(world, &args)?;
+        }
+        let answered = matches!(reply, Reply::Answer(_));
+        for question in &questions {
+            tracing::info!(
+                name: "trial.asked",
+                question = question.title,
+                changed_paths = changed_paths.len(),
+                answered,
+                "trial.asked"
+            );
+        }
+        let asked = questions
+            .into_iter()
+            .map(|question| Asked {
+                question: question.title,
+                detail: question.detail,
+                options: question.options,
+                changed_paths: changed_paths.clone(),
+                reply: reply.clone(),
+            })
+            .collect();
+        Ok((asked, answered))
     }
 
     fn answer<T: DeserializeOwned>(&self, world: &World, args: &[&str]) -> anyhow::Result<T> {
@@ -228,6 +304,14 @@ fn a_lane_moves_it_on(state: UnitState, attempt: u32, waiting: Option<&Waiting>)
         | UnitState::Parked
         | UnitState::Dropped => false,
     }
+}
+
+fn questions_the_owner_left_open(waiting: &Waiting) -> Vec<&On> {
+    let left: Vec<&Standing> = waiting.only_the_owner_moves().unwrap_or_default();
+    left.into_iter()
+        .map(|standing| &standing.on)
+        .filter(|on| matches!(on, On::Question(_)))
+        .collect()
 }
 
 fn handed_in(state: UnitState, note: &str, repo: &Path) -> anyhow::Result<Option<String>> {
