@@ -6,7 +6,10 @@ use serde_json::{Value, json};
 use support::{EDITED, GATE_FINDING, World, answers, git, succeeds, told};
 
 fn worked(world: &World) -> Value {
-    let payload = json!({"assignment": world.freezes_an_issue()}).to_string();
+    worked_on(world, &json!({"assignment": world.freezes_an_issue()}))
+}
+
+fn worked_on(world: &World, payload: &Value) -> Value {
     succeeds(world.trial(&[
         "tracker",
         "add",
@@ -14,7 +17,7 @@ fn worked(world: &World) -> Value {
         "--kind",
         "trial",
         "--payload",
-        &payload,
+        &payload.to_string(),
     ]));
     succeeds(world.trial(&["lane", "--name", "t", "--until-empty"]));
     answers(world.trial(&["--json", "tracker", "show", "1"]))
@@ -64,6 +67,22 @@ fn a_commit_the_gate_fails_goes_back_to_a_session_that_reads_the_findings() {
     assert_eq!(hears, [("work", false), ("work", true), ("review", false)]);
     assert_eq!(world.cargo_calls().len(), 2);
     assert_eq!(world.gh_calls(), [""; 0]);
+}
+
+#[test]
+fn a_trial_unit_may_name_its_arm_and_an_unknown_one_starts_no_session() {
+    let naming = |arm: &str| {
+        let world = World::new();
+        let payload = json!({"assignment": world.freezes_an_issue(), "arm": arm});
+        let unit = worked_on(&world, &payload);
+        (unit.to_string(), world.prompts().len())
+    };
+    let (ended, sessions) = naming("current");
+    assert!(ended.contains("finished: handed in "), "{ended}");
+    assert_eq!(sessions, 2);
+    let (ended, sessions) = naming("curent");
+    assert!(ended.contains("Its arms: current"), "{ended}");
+    assert_eq!(sessions, 0);
 }
 
 #[test]

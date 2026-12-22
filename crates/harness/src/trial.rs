@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use wf::{Cause, Cx, Factory, Gh, Outcome, Run, Script, Stop, Unit};
 
+use crate::arm;
 use crate::intake::Assignment;
 use crate::red_base::RedBase;
 use crate::{MAX_SESSIONS, RULES, Rounds, check, focused_jobs, github, rounds, settings, worker};
@@ -25,6 +26,7 @@ pub struct Trial {
 #[serde(deny_unknown_fields)]
 struct Frozen {
     assignment: PathBuf,
+    arm: Option<String>,
 }
 
 impl Trial {
@@ -95,7 +97,15 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         Ok(settings) => settings,
         Err(why) => return Ok(Outcome::HandedBack { why }),
     };
-    let Frozen { assignment } = unit.payload()?;
+    let Frozen { assignment, arm } = unit.payload()?;
+    let arm = match arm::named(arm) {
+        Ok(arm) => arm,
+        Err(unknown) => {
+            return Ok(Outcome::Cant {
+                why: unknown.to_string(),
+            });
+        }
+    };
     let workspace = cx.workspace()?;
     let issue = cx.gather(&workspace, ISSUE, |_| frozen(&assignment, &red_base))?;
     let at = Assignment::read(&workspace.path.join(issue.relative_path()))
@@ -105,12 +115,14 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             why,
             cause: Cause::Unclassified,
         })?;
-    Ok(match rounds(cx, &workspace, &at, &issue, share.as_ref())? {
-        Rounds::Passed(passed) => Outcome::Finished {
-            note: format!("handed in {}", passed.candidate.commit()),
+    Ok(
+        match rounds(cx, &arm, &workspace, &at, &issue, share.as_ref())? {
+            Rounds::Passed(passed) => Outcome::Finished {
+                note: format!("handed in {}", passed.candidate.commit()),
+            },
+            Rounds::Ended(outcome) => outcome,
         },
-        Rounds::Ended(outcome) => outcome,
-    })
+    )
 }
 
 #[cfg(test)]
