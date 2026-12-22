@@ -1,0 +1,7 @@
+stateDiagram-v2
+    [*] --> planned
+    planned --> injected: inject
+    planned --> never_met: give_up
+    injected --> undone: undo
+    undone --> [*]
+    never_met --> [*]

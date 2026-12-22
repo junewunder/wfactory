@@ -116,7 +116,7 @@ pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
 };
-pub use crate::git::ToolError;
+pub use crate::git::{GIT_PROTOCOLS_ENV, ToolError};
 pub use crate::github::{
     Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
     Refused, github_file, read_github, refused_for_rate_limit, share_github_file,
@@ -258,6 +258,25 @@ impl Repo {
             remote: String::from("origin"),
             branch: String::from("main"),
         }
+    }
+
+    pub fn own_changes_start(&self, base: &str, commit: &str) -> Result<String, ToolError> {
+        self.own_changes_start_with(&git::Git::limited_to(DEFAULT_GIT_LIMIT), base, commit)
+    }
+
+    pub(crate) fn own_changes_start_with(
+        &self,
+        git: &git::Git<'_>,
+        base: &str,
+        commit: &str,
+    ) -> Result<String, ToolError> {
+        let tracking = format!("refs/remotes/{}/{}", self.remote, self.branch);
+        let tip = git.ran(&self.root, &["rev-parse", "--verify", "--quiet", &tracking])?;
+        let upstream = match tip.code {
+            Some(0) => tip.stdout.trim(),
+            _ => base,
+        };
+        git.run(&self.root, &["merge-base", upstream, commit])
     }
 }
 
@@ -637,6 +656,10 @@ impl<'a> Cx<'a> {
 
     pub fn gh(&self) -> &Gh {
         &self.settings.gh
+    }
+
+    pub fn repo(&self) -> &Repo {
+        self.repo
     }
 
     fn git(&self) -> git::Git<'_> {

@@ -200,7 +200,7 @@ impl Woke {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
     pub unit: UnitId,
     pub attempt: u32,
@@ -211,7 +211,7 @@ pub struct Waiting {
     pub things: Vec<Standing>,
     pub over: bool,
     pub gave_up: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread_from_another_build: bool,
 }
 

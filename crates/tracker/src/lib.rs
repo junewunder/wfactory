@@ -290,8 +290,7 @@ impl<'store> Tracker<'store> {
             if runs::mark_not_counted(change.sql(), id, attempt, LANE_GONE, None, now)? {
                 gone_attempts.push((id, attempt));
             }
-            let counted = counted_attempts(change.sql(), id, attempt)?;
-            let event = match after_handback(counted, max_attempts) {
+            let event = match event_after_attempt(change.sql(), id, attempt, max_attempts)? {
                 Event::Escalate => Event::Escalate,
                 _ => Event::Expire,
             };
@@ -465,12 +464,7 @@ impl<'store> Tracker<'store> {
         self.hand_back(
             id,
             attempt,
-            |conn, unit| {
-                Ok(after_handback(
-                    counted_attempts(conn, unit.id, unit.attempt)?,
-                    max_attempts,
-                ))
-            },
+            |conn, unit| event_after_attempt(conn, unit.id, unit.attempt, max_attempts),
             reason,
             cause,
             now,
@@ -1359,6 +1353,21 @@ pub fn parked_after_lapses(lapsed: &[LapsedLease]) -> String {
 
 pub fn recalled_while_settling(ended: &str) -> String {
     format!("recalled before the landing settled, which then ended: {ended}")
+}
+
+fn event_after_attempt(
+    conn: &Connection,
+    id: UnitId,
+    attempt: u32,
+    max_attempts: u32,
+) -> Result<Event, Error> {
+    if not_counted(conn, id, attempt)?.is_some() {
+        return Ok(Event::Release);
+    }
+    Ok(after_handback(
+        counted_attempts(conn, id, attempt)?,
+        max_attempts,
+    ))
 }
 
 fn stop_if_recalled(
