@@ -210,6 +210,39 @@ pub enum Cause {
     Unclassified,
 }
 
+impl Cause {
+    pub fn is_machine_wide(self) -> bool {
+        match self {
+            Cause::StoreLock
+            | Cause::GithubRateLimit
+            | Cause::AnotherBuild
+            | Cause::ProviderLimit
+            | Cause::Disk
+            | Cause::Network => true,
+            Cause::ProviderUnreachable | Cause::StopTime | Cause::Harness | Cause::Unclassified => {
+                false
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Cause::StoreLock => "store lock",
+            Cause::GithubRateLimit => "GitHub rate limit",
+            Cause::AnotherBuild => "another build",
+            Cause::ProviderLimit => "provider limit",
+            Cause::ProviderUnreachable => "provider unreachable",
+            Cause::StopTime => "stop time",
+            Cause::Disk => "disk",
+            Cause::Network => "network",
+            Cause::Harness => "harness",
+            Cause::Unclassified => "unclassified",
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Transition {
     pub cause: Cause,

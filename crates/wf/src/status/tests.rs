@@ -270,6 +270,21 @@ fn ask_turn(
         .unwrap();
 }
 
+fn loses_the_network(store: &mut Store, title: &str, second: i64) {
+    let id = add(store, title, &[], second);
+    let claimed = claim(store, second);
+    assert_eq!(claimed.unit.id, id);
+    Tracker::new(store)
+        .escalate_with_cause(
+            id,
+            claimed.attempt,
+            "no route to host",
+            tracker::Cause::Network,
+            at(second),
+        )
+        .unwrap();
+}
+
 fn holds_a_claim(store: &mut Store, second: i64) {
     add(store, "keep a lane busy", &[], second);
     claim(store, second);
@@ -340,6 +355,8 @@ fn status_json_keeps_its_documented_shape() {
             .unwrap();
     }
     let landing = ready_to_land(&mut store, "land the release", None, 9);
+    loses_the_network(&mut store, "fetch the parser", 9);
+    loses_the_network(&mut store, "fetch the lexer", 9);
     ask_turn(&mut store, None, landing, 9);
     let os = os::Scripted::new();
     os.set_lingering(os::Lingering::On);
@@ -381,6 +398,18 @@ fn status_json_keeps_its_documented_shape() {
     assert!(
         text.contains("  lander holds main for unit 9 \"land the release\", alone, since"),
         "{text}"
+    );
+    let listed: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("  incident "))
+        .take(3)
+        .collect();
+    assert!(
+        listed.len() == 3
+            && listed[0].contains(", network: 2 units stuck since")
+            && listed[1].starts_with("    unit 10 \"fetch the parser\" is stuck since")
+            && listed[2].starts_with("    unit 11 \"fetch the lexer\" is stuck since"),
+        "stuck units are listed under their incident: {text}"
     );
     assert_eq!(shown.needs_the_owner.stuck[0].waiting, 2);
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
@@ -860,8 +889,15 @@ fn news_json_keeps_its_documented_shape() {
             )
             .unwrap();
     }
+    loses_the_network(&mut store, "fetch the parser", 8);
+    loses_the_network(&mut store, "fetch the lexer", 9);
     let shown = read_news(&store, Cursor::START, at(200), &BTreeMap::new()).unwrap();
     assert!(shown.woke);
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains(": 2 units are stuck for one machine-wide cause, network\n    unit 5 \"fetch the parser\": no route to host\n    unit 6 \"fetch the lexer\": no route to host\n"),
+        "{text}"
+    );
     snapshot("news", &serde_json::to_value(&shown).unwrap());
 }
 

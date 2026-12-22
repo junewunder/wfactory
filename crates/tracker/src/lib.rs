@@ -9,6 +9,7 @@ mod checks;
 mod children;
 mod error;
 mod fences;
+mod incidents;
 mod labels;
 mod lander_takes;
 mod lane_waits;
@@ -54,6 +55,7 @@ pub use crate::children::{
 };
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
     BuildWait, LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,
@@ -104,6 +106,7 @@ pub const TRACKER_ACTOR: &str = "tracker";
 pub const LANDER_ACTOR: &str = "lander";
 pub const KEEPER_ACTOR: &str = "keeper";
 pub const OWNER_ACTOR: &str = "owner";
+pub const FACTORY_ACTOR: &str = "factory";
 pub const LEASE_EXPIRED: &str = "lease expired";
 pub const LANE_GONE: &str =
     "its lane was gone before the attempt ended, which says nothing about the work";
@@ -929,6 +932,15 @@ impl<'store> Tracker<'store> {
         self.owner(id, Event::Requeue, note, now)
     }
 
+    pub fn requeue_by_factory(
+        &mut self,
+        id: UnitId,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.move_as(FACTORY_ACTOR, id, Event::Requeue, note, now)
+    }
+
     pub fn recall(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, Event::Recall, note, now)
     }
@@ -952,16 +964,19 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
+        self.move_as(OWNER_ACTOR, id, event, note, now)
+    }
+
+    fn move_as(
+        &mut self,
+        actor: &str,
+        id: UnitId,
+        event: Event,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
-        let unit = apply(
-            &mut change,
-            id,
-            event,
-            OWNER_ACTOR,
-            note,
-            now,
-            Keeps::Nothing,
-        )?;
+        let unit = apply(&mut change, id, event, actor, note, now, Keeps::Nothing)?;
         change.commit()?;
         Ok(unit)
     }
