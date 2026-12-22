@@ -280,9 +280,17 @@ impl StackLander {
         let mut open: Vec<Finished> =
             serde_json::from_str(&shown).map_err(|error| Error::GhAnswer {
                 asked: args.join(" "),
-                answer: shown.clone(),
+                answer: self.gh.answer_in_an_error(&shown),
                 why: error.to_string(),
             })?;
+        let reviews = open.iter().flat_map(|one| &one.viewed.reviews);
+        let ids: Vec<&str> = reviews.map(|review| review.id.as_str()).collect();
+        let trusted = self.gh.trusted(&self.repo.root, &ids)?;
+        for one in &mut open {
+            one.viewed
+                .reviews
+                .retain(|review| trusted.comment(&review.id));
+        }
         open.retain(|one| {
             one.is_finished(&self.gate_status) && !self.sent_back.contains(&one.key())
         });

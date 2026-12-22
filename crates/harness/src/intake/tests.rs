@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use wf::{Gh, IssueRef, Value, json};
+use wf::{Gh, IssueRef, Trusted, Value, json};
 
 use super::Assignment;
 
@@ -23,6 +23,7 @@ pub fn raw_answer(labels: &[&str]) -> Value {
         .map(|name| json!({"id": "L_1", "name": name, "description": "", "color": "ededed"}))
         .collect();
     json!({
+        "id": "I_42",
         "number": 42,
         "title": "Say hello",
         "body": "Greet the reader.",
@@ -76,6 +77,7 @@ fn linked(number: u64) -> Value {
 
 fn gathered_before_associations_were_kept() -> Value {
     let mut old = raw_answer(&[]);
+    old.as_object_mut().unwrap().remove("id");
     old["labels"] = json!(["wf-ready"]);
     old["comments"] = json!([
         {
@@ -92,7 +94,13 @@ fn gathered_before_associations_were_kept() -> Value {
     old
 }
 
-fn without_new_comment_fields(mut record: Value) -> Value {
+fn without_new_fields(mut record: Value) -> Value {
+    for field in ["commentsLeftOut", "linkedIssuesLeftOut"] {
+        assert_eq!(
+            record.as_object_mut().unwrap().remove(field),
+            Some(json!(0))
+        );
+    }
     for comment in record["comments"].as_array_mut().unwrap() {
         let comment = comment.as_object_mut().unwrap();
         for field in ["association", "createdAt", "edited"] {
@@ -102,8 +110,12 @@ fn without_new_comment_fields(mut record: Value) -> Value {
     record
 }
 
+fn from_raw(answer: &Value) -> Result<Assignment, String> {
+    Assignment::from_raw(&answer.to_string(), |_| Ok(Trusted::everything()))
+}
+
 fn refusal(answer: &Value) -> String {
-    Assignment::from_raw(&answer.to_string()).unwrap_err()
+    from_raw(answer).unwrap_err()
 }
 
 #[test]
@@ -158,7 +170,7 @@ fn the_claimed_issue_is_gathered_with_who_wrote_each_comment_and_when() {
         ]
     );
     assert_eq!(
-        without_new_comment_fields(serde_json::from_str(&gathered).unwrap()),
+        without_new_fields(serde_json::from_str(&gathered).unwrap()),
         gathered_before_associations_were_kept(),
         "keep the names and shapes the fields had, since files gathered earlier are still read"
     );
@@ -233,16 +245,17 @@ fn complete_empty_lists_are_accepted_and_stay_empty() {
     for field in ["subIssues", "blockedBy", "blocking"] {
         answer[field] = json!({"nodes": [], "totalCount": 0});
     }
-    let shaped = Assignment::from_raw(&answer.to_string()).unwrap();
+    let shaped = from_raw(&answer).unwrap();
     let gathered: Value = serde_json::from_str(&shaped.to_json().unwrap()).unwrap();
-    assert_eq!(gathered, answer);
+    answer.as_object_mut().unwrap().remove("id");
+    assert_eq!(without_new_fields(gathered), answer);
 }
 
 #[test]
-fn a_comment_whose_author_is_gone_is_kept() {
+fn a_comment_whose_author_is_gone_is_kept_when_the_factory_reads_everyone() {
     let mut answer = raw_answer(&[]);
     answer["comments"][0]["author"] = Value::Null;
-    let shaped = Assignment::from_raw(&answer.to_string()).unwrap();
+    let shaped = from_raw(&answer).unwrap();
     assert_eq!(shaped.comments[0].author, None);
     assert_eq!(shaped.comments[0].body, "Say goodbye instead.");
 }

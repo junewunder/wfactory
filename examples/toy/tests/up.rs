@@ -227,6 +227,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
+            .env(toy::POLL_MS_ENV, "100")
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .env_remove(toy::REQUIRES_ENV)
             .env_remove(toy::KEEPER_PATH_ENV);

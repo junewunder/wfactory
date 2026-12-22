@@ -1020,3 +1020,144 @@ fn deaths_before_the_run_moved_to_a_build_do_not_count_against_it() {
         run.left_down
     );
 }
+
+fn kill(harness: &Harness, member: &str) {
+    let job = member_jobs(harness, member).pop().unwrap();
+    harness
+        .os
+        .set(&job.name, ended(How::Signaled { signal: 9 }));
+}
+
+fn dies_twice_at_once(harness: &Harness, members: &[&str]) {
+    for _ in 0..2 {
+        for member in members {
+            kill(harness, member);
+        }
+        harness.clock.advance(SignedDuration::from_secs(5));
+        keep_once(harness, &mut || Ok(()));
+    }
+}
+
+fn starts(harness: &Harness, members: &[&str]) -> Vec<usize> {
+    members
+        .iter()
+        .map(|member| member_jobs(harness, member).len())
+        .collect()
+}
+
+fn minutes_until_it_is_tried(harness: &Harness, members: &[&str]) -> i64 {
+    let left_down_at = harness.clock.now();
+    let run = Runs::new(&mut harness.store()).open_run().unwrap().unwrap();
+    let next = run.next_try(1, left_down_at).unwrap();
+    let before = starts(harness, members);
+    harness
+        .clock
+        .advance(next.duration_since(left_down_at) - SignedDuration::from_secs(1));
+    keep_once(harness, &mut || Ok(()));
+    assert_eq!(starts(harness, members), before, "tried before its time");
+    harness.clock.advance(SignedDuration::from_secs(1));
+    keep_once(harness, &mut || Ok(()));
+    let after: Vec<usize> = before.iter().map(|starts| starts + 1).collect();
+    assert_eq!(starts(harness, members), after, "not tried at its time");
+    next.duration_since(left_down_at).as_mins()
+}
+
+fn a_run_of_one_lane(harness: &Harness, until: StopTime) -> Run {
+    members_run(harness);
+    let run = open_run(
+        harness,
+        Up {
+            lanes: Some(1),
+            until,
+            ..Up::default()
+        },
+    );
+    keep_once(harness, &mut || Ok(()));
+    run
+}
+
+#[test]
+fn a_lane_and_a_lander_that_always_die_at_once_are_tried_after_a_doubling_pause_all_day() {
+    let harness = Harness::new();
+    let run = a_run_of_one_lane(&harness, StopTime::Keep);
+    let both = ["lane-1", "lander"];
+    let day_ends = harness.clock.now() + SignedDuration::from_hours(24);
+    let mut pauses = Vec::new();
+    loop {
+        dies_twice_at_once(&harness, &both);
+        pauses.push(minutes_until_it_is_tried(&harness, &both));
+        if harness.clock.now() > day_ends {
+            pauses.pop();
+            break;
+        }
+    }
+    assert_eq!(pauses[..5], [10, 20, 40, 80, 120]);
+    assert!(
+        pauses[5..].iter().all(|minutes| *minutes == 120),
+        "{pauses:?}"
+    );
+    assert!((13..=15).contains(&pauses.len()), "{} tries", pauses.len());
+    let store = harness.store();
+    let tries = store
+        .transitions("seat", 1)
+        .unwrap()
+        .into_iter()
+        .filter(|moved| moved.event == "retry" && moved.detail["run"] == run.id.0)
+        .count();
+    assert_eq!(tries, pauses.len() + 1, "each try is logged");
+}
+
+#[test]
+fn a_lane_that_outlives_its_try_waits_ten_minutes_again_and_up_needs_no_wait() {
+    let harness = Harness::new();
+    a_run_of_one_lane(&harness, StopTime::Keep);
+    let lane = ["lane-1"];
+    for minutes in [10, 20] {
+        dies_twice_at_once(&harness, &lane);
+        assert_eq!(minutes_until_it_is_tried(&harness, &lane), minutes);
+    }
+    harness.clock.advance(SignedDuration::from_mins(11));
+    kill(&harness, "lane-1");
+    keep_once(&harness, &mut || Ok(()));
+    dies_twice_at_once(&harness, &lane);
+    assert_eq!(minutes_until_it_is_tried(&harness, &lane), 10);
+    dies_twice_at_once(&harness, &lane);
+    let down = starts(&harness, &lane)[0];
+    open_run(&harness, Up::default());
+    keep_once(&harness, &mut || Ok(()));
+    assert_eq!(starts(&harness, &lane), [down + 1]);
+    dies_twice_at_once(&harness, &lane);
+    assert_eq!(minutes_until_it_is_tried(&harness, &lane), 10);
+}
+
+#[test]
+fn a_lane_left_down_is_not_tried_once_its_run_reached_its_stop_time() {
+    let harness = Harness::new();
+    let until = harness.clock.now() + SignedDuration::from_mins(5);
+    let run = a_run_of_one_lane(&harness, StopTime::At(until));
+    dies_twice_at_once(&harness, &["lane-1", "lander"]);
+    let before = starts(&harness, &["lane-1", "lander"]);
+    harness.clock.advance(SignedDuration::from_mins(11));
+    assert_eq!(
+        keep_once(&harness, &mut || Ok(())),
+        Kept::Closed(run.id),
+        "a seat with a try to come does not hold the run open"
+    );
+    assert_eq!(starts(&harness, &["lane-1", "lander"]), before);
+}
+
+#[test]
+fn a_lane_whose_file_could_not_be_read_stays_down_until_up() {
+    let harness = Harness::new();
+    a_run_of_one_lane(&harness, StopTime::Keep);
+    kill(&harness, "lane-1");
+    keep_with_file_unread(&harness);
+    for _ in 0..3 {
+        harness.clock.advance(SignedDuration::from_hours(12));
+        keep_once(&harness, &mut || Ok(()));
+        assert_eq!(starts(&harness, &["lane-1"]), [1]);
+    }
+    open_run(&harness, Up::default());
+    keep_once(&harness, &mut || Ok(()));
+    assert_eq!(starts(&harness, &["lane-1"]), [2]);
+}

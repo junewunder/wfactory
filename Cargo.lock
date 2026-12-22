@@ -1376,6 +1376,7 @@ dependencies = [
  "machines",
  "os",
  "ra-ap-rustc_lexer",
+ "serde_json",
  "tempfile",
 ]
 

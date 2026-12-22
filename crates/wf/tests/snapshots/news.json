@@ -1,6 +1,6 @@
 {
   "after": "0.0.0",
-  "cursor": "10.1.1800000195000",
+  "cursor": "15.1.1800000195000",
   "woke": true,
   "items": [
     {
@@ -49,12 +49,6 @@
     },
     {
       "tier": "wake",
-      "kind": "all_wait_on_the_owner",
-      "at": "2027-01-15T08:00:05Z",
-      "says": "every unit left waits on the owner: 3 units move only once the owner acts"
-    },
-    {
-      "tier": "wake",
       "kind": "lane_left_down",
       "at": "2027-01-15T08:00:06Z",
       "run": 1,
@@ -71,6 +65,33 @@
       ],
       "until": "2027-01-15T08:10:00Z",
       "says": "lane-1, lander pause for usage until 2027-01-15T08:10:00Z: 5% of the 5-hour window is left, under the 8% the lanes keep"
+    },
+    {
+      "tier": "wake",
+      "kind": "unit_stuck",
+      "at": "2027-01-15T08:00:08Z",
+      "incident": 13,
+      "cause": "network",
+      "units": [
+        {
+          "unit": 5,
+          "title": "fetch the parser",
+          "why": "no route to host"
+        },
+        {
+          "unit": 6,
+          "title": "fetch the lexer",
+          "why": "no route to host"
+        }
+      ],
+      "held_before": 0,
+      "says": "2 units are stuck for one machine-wide cause, network"
+    },
+    {
+      "tier": "wake",
+      "kind": "all_wait_on_the_owner",
+      "at": "2027-01-15T08:00:09Z",
+      "says": "every unit left waits on the owner: 5 units move only once the owner acts"
     }
   ]
 }

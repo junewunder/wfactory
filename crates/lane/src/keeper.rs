@@ -14,10 +14,9 @@ use crate::scope::{SHARED_SCOPE, Scopes};
 use crate::work::{CheckRunTag, SessionJobTag, StepTag};
 use crate::{Clock, Error, Stopwatch};
 
-pub const KEEPER_ACTOR: &str = "keeper";
 pub const DIES_FAST_WITHIN: SignedDuration = SignedDuration::from_mins(10);
 pub const FAST_DEATHS_TO_LEAVE_DOWN: usize = 2;
-pub use tracker::LANDER_SEAT;
+pub use tracker::{KEEPER_ACTOR, LANDER_SEAT};
 pub const NO_LONGER_WANTED: &str = "the run no longer wants it";
 pub const STOPPED_AT_STOP_TIME: &str = "the run reached its stop time and its grace period ran out, so the keeper stopped this attempt's work";
 
@@ -180,6 +179,16 @@ impl Seen {
         self.latest().is_some_and(|job| !job.state.is_final())
     }
 
+    fn outlived_a_retry(&self, since: Timestamp, now: Timestamp) -> bool {
+        self.jobs
+            .iter()
+            .filter(|job| job.launched_at >= since)
+            .any(|job| {
+                let until = job.ended_at.unwrap_or(now);
+                until.duration_since(job.launched_at) >= DIES_FAST_WITHIN
+            })
+    }
+
     fn fast_deaths(&self, since: Timestamp) -> Vec<&Job> {
         self.jobs
             .iter()
@@ -255,6 +264,7 @@ impl<'a> Keeper<'a> {
             Runs::new(self.store).move_to_build(&run, &self.build, || now)?
         };
         let mut seen = self.members(&run, now)?;
+        let run = self.settle_seats(run, &seen, now)?;
         self.move_members(&run, &mut seen, now)?;
         for (member, found) in &seen {
             if !found.alive() {
@@ -318,6 +328,40 @@ impl<'a> Keeper<'a> {
             }
         }
         Ok(Kept::Keeping(run.id))
+    }
+
+    fn settle_seats(
+        &mut self,
+        run: Run,
+        seen: &BTreeMap<Member, Seen>,
+        now: Timestamp,
+    ) -> Result<Run, Error> {
+        let due: Vec<u32> = run
+            .left_down
+            .keys()
+            .copied()
+            .filter(|seat| run.next_try(*seat, now).is_some_and(|at| at <= now))
+            .collect();
+        let outlived: Vec<u32> = seen
+            .iter()
+            .filter(|(member, seen)| {
+                run.retrying
+                    .get(&member.seat())
+                    .is_some_and(|retry| seen.outlived_a_retry(retry.since, now))
+            })
+            .map(|(member, _)| member.seat())
+            .collect();
+        if due.is_empty() && outlived.is_empty() {
+            return Ok(run);
+        }
+        let mut runs = Runs::new(self.store);
+        for seat in due {
+            runs.try_again(run.id, seat, now)?;
+        }
+        for seat in outlived {
+            runs.outlived_its_retry(run.id, seat, now)?;
+        }
+        Ok(runs.get(run.id)?)
     }
 
     fn lane_to_finish_waits(
@@ -534,10 +578,12 @@ impl<'a> Keeper<'a> {
         if !wanted || found.alive() {
             return Ok(ControlFlow::Continue(()));
         }
-        let counted_since = run
-            .build
-            .as_ref()
-            .map_or(run.upped_at, |build| build.since.max(run.upped_at));
+        let moved = run.build.as_ref().map(|build| build.since);
+        let retried = run.retrying.get(&member.seat()).map(|retry| retry.since);
+        let counted_since = moved
+            .into_iter()
+            .chain(retried)
+            .fold(run.upped_at, Timestamp::max);
         let deaths = found.fast_deaths(counted_since);
         if deaths.len() >= FAST_DEATHS_TO_LEAVE_DOWN {
             let hows: Vec<String> = deaths.iter().map(|job| how_it_ended(job)).collect();
@@ -546,7 +592,7 @@ impl<'a> Keeper<'a> {
                 .map(|job| job.spec.output.display().to_string())
                 .unwrap_or_default();
             let why = format!(
-                "{member} died {} times within {:#} of starting ({}); its last output is in {output}. Fix it, then run up again to bring it back",
+                "{member} died {} times within {:#} of starting ({}); its last output is in {output}. Fix it, then run up again to bring it back at once",
                 deaths.len(),
                 DIES_FAST_WITHIN,
                 hows.join(", ")
@@ -574,7 +620,7 @@ impl<'a> Keeper<'a> {
                     unread.why
                 );
                 Runs::new(self.store)
-                    .leave_down(run.id, member.seat(), &why, || self.clock.now())?;
+                    .leave_down_until_up(run.id, member.seat(), &why, || self.clock.now())?;
                 return Ok(ControlFlow::Continue(()));
             }
         };
