@@ -125,7 +125,7 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
     .and_then(|answer| {
         Assignment {
             red_base: red_base.clone(),
-            ..Assignment::from_raw(&answer, |ids| {
+            ..Assignment::from_raw(&answer, at.number, |ids| {
                 gh.trusted(root, ids).map_err(|error| error.to_string())
             })?
         }
