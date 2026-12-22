@@ -234,6 +234,20 @@ pub enum Error {
         why: String,
     },
     #[error(
+        "wf cannot tell which GitHub account gh is signed in as, so it trusts no text from GitHub: {why}. Check `gh auth status` where the lanes run"
+    )]
+    SignedInUnknown { why: String },
+    #[error(
+        "wf cannot tell who wrote a text on GitHub, so it trusts none of the answer: {why}. Compare the fields gh returns with lane::words"
+    )]
+    WriterUnknown { why: String },
+    #[error("{key} is held back: {}", crate::words::NOT_THE_FACTORYS_WORDS)]
+    IssueByOthers { key: String },
+    #[error(
+        "the log of job {job} is left out: another account started its run or its code came from a fork, so its output may hold their words"
+    )]
+    LogLeftOut { job: String },
+    #[error(
         "the pull request's branch {branch} moved {rounds} times while it was pushed: whoever else pushes to it, let them finish first"
     )]
     PullRequestBranchKeptMoving { branch: String, rounds: u32 },
