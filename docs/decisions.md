@@ -24,6 +24,10 @@ A doc that repeats the code is a second copy of a fact and drifts. This file hol
 
 Chosen by the owner. A factory is a small Rust program that names its kinds of unit and the function that works each, and builds its own command-line tool with every `wf` command in it. The compiler checks a factory's program, and the types carry the rule that only checked work can land. The cost: a Rust toolchain wherever a factory is built.
 
+### A case's repository is fetched, never linked
+
+A case replays a past assignment, and the commit that landed is its answer. A work tree of the factory's repository, or a clone that borrows its objects, can read that commit by its id, so a case gets a repository holding only the base and its history. A case the journal cannot give whole is refused, never filled from the unit's body or GitHub: today's discussion may tell how the work went.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
@@ -353,6 +357,10 @@ Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a mo
 ### Units stuck for one machine-wide cause are one incident
 
 A dropped network or a full disk makes every lane's unit stuck within minutes, and an overseer woken once per unit handles one fault six times. Only causes the whole machine shares are grouped: units whose own work failed need a look each, however close together they fail. The gap is measured from the escalation before, so a long outage stays one incident and the same fault hours later is a new one. A requeued unit that gets stuck again is told again, because otherwise the overseer would take the requeue to have worked.
+
+### A requeue has worked at the unit's first hand-off, not at its claim
+
+A lane claims a requeued unit within seconds whether or not the fault has passed, so a claim says nothing about the repair. A hand-off, finish or landing means an attempt got through. One that gets stuck first did not, so parking and unparking it later does not make that requeue a success.
 
 ### A session's server may run an older build than the checkout
 

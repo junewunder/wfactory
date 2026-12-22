@@ -21,6 +21,7 @@ mod news;
 mod outside;
 mod probes;
 mod questions;
+mod requeues;
 mod runs;
 mod schedule;
 mod scope_seats;
@@ -76,6 +77,7 @@ pub use crate::questions::{
     Asked, answers, ask_in_session, asked_in, insert_question, load_question, log_question_added,
     past_answers, same_question,
 };
+pub use crate::requeues::Requeued;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, Runs,
     StopTime, StopsClaiming, Up, counted_attempts, handed_back_by, lane_claims_since, lane_holder,

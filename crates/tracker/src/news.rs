@@ -12,6 +12,7 @@ use crate::blocked::{Blocker, WaitGraph};
 use crate::incidents::{Incident, IncidentUnit, incidents};
 use crate::lane_waits::pauses_started;
 use crate::questions::load_question;
+use crate::requeues::{RequeueEnds, Requeued, StuckAgain, requeue_ends};
 use crate::runs::{LANE_HOLDER_PREFIX, RunId};
 use crate::waits::moving_without_the_owner;
 use crate::{Cause, Error, QuestionId, QuestionRef, UnitId};
@@ -25,6 +26,7 @@ pub const LANDER_SEAT: u32 = 0;
 pub enum NewsKind {
     QuestionAsked,
     UnitStuck,
+    StuckAgain,
     BranchBroken,
     LaneLeftDown,
     RunEnded,
@@ -37,6 +39,7 @@ pub enum NewsKind {
     UsageLimit,
     LongWait,
     UsagePause,
+    RequeueWorked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -47,9 +50,10 @@ pub enum Tier {
 }
 
 impl NewsKind {
-    pub const ALL: [NewsKind; 14] = [
+    pub const ALL: [NewsKind; 16] = [
         NewsKind::QuestionAsked,
         NewsKind::UnitStuck,
+        NewsKind::StuckAgain,
         NewsKind::BranchBroken,
         NewsKind::LaneLeftDown,
         NewsKind::RunEnded,
@@ -62,12 +66,14 @@ impl NewsKind {
         NewsKind::UsageLimit,
         NewsKind::LongWait,
         NewsKind::UsagePause,
+        NewsKind::RequeueWorked,
     ];
 
     pub fn tier(self) -> Tier {
         match self {
             NewsKind::QuestionAsked
             | NewsKind::UnitStuck
+            | NewsKind::StuckAgain
             | NewsKind::BranchBroken
             | NewsKind::LaneLeftDown
             | NewsKind::RunEnded
@@ -79,7 +85,8 @@ impl NewsKind {
             | NewsKind::BranchMended
             | NewsKind::UsageLimit
             | NewsKind::LongWait
-            | NewsKind::UsagePause => Tier::Summary,
+            | NewsKind::UsagePause
+            | NewsKind::RequeueWorked => Tier::Summary,
         }
     }
 
@@ -87,6 +94,7 @@ impl NewsKind {
         match self {
             NewsKind::QuestionAsked => "question_asked",
             NewsKind::UnitStuck => "unit_stuck",
+            NewsKind::StuckAgain => "stuck_again",
             NewsKind::BranchBroken => "branch_broken",
             NewsKind::LaneLeftDown => "lane_left_down",
             NewsKind::RunEnded => "run_ended",
@@ -99,6 +107,7 @@ impl NewsKind {
             NewsKind::UsageLimit => "usage_limit",
             NewsKind::LongWait => "long_wait",
             NewsKind::UsagePause => "usage_pause",
+            NewsKind::RequeueWorked => "requeue_worked",
         }
     }
 }
@@ -216,6 +225,8 @@ pub struct NewsItem {
     pub units: Option<Vec<IncidentUnit>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_before: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requeued: Option<Requeued>,
     pub says: String,
 }
 
@@ -237,6 +248,7 @@ impl NewsItem {
             cause: None,
             units: None,
             held_before: None,
+            requeued: None,
             says,
         }
     }
@@ -570,11 +582,7 @@ pub fn news(
     let mut previous = 0;
     for landing in &landed {
         if window(landing.id) {
-            let says = match &landing.commit {
-                Some(commit) => format!("landed {commit}"),
-                None => String::from("landed"),
-            };
-            let mut item = NewsItem::new(NewsKind::Landed, landing.at, says)
+            let mut item = NewsItem::new(NewsKind::Landed, landing.at, landed_in_words(landing))
                 .of_unit(landing.unit, landing.title.clone());
             item.commit.clone_from(&landing.commit);
             items.push(item);
@@ -600,7 +608,7 @@ pub fn news(
             "SELECT transition.id, transition.subject, unit.title, transition.at, transition.event, transition.note
              FROM transition JOIN unit ON unit.id = transition.subject
              WHERE transition.machine = ?1 AND transition.id > ?2 AND transition.id <= ?3
-               AND transition.event IN ('escalate', 'finish', 'refuse', 'release', 'put_back', 'expire')
+               AND transition.event IN ('escalate', 'finish', 'refuse', 'release', 'put_back', 'expire', 'hand_off', 'land')
              ORDER BY transition.id",
         )?
         .query_map(
@@ -629,6 +637,7 @@ pub fn news(
         })
         .collect::<Result<_, Error>>()?;
     let incidents = incidents(conn)?;
+    let requeues = requeue_ends(conn, after.transition, cursor.transition)?;
     for moved in moved {
         let usage = limited.contains(&moved.id);
         let event = |event: Event| moved.event == event.to_string();
@@ -638,7 +647,10 @@ pub fn news(
         }
         if event(Event::Escalate) {
             if !incidents.iter().any(|incident| incident.holds(moved.id)) {
-                kinds.push(NewsKind::UnitStuck);
+                match requeues.stuck_again.get(&moved.id) {
+                    Some(again) => items.push(stuck_again(&moved, again)),
+                    None => kinds.push(NewsKind::UnitStuck),
+                }
             }
         } else if event(Event::Refuse) {
             kinds.push(NewsKind::Refused);
@@ -653,11 +665,15 @@ pub fn news(
                     .of_unit(moved.unit, moved.title.clone()),
             );
         }
+        if let Some(requeued) = requeues.worked.get(&moved.id) {
+            let landing = landed.iter().find(|landing| landing.id == moved.id);
+            items.push(requeue_worked(&moved, landing, requeued));
+        }
     }
     items.extend(
         incidents
             .iter()
-            .filter_map(|incident| incident_in_window(incident, after, cursor)),
+            .filter_map(|incident| incident_in_window(incident, &requeues, after, cursor)),
     );
     items.extend(long_waits(conn, after, cursor)?);
     let left_down: Vec<(i64, u32, String, i64, Option<String>)> = conn
@@ -722,7 +738,51 @@ pub fn news(
     })
 }
 
-fn incident_in_window(incident: &Incident, after: Cursor, cursor: Cursor) -> Option<NewsItem> {
+fn stuck_again(moved: &Moved, again: &StuckAgain) -> NewsItem {
+    let StuckAgain { cause, requeued } = again;
+    let mut item = NewsItem::new(
+        NewsKind::StuckAgain,
+        moved.at,
+        format!(
+            "stuck again for the same cause, {cause}, after {requeued}: {}",
+            moved.note
+        ),
+    )
+    .of_unit(moved.unit, moved.title.clone());
+    item.cause = Some(cause.clone());
+    item.requeued = Some(requeued.clone());
+    item
+}
+
+fn requeue_worked(moved: &Moved, landing: Option<&Landing>, requeued: &Requeued) -> NewsItem {
+    let did = match landing {
+        Some(landing) => landed_in_words(landing),
+        None if moved.event == Event::Finish.to_string() => String::from("finished"),
+        None => String::from("handed off"),
+    };
+    let mut item = NewsItem::new(
+        NewsKind::RequeueWorked,
+        moved.at,
+        format!("{did} after {requeued}"),
+    )
+    .of_unit(moved.unit, moved.title.clone());
+    item.requeued = Some(requeued.clone());
+    item
+}
+
+fn landed_in_words(landing: &Landing) -> String {
+    match &landing.commit {
+        Some(commit) => format!("landed {commit}"),
+        None => String::from("landed"),
+    }
+}
+
+fn incident_in_window(
+    incident: &Incident,
+    requeues: &RequeueEnds,
+    after: Cursor,
+    cursor: Cursor,
+) -> Option<NewsItem> {
     let mut at = None;
     let mut joined: Vec<IncidentUnit> = Vec::new();
     let mut before = BTreeSet::new();
@@ -731,12 +791,16 @@ fn incident_in_window(incident: &Incident, after: Cursor, cursor: Cursor) -> Opt
             before.insert(escalation.stuck.unit);
         } else if escalation.id <= cursor.transition {
             at.get_or_insert(escalation.at);
-            match joined
-                .iter_mut()
-                .find(|known| known.unit == escalation.stuck.unit)
-            {
-                Some(known) => known.why.clone_from(&escalation.stuck.why),
-                None => joined.push(escalation.stuck.clone()),
+            let stuck = IncidentUnit {
+                stuck_again: requeues
+                    .stuck_again
+                    .get(&escalation.id)
+                    .map(|again| again.requeued.clone()),
+                ..escalation.stuck.clone()
+            };
+            match joined.iter_mut().find(|known| known.unit == stuck.unit) {
+                Some(known) => *known = stuck,
+                None => joined.push(stuck),
             }
         }
     }

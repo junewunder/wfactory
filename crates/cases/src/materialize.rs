@@ -1,0 +1,124 @@
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, ensure};
+use wf::clap::{Arg, ArgMatches, Command};
+use wf::{Hand, json};
+
+use crate::manifest::Manifest;
+use crate::{git, journal};
+
+pub const CASES_DIR: &str = "cases";
+pub const ASSIGNMENT_DIR: &str = "assignment";
+pub const REPO_DIR: &str = "repo";
+
+const ID: &str = "id";
+
+#[derive(Debug)]
+pub struct Materialized {
+    pub at: PathBuf,
+    pub title: String,
+    pub split: &'static str,
+    pub files: Vec<String>,
+}
+
+pub(crate) fn command() -> Command {
+    Command::new("materialize")
+        .about("Write a case under the state directory: the files its worker was given and a repository at its base revision")
+        .long_about("Write the case cases/<id>.toml names to cases/<id>/ under the state directory: assignment/ holds each file the attempt gathered, as the journal has it, and repo/ is a git repository of its own at the base revision, without the landed one. It refuses, writing nothing, when the journal or git cannot give exactly that.\n\nThe file has title, unit (the unit's key), attempt, base and landed (full commit ids), and split (development or held-out).")
+        .arg(
+            Arg::new(ID)
+                .required(true)
+                .help("The case's id: the name of its file in cases/ without .toml"),
+        )
+}
+
+pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let id = matches.get_one::<String>(ID).context("name a case")?;
+    let made = materialize(hand.root()?, hand.state_dir(), id)?;
+    hand.show(
+        &format!("{} ({id}) is at {}", made.title, made.at.display()),
+        &json!({
+            "id": id,
+            "title": made.title,
+            "split": made.split,
+            "path": made.at,
+            "assignment": made.files,
+        }),
+    )
+}
+
+pub fn materialize(root: &Path, state_dir: &Path, id: &str) -> anyhow::Result<Materialized> {
+    let manifest = Manifest::read(root, id)?;
+    let span = tracing::info_span!(
+        "case",
+        case = id,
+        key = manifest.unit,
+        attempt = manifest.attempt
+    );
+    let _entered = span.enter();
+    let made = write_whole(root, state_dir, id, &manifest)
+        .with_context(|| format!("cannot materialize {} ({id})", manifest.title))?;
+    tracing::info!(
+        name: "case.materialized",
+        case = id,
+        base = manifest.base,
+        files = made.files.len(),
+        path = %made.at.display(),
+        "case.materialized"
+    );
+    Ok(made)
+}
+
+fn write_whole(
+    root: &Path,
+    state_dir: &Path,
+    id: &str,
+    manifest: &Manifest,
+) -> anyhow::Result<Materialized> {
+    manifest.refuse_short_revisions()?;
+    let cases = state_dir.join(CASES_DIR);
+    let at = cases.join(id);
+    ensure!(
+        at.symlink_metadata().is_err(),
+        "{} already exists: remove it to materialize the case again",
+        at.display()
+    );
+    let assignment = journal::assignment(state_dir, manifest)?;
+    git::refuse_missing(root, "base", &manifest.base)?;
+    git::refuse_missing(root, "landed revision", &manifest.landed)?;
+    git::refuse_missing(root, "attempt's first commit", &assignment.head)?;
+    ensure!(
+        git::adds_no_work(root, &manifest.base, &assignment.head)?,
+        "the attempt started at {}, which holds work an earlier attempt left on the unit's branch: choose an attempt that started afresh",
+        assignment.head
+    );
+    let scratch = tempfile::Builder::new()
+        .prefix(".case-")
+        .tempdir_in(state_dir)
+        .with_context(|| format!("cannot write in {}", state_dir.display()))?;
+    let whole = scratch.path().join(id);
+    let given = whole.join(ASSIGNMENT_DIR);
+    std::fs::create_dir_all(&given)
+        .with_context(|| format!("cannot create {}", given.display()))?;
+    for (name, content) in &assignment.files {
+        let path = given.join(name);
+        std::fs::write(&path, content)
+            .with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    let repo = whole.join(REPO_DIR);
+    git::make_repository_of_its_own(root, &repo, &manifest.base)?;
+    ensure!(
+        !git::can_read(&repo, &manifest.landed)?,
+        "its landed revision {} is in the history of its base, so a repository at the base gives the answer away: correct the revisions in its file",
+        manifest.landed
+    );
+    std::fs::create_dir_all(&cases)
+        .with_context(|| format!("cannot create {}", cases.display()))?;
+    std::fs::rename(&whole, &at).with_context(|| format!("cannot move it to {}", at.display()))?;
+    Ok(Materialized {
+        at,
+        title: manifest.title.clone(),
+        split: manifest.split.name(),
+        files: assignment.files.into_keys().collect(),
+    })
+}
