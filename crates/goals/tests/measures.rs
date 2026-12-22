@@ -6,6 +6,7 @@ use tracker::{AskedBy, NewQuestion, Outside, PULL_REQUEST_LANDED_STEP, PULL_REQU
 use wf::{NewUnit, SignedDuration, Timestamp, Tracker, UnitId, Value, json};
 
 const REPO: &str = "o/r";
+const GATE: &str = "gate";
 
 fn at(second: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + second).unwrap()
@@ -147,7 +148,7 @@ impl Factory {
     }
 
     fn since(&self, since: Option<Timestamp>) -> Measures {
-        measures(self.dir.path(), &self.listing, since).unwrap()
+        measures(self.dir.path(), &self.listing, GATE, since).unwrap()
     }
 
     fn verified(&self) -> Measure {
@@ -218,7 +219,9 @@ fn with_nothing_judged_every_measure_is_unknown_and_not_zero() {
             factory.lands(1, 0, &factory_merges());
         }
         for measure in factory.since(None).measures {
-            assert_eq!((measure.counted(), unknown(&measure)), (None, landed));
+            let of_gate_passes = measure.human().contains("no gate passes");
+            let unknowns = if of_gate_passes { 0 } else { landed };
+            assert_eq!((measure.counted(), unknown(&measure)), (None, unknowns));
             assert!(measure.parts().is_empty(), "{measure:?}");
             let human = measure.human();
             assert!(human.contains(": unknown"), "{human}");
@@ -335,7 +338,31 @@ fn since_leaves_out_what_landed_and_was_corrected_before() {
     factory.sees(1, 11);
     let recent = factory.since(Some(at(10)));
     let counted: Vec<_> = recent.measures.iter().map(Measure::counted).collect();
-    assert_eq!(counted, [Some((1, 1)), Some((0, 1))]);
+    assert_eq!(counted, [Some((1, 1)), Some((0, 1)), None, Some((0, 1))]);
     let none = factory.since(Some(at(11)));
     assert!(none.measures.iter().all(|it| it.counted().is_none()));
+}
+
+#[test]
+fn the_landed_issues_the_owner_corrected_are_counted_and_the_latest_three_named() {
+    let factory = Factory::of_goals(6);
+    let units: Vec<UnitId> = (1..=6)
+        .map(|number| factory.lands(number, 0, &factory_merges()))
+        .collect();
+    factory.sees(1, 1);
+    for goal in [5, 2, 4, 3] {
+        factory.corrects(goal, &[], 1);
+    }
+    let corrected = factory.since(None).measures.swap_remove(3);
+    assert_eq!(
+        (corrected.counted(), unknown(&corrected)),
+        (Some((4, 5)), 1)
+    );
+    let named: Vec<UnitId> = corrected.recent().iter().map(|named| named.unit).collect();
+    assert_eq!(named, [units[2], units[3], units[1]]);
+    let human = corrected.human();
+    assert!(
+        human.contains(&format!("Work (unit {})", units[2])),
+        "{human}"
+    );
 }
