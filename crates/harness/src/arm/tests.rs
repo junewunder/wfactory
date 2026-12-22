@@ -206,7 +206,7 @@ fn each_ask_logs_what_the_arm_gave() {
             "fingerprint": fingerprint,
             "worker": worker,
             "checks": "xtask_check",
-            "jobs": "test,build,clippy,land_fifty",
+            "jobs": "test,build,clippy,land_fifty,land_thirty",
             "first_inputs": inputs,
             "first_inputs_bytes": bytes,
             "rules_bytes": rules::text().len(),

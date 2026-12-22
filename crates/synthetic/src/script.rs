@@ -22,6 +22,7 @@ pub struct Plan {
     pub conflicting_pairs: usize,
     pub chain_lengths: Vec<usize>,
     pub breaking_pairs: usize,
+    pub crowds: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +32,7 @@ enum Group {
     ConflictingPair,
     BreakingPair,
     Chain { length: usize },
+    Crowd { size: usize },
 }
 
 impl Group {
@@ -39,6 +41,7 @@ impl Group {
             Group::Independent => 1,
             Group::MergingPair | Group::ConflictingPair | Group::BreakingPair => 2,
             Group::Chain { length } => length,
+            Group::Crowd { size } => size,
         }
     }
 }
@@ -54,6 +57,7 @@ impl Plan {
                 .iter()
                 .map(|length| Group::Chain { length: *length }),
         );
+        groups.extend(self.crowds.iter().map(|size| Group::Crowd { size: *size }));
         groups
     }
 }
@@ -176,6 +180,7 @@ impl Writer {
         match (group, ids) {
             (Group::Independent, _) => ids.iter().map(|id| self.independent(id)).collect(),
             (Group::Chain { .. }, _) => self.chain(ids),
+            (Group::Crowd { .. }, _) => self.crowd(ids),
             (Group::MergingPair, [one, other]) => self.merging_pair(one, other).into(),
             (Group::ConflictingPair, [one, other]) => self.conflicting_pair(one, other).into(),
             (Group::BreakingPair, [one, other]) => self.breaking_pair(one, other).into(),
@@ -263,6 +268,25 @@ impl Writer {
                 title,
             }
         })
+    }
+
+    fn crowd(&mut self, ids: &[ChangeId]) -> Vec<Change> {
+        let name = self.names.next();
+        self.settings(&name);
+        ids.iter()
+            .zip(SETTINGS_IN_A_FILE + 1..)
+            .map(|(id, key)| Change {
+                id: id.clone(),
+                title: format!("Add limit {key} to {name}"),
+                kind: Kind::Crowd {
+                    with: ids.iter().filter(|other| *other != id).cloned().collect(),
+                },
+                edits: vec![Edit::AppendLine {
+                    path: settings_file(&name),
+                    line: setting(key, self.random.below(SMALLEST_NEW_SETTING)),
+                }],
+            })
+            .collect()
     }
 
     fn breaking_pair(&mut self, one: &ChangeId, other: &ChangeId) -> [Change; 2] {
