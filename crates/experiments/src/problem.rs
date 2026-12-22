@@ -4,6 +4,17 @@ use machines::experiment::State;
 
 use crate::{BadId, Id};
 
+pub(crate) fn ways_to_change_design(id: Id, status: State) -> String {
+    let close_first = if status == State::Running {
+        "close it with experiment close, then "
+    } else {
+        ""
+    };
+    format!(
+        "Take one of two ways to change the design. Reopen it: {close_first}set its status to open, remove its outcome, learned, uncertain and next, change the design and run experiment start {id}. Or start a new experiment that replaces it: run experiment new, and give the new record a [parent] with id = \"{id}\" and relation = \"replaces\"."
+    )
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Problem {
     #[error("cannot read {}: make it readable: {why}", path.display())]
@@ -62,8 +73,7 @@ pub enum Problem {
         found: Vec<&'static str>,
     },
     #[error(
-        "{title} is {status}, but its design is not the one it started with: its question, baseline, change, friction, cases, session_budget, stop_rule or arms in {} no longer match its design_fingerprint. Put the design back, then take one of two ways to change it. Reopen it: {}set its status to open, remove its outcome, learned, uncertain and next, change the design and run experiment start {id}. Or start a new experiment that replaces it: run experiment new, and give the new record a [parent] with id = \"{id}\" and relation = \"replaces\"", path.display(),
-        if *status == State::Running { "close it with experiment close, then " } else { "" }
+        "{title} is {status}, but its design is not the one it started with: its question, baseline, change, friction, cases, session_budget, stop_rule or arms in {} no longer match its design_fingerprint. Put the design back. {}", path.display(), ways_to_change_design(*id, *status)
     )]
     DesignChanged {
         path: PathBuf,
