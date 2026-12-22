@@ -5,7 +5,7 @@ use wf::{
     WorkerChoice, json,
 };
 
-use crate::{PREVIOUS, RULES, cargo_jobs, check, worker};
+use crate::{PREVIOUS, cargo_jobs, check, rules, worker};
 
 pub const CURRENT: &str = "current";
 
@@ -79,7 +79,7 @@ fn current() -> Arm {
         name: CURRENT,
         worker: None,
         time_limit: SignedDuration::from_mins(90),
-        rules: RULES,
+        rules: rules::text(),
         checks: vec![check()],
         jobs: cargo_jobs(),
         first_inputs: FirstInputs {
