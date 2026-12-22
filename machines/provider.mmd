@@ -1,0 +1,5 @@
+stateDiagram-v2
+    [*] --> serving
+    serving --> out: failed
+    out --> out: failed
+    out --> serving: served
