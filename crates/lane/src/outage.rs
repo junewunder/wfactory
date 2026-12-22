@@ -43,37 +43,54 @@ const DROPPED: [&str; 11] = [
 ];
 const REMOTES_REASONS: [&str; 2] = ["remote: fatal:", "remote: error:"];
 const STATUS_FOLLOWS: [&str; 3] = ["http ", "returned error: ", "status code: "];
+const REQUEST_TIMED_OUT: &str = "408";
 const SERVER_ERROR: &str = "internal server error";
 const REMOTE_REJECTED: &str = "[remote rejected]";
 const REMOTES_WORDS: &str = "remote:";
 const ASKS_A_REMOTE: [&str; 5] = ["push", "fetch", "ls-remote", "pull", "clone"];
 const ONLY_READS_THE_CONFIG: &str = "--get-url";
 
+fn has_a_status(line: &str, is_meant: impl Fn(&str) -> bool) -> bool {
+    STATUS_FOLLOWS.iter().any(|marker| {
+        line.match_indices(marker).any(|(at, _)| {
+            let status: String = line[at + marker.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            status.len() == 3 && is_meant(&status)
+        })
+    })
+}
+
 fn answers_with_a_server_error(line: &str) -> bool {
     line.contains(SERVER_ERROR)
-        || STATUS_FOLLOWS.iter().any(|marker| {
-            line.match_indices(marker).any(|(at, _)| {
-                let status: String = line[at + marker.len()..]
-                    .chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect();
-                status.len() == 3 && status.starts_with('5')
-            })
+        || has_a_status(line, |status| {
+            status.starts_with('5') || status == REQUEST_TIMED_OUT
         })
 }
 
-pub(crate) fn unreached(line: &str) -> bool {
-    let line = line.to_ascii_lowercase();
-    UNREACHED.iter().any(|words| line.contains(words))
+fn answers_with_a_refusal(line: &str) -> bool {
+    has_a_status(line, |status| {
+        status.starts_with('4') && status != REQUEST_TIMED_OUT
+    })
+}
+
+pub(crate) fn unreached(said: &str) -> bool {
+    said.to_ascii_lowercase().lines().any(|line| {
+        !answers_with_a_refusal(line) && UNREACHED.iter().any(|words| line.contains(words))
+    })
 }
 
 pub fn unanswered_in(said: &str) -> Option<String> {
     let rejected = said.contains(REMOTE_REJECTED);
     let gave_a_reason = said.lines().any(|line| {
         let line = line.trim().to_ascii_lowercase();
-        REMOTES_REASONS
-            .iter()
-            .any(|reason| line.starts_with(reason))
+        if line.starts_with(REMOTES_WORDS) {
+            return REMOTES_REASONS
+                .iter()
+                .any(|reason| line.starts_with(reason));
+        }
+        answers_with_a_refusal(&line)
     });
     let dropped = |line: &str| !gave_a_reason && DROPPED.iter().any(|words| line.contains(words));
     said.lines()
@@ -178,7 +195,13 @@ pub(crate) fn wait(setup: &Setup<'_>, now: Timestamp) -> Option<jiff::SignedDura
 
 #[cfg(test)]
 mod tests {
-    use super::{asks_a_remote, unanswered_in};
+    use super::{asks_a_remote, unanswered_in, unreached};
+
+    fn a_push_over_http_answered_with(status: u16) -> String {
+        format!(
+            "error: RPC failed; HTTP {status} curl 22 The requested URL returned error: {status}\nsend-pack: unexpected disconnect while reading sideband packet\nfatal: the remote end hung up unexpectedly"
+        )
+    }
 
     #[test]
     fn a_server_error_and_a_failed_connection_are_told_apart_from_an_answer() {
@@ -217,6 +240,26 @@ mod tests {
         ] {
             assert_eq!(unanswered_in(said), None, "{said}");
         }
+    }
+
+    #[test]
+    fn a_push_refused_with_a_status_is_an_answer_whatever_git_says_after_it() {
+        for status in [400, 401, 403, 413, 422] {
+            let said = a_push_over_http_answered_with(status);
+            assert_eq!(unanswered_in(&said), None, "{said}");
+        }
+        for status in [408, 500, 502, 504] {
+            let said = a_push_over_http_answered_with(status);
+            assert_eq!(unanswered_in(&said).as_deref(), said.lines().next());
+        }
+        let cut_off_by_the_refusal = "error: RPC failed; HTTP 413 curl 55 Send failure: Connection reset by peer\nsend-pack: unexpected disconnect while reading sideband packet\nfatal: the remote end hung up unexpectedly";
+        assert_eq!(unanswered_in(cut_off_by_the_refusal), None);
+        assert!(!unreached(cut_off_by_the_refusal));
+        let dropped_after_a_good_status = "error: RPC failed; HTTP 200 curl 18 transfer closed with outstanding read data remaining\nfatal: the remote end hung up unexpectedly";
+        assert_eq!(
+            unanswered_in(dropped_after_a_good_status).as_deref(),
+            Some("fatal: the remote end hung up unexpectedly")
+        );
     }
 
     #[test]
