@@ -1,3 +1,4 @@
+mod asked;
 mod check;
 mod git;
 mod given;
@@ -18,9 +19,10 @@ use std::process::ExitCode;
 use wf::clap::{ArgMatches, Command};
 use wf::{ExitCodeFn, Factory, Hand};
 
+pub use asked::{Asked, RecordedAnswer, Reply};
 pub use check::{Candidate, Checked, check};
 pub use given::{Field, GIVEN_FILE, Given};
-pub use known::{known_title, refuse_held_out};
+pub use known::{known_title, recorded_answer, refuse_held_out};
 pub use materialize::{
     ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize, materialize_at,
 };

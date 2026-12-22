@@ -2,6 +2,7 @@ use std::path::Path;
 
 use anyhow::bail;
 
+use crate::asked::RecordedAnswer;
 use crate::manifest::Manifest;
 use crate::materialize::CASES_DIR;
 use crate::split::Use;
@@ -28,4 +29,12 @@ pub fn known_title(root: &Path, id: &str) -> anyhow::Result<String> {
 
 pub fn refuse_held_out(root: &Path, id: &str, purpose: Use) -> anyhow::Result<()> {
     Manifest::open(root, id, purpose).map(drop)
+}
+
+pub fn recorded_answer(
+    root: &Path,
+    id: &str,
+    purpose: Use,
+) -> anyhow::Result<Option<RecordedAnswer>> {
+    Manifest::open(root, id, purpose).map(|manifest| manifest.recorded_answer)
 }
