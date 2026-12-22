@@ -174,6 +174,23 @@ fn a_unit_started_from_a_dropped_commit_lands_with_it_once_the_owner_lets_it_thr
 }
 
 #[test]
+fn a_unit_with_nothing_of_its_own_yet_is_moved_to_the_tip_by_the_commands_and_lands() {
+    let harness = Harness::new();
+    let dropped = lands_what_will_be_dropped(&harness);
+    support::git(&harness.root, &["fetch", "-q", "origin"]);
+    moves_the_branch_back(&harness.origin);
+    let id = add(&harness, Some(&dropped));
+    works(&harness, rebases_then_hands_off);
+    let why = stuck_for(&harness, id, &dropped);
+    owner_runs_and_requeues(&harness, id, &why, KEEPS_ITS_OWN);
+    let branch = support::git(&harness.root, &["rev-parse", &harness.store_branch(1)]);
+    assert_eq!(branch, support::remote_head(&harness));
+    works(&harness, rebases_then_hands_off);
+    assert_eq!(lander_lands(&harness), "landed");
+    done(&harness, id, false);
+}
+
+#[test]
 fn letting_a_dropped_commit_through_covers_no_commit_dropped_later() {
     let harness = Harness::new();
     let first = lands_what_will_be_dropped(&harness);

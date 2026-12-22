@@ -1373,7 +1373,7 @@ pub fn stuck_for(harness: &Harness, id: tracker::UnitId, dropped: &str) -> Strin
     why
 }
 
-pub fn owner_runs_and_requeues(harness: &Harness, id: tracker::UnitId, why: &str, after: &str) {
+pub fn owner_runs(why: &str, after: &str) -> (String, std::process::Output) {
     let (_, commands) = why.split_once(after).unwrap();
     let commands = commands.split("\n\n").next().unwrap();
     let ran = Command::new("sh")
@@ -1384,6 +1384,11 @@ pub fn owner_runs_and_requeues(harness: &Harness, id: tracker::UnitId, why: &str
         ])
         .output()
         .unwrap();
+    (commands.to_owned(), ran)
+}
+
+pub fn owner_runs_and_requeues(harness: &Harness, id: tracker::UnitId, why: &str, after: &str) {
+    let (commands, ran) = owner_runs(why, after);
     assert!(ran.status.success(), "{commands}\n{ran:?}");
     Tracker::new(&mut harness.store())
         .requeue(id, "ran the commands", harness.clock.now())
@@ -1391,4 +1396,5 @@ pub fn owner_runs_and_requeues(harness: &Harness, id: tracker::UnitId, why: &str
 }
 
 pub const KEEPS_ITS_OWN: &str = "look over the result:\n";
+pub const ADDS_WHAT_WAS_PUSHED_SINCE: &str = "and finish, run these and requeue the unit:\n";
 pub const LETS_THROUGH: &str = "nothing dropped later:\n";

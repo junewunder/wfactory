@@ -1667,9 +1667,16 @@ impl Cx<'_> {
                 .run(&root, &["fetch", "-q", &cx.repo.remote])
                 .map_err(Error::from)?;
             let (branch, mirror) = (cx.pull_request_branch()?, pr_ref(cx.unit.id));
-            fetch_branch(&cx.git(), &root, &cx.repo.remote, &branch, &mirror)
+            let git = cx.git();
+            let theirs = fetch_branch(&git, &root, &cx.repo.remote, &branch, &mirror)
                 .map_err(Error::from)?;
-            cx.refuse_to_bring_back(&root, head)?;
+            let newest = match &theirs {
+                Some(theirs) if is_ancestor(&git, &root, head, theirs).map_err(Error::from)? => {
+                    theirs
+                }
+                _ => head,
+            };
+            cx.refuse_to_bring_back(&root, newest)?;
             let ran = if merges == Merges::StackLander {
                 None
             } else {

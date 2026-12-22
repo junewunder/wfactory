@@ -5187,6 +5187,88 @@ fn a_refused_merge_that_could_bring_the_dropped_commit_back_is_named_as_lost_bef
     assert!(!kept.contains(support::DROPPED), "{kept}");
 }
 
+fn is_not_overwritten_when_pushed_after_wf_stopped(
+    pushes: fn(&Harness, &FakeGh) -> String,
+    adds: &[&str],
+) {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let dropped = support::lands_what_will_be_dropped(&harness);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    support::moves_the_branch_back(&harness.origin);
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let why = support::stuck_for(&harness, id, &dropped);
+    let pushed_since = pushes(&harness, &gh);
+    let (_, ran) = support::owner_runs(&why, support::KEEPS_ITS_OWN);
+    assert!(!ran.status.success(), "{ran:?}");
+    assert_eq!(gh.head_of(1), pushed_since);
+    support::owner_runs_and_requeues(&harness, id, &why, support::ADDS_WHAT_WAS_PUSHED_SINCE);
+    let pushed = gh.head_of(1);
+    assert_ne!(pushed, pushed_since);
+    let range = format!("main..{pushed}");
+    let files = ["log", "--format=", "--name-only", &range];
+    let files = support::git(&harness.origin, &files);
+    let files: std::collections::BTreeSet<&str> =
+        files.lines().filter(|line| !line.is_empty()).collect();
+    let own = [GREETING].into_iter().chain(adds.iter().copied()).collect();
+    assert_eq!(files, own);
+    let branch = support::git(&harness.root, &["rev-parse", &harness.store_branch(1)]);
+    assert_eq!(branch, pushed);
+}
+
+#[test]
+fn a_commit_pushed_after_wf_stopped_refuses_the_push_and_is_added_by_the_next_commands() {
+    is_not_overwritten_when_pushed_after_wf_stopped(the_owner_pushes_to_the_branch, &["owner.txt"]);
+}
+
+#[test]
+fn the_default_branch_merged_in_after_wf_stopped_leaves_the_next_commands_nothing_to_add() {
+    is_not_overwritten_when_pushed_after_wf_stopped(
+        |harness, gh| {
+            let origin = harness.origin.to_str().unwrap();
+            let branch = gh.branch_of(1);
+            let updates = harness.dir.path().join("updates");
+            support::push_elsewhere(&harness.origin, "later.txt", "a later landing");
+            let clone = ["clone", "-q", "-b", &branch, origin, "updates"];
+            support::git(harness.dir.path(), &clone);
+            support::git(&updates, &["merge", "-q", "--no-edit", "origin/main"]);
+            support::git(&updates, &["push", "-q", "origin", &branch]);
+            gh.head_of(1)
+        },
+        &[],
+    );
+}
+
+#[test]
+fn a_commit_pushed_just_before_the_merge_is_kept_by_the_commands_when_the_branch_moved_back() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: factory_merges,
+        ..Lane::new(&harness, &gh)
+    };
+    let dropped = support::lands_what_will_be_dropped(&harness);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    support::moves_the_branch_back(&harness.origin);
+    let owners = the_owner_pushes_to_the_branch(&harness, &gh);
+    lane.work(Mode::Once);
+    let why = support::stuck_for(&harness, id, &dropped);
+    assert!(why.contains(&owners), "{why}");
+    support::owner_runs_and_requeues(&harness, id, &why, support::KEEPS_ITS_OWN);
+    let held = support::git(&harness.origin, &["ls-tree", "--name-only", &gh.head_of(1)]);
+    assert!(held.contains("owner.txt"), "{held}");
+    assert!(!held.contains(support::DROPPED), "{held}");
+}
+
 #[test]
 fn a_dropped_commit_pushed_to_the_branch_is_seen_in_a_checkout_that_fetches_only_the_default_branch()
  {

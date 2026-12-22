@@ -144,10 +144,17 @@ fn keeping_its_own(
         kept.carried.push(merge.to_owned());
         below.push(format!("^{merge}"));
     }
-    if kept.carried.is_empty() || !listed(&["--no-merges"], heads, &below)?.is_empty() {
+    if !listed(&["--no-merges"], heads, &below)?.is_empty() {
         kept.picks.push_str(&pick(heads, &below));
     }
     Ok(kept)
+}
+
+fn all_held(git: &Git, dir: &Path, tip: &str, heads: &[&str]) -> Result<bool, ToolError> {
+    let mut args = vec!["rev-list", "--max-count=1", tip, "--not"];
+    args.extend(heads);
+    let missing = git.ran(dir, &args)?;
+    Ok(missing.code == Some(0) && missing.stdout.trim().is_empty())
 }
 
 fn tips_fetched(git: &Git, dir: &Path, tracking: &str) -> Result<Vec<String>, ToolError> {
@@ -229,14 +236,31 @@ impl Cx<'_> {
         let (root, tree) = (shown(root), shown(&tree));
         let kept = keeping_its_own(&git, dir, &tree, &format!("{remote}/{onto}"), &heads, &lost)?;
         let on_the_remote = format!("refs/heads/{branch}");
-        let is_pushed = !git
-            .run(dir, &["ls-remote", remote, &on_the_remote])?
-            .is_empty();
-        let (push, clear_the_status) = if is_pushed {
+        let pushed = git.run(dir, &["ls-remote", remote, &on_the_remote])?;
+        let pushed = pushed.split_whitespace().next();
+        let finish = format!(
+            "git -C {root} branch -f {branch} \"$(git -C {tree} rev-parse HEAD)\" &&\ngit -C {root} worktree remove {tree}"
+        );
+        let push_over = |seen: &str| {
+            format!(
+                "git -C {tree} push --force-with-lease={on_the_remote}:{seen} {remote} HEAD:{on_the_remote} &&\n"
+            )
+        };
+        let overwritten = match pushed {
+            Some(tip) if !all_held(&git, dir, tip, &heads)? => format!(
+                "{}The branch on {remote} is at {tip}, which holds commits this unit's work does not. These commands do not pick them, and the push overwrites them. Before you run them, see what each holds and save what you need:\ngit -C {root} fetch {remote} {on_the_remote} && git -C {root} log -p {tip} --not {}\n\n",
+                if kept.left_out.is_empty() { "\n\n" } else { "" },
+                heads.join(" ")
+            ),
+            _ => String::new(),
+        };
+        let (push, clear_the_status) = if let Some(tip) = pushed {
+            let added = format!("FETCH_HEAD '^{tip}' '^{remote}/{onto}'");
             (
-                format!("git -C {tree} push --force {remote} HEAD:{on_the_remote} &&\n"),
+                push_over(tip),
                 format!(
-                    "\n\nIf its pull request shows a failed {STACK_LANDER_STATUS} status, run this too:\n(cd {root} && gh api 'repos/{{owner}}/{{repo}}/statuses/{head}' --silent -f state=success -f context={STACK_LANDER_STATUS})"
+                    "\n\nIf the push is refused because the branch moved, someone pushed to it since and nothing was overwritten. To add their commits without merges and finish, run these and requeue the unit:\ngit -C {tree} fetch {remote} &&\ngit -C {tree} fetch {remote} {on_the_remote} &&\n{{ test -z \"$(git -C {tree} rev-list --no-merges {added})\" || git -C {tree} cherry-pick --keep-redundant-commits --no-merges --topo-order {added}; }} &&\n{}{finish}\n\nIf its pull request shows a failed {STACK_LANDER_STATUS} status, run this too:\n(cd {root} && gh api 'repos/{{owner}}/{{repo}}/statuses/{head}' --silent -f state=success -f context={STACK_LANDER_STATUS})",
+                    push_over(&format!("\"$(git -C {tree} rev-parse FETCH_HEAD)\""))
                 ),
             )
         } else {
@@ -274,7 +298,7 @@ impl Cx<'_> {
         let picks = kept.picks;
         Err(Error::BringsBack {
             why: format!(
-                "{onto} was moved back, and this unit's work at {} still holds commits it dropped, so landing it would bring them back. Nothing landed. The commits:\n{}\n\nTo keep only the unit's own work, run these and requeue the unit.{fix_kept}{left_out}Merge commits are left out{carried}, so look over the result:\ngit -C {root} fetch {remote} &&\ngit -C {root} worktree add --detach {tree} {remote}/{onto} &&\n{picks}git -C {root} branch -f {branch} \"$(git -C {tree} rev-parse HEAD)\" &&\n{push}git -C {root} worktree remove {tree}\n\nTo land the dropped commits with this unit after all, run this and requeue it. It covers these commits for this unit and nothing dropped later:\ngit -C {root} push {remote} {}{clear_the_status}",
+                "{onto} was moved back, and this unit's work at {} still holds commits it dropped, so landing it would bring them back. Nothing landed. The commits:\n{}\n\nTo keep only the unit's own work, run these and requeue the unit.{fix_kept}{left_out}{overwritten}Merge commits are left out{carried}, so look over the result:\ngit -C {root} fetch {remote} &&\ngit -C {root} worktree add --detach {tree} {remote}/{onto} &&\n{picks}{push}{finish}\n\nTo land the dropped commits with this unit after all, run this and requeue it. It covers these commits for this unit and nothing dropped later:\ngit -C {root} push {remote} {}{clear_the_status}",
                 heads[0], lost.named, lost.let_through
             ),
         })
