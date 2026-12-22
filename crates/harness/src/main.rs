@@ -1,4 +1,6 @@
+mod intake;
 mod lists;
+mod lock;
 mod passing_faults;
 mod providers;
 mod worker;
@@ -8,13 +10,17 @@ use std::process::{Command, ExitCode};
 
 use wf::{
     Ask, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges, Outcome,
-    PullRequest, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit, Verdict,
+    PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit,
+    Verdict,
 };
 
+use crate::intake::{Assignment, RAW_FIELDS};
 use crate::providers::{Attempt, CodexShare};
 
 const READY: &str = "wf-ready";
 const KIND: &str = "issue";
+const GATE_STATUS: &str = "wfactory/xtask";
+const STACK_GATE_MEMORY: u64 = 8 << 30;
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
 const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with cargo xtask machines and make a separate intermediate commit of the Machine and diagram before implementation. Use the shell to explore. For focused tests, builds and Clippy, pass the listed name to start_job and its returned id to job. Let wf wait for room. Format Rust changes with cargo fmt --all before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Leave pushes, PR updates and merging to wf.";
 
@@ -46,7 +52,8 @@ fn main() -> ExitCode {
             },
         )
         .program(KIND, maintain)
-        .pull_requests(SignedDuration::from_mins(2));
+        .pull_requests(SignedDuration::from_mins(2))
+        .stack_lander(stack_gate(), GATE_STATUS);
     if let Some(share) = share {
         factory = share.register(factory);
     }
@@ -89,8 +96,6 @@ fn cargo_jobs() -> Vec<Run> {
 }
 
 fn assignment(gh: &Gh, root: &Path, at: &IssueRef) -> Result<String, String> {
-    let fields = "number,title,body,state,url,labels,comments,parent,subIssues,blockedBy,blocking";
-    let compact = r#".labels |= map(.name) | .comments |= map({author:.author.login,body,url})"#;
     gh.run(
         root,
         &[
@@ -100,12 +105,12 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef) -> Result<String, String> {
             "--repo",
             &at.repo,
             "--json",
-            fields,
-            "--jq",
-            compact,
+            RAW_FIELDS,
         ],
     )
-    .map_err(|error| format!("Cannot gather {} for the session: {error}", at.key()))
+    .map_err(|error| error.to_string())
+    .and_then(|answer| Assignment::from_raw(&answer)?.to_json())
+    .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
 }
 
 fn github_repo(origin: &str) -> Option<&str> {
@@ -136,6 +141,7 @@ const QUEUE: IssueQueue = IssueQueue {
             .ok_or_else(|| "Set origin to this checkout's GitHub SSH or HTTPS URL".to_owned())
     },
     prerequisites: None,
+    holds: None,
 };
 
 fn post_status(repo: &str) -> RunCheck {
@@ -174,7 +180,7 @@ fn pull_request(
     Ok(PullRequest {
         title,
         body: report,
-        merges: Merges::Factory,
+        merges: Merges::StackLander,
         method: MergeMethod::Merge,
         fix: ask(
             "Address the PR feedback and failing checks. Preserve the separate machine commit.",
@@ -182,10 +188,14 @@ fn pull_request(
         ),
         gate: vec![Check::Run(check()), Check::Run(post_status(repo))],
         rounds: 3,
-        base_moved: wf::BaseMoved::Rechecks { times: 5 },
+        base_moved: wf::BaseMoved::MergesAsChecked,
         conflict_rounds: wf::CONFLICT_ROUNDS,
-        resolvers: vec![lists::resolver()?],
+        resolvers: resolvers()?,
     })
+}
+
+fn resolvers() -> Result<Vec<Resolver>, Stop> {
+    Ok(vec![lists::resolver()?, lock::resolver()?])
 }
 
 fn ask(prompt: &str, issue: &Gathered) -> Ask {
@@ -203,6 +213,17 @@ fn ask(prompt: &str, issue: &Gathered) -> Ask {
         worker: None,
         continues: None,
         silent_after: None,
+    }
+}
+
+fn stack_gate() -> RunCheck {
+    RunCheck {
+        command: ["cargo", "--locked", "xtask", "check"]
+            .map(String::from)
+            .into(),
+        memory_max: Some(STACK_GATE_MEMORY),
+        memory_needed: Some(STACK_GATE_MEMORY),
+        ..check()
     }
 }
 
@@ -344,45 +365,6 @@ mod tests {
             !QUEUE.admits(&issue),
             "Require wf-ready before claiming public issues"
         );
-        Ok(())
-    }
-
-    #[test]
-    fn the_assignment_uses_the_claimed_repo_and_includes_the_discussion() -> wf::anyhow::Result<()>
-    {
-        let dir = tempfile::tempdir()?;
-        let gh = Gh {
-            program: "/bin/echo".into(),
-            ..Gh::default()
-        };
-        let at = IssueRef {
-            repo: "fork/repo".into(),
-            number: 42,
-        };
-        let args = assignment(&gh, dir.path(), &at).map_err(wf::anyhow::Error::msg)?;
-        assert!(args.starts_with("issue view 42 --repo fork/repo --json "));
-        for field in [
-            "number",
-            "title",
-            "body",
-            "state",
-            "url",
-            "labels",
-            "comments",
-            "parent",
-            "subIssues",
-            "blockedBy",
-            "blocking",
-        ] {
-            assert!(
-                args.split_whitespace()
-                    .nth(6)
-                    .unwrap_or_default()
-                    .split(',')
-                    .any(|f| f == field),
-                "Include {field} in the gathered issue so sessions need no second lookup"
-            );
-        }
         Ok(())
     }
 
@@ -543,17 +525,28 @@ mod tests {
         assert!(initial.may_start.iter().any(|job| job.name == "build"));
         assert_eq!(
             pr.merges,
-            Merges::Factory,
-            "Let wf merge passing issue PRs without waiting for an owner merge"
+            Merges::StackLander,
+            "Let the stack lander land passing issue PRs: a unit that merges its own is rechecked alone after every other landing"
         );
         assert_eq!(pr.method, MergeMethod::Merge);
         assert_eq!(pr.rounds, 3);
         assert_eq!(pr.conflict_rounds, wf::CONFLICT_ROUNDS);
-        assert!(
-            matches!(pr.base_moved, wf::BaseMoved::Rechecks { times } if times > 0),
-            "Set base_moved to Rechecks so two PRs that each pass cannot merge into a broken main"
-        );
         assert_eq!(check().command, ["cargo", "xtask", "check"]);
+        let stacked = stack_gate();
+        assert_eq!(
+            stacked.command,
+            ["cargo", "--locked", "xtask", "check"],
+            "Gate a stack with the check every pull request passed, spelled apart from it: wf sizes a job by its command's earlier runs, and an uncapped one fills 13 GiB with files the kernel could drop"
+        );
+        assert_eq!(
+            (stacked.memory_max, stacked.memory_needed),
+            (Some(STACK_GATE_MEMORY), Some(STACK_GATE_MEMORY)),
+            "Name the stack gate's memory, or it starts whether or not the machine has room"
+        );
+        assert!(
+            post_status(&at.repo).command[2].contains(&format!(" -f context={GATE_STATUS} ")),
+            "Post the status the stack lander looks for, or it lands nothing"
+        );
         assert_eq!(
             pr.gate,
             [Check::Run(check()), Check::Run(post_status(&at.repo))],

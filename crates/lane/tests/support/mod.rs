@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod fake_gh;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -138,6 +140,16 @@ impl SessionPlan {
         SessionPlan {
             writes: vec![(file.to_owned(), content.to_owned())],
             submits: vec![(Submitted::Done, format!("wrote {file}"))],
+            then: vec![exited(0)],
+            ..SessionPlan::default()
+        }
+    }
+
+    pub fn commits_nothing() -> SessionPlan {
+        let commit = ["commit", "-q", "--allow-empty", "-m", "nothing changed"];
+        SessionPlan {
+            git_first: vec![commit.map(String::from).to_vec()],
+            submits: vec![(Submitted::Done, String::from("changed nothing"))],
             then: vec![exited(0)],
             ..SessionPlan::default()
         }
@@ -1021,14 +1033,51 @@ pub fn captured<T>(work: impl FnOnce() -> T) -> (T, Capture) {
     (value, capture)
 }
 
-pub fn captured_by<T>(capture: &Capture, work: impl FnOnce() -> T) -> T {
-    use tracing_subscriber::layer::SubscriberExt;
-    static EVERY_CALLSITE_STAYS_INTERESTING: std::sync::Once = std::sync::Once::new();
-    EVERY_CALLSITE_STAYS_INTERESTING.call_once(|| {
+fn keep_every_callsite_interesting() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
         let _ = tracing::subscriber::set_global_default(tracing_subscriber::Registry::default());
     });
+}
+
+pub fn captured_by<T>(capture: &Capture, work: impl FnOnce() -> T) -> T {
+    use tracing_subscriber::layer::SubscriberExt;
+    keep_every_callsite_interesting();
     let subscriber = tracing_subscriber::Registry::default().with(capture.clone());
     tracing::subscriber::with_default(subscriber, work)
+}
+
+pub struct KilledAfter<F>(pub F);
+
+impl<S, F> Layer<S> for KilledAfter<F>
+where
+    S: tracing::Subscriber,
+    F: Fn(&str) -> bool + Send + Sync + 'static,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+        if !matches!(event.metadata().name(), "git.run" | "gh.run") {
+            return;
+        }
+        let mut fields = Fields::new();
+        event.record(&mut FieldVisitor(&mut fields));
+        if (self.0)(&fields["args"]) {
+            std::panic::panic_any(CRASH);
+        }
+    }
+}
+
+pub fn killed_after(
+    command: impl Fn(&str) -> bool + Send + Sync + 'static,
+    work: impl FnOnce(),
+) -> bool {
+    use tracing_subscriber::layer::SubscriberExt;
+    quiet_crashes();
+    let subscriber = tracing_subscriber::Registry::default().with(KilledAfter(command));
+    keep_every_callsite_interesting();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        tracing::subscriber::with_default(subscriber, work)
+    }))
+    .is_err()
 }
 
 pub fn landing_checks() -> Vec<Check> {

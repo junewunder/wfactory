@@ -74,6 +74,11 @@ fn up_opens_one_run_and_on_an_open_run_changes_it_in_place() {
         changed.run.stops_claiming(1, at(60)),
         Some(StopsClaiming::StopTime)
     );
+    assert_eq!(
+        changed.run.stops_claiming(4, at(60)),
+        Some(StopsClaiming::LaneRemoved),
+        "a removed lane does not stay through the grace period to finish waits"
+    );
 }
 
 #[test]
