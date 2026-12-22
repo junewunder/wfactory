@@ -62,6 +62,10 @@ pub enum Fate {
         step: u32,
         why: String,
     },
+    Diverges {
+        step: u32,
+        why: String,
+    },
     CannotTell {
         step: u32,
         step_kind: String,
@@ -80,8 +84,15 @@ impl Fate {
         matches!(self, Fate::HandedBack { .. })
     }
 
+    pub fn diverges(&self) -> bool {
+        matches!(self, Fate::Diverges { .. })
+    }
+
     pub fn holds_up_a_move(&self) -> bool {
-        matches!(self, Fate::HandedBack { .. } | Fate::CannotTell { .. })
+        matches!(
+            self,
+            Fate::HandedBack { .. } | Fate::Diverges { .. } | Fate::CannotTell { .. }
+        )
     }
 }
 
@@ -163,11 +174,12 @@ fn preview_one(setup: &mut Setup<'_>, programs: &Programs, unit: Unit) -> Result
         Some(program) => {
             let mut cx = Cx::previewing(setup, &claim);
             let ended = catch_unwind(AssertUnwindSafe(|| program(&mut cx, &claim.unit)));
-            fate_reached(&cx).unwrap_or_else(|| match ended {
+            let stopped = ended.as_ref().ok().and_then(|ended| ended.as_ref().err());
+            fate_reached(&cx, stopped).unwrap_or_else(|| match &ended {
                 Err(_) => Fate::Stops {
                     why: String::from(PREVIEW_PANICKED),
                 },
-                Ok(ended) => fate_of_end(ended.err().as_ref()),
+                Ok(_) => fate_of_end(stopped),
             })
         }
     };
@@ -246,11 +258,17 @@ fn previewed(
     })
 }
 
-pub(crate) fn fate_reached(cx: &Cx<'_>) -> Option<Fate> {
+pub(crate) fn fate_reached(cx: &Cx<'_>, stopped: Option<&Stop>) -> Option<Fate> {
     if let Some(back) = &cx.handed_back {
         return Some(Fate::HandedBack {
             step: back.seq(),
             why: back.stop().to_string(),
+        });
+    }
+    if let Some(stop @ Stop::Diverged { seq, .. }) = stopped {
+        return Some(Fate::Diverges {
+            step: *seq,
+            why: stop.to_string(),
         });
     }
     if let Some(step) = cx.kept_begun_input {

@@ -1,0 +1,400 @@
+use std::path::Path;
+
+use clap::Parser;
+use jiff::{SignedDuration, Timestamp};
+use lane::{Cx, Outcome, Stop};
+use os::{Call, Scripted};
+use tracker::{Runs, Tracker, Unit};
+
+use super::tests::Sleeps;
+use super::{Factory, open_store};
+use crate::cli::{FactoryCli, FactoryCommand};
+use crate::output::Render;
+use crate::up::Upped;
+
+const MODEL: &str = "TOY_MODEL";
+
+fn now() -> Timestamp {
+    Timestamp::from_second(1_800_000_000).unwrap()
+}
+
+fn makes_a_tree(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
+    cx.workspace()?;
+    Ok(Outcome::Finished {
+        note: String::from("made"),
+    })
+}
+
+fn plain() -> Factory {
+    Factory::new("toy").program("unit", makes_a_tree)
+}
+
+fn with_model(model: &str) -> Factory {
+    plain().env(MODEL, model)
+}
+
+enum Said {
+    Opened(String),
+    Previewed(String),
+    HeldUp(String),
+    Refused(String),
+}
+
+struct World {
+    dir: tempfile::TempDir,
+    os: Scripted,
+}
+
+impl World {
+    fn with_a_run_on_this_build() -> World {
+        let world = World {
+            dir: tempfile::tempdir().unwrap(),
+            os: Scripted::new(),
+        };
+        let opened = world.up(&with_model("one"), &["--lanes", "1"]);
+        assert!(matches!(opened, Said::Opened(_)));
+        let mut store = world.store();
+        let mut runs = Runs::new(&mut store);
+        let run = runs.open_run().unwrap().unwrap();
+        let build = os::Build::running().unwrap();
+        runs.move_to_build(&run, &build, now).unwrap();
+        runs.leave_down(run.id, 1, "died twice", now).unwrap();
+        world
+    }
+
+    fn store(&self) -> store::Store {
+        open_store(&self.dir.path().join("state"), now()).unwrap()
+    }
+
+    fn run(&self) -> tracker::Run {
+        Runs::new(&mut self.store()).open_run().unwrap().unwrap()
+    }
+
+    fn claims_a_unit_whose_first_step_was(&self, kind: &str) {
+        let mut store = self.store();
+        let mut tracker = Tracker::new(&mut store);
+        tracker.add("say hello", "", "unit", now()).unwrap();
+        let ttl = SignedDuration::from_mins(5);
+        let claim = tracker.claim("lane-1", ttl, now()).unwrap().unwrap();
+        store
+            .sql()
+            .unwrap()
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build)
+                 VALUES (?1, ?2, 0, ?3, '{}', ?4, ?5)",
+                rusqlite::params![
+                    claim.unit.id.0,
+                    claim.attempt,
+                    kind,
+                    now().as_millisecond(),
+                    os::Build::running().unwrap().hex()
+                ],
+            )
+            .unwrap();
+    }
+
+    fn finishes_the_unit(&self, now: Timestamp) {
+        Tracker::new(&mut self.store())
+            .finish(tracker::UnitId(1), 1, "", now)
+            .unwrap();
+    }
+
+    fn can_no_longer_be_copied(&self) {
+        let store = self.store();
+        let sql = store.sql().unwrap();
+        sql.execute_batch(
+            "CREATE TABLE spare (id INTEGER PRIMARY KEY);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_schema SET rootpage =
+               (SELECT rootpage FROM sqlite_schema WHERE name = 'run_one_open')
+             WHERE name = 'spare';
+             PRAGMA writable_schema = OFF;",
+        )
+        .unwrap();
+    }
+
+    fn up(&self, factory: &Factory, words: &[&str]) -> Said {
+        self.up_sleeping(factory, words, &|_| panic!("up waited unasked"))
+    }
+
+    fn up_sleeping(&self, factory: &Factory, words: &[&str], on_sleep: &dyn Fn(Timestamp)) -> Said {
+        let cli = FactoryCli::try_parse_from(["toy", "up"].iter().chain(words)).unwrap();
+        let FactoryCommand::Up(args) = cli.command else {
+            panic!("up parses as up");
+        };
+        let upped = factory.up_on(
+            &self.os,
+            (self.dir.path(), Path::new("/bin/toy")),
+            &args,
+            &tracker::Acting::default(),
+            &self.dir.path().join("state"),
+            &Sleeps {
+                now: std::cell::Cell::new(now()),
+                on_sleep,
+            },
+        );
+        match upped {
+            Ok(Upped::Opened(line)) => Said::Opened(line.human()),
+            Ok(Upped::Previewed(line)) => Said::Previewed(line.human()),
+            Ok(Upped::HeldUp(line)) => Said::HeldUp(line.human()),
+            Err(error) => Said::Refused(format!("{error:#}")),
+        }
+    }
+
+    fn service_calls(&self) -> Vec<Call> {
+        self.os
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, Call::InstallService(_) | Call::StartService { .. }))
+            .collect()
+    }
+
+    fn unchanged_by(&self, up: impl FnOnce() -> Said) -> Said {
+        let before = (self.run(), self.service_calls());
+        let said = up();
+        assert_eq!((self.run(), self.service_calls()), before);
+        said
+    }
+
+    fn last_restarted(&self) -> bool {
+        match self.service_calls().last() {
+            Some(Call::StartService { restart, .. }) => *restart,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn up_without_a_setting_the_open_run_has_changes_nothing_and_names_it_and_with_it_brings_a_lane_back()
+ {
+    let world = World::with_a_run_on_this_build();
+    for (factory, now) in [(plain(), "unset now"), (with_model("two"), "\"two\" now")] {
+        let said = world.unchanged_by(|| world.up(&factory, &["--hand-back"]));
+        let Said::Refused(why) = said else {
+            panic!("up changed a setting nobody named");
+        };
+        for part in [
+            &format!("TOY_MODEL: \"one\" in the run, {now}"),
+            "env TOY_MODEL=one toy up",
+            "--change-setting TOY_MODEL",
+        ] {
+            assert!(why.contains(part), "{part} in {why}");
+        }
+    }
+    assert!(world.run().left_down.contains_key(&1));
+    assert!(matches!(world.up(&with_model("one"), &[]), Said::Opened(_)));
+    assert!(world.run().left_down.is_empty());
+    assert!(!world.last_restarted());
+}
+
+#[test]
+fn a_setting_named_to_change_goes_and_the_next_up_without_it_is_no_change() {
+    let world = World::with_a_run_on_this_build();
+    let other = ["--change-setting", "TOY_OTHER"];
+    assert!(matches!(
+        world.unchanged_by(|| world.up(&plain(), &other)),
+        Said::Refused(_)
+    ));
+    let Said::Opened(said) = world.up(&plain(), &["--change-setting", MODEL]) else {
+        panic!("a change named goes through");
+    };
+    assert!(
+        said.contains("TOY_MODEL: \"one\" in the run, unset now"),
+        "{said}"
+    );
+    assert!(world.last_restarted());
+    assert!(matches!(world.up(&plain(), &[]), Said::Opened(_)));
+    assert!(!world.last_restarted());
+}
+
+#[test]
+fn a_change_that_diverges_a_unit_on_the_same_build_is_held_up_until_told_to_hand_back() {
+    let world = World::with_a_run_on_this_build();
+    world.claims_a_unit_whose_first_step_was("writer");
+    let named = ["--change-setting", MODEL];
+    let added = with_model("one").env("TOY_NEW", "x");
+    for (factory, words) in [(plain(), &named[..]), (added, &[])] {
+        let Said::HeldUp(said) = world.unchanged_by(|| world.up(&factory, words)) else {
+            panic!("a unit that diverges holds up the change");
+        };
+        assert!(said.contains("diverges at step 0"), "{said}");
+    }
+    assert!(matches!(
+        world.up(&plain(), &["--change-setting", MODEL, "--hand-back"]),
+        Said::Opened(_)
+    ));
+}
+
+#[test]
+fn up_when_quiet_waits_for_a_unit_a_changed_setting_would_make_diverge() {
+    let world = World::with_a_run_on_this_build();
+    world.claims_a_unit_whose_first_step_was("writer");
+    let added = with_model("one").env("TOY_NEW", "x");
+    let sleeps = std::cell::Cell::new(0);
+    let said = world.up_sleeping(&added, &["--when-quiet", "2h"], &|now| {
+        sleeps.set(sleeps.get() + 1);
+        if sleeps.get() == 2 {
+            world.finishes_the_unit(now);
+        }
+    });
+    let Said::Opened(said) = said else {
+        panic!("the change goes through once the unit is out of the way");
+    };
+    assert!(said.contains("TOY_NEW: unset in the run"), "{said}");
+    assert_eq!(sleeps.get(), 2);
+}
+
+#[test]
+fn up_when_quiet_refuses_to_take_back_a_setting_another_up_changed_while_it_waited() {
+    let world = World::with_a_run_on_this_build();
+    world.claims_a_unit_whose_first_step_was("writer");
+    let added = with_model("one").env("TOY_NEW", "x");
+    let said = world.up_sleeping(&added, &["--when-quiet", "2h"], &|now| {
+        let named = ["--change-setting", MODEL, "--hand-back"];
+        assert!(matches!(
+            world.up(&with_model("two"), &named),
+            Said::Opened(_)
+        ));
+        world.finishes_the_unit(now);
+    });
+    let Said::Refused(why) = said else {
+        panic!("up took back a setting nobody named");
+    };
+    assert!(
+        why.contains("TOY_MODEL: \"two\" in the run, \"one\" now"),
+        "{why}"
+    );
+}
+
+#[test]
+fn up_when_quiet_refuses_a_setting_nobody_named_before_it_waits() {
+    let world = World::with_a_run_on_this_build();
+    world.claims_a_unit_whose_first_step_was("writer");
+    let said = world.unchanged_by(|| world.up(&plain(), &["--when-quiet", "2h"]));
+    let Said::Refused(why) = said else {
+        panic!("up changed a setting nobody named");
+    };
+    assert!(why.contains("--change-setting TOY_MODEL"), "{why}");
+}
+
+#[test]
+fn a_dry_run_lists_the_settings_that_would_change_and_how_to_keep_them() {
+    let world = World::with_a_run_on_this_build();
+    let preview = |factory: &Factory, words: &[&str]| {
+        let words = [&["--dry-run"], words].concat();
+        match world.unchanged_by(|| world.up(factory, &words)) {
+            Said::Previewed(said) => said,
+            _ => panic!("a dry run previews"),
+        }
+    };
+    let gone = "TOY_MODEL: \"one\" in the run, unset now";
+    let bare = preview(&plain(), &[]);
+    assert!(
+        bare.contains(gone) && bare.contains("env TOY_MODEL=one toy up"),
+        "{bare}"
+    );
+    let named = preview(&plain(), &["--change-setting", MODEL]);
+    assert!(
+        named.contains(gone) && !named.contains("up refuses"),
+        "{named}"
+    );
+    let same = preview(&with_model("one"), &[]);
+    assert!(!same.contains(MODEL), "{same}");
+}
+
+#[test]
+fn path_and_home_are_no_settings_and_a_secret_is_named_without_its_value() {
+    let env = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    };
+    let changes = crate::up::setting_changes(
+        &env(&[("PATH", "/a"), ("HOME", "/b"), ("GH_TOKEN", "made-up-1")]),
+        &env(&[("PATH", "/c"), ("GH_TOKEN", "made-up-2")]),
+    );
+    let names: Vec<&str> = changes.iter().map(|change| change.name.as_str()).collect();
+    assert_eq!(names, ["GH_TOKEN"]);
+    let keeper = os::JobName::new("wf-keeper-1").unwrap();
+    let how = |changes: &[_]| crate::up::how_to_settle("toy", &keeper, changes);
+    let refused = crate::up::settings_refused(&changes, &how(&changes));
+    for absent in ["made-up", "GH_TOKEN=", "env "] {
+        assert!(!refused.contains(absent), "{absent} in {refused}");
+    }
+    for part in [
+        "set GH_TOKEN before toy up, to the value the run was started with",
+        "systemctl --user cat wf-keeper-1.service",
+        "--change-setting GH_TOKEN",
+    ] {
+        assert!(refused.contains(part), "{part} in {refused}");
+    }
+
+    let both = how(&crate::up::setting_changes(
+        &env(&[("GH_TOKEN", "made-up-1"), (MODEL, "one")]),
+        &env(&[]),
+    ));
+    for part in [
+        "as in: env TOY_MODEL=one toy up\n",
+        "That command leaves out GH_TOKEN: set that too",
+    ] {
+        assert!(both.contains(part), "{part} in {both}");
+    }
+    assert!(!both.contains("GH_TOKEN="), "{both}");
+}
+
+#[test]
+fn a_state_that_cannot_be_copied_still_guards_the_settings_and_hand_back_goes_on_without_the_preview()
+ {
+    let world = World::with_a_run_on_this_build();
+    world.can_no_longer_be_copied();
+    let refused =
+        |factory: &Factory, words: &[&str]| match world.unchanged_by(|| world.up(factory, words)) {
+            Said::Refused(why) => why,
+            _ => panic!("up went on"),
+        };
+    let unsettled = refused(&plain(), &["--hand-back"]);
+    assert!(
+        unsettled.contains("env TOY_MODEL=one toy up"),
+        "{unsettled}"
+    );
+    for words in [&[][..], &["--when-quiet", "8h"]] {
+        let unknown = refused(&with_model("one"), words);
+        assert!(unknown.contains(crate::up::PREVIEW_FAILED), "{unknown}");
+        assert!(
+            unknown.contains("cannot read a copy of the state"),
+            "{unknown}"
+        );
+    }
+    let Said::Opened(said) = world.up(&plain(), &["--change-setting", MODEL, "--hand-back"]) else {
+        panic!("--hand-back goes on without knowing");
+    };
+    assert!(
+        said.contains("TOY_MODEL: \"one\" in the run, unset now"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_store_from_before_runs_were_kept_has_no_open_run_and_an_older_open_run_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = uuid::Uuid::from_u128(7);
+    let keeper = |last: &str, sql: &str| {
+        let state = dir.path().join(last);
+        std::fs::create_dir(&state).unwrap();
+        let path = state.join(crate::commands::DATABASE_FILE);
+        store::create_as_of(&path, id, last).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+        crate::up::open_runs_keeper(&state).unwrap()
+    };
+    assert_eq!(keeper("schedule", ""), None);
+    let found = keeper(
+        "runs",
+        "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (1, 1, 1, 0)",
+    );
+    let current = store::Store::open(&dir.path().join("current.db"), id).unwrap();
+    assert_eq!(found, Some(crate::up::keeper_name(&current).unwrap()));
+}

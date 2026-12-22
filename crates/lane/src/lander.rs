@@ -136,7 +136,8 @@ impl Desk<'_, '_> {
         };
         let ended = work(&mut cx);
         if let Some(preview) = &mut self.preview {
-            preview.saw(fate_reached(&cx).unwrap_or_else(|| fate_of_end(ended.as_ref().err())));
+            let stopped = ended.as_ref().err();
+            preview.saw(fate_reached(&cx, stopped).unwrap_or_else(|| fate_of_end(stopped)));
         }
         match (cx.handed_back.take(), cx.sessions_used_up) {
             (Some(back), _) => Err(back.stop()),

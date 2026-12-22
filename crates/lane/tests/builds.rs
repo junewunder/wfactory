@@ -702,6 +702,34 @@ fn a_preview_says_a_landing_is_put_back_as_the_lander_then_does_and_it_holds_up_
 }
 
 #[test]
+fn a_preview_on_the_build_that_began_a_landing_says_it_diverges_as_the_lander_then_does() {
+    let harness = Harness::new();
+    let claim = hand_off_then_crash_while_landing(&harness);
+    let seq = ask_otherwise_at_the_landing_workspace(&harness, &claim);
+    let preview = preview_of_the_landing(&harness, first_build(), lane::serial);
+    let lane::Fate::Diverges { step, why } = &preview.fate else {
+        panic!("{preview:?}");
+    };
+    assert_eq!(i64::from(*step), seq);
+    assert!(!preview.holds_up_a_move());
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let of = lane::LanderOf::Branch;
+    let settled = lane::land_queue(&mut setup, lane::serial, &of, Mode::Once).unwrap();
+    assert_eq!(settled[0].outcome_name(), "put_back");
+    let Err(stop @ Stop::Diverged { .. }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(&stop.to_string(), why);
+    drop(setup);
+    let put_backs: i64 = harness
+        .sql()
+        .query_row("SELECT put_backs FROM candidate", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(put_backs, 1, "a landing that diverges is put back, counted");
+}
+
+#[test]
 fn a_landing_put_back_after_its_lander_began_a_session_holds_up_a_move() {
     a_landing_put_back_after_it_began_holds_up_a_move("session");
 }

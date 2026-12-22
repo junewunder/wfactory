@@ -207,6 +207,30 @@ fn a_preview_on_a_build_that_asks_another_step_says_the_unit_is_handed_back_as_t
 }
 
 #[test]
+fn a_preview_on_the_build_that_began_the_steps_says_a_unit_asked_another_step_diverges() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    crash_while_the_session_runs(&harness, &claim);
+    let preview = the_one(preview_on(
+        &harness,
+        first_build(),
+        fix_with_another_first_step,
+    ));
+    let Fate::Diverges { step: 1, why } = &preview.fate else {
+        panic!("{preview:?}");
+    };
+    assert!(why.contains(NOTES), "{why}");
+    assert!(preview.fate.holds_up_a_move() && !preview.fate.hands_back());
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let settled = lane::run(&mut setup, fix_with_another_first_step, &claim);
+    let Err(stop @ Stop::Diverged { seq: 1, .. }) = &settled.ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(&stop.to_string(), why);
+}
+
+#[test]
 fn a_program_that_swallows_where_the_preview_stops_still_does_no_step_after_it() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");

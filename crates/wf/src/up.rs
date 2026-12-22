@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use anyhow::Context;
 use jiff::civil::{DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -153,7 +154,11 @@ pub fn warn_about_older_wf() {
 }
 
 pub fn keeper_name(store: &Store) -> Result<JobName, os::BadName> {
-    let prefix = jobs::name_prefix(&store.id().to_string());
+    keeper_of(store.id())
+}
+
+fn keeper_of(store: uuid::Uuid) -> Result<JobName, os::BadName> {
+    let prefix = jobs::name_prefix(&store.to_string());
     let tail = prefix
         .strip_prefix("wf-")
         .unwrap_or(&prefix)
@@ -198,6 +203,146 @@ impl KeeperService<'_> {
     }
 }
 
+pub const NOT_SETTINGS: [&str; 3] = ["PATH", "HOME", SERVICE_DIR_ENV];
+const HIDDEN: &str = "(hidden)";
+const SECRET_ENDINGS: [&str; 4] = ["TOKEN", "KEY", "SECRET", "PASSWORD"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SettingChange {
+    pub name: String,
+    pub was: Option<String>,
+    pub now: Option<String>,
+    pub hidden: bool,
+}
+
+pub fn setting_changes(
+    was: &BTreeMap<String, String>,
+    now: &BTreeMap<String, String>,
+) -> Vec<SettingChange> {
+    let names: BTreeSet<&String> = was.keys().chain(now.keys()).collect();
+    names
+        .into_iter()
+        .filter(|name| !NOT_SETTINGS.contains(&name.as_str()) && was.get(*name) != now.get(*name))
+        .map(|name| {
+            let hidden = SECRET_ENDINGS.iter().any(|ending| name.ends_with(ending));
+            let shown = |value: &String| {
+                if hidden {
+                    HIDDEN.to_owned()
+                } else {
+                    value.clone()
+                }
+            };
+            SettingChange {
+                name: name.clone(),
+                was: was.get(name).map(shown),
+                now: now.get(name).map(shown),
+                hidden,
+            }
+        })
+        .collect()
+}
+
+fn setting_lines(changes: &[SettingChange]) -> String {
+    let shown = |value: &Option<String>, hidden: bool| match value {
+        Some(value) if hidden => value.clone(),
+        Some(value) => format!("{value:?}"),
+        None => String::from("unset"),
+    };
+    changes
+        .iter()
+        .map(|change| {
+            format!(
+                "\n  {}: {} in the run, {} now",
+                change.name,
+                shown(&change.was, change.hidden),
+                shown(&change.now, change.hidden)
+            )
+        })
+        .collect()
+}
+
+pub fn unnamed_changes(changes: &[SettingChange], named: &[String]) -> Vec<SettingChange> {
+    changes
+        .iter()
+        .filter(|change| change.was.is_some() && !named.contains(&change.name))
+        .cloned()
+        .collect()
+}
+
+pub fn how_to_settle(factory: &str, keeper: &JobName, unnamed: &[SettingChange]) -> String {
+    let (hidden, printed): (Vec<_>, Vec<_>) = unnamed.iter().partition(|setting| setting.hidden);
+    let mut lines = Vec::new();
+    if !printed.is_empty() {
+        let mut keep = vec![String::from("env")];
+        keep.extend(printed.iter().map(|setting| {
+            let was = setting.was.as_deref().unwrap_or_default();
+            format!("{}={was}", setting.name)
+        }));
+        keep.extend([factory.to_owned(), String::from("up")]);
+        lines.push(format!(
+            "To keep what the run has, run up with it set, as in: {}",
+            lane::shell_join(&keep)
+        ));
+    }
+    if !hidden.is_empty() {
+        let names = hidden
+            .iter()
+            .map(|setting| setting.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let start = if printed.is_empty() {
+            format!("To keep what the run has, set {names} before {factory} up")
+        } else {
+            format!("That command leaves out {names}: set that too")
+        };
+        lines.push(format!(
+            "{start}, to the value the run was started with. It is not printed here; the keeper's service file holds it, and systemctl --user cat {} prints that file with every value in it",
+            keeper.systemd_unit()
+        ));
+    }
+    let change: Vec<String> = unnamed
+        .iter()
+        .flat_map(|setting| [String::from("--change-setting"), setting.name.clone()])
+        .collect();
+    lines.push(format!(
+        "To change it on purpose, or when the factory's own code now sets it otherwise, add: {}",
+        lane::shell_join(&change)
+    ));
+    lines.join("\n")
+}
+
+pub fn settings_refused(unnamed: &[SettingChange], how_to_settle: &str) -> String {
+    format!(
+        "up changed nothing: the open run has settings that this up would change:{}\n{how_to_settle}",
+        setting_lines(unnamed)
+    )
+}
+
+pub fn open_runs_keeper(state_dir: &Path) -> anyhow::Result<Option<JobName>> {
+    let live = state_dir.join(crate::commands::DATABASE_FILE);
+    if !live.exists() {
+        return Ok(None);
+    }
+    let store = Store::id_while_a_run_is_open(&live).with_context(|| {
+        format!(
+            "up changed nothing: it could not read from {} whether a run is open",
+            live.display()
+        )
+    })?;
+    Ok(store.map(keeper_of).transpose()?)
+}
+
+pub fn changes_to_the_keepers(
+    os: &dyn Os,
+    keeper: &JobName,
+    now: &BTreeMap<String, String>,
+) -> anyhow::Result<Vec<SettingChange>> {
+    let was = os
+        .service_env(keeper)
+        .context("up changed nothing: it could not read the settings the open run has")?;
+    Ok(was.map_or_else(Vec::new, |was| setting_changes(&was, now)))
+}
+
 pub fn systemd() -> os::Systemd {
     match std::env::var_os(SERVICE_DIR_ENV) {
         Some(dir) => os::Systemd::new().with_runtime_systemd_unit_dir(PathBuf::from(dir)),
@@ -237,6 +382,7 @@ pub struct UpLine {
     pub moves: bool,
     pub unit_scopes: Vec<String>,
     pub no_stack_lander: bool,
+    pub settings: Vec<SettingChange>,
     pub in_flight: Vec<Preview>,
     #[serde(skip)]
     pub now: Timestamp,
@@ -249,7 +395,11 @@ pub struct InFlightLine {
     pub build: os::Build,
     pub run_build: Option<os::Build>,
     pub moves: bool,
+    pub settings: Vec<SettingChange>,
+    #[serde(skip)]
+    pub how_to_settle: Option<String>,
     pub hands_back: usize,
+    pub diverges: usize,
     pub cannot_tell: usize,
     pub in_flight: Vec<Preview>,
     pub lingering: Lingering,
@@ -257,9 +407,24 @@ pub struct InFlightLine {
     pub now: Timestamp,
 }
 
+#[derive(Default)]
 pub struct InFlight {
     pub run: Option<Run>,
+    pub settings: Vec<SettingChange>,
     pub units: Vec<Preview>,
+}
+
+impl InFlightLine {
+    pub fn held_up(&self) -> usize {
+        self.hands_back + self.diverges + self.cannot_tell
+    }
+
+    pub fn telling_how_to_settle(self, how_to_settle: Option<String>) -> InFlightLine {
+        InFlightLine {
+            how_to_settle,
+            ..self
+        }
+    }
 }
 
 impl InFlight {
@@ -267,14 +432,17 @@ impl InFlight {
         !self.run.as_ref().is_some_and(|run| run.on_build(build))
     }
 
-    pub fn held_up(&self, build: &os::Build) -> bool {
-        self.moves(build) && self.holds_up() > 0
-    }
-
     pub fn hands_back(&self) -> usize {
         self.units
             .iter()
             .filter(|unit| unit.holds_up_a_move() && unit.fate.hands_back())
+            .count()
+    }
+
+    pub fn diverges(&self) -> usize {
+        self.units
+            .iter()
+            .filter(|unit| unit.holds_up_a_move() && unit.fate.diverges())
             .count()
     }
 
@@ -289,12 +457,15 @@ impl InFlight {
         InFlightLine {
             moves: self.moves(&build),
             hands_back: self.hands_back(),
-            cannot_tell: self.holds_up() - self.hands_back(),
+            diverges: self.diverges(),
+            cannot_tell: self.holds_up() - self.hands_back() - self.diverges(),
+            how_to_settle: None,
             run_build: self
                 .run
                 .as_ref()
                 .and_then(|run| run.build.as_ref().map(|run| run.build.clone())),
             build,
+            settings: self.settings,
             in_flight: self.units,
             lingering,
             now,
@@ -307,7 +478,6 @@ pub const LOOKS_FOR_QUIET_EVERY: SignedDuration = SignedDuration::from_secs(30);
 pub fn when_quiet(
     (mut seen, mut looked_at): (InFlight, Timestamp),
     look: &dyn Fn() -> anyhow::Result<InFlight>,
-    build: &os::Build,
     give_up_at: Timestamp,
     clock: &dyn lane::Clock,
 ) -> anyhow::Result<(InFlight, tracker::Waited)> {
@@ -318,7 +488,7 @@ pub fn when_quiet(
         let now = clock.now();
         let left = give_up_at.duration_since(now);
         if waited.stopped(seen.run.as_ref(), now).is_some()
-            || !seen.held_up(build)
+            || seen.holds_up() == 0
             || left <= SignedDuration::ZERO
         {
             return Ok((seen, waited));
@@ -369,12 +539,12 @@ pub enum Upped {
 pub fn hand_back_refused(held_up: usize, waited: bool) -> String {
     let (moved, wait) = if waited {
         (
-            "up gave up waiting for a quiet moment and moved nothing",
+            "up gave up waiting for a quiet moment and changed nothing",
             "wait longer with --when-quiet",
         )
     } else {
         (
-            "up moved nothing",
+            "up changed nothing",
             "have up wait for them with --when-quiet 2h",
         )
     };
@@ -383,7 +553,7 @@ pub fn hand_back_refused(held_up: usize, waited: bool) -> String {
         n => format!("{n} units in flight"),
     };
     format!(
-        "{moved}: on this wf build {units} would be handed back and start over, losing the work of its session or review, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to move anyway, or {wait}"
+        "{moved}: on this wf build with these settings {units} would be handed back and start over, or diverge and go stuck, losing the work of its session or review, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to go on anyway, or {wait}"
     )
 }
 
@@ -434,7 +604,17 @@ pub const PREVIEW_FAILED: &str = "up could not replay the units in flight to say
 
 impl Render for InFlightLine {
     fn human(&self) -> String {
-        let mut text = if !self.moves {
+        let mut text = if !self.moves && !self.settings.is_empty() {
+            let fare = if self.in_flight.is_empty() {
+                "no unit is in flight"
+            } else {
+                "the units in flight then fare so:"
+            };
+            format!(
+                "the run is on wf build {} already, so up moves no lane. Each lane takes the changed settings once it next starts, and {fare}",
+                self.build
+            )
+        } else if !self.moves {
             format!(
                 "the run is on wf build {} already, so up moves no lane and every unit in flight carries on",
                 self.build
@@ -450,8 +630,17 @@ impl Render for InFlightLine {
                 self.build
             )
         };
-        if self.moves {
+        if self.moves || !self.settings.is_empty() {
             text.push_str(&in_flight_lines(&self.in_flight, self.now));
+        }
+        if !self.settings.is_empty() {
+            text.push_str(&format!(
+                "\nthe run's settings that change:{}",
+                setting_lines(&self.settings)
+            ));
+        }
+        if let Some(how) = &self.how_to_settle {
+            text.push_str(&format!("\nup refuses this as it was run. {how}"));
         }
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
@@ -476,18 +665,24 @@ fn landing_fate(unit: &Preview) -> Option<String> {
     let costs = match (recalled, unit.session_begun) {
         (true, _) => "and parks, since it was recalled",
         (false, true) => {
-            "uncounted, and lands again from the start, losing the work of the session or review its landing began"
+            "and lands again from the start, losing the work of the session or review its landing began"
         }
         (false, false) => {
-            "uncounted, and lands again from the start: its landing checks run again and no session's or review's work is lost"
+            "and lands again from the start: its landing checks run again and no session's or review's work is lost"
         }
     };
+    let counted = |words: &'static str| if recalled { "" } else { words };
+    let uncounted = counted("uncounted, ");
     match &unit.fate {
-        Fate::HandedBack { step, why } => {
-            Some(format!("its landing ends at step {step}, {costs}: {why}"))
-        }
+        Fate::HandedBack { step, why } => Some(format!(
+            "its landing ends at step {step}, {uncounted}{costs}: {why}"
+        )),
+        Fate::Diverges { step, why } => Some(format!(
+            "its landing diverges at step {step}, {}{costs}: {why}",
+            counted("counted as a put-back, ")
+        )),
         Fate::CannotTell { step, step_kind } => Some(format!(
-            "cannot be told: its lander does {step_kind} before step {step}, which the journal holds, and a preview does not. If its landing ends there, it goes back {costs}"
+            "cannot be told: its lander does {step_kind} before step {step}, which the journal holds, and a preview does not. If its landing ends there, it goes back {uncounted}{costs}"
         )),
         Fate::Stops { why } => Some(format!("stops when its lander replays: {why}")),
         Fate::CarriesOn { step: None, .. } => Some(String::from(
@@ -498,6 +693,13 @@ fn landing_fate(unit: &Preview) -> Option<String> {
 }
 
 fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
+    let session = || match unit.session_since {
+        Some(since) => format!(
+            "its session has run {}",
+            lane::age_in_words(now.duration_since(since))
+        ),
+        None => String::from("no session of it is running"),
+    };
     let fate = landing_fate(unit).unwrap_or_else(|| match &unit.fate {
         Fate::CarriesOn {
             step: Some(step),
@@ -518,16 +720,14 @@ fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
         Fate::KeepsItsSession { step } => format!(
             "keeps its session at step {step} under the words it began with; its next session gets the new prompt"
         ),
-        Fate::HandedBack { step, why } => {
-            let session = match unit.session_since {
-                Some(since) => format!(
-                    "its session has run {}",
-                    lane::age_in_words(now.duration_since(since))
-                ),
-                None => String::from("no session of it is running"),
-            };
-            format!("is handed back at step {step} and starts over, uncounted; {session}: {why}")
-        }
+        Fate::HandedBack { step, why } => format!(
+            "is handed back at step {step} and starts over, uncounted; {}: {why}",
+            session()
+        ),
+        Fate::Diverges { step, why } => format!(
+            "diverges at step {step} and goes stuck; {}: {why}",
+            session()
+        ),
         Fate::CannotTell { step, step_kind } => format!(
             "cannot be told: its program does {step_kind} before step {step}, which the journal holds, and a preview does not, so it may be handed back"
         ),
@@ -563,6 +763,12 @@ impl Render for UpLine {
         }
         if self.no_stack_lander {
             text.push_str(&format!("\n{NO_STACK_LANDER}"));
+        }
+        if !self.settings.is_empty() {
+            text.push_str(&format!(
+                "\nthese settings of the run changed, and each lane takes them once it next starts:{}",
+                setting_lines(&self.settings)
+            ));
         }
         text.push_str(&in_flight_lines(&self.in_flight, self.now));
         if let Some(warning) = logout_warning(&self.lingering) {
@@ -844,6 +1050,7 @@ mod tests {
         let now = jiff::Timestamp::from_second(1_800_000_000 + 57 * 60).unwrap();
         let line = InFlight {
             run: None,
+            settings: Vec::new(),
             units: vec![
                 in_flight(Fate::CarriesOn {
                     step: Some(4),
@@ -891,8 +1098,13 @@ mod tests {
             step: 7,
             why: String::from("the check's command changed"),
         };
+        let diverges = || Fate::Diverges {
+            step: 7,
+            why: String::from("the check's command changed"),
+        };
         let flight = InFlight {
             run: None,
+            settings: Vec::new(),
             units: vec![
                 landing(State::Landing, false, back()),
                 landing(State::Recalling, true, back()),
@@ -906,9 +1118,14 @@ mod tests {
                     },
                 ),
                 landing(State::Landing, true, back()),
+                landing(State::Landing, false, diverges()),
+                landing(State::Landing, true, diverges()),
             ],
         };
-        assert_eq!((flight.hands_back(), flight.holds_up()), (1, 1));
+        assert_eq!(
+            (flight.hands_back(), flight.diverges(), flight.holds_up()),
+            (1, 1, 2)
+        );
         let text = flight
             .line(
                 os::Build::of(b"next"),
@@ -924,6 +1141,8 @@ mod tests {
                 r#"  unit 3 "fix the greeting" (attempt 2, recalling): its landing ends at step 7, and parks, since it was recalled: the check's command changed"#,
                 r#"  unit 3 "fix the greeting" (attempt 2, landing): carries on with step 8 (check), already begun"#,
                 r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing ends at step 7, uncounted, and lands again from the start, losing the work of the session or review its landing began: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing diverges at step 7, counted as a put-back, and lands again from the start: its landing checks run again and no session's or review's work is lost: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing diverges at step 7, counted as a put-back, and lands again from the start, losing the work of the session or review its landing began: the check's command changed"#,
             ],
             "{text}"
         );

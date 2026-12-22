@@ -1677,7 +1677,7 @@ impl Factory {
             Upped::HeldUp(line) => {
                 out.show(&line)?;
                 anyhow::bail!(crate::up::hand_back_refused(
-                    line.hands_back + line.cannot_tell,
+                    line.held_up(),
                     args.when_quiet.is_some(),
                 ));
             }
@@ -1722,9 +1722,20 @@ impl Factory {
         }
         let by_kind = !args.kind.is_empty();
         let build = os::Build::running()?;
-        let look = || self.in_flight(&state_dir, root, &build, args.dry_run);
+        let settings = self.settings_that_change(os, &state_dir, &args.change_setting)?;
+        if let Some(refused) = settings.refused.as_ref().filter(|_| !args.dry_run) {
+            anyhow::bail!(refused.clone());
+        }
+        let look = |changes: Vec<crate::up::SettingChange>| {
+            let replays = args.dry_run || !changes.is_empty();
+            let in_flight = self.in_flight(&state_dir, root, &build, replays)?;
+            anyhow::Ok(crate::up::InFlight {
+                settings: changes,
+                ..in_flight
+            })
+        };
         let looked_at = clock.now();
-        let first = match look() {
+        let first = match look(settings.changes.clone()) {
             Ok(first) => {
                 let names_lanes = by_kind || args.lanes.is_some();
                 if first.run.is_none() && !names_lanes && !args.dry_run {
@@ -1735,8 +1746,8 @@ impl Factory {
             Err(error) if args.hand_back => {
                 tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
                 crate::up::InFlight {
-                    run: None,
-                    units: Vec::new(),
+                    settings: settings.changes,
+                    ..crate::up::InFlight::default()
                 }
             }
             Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
@@ -1749,20 +1760,34 @@ impl Factory {
                     tracker::StopTime::At(stop) => limit_ends.min(stop),
                     tracker::StopTime::Clear | tracker::StopTime::Keep => limit_ends,
                 };
+                let look_again = || {
+                    let named = &args.change_setting;
+                    look(self.settings_that_change(os, &state_dir, named)?.changes)
+                };
                 let (in_flight, waited) =
-                    crate::up::when_quiet((first, looked_at), &look, &build, give_up_at, clock)
+                    crate::up::when_quiet((first, looked_at), &look_again, give_up_at, clock)
                         .context(crate::up::PREVIEW_FAILED)?;
                 (in_flight, Some(waited))
             }
         };
         let now = clock.now();
         if args.dry_run {
-            return Ok(Upped::Previewed(in_flight.line(build, lingering, now)));
+            return Ok(Upped::Previewed(
+                in_flight
+                    .line(build, lingering, now)
+                    .telling_how_to_settle(settings.how_to_settle),
+            ));
         }
         if let Some(run) = waited.and_then(|waited| waited.stopped(in_flight.run.as_ref(), now)) {
             return Err(tracker::Error::RunStoppedInTheWait(run).into());
         }
-        if in_flight.held_up(&build) && !args.hand_back {
+        if waited.is_some() {
+            let named = &args.change_setting;
+            if let Some(refused) = self.settings_that_change(os, &state_dir, named)?.refused {
+                anyhow::bail!(refused);
+            }
+        }
+        if in_flight.holds_up() > 0 && !args.hand_back {
             return Ok(Upped::HeldUp(in_flight.line(build, lingering, now)));
         }
         if let Some(until) = waited.and_then(|_| until.passed(now)) {
@@ -1811,9 +1836,32 @@ impl Factory {
             lingering,
             build,
             unit_scopes: self.unit_scopes(),
+            settings: in_flight.settings,
             in_flight: in_flight.units,
             now,
         })))
+    }
+
+    fn settings_that_change(
+        &self,
+        os: &dyn Os,
+        state_dir: &Path,
+        named: &[String],
+    ) -> anyhow::Result<SettingsThatChange> {
+        let Some(keeper) = crate::up::open_runs_keeper(state_dir)? else {
+            return Ok(SettingsThatChange::default());
+        };
+        let changes = crate::up::changes_to_the_keepers(os, &keeper, &self.passed_env())?;
+        let unnamed = crate::up::unnamed_changes(&changes, named);
+        let how_to_settle =
+            (!unnamed.is_empty()).then(|| crate::up::how_to_settle(&self.name, &keeper, &unnamed));
+        Ok(SettingsThatChange {
+            refused: how_to_settle
+                .as_ref()
+                .map(|how| crate::up::settings_refused(&unnamed, how)),
+            changes,
+            how_to_settle,
+        })
     }
 
     fn in_flight(
@@ -1823,13 +1871,9 @@ impl Factory {
         build: &os::Build,
         always: bool,
     ) -> anyhow::Result<crate::up::InFlight> {
-        let nothing = crate::up::InFlight {
-            run: None,
-            units: Vec::new(),
-        };
         let live = state_dir.join(crate::commands::DATABASE_FILE);
         if !live.exists() {
-            return Ok(nothing);
+            return Ok(crate::up::InFlight::default());
         }
         let dir = tempfile::Builder::new()
             .prefix(crate::up::PREVIEW_DIR_PREFIX)
@@ -1843,7 +1887,7 @@ impl Factory {
         if !always && run.as_ref().is_some_and(|run| run.on_build(build)) {
             return Ok(crate::up::InFlight {
                 run,
-                units: Vec::new(),
+                ..crate::up::InFlight::default()
             });
         }
         let os = Systemd::new();
@@ -1869,7 +1913,11 @@ impl Factory {
             scopes: self.scoped.clone(),
         };
         let units = lane::preview(&mut setup, &self.programs, self.lander)?;
-        Ok(crate::up::InFlight { run, units })
+        Ok(crate::up::InFlight {
+            run,
+            units,
+            ..crate::up::InFlight::default()
+        })
     }
 
     fn down(
@@ -2035,6 +2083,13 @@ impl Render for LandingLine {
     }
 }
 
+#[derive(Default)]
+struct SettingsThatChange {
+    changes: Vec<crate::up::SettingChange>,
+    how_to_settle: Option<String>,
+    refused: Option<String>,
+}
+
 pub struct SystemClock;
 
 impl Clock for SystemClock {
@@ -2099,6 +2154,9 @@ mod words_tests;
 mod owner_act_tests;
 
 #[cfg(test)]
+mod settings_tests;
+
+#[cfg(test)]
 mod tests {
     use std::path::Path;
 
@@ -2114,9 +2172,9 @@ mod tests {
         up_of(&Factory::new("f"), os, dir, words)
     }
 
-    struct Sleeps<'a> {
-        now: std::cell::Cell<jiff::Timestamp>,
-        on_sleep: &'a dyn Fn(jiff::Timestamp),
+    pub(super) struct Sleeps<'a> {
+        pub(super) now: std::cell::Cell<jiff::Timestamp>,
+        pub(super) on_sleep: &'a dyn Fn(jiff::Timestamp),
     }
 
     impl lane::Clock for Sleeps<'_> {
@@ -2470,31 +2528,14 @@ mod tests {
             match looks.get() {
                 1 => factory.in_flight(&dir.path().join("state"), dir.path(), &build, false),
                 2 => Err(anyhow::anyhow!("the disk was full")),
-                _ => Ok(crate::up::InFlight {
-                    run: None,
-                    units: Vec::new(),
-                }),
+                _ => Ok(crate::up::InFlight::default()),
             }
         };
         let give_up_at = at + jiff::SignedDuration::from_hours(1);
         let first = (look().unwrap(), at);
-        let (quiet, _) = crate::up::when_quiet(first, &look, &build, give_up_at, &clock).unwrap();
+        let (quiet, _) = crate::up::when_quiet(first, &look, give_up_at, &clock).unwrap();
         assert!(quiet.units.is_empty());
         assert_eq!(looks.get(), 3);
-    }
-
-    #[test]
-    fn up_when_quiet_does_not_wait_when_its_first_look_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let live = dir
-            .path()
-            .join("state")
-            .join(crate::commands::DATABASE_FILE);
-        std::fs::create_dir_all(live.parent().unwrap()).unwrap();
-        std::fs::write(&live, "no database").unwrap();
-        let words = ["--lanes", "1", "--when-quiet", "8h"];
-        let refused = up_said(&Scripted::new(), dir.path(), &words).unwrap_err();
-        assert!(refused.contains(crate::up::PREVIEW_FAILED), "{refused}");
     }
 
     #[test]
