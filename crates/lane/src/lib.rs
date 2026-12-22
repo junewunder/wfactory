@@ -35,6 +35,7 @@ mod lander;
 mod lander_of;
 mod measure;
 mod missing_program;
+mod name_pattern;
 mod observe;
 mod old_spelling;
 mod outage;
@@ -155,6 +156,7 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
+pub use crate::name_pattern::{BadNamePattern, NamePattern};
 pub use crate::observe::OBSERVE_STEP;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;

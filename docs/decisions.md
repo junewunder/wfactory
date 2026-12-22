@@ -56,6 +56,10 @@ A harness tuned on the cases it is judged on looks better than it is. wf cannot 
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.
 
+### A sealed check does not trust exit 0 alone
+
+A runner that finds no tests exits 0, so a candidate that leaves the sealed test unbuilt would pass having tested nothing. A check can therefore name the results it must show. One that never appears gives no verdict rather than a fail, because nothing was learned about the work. The sealed files are compared after the command, not before it, because the candidate's code runs inside the check and can rewrite them. A candidate that puts a file back before the end, or prints a result it never earned, is not caught.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
