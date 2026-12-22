@@ -24,6 +24,7 @@ pub enum Event {
     SharedScope,
     BranchHeld,
     Conflict,
+    TakenOff,
     RebasedOntoWhatItsChecksRead,
     RebasedAroundWhatItsChecksRead,
     Passed,
@@ -57,6 +58,7 @@ impl Machine for State {
         (S::WaitingAlone, E::Lost, S::Stopped),
         (S::WaitingAlone, E::Broke, S::PutBack),
         (S::Rebasing, E::Conflict, S::Refused),
+        (S::Rebasing, E::TakenOff, S::Refused),
         (S::Rebasing, E::RebasedOntoWhatItsChecksRead, S::Checking),
         (S::Rebasing, E::RebasedAroundWhatItsChecksRead, S::Pushing),
         (S::Rebasing, E::Recall, S::Stopped),
@@ -156,6 +158,13 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn work_that_was_all_taken_off_the_branch_is_refused_before_it_is_checked_or_pushed() {
+        assert_eq!(State::Rebasing.on(Event::TakenOff), Some(State::Refused));
+        assert_eq!(State::Checking.on(Event::TakenOff), None);
+        assert_eq!(State::Pushing.on(Event::TakenOff), None);
     }
 
     #[test]

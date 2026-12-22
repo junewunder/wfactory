@@ -11,6 +11,7 @@ stateDiagram-v2
     waiting_alone --> stopped: lost
     waiting_alone --> put_back: broke
     rebasing --> refused: conflict
+    rebasing --> refused: taken_off
     rebasing --> checking: rebased_onto_what_its_checks_read
     rebasing --> pushing: rebased_around_what_its_checks_read
     rebasing --> stopped: recall
