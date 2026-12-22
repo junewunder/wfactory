@@ -29,6 +29,7 @@ jiff = { version = "1.1.0", features = ["serde"] }
 logdb = { path = "crates/logdb" }
 machines = { path = "crates/machines" }
 os = { path = "crates/os" }
+proof = { path = "crates/proof" }
 ra-ap-rustc_lexer = "0.189.0"
 regex = { version = "1.13.1", default-features = false, features = ["std", "perf", "unicode"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }

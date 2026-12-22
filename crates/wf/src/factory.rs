@@ -926,8 +926,10 @@ impl Factory {
     ) -> anyhow::Result<ExitCode> {
         let span = tracing::info_span!("factory_command", name = own.command.get_name());
         let _entered = span.enter();
-        std::fs::create_dir_all(state_dir)?;
-        let mut store = open_store(state_dir, clock())?;
+        let mut store = std::fs::create_dir_all(state_dir)
+            .map_err(anyhow::Error::from)
+            .and_then(|()| open_store(state_dir, clock()))
+            .map_err(crate::ExitWith::CouldNotRun)?;
         let mut hand = Hand {
             store: &mut store,
             state_dir,

@@ -658,6 +658,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "proof"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "rustix",
+ "signal-hook",
+ "tempfile",
+ "tracing",
+ "wait-timeout",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1376,6 +1389,7 @@ dependencies = [
  "lane",
  "logdb",
  "os",
+ "proof",
  "rusqlite",
  "serde",
  "serde_json",

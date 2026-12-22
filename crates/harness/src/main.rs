@@ -92,7 +92,15 @@ fn usual_factory() -> Factory {
 fn parts(mut factory: Factory) -> Factory {
     factory = focused_jobs(factory);
     factory = cases::register(factory);
+    factory = factory.command(proof::command(), prove);
     factory
+}
+
+fn prove(matches: &wf::clap::ArgMatches, _: &mut wf::Hand<'_>) -> wf::anyhow::Result<()> {
+    match proof::run(matches).map_err(wf::ExitWith::CouldNotRun)? {
+        0 => Ok(()),
+        status => Err(wf::ExitWith::Status(status).into()),
+    }
 }
 
 fn focused_jobs(factory: Factory) -> Factory {

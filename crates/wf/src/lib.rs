@@ -105,13 +105,30 @@ pub fn ensure_unit(state_dir: &Path, key: &str, new: &NewUnit<'_>) -> anyhow::Re
     Ok(tracker::Tracker::new(&mut store).ensure(key, new, now)?)
 }
 
+pub const COULD_NOT_RUN: u8 = 75;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExitWith {
+    #[error("the command it ran exited with {0}")]
+    Status(u8),
+    #[error("{0:#}")]
+    CouldNotRun(anyhow::Error),
+}
+
 fn exit_code(result: anyhow::Result<ExitCode>) -> ExitCode {
     match result {
         Ok(code) => code,
-        Err(error) => {
-            output::error(&error);
-            ExitCode::FAILURE
-        }
+        Err(error) => match error.downcast_ref::<ExitWith>() {
+            Some(ExitWith::Status(status)) => ExitCode::from(*status),
+            Some(ExitWith::CouldNotRun(_)) => {
+                output::error(&error);
+                ExitCode::from(COULD_NOT_RUN)
+            }
+            None => {
+                output::error(&error);
+                ExitCode::FAILURE
+            }
+        },
     }
 }
 
