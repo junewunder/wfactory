@@ -8,7 +8,7 @@ use serde::Serialize;
 use store::Change;
 
 use crate::runs::{LeftDown, Run, RunId, Runs, corrupt_count, corrupt_time};
-use crate::{Error, KEEPER_ACTOR, OWNER_ACTOR};
+use crate::{Error, KEEPER_ACTOR};
 
 pub const FIRST_PAUSE: SignedDuration = SignedDuration::from_mins(10);
 pub const LONGEST_PAUSE: SignedDuration = SignedDuration::from_hours(2);
@@ -113,13 +113,14 @@ fn move_seat(
 pub(crate) fn up_brings_back(
     change: &mut Change<'_>,
     run: RunId,
+    actor: &str,
     now: Timestamp,
 ) -> Result<(), Error> {
     for (lane, found) in seats(change.sql(), run)? {
         if found.state != State::Kept {
             let moved = Moved {
                 event: Event::Up,
-                actor: OWNER_ACTOR,
+                actor,
                 note: "up brought it back",
                 now,
             };

@@ -75,6 +75,10 @@ pub use tracker::{ProbeFn, Probing};
 
 pub fn plain_main() -> ExitCode {
     let cli = Cli::parse();
+    let acting = match cli.acting() {
+        Ok(acting) => acting,
+        Err(refused) => return exit_code(Err(refused)),
+    };
     exit_code(run(
         &cli.global,
         cli.command.name(),
@@ -85,6 +89,7 @@ pub fn plain_main() -> ExitCode {
                 clock,
                 jobs::DEFAULT_MEMORY_RESERVE,
                 &commands::FactoryKnows::default(),
+                &acting,
                 out,
             )
         },

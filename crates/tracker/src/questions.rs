@@ -4,12 +4,13 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde::Serialize;
 
+use crate::acting::{Stood, log_owner_action};
 use crate::needs::{CLAIMABLE, insert_need, resolved};
 use crate::types::question_ref;
 use crate::{
-    Answer, AskedBy, Asking, Error, NewQuestion, On, Question, QuestionId, QuestionOption,
-    QuestionRef, Reply, Resolution, Resolved, Settled, TAKEN, Tracker, Unit, UnitId, is_option_key,
-    is_question_name, load,
+    Answer, AskedBy, Asking, Error, NewQuestion, On, OwnerAction, Question, QuestionId,
+    QuestionOption, QuestionRef, Reply, Resolution, Resolved, Settled, TAKEN, Tracker, Unit,
+    UnitId, is_option_key, is_question_name, load,
 };
 
 const QUESTION_COLUMNS: &str = "question.id, question.name, question.title, question.detail, question.options, question.default_option, question.asked_by_unit, question.asked_by_attempt, question.created_at, question.resolved_at, question.resolution, question.chosen, question.note,
@@ -64,6 +65,11 @@ impl Tracker<'_> {
                 Resolved::Withdrawn => "withdrawing",
             }));
         }
+        let action = match how {
+            Resolved::Answered => OwnerAction::Answer,
+            Resolved::Withdrawn => OwnerAction::Withdraw,
+        };
+        let actor = self.acting.name().to_owned();
         let change = self.begin()?;
         let before = load_question(change.sql(), reference)?;
         if let Some(first) = before.resolution_text() {
@@ -92,6 +98,7 @@ impl Tracker<'_> {
             released = released.iter().map(|unit| unit.id.to_string()).collect::<Vec<_>>().join(" "),
             "question.resolved"
         );
+        log_owner_action(&actor, action, note, &Stood::Question(&before));
         Ok(Settled {
             question,
             released,
