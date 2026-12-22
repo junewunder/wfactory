@@ -18,6 +18,14 @@ struct Title<'a> {
 pub struct Section<'a> {
     pub title: &'a str,
     pub items: Vec<&'a str>,
+    pub paragraphs: Vec<Vec<&'a str>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LineAbove {
+    Apart,
+    Item,
+    Paragraph,
 }
 
 pub fn without_html_comments(text: &str) -> String {
@@ -188,8 +196,10 @@ fn item(line: &str) -> Option<&str> {
 pub fn sections<'a>(text: &'a str, titles: &[&str]) -> Vec<Section<'a>> {
     let mut sections: Vec<Section<'a>> = Vec::new();
     let mut inside: Option<usize> = None;
+    let mut above = LineAbove::Apart;
     for (line, _) in lines(text).into_iter().filter(|(_, fenced)| !fenced) {
         if let Some(title) = title(line) {
+            above = LineAbove::Apart;
             if titles
                 .iter()
                 .any(|wanted| title.words.eq_ignore_ascii_case(wanted))
@@ -198,15 +208,31 @@ pub fn sections<'a>(text: &'a str, titles: &[&str]) -> Vec<Section<'a>> {
                 sections.push(Section {
                     title: line.trim(),
                     items: Vec::new(),
+                    paragraphs: Vec::new(),
                 });
             } else if inside.is_some_and(|level| title.level <= level) {
                 inside = None;
             }
+        } else if line.trim().is_empty() {
+            above = LineAbove::Apart;
         } else if inside.is_some()
-            && let Some(words) = item(line).filter(|words| !words.is_empty())
             && let Some(section) = sections.last_mut()
         {
-            section.items.push(words);
+            if let Some(words) = item(line) {
+                above = LineAbove::Item;
+                section
+                    .items
+                    .extend(Some(words).filter(|words| !words.is_empty()));
+                continue;
+            }
+            match (above, section.paragraphs.last_mut()) {
+                (LineAbove::Item, _) => {}
+                (LineAbove::Paragraph, Some(paragraph)) => paragraph.push(line.trim()),
+                _ => {
+                    above = LineAbove::Paragraph;
+                    section.paragraphs.push(vec![line.trim()]);
+                }
+            }
         }
     }
     sections

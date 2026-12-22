@@ -91,6 +91,9 @@ fn a_path_or_symbol_in_code_formatting_names_where() {
         "hello()",
         "hello(name, 2)",
         "hello!",
+        "greeter.hello()",
+        "Greeter.hello(name)",
+        "greet::Greeter.hello()",
     ] {
         assert_reads(
             "place",
@@ -159,6 +162,19 @@ fn a_stated_prerequisite_that_is_no_native_blocker_is_quoted() {
         ),
         ("Blocked by other/r#41.", "Blocked by other/r#41"),
         ("Blocked by:\n- #41\n- #12", "Blocked by: #12"),
+        ("## Blocked by\n\n#12", "## Blocked by #12"),
+        (
+            "## Blocked by\n\n#12 added half of it.",
+            "## Blocked by #12 added half of it.",
+        ),
+        ("## Blocked by\n\nOne issue.\n\n#12", "## Blocked by #12"),
+        ("**Blocked by**\n#12", "**Blocked by** #12"),
+        ("Blocked by:\n#41, #12", "Blocked by: #41, #12"),
+        ("Blocked by:\n#41\nIssue #12", "Blocked by: Issue #12"),
+        ("Do it after #12 finally lands.", "after #12"),
+        ("Do it after #12 is merged.", "after #12"),
+        ("Do it after #12. Changed my mind.", "after #12"),
+        ("Requires #12 merged.", "Requires #12"),
     ] {
         assert_reads("prerequisites", body, Answer::No, &[evidence]);
     }
@@ -170,6 +186,11 @@ fn an_issue_cited_as_history_is_no_prerequisite() {
         "`#12` added the greeting.",
         "#12 added the greeting, and #13 (see #14) changed it.",
         "The greeting broke after #12 landed.",
+        "The greeting broke after #12 changed the parser.",
+        "The greeting broke after #12 added the greeting.",
+        "The greeting broke after **#12** also rewrote the parser.",
+        "The greeting broke after #12 and #13 accidentally removed it.",
+        "The greeting broke after #12 didn't keep it.",
         "It was blocked by #12 and is no longer blocked by #13.",
         "The words `blocked by #12` are looked for.",
         "```\nblocked by #12\n```",
@@ -178,6 +199,33 @@ fn an_issue_cited_as_history_is_no_prerequisite() {
     ] {
         assert_reads("prerequisites", body, Answer::Yes, &[]);
     }
+}
+
+#[test]
+fn history_told_below_a_prerequisite_list_is_no_prerequisite() {
+    for body in [
+        "Blocked by:\n- #41\n\n#12 added the greeting.",
+        "Blocked by:\n- #41\n  #12 is where it was found.",
+    ] {
+        assert_reads("prerequisites", body, Answer::Yes, &["Blocked by: #41"]);
+    }
+    let body = "Blocked by:\n#41\n\n#12 added the greeting.";
+    assert_reads("prerequisites", body, Answer::Yes, &["Blocked by: #41"]);
+}
+
+#[test]
+fn no_missing_blocker_is_unknown_while_comments_are_left_out() {
+    let mut record = issue("Blocked by #41.");
+    record.comments_left_out = 1;
+    assert_eq!(
+        read(&record, "prerequisites"),
+        (Answer::Unknown, vec![String::from("Blocked by #41")])
+    );
+    record.body = String::from("Blocked by #12.");
+    assert_eq!(
+        read(&record, "prerequisites"),
+        (Answer::No, vec![String::from("Blocked by #12")])
+    );
 }
 
 #[test]

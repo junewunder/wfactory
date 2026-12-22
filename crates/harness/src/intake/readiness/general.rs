@@ -33,7 +33,9 @@ struct Phrases {
     prerequisite_titles: &'static [&'static str],
     prerequisite: &'static [&'static str],
     denied_before: &'static [&'static str],
-    history_after: &'static [&'static str],
+    prerequisite_unless_past: &'static [&'static str],
+    irregular_past: &'static [&'static str],
+    before_verb: &'static [&'static str],
     tracking: &'static [&'static str],
 }
 
@@ -53,10 +55,17 @@ const PHRASES: Phrases = Phrases {
         "waits for",
         "waits on",
         "requires",
-        "after",
     ],
+    prerequisite_unless_past: &["after"],
     denied_before: &["not", "no longer", "never", "isn't", "was", "were"],
-    history_after: &["landed", "merged", "shipped", "closed", "was", "were"],
+    irregular_past: &[
+        "was", "were", "had", "did", "wasn't", "weren't", "hadn't", "didn't", "became", "began",
+        "broke", "brought", "built", "came", "chose", "cut", "fell", "found", "forgot", "gave",
+        "got", "grew", "hid", "kept", "left", "let", "lost", "made", "meant", "put", "ran",
+        "rewrote", "said", "sent", "set", "shut", "split", "spread", "threw", "took", "undid",
+        "went", "withdrew", "wrote",
+    ],
+    before_verb: &["also", "first", "then", "just"],
     tracking: &["tracking only"],
 };
 
@@ -121,10 +130,12 @@ fn names(code: &str) -> Names {
                 .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))
     });
-    let name = code
+    let called = code
         .split_once('(')
         .filter(|(_, arguments)| arguments.ends_with(')'))
-        .map_or(code, |(name, _)| name);
+        .map(|(name, _)| name);
+    let is_method_call = called.is_some_and(|name| name.replace("::", ".").split('.').all(is_word));
+    let name = called.unwrap_or(code);
     let name = name.strip_suffix('!').unwrap_or(name);
     let is_scoped = name.contains("::") && name.split("::").all(is_word);
     let is_cased = name.trim_matches('_').contains('_')
@@ -132,7 +143,7 @@ fn names(code: &str) -> Names {
             .as_bytes()
             .windows(2)
             .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase());
-    let is_symbol = is_scoped || (is_word(name) && (name != code || is_cased));
+    let is_symbol = is_scoped || is_method_call || (is_word(name) && (name != code || is_cased));
     if is_path || is_file || is_symbol {
         Names::Place
     } else if is_word(name) {
@@ -184,11 +195,19 @@ fn ends_with_word(text: &str, words: &[&str]) -> bool {
     })
 }
 
-fn starts_with_word(text: &str, words: &[&str]) -> bool {
-    let text = text.trim_start();
-    words.iter().any(|word| {
-        text.strip_prefix(word)
-            .is_some_and(|after| !after.starts_with(char::is_alphanumeric))
+fn starts_with_past_verb(text: &str) -> bool {
+    let text = text.trim_start_matches(['*', '_']);
+    if !text.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let verb = text
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .map(|word| word.to_lowercase().replace('’', "'"))
+        .find(|word| !word.ends_with("ly") && !PHRASES.before_verb.contains(&word.as_str()));
+    verb.is_some_and(|verb| {
+        let is_regular = verb.ends_with("ed") && !verb.ends_with("eed");
+        is_regular || PHRASES.irregular_past.contains(&verb.as_str())
     })
 }
 
@@ -196,15 +215,28 @@ fn stated_in(text: &str, repository: Repository<'_>) -> Vec<(String, String)> {
     let text = without_html_comments(text);
     let mut stated = Vec::new();
     for section in sections(&text, PHRASES.prerequisite_titles) {
-        for item in section.items {
+        for item in &section.items {
             let (issues, _) = repository.leading_issues(before_issue(item));
             let quote = format!("{} {item}", section.title);
             stated.extend(issues.into_iter().map(|issue| (issue, quote.clone())));
         }
+        for (index, paragraph) in section.paragraphs.iter().enumerate() {
+            let comes_first = index == 0 && section.items.is_empty();
+            for line in paragraph {
+                let (issues, rest) = repository.leading_issues(before_issue(line));
+                if issues.is_empty() || (!comes_first && starts_with_past_verb(rest)) {
+                    break;
+                }
+                let quote = format!("{} {line}", section.title);
+                stated.extend(issues.into_iter().map(|issue| (issue, quote.clone())));
+            }
+        }
     }
     for paragraph in paragraphs(&text) {
         let lowercase = paragraph.to_ascii_lowercase();
-        for phrase in PHRASES.prerequisite {
+        let always = PHRASES.prerequisite.iter().map(|phrase| (phrase, false));
+        let unless_past = PHRASES.prerequisite_unless_past.iter();
+        for (phrase, may_be_past) in always.chain(unless_past.map(|phrase| (phrase, true))) {
             for (at, _) in lowercase.match_indices(phrase) {
                 let before = &lowercase[..at];
                 let after = &paragraph[at + phrase.len()..];
@@ -213,7 +245,7 @@ fn stated_in(text: &str, repository: Repository<'_>) -> Vec<(String, String)> {
                 let is_part_of_a_word = before.ends_with(|c: char| c.is_alphanumeric() || c == '-');
                 if is_part_of_a_word
                     || ends_with_word(before, PHRASES.denied_before)
-                    || starts_with_word(&lowercase[end..], PHRASES.history_after)
+                    || (may_be_past && starts_with_past_verb(rest))
                 {
                     continue;
                 }
@@ -264,7 +296,11 @@ fn prerequisites(record: &Assignment) -> Reading {
         let mut evidence: Vec<Quote> = stated.into_values().collect();
         evidence.dedup();
         return Reading {
-            answer: Answer::Yes,
+            answer: if record.comments_left_out > 0 {
+                Answer::Unknown
+            } else {
+                Answer::Yes
+            },
             evidence,
         };
     }

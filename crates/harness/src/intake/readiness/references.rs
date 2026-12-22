@@ -84,7 +84,7 @@ fn after_separator(text: &str) -> &str {
 pub fn before_issue(text: &str) -> &str {
     let opening = |c: char| c.is_whitespace() || matches!(c, ':' | '*' | '_' | '(' | '[');
     let text = text.trim_start_matches(opening);
-    ["issues ", "issue "]
+    ["issues ", "issue ", "Issues ", "Issue "]
         .into_iter()
         .find_map(|noun| text.strip_prefix(noun))
         .unwrap_or(text)
