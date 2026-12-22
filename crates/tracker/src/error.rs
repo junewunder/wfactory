@@ -22,6 +22,28 @@ pub enum Error {
         "{0} acts for the owner, so say why: give --note a reason that is not empty. Nothing was changed"
     )]
     ActingWithoutReason(String),
+    #[error(transparent)]
+    NotGranted(#[from] crate::NotGranted),
+    #[error(
+        "{0} may not drop a unit while no run is open: a `drop` grant holds only for its own run. Nothing was changed. Leave the drop to the owner"
+    )]
+    DropWithNoRunOpen(String),
+    #[error(
+        "only the owner grants, and {0} acts for the owner: ask the owner to run grant without --by. Nothing was granted"
+    )]
+    OnlyTheOwnerGrants(String),
+    #[error("a grant needs a reason: give --note one that is not empty. Nothing was granted")]
+    GrantWithoutReason,
+    #[error(
+        "run {0} has ended, so a grant in it would allow nothing: grant in the open run, which status shows"
+    )]
+    GrantInEndedRun(crate::RunId),
+    #[error("the grant kept under {key} holds {value:?}, which cannot be read: {why}")]
+    CorruptGrant {
+        key: String,
+        value: String,
+        why: serde_json::Error,
+    },
     #[error("unit {0}: no such unit")]
     NoSuchUnit(UnitId),
     #[error("{table}.{column} holds {value}, which is not a time")]

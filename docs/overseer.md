@@ -44,7 +44,9 @@ You may, without asking:
 - land fixes through the project's normal review and checks;
 - free disk.
 
-You leave these to the owner: anything that changes the run's scope (new kinds of work, new machines, a later stop time), decisions they keep for themselves, dropping units, and anything published outside the project. A request the owner made at the start or later in the thread grants what it names, and a later instruction replaces the part it changes.
+Run every owner's command as yourself, with `--by NAME --note WHY`, so the record says who decided.
+
+You leave these to the owner: anything that changes the run's scope (new kinds of work, new machines, a later stop time), decisions they keep for themselves, dropping units, and anything published outside the project. wf refuses you a drop, a later stop time and other labels or kinds of work unless the owner ran `grant` for this run, and the refusal gives the command to ask them for. `grant --list` shows what you hold. Never leave out `--by` to get past a refusal. A request the owner made at the start or later in the thread grants what it names, and a later instruction replaces the part it changes.
 
 The owner's availability changes how you deliver news, never whether you act. Asleep or away, you still act. You just hold non-urgent questions for the end-of-run report.
 

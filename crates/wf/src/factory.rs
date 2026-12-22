@@ -13,8 +13,8 @@ use os::{Os, Systemd};
 use serde::Serialize;
 
 use crate::cli::{
-    DownArgs, FactoryCli, FactoryCommand, Global, LanderArgs, LaneArgs, McpArgs, ScheduleCommand,
-    StackLanderArgs, UpArgs,
+    DownArgs, FactoryCli, FactoryCommand, Global, GrantArgs, LanderArgs, LaneArgs, McpArgs,
+    ScheduleCommand, StackLanderArgs, UpArgs,
 };
 use crate::commands::open_store;
 use crate::hand::Hand;
@@ -65,6 +65,26 @@ fn resize(
             .acting(acting)
             .resize(tracker::RunId(run), from, to, now)?;
     out.show(&crate::up::Resized(resized))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn grant(
+    args: &GrantArgs,
+    acting: &Acting,
+    state_dir: &Path,
+    clock: &dyn Fn() -> Timestamp,
+    out: Output,
+) -> anyhow::Result<ExitCode> {
+    let now = clock();
+    let mut store = open_store(state_dir, now)?;
+    let mut runs = tracker::Runs::new(&mut store).acting(acting);
+    match (args.run, args.action, &args.note) {
+        (Some(run), Some(action), Some(note)) => {
+            let granted = runs.grant(tracker::RunId(run), action, note, now)?;
+            out.show(&crate::up::Granted(granted))?;
+        }
+        _ => out.show(&crate::up::GrantTable(runs.grants()?))?,
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -791,6 +811,11 @@ impl Factory {
             FactoryCommand::Resize { run, from, to, .. } => {
                 crate::run(&cli.global, "resize", |state_dir, clock, out| {
                     resize(*run, (*from, *to), &acting, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Grant(args) => {
+                crate::run(&cli.global, "grant", |state_dir, clock, out| {
+                    grant(args, &acting, state_dir, clock, out)
                 })
             }
             FactoryCommand::Down(args) => {
@@ -1748,17 +1773,23 @@ impl Factory {
             anyhow::bail!(crate::up::settings_refused(&unnamed, how));
         }
         let replays = args.dry_run || !settings.is_empty();
-        let in_flight = match self.in_flight(&state_dir, root, &build, replays) {
-            Ok(in_flight) => crate::up::InFlight {
-                settings,
-                ..in_flight
-            },
-            Err(error) if args.hand_back => {
-                tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
+        let (in_flight, grants) = match self.in_flight(&state_dir, root, &build, replays) {
+            Ok((in_flight, grants)) => (
                 crate::up::InFlight {
                     settings,
-                    ..crate::up::InFlight::default()
-                }
+                    ..in_flight
+                },
+                grants,
+            ),
+            Err(error) if args.hand_back => {
+                tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
+                (
+                    crate::up::InFlight {
+                        settings,
+                        ..crate::up::InFlight::default()
+                    },
+                    Vec::new(),
+                )
             }
             Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
         };
@@ -1798,26 +1829,28 @@ impl Factory {
             kinds.extend((0..*lanes).map(|_| kind.name().to_owned()));
         }
         let by_kind = !args.kind.is_empty();
+        let up = tracker::Up {
+            lanes: if by_kind {
+                Some(u32::try_from(kinds.len())?)
+            } else {
+                args.lanes
+            },
+            kinds: by_kind.then_some(kinds),
+            until,
+            only,
+            grace: args.grace,
+            stack_lander: args.stack_lander,
+        };
+        if let Some(run) = &in_flight.run {
+            let needed = up.grants_needed(run, now)?;
+            tracker::grants_used(acting, run.id, &needed, &grants)?;
+        }
         let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
         let mut store = crate::commands::open_store_to_move_the_run(&state_dir, now)?;
         if store.migrated_on_open() {
             crate::up::warn_about_older_wf();
         }
-        let opened = tracker::Runs::new(&mut store).acting(acting).up(
-            &tracker::Up {
-                lanes: if by_kind {
-                    Some(u32::try_from(kinds.len())?)
-                } else {
-                    args.lanes
-                },
-                kinds: by_kind.then_some(kinds),
-                until,
-                only,
-                grace: args.grace,
-                stack_lander: args.stack_lander,
-            },
-            now,
-        )?;
+        let opened = tracker::Runs::new(&mut store).acting(acting).up(&up, now)?;
         let name = crate::up::keeper_name(&store)?;
         let keeper = crate::up::KeeperService {
             factory: &self.name,
@@ -1853,10 +1886,10 @@ impl Factory {
         root: &Path,
         build: &os::Build,
         always: bool,
-    ) -> anyhow::Result<crate::up::InFlight> {
+    ) -> anyhow::Result<(crate::up::InFlight, Vec<tracker::Grant>)> {
         let live = state_dir.join(crate::commands::DATABASE_FILE);
         if !live.exists() {
-            return Ok(crate::up::InFlight::default());
+            return Ok((crate::up::InFlight::default(), Vec::new()));
         }
         let dir = tempfile::Builder::new()
             .prefix(crate::up::PREVIEW_DIR_PREFIX)
@@ -1866,12 +1899,17 @@ impl Factory {
                 .with_context(|| {
                     format!("cannot read a copy of the state at {}", live.display())
                 })?;
-        let run = tracker::Runs::new(&mut store).open_run()?;
+        let runs = tracker::Runs::new(&mut store);
+        let run = runs.open_run()?;
+        let grants = runs.grants()?;
         if !always && run.as_ref().is_some_and(|run| run.on_build(build)) {
-            return Ok(crate::up::InFlight {
-                run,
-                ..crate::up::InFlight::default()
-            });
+            return Ok((
+                crate::up::InFlight {
+                    run,
+                    ..crate::up::InFlight::default()
+                },
+                grants,
+            ));
         }
         let os = Systemd::new();
         let clock = SystemClock;
@@ -1896,11 +1934,14 @@ impl Factory {
             scopes: self.scoped.clone(),
         };
         let units = lane::preview(&mut setup, &self.programs)?;
-        Ok(crate::up::InFlight {
-            run,
-            units,
-            ..crate::up::InFlight::default()
-        })
+        Ok((
+            crate::up::InFlight {
+                run,
+                units,
+                ..crate::up::InFlight::default()
+            },
+            grants,
+        ))
     }
 
     fn down(

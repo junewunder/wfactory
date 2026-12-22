@@ -2,16 +2,17 @@ use std::collections::BTreeMap;
 
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use store::Store;
 
 use crate::acting::{Stood, log_owner_action};
-use crate::{Acting, Error, LabelFilter, OwnerAction, Retrying, UnitId};
+use crate::grants::{grants, grants_used, needed_to_change};
+use crate::{Acting, Error, Grantable, LabelFilter, OwnerAction, Retrying, UnitId};
 
 pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
 pub const LANE_HOLDER_PREFIX: &str = "lane-";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RunId(pub i64);
 
@@ -178,6 +179,10 @@ struct Settings {
 }
 
 impl Up {
+    pub fn grants_needed(&self, open: &Run, now: Timestamp) -> Result<Vec<Grantable>, Error> {
+        Ok(self.settings(Some(open), now)?.grants_needed(open))
+    }
+
     fn settings(&self, open: Option<&Run>, now: Timestamp) -> Result<Settings, Error> {
         let undoes_down = open.is_some_and(|run| run.past_until(now));
         let until = match (self.until, open) {
@@ -219,6 +224,12 @@ impl Up {
     }
 }
 
+impl Settings {
+    fn grants_needed(&self, open: &Run) -> Vec<Grantable> {
+        needed_to_change(open, self.until, &self.only, &self.kinds)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunSpan {
     pub id: RunId,
@@ -242,7 +253,7 @@ pub struct Opened {
 
 pub struct Runs<'store> {
     pub(crate) store: &'store mut Store,
-    acting: Acting,
+    pub(crate) acting: Acting,
 }
 
 impl<'store> Runs<'store> {
@@ -258,11 +269,12 @@ impl<'store> Runs<'store> {
         self
     }
 
-    fn log(&self, action: OwnerAction, before: Option<&Run>, after: &Run) {
+    fn log(&self, action: OwnerAction, used: &[Grantable], before: Option<&Run>, after: &Run) {
         log_owner_action(
             self.acting.name(),
             action,
             self.acting.reason(),
+            used,
             &Stood::Run { before, after },
         );
     }
@@ -331,7 +343,7 @@ impl<'store> Runs<'store> {
         let resized = load(change.sql(), id)?.ok_or(Error::NoSuchRun(id))?;
         change.commit()?;
         tracing::info!(name: "run.resized", run = id.0, from, lanes, "run.resized");
-        self.log(OwnerAction::Resize, Some(&run), &resized);
+        self.log(OwnerAction::Resize, &[], Some(&run), &resized);
         Ok(resized)
     }
 
@@ -345,6 +357,15 @@ impl<'store> Runs<'store> {
         let found = open_run(change.sql())?;
         let undid_down = found.as_ref().is_some_and(|run| run.past_until(now));
         let settings = up.settings(found.as_ref(), now)?;
+        let used = match &found {
+            Some(open) => grants_used(
+                &self.acting,
+                open.id,
+                &settings.grants_needed(open),
+                &grants(change.sql())?,
+            )?,
+            None => Vec::new(),
+        };
         let only = serde_json::json!(settings.only).to_string();
         let until = settings.until.map(Timestamp::as_millisecond);
         let grace = grace_millis(settings.grace);
@@ -414,7 +435,7 @@ impl<'store> Runs<'store> {
                 "run.changed"
             );
         }
-        self.log(OwnerAction::Up, found.as_ref(), &run);
+        self.log(OwnerAction::Up, &used, found.as_ref(), &run);
         Ok(Opened { run, new })
     }
 
@@ -435,7 +456,7 @@ impl<'store> Runs<'store> {
             skip_grace,
             "run.down"
         );
-        self.log(OwnerAction::Down, Some(&before), &run);
+        self.log(OwnerAction::Down, &[], Some(&before), &run);
         Ok(run)
     }
 
@@ -720,7 +741,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
 
 const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander";
 
-fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
+pub(crate) fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
         .query_row("SELECT id FROM run WHERE ended_at IS NULL", [], |row| {
             row.get(0)
@@ -732,7 +753,7 @@ fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     }
 }
 
-fn load(conn: &Connection, id: RunId) -> Result<Option<Run>, Error> {
+pub(crate) fn load(conn: &Connection, id: RunId) -> Result<Option<Run>, Error> {
     let Some(found) = conn
         .query_row(
             &format!("SELECT {RUN_COLUMNS} FROM run WHERE id = ?1"),
