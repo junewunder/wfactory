@@ -148,6 +148,10 @@ The lander still protects the branch. A later pass clears the warning even on a 
 
 `WFACTORY_RED_BASE=compare` passes a change whose failed tests all fail at its merge base too. That is honest only if nothing else can hide behind them. So the gate runs its tests last, and it writes `failed test: FILE: NAME` only when such lines are the whole list. A lint, a build error, a crash or a failed doc test names nothing, and stays strict: lints are quick to fix, and a crash hides the tests after it. A flaky test that passed alone is not listed. The gate of a stack stays strict, so a change passed this way lands once the branch is mended.
 
+### A red tip holds new issues, and the factory fetches only to see it move
+
+An issue taken on a broken branch meets failures before it has changed a line. Only the tip counts: an earlier red commit says nothing of the branch now and would hold for good. The hold starts no gate, so one unit may start on a new tip that is red too. With every lane held nothing else need fetch, so a scheduled function does while the tip is red, or a repair merged elsewhere would never be seen. `strict` holds nothing, since one flake on a change that alters no file would stop every lane. The cost: with `compare` a flake at the tip holds the queue until the branch moves or a gate passes there.
+
 ### An attempt keeps the red-base mode it began with
 
 The owner turns `WFACTORY_RED_BASE=compare` on when the branch is already red and units are repairing it. Their journals hold a repair where the new mode would ask for the merge base, so reading the setting on each replay would stop exactly those attempts. The mode is kept with the issue gathered at an attempt's start, and `strict` is written as nothing, so an attempt begun before the setting existed replays as strict. A step of its own would have made every such attempt diverge. The cost: a unit already repairing goes on until its next attempt.

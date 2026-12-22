@@ -16,6 +16,7 @@ mod divergence;
 mod draft_close;
 mod entries;
 mod error;
+mod failed_at;
 mod fence;
 mod gather;
 mod git;
@@ -103,6 +104,7 @@ pub use crate::entries::{
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
 };
 pub use crate::error::Error;
+pub use crate::failed_at::{FailedAt, failed_at};
 pub use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Held, Looked,
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
