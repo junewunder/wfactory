@@ -20,6 +20,7 @@ mod run_image;
 mod schedule;
 mod stack_lander;
 mod status;
+mod tool_answer;
 mod up;
 mod usage;
 
@@ -39,6 +40,7 @@ pub use crate::hand::Hand;
 pub use crate::logging::log_path;
 pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope};
 pub use crate::schedule::{CommandFn, EveryFn, PROBES_FUNCTION};
+pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
 pub use anyhow;
 pub use cache::{
     COPIED_KEY_FILE, Cache, Entry, Error as CacheError, Got, Hit, Input, InputKind, Key,
@@ -67,7 +69,7 @@ pub use tracker::Wait as TakeWait;
 pub use tracker::{
     Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, Ensured, FACTORY_ACTOR,
     LabelFilter, LatestCheck, NewUnit, NoVerdictRun, On, Outside, Parent, PayloadMisfit,
-    QuestionId, QuestionOption, QuestionRef, Reply, Tracker, Transition, Unit, UnitId,
+    QuestionId, QuestionOption, QuestionRef, QueueHeld, Reply, Tracker, Transition, Unit, UnitId,
 };
 pub use tracker::{EndedAttempt, Tried};
 pub use tracker::{NewsKind, Tier};

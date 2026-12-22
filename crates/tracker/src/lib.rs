@@ -100,9 +100,9 @@ pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Cause, Claim, EVERY_LABEL, Ensured, HandOff,
     JOB_PREFIX, LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit,
     OPTION_KEY_RULE, On, PROBE_NAME_RULE, PROBE_PREFIX, PayloadMisfit, Probed, QUESTION_NAME_RULE,
-    QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, Reply, Resolution,
-    Resolved, Settled, TIME_PREFIX, Taken, Transition, Unit, UnitId, Wait, is_commit_id,
-    is_label_name, is_option_key, is_probe_name, is_question_name,
+    QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, QueueHeld, Reply,
+    Resolution, Resolved, Settled, TIME_PREFIX, Taken, Transition, Unit, UnitId, Wait,
+    is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
 };
 pub use crate::waits::{
     Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting, Woke,
@@ -364,7 +364,7 @@ impl<'store> Tracker<'store> {
                 queued: u32::try_from(wont_fit).unwrap_or(u32::MAX),
             }),
             None => Err(blocked_or_empty(change.sql(), &only, &not, now)?),
-            Some(_) if waiting.len() >= usize::try_from(queue_cap).unwrap_or(usize::MAX) => {
+            Some(_) if waiting.held_by.fills(queue_cap) => {
                 Err(queue_full(change.sql(), &waiting, now)?)
             }
             Some(id) => {
@@ -1087,25 +1087,44 @@ pub const AT_BASE_STEP: &str = "at_base";
 pub const GATE_BASE_STEP: &str = "gate_base";
 pub const PULL_REQUEST_LANDED_STEP: &str = "pull_request_landed";
 
-fn waiting_to_land(conn: &Connection) -> Result<Vec<UnitId>, Error> {
-    Ok(conn
+struct WaitingToLand {
+    units: Vec<UnitId>,
+    held_by: QueueHeld,
+}
+
+fn waiting_to_land(conn: &Connection) -> Result<WaitingToLand, Error> {
+    let rows: Vec<(UnitId, bool)> = conn
         .prepare(&format!(
-            "SELECT id FROM unit WHERE (state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE})
+            "SELECT id, state IN ('claimed', 'waiting') FROM unit WHERE (state IN ('ready_to_land', 'landing', 'recalling') AND NOT {WAITING_ON_BROKEN_BASE})
                OR (state IN ('claimed', 'waiting') AND EXISTS (SELECT 1 FROM effect WHERE effect.unit = unit.id
                    AND effect.attempt = unit.attempt AND effect.kind = ?1 AND effect.result IS NOT NULL))
              ORDER BY id"
         ))?
-        .query_map(params![PULL_REQUEST_STEP], |row| row.get(0).map(UnitId))?
-        .collect::<Result<_, _>>()?)
+        .query_map(params![PULL_REQUEST_STEP], |row| {
+            Ok((UnitId(row.get(0)?), row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let count = |by_pull_request: bool| {
+        let units = rows.iter().filter(|(_, by)| *by == by_pull_request).count();
+        u32::try_from(units).unwrap_or(u32::MAX)
+    };
+    Ok(WaitingToLand {
+        held_by: QueueHeld {
+            open_pull_requests: count(true),
+            lander_candidates: count(false),
+        },
+        units: rows.iter().map(|(unit, _)| *unit).collect(),
+    })
 }
 
-fn queue_full(conn: &Connection, waiting: &[UnitId], now: Timestamp) -> Result<Wait, Error> {
+fn queue_full(conn: &Connection, waiting: &WaitingToLand, now: Timestamp) -> Result<Wait, Error> {
+    let held_by = waiting.held_by;
     let moving = moving_without_the_owner(conn, now)?;
-    if waiting.iter().any(|unit| moving.contains(unit)) {
-        return Ok(Wait::QueueFull);
+    if waiting.units.iter().any(|unit| moving.contains(unit)) {
+        return Ok(Wait::QueueFull { held_by });
     }
     let mut on_the_owner = Vec::new();
-    for unit in waiting {
+    for unit in &waiting.units {
         if let Some(waits) = waits::wait_of(conn, *unit, now)? {
             on_the_owner.extend(
                 waits
@@ -1116,7 +1135,10 @@ fn queue_full(conn: &Connection, waiting: &[UnitId], now: Timestamp) -> Result<W
             );
         }
     }
-    Ok(Wait::QueueFullOnTheOwner { on_the_owner })
+    Ok(Wait::QueueFullOnTheOwner {
+        held_by,
+        on_the_owner,
+    })
 }
 
 fn blocked_or_empty(
