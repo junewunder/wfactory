@@ -282,6 +282,12 @@ fn loses_the_network(store: &mut Store, title: &str, second: i64) {
         .unwrap();
 }
 
+fn requeue(store: &mut Store, unit: UnitId, second: i64) {
+    Tracker::new(store)
+        .requeue(unit, "the grammar is fixed", at(second))
+        .unwrap();
+}
+
 fn holds_a_claim(store: &mut Store, second: i64) {
     add(store, "keep a lane busy", &[], second);
     claim(store, second);
@@ -940,6 +946,17 @@ fn news_json_keeps_its_documented_shape() {
     }
     loses_the_network(&mut store, "fetch the parser", 8);
     loses_the_network(&mut store, "fetch the lexer", 9);
+    let again = stick(&mut store, "rename the module", 10);
+    requeue(&mut store, again, 11);
+    let claimed = claim(&mut store, 12);
+    Tracker::new(&mut store)
+        .escalate(again, claimed.attempt, "still ambiguous", at(12))
+        .unwrap();
+    requeue(&mut store, again, 13);
+    let claimed = claim(&mut store, 14);
+    Tracker::new(&mut store)
+        .finish(again, claimed.attempt, "renamed", at(14))
+        .unwrap();
     let shown = read_news(&store, Cursor::START, at(200), &BTreeMap::new()).unwrap();
     assert!(shown.woke);
     let text = crate::output::Render::human(&shown);
@@ -973,13 +990,52 @@ fn waited(change: Change, tiers: &BTreeMap<NewsKind, Tier>) -> (super::NewsShown
 }
 
 #[test]
+fn an_incident_marks_the_unit_that_is_stuck_again_with_its_requeue() {
+    let db = Db::new();
+    let mut store = db.store();
+    loses_the_network(&mut store, "fetch the parser", 1);
+    let held = Tracker::new(&mut store)
+        .list(Some(machines::unit::State::Stuck))
+        .unwrap();
+    let unit = held[0].id;
+    Tracker::new(&mut store)
+        .requeue_by_factory(unit, "the network is back", at(2))
+        .unwrap();
+    let claimed = claim(&mut store, 3);
+    Tracker::new(&mut store)
+        .escalate_with_cause(
+            unit,
+            claimed.attempt,
+            "timed out",
+            tracker::Cause::Network,
+            at(3),
+        )
+        .unwrap();
+    let shown = read_news(&store, Cursor::START, at(4), &BTreeMap::new()).unwrap();
+    let text = crate::output::Render::human(&shown);
+    let line = format!(
+        "    unit {unit} \"fetch the parser\" stuck again after factory requeued it at {} (\"the network is back\"): timed out\n",
+        at(2)
+    );
+    assert!(text.contains(&line), "{text}");
+}
+
+#[test]
 fn each_wake_kind_ends_a_wait_at_the_next_look() {
-    let wakes: [(NewsKind, Change); 6] = [
+    let wakes: [(NewsKind, Change); 7] = [
         (NewsKind::QuestionAsked, |store| {
             ask(store, "which", "Which way?", 20);
         }),
         (NewsKind::UnitStuck, |store| {
             stick(store, "fix the parser", 20);
+        }),
+        (NewsKind::StuckAgain, |store| {
+            let unit = stick(store, "fix the parser", 20);
+            requeue(store, unit, 20);
+            let claimed = claim(store, 20);
+            Tracker::new(store)
+                .escalate(unit, claimed.attempt, "still ambiguous", at(20))
+                .unwrap();
         }),
         (NewsKind::BranchBroken, |store| {
             break_the_branch(store, 20);

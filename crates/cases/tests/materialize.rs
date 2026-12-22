@@ -1,0 +1,413 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use cases::{ASSIGNMENT_DIR, CASES_DIR, REPO_DIR, materialize};
+use jiff::{SignedDuration, Timestamp};
+use lane::{ClaudeCode, Cx, Repo, Settings, Setup, VirtualClock};
+use store::Store;
+use tracker::{Claim, NewUnit, Tracker};
+
+const ID: &str = "greet-the-world";
+const TITLE: &str = "Greet the world";
+const KEY: &str = "issue:7";
+const BODY: &str = "The unit's body is not what the worker was given.";
+const GREETING: &str = "greeting.txt";
+const ISSUE: &str = "{\"title\":\"Greet\",\r\n\"body\":\"h\u{e9}llo\\u0000\"}\t \n\n";
+const RULES: &str = "no newline at the end";
+
+fn ran(dir: &Path, args: &[&str]) -> Output {
+    Command::new("git")
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+            "-c",
+            "maintenance.auto=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = ran(dir, args);
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn commit(dir: &Path, greeting: &str) -> String {
+    std::fs::write(dir.join(GREETING), greeting).unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", greeting]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+fn now() -> Timestamp {
+    Timestamp::from_second(1_800_000_000).unwrap()
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    root: PathBuf,
+    state_dir: PathBuf,
+    earlier: String,
+    base: String,
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("factory");
+        let state_dir = root.join(".wf");
+        git(dir.path(), &["init", "-q", "--bare", "origin.git"]);
+        git(dir.path(), &["clone", "-q", "origin.git", "factory"]);
+        std::fs::write(root.join(".git/info/exclude"), ".wf/\ncases/\n").unwrap();
+        git(&root, &["checkout", "-q", "-B", "main"]);
+        let earlier = commit(&root, "hi");
+        let base = commit(&root, "hello");
+        git(&root, &["push", "-q", "origin", "main"]);
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(root.join(CASES_DIR)).unwrap();
+        Fixture {
+            dir,
+            root,
+            state_dir,
+            earlier,
+            base,
+        }
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.state_dir.join("state.db"), uuid::Uuid::from_u128(1)).unwrap()
+    }
+
+    fn sql(&self, statement: &str) {
+        self.store()
+            .sql()
+            .unwrap()
+            .execute_batch(statement)
+            .unwrap();
+    }
+
+    fn claims(&self, starts_from: Option<&str>) -> Claim {
+        let mut store = self.store();
+        let mut tracker = Tracker::new(&mut store);
+        let new = NewUnit {
+            title: TITLE,
+            body: BODY,
+            kind: "issue",
+            needs: &[],
+            starts_from,
+            payload: None,
+            labels: &[],
+            priority: Default::default(),
+        };
+        tracker.ensure(KEY, &new, now()).unwrap();
+        tracker
+            .claim("lane", SignedDuration::from_mins(30), now())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn works(&self, claim: &Claim, gathers: &[(&str, &str)]) {
+        let (os, clock) = (os::Scripted::new(), VirtualClock::new(now()));
+        let worker = ClaudeCode::new("haiku");
+        let mut store = self.store();
+        let mut setup = Setup {
+            store: &mut store,
+            os: &os,
+            clock: &clock,
+            worker: &worker,
+            named_workers: Default::default(),
+            repo: Repo::new(&self.root),
+            state_dir: self.state_dir.clone(),
+            settings: Settings::new("lane", Vec::new(), os::Build::of(b"the build under test")),
+            passed_env: BTreeMap::new(),
+            prepare: None,
+            watched: lane::Watched::default(),
+            between_polls: None,
+            kind: None,
+            taken_by: None,
+            scopes: None,
+        };
+        let mut cx = Cx::new(&mut setup, claim);
+        let workspace = cx.workspace().unwrap();
+        for (name, content) in gathers {
+            cx.gather(&workspace, name, |_| Ok::<_, String>((*content).to_owned()))
+                .unwrap();
+        }
+    }
+
+    fn lands(&self) -> String {
+        let landed = commit(&self.root, "hello, world");
+        git(&self.root, &["tag", "landed"]);
+        landed
+    }
+
+    fn describes(&self, attempt: u32, base: &str, landed: &str) {
+        let text = format!(
+            "title = \"{TITLE}\"\nunit = \"{KEY}\"\nattempt = {attempt}\nbase = \"{base}\"\nlanded = \"{landed}\"\nsplit = \"development\"\n"
+        );
+        std::fs::write(self.root.join(CASES_DIR).join(format!("{ID}.toml")), text).unwrap();
+    }
+
+    fn case(&self) -> PathBuf {
+        self.state_dir.join(CASES_DIR).join(ID)
+    }
+
+    fn written_in_state(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.state_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.starts_with("state.db"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn refused(&self) -> String {
+        let before = self.written_in_state();
+        let error = materialize(&self.root, &self.state_dir, ID).unwrap_err();
+        let said = format!("{error:#}");
+        assert!(said.contains(&format!("{TITLE} ({ID})")), "{said}");
+        assert_eq!(self.written_in_state(), before, "a refusal writes nothing");
+        said
+    }
+}
+
+fn content_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            (name, std::fs::read(entry.path()).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn a_case_holds_the_files_as_journaled_and_a_repository_at_the_base_without_the_landed_revision() {
+    let fixture = Fixture::new();
+    let claim = fixture.claims(None);
+    fixture.works(&claim, &[("issue.json", ISSUE), ("rules.md", RULES)]);
+    let landed = fixture.lands();
+    fixture.describes(1, &fixture.base, &landed);
+    let made = materialize(&fixture.root, &fixture.state_dir, ID).unwrap();
+    assert_eq!(made.at, fixture.case());
+    let journaled = BTreeMap::from([
+        (String::from("issue.json"), ISSUE.as_bytes().to_vec()),
+        (String::from("rules.md"), RULES.as_bytes().to_vec()),
+    ]);
+    assert_eq!(content_of(&made.at.join(ASSIGNMENT_DIR)), journaled);
+    let repo = made.at.join(REPO_DIR);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), fixture.base);
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    assert_eq!(
+        std::fs::read_to_string(repo.join(GREETING)).unwrap(),
+        "hello"
+    );
+    assert_eq!(
+        git(&repo, &["rev-parse", "HEAD~1"]),
+        fixture.earlier,
+        "the base keeps its history"
+    );
+    git(&fixture.root, &["cat-file", "-e", &landed]);
+    assert!(
+        !ran(&repo, &["cat-file", "-e", &landed]).status.success(),
+        "the landed revision must not be readable from inside the case"
+    );
+    assert_eq!(
+        Path::new(&git(
+            &repo,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"]
+        ))
+        .canonicalize()
+        .unwrap(),
+        repo.join(".git").canonicalize().unwrap(),
+        "the repository is no work tree of the factory's"
+    );
+    assert!(!repo.join(".git/objects/info/alternates").exists());
+    assert_eq!(git(&repo, &["remote"]), "");
+    assert_eq!(git(&repo, &["tag"]), "");
+    let leftovers: Vec<String> = fixture
+        .written_in_state()
+        .into_iter()
+        .filter(|name| name.starts_with(".case-"))
+        .collect();
+    assert_eq!(leftovers, Vec::<String>::new());
+}
+
+#[test]
+fn a_case_already_written_is_not_overwritten() {
+    let fixture = Fixture::new();
+    fixture.works(&fixture.claims(None), &[("issue.json", ISSUE)]);
+    fixture.describes(1, &fixture.base, &fixture.lands());
+    materialize(&fixture.root, &fixture.state_dir, ID).unwrap();
+    let notes = fixture.case().join("notes");
+    std::fs::write(&notes, "kept").unwrap();
+    assert!(fixture.refused().contains("already exists"));
+    assert_eq!(std::fs::read_to_string(notes).unwrap(), "kept");
+}
+
+#[test]
+fn an_attempt_with_no_finished_gather_is_refused_though_its_unit_has_a_body() {
+    let fixture = Fixture::new();
+    fixture.works(&fixture.claims(None), &[]);
+    fixture.describes(1, &fixture.base, &fixture.lands());
+    let said = fixture.refused();
+    assert!(said.contains("no finished gather"), "{said}");
+    fixture.sql(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         VALUES (1, 1, 1, 'gather', '{\"name\":\"issue.json\"}', 0)",
+    );
+    let said = fixture.refused();
+    assert!(
+        said.contains("never finished gathering issue.json"),
+        "{said}"
+    );
+    fixture.sql(
+        "UPDATE effect SET result = '{\"gathered\":\"failed\",\"why\":\"offline\"}', ended_at = 1 WHERE seq = 1",
+    );
+    let said = fixture.refused();
+    assert!(
+        said.contains("could not gather issue.json: offline"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_manifest_the_journal_or_git_does_not_bear_out_is_refused() {
+    let fixture = Fixture::new();
+    fixture.works(&fixture.claims(None), &[("issue.json", ISSUE)]);
+    let landed = fixture.lands();
+    let unknown = "1".repeat(40);
+    for (attempt, base, landed, why) in [
+        (2, &fixture.base, &landed, "holds no attempt 2"),
+        (
+            1,
+            &fixture.earlier,
+            &landed,
+            "the journal has the attempt at",
+        ),
+        (1, &fixture.base, &unknown, "its landed revision"),
+        (
+            1,
+            &fixture.base,
+            &fixture.earlier,
+            "in the history of its base",
+        ),
+        (
+            1,
+            &fixture.base,
+            &fixture.base,
+            "in the history of its base",
+        ),
+    ] {
+        fixture.describes(attempt, base, landed);
+        let said = fixture.refused();
+        assert!(said.contains(why), "{why}: {said}");
+    }
+    fixture.describes(1, &fixture.base[..12], &landed);
+    assert!(fixture.refused().contains("write the full commit id"));
+}
+
+#[test]
+fn a_base_git_no_longer_has_is_refused() {
+    let fixture = Fixture::new();
+    fixture.works(&fixture.claims(None), &[("issue.json", ISSUE)]);
+    fixture.describes(1, &fixture.base, &fixture.lands());
+    let other = fixture.dir.path().join("other");
+    git(fixture.dir.path(), &["init", "-q", "other"]);
+    std::fs::rename(fixture.root.join(CASES_DIR), other.join(CASES_DIR)).unwrap();
+    let error = materialize(&other, &fixture.state_dir, ID).unwrap_err();
+    let said = format!("{error:#}");
+    assert!(
+        said.contains(&format!("{TITLE} ({ID})")) && said.contains("git has no commit"),
+        "{said}"
+    );
+    assert!(!fixture.state_dir.join(CASES_DIR).exists());
+}
+
+#[test]
+fn an_attempt_that_did_not_start_from_its_base_is_refused() {
+    let starts_from = Fixture::new();
+    let claim = starts_from.claims(Some(&starts_from.earlier));
+    starts_from.works(&claim, &[("issue.json", ISSUE)]);
+    starts_from.describes(1, &starts_from.base, &starts_from.lands());
+    let said = starts_from.refused();
+    assert!(said.contains("which its unit was added with"), "{said}");
+
+    let left = Fixture::new();
+    let claim = left.claims(None);
+    let branch = lane::unit_branch(&left.store(), claim.unit.id).unwrap();
+    git(&left.root, &["checkout", "-q", "-b", &branch]);
+    commit(&left.root, "half done");
+    git(&left.root, &["checkout", "-q", "main"]);
+    left.works(&claim, &[("issue.json", ISSUE)]);
+    left.describes(1, &left.base, &left.lands());
+    let said = left.refused();
+    assert!(said.contains("work an earlier attempt left"), "{said}");
+
+    let candidate = Fixture::new();
+    candidate.claims(None);
+    let base = &candidate.base;
+    candidate.sql(&format!(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES
+         (1, 2, 0, 'workspace', '{{\"remote\":\"origin\",\"branch\":\"main\",\"from_candidate\":{{\"id\":1,\"attempt\":1,\"commit\":\"{base}\"}}}}', 0),
+         (1, 2, 1, 'gather', '{{\"name\":\"issue.json\"}}', 0);
+         UPDATE effect SET result = '{{\"path\":\"p\",\"branch\":\"b\",\"base\":\"{base}\",\"head\":\"{base}\"}}', ended_at = 1 WHERE seq = 0;
+         UPDATE effect SET result = '{{\"gathered\":\"content\",\"content\":\"x\"}}', ended_at = 1 WHERE seq = 1;"
+    ));
+    candidate.describes(2, base, &candidate.lands());
+    let said = candidate.refused();
+    assert!(said.contains("earlier attempt's candidate"), "{said}");
+}
+
+#[test]
+fn an_empty_claim_commit_on_the_base_still_counts_as_starting_there() {
+    let fixture = Fixture::new();
+    let claim = fixture.claims(None);
+    let branch = lane::unit_branch(&fixture.store(), claim.unit.id).unwrap();
+    git(&fixture.root, &["checkout", "-q", "-b", &branch]);
+    git(
+        &fixture.root,
+        &["commit", "-q", "--allow-empty", "-m", "Take the issue"],
+    );
+    git(&fixture.root, &["checkout", "-q", "main"]);
+    fixture.works(&claim, &[("issue.json", ISSUE)]);
+    fixture.describes(1, &fixture.base, &fixture.lands());
+    let made = materialize(&fixture.root, &fixture.state_dir, ID).unwrap();
+    assert_eq!(
+        git(&made.at.join(REPO_DIR), &["rev-parse", "HEAD"]),
+        fixture.base
+    );
+}
+
+#[test]
+fn a_key_used_again_is_told_apart_by_the_base() {
+    let fixture = Fixture::new();
+    fixture.works(&fixture.claims(None), &[("issue.json", ISSUE)]);
+    fixture.sql("UPDATE unit SET state = 'done', holder = NULL, lease_until = NULL");
+    let next_base = fixture.lands();
+    git(&fixture.root, &["push", "-q", "origin", "main"]);
+    let again = fixture.claims(None);
+    assert_eq!(again.unit.id.0, 2);
+    fixture.works(&again, &[("issue.json", "asked again")]);
+    let landed = commit(&fixture.root, "hello again");
+    fixture.describes(1, &next_base, &landed);
+    let made = materialize(&fixture.root, &fixture.state_dir, ID).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(made.at.join(ASSIGNMENT_DIR).join("issue.json")).unwrap(),
+        "asked again"
+    );
+}

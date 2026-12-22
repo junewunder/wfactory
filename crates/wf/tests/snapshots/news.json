@@ -1,6 +1,6 @@
 {
   "after": "0.0.0",
-  "cursor": "15.1.1800000195000",
+  "cursor": "23.1.1800000195000",
   "woke": true,
   "items": [
     {
@@ -89,8 +89,51 @@
     },
     {
       "tier": "wake",
+      "kind": "unit_stuck",
+      "at": "2027-01-15T08:00:10Z",
+      "unit": 7,
+      "title": "rename the module",
+      "says": "the grammar is ambiguous"
+    },
+    {
+      "tier": "wake",
+      "kind": "stuck_again",
+      "at": "2027-01-15T08:00:12Z",
+      "unit": 7,
+      "title": "rename the module",
+      "cause": "unclassified",
+      "requeued": {
+        "actor": "owner",
+        "at": "2027-01-15T08:00:11Z",
+        "note": "the grammar is fixed"
+      },
+      "says": "stuck again for the same cause, unclassified, after owner requeued it at 2027-01-15T08:00:11Z (\"the grammar is fixed\"): still ambiguous"
+    },
+    {
+      "tier": "summary",
+      "kind": "finished",
+      "at": "2027-01-15T08:00:14Z",
+      "unit": 7,
+      "title": "rename the module",
+      "says": "renamed"
+    },
+    {
+      "tier": "summary",
+      "kind": "requeue_worked",
+      "at": "2027-01-15T08:00:14Z",
+      "unit": 7,
+      "title": "rename the module",
+      "requeued": {
+        "actor": "owner",
+        "at": "2027-01-15T08:00:13Z",
+        "note": "the grammar is fixed"
+      },
+      "says": "finished after owner requeued it at 2027-01-15T08:00:13Z (\"the grammar is fixed\")"
+    },
+    {
+      "tier": "wake",
       "kind": "all_wait_on_the_owner",
-      "at": "2027-01-15T08:00:09Z",
+      "at": "2027-01-15T08:00:14Z",
       "says": "every unit left waits on the owner: 5 units move only once the owner acts"
     }
   ]

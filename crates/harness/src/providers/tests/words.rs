@@ -333,6 +333,21 @@ fn an_issue_another_account_wrote_starts_no_session_and_its_text_is_in_no_tool_a
 }
 
 #[test]
+fn an_empty_body_whose_comments_the_factory_does_not_read_starts_no_session() {
+    let factory = factory(Nobody, "keeper");
+    let mut issue = issue_everyone_wrote_on(&factory.gh_state, "keeper");
+    issue["body"] = json!("");
+    write(&factory.gh_state.join("issue_text"), &issue);
+    let settled = factory.work();
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::GatherFailed { why, .. })
+            if why.contains("its body is empty") && why.contains("5 left out") && why.contains("o/r#42")),
+        "{settled:?}"
+    );
+    assert_eq!(factory.asked(), Vec::<String>::new());
+}
+
+#[test]
 fn an_unknown_signed_in_account_starts_no_session_and_answers_no_tool() {
     for from in [SignedInAccount, SignedInAccountAnd(&["partner"]), Nobody] {
         let factory = factory(from, "keeper");
