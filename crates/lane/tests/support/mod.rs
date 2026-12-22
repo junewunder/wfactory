@@ -493,6 +493,27 @@ struct Acting<'a> {
     answers: &'a Mutex<Vec<lane::CheckRun>>,
 }
 
+pub fn runner<'a>(
+    store: &'a mut Store,
+    harness: &'a Harness,
+    passed_env: &'a BTreeMap<String, String>,
+) -> lane::CheckRunner<'a> {
+    lane::CheckRunner {
+        store,
+        os: &*harness.os,
+        clock: &*harness.clock,
+        state_dir: &harness.state_dir,
+        passed_env,
+        memory_reserve: 0,
+        machine_file: None,
+        stop_timeout: std::time::Duration::from_secs(10),
+        poll: SignedDuration::from_secs(1),
+        room_poll: SignedDuration::from_secs(1),
+        prepare: None,
+        max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+    }
+}
+
 pub fn started_jobs(
     store: &mut Store,
     os: &Scripted,

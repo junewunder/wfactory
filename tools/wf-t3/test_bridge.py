@@ -17,7 +17,9 @@ news) echo "$@" >> news-args
   case "$(cat mode)" in
   wake) echo '{"after":"x","cursor":"'$me'-woke","woke":true,"items":[
     {"tier":"summary","kind":"landed","at":"2026-12-19T00:45:57.487Z","unit":36,"title":"Tidy the parser","says":"landed 4011d75"},
-    {"tier":"wake","kind":"unit_stuck","at":"2026-12-19T01:58:30.493Z","unit":32,"title":"Share a callback","says":"cannot: still needs fixing after 3 rounds"}]}';;
+    {"tier":"wake","kind":"unit_stuck","at":"2026-12-19T01:58:30.493Z","unit":32,"title":"Share a callback","says":"cannot: still needs fixing after 3 rounds"},
+    {"tier":"wake","kind":"unit_stuck","at":"2026-12-19T02:01:00Z","incident":41,"cause":"network","held_before":1,"says":"2 units are stuck","units":[
+      {"unit":33,"title":"Rename the cache","why":"no route to host"},{"unit":34,"title":"Split the lexer","why":"timed out"}]}]}';;
   sleep) exec sleep 60;;
   big) printf '{"after":"x","cursor":"'$me'-big","woke":true,"items":['
     i=0; while [ $i -lt 1500 ]; do printf '{"tier":"summary","kind":"landed","at":"2026-12-19T00:45:57.487Z","unit":%d,"title":"A unit with a fairly long title for padding","says":"landed"},' $i; i=$((i+1)); done
@@ -118,6 +120,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert took < 30, f'wait returns on the first machine to wake, took {took:.0f}s'
         assert out.splitlines()[-1] == 'woke: news', out
         assert out.index('unit_stuck') < out.index('landed'), 'wake items come before the summary'
+        assert 'Share a callback (unit 32)' in out and 'Tidy the parser (unit 36)' in out, out
+        assert 'incident 41 · 2 units are stuck\n      - Rename the cache (unit 33): no route to host\n      - Split the lexer (unit 34): timed out' in out, out
         assert 'other (fakehost):' in out and 'cursor stays put' in out, out
         assert cursors() == {'local': f'{root.name}-woke', 'other': 'other-0'}
         assert f'--after {root.name}-0' in (root/'news-args').read_text()
