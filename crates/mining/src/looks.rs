@@ -28,6 +28,13 @@ impl LookedWith {
             LookedWith::RunCheck => lane::RUN_CHECK_TOOL,
         }
     }
+
+    fn of_tool(tool: &str) -> anyhow::Result<Self> {
+        [LookedWith::Job, LookedWith::RunCheck]
+            .into_iter()
+            .find(|with| with.tool() == tool)
+            .with_context(|| format!("no tool that looks at a job is named {tool:?}"))
+    }
 }
 
 impl StateLog {
@@ -36,30 +43,38 @@ impl StateLog {
         since_micros: Option<i64>,
     ) -> anyhow::Result<Vec<LookedInOn>> {
         let since = since_micros.unwrap_or(0);
+        let job_tool = LookedWith::Job.tool();
+        let check_tool = LookedWith::RunCheck.tool();
         let rows = self
             .reader
             .query(&format!(
-                "SELECT json_extract(fields, '$.job') AS job, name,
+                "SELECT json_extract(fields, '$.job') AS job,
+                   CASE name
+                     WHEN 'job.looked_in_on' THEN '{job_tool}'
+                     WHEN 'check.tried' THEN '{check_tool}'
+                     WHEN 'check.tried_by_owner_session' THEN '{check_tool}'
+                   END AS tool,
                    MAX(json_extract(fields, '$.unit')), MAX(json_extract(fields, '$.attempt')),
                    COUNT(*) AS times
                  FROM event
                  WHERE at >= {since} AND json_extract(fields, '$.job') IS NOT NULL
                    AND ((name = 'job.looked_in_on' AND json_extract(fields, '$.state') = 'running')
-                     OR (name = 'check.tried' AND json_extract(fields, '$.verdict') = 'running'))
-                 GROUP BY job, name ORDER BY times DESC, job"
+                     OR (name IN ('check.tried', 'check.tried_by_owner_session')
+                       AND json_extract(fields, '$.verdict') = 'running'))
+                 GROUP BY job, tool ORDER BY times DESC, job, tool"
             ))?
             .rows;
         rows.iter()
             .map(|row| {
-                let [job, name, unit, attempt, times] = row.as_slice() else {
+                let [job, tool, unit, attempt, times] = row.as_slice() else {
                     anyhow::bail!("a look at a job has {} columns, not 5", row.len());
                 };
                 Ok(LookedInOn {
                     job: job.as_i64().context("the id of a job is no integer")?,
-                    with: match name.as_str() {
-                        Some("check.tried") => LookedWith::RunCheck,
-                        _ => LookedWith::Job,
-                    },
+                    with: LookedWith::of_tool(
+                        tool.as_str()
+                            .context("a look at a job came from an event with no tool")?,
+                    )?,
                     unit: unit.as_i64(),
                     attempt: attempt.as_i64(),
                     times: times

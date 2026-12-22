@@ -266,3 +266,57 @@ fn looks_at_a_job_still_running_are_told_apart_from_the_detour() {
         .unwrap();
     assert_eq!(later.looked_in_on_while_running, []);
 }
+
+#[test]
+fn looks_by_an_owner_session_are_counted_under_the_tool_it_called() {
+    let state = state();
+    write(state.path(), || {
+        for (job, verdict) in [
+            (7, "running"),
+            (7, "running"),
+            (7, "running"),
+            (7, "pass"),
+            (8, "fail"),
+        ] {
+            tracing::info!(
+                name: "check.tried_by_owner_session",
+                owner_session = 3,
+                check = "gate",
+                job,
+                verdict,
+                "check.tried_by_owner_session"
+            );
+        }
+        tracing::info!(
+            name: "check.tried",
+            unit = 1,
+            attempt = 1,
+            effect = 10,
+            check = "gate",
+            job = 7,
+            verdict = "running",
+            "check.tried"
+        );
+        for (job, answered) in [(9, "running"), (9, "running"), (9, "ended")] {
+            tracing::info!(
+                name: "job.looked_in_on",
+                owner_session = 3,
+                job,
+                state = answered,
+                "job.looked_in_on"
+            );
+        }
+    });
+    let looks: Vec<_> = found(state.path())
+        .looked_in_on_while_running
+        .iter()
+        .map(|look| (look.job, look.with, look.unit, look.times))
+        .collect();
+    assert_eq!(
+        looks,
+        [
+            (7, LookedWith::RunCheck, Some(1), 4),
+            (9, LookedWith::Job, None, 2)
+        ]
+    );
+}
