@@ -141,7 +141,7 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
     };
     let up = |state: &tempfile::TempDir| {
         let output = toy
-            .toy(&["up", "--kind", "missing=1"])
+            .toy(&["up"])
             .env("WF_STATE_DIR", state.path())
             .env(
                 "PATH",
@@ -150,7 +150,7 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
             .output()
             .unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(stderr.contains("names no kind of lane"), "{stderr}");
+        assert!(stderr.contains("--lanes"), "{stderr}");
         stderr
     };
     let old = prepare("echo 'wf wfactory old (store schema 11)'");

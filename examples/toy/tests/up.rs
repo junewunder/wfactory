@@ -665,6 +665,96 @@ fn a_keeper_service_is_installed_once_and_left_alone_when_its_text_is_the_same()
 }
 
 #[test]
+fn only_up_migrates_a_store_whose_run_is_open_on_another_build() {
+    const OLDER: &str = "run_stack_lander";
+    let kept = Kept::new(&["slugify"]);
+    let state = kept.repo.join(".wf");
+    let db = state.join("state.db");
+    let schema = || kept.sql("SELECT user_version FROM pragma_user_version");
+
+    store::rewrite_as_of(&db, OLDER).unwrap();
+    let older = schema();
+    assert!(older < store::SCHEMA_VERSION);
+    kept.status();
+    assert_eq!(
+        schema(),
+        store::SCHEMA_VERSION,
+        "with no run open, status migrates"
+    );
+
+    let other = os::Build::of(b"other");
+    kept.journal(&format!(
+        "INSERT INTO run (started_at, upped_at, lanes, grace_ms, build, build_at) VALUES (0, 0, 1, 0, '{}', 0)",
+        other.hex()
+    ));
+    store::rewrite_as_of(&db, OLDER).unwrap();
+    for args in [&["status"][..], &["job", "list"], &["mcp"]] {
+        let refused = kept
+            .toy(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let said = String::from_utf8(refused.stderr).unwrap();
+        assert!(!refused.status.success(), "{args:?}: {said}");
+        for part in [
+            format!("open on wf build {other}"),
+            format!("at schema version {older}"),
+            format!("understands schema {}", store::SCHEMA_VERSION),
+            String::from("run up from this wf build"),
+            String::from("WF_STATE_DIR"),
+        ] {
+            assert!(said.contains(&part), "{args:?}: {part}: {said}");
+        }
+        assert_eq!(schema(), older, "{args:?}");
+    }
+
+    let manifest = kept.repo.join("examples/toy/Cargo.toml");
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    std::fs::write(&manifest, "").unwrap();
+    kept.json(&["mcp", "--install"]);
+    let release = kept.repo.join("target/release/toy");
+    std::fs::create_dir_all(release.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&kept.exe, &release).unwrap();
+    let runs_copy = state.join("run/0a/toy");
+    std::fs::create_dir_all(runs_copy.parent().unwrap()).unwrap();
+    os::write_program(&runs_copy, "#!/bin/sh\necho \"the run's copy: $*\"\n").unwrap();
+    let launched = || {
+        let started = Command::new("sh")
+            .arg("examples/toy/mcp.sh")
+            .current_dir(&kept.repo)
+            .env_remove("WF_STATE_DIR")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8(started.stdout).unwrap()
+    };
+    assert_eq!(launched(), "the run's copy: mcp\n");
+    assert_eq!(schema(), older);
+
+    let preview = kept.json(&["up", "--dry-run"]);
+    assert_eq!(preview["run_build"], other.hex(), "{preview}");
+    assert_eq!(schema(), older, "up --dry-run reads a copy");
+    let mistyped = kept
+        .toy(&["up", "--hand-back", "--kind", "missing=1"])
+        .output()
+        .unwrap();
+    assert!(!mistyped.status.success(), "{mistyped:?}");
+    assert_eq!(schema(), older, "an up that is refused strands no run");
+
+    let up = kept.json(&["up"]);
+    assert_eq!(up["moves"], true, "{up}");
+    assert_eq!(schema(), store::SCHEMA_VERSION);
+    until(&kept, "the keeper moves the run onto this wf build", || {
+        kept.run_build() == up["build"]
+    });
+    assert_eq!(
+        launched(),
+        "",
+        "the release build opens the migrated store and is started first"
+    );
+}
+
+#[test]
 fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_same_job() {
     let kept = Kept::installed(&["slugify"]);
     let first = kept.json(&["up", "--lanes", "1"]);
