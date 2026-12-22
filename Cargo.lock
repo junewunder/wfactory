@@ -131,8 +131,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "jiff",
+ "jobs",
  "lane",
  "os",
+ "proof",
  "rusqlite",
  "serde",
  "serde_json",
@@ -278,14 +280,17 @@ dependencies = [
 name = "experiments"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "machines",
  "serde",
+ "serde_json",
  "strum",
  "tempfile",
  "thiserror",
  "toml",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -644,13 +649,16 @@ dependencies = [
  "jobs",
  "lane",
  "logdb",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
+ "store",
  "tempfile",
  "tracing",
  "tracing-subscriber",
  "tracker",
+ "uuid",
  "wf",
 ]
 
@@ -750,6 +758,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "os",
  "rustix",
  "signal-hook",
  "tempfile",

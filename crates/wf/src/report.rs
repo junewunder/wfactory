@@ -18,7 +18,8 @@ pub const SUBAGENT_KIND: &str = "subagent";
 const EXAMPLE_CHARS: usize = 400;
 const SHOWN_CHARS: usize = 100;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(untagged)]
 pub enum SessionKey {
     OfUnit {
         unit: i64,
@@ -496,7 +497,7 @@ fn text(fields: &Value, name: &str) -> String {
 
 const LOGGED_BEFORE_THE_UNIT_RENAME: &str = "task";
 
-fn session_of(fields: &Value) -> Option<SessionKey> {
+pub fn session_of(fields: &Value) -> Option<SessionKey> {
     Some(SessionKey::OfUnit {
         unit: integer(fields, "unit").or_else(|| integer(fields, LOGGED_BEFORE_THE_UNIT_RENAME))?,
         attempt: integer(fields, "attempt")?,

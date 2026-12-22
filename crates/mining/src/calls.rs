@@ -6,7 +6,7 @@ use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, SessionKey, Sources};
 
 pub struct StateLog {
-    reader: logdb::Reader,
+    pub(crate) reader: logdb::Reader,
     state_dir: PathBuf,
 }
 
