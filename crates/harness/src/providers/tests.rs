@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod arms;
+mod corrections;
 #[path = "../../../lane/tests/support/mod.rs"]
 pub(crate) mod support;
 mod told;
