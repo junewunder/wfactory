@@ -179,7 +179,9 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     let ended = match hold_fence(setup, claim) {
         Ok(Held::Held) => {
             let mut cx = Cx::new(setup, claim);
-            let ended = program(&mut cx, unit);
+            let ended = cx
+                .prepare_trees_given_back()
+                .and_then(|()| program(&mut cx, unit));
             gave_up = cx.gave_up.take();
             named_cause = cx.named_cause.take();
             let ended = match cx.sessions_used_up {
