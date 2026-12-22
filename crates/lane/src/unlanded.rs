@@ -1,0 +1,137 @@
+use jiff::Timestamp;
+use rusqlite::{Connection, OptionalExtension, named_params, params};
+use store::Store;
+use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Stands, UnitId};
+
+use crate::Error;
+use crate::pull_request::{
+    PR_PROBE, PULL_REQUEST_PUSH_STEP, PULL_REQUEST_SYNC_STEP, PrSaid, STACK_LANDER_PR_PROBE,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unlanded {
+    pub unit: UnitId,
+    pub title: String,
+    pub pull_request: u32,
+    pub passed_at: Timestamp,
+    pub seen_unlanded_at: Timestamp,
+}
+
+const PASSED_AND_NOT_SENT_BACK: &str = "
+    SELECT unit.id, unit.title, opened.id, json_extract(opened.result, '$.number'),
+        (SELECT min(earlier.ended_at) FROM effect AS earlier
+         WHERE earlier.unit = unit.id AND earlier.kind = :opened AND earlier.result IS NOT NULL
+           AND json_extract(earlier.result, '$.number') = json_extract(opened.result, '$.number'))
+    FROM unit CROSS JOIN effect AS opened
+      ON opened.unit = unit.id AND opened.attempt = unit.attempt
+    WHERE unit.state IN ('claimed', 'waiting')
+      AND opened.kind = :opened AND opened.result IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM effect AS later
+        WHERE later.unit = unit.id AND later.attempt = unit.attempt
+          AND (later.kind = :landed OR (later.kind = :sent_back AND NOT EXISTS (
+            SELECT 1 FROM effect AS pushed
+            WHERE pushed.unit = unit.id AND pushed.attempt = unit.attempt
+              AND pushed.kind = :pushed AND pushed.result IS NOT NULL
+              AND pushed.seq > later.seq))))";
+
+pub fn unlanded(store: &Store, now: Timestamp) -> Result<Vec<Unlanded>, Error> {
+    let conn = store.sql()?;
+    let passed: Vec<(i64, String, i64, u32, i64)> = conn
+        .prepare(PASSED_AND_NOT_SENT_BACK)?
+        .query_map(
+            named_params! {
+                ":opened": PULL_REQUEST_STEP,
+                ":landed": PULL_REQUEST_LANDED_STEP,
+                ":sent_back": PULL_REQUEST_SYNC_STEP,
+                ":pushed": PULL_REQUEST_PUSH_STEP,
+            },
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?
+        .collect::<Result<_, _>>()?;
+    let mut unlanded = Vec::new();
+    for (unit, title, effect, pull_request, passed_at) in passed {
+        let unit = UnitId(unit);
+        if let Some(seen_unlanded_at) = seen_unlanded_at(conn, unit, now)? {
+            unlanded.push(Unlanded {
+                unit,
+                title,
+                pull_request,
+                passed_at: time(effect, "ended_at", passed_at)?,
+                seen_unlanded_at,
+            });
+        }
+    }
+    unlanded.sort_by_key(|unit| (unit.passed_at, unit.unit));
+    Ok(unlanded)
+}
+
+fn seen_unlanded_at(
+    conn: &Connection,
+    unit: UnitId,
+    now: Timestamp,
+) -> Result<Option<Timestamp>, Error> {
+    let Some(waiting) = tracker::wait_of(conn, unit, now)? else {
+        return Ok(Some(now));
+    };
+    let mut seen = now;
+    for thing in &waiting.things {
+        if thing.on.waits_on_the_owner() && !thing.stands.ended() {
+            return Ok(None);
+        }
+        let On::Probe { name, arg } = &thing.on else {
+            continue;
+        };
+        if name != PR_PROBE && name != STACK_LANDER_PR_PROBE {
+            continue;
+        }
+        match &thing.stands {
+            Stands::ProbeMet { detail } => match serde_json::from_str(detail) {
+                Ok(PrSaid::ChecksPassed | PrSaid::Moved { .. }) => {}
+                Ok(_) => return Ok(None),
+                Err(why) => tracing::warn!(
+                    name: "unlanded.answer_unread",
+                    unit = unit.0,
+                    detail,
+                    why = %why,
+                    "unlanded.answer_unread"
+                ),
+            },
+            _ => {
+                let asked: Option<i64> = conn
+                    .query_row(
+                        "SELECT checked_at FROM probe WHERE name = ?1 AND arg = ?2",
+                        params![name, arg],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                seen = match asked {
+                    Some(asked) => {
+                        waiting
+                            .since
+                            .max(time(waiting.effect, "probe.checked_at", asked)?)
+                    }
+                    None => waiting.since,
+                };
+            }
+        }
+    }
+    Ok(Some(seen))
+}
+
+fn time(effect: i64, column: &'static str, millis: i64) -> Result<Timestamp, Error> {
+    Timestamp::from_millisecond(millis).map_err(|_| Error::Corrupt {
+        effect,
+        column,
+        value: millis.to_string(),
+    })
+}
