@@ -100,14 +100,18 @@ fn current() -> Arm {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownArm(String);
 
+pub fn known() -> String {
+    let names: Vec<&str> = arms().iter().map(|arm| arm.name).collect();
+    names.join(", ")
+}
+
 impl std::fmt::Display for UnknownArm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let names: Vec<&str> = arms().iter().map(|arm| arm.name).collect();
         write!(
             f,
             "the payload names arm {:?}, which this factory does not have. Its arms: {}. The payload is fixed at add, so drop the unit and add it again with one of them, or with no arm for {CURRENT}",
             self.0,
-            names.join(", ")
+            known()
         )
     }
 }

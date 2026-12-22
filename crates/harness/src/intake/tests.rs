@@ -305,6 +305,15 @@ fn a_rate_limit_on_the_parent_stops_the_gather_so_that_wf_waits_it_out() {
 }
 
 #[test]
+fn a_server_error_on_the_parent_stops_the_gather_so_that_the_lanes_wait_it_out() {
+    const SAID: &str = "HTTP 502: Bad Gateway (https://api.github.com/graphql)";
+    let fake = FakeGh::new(&raw_answer(&[]));
+    fake.writes("o/r/40", "refused", SAID);
+    let why = fake.gathers().unwrap_err();
+    assert!(why.contains(SAID), "{why}");
+}
+
+#[test]
 fn a_parent_answered_incomplete_blank_or_as_another_issue_is_recorded_as_unread() {
     let with = |field: &str, value: Value| {
         let mut parent = parent_answer();
@@ -456,7 +465,7 @@ fn the_claimed_issue_is_gathered_with_who_wrote_each_comment_and_when() {
         .unwrap();
     assert_eq!(reviewed.len(), 1, "a gather logs one readiness review");
     let counts = ["yes", "no", "unknown"].map(|answer| reviewed[0].fields[answer].as_u64());
-    assert_eq!(counts, [Some(2), Some(6), Some(0)]);
+    assert_eq!(counts, [Some(2), Some(7), Some(0)]);
 
     let read = Assignment::from_gathered(&gathered).unwrap();
     assert_eq!(read.body_voice, Some(Voice::SomeoneElse));

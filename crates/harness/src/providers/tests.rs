@@ -332,6 +332,30 @@ fn a_fix_the_reviewer_refuses_is_neither_posted_as_passed_nor_landed_and_the_nex
 }
 
 #[test]
+fn a_first_post_of_the_gate_status_that_fails_once_costs_no_second_session_or_review() {
+    let factory = Factory::new(&[], None);
+    let posts = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counted = posts.clone();
+    factory
+        .harness
+        .check_does(&self::posts(crate::GATE_PASSED), move |spec| {
+            if counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                std::fs::write(&spec.output, "gh: Bad Gateway (HTTP 502)\n").unwrap();
+                return vec![exited(1)];
+            }
+            vec![exited(0)]
+        });
+    let settled = factory.session(wrote()).session(passes()).work();
+    assert!(
+        matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_)))
+            && settled.iter().all(|one| one.attempt == 1),
+        "{settled:?}"
+    );
+    assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(factory.asked(), ["claude", "claude"]);
+}
+
+#[test]
 fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_report() {
     let factory = Factory::new(&[], None);
     let heads = Arc::new(std::sync::Mutex::new(Vec::new()));

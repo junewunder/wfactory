@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::io::{Read, Seek};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -45,16 +46,53 @@ pub struct Ran {
     pub timed_out: bool,
 }
 
+pub type Show = fn(&[u8]) -> std::io::Result<()>;
+
+pub struct Finished {
+    pub status: u8,
+    pub stdout: String,
+}
+
 pub fn status_of(
     dir: &Path,
     command: &[OsString],
     signals: &mut HeldSignals,
 ) -> anyhow::Result<u8> {
+    exit_status(asked_in(dir, command)?, signals)
+}
+
+pub fn finished(
+    dir: &Path,
+    command: &[OsString],
+    signals: &mut HeldSignals,
+    show: Show,
+) -> anyhow::Result<Finished> {
+    let mut asked = asked_in(dir, command)?;
+    let mut kept = tempfile::tempfile().context("cannot make a file for the command's output")?;
+    asked.stdout(kept.try_clone().context("cannot share the output file")?);
+    let status = exit_status(asked, signals);
+    let mut stdout = Vec::new();
+    kept.rewind()
+        .and_then(|()| kept.read_to_end(&mut stdout))
+        .and_then(|_| show(&stdout))
+        .context("cannot read and show the command's output")?;
+    Ok(Finished {
+        status: status?,
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+    })
+}
+
+fn asked_in(dir: &Path, command: &[OsString]) -> anyhow::Result<Command> {
     let Some((program, args)) = command.split_first() else {
         bail!("there is no command to run: give one after --");
     };
     let mut asked = Command::new(program);
     asked.args(args).current_dir(dir);
+    Ok(asked)
+}
+
+fn exit_status(asked: Command, signals: &mut HeldSignals) -> anyhow::Result<u8> {
+    let program = asked.get_program().to_owned();
     let status = run_to_its_end(asked, None, signals)?.status;
     match status.code().map(u8::try_from) {
         Some(Ok(code)) => Ok(code),

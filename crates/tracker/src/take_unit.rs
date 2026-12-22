@@ -54,7 +54,7 @@ impl Display for NotTaken {
             ),
             NotTaken::WaitNotOver { on } => write!(
                 f,
-                "its program waits, and the wait is not over: {}; a lane resumes it when it is",
+                "its program waits, and the wait is not over: {}; once it is, take it, unless a lane resumed it first",
                 on.join("; ")
             ),
             NotTaken::LeftRunning { job, attempt } => write!(

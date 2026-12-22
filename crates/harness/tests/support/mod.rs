@@ -249,6 +249,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             repository: &self.repo(),
             base,
             assignment,
+            arm: None,
             world,
             caller_env,
         }
@@ -324,7 +325,11 @@ pub fn answers(command: Command) -> Value {
     serde_json::from_slice(&succeeds(command).stdout).unwrap()
 }
 
-pub fn told(mut command: Command, line: &Value) -> Output {
+pub fn told(command: Command, line: &Value) -> Output {
+    told_each(command, std::slice::from_ref(line))
+}
+
+pub fn told_each(mut command: Command, lines: &[Value]) -> Output {
     use std::io::Write;
 
     let mut child = command
@@ -333,6 +338,10 @@ pub fn told(mut command: Command, line: &Value) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    writeln!(child.stdin.take().unwrap(), "{line}").unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for line in lines {
+        writeln!(stdin, "{line}").unwrap();
+    }
+    drop(stdin);
     child.wait_with_output().unwrap()
 }

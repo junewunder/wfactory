@@ -5,6 +5,7 @@ use wf::report::{BASH_TOOL, READ_TOOL, Step, read_path};
 use crate::assignment::rereads;
 use crate::calls::{Call, Calls};
 use crate::friction::Kind;
+use crate::jobs_directory;
 
 pub struct Detector {
     pub kind: Kind,
@@ -60,6 +61,12 @@ pub const DETECTORS: &[Detector] = &[
             detour: ASSIGNMENT_REREAD,
             calls: rereads,
         },
+    },
+    Detector {
+        kind: Kind::Detour,
+        reads_events: the_calls_of,
+        reads_tool: is_bash,
+        finds: Finds::InEachCall(detours),
     },
 ];
 
@@ -119,6 +126,13 @@ fn reads(calls: &Calls, call: &Call) -> Vec<String> {
         .flat_map(Simple::reads)
         .chain(by_tool)
         .map(|path| calls.in_work_tree(call, &path))
+        .collect()
+}
+
+fn detours(calls: &Calls, call: &Call) -> Vec<String> {
+    jobs_directory::is_searched_by(calls, call)
+        .then(|| String::from(jobs_directory::DETOUR))
+        .into_iter()
         .collect()
 }
 

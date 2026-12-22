@@ -200,10 +200,10 @@ pub(crate) fn of_the_list(
     calls: &Calls,
     findings: &[Findings<'_>],
 ) -> (Coverage, Vec<UnjudgedSession>) {
-    let mut by_session: BTreeMap<(Session, Reason), Vec<Kind>> = BTreeMap::new();
+    let mut by_session: BTreeMap<(Session, Reason), BTreeSet<Kind>> = BTreeMap::new();
     for found in findings {
         for not in found.not_judged(&found.matched) {
-            by_session.entry(not).or_default().push(found.kind);
+            by_session.entry(not).or_default().insert(found.kind);
         }
     }
     let sessions: BTreeSet<Session> = by_session.keys().map(|(session, _)| *session).collect();
@@ -233,7 +233,7 @@ pub(crate) fn of_the_list(
                 reason,
                 calls_logged: of_session.map_or(0, |session| session.calls.len()),
                 calls_ran: of_session.and_then(|session| session.calls_ran),
-                not_judged_by,
+                not_judged_by: not_judged_by.into_iter().collect(),
             }
         })
         .collect();

@@ -85,17 +85,11 @@ pub fn with_base(dir: &Path, asked: &WithBase<'_>) -> anyhow::Result<u8> {
     let _entered = span.enter();
     let borrowed = tree.borrows(dir, &base, asked.paths)?;
     let mut signals = HeldSignals::hold()?;
-    let ran = borrowed
-        .write(dir, &base, asked.paths)
-        .and_then(|()| status_of(dir, asked.command, &mut signals));
-    let put_back = borrowed.put_back();
-    let how = match &ran {
-        Ok(status) => format!("the command exited with {status}"),
-        Err(error) => format!("{error:#}"),
-    };
-    tracing::debug!(name: "proof.with_base.end", ran = how, put_back = put_back.is_ok(), "proof.with_base.end");
-    put_back.with_context(|| {
-        format!("could not put the tree back at the candidate {candidate} (before that, {how})")
-    })?;
-    ran
+    borrowed.put_back_after(
+        |status| *status,
+        || {
+            borrowed.write(dir, &base, asked.paths)?;
+            status_of(dir, asked.command, &mut signals)
+        },
+    )
 }

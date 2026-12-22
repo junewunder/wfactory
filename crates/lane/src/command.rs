@@ -121,7 +121,7 @@ impl Cx<'_> {
             let ran = ran_of(&run, &waited);
             cx.log_ran(&ran);
             if let Some(gh) = github {
-                gh.job_ended(&waited.job)?;
+                gh.job_ended(&waited.job, waited.timed_out.then_some(run.time_limit))?;
             }
             Ok(ran)
         })
