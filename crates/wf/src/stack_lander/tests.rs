@@ -209,6 +209,88 @@ fn a_gate_waits_until_the_machine_has_the_memory_its_check_names() {
     assert_eq!(fixture.os.starts().len(), 1);
 }
 
+fn git(dir: &Path, args: &[&str]) {
+    let ran = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "git {args:?}: {ran:?}");
+}
+
+fn waiting_unit_that_built(fixture: &Fixture, repo: &Path, at: Timestamp) -> PathBuf {
+    let mut store = fixture.store();
+    let mut tracker = tracker::Tracker::new(&mut store);
+    let unit = tracker.add("built", "", "unit", at).unwrap();
+    let claim = tracker
+        .claim("lane", SignedDuration::from_mins(1), at)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.unit.id, unit);
+    store
+        .sql()
+        .unwrap()
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, 1, ?3, '{\"on\":[],\"wake_on_stalled\":false}', ?4)",
+            rusqlite::params![unit.0, claim.attempt, tracker::WAIT_STEP, at.as_millisecond()],
+        )
+        .unwrap();
+    tracker::Tracker::new(&mut store)
+        .suspend(unit, claim.attempt, "waits to land", at)
+        .unwrap();
+    let tree = lane::work_tree(fixture.dir.path(), unit, claim.attempt);
+    git(
+        repo,
+        &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()],
+    );
+    let built = tree.join("target").join("out");
+    std::fs::create_dir_all(tree.join("target")).unwrap();
+    std::fs::write(&built, "built").unwrap();
+    built
+}
+
+#[test]
+fn a_gate_under_the_refusal_floor_starts_once_waiting_units_gave_back_what_they_built() {
+    let fixture = Fixture::new();
+    let repo = fixture.path("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "seed"]);
+    let built: Vec<PathBuf> = (0..3)
+        .map(|minute| {
+            waiting_unit_that_built(&fixture, &repo, now() + SignedDuration::from_mins(minute))
+        })
+        .collect();
+    let on_disk = built.clone();
+    fixture.os.on_disk(move || {
+        let gone = on_disk.iter().filter(|built| !built.exists()).count() as u64;
+        Ok(os::Disk {
+            free: (4 + 9 * gone) << 30,
+            total: 1000 << 30,
+        })
+    });
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    let asked = Cell::new(0);
+    let clock = || {
+        asked.set(asked.get() + 1);
+        assert!(asked.get() < 50, "the gate still waits for disk space");
+        now()
+    };
+    assert_eq!(fixture.gate(&clock), Gated::Passed);
+    let left: Vec<bool> = built.iter().map(|built| built.exists()).collect();
+    assert_eq!(
+        left,
+        [false, false, true],
+        "it stops above the warning floor"
+    );
+}
+
 #[test]
 fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
     let fixture = Fixture::new();

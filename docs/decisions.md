@@ -250,6 +250,10 @@ A job that will not stop may still write in its attempt's work tree, so the next
 
 A server cannot tell a dead session from a quiet one, and a `claude -p` inside a thread has the thread's ids, so only the lock says whose jobs are whose: one server per session holds it, the thread's server takes it at start and keeps it, and a `claude -p` beside it is refused. The holder takes over the session's live jobs; a server without it reaches only its own. The cost: the lock is taken only at start, so a `claude -p` whose server starts between the thread's server ending and its replacement starting holds the thread's jobs, and stops them when it ends.
 
+### Whoever waits for disk space frees it
+
+Under the refusal floor every lane can be stuck waiting to start a job, so `tidy` alone would never run, and the gate that would land the finished units waits too. So each wait for disk space gives their build output back itself. The work tree lock and a second look at the unit's state keep it out of a unit that just resumed. A resumed unit takes that lock before its program runs. A note in the work tree's git directory tells it to run `prepare` again; it goes with the tree and needs no migration. Files from a `place` step are kept, because a replay does not place them again.
+
 ## Cache keys and files
 
 ### The cache is a crate of its own, below the lanes

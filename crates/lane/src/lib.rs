@@ -21,6 +21,7 @@ mod fence;
 mod gather;
 mod git;
 mod github;
+mod give_back;
 mod hand_off;
 mod issue_queue;
 mod issues;
@@ -119,6 +120,7 @@ pub use crate::github::{
     Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
     Refused, github_file, read_github, refused_for_rate_limit, share_github_file,
 };
+pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_off::HandedOff;
 pub use crate::issue_queue::{
     HoldsFn, IssueListing, IssueQueue, ListedIssues, TITLE_LEFT_OUT, TITLE_UNKNOWN, in_lane_order,

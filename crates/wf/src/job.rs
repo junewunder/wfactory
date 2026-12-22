@@ -235,6 +235,7 @@ pub fn start_when_room(
             }
             Err(other) => return Err(other.into()),
         };
+        lane::give_back_builds_for_room(jobs, &no_room, lane::DEFAULT_GIT_LIMIT);
         let left = asking.patience.saturating_sub(now.duration_since(began));
         if left <= SignedDuration::ZERO {
             wait.leave(&no_room_within_wait(asking.patience), now);

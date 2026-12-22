@@ -113,8 +113,8 @@ pub use crate::types::{
     is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
 };
 pub use crate::waits::{
-    Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting, Woke,
-    landed_commit, refuse_wait_cycle, resolve_wait, wait_of,
+    Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting, WaitingSince,
+    Woke, landed_commit, refuse_wait_cycle, resolve_wait, wait_of, waiting_since,
 };
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
