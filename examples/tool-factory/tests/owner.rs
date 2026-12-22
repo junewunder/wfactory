@@ -354,6 +354,42 @@ fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_
 }
 
 #[test]
+fn an_owners_session_logs_the_tools_it_was_offered_under_its_own_id() {
+    let checkout = Checkout::new();
+    let mut mcp = checkout.mcp();
+    let reply = mcp.request("tools/list", json!({}));
+    let tools = &reply["result"]["tools"];
+    let names: Vec<&Value> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| &tool["name"])
+        .collect();
+    let instruction_bytes = mcp.instructions.len();
+    mcp.end_session();
+    let logged = |name: &str| {
+        let logged = checkout.factory(&["--json", "log", "--name", name]);
+        assert!(logged.status.success(), "{logged:?}");
+        serde_json::from_slice::<Vec<Value>>(&logged.stdout).unwrap()
+    };
+    let started = logged("mcp.owner_session_started");
+    assert_eq!(started.len(), 1, "{started:?}");
+    let offered = logged("tools.offered");
+    assert_eq!(offered.len(), 1, "{offered:?}");
+    assert_eq!(
+        offered[0]["fields"],
+        json!({
+            "owner_session": started[0]["fields"]["owner_session"],
+            "kind": "session",
+            "tools": json!(names).to_string(),
+            "tool_bytes": tools.to_string().len(),
+            "instruction_bytes": instruction_bytes,
+            "build": os::Build::of_file(Path::new(FACTORY)).unwrap().hex(),
+        })
+    );
+}
+
+#[test]
 fn an_owners_session_starts_a_job_in_its_checkout_and_the_job_ends_with_the_session() {
     let checkout = Checkout::new();
     let mut mcp = checkout.mcp();

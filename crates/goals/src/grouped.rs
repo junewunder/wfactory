@@ -1,0 +1,156 @@
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+use wf::Timestamp;
+
+use crate::listing::{Listed, Listing};
+use crate::work::{UnitWork, Work};
+
+const BY_ANOTHER_ACCOUNT: &str = "An issue another account wrote";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Goals {
+    pub repo: String,
+    pub read_at: Timestamp,
+    pub limit: usize,
+    pub complete: bool,
+    pub titles_left_out: usize,
+    pub goals: Vec<Goal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Goal {
+    pub number: u64,
+    pub url: String,
+    pub title: Option<String>,
+    pub reason: Option<String>,
+    pub issues: Vec<GoalIssue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GoalIssue {
+    pub number: u64,
+    pub url: String,
+    pub title: Option<String>,
+    pub state: String,
+    pub units: Vec<UnitWork>,
+}
+
+impl Goals {
+    pub fn of(listing: &Listing, work: &Work) -> Goals {
+        let listed: BTreeMap<&str, &Listed> = listing
+            .issues
+            .iter()
+            .map(|issue| (issue.url.as_str(), issue))
+            .collect();
+        let mut goals: BTreeMap<(u64, &str), Goal> = BTreeMap::new();
+        for issue in listed.values() {
+            let (number, url, title) = match &issue.parent {
+                Some(parent) => (parent.number, &parent.url, &parent.title),
+                None => (issue.number, &issue.url, &issue.title),
+            };
+            goals
+                .entry((number, url))
+                .or_insert_with(|| Goal {
+                    number,
+                    url: url.clone(),
+                    title: title.clone(),
+                    reason: listed
+                        .get(url.as_str())
+                        .and_then(|goal| goal.reason.clone()),
+                    issues: Vec::new(),
+                })
+                .issues
+                .push(GoalIssue {
+                    number: issue.number,
+                    url: issue.url.clone(),
+                    title: issue.title.clone(),
+                    state: issue.state.clone(),
+                    units: work.on(&listing.repo, issue.number).to_vec(),
+                });
+        }
+        let mut goals: Vec<Goal> = goals.into_values().collect();
+        for goal in &mut goals {
+            goal.issues.sort_by_key(|issue| issue.number);
+        }
+        Goals {
+            repo: listing.repo.clone(),
+            read_at: listing.read_at,
+            limit: listing.limit,
+            complete: listing.complete(),
+            titles_left_out: listed
+                .values()
+                .filter(|issue| issue.title.is_none())
+                .count(),
+            goals,
+        }
+    }
+
+    pub fn human(&self) -> String {
+        let mut lines = vec![format!("Issues of {} read at {}", self.repo, self.read_at)];
+        if !self.complete {
+            lines.push(format!(
+                "This list is incomplete: gh stopped at the limit of {} issues",
+                self.limit
+            ));
+        }
+        if self.titles_left_out > 0 {
+            lines.push(format!(
+                "Text left out because another account wrote or edited it: {} of the issues",
+                self.titles_left_out
+            ));
+        }
+        for goal in &self.goals {
+            lines.push(String::new());
+            lines.push(goal.name());
+            lines.extend(goal.reason.iter().map(|reason| format!("  {reason}")));
+            lines.extend(
+                goal.issues
+                    .iter()
+                    .map(|issue| format!("  - {}", issue.words())),
+            );
+        }
+        lines.join("\n")
+    }
+}
+
+fn repo_url(issue_url: &str) -> &str {
+    issue_url
+        .rsplit_once("/issues/")
+        .map_or(issue_url, |(repo, _)| repo)
+}
+
+fn named(title: Option<&str>, reference: &str) -> String {
+    format!("{} ({reference})", title.unwrap_or(BY_ANOTHER_ACCOUNT))
+}
+
+impl Goal {
+    fn name(&self) -> String {
+        let elsewhere = self
+            .issues
+            .iter()
+            .any(|issue| repo_url(&issue.url) != repo_url(&self.url));
+        let reference = if elsewhere {
+            self.url.clone()
+        } else {
+            format!("#{}", self.number)
+        };
+        named(self.title.as_deref(), &reference)
+    }
+}
+
+impl GoalIssue {
+    fn words(&self) -> String {
+        let units = if self.units.is_empty() {
+            String::from("no unit")
+        } else {
+            let units: Vec<String> = self.units.iter().map(UnitWork::words).collect();
+            units.join("; ")
+        };
+        format!(
+            "{}: {}, {units}",
+            named(self.title.as_deref(), &format!("#{}", self.number)),
+            self.state
+        )
+    }
+}

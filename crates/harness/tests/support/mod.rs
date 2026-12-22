@@ -1,0 +1,242 @@
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+pub const EDITED: &str = "greeting.txt";
+pub const GATE_FINDING: &str = "the greeting is too short";
+
+const SET_BY_A_SURROUNDING_FACTORY: [&str; 12] = [
+    "WF_STATE_DIR",
+    "WF_UNIT",
+    "WF_ATTEMPT",
+    "WF_EFFECT",
+    "WF_PROMPT_FILE",
+    "WF_SUBMIT",
+    "WFACTORY_CODEX_MODEL",
+    "WFACTORY_CODEX_SHARE",
+    "WFACTORY_CODEX_REVIEWS",
+    "WFACTORY_RED_BASE",
+    "WFACTORY_TRIAL",
+    "WFACTORY_TRIAL_WORKER",
+];
+
+fn apart_from_a_surrounding_factory(program: &str) -> Command {
+    let mut command = Command::new(program);
+    for name in SET_BY_A_SURROUNDING_FACTORY {
+        command.env_remove(name);
+    }
+    command
+}
+
+pub fn wfactory() -> Command {
+    apart_from_a_surrounding_factory(env!("CARGO_BIN_EXE_wfactory"))
+}
+
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@localhost",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+pub struct World {
+    dir: tempfile::TempDir,
+}
+
+impl World {
+    pub fn new() -> World {
+        let world = World {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        for made in ["bin", "prompts", "state"] {
+            std::fs::create_dir(world.at(made)).unwrap();
+        }
+        let root = world.at("");
+        git(&root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        git(&root, &["init", "-q", "-b", "main", "repo"]);
+        git(&world.repo(), &["remote", "add", "origin", "../origin.git"]);
+        git(
+            &world.repo(),
+            &["commit", "-q", "--allow-empty", "-m", "seed"],
+        );
+        git(&world.repo(), &["push", "-q", "-u", "origin", "main"]);
+        world.installs(
+            "gh",
+            &format!(
+                "echo \"$*\" >> '{}'\nexit 1",
+                world.at("gh-calls").display()
+            ),
+        );
+        world.gate_needs_lines(1);
+        world.installs("cargo", &world.gate());
+        world.installs("worker", &world.worker());
+        world
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    pub fn repo(&self) -> PathBuf {
+        self.at("repo")
+    }
+
+    fn installs(&self, program: &str, script: &str) {
+        os::write_program(
+            self.at("bin").join(program),
+            format!("#!/bin/sh\nset -eu\n{script}\n"),
+        )
+        .unwrap();
+    }
+
+    fn gate(&self) -> String {
+        format!(
+            r#"echo "$*" >> '{calls}'
+if [ "$(wc -l < {EDITED})" -lt "$(cat '{needs}')" ]; then
+  echo '{GATE_FINDING}'
+  exit 1
+fi"#,
+            calls = self.at("cargo-calls").display(),
+            needs = self.at("gate-needs").display(),
+        )
+    }
+
+    fn worker(&self) -> String {
+        format!(
+            r#"if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
+  role=review
+  outcome=pass
+else
+  role=work
+  outcome=done
+  echo hello >> {EDITED}
+fi
+count=$(ls '{prompts}' | wc -l)
+cp "$WF_PROMPT_FILE" "{prompts}/$((count + 1))-$role"
+eval "$WF_SUBMIT --outcome $outcome --report 'scripted $role'""#,
+            prompts = self.at("prompts").display(),
+        )
+    }
+
+    pub fn gate_needs_lines(&self, lines: usize) {
+        std::fs::write(self.at("gate-needs"), lines.to_string()).unwrap();
+    }
+
+    pub fn prompts(&self) -> Vec<(String, String)> {
+        let mut names: Vec<String> = std::fs::read_dir(self.at("prompts"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort_unstable();
+        names
+            .into_iter()
+            .map(|name| {
+                let prompt = std::fs::read_to_string(self.at("prompts").join(&name)).unwrap();
+                let role = name.split_once('-').unwrap().1.to_owned();
+                (role, prompt)
+            })
+            .collect()
+    }
+
+    fn calls(&self, file: &str) -> Vec<String> {
+        std::fs::read_to_string(self.at(file))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    pub fn gh_calls(&self) -> Vec<String> {
+        self.calls("gh-calls")
+    }
+
+    pub fn cargo_calls(&self) -> Vec<String> {
+        self.calls("cargo-calls")
+    }
+
+    pub fn origin_refs(&self) -> String {
+        git(&self.at("origin.git"), &["for-each-ref"])
+    }
+
+    pub fn freezes_an_issue(&self) -> PathBuf {
+        let none = json!({"nodes": [], "totalCount": 0});
+        let issue = json!({
+            "number": 42,
+            "title": "Say hello",
+            "body": "Greet the reader.",
+            "state": "OPEN",
+            "url": "https://github.test/o/r/issues/42",
+            "labels": [],
+            "parent": null,
+            "subIssues": none,
+            "blockedBy": none,
+            "blocking": none,
+            "comments": [],
+        });
+        let path = self.at("frozen.json");
+        std::fs::write(&path, issue.to_string()).unwrap();
+        path
+    }
+
+    pub fn usual(&self, args: &[&str]) -> Command {
+        let path = std::env::join_paths(
+            std::iter::once(self.at("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let mut command = apart_from_a_surrounding_factory("timeout");
+        command
+            .args(["--kill-after=10", "240", env!("CARGO_BIN_EXE_wfactory")])
+            .args(args)
+            .current_dir(self.repo())
+            .env("PATH", path)
+            .env("WF_STATE_DIR", self.at("state"))
+            .env("WF_USAGE_FILE", self.at("usage.json"))
+            .env("WF_GITHUB_FILE", self.at("github.json"))
+            .env("WFACTORY_TRIAL_WORKER", self.at("bin").join("worker"));
+        command
+    }
+
+    pub fn trial(&self, args: &[&str]) -> Command {
+        let mut command = self.usual(args);
+        command.env("WFACTORY_TRIAL", "on");
+        command
+    }
+}
+
+pub fn succeeds(mut command: Command) -> Output {
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{command:?}: {output:?}");
+    output
+}
+
+pub fn answers(command: Command) -> Value {
+    serde_json::from_slice(&succeeds(command).stdout).unwrap()
+}
+
+pub fn told(mut command: Command, line: &Value) -> Output {
+    use std::io::Write;
+
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{line}").unwrap();
+    child.wait_with_output().unwrap()
+}

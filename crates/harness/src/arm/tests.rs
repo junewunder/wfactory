@@ -3,6 +3,7 @@
 use tracing_subscriber::layer::SubscriberExt;
 
 use super::*;
+use crate::ASSIGNMENT;
 
 const ISSUE: &str = "github:o/r#42";
 
@@ -16,7 +17,8 @@ fn session(unit: i64, task: Task<'_>) -> Session<'_> {
         attempt: 2,
         task,
         picked_worker: None,
-        gathered: vec![gathered(ASSIGNMENT, 100), gathered(PREVIOUS, 23)],
+        issue: gathered(ASSIGNMENT, 100),
+        previous: Some(gathered(PREVIOUS, 23)),
     }
 }
 
