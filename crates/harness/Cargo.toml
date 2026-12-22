@@ -9,6 +9,8 @@ workspace = true
 
 [dependencies]
 cases.workspace = true
+goals.workspace = true
+mining.workspace = true
 proof.workspace = true
 serde.workspace = true
 serde_json.workspace = true

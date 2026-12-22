@@ -154,7 +154,7 @@ pub fn execute(
     shown.map(|()| ExitCode::SUCCESS)
 }
 
-fn since_micros(now: Timestamp, since: Option<SignedDuration>) -> anyhow::Result<Option<i64>> {
+pub fn since_micros(now: Timestamp, since: Option<SignedDuration>) -> anyhow::Result<Option<i64>> {
     since
         .map(|since| {
             now.checked_sub(since)

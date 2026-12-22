@@ -79,6 +79,14 @@ impl WindowName {
             _ => None,
         }
     }
+
+    pub fn lasting(minutes: u64) -> Option<WindowName> {
+        match minutes {
+            300 => Some(WindowName::FiveHour),
+            10_080 => Some(WindowName::SevenDay),
+            _ => None,
+        }
+    }
 }
 
 impl Display for WindowName {

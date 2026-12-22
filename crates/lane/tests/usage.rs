@@ -1237,6 +1237,63 @@ fn codex_quota_only_exempts_a_failed_turn_without_submission() {
 }
 
 #[test]
+fn a_codex_session_leaves_the_reading_its_history_holds_in_the_codex_usage_file() {
+    let native = "00000000-0000-7000-8000-000000000004";
+    for has_history in [true, false] {
+        let h = Harness::new();
+        let claim = h.claim("greet");
+        let path = usage_path(&h);
+        let reset = Timestamp::from_second(reset_of(&h).as_second()).unwrap();
+        let sessions = h.dir.path().join("sessions");
+        if has_history {
+            let day = sessions.join("2026/01/01");
+            std::fs::create_dir_all(&day).unwrap();
+            let event = serde_json::json!({"type": "event_msg", "payload": {
+                "type": "token_count",
+                "rate_limits": {
+                    "primary": {"used_percent": 92.5, "window_minutes": 10_080, "resets_at": reset.as_second()},
+                    "secondary": null,
+                },
+            }});
+            std::fs::write(
+                day.join(format!("rollout-{native}.jsonl")),
+                event.to_string(),
+            )
+            .unwrap();
+        }
+        let mut worker = lane::Codex::new("test");
+        worker.sessions = Some(sessions);
+        let mut store = h.store();
+        let mut setup = h.setup(&mut store, &worker);
+        setup.settings.usage_file = Some(path.clone());
+        setup.settings.tools_command = Some(vec!["wf".into(), "mcp".into()]);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let tree = cx.workspace().unwrap();
+        h.plan(SessionPlan {
+            output: Some(
+                serde_json::json!({"type": "thread.started", "thread_id": native}).to_string(),
+            ),
+            ..SessionPlan::done("hello, world")
+        });
+        assert!(matches!(
+            cx.session(&tree, &ask("greet")).unwrap(),
+            Said::Done { .. }
+        ));
+        let kept = lane::read_usage(&lane::Plan::Codex.file(&path));
+        assert_eq!(kept.five_hour, None);
+        assert_eq!(
+            kept.seven_day.map(|reading| reading.window),
+            has_history.then_some(Window {
+                used_percent: 93,
+                resets_at: reset,
+                refused: false,
+            })
+        );
+        assert!(!path.exists(), "Claude's file is left alone");
+    }
+}
+
+#[test]
 fn a_program_reads_a_hold_by_the_rule_the_wait_uses_and_a_replay_answers_the_same() {
     use lane::WorkerChoice;
     let h = Harness::new();

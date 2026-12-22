@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::voice::Voice;
 use crate::red_base::RedBase;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,8 @@ use wf::{IssueRef, NOT_THE_FACTORYS_WORDS, Timestamp, Trusted};
 
 pub const RAW_FIELDS: &str =
     "id,number,title,body,state,url,labels,comments,parent,subIssues,blockedBy,blocking";
+pub const ASSOCIATION_QUERY: &str =
+    "query=query($id:ID!){node(id:$id){... on Comment{authorAssociation}}}";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +17,7 @@ pub struct Assignment {
     pub number: u64,
     pub title: String,
     pub body: String,
+    pub body_voice: Option<Voice>,
     pub state: String,
     pub url: String,
     pub labels: Vec<String>,
@@ -38,6 +42,7 @@ pub struct Comment {
     pub created_at: Option<Timestamp>,
     pub edited: Option<bool>,
     pub body: String,
+    pub voice: Option<Voice>,
     pub url: String,
 }
 
@@ -98,11 +103,28 @@ struct RawAuthor {
     login: String,
 }
 
+#[derive(Deserialize)]
+struct RawAssociation {
+    data: RawData,
+}
+
+#[derive(Deserialize)]
+struct RawData {
+    node: RawNode,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawNode {
+    author_association: String,
+}
+
 impl Assignment {
     pub fn from_raw(
         answer: &str,
         claimed: u64,
         trusted: impl FnOnce(&[&str]) -> Result<Trusted, String>,
+        association_answer: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<Assignment, String> {
         let mut raw: RawIssue = parse(answer)
             .map_err(|error| format!("gh's answer is not a complete issue: {error}"))?;
@@ -140,9 +162,17 @@ impl Assignment {
                 "its body is empty and no comment the factory reads says anything ({comments_left_out} left out). Write the work in the issue's body, then requeue the unit"
             ));
         }
+        let association = parse::<RawAssociation>(&association_answer(&raw.id)?)
+            .map_err(|error| {
+                format!("gh's answer does not say how the issue's author is associated with the repository: {error}")
+            })?
+            .data
+            .node
+            .author_association;
         Ok(Assignment {
             number: raw.number,
             title: raw.title,
+            body_voice: Some(Voice::of(&raw.body, &association)),
             body: raw.body,
             state: raw.state,
             url: raw.url,
@@ -241,6 +271,7 @@ impl From<RawComment> for Comment {
     fn from(raw: RawComment) -> Comment {
         Comment {
             author: raw.author.map(|author| author.login),
+            voice: Some(Voice::of(&raw.body, &raw.author_association)),
             association: Some(raw.author_association),
             created_at: Some(raw.created_at),
             edited: Some(raw.includes_created_edit),

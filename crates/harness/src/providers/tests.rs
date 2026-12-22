@@ -112,7 +112,15 @@ impl Factory {
         let issue = root.join("issue.json");
         std::fs::write(&issue, raw_answer(labels).to_string()).unwrap();
         let issue_gh = root.join("issue-gh");
-        os::write_program(&issue_gh, format!("#!/bin/sh\ncat '{}'\n", issue.display())).unwrap();
+        os::write_program(
+            &issue_gh,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in api) exec '{}' \"$@\" ;; esac\ncat '{}'\n",
+                gh.program.display(),
+                issue.display()
+            ),
+        )
+        .unwrap();
         let issue_gh = Gh {
             program: issue_gh,
             ..gh.clone()
@@ -568,6 +576,10 @@ fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_say
             "{body}"
         );
         assert!(!body.contains("Review 2"), "{body}");
+        assert!(
+            crate::intake::marked_by(&body).is_some(),
+            "Mark what the factory posts: {body}"
+        );
     }
 }
 
