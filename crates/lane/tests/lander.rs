@@ -43,8 +43,28 @@ fn a_candidate_that_holds_only_what_was_taken_off_the_branch_is_refused_and_not_
         serde_json::from_value(candidate(&harness, id).refusal.unwrap()).unwrap();
     assert!(refusal.describe().contains(&taken_off));
     assert_eq!(remote_head(&harness), onto);
-    let commits = vec![taken_off];
-    assert_eq!(refusal, Refusal::TakenOff { onto, commits });
+    let dropped = vec![taken_off];
+    assert_eq!(
+        refusal,
+        Refusal::TakenOff {
+            onto,
+            dropped,
+            commits: 1
+        }
+    );
+}
+
+#[test]
+fn work_somebody_landed_again_after_its_base_was_taken_off_is_landed_already() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let rewind = Rewind::of_a_bad_landing(&harness);
+    hand_off(&harness, SessionPlan::done("hello, world"));
+    rewind.now();
+    push_elsewhere(&harness.origin, GREETING, "hello, world");
+    let settled = land(&harness, Mode::Once);
+    assert_eq!(settled[0].outcome_name(), "landed", "{settled:?}");
+    rewind.assert_only_the_work_landed(&harness);
 }
 
 fn add(harness: &Harness, title: &str) -> UnitId {
@@ -251,7 +271,8 @@ fn a_conflict_is_refused_back_to_the_queue_with_the_reason_and_the_work_kept() {
     assert_eq!(
         refusal,
         Refusal::Conflict {
-            onto: remote_head(&harness)
+            onto: remote_head(&harness),
+            dropped: Vec::new(),
         }
     );
     assert_eq!(

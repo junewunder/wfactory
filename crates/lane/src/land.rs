@@ -28,13 +28,31 @@ impl Landed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "refusal", rename_all = "snake_case")]
 pub enum Refusal {
-    Conflict { onto: String },
-    TakenOff { onto: String, commits: Vec<String> },
+    Conflict {
+        onto: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dropped: Vec<String>,
+    },
+    TakenOff {
+        onto: String,
+        dropped: Vec<String>,
+        commits: usize,
+    },
     Failed(Findings),
-    NoVerdict { check: String, why: String },
-    KeptMoving { rounds: u32 },
-    Broken { why: String },
-    BranchBroken { base: String, findings: Findings },
+    NoVerdict {
+        check: String,
+        why: String,
+    },
+    KeptMoving {
+        rounds: u32,
+    },
+    Broken {
+        why: String,
+    },
+    BranchBroken {
+        base: String,
+        findings: Findings,
+    },
 }
 
 impl Refusal {
@@ -47,10 +65,24 @@ impl Refusal {
 
     pub fn describe(&self) -> String {
         match self {
-            Refusal::Conflict { onto } => format!("the work conflicts with {onto}"),
-            Refusal::TakenOff { onto, commits } => format!(
-                "everything this work holds was taken off the branch, which is now at {onto}: {}. Ask the owner before making it again",
-                commits.join(", ")
+            Refusal::Conflict { onto, dropped } => match dropped.as_slice() {
+                [] => format!("the work conflicts with {onto}"),
+                [one] => format!(
+                    "the work conflicts with {onto}: it was made on {one}, which was taken off the branch. Leave that commit behind with `git rebase --onto {onto} {one}` and resolve the conflicts"
+                ),
+                several => format!(
+                    "the work conflicts with {onto}: it was made on {}, which were taken off the branch. Leave them behind with `git reset --hard {onto}` and make the change again as new commits",
+                    several.join(" and ")
+                ),
+            },
+            Refusal::TakenOff {
+                onto,
+                dropped,
+                commits,
+            } => format!(
+                "everything this work holds was taken off the branch, which is now at {onto}: {}, {commits} {} in all. Ask the owner before making it again. After a yes, run `git reset --hard {onto}` and make the change as new commits",
+                dropped.join(" and "),
+                if *commits == 1 { "commit" } else { "commits" },
             ),
             Refusal::Failed(findings) => format!(
                 "the landing check {} failed ({})",
@@ -96,10 +128,13 @@ struct RebaseInput<'a> {
 enum Rebased {
     Conflict {
         onto: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dropped: Vec<String>,
     },
     TakenOff {
         onto: String,
-        commits: Vec<String>,
+        dropped: Vec<String>,
+        commits: usize,
     },
     Onto {
         head: String,
@@ -387,11 +422,20 @@ impl Cx<'_> {
             Ok(cx.rebase(workspace, &from, in_flight.resuming, since.as_ref())?)
         })?;
         let (head, onto, changed, came_in) = match rebased {
-            Rebased::Conflict { onto } => {
-                return Ok(Next::Ends(Event::Conflict, Err(Refusal::Conflict { onto })));
+            Rebased::Conflict { onto, dropped } => {
+                let refusal = Refusal::Conflict { onto, dropped };
+                return Ok(Next::Ends(Event::Conflict, Err(refusal)));
             }
-            Rebased::TakenOff { onto, commits } => {
-                let refusal = Refusal::TakenOff { onto, commits };
+            Rebased::TakenOff {
+                onto,
+                dropped,
+                commits,
+            } => {
+                let refusal = Refusal::TakenOff {
+                    onto,
+                    dropped,
+                    commits,
+                };
                 return Ok(Next::Ends(Event::TakenOff, Err(refusal)));
             }
             Rebased::Onto {
@@ -540,8 +584,14 @@ impl Cx<'_> {
                     tip,
                     claims_dropped,
                 } => (tip, claims_dropped),
-                Spliced::Conflict => return Ok(Rebased::Conflict { onto }),
-                Spliced::TakenOff { commits } => return Ok(Rebased::TakenOff { onto, commits }),
+                Spliced::Conflict => return Ok(Rebased::Conflict { onto, dropped }),
+                Spliced::TakenOff { commits } => {
+                    return Ok(Rebased::TakenOff {
+                        onto,
+                        dropped,
+                        commits,
+                    });
+                }
             };
         if claims_dropped > 0 {
             tracing::info!(

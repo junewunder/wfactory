@@ -33,6 +33,14 @@ const TIP_STEP: &str = "workspace_at_tip";
 pub(crate) const REBASE_STEP: &str = "rebase_onto_tip";
 
 #[derive(Serialize, Deserialize)]
+struct MadeWorkspace {
+    #[serde(flatten)]
+    workspace: Workspace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start_taken_off: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct RebaseStart {
     from: String,
     onto: String,
@@ -41,9 +49,20 @@ struct RebaseStart {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "rebase", rename_all = "snake_case")]
 pub enum Rebase {
-    Onto { head: String, onto: String },
-    Conflict { onto: String },
-    TakenOff { onto: String, commits: Vec<String> },
+    Onto {
+        head: String,
+        onto: String,
+    },
+    Conflict {
+        onto: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dropped: Vec<String>,
+    },
+    TakenOff {
+        onto: String,
+        dropped: Vec<String>,
+        commits: usize,
+    },
 }
 
 #[derive(Serialize)]
@@ -109,13 +128,20 @@ impl Cx<'_> {
             from_candidate,
             starts_from: starts_from.as_deref(),
         };
-        let recorded = self.step(WORKSPACE_STEP, &input, |cx, in_flight| {
+        let recorded: MadeWorkspace = self.step(WORKSPACE_STEP, &input, |cx, in_flight| {
             let workspace =
                 cx.make_workspace(in_flight.resuming, start.as_deref(), starts_from.as_deref())?;
             cx.prepare(&workspace)?;
-            Ok(workspace)
+            let start_taken_off = match &starts_from {
+                Some(start) => Some(cx.taken_off_the_branch(&repo.root, start, &workspace.base)?),
+                None => None,
+            };
+            Ok(MadeWorkspace {
+                workspace,
+                start_taken_off,
+            })
         })?;
-        self.own_tree(recorded)
+        self.own_tree(recorded.workspace)
     }
 
     pub fn workspace_at_tip(&mut self) -> Result<Workspace, Stop> {
@@ -187,8 +213,12 @@ impl Cx<'_> {
             }
             Ok(match cx.put_onto(path, None, &head, &onto, &dropped)? {
                 Spliced::Onto { tip, .. } => Rebase::Onto { head: tip, onto },
-                Spliced::Conflict => Rebase::Conflict { onto },
-                Spliced::TakenOff { commits } => Rebase::TakenOff { onto, commits },
+                Spliced::Conflict => Rebase::Conflict { onto, dropped },
+                Spliced::TakenOff { commits } => Rebase::TakenOff {
+                    onto,
+                    dropped,
+                    commits,
+                },
             })
         })
     }

@@ -93,7 +93,7 @@ fn first_claim_in_walk(
 pub(crate) enum Spliced {
     Onto { tip: String, claims_dropped: usize },
     Conflict,
-    TakenOff { commits: Vec<String> },
+    TakenOff { commits: usize },
 }
 
 pub(crate) fn splice(
@@ -194,9 +194,14 @@ pub(crate) fn splice(
         .get(head)
         .cloned()
         .unwrap_or_else(|| onto.to_owned());
-    if !left_behind.is_empty() && tree_of(&tip)? == tree_of(onto)? {
+    let now = tree_of(onto)?;
+    if !left_behind.is_empty()
+        && tree_of(&tip)? == now
+        && holds_the_tree_of_one(git, dir, onto, &dropped, &tree_of(head)?)?
+        && merged_tree(git, dir, onto, head)?.is_none_or(|whole| whole != now)
+    {
         return Ok(Spliced::TakenOff {
-            commits: left_behind,
+            commits: left_behind.len(),
         });
     }
     Ok(Spliced::Onto {
@@ -211,6 +216,17 @@ fn left_behind(git: &Git, dir: &Path, onto: &str, dropped: &[&str]) -> Result<Ve
     }
     let args = [&["rev-list"], dropped, &["--not", onto]].concat();
     Ok(git.run(dir, &args)?.lines().map(str::to_owned).collect())
+}
+
+fn holds_the_tree_of_one(
+    git: &Git,
+    dir: &Path,
+    onto: &str,
+    dropped: &[&str],
+    tree: &str,
+) -> Result<bool, Error> {
+    let args = [&["log", "--format=%T"], dropped, &["--not", onto]].concat();
+    Ok(git.run(dir, &args)?.lines().any(|dropped| dropped == tree))
 }
 
 fn joined(git: &Git, dir: &Path, onto: &str, dropped: &[&str]) -> Result<String, Error> {
@@ -1414,8 +1430,20 @@ mod tests {
         assert_eq!(file_at(dir, &tip, "f"), "start");
         let adds_nothing = commit(dir, &[("f", "worse")], &sides, "kept");
         let spliced = splice(&GIT, dir, Some("k"), &start, &dropped, &adds_nothing).unwrap();
-        let commits = vec![last, first];
-        assert_eq!(spliced, Spliced::TakenOff { commits });
+        assert_eq!(spliced, Spliced::TakenOff { commits: 2 });
+    }
+
+    #[test]
+    fn undoing_a_dropped_commit_that_landed_again_is_the_units_own_work() {
+        let dir = repo();
+        let dir = dir.path();
+        let start = commit(dir, &[("f", "start")], &[], "start");
+        let first = commit(dir, &[("f", "good")], &[&start], "dropped");
+        let last = commit(dir, &[("f", "bad")], &[&first], "dropped too");
+        let undone = commit(dir, &[("f", "good")], &[&last], "undo the bad one");
+        let onto = commit(dir, &[("f", "bad")], &[&start], "both again");
+        let (tip, _) = spliced_without(dir, &onto, &[last], &undone);
+        assert_eq!(file_at(dir, &tip, "f"), "good");
     }
 
     #[test]

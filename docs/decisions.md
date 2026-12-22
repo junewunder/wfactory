@@ -110,9 +110,15 @@ An owner's session is not a job, so no running job does not mean its git has end
 
 ### A commit taken off the default branch is not landed again by a unit cut from it
 
-A tip the branch had and lost is not the unit's work, unless the unit was started from it after that, to repair it. The commit one work tree was cut from cannot say this alone: a later attempt keeps the old branch, and a session may fetch and rebase. So git's log of the tracking branch counts too, which wf's fetches start where a checkout keeps none. Git writes it before anything is rebased, so a crash loses nothing.
+A tip the branch had and lost is not the unit's work, however it got into its history. The commit one work tree was cut from cannot say this alone: a later attempt keeps the old branch, and a session may fetch and rebase. So git's log of the tracking branch counts too, which wf's fetches start where a checkout keeps none. Git writes it before anything is rebased, so a crash loses nothing.
 
-The cost: a session that rebases by hand across the rewind makes new commits of the drop, and those land. Telling them by author, date and subject would also throw away a drop picked back on purpose.
+A unit asked to start from such a commit keeps it if the branch had lost it by the unit's first work tree, even if after the unit was added: wf logs that. Where an older build did not record it, the commit is left behind.
+
+### What a rewind can still bring back or lose
+
+A session that rebases by hand across the rewind makes new commits of the drop, and those land. Telling them by author, date and subject would also throw away a drop picked back on purpose. A unit that an older build rebased across a rewind holds such copies too.
+
+When a lane dies between its push and the record of it, and that landing is taken off the branch, the next attempt lands only what it adds, and only the log says the rest is missing.
 
 ## Sessions and owner questions
 

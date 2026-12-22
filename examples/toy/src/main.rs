@@ -614,17 +614,32 @@ fn shared_change_landed(
                     toy::LANDED_ON_THE_TIP
                 ))
             }
-            Rebase::TakenOff { onto, commits } => Err(Outcome::Needs {
-                question: format!(
-                    "Everything the work on {name} holds was taken off the branch, which is now at {onto}: {}. Should it be made again?",
-                    commits.join(", ")
-                ),
-            }),
-            Rebase::Conflict { onto } => Err(Outcome::Needs {
-                question: format!(
-                    "The work on {name} conflicts with {onto} after the shared change landed as {commit}. How should they be combined?"
-                ),
-            }),
+            Rebase::TakenOff {
+                onto,
+                dropped,
+                commits,
+            } => {
+                let refusal = Refusal::TakenOff {
+                    onto,
+                    dropped,
+                    commits,
+                };
+                Err(Outcome::Needs {
+                    question: format!(
+                        "The work on {name} cannot go on after the shared change landed as {commit}: {}. Should it be made again?",
+                        refusal.describe()
+                    ),
+                })
+            }
+            Rebase::Conflict { onto, dropped } => {
+                let refusal = Refusal::Conflict { onto, dropped };
+                Err(Outcome::Needs {
+                    question: format!(
+                        "The work on {name} cannot go on after the shared change landed as {commit}: {}. How should they be combined?",
+                        refusal.describe()
+                    ),
+                })
+            }
         },
         None => Err(Outcome::Needs {
             question: format!(
@@ -848,6 +863,9 @@ fn refused(previous: &PreviousRefusal) -> String {
         previous.refusal.describe()
     );
     match &previous.refusal {
+        Refusal::Conflict { dropped, .. } if !dropped.is_empty() => feedback.push_str(
+            "\nThe work tree holds that try. Do what that says rather than `git rebase origin/main`, which would keep or copy what was taken off, and keep the function correct.",
+        ),
         Refusal::Conflict { .. } => feedback.push_str(
             "\nThe work tree holds that try. Bring it up to date with `git rebase origin/main`, resolve the conflicts, and keep the function correct.",
         ),

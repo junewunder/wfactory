@@ -198,16 +198,25 @@ fn tidy_deletes_a_start_ref_once_its_unit_is_dropped() {
 }
 
 fn repairs(harness: &Harness, plan: SessionPlan) {
+    repairs_added(harness, plan, |rewind| {
+        rewind.now();
+        add_from(harness, &rewind.dropped);
+    });
+}
+
+fn repairs_added(harness: &Harness, plan: SessionPlan, added: impl FnOnce(&Rewind)) {
     harness.check_ends("suite", vec![exited(0)]);
     let rewind = Rewind::of_a_bad_landing(harness);
     git(&harness.root, &["fetch", "-q", "origin"]);
-    rewind.now();
-    add_from(harness, &rewind.dropped);
+    added(&rewind);
     harness.plan(plan);
     let (settled, capture) = captured(|| run_next(harness, fix_and_land));
     let ended = &settled.ended;
     assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
     assert!(capture.named("base.rewound").is_empty());
+    let kept = capture.named("workspace.start_taken_off");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["start"], rewind.dropped);
 }
 
 #[test]
@@ -268,6 +277,68 @@ fn a_unit_started_from_an_older_commit_of_the_branch_leaves_a_later_drop_it_merg
             &claim,
         )
     });
+    let ended = &settled.ended;
+    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
+    rewind.assert_landed_without_it(&harness, &capture);
+}
+
+#[test]
+fn a_unit_whose_start_was_taken_off_the_branch_while_it_was_queued_still_lands_it() {
+    let harness = Harness::new();
+    repairs_added(&harness, SessionPlan::done("hello, world"), |rewind| {
+        add_from(&harness, &rewind.dropped);
+        rewind.now();
+    });
+    assert_eq!(remote_file(&harness, DROPPED), "a bad landing");
+}
+
+#[test]
+fn a_start_that_landed_and_was_taken_off_after_the_unit_was_cut_from_it_is_left_behind() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let older = older_branch(&harness);
+    let seed = remote_head(&harness);
+    add_from(&harness, &older);
+    let origin = harness.origin.to_str().unwrap();
+    let main_at = |tip: &str| {
+        ["--git-dir", origin, "update-ref", "refs/heads/main", tip]
+            .map(String::from)
+            .to_vec()
+    };
+    harness.plan(SessionPlan {
+        git_first: vec![
+            main_at(&older),
+            ["fetch", "-q", "origin"].map(String::from).to_vec(),
+            main_at(&seed),
+        ],
+        ..SessionPlan::done("hello, world")
+    });
+    let (settled, capture) = captured(|| run_next(&harness, fix_and_land));
+    let ended = &settled.ended;
+    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
+    let files = git(&harness.origin, &["ls-tree", "--name-only", "main"]);
+    assert!(!files.contains(NOTES), "{files}");
+    assert_eq!(capture.named("base.rewound")[0]["cut_from"], older);
+    assert!(capture.named("workspace.start_taken_off").is_empty());
+}
+
+#[test]
+fn a_start_taken_off_the_branch_is_left_behind_when_an_older_build_did_not_say_when() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let rewind = Rewind::of_a_bad_landing(&harness);
+    git(&harness.root, &["fetch", "-q", "origin"]);
+    rewind.now();
+    add_from(&harness, &rewind.dropped);
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    Cx::new(&mut setup, &claim).workspace().unwrap();
+    let forgets = "DROP TRIGGER effect_ends_once;
+        UPDATE effect SET result = json_remove(result, '$.start_taken_off')";
+    harness.sql().execute_batch(forgets).unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let (settled, capture) = captured(|| lane::run(&mut setup, fix_and_land, &claim));
     let ended = &settled.ended;
     assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
     rewind.assert_landed_without_it(&harness, &capture);

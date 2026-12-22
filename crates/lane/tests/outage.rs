@@ -297,6 +297,7 @@ fn looks_before_it_lands(
                 let said = cx.session(&workspace, &ask("Look the work over."))?;
                 Ok(Err(lane::Refusal::Conflict {
                     onto: format!("{said:?}"),
+                    dropped: Vec::new(),
                 }))
             })
         })
