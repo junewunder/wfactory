@@ -238,7 +238,6 @@ fn alarms(s: &Value, now: Timestamp) -> BTreeSet<String> {
         };
         if takeable > 0
             && rows(&s["lanes"]).any(|l| l["running"] == true && l["unit"].is_null())
-            && waits["usage"].is_null()
             && s["github"].is_null()
             && ["issues", "room", "paused", "builds"]
                 .iter()
@@ -728,11 +727,42 @@ mod tests {
         assert!(alarms(&s, now).is_empty());
         s["waits"]["needs"] = json!([]);
         assert!(alarms(&s, now).contains("idle"));
-        s["waits"]["usage"] = json!({"why":"paused"});
+        s["waits"]["usage"] = json!([{"provider":"claude","until":now,"why":"paused"}]);
+        s["waits"]["paused"] =
+            json!([{"lane":"lane-1","provider":"claude","until":now,"why":"paused"}]);
         assert!(alarms(&s, now).is_empty());
         s["waits"]["room"] = json!([{"unit":4,"since":now}]);
         assert!(alarms(&s, now).is_empty());
         assert!(alarms(&s, Timestamp::from_second(1800000600).unwrap()).contains("room:4"));
+    }
+
+    #[test]
+    fn a_paused_lane_explains_idle_lanes_and_a_free_provider_does_not() {
+        let now = Timestamp::from_second(1800000000).unwrap();
+        let printed: Value =
+            serde_json::from_str(include_str!("../../wf/tests/snapshots/status.json")).unwrap();
+        let mut s = json!({"run":{"id":1},"counts":{"queued":1},"lanes":[{"running":true},{"running":true}],
+            "waits":{"usage":printed["waits"]["usage"],"paused":printed["waits"]["paused"]}});
+        assert!(
+            rows(&s["waits"]["usage"]).next().is_some()
+                && rows(&s["waits"]["paused"]).next().is_some(),
+            "wf's status snapshot must show a paused lane under waits.usage and waits.paused: if their shape changed, update `alarms` to read it"
+        );
+        assert!(
+            !alarms(&s, now).contains("idle"),
+            "a paused lane is a healthy wait"
+        );
+        s["waits"]["paused"] = json!([]);
+        s["waits"]["usage"] = json!([{"provider":"claude","until":null,"why":null}]);
+        assert!(
+            alarms(&s, now).contains("idle"),
+            "a free provider holds no lane back"
+        );
+        s["waits"]["usage"] = json!([]);
+        assert!(
+            alarms(&s, now).contains("idle"),
+            "a factory with no plan has nothing to wait for"
+        );
     }
 
     #[test]

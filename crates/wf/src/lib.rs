@@ -49,15 +49,15 @@ pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
     Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, Candidate, Check, Checked,
-    ClaudeCode, Codex, Cx, FailureNames, Findings, GITHUB_KEY_PREFIX, Gathered, Gh, HandedOff,
-    HoldsFn, HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed,
-    Lander, LaneKind, ListedIssues, MayChange, Measured, MergeMethod, MergedFiles, Merges,
-    NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, Outcome, Pause, PermissionMode, Placed, Plan,
-    Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran,
-    Rebase, RedAtBase, Refusal, ResolveFn, Resolver, ReviewAsk, Reviewed, Run, RunCheck,
+    ClaudeCode, Codex, Cx, FailedAt, FailureNames, Findings, GITHUB_KEY_PREFIX, Gathered, Gh,
+    HandedOff, HoldsFn, HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps,
+    Keyed, Landed, Lander, LaneKind, ListedIssues, MayChange, Measured, MergeMethod, MergedFiles,
+    Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, Outcome, Pause, PermissionMode, Placed,
+    Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND,
+    Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver, ReviewAsk, Reviewed, Run, RunCheck,
     SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv, SessionRef, SessionStart,
-    Standing, Stands, Started, Stop, Take, TakeFailed, Took, ToolCall, Transcript, Trusted,
-    Verdict, Wait, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
+    Standing, Stands, Started, Stop, Take, TakeFailed, Took, ToolCall, ToolError, Transcript,
+    Trusted, Verdict, Wait, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
     issue_in_output, issue_key, parse_issue,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};

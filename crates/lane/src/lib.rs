@@ -16,6 +16,7 @@ mod divergence;
 mod draft_close;
 mod entries;
 mod error;
+mod failed_at;
 mod fence;
 mod gather;
 mod git;
@@ -33,6 +34,7 @@ mod measure;
 mod observe;
 mod old_spelling;
 mod owner;
+mod owner_check;
 mod preview;
 mod pull_request;
 mod red_at_base;
@@ -102,6 +104,7 @@ pub use crate::entries::{
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
 };
 pub use crate::error::Error;
+pub use crate::failed_at::{FailedAt, failed_at};
 pub use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Held, Looked,
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
@@ -145,6 +148,7 @@ pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::observe::OBSERVE_STEP;
 pub use crate::owner::OwnerScope;
+pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
 pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview};
 pub use crate::pull_request::{
     BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS, CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING,

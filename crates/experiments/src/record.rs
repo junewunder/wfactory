@@ -1,0 +1,116 @@
+use std::num::NonZeroU32;
+
+use machines::experiment::State;
+use serde::{Deserialize, Serialize};
+
+use crate::{Goal, Id};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub(crate) id: Id,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub former_names: Vec<String>,
+    #[serde(with = "status")]
+    pub(crate) status: State,
+    pub goal: Goal,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friction: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_budget: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_rule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub learned: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Parent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arms: Option<Arms>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Parent {
+    pub id: Id,
+    pub relation: Relation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Relation {
+    Extends,
+    Reproduces,
+    Contradicts,
+    Replaces,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Supported,
+    Refuted,
+    Inconclusive,
+    Abandoned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Arms {
+    pub baseline: String,
+    pub changed: String,
+    pub repeats: NonZeroU32,
+    #[serde(default)]
+    pub compare_whole_arms: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cases_flipped_to_fail: Option<u32>,
+}
+
+impl Record {
+    pub fn id(&self) -> Id {
+        self.id
+    }
+
+    pub fn status(&self) -> State {
+        self.status
+    }
+
+    pub fn title(&self) -> String {
+        format!("{} ({})", self.name, self.id)
+    }
+}
+
+mod status {
+    use machines::experiment::State;
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use strum::IntoEnumIterator;
+
+    pub fn serialize<S: Serializer>(status: &State, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(status)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<State, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(|_| {
+            let known: Vec<String> = State::iter().map(|state| state.to_string()).collect();
+            D::Error::custom(format!(
+                "{text:?} is no status: write one of {}",
+                known.join(", ")
+            ))
+        })
+    }
+}

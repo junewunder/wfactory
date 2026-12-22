@@ -7,6 +7,10 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
                                            or a standing fault not told before, or N minutes (default 30)
                                            pass; print what happened, grouped by machine, with each told
                                            fault that has cleared, ending with "woke: news" or "woke: time"; always exit 0
+  python3 bridge.py wakes ROOT FACTORY [--since TIME]
+                                           print the record of every wait of ROOT, one JSON object a line, oldest
+                                           first; --since leaves out the waits that ended before an ISO time
+                                           (local unless it names an offset)
   python3 bridge.py install [DIR]          copy bridge.py, test_bridge.py and docs/overseer.md into DIR
                                            (default ~/.local/share/wf-t3), backing up the old bridge.py
   python3 bridge.py remote HOST DIR PROG [ARGS...]
@@ -16,6 +20,15 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
 State lives in BASE = DIR/wf-oversee-<hash of ROOT>: cursors.json holds each machine's news cursor,
 which overseer_start and overseer_take_over set to the present and each wait moves on. faults.json holds the
 keys of the standing faults each machine's waits have told, which those two tools forget.
+wakes.jsonl is only ever appended to: each wait adds one line, under the lock that guards the cursors, with
+  began, ended    UTC times
+  minutes, generation
+                  what it was asked for; generation is the overseer it was for, null when none was named
+  ended_by        news, fault, time, superseded, failed (error says why) or stopped (by a signal)
+  machines        by name: host, cursor_before, cursor_after, state (news, unreachable, stopped before it
+                  answered, or not_asked), items as the factory gave them, new_faults and cleared_faults,
+                  and error or faults_error where one could not be read
+  text            what the wait printed; items a superseded wait got are in machines but were never shown
 
 Optional DIR/config.json:
   {"path": [dirs prepended to PATH],
@@ -202,10 +215,72 @@ def save_cursors(new):
         write(BASE/'cursors.json', read(BASE/'cursors.json') | new)
 
 
-def save_told(new, generation):
+def now():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+
+def end(record, ended_by, text):
+    """Settle what ended a wait and print it."""
+    record.update(ended=now(), ended_by=ended_by, text='\n'.join(t for t in (record['text'], text) if t))
+    print(text, flush=True)
+
+
+def fail(record, error):
+    record['error'] = str(error)
+    end(record, 'failed', f'wait failed: {error}\nwoke: time')
+
+
+def append_wake(record):
+    """Add one line to the record. The caller holds the lock."""
+    with (BASE/'wakes.jsonl').open('a+b') as f:
+        torn = False
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            torn = f.read(1) != b'\n'
+        f.write((b'\n' if torn else b'') + json.dumps(record).encode() + b'\n')
+
+
+def keep(record, cursors, told):
+    """Move the cursors and the faults told on, and record the wait, under one lock."""
     with exclusive():
-        if not superseded(generation):
-            write(BASE/'faults.json', read(BASE/'faults.json') | new)
+        try:
+            if cursors:
+                write(BASE/'cursors.json', read(BASE/'cursors.json') | cursors)
+                for name, cursor in cursors.items():
+                    record['machines'][name]['cursor_after'] = cursor
+            if told and not superseded(record['generation']):
+                write(BASE/'faults.json', read(BASE/'faults.json') | told)
+        except Exception as e:
+            fail(record, e)
+        append_wake(record)
+
+
+def wakes(since=None):
+    path = BASE/'wakes.jsonl'
+    if not path.exists():
+        print(f'no wait is recorded yet in {path}', file=sys.stderr)
+        return
+    with exclusive():
+        lines = path.read_text().splitlines()
+    for number, line in enumerate(lines, 1):
+        try:
+            ended = instant(json.loads(line)['ended'])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            print(f'{path}:{number} is not a whole record, left out', file=sys.stderr)
+            continue
+        if since is None or ended >= since:
+            print(line)
+
+
+def instant(text):
+    return dt.datetime.fromisoformat(text.replace('Z', '+00:00')).astimezone()
+
+
+def moment(text):
+    try:
+        return instant(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f'{text!r} is not an ISO time such as 2026-12-19T01:58 or 2026-12-19T01:58:30Z')
 
 
 def fault_news(told, faults):
@@ -383,20 +458,61 @@ def kill(p):
         pass
 
 
+def ignore_stops():
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+
 def wait(minutes, generation=None):
+    """Watch for a wake, print it and record it, however it ended. Exits 0 whatever happens."""
+    record = dict(began=now(), ended=None, minutes=minutes, generation=generation, ended_by=None, machines={}, text='')
+    cursors, told = {}, {}
+    try:
+        cursors, told = watch(record, minutes, generation)
+    except Exception as e:
+        fail(record, e)
+    except BaseException:
+        record.update(ended=now(), ended_by='stopped')
+        raise
+    finally:
+        ignore_stops()
+        try:
+            keep(record, cursors, told)
+        except Exception as e:
+            print(f'wait not recorded: {e}', file=sys.stderr, flush=True)
+
+
+def watch(record, minutes, generation):
     """Block on every machine's news at once, reading their standing faults now and then, and print what woke it.
-    Exits 0 whatever happens."""
-    if superseded(generation):
-        print(SUPERSEDED, flush=True)
-        return
+    Returns the cursors to move and the faults told, by machine."""
+    procs, outcome, done = {}, {}, queue.Queue()
+
+    def stop_children(*_):
+        ignore_stops()
+        for p in procs.values():
+            kill(p)
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop_children)
+    signal.signal(signal.SIGHUP, stop_children)
+    late = superseded(generation)
     every = machines()
     cursors = read(BASE/'cursors.json')
-    procs, outcome, done = {}, {}, queue.Queue()
+    record['machines'] = {name: dict(host=host(name, command), cursor_before=cursors.get(name), cursor_after=cursors.get(name),
+                                     state='not_asked', items=[], new_faults=[], cleared_faults=[]) for name, command in every.items()}
+    if late:
+        end(record, 'superseded', SUPERSEDED)
+        return {}, {}
     began = time.monotonic()
 
     def collect(name, p):
         out, err = p.communicate()
         done.put((name, p.returncode, out, err))
+
+    def settle(name, state, value):
+        outcome[name] = (state, value)
+        record['machines'][name] |= dict(state=state) | (
+            dict(items=value.get('items') or []) if state == 'news' else dict(error=value) if state == 'unreachable' else {})
 
     for name, command in every.items():
         args = [*command, 'news', '--json', '--wait', f'{minutes}m'] + (['--after', cursors[name]] if cursors.get(name) else [])
@@ -404,17 +520,11 @@ def wait(minutes, generation=None):
             procs[name] = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                            text=True, start_new_session=True)
         except OSError as e:
-            outcome[name] = ('unreachable', str(e))
+            settle(name, 'unreachable', str(e))
             continue
+        record['machines'][name]['state'] = 'stopped'
         threading.Thread(target=collect, args=(name, procs[name]), daemon=True).start()
 
-    def stop_children(*_):
-        for p in procs.values():
-            kill(p)
-        sys.exit(0)
-
-    signal.signal(signal.SIGTERM, stop_children)
-    signal.signal(signal.SIGHUP, stop_children)
     def look():
         reachable = {name: command for name, command in every.items() if outcome.get(name, ('',))[0] != 'unreachable'}
         return views(every=reachable) if reachable else {}
@@ -443,14 +553,14 @@ def wait(minutes, generation=None):
                 news = json.loads(out)
                 if not isinstance(news, dict):
                     raise ValueError('news did not print an object')
-                outcome[name] = ('news', news)
+                settle(name, 'news', news)
                 woke = woke or bool(news.get('woke'))
             except ValueError:
-                outcome[name] = ('unreachable', (err or out or f'exit {code}').strip()[-400:])
+                settle(name, 'unreachable', (err or out or f'exit {code}').strip()[-400:])
     finally:
         for name, p in procs.items():
             kill(p)
-            outcome.setdefault(name, ('stopped', None))
+            settle(name, 'stopped', None)
     if all(o[0] == 'unreachable' for o in outcome.values()):
         time.sleep(max(0, began + minutes*60 - time.monotonic()))
     if seen is None:
@@ -458,6 +568,11 @@ def wait(minutes, generation=None):
     faults = news_of(seen)
     stopped_early = woke
     woke = woke or any(new for new, _ in faults.values())
+    for name, (new, cleared) in faults.items():
+        record['machines'][name] |= dict(new_faults=new, cleared_faults=cleared)
+    for name, view in seen.items():
+        if view.get('error'):
+            record['machines'][name]['faults_error'] = view['error']
     lines = []
     for name, command in every.items():
         kind, value = outcome[name]
@@ -480,14 +595,13 @@ def wait(minutes, generation=None):
                 lines.append(f'  {tier}:')
                 lines.extend(describe(i) for i in chosen)
     if superseded(generation):
-        print(SUPERSEDED, flush=True)
-        return
+        end(record, 'superseded', SUPERSEDED)
+        return {}, {}
     lines.append('woke: news' if woke else 'woke: time')
-    print('\n'.join(lines), flush=True)
-    finished = {name: o[1]['cursor'] for name, o in outcome.items() if o[0] == 'news' and o[1].get('cursor')}
-    if finished:
-        save_cursors(finished)
-    save_told({name: [f['key'] for f in seen[name]['faults']] for name in faults}, generation)
+    has_news = any(o[0] == 'news' and o[1].get('woke') for o in outcome.values())
+    end(record, 'news' if has_news else 'fault' if woke else 'time', '\n'.join(lines))
+    return ({name: o[1]['cursor'] for name, o in outcome.items() if o[0] == 'news' and o[1].get('cursor')},
+            {name: [f['key'] for f in seen[name]['faults']] for name in faults})
 
 
 def remote(host, directory, program, *args):
@@ -532,10 +646,15 @@ if __name__ == '__main__':
         parser.add_argument('--generation', type=int)
         a = parser.parse_args(argv[1:])
         setup(a.root, a.factory)
-        try:
-            wait(max(1, a.minutes), a.generation)
-        except Exception as e:
-            print(f'wait failed: {e}\nwoke: time', flush=True)
+        wait(max(1, a.minutes), a.generation)
+    elif argv[0] == 'wakes':
+        parser = argparse.ArgumentParser(prog='bridge.py wakes')
+        parser.add_argument('root')
+        parser.add_argument('factory')
+        parser.add_argument('--since', type=moment, metavar='TIME')
+        a = parser.parse_args(argv[1:])
+        setup(a.root, a.factory)
+        wakes(a.since)
     else:
         setup(argv[0], argv[1])
         serve()
