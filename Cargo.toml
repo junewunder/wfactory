@@ -44,6 +44,7 @@ signal-hook = "0.3.18"
 soak = { path = "crates/soak" }
 store = { path = "crates/store" }
 strum = { version = "0.28.0", features = ["derive"] }
+syn = { version = "3.0.10", default-features = false, features = ["full", "parsing"] }
 tempfile = "3.27.0"
 test-services = { path = "crates/test-services" }
 thiserror = "2.0.21"
@@ -65,4 +66,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.block-buffer]
+opt-level = 3
+
+[profile.dev.package.syn]
+opt-level = 3
+
+[profile.dev.package.proc-macro2]
 opt-level = 3
