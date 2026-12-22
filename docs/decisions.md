@@ -24,6 +24,10 @@ A doc that repeats the code is a second copy of a fact and drifts. This file hol
 
 Chosen by the owner. A factory is a small Rust program that names its kinds of unit and the function that works each, and builds its own command-line tool with every `wf` command in it. The compiler checks a factory's program, and the types carry the rule that only checked work can land. The cost: a Rust toolchain wherever a factory is built.
 
+### A fault record names a test function, and a promise has a short name in code
+
+A record that named only a file would stay green after its test was renamed or deleted, and the ledger would go on calling the fault shown. An ignored test is refused for the same reason: the gate never runs it. The promises are prose that gets reworded, so records use short names, each tied to the opening words of its promise in `docs/harness.md`. A promise added there without a name fails the gate, or it would be missing from the ledger and not read as never exercised. Nobody can check yet that a named rig fault exists; the rig has to bring that check.
+
 ### A case's repository is fetched, never linked
 
 A case replays a past assignment, and the commit that landed is its answer. A work tree of the factory's repository, or a clone that borrows its objects, can read that commit by its id, so a case gets a repository holding only the base and its history. A case the journal cannot give whole is refused, never filled from the unit's body or GitHub: today's discussion may tell how the work went.
@@ -373,6 +377,10 @@ A run can need attention precisely because no lane is making progress. Putting s
 ### The chat thread is the overseer, and the background watch is retired
 
 Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a model loop in a user service, and the thread only steered it. Threads that took over never knew their job or how to wake, and the watch's messages never reached the owner. So the thread the owner talks to is the overseer: `overseer_start` and `overseer_take_over` hand it `docs/overseer.md` as its job and a wait command that blocks on every machine's news, which it runs in the background to wake. The `overseer` crate stays, unused by the bridge; removing it is a separate decision.
+
+### The overseer is the last to attend, not the last to wait
+
+A replaced overseer's thread often still has a wait to run. If the latest waiter counted, that wait would take the run back and leave two threads acting on it. So only `attend` names an overseer, and a wait by anyone else ends at once, with its news unread, even when some is pending. A run is called unattended only five minutes after a wait's end, because an overseer that woke needs time to act before it waits again.
 
 ### Units stuck for one machine-wide cause are one incident
 

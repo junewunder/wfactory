@@ -123,6 +123,7 @@
       "schema": 40
     }
   },
+  "attended": null,
   "lingering": {
     "state": "on"
   },

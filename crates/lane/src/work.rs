@@ -845,10 +845,6 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             (Ok(claim), _) => settled.push(work_one(setup, programs, &claim)),
             (Err(Wait::Empty), Mode::Once | Mode::UntilEmpty) => return Ok(settled),
             (Err(Wait::Empty), Mode::Forever { idle }) => setup.clock.sleep(idle),
-            (Err(Wait::QueueFull), Mode::Forever { idle }) => {
-                tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, "lane.queue_full");
-                poll_after(setup, idle);
-            }
             (
                 Err(
                     Wait::QueueFullOnTheOwner { .. }
@@ -860,7 +856,10 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 asked_before_stopping = true;
                 ask_every_due(setup);
             }
-            (Err(wait @ Wait::QueueFullOnTheOwner { .. }), Mode::Forever { idle }) => {
+            (
+                Err(wait @ (Wait::QueueFull { .. } | Wait::QueueFullOnTheOwner { .. })),
+                Mode::Forever { idle },
+            ) => {
                 tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, waits = %wait, "lane.queue_full");
                 poll_after(setup, idle);
             }
@@ -873,8 +872,8 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 );
                 return Ok(settled);
             }
-            (Err(Wait::QueueFull), Mode::Once | Mode::UntilEmpty) => {
-                tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, "lane.queue_full");
+            (Err(wait @ Wait::QueueFull { .. }), Mode::Once | Mode::UntilEmpty) => {
+                tracing::info!(name: "lane.queue_full", holder = setup.settings.holder, waits = %wait, "lane.queue_full");
                 poll_after(setup, setup.settings.poll);
             }
             (Err(wait @ Wait::Blocked { .. }), Mode::Forever { idle }) => {

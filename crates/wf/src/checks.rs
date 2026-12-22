@@ -67,7 +67,7 @@ pub fn default_at(root: &Path, factory_branch: Option<&str>) -> anyhow::Result<S
     }))
 }
 
-fn resolve(root: &Path, rev: &str) -> anyhow::Result<Option<String>> {
+pub fn resolve(root: &Path, rev: &str) -> anyhow::Result<Option<String>> {
     let output = Command::new("git")
         .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
         .arg(format!("{rev}^{{commit}}"))
@@ -95,7 +95,7 @@ fn git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn short(commit: &str) -> &str {
+pub fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
 

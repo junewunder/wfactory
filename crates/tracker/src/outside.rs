@@ -133,7 +133,7 @@ impl Tracker<'_> {
             }));
         };
         let waiting = waiting_to_land(change.sql())?;
-        if waiting.len() >= usize::try_from(queue_cap).unwrap_or(usize::MAX) {
+        if waiting.held_by.fills(queue_cap) {
             let full = queue_full(change.sql(), &waiting, now)?;
             change.commit()?;
             return Ok(Err(full));

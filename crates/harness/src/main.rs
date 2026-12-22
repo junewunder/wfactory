@@ -1,3 +1,4 @@
+mod active;
 mod arm;
 mod experiment;
 mod flaky_tests;
@@ -5,6 +6,7 @@ mod goal_commands;
 mod intake;
 mod lists;
 mod lock;
+mod observed;
 mod offered;
 mod passing_faults;
 mod providers;
@@ -27,6 +29,7 @@ use crate::arm::{Arm, Session, Task};
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
 };
+use crate::observed::Observed;
 use crate::providers::{Attempt, CodexShare};
 use crate::red_base::RedBase;
 use crate::trial::Trial;
@@ -103,11 +106,13 @@ fn usual_factory() -> Factory {
 
 fn parts(mut factory: Factory) -> Factory {
     factory = focused_jobs(factory);
+    factory = active::register(factory);
     factory = cases::register(factory);
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
     factory = mining::register(factory, &owner_job_names());
     factory = experiment::register(factory);
+    factory = cost::register(factory);
     factory = flaky_tests::register(factory);
     factory
 }
@@ -264,10 +269,15 @@ fn review(at: &IssueRef, issue: &Gathered) -> ReviewAsk {
     }
 }
 
-fn pull_request(
+struct Told {
     unit: UnitId,
     title: String,
     report: String,
+}
+
+fn pull_request(
+    told: Told,
+    observed: &Observed,
     repo: &str,
     red_base: &RedBase,
     fix: Ask,
@@ -278,8 +288,8 @@ fn pull_request(
         RedBase::Compare(_) => NO_NEW_FAILURES,
     };
     Ok(PullRequest {
-        title,
-        body: marked(&report, unit),
+        title: told.title,
+        body: marked(&observed.below(&told.report), told.unit),
         merges: Merges::StackLander,
         method: MergeMethod::Merge,
         fix,
@@ -396,6 +406,7 @@ struct Passed {
     candidate: Candidate,
     checked: Checked,
     report: String,
+    observed: Observed,
     reviewer: ReviewAsk,
     attempt: Attempt,
     red_base: RedBase,
@@ -430,6 +441,7 @@ fn maintain_with(
         candidate,
         checked,
         report,
+        observed,
         reviewer,
         attempt,
         red_base,
@@ -446,9 +458,12 @@ fn maintain_with(
         previous: None,
     });
     let pr = pull_request(
-        cx.unit(),
-        unit.title.clone(),
-        attempt.body(report),
+        Told {
+            unit: cx.unit(),
+            title: unit.title.clone(),
+            report: attempt.body(report),
+        },
+        &observed,
         &at.repo,
         &red_base,
         fix,
@@ -493,6 +508,7 @@ fn rounds(
         None => String::new(),
     };
     let mut ended: fn(String) -> Ended = Ended::Unjudged;
+    let mut observed = Observed::begin(&gate(&red_base), &workspace.path);
     for _ in 0..3 {
         let ask = arm.ask(Session {
             unit: cx.unit(),
@@ -509,7 +525,10 @@ fn rounds(
             Ok(work) => work,
             Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
         };
-        let checked = match cx.check(workspace, &candidate, &[Check::Run(gate(&red_base))])? {
+        let verdict = cx.check(workspace, &candidate, &[Check::Run(gate(&red_base))])?;
+        observed.begin_round();
+        observed.gate(candidate.commit(), &verdict);
+        let checked = match verdict {
             Verdict::Pass(checked) => checked,
             Verdict::Fail(findings) => {
                 ended = Ended::Gate;
@@ -526,7 +545,9 @@ fn rounds(
             worker: attempt.next_reviewer(cx, workspace)?,
             ..review(at, issue)
         };
-        match cx.review(workspace, &candidate, &reviewer)? {
+        let reviewed = cx.review(workspace, &candidate, &reviewer)?;
+        observed.review(candidate.commit(), &reviewed);
+        match reviewed {
             Reviewed::Pass { .. } => {}
             Reviewed::Fix { findings } => {
                 ended = Ended::Review;
@@ -539,6 +560,7 @@ fn rounds(
             candidate,
             checked,
             report,
+            observed,
             reviewer,
             attempt,
             red_base,
@@ -741,11 +763,15 @@ mod tests {
                 previous: None,
             })
         };
+        let observed = Observed::begin(&check(), Path::new("/made/up/tree"));
         let opened = |red_base: &RedBase| {
             pull_request(
-                UnitId(68),
-                "change".into(),
-                "report".into(),
+                Told {
+                    unit: UnitId(68),
+                    title: "change".into(),
+                    report: "report".into(),
+                },
+                &observed,
                 &at.repo,
                 red_base,
                 asks(Task::Fix),
@@ -755,7 +781,7 @@ mod tests {
         let pr = opened(&RedBase::Strict)?;
         assert_eq!(
             pr.body,
-            marked("report", UnitId(68)),
+            marked(&observed.below("report"), UnitId(68)),
             "Mark the report, or a worker's words posted under the owner's login read as the owner's"
         );
         let compare = RedBase::read(Some("compare")).map_err(wf::anyhow::Error::msg)?;
