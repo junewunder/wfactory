@@ -44,6 +44,8 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
+    #[error(transparent)]
+    BeforeTheMove(Box<dyn std::error::Error + Send + Sync>),
     #[error("the state database: {0}")]
     Sqlite(#[from] rusqlite::Error),
 }

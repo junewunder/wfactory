@@ -27,6 +27,7 @@ mod status;
 mod tool_answer;
 mod up;
 mod usage;
+mod way_back;
 
 use std::path::Path;
 use std::process::ExitCode;
