@@ -90,6 +90,10 @@ A negative or abandoned experiment teaches as much as one that worked, and is th
 
 A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
 
+### An experiment's trials run in rounds, in an order drawn from its id
+
+Usage windows and the machine's load drift during a run, so the two arms of a case run back to back and a coin per pair says which goes first. Every case runs once before any is repeated, so an experiment its stop rule ends early has still tried its cases about equally often. Each draw is a hash of the seed, the repeat and the case, not a step of a generator: a program that replays gets the same order from any build, and raising the repeats or adding a case leaves the other pairs in the order they had.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
@@ -101,6 +105,10 @@ Across 252 Rust threads, 222 both searched for declarations and read line ranges
 ### A typed message is told from an injected one by what Claude Code marks
 
 Claude Code writes a person's message, a tool's result and a program's notice all as `user` lines. A message counts as typed unless a mark says otherwise: `isMeta`, an `origin` that is not a person, a headless entrypoint, or a known opening such as T3 Code's. So a program that marks nothing passes for a person. A message sent while the agent works is an attachment, and the reason given with a refusal is inside a tool result, so both are read too. After an interruption Claude Code often writes a reply of its own, which is no turn. The records hold a person's words, so the log gets only counts, and no error quotes a line.
+
+### A soak judges its run from what the run recorded
+
+A job belongs to the attempt its tag names, read by the function the lanes use, so a session's checks and jobs count with its steps. A second claim is told as two holders only, since the break in the unit's states is the same fault. The store and the log share no row id, so rows are matched on everything both hold and identical ones, such as renewals, are counted. Losing one renewal while an identical one is logged twice therefore goes unseen. Times are not compared: the two clocks are read at different moments. Experiment records are left out: they live in files, not in the store.
 
 ## Programs, units and claims
 

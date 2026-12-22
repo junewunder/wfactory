@@ -10,6 +10,7 @@ use test_services::{OwnedServices, own_services};
 
 use crate::Programs;
 use crate::leftovers::{Leftovers, StartedAt, World};
+use crate::promises::breaches;
 use crate::report::{Ended, Report, Status, Unit};
 use crate::solutions::SOLUTIONS;
 
@@ -117,7 +118,9 @@ impl<'a> Rig<'a> {
     }
 
     pub fn report(&self, ended: Ended) -> anyhow::Result<Report> {
-        Ok(Report::new(ended, self.toy.units()?, self.toy.status()?))
+        let (units, status) = (self.toy.units()?, self.toy.status()?);
+        let breaches = breaches(&self.toy.state_dir())?;
+        Ok(Report::new(ended, units, status, breaches))
     }
 }
 
