@@ -1,8 +1,11 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
+use wf::anyhow::Context;
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
-use wf::{Factory, Hand, SignedDuration, anyhow, json};
+use wf::{Factory, Hand, SignedDuration, Timestamp, anyhow, json};
 
 use goals::{Goals, Listing, Remark, Seen, Work};
 
@@ -33,6 +36,53 @@ enum GoalCommand {
         about = "Record what the owner says was misunderstood about a goal. Until the goal is next seen, each new attempt at an issue of it reads the correction first"
     )]
     Correct(Correct),
+    #[command(
+        about = "Show how much of what landed the owner accepted without correction, and how much of the owner's attention each accepted issue took",
+        after_help = "Each measure is a count over a count, then its parts, then what is unknown and why. What is unknown is in neither count. With nothing to count over, the measure is unknown, never zero.\n\nOutcomes verified without correction: an issue counts once, however many of its units landed. It is verified when each of those landings was followed by goals seen with no goals correct in between, and judged but not verified when any was corrected first. Until then it is unknown.\n\nOwner attention per accepted result: an issue is accepted once its goal was seen after each of its landings, corrected first or not. Counted are the questions the units of those issues asked, their pull requests that only the owner could merge, and the corrections of their goals. A correction extended to more goals counts once. With --since, only corrections made since then count.\n\nThe issues and their goals are those of the list the last refresh kept. With --json it prints one object with the fields repo, read_at, since and measures. Each measure has name, counted, over (a number), over_what, relation (of or over), parts and unknown. counted is the sum of the parts, or null when nothing is judged. Each of parts and unknown has count and what or why."
+    )]
+    Measures {
+        #[arg(
+            long,
+            value_name = "TIME",
+            value_parser = parse_since,
+            help = "Only issues landed since this time: a date and time such as 2026-12-10T07:30, or a length such as 8h or 7d for that long ago (each day is 24 hours)"
+        )]
+        since: Option<Since>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Since {
+    At(Timestamp),
+    Ago(SignedDuration),
+}
+
+fn parse_since(text: &str) -> Result<Since, String> {
+    if let Ok(instant) = text.parse::<Timestamp>() {
+        return Ok(Since::At(instant));
+    }
+    if let Ok(on) = text.parse::<DateTime>() {
+        return on
+            .to_zoned_datetime(TimeZone::system())
+            .map(|zoned| Since::At(zoned.timestamp()))
+            .map_err(|error| format!("cannot place the time given: {error}"));
+    }
+    wf::parse_report_window(text).map(Since::Ago).map_err(|_| {
+        format!(
+            "{text:?} is not a time: give a date and time such as 2026-12-10T07:30, or a length such as 8h or 7d"
+        )
+    })
+}
+
+impl Since {
+    fn before(self, now: Timestamp) -> anyhow::Result<Timestamp> {
+        match self {
+            Since::At(instant) => Ok(instant),
+            Since::Ago(ago) => now
+                .checked_sub(ago)
+                .with_context(|| format!("--since {ago} reaches before any time wf can name")),
+        }
+    }
 }
 
 #[derive(Args)]
@@ -62,7 +112,7 @@ pub fn register(factory: Factory) -> Factory {
         .command(
             GoalCommand::augment_subcommands(
                 Command::new("goals")
-                    .about("Show which request each issue belongs to, with its units, pull requests and landed commits, and record what the owner makes of it"),
+                    .about("Show which request each issue belongs to, with its units, pull requests and landed commits, record what the owner makes of it, and measure that"),
             )
             .subcommand_required(true),
             run,
@@ -90,6 +140,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         GoalCommand::List => list(hand),
         GoalCommand::Seen { goals } => seen(hand, &goals),
         GoalCommand::Correct(correct) => correct.run(hand),
+        GoalCommand::Measures { since } => measures(hand, since),
     }
 }
 
@@ -155,4 +206,10 @@ fn refresh(hand: &Hand<'_>) -> anyhow::Result<Listing> {
 fn list(hand: &Hand<'_>) -> anyhow::Result<()> {
     let goals = Goals::of(&kept(hand)?, &Work::read(hand.state_dir())?);
     hand.show(&goals.human(), &serde_json::to_value(&goals)?)
+}
+
+fn measures(hand: &Hand<'_>, since: Option<Since>) -> anyhow::Result<()> {
+    let since = since.map(|since| since.before(hand.now())).transpose()?;
+    let measures = goals::measures(hand.state_dir(), &kept(hand)?, since)?;
+    hand.show(&measures.human(), &serde_json::to_value(&measures)?)
 }

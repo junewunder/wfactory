@@ -440,3 +440,39 @@ fn a_list_never_read_names_the_refresh_and_the_schedule_reads_it() {
     let words = checkout.says(&["goals", "list"]);
     assert!(words.contains("Release on Fridays (#1)"), "{words}");
 }
+
+#[test]
+fn measures_carry_the_same_counts_in_words_and_json_and_take_a_time_or_a_length() {
+    let checkout = Checkout::new();
+    let unread = checkout.refuses(&["goals", "measures"]);
+    assert!(unread.contains("goals refresh"), "{unread}");
+    checkout.says(&["goals", "refresh"]);
+    let unit = checkout.lands_on_the_second_attempt(4);
+    let mut store = checkout.store();
+    let now = Timestamp::from_second(1_800_000_000).unwrap();
+    Tracker::new(&mut store)
+        .finish(wf::UnitId(unit), 2, "it landed", now)
+        .unwrap();
+    let unseen = checkout.says(&["goals", "measures"]);
+    assert_eq!(unseen.matches(": unknown, with no ").count(), 2, "{unseen}");
+    checkout.says(&["goals", "seen", "4"]);
+
+    let verified = |args: &[&str]| -> Value {
+        let args = [&["goals", "measures", "--json"][..], args].concat();
+        let shown: Value = serde_json::from_str(&checkout.says(&args)).unwrap();
+        let first = &shown["measures"][0];
+        json!([first["counted"], first["over"]])
+    };
+    assert_eq!(verified(&[]), json!([1, 1]));
+    let words = checkout.says(&["goals", "measures"]);
+    assert!(words.contains("correction: 1 of 1 "), "{words}");
+    for (since, counts) in [
+        ("2027-01-01T00:00", json!([1, 1])),
+        ("2027-01-15T08:00:01Z", json!([null, 0])),
+    ] {
+        assert_eq!(verified(&["--since", since]), counts, "{since}");
+    }
+    checkout.says(&["goals", "measures", "--since", "7d"]);
+    let refused = checkout.refuses(&["goals", "measures", "--since", "lately"]);
+    assert!(refused.contains("2026-12-10T07:30"), "{refused}");
+}
