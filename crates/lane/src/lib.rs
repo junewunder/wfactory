@@ -93,9 +93,10 @@ pub use crate::check::{
     outside_what_it_may_change, verdict_of,
 };
 pub use crate::claude::{
-    BASH_COMMAND_CHARS, CONFIG_DIR_VAR, ClaudeCode, LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR,
-    PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS, default_projects_dir, limit_ended_by, mcp_config,
-    parse_stream_json, project_dir_name, rate_limits_of,
+    BASH_COMMAND_CHARS, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript, LIMIT_PHRASES,
+    LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS,
+    TRANSCRIPT_EXTENSION, default_projects_dir, limit_ended_by, mcp_config, parse_kept_transcript,
+    parse_stream_json, project_dir_name, rate_limits_of, transcript_files,
 };
 pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
@@ -178,7 +179,8 @@ pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, Said, SessionEnded,
     SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT,
     WF_EFFECT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
-    fresh_session_id, log_session_ended, prompt_with_footer, prompt_with_tools_footer, shell_join,
+    fresh_session_id, log_session_ended, prompt_with_footer, prompt_with_tools_footer,
+    sent_prompt_path, shell_join,
 };
 pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};

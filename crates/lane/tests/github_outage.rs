@@ -40,12 +40,11 @@ fn github(harness: &Harness, issues: u64) -> FakeGh {
         serde_json::to_string(&listed).unwrap(),
     )
     .unwrap();
-    std::fs::write(fake.state.join("now"), harness.clock.now().to_string()).unwrap();
     fake
 }
 
 fn gh_of(fake: &FakeGh) -> Gh {
-    let mut gh = fake.gh();
+    let mut gh = fake.shared();
     gh.backoff.first_wait = lane::FIRST_WAIT;
     gh.backoff.longest_wait = lane::LONGEST_WAIT;
     gh

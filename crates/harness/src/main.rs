@@ -149,6 +149,10 @@ fn cargo_jobs() -> Vec<Run> {
         (test_target::TEST_JOB, "test"),
         ("build", "build --workspace --all-targets"),
         ("clippy", "clippy --workspace --all-targets -- -D warnings"),
+        (
+            "land_fifty",
+            "test -p lane --test script_landing -- --ignored",
+        ),
     ]
     .into_iter()
     .map(|(name, args)| Run {

@@ -94,6 +94,7 @@ machines! {
     pub mod provider;
     pub mod attendance;
     pub mod experiment;
+    pub mod owner_view;
 }
 
 #[cfg(test)]

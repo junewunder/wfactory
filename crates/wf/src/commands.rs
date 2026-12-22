@@ -12,7 +12,7 @@ use tracker::{
     Question, Settled, Standing, Tracker, Transition, Unit, UnitId, Wait, Waiting as UnitWait,
 };
 
-use crate::cli::{Command, QuestionCommand, ReportCommand, TrackerCommand};
+use crate::cli::{Command, QuestionCommand, ReportCommand, ToolsAsked, TrackerCommand};
 use crate::logging::log_path;
 use crate::output::{Output, Render};
 
@@ -96,20 +96,10 @@ pub fn execute(
                 }
             }
         }
-        Command::Report(ReportCommand::Tools { kind, since, top }) => {
-            let state = state_dir.join(DATABASE_FILE);
-            let log = log_path(state_dir);
-            let state_attached = state.exists();
-            let reader = logdb::Reader::open(&log, state_attached.then_some(state.as_path()))
-                .with_context(|| format!("cannot read the log at {}", log.display()))?;
-            let since_micros = since_micros(now, *since)?;
-            let sources = crate::report::load(&reader, state_attached, state_dir, since_micros)?;
-            out.show(&crate::report::tools_report(
-                &sources,
-                kind.as_deref(),
-                *top,
-            ))
-        }
+        Command::Report(ReportCommand::Tools(asked)) => out.show(&match &asked.transcripts {
+            Some(transcripts) => tools_in_transcripts(transcripts, asked, now)?,
+            None => tools_in_log(state_dir, asked, now)?,
+        }),
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),
@@ -145,6 +135,39 @@ pub fn execute(
         }
     };
     shown.map(|()| ExitCode::SUCCESS)
+}
+
+pub fn tools_in_transcripts(
+    transcripts: &Path,
+    asked: &ToolsAsked,
+    now: Timestamp,
+) -> anyhow::Result<crate::report::ToolsReport> {
+    let since_micros = since_micros(now, asked.since)?;
+    let sources = crate::report::load_transcripts(transcripts, since_micros)?;
+    Ok(crate::report::tools_report(
+        &sources,
+        asked.kind.as_deref(),
+        asked.top,
+    ))
+}
+
+fn tools_in_log(
+    state_dir: &Path,
+    asked: &ToolsAsked,
+    now: Timestamp,
+) -> anyhow::Result<crate::report::ToolsReport> {
+    let state = state_dir.join(DATABASE_FILE);
+    let log = log_path(state_dir);
+    let state_attached = state.exists();
+    let reader = logdb::Reader::open(&log, state_attached.then_some(state.as_path()))
+        .with_context(|| format!("cannot read the log at {}", log.display()))?;
+    let since_micros = since_micros(now, asked.since)?;
+    let sources = crate::report::load(&reader, state_attached, state_dir, since_micros)?;
+    Ok(crate::report::tools_report(
+        &sources,
+        asked.kind.as_deref(),
+        asked.top,
+    ))
 }
 
 pub fn since_micros(now: Timestamp, since: Option<SignedDuration>) -> anyhow::Result<Option<i64>> {
@@ -471,8 +494,20 @@ fn pin_start(start: &Start, id: UnitId) -> anyhow::Result<()> {
 }
 
 pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
+    open_store_with(state_dir, now, Store::open)
+}
+
+pub fn open_store_to_move_the_run(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
+    open_store_with(state_dir, now, Store::open_to_move_the_run)
+}
+
+fn open_store_with(
+    state_dir: &Path,
+    now: Timestamp,
+    open: fn(&Path, uuid::Uuid) -> Result<Store, store::Error>,
+) -> anyhow::Result<Store> {
     let path = state_dir.join(DATABASE_FILE);
-    let store = match Store::open(&path, crate::uuid_v7(now)) {
+    let store = match open(&path, crate::uuid_v7(now)) {
         Err(error @ store::Error::SchemaTooNew { .. }) => return Err(error.into()),
         opened => opened.with_context(|| format!("cannot open the state at {}", path.display()))?,
     };

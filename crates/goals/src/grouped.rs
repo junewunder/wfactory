@@ -4,6 +4,7 @@ use serde::Serialize;
 use wf::Timestamp;
 
 use crate::listing::{Listed, Listing};
+use crate::owner_view::Correction;
 use crate::work::{UnitWork, Work};
 
 const BY_ANOTHER_ACCOUNT: &str = "An issue another account wrote";
@@ -24,6 +25,8 @@ pub struct Goal {
     pub url: String,
     pub title: Option<String>,
     pub reason: Option<String>,
+    pub view: Option<String>,
+    pub corrections: Vec<Correction>,
     pub issues: Vec<GoalIssue>,
 }
 
@@ -58,6 +61,8 @@ impl Goals {
                     reason: listed
                         .get(url.as_str())
                         .and_then(|goal| goal.reason.clone()),
+                    view: None,
+                    corrections: Vec::new(),
                     issues: Vec::new(),
                 })
                 .issues
@@ -72,6 +77,10 @@ impl Goals {
         let mut goals: Vec<Goal> = goals.into_values().collect();
         for goal in &mut goals {
             goal.issues.sort_by_key(|issue| issue.number);
+            if !goal.elsewhere() {
+                goal.view = Some(work.owner_views.view(goal).to_string());
+                goal.corrections = work.owner_views.open_corrections(goal.number).to_vec();
+            }
         }
         Goals {
             repo: listing.repo.clone(),
@@ -105,6 +114,16 @@ impl Goals {
             lines.push(goal.name());
             lines.extend(goal.reason.iter().map(|reason| format!("  {reason}")));
             lines.extend(
+                goal.view
+                    .iter()
+                    .map(|view| format!("  The owner's view: {}", view.replace('_', " "))),
+            );
+            lines.extend(
+                goal.corrections
+                    .iter()
+                    .map(|correction| format!("  Open correction: {}", correction.words())),
+            );
+            lines.extend(
                 goal.issues
                     .iter()
                     .map(|issue| format!("  - {}", issue.words())),
@@ -125,12 +144,14 @@ fn named(title: Option<&str>, reference: &str) -> String {
 }
 
 impl Goal {
-    fn name(&self) -> String {
-        let elsewhere = self
-            .issues
+    pub(crate) fn elsewhere(&self) -> bool {
+        self.issues
             .iter()
-            .any(|issue| repo_url(&issue.url) != repo_url(&self.url));
-        let reference = if elsewhere {
+            .any(|issue| repo_url(&issue.url) != repo_url(&self.url))
+    }
+
+    pub(crate) fn name(&self) -> String {
+        let reference = if self.elsewhere() {
             self.url.clone()
         } else {
             format!("#{}", self.number)

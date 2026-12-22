@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use lane::{Gh, WordsFrom};
+use jiff::Timestamp;
+use lane::{Clock, Gh, WordsFrom};
 
 use super::Harness;
 
 pub struct FakeGh {
-    pub branch: String,
     pub state: PathBuf,
     pub origin: PathBuf,
     pub program: PathBuf,
@@ -51,17 +51,22 @@ impl FakeGh {
             ),
         )
         .unwrap();
-        FakeGh {
-            branch: harness.store_branch(1),
+        let gh = FakeGh {
             state,
             origin: harness.origin.clone(),
             program,
             patience: Duration::from_secs(30),
             words_from: WordsFrom::Everyone,
-        }
+        };
+        gh.now(harness.clock.now());
+        gh
     }
 
-    pub fn gh(&self) -> Gh {
+    pub fn now(&self, now: Timestamp) {
+        std::fs::write(self.state.join("now"), now.to_string()).unwrap();
+    }
+
+    pub fn shared(&self) -> Gh {
         Gh {
             program: self.program.clone(),
             backoff: lane::Backoff {
@@ -72,6 +77,13 @@ impl FakeGh {
                 spread: Duration::ZERO,
             },
             words_from: self.words_from,
+            ..Gh::default()
+        }
+    }
+
+    pub fn gh(&self) -> Gh {
+        Gh {
+            program: self.program.clone(),
             ..Gh::default()
         }
     }
@@ -106,46 +118,87 @@ impl FakeGh {
             .count()
     }
 
-    pub fn pull_requests(&self) -> usize {
-        std::fs::read_dir(self.state.join("pr")).unwrap().count()
+    pub fn pull_requests(&self) -> Vec<u64> {
+        let mut found: Vec<u64> = std::fs::read_dir(self.state.join("pr"))
+            .unwrap()
+            .map(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        found.sort_unstable();
+        found
     }
 
-    pub fn pr(&self, number: u32) -> PathBuf {
+    pub fn on_branch(&self, branch: &str) -> Vec<u64> {
+        self.pull_requests()
+            .into_iter()
+            .filter(|number| self.branch_of(*number) == branch)
+            .collect()
+    }
+
+    pub fn pr(&self, number: u64) -> PathBuf {
         self.state.join("pr").join(number.to_string())
     }
 
-    pub fn head(&self) -> String {
+    pub fn pr_file(&self, number: u64, file: &str) -> String {
+        std::fs::read_to_string(self.pr(number).join(file))
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    }
+
+    pub fn is_draft(&self, number: u64) -> bool {
+        self.pr(number).join("draft").exists()
+    }
+
+    pub fn branch_of(&self, number: u64) -> String {
+        std::fs::read_to_string(self.pr(number).join("branch"))
+            .unwrap_or_else(|_| {
+                panic!("pull request {number} is not open yet: name its branch with harness.store_branch(unit)")
+            })
+            .trim()
+            .to_owned()
+    }
+
+    pub fn head_of(&self, number: u64) -> String {
         super::git(
             &self.origin,
-            &["rev-parse", &format!("refs/heads/{}", self.branch)],
+            &[
+                "rev-parse",
+                &format!("refs/heads/{}", self.branch_of(number)),
+            ],
         )
     }
 
-    pub fn run(&self, args: &[&str]) {
+    pub fn run(&self, args: &[&str]) -> String {
         let ran = std::process::Command::new(&self.program)
             .args(args)
             .output()
             .unwrap();
         assert!(ran.status.success(), "gh {args:?}: {ran:?}");
+        String::from_utf8(ran.stdout).unwrap().trim().to_owned()
     }
 
-    pub fn owner_merges(&self, number: u32, method: &str) {
+    pub fn owner_merges(&self, number: u64, method: &str) {
         self.run(&["pr", "merge", &number.to_string(), method]);
     }
 
-    pub fn checks_on_head(&self, number: u32, checks: &str) {
+    pub fn checks_on_head(&self, number: u64, checks: &str) {
         std::fs::write(
-            self.pr(number).join(format!("checks.{}", self.head())),
+            self.pr(number)
+                .join(format!("checks.{}", self.head_of(number))),
             checks,
         )
         .unwrap();
     }
 
-    pub fn merge_commit(&self, number: u32) -> String {
-        std::fs::read_to_string(self.pr(number).join("merge_commit"))
-            .unwrap()
-            .trim()
-            .to_owned()
+    pub fn merge_commit(&self, number: u64) -> String {
+        self.pr_file(number, "merge_commit")
     }
 
     pub fn notices_pushed_merges(&self) {
@@ -156,12 +209,9 @@ impl FakeGh {
         let _ = std::fs::remove_file(self.state.join("notices-pushed-merges"));
     }
 
-    pub fn state_of(&self, number: u32) -> String {
+    pub fn state_of(&self, number: u64) -> String {
         self.run(&["api", "rate_limit"]);
-        std::fs::read_to_string(self.pr(number).join("state"))
-            .unwrap()
-            .trim()
-            .to_owned()
+        self.pr_file(number, "state")
     }
 
     pub fn status(&self, head: &str, context: &str, state: &str) {

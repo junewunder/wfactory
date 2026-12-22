@@ -693,7 +693,7 @@ impl Factory {
         };
         let ran = match &cli.command {
             FactoryCommand::Wf(command) => {
-                crate::run(&cli.global, command.name(), |state_dir, clock, out| {
+                crate::run_command(&cli.global, command, |state_dir, clock, out| {
                     let tracked = format!("{}/{}", self.remote, self.branch);
                     let drafts = crate::logging::main_checkout()
                         .ok()
@@ -1726,10 +1726,6 @@ impl Factory {
         if in_flight.moves(&build) && in_flight.holds_up() > 0 && !args.hand_back {
             return Ok(Upped::HeldUp(in_flight.line(build, lingering, now)));
         }
-        let mut store = open_store(&state_dir, now)?;
-        if store.migrated_on_open() {
-            crate::up::warn_about_older_wf();
-        }
         let until = args
             .until
             .map(|until| until.stop_time(now, &jiff::tz::TimeZone::system()))
@@ -1744,6 +1740,10 @@ impl Factory {
         }
         let by_kind = !args.kind.is_empty();
         let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
+        let mut store = crate::commands::open_store_to_move_the_run(&state_dir, now)?;
+        if store.migrated_on_open() {
+            crate::up::warn_about_older_wf();
+        }
         let opened = tracker::Runs::new(&mut store).acting(acting).up(
             &tracker::Up {
                 lanes: if by_kind {

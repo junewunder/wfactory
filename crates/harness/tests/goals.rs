@@ -160,6 +160,176 @@ impl Checkout {
     }
 }
 
+impl Checkout {
+    fn store(&self) -> Store {
+        let database = self.at().join("state/state.db");
+        Store::open(&database, uuid::Uuid::from_u128(1)).unwrap()
+    }
+
+    fn lands(&self, number: u64) {
+        let mut store = self.store();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let candidate = Outside::new(&wf::issue_key("o/r", number), "Work", "issue");
+        let mut tracker = Tracker::new(&mut store);
+        let claim = tracker
+            .claim_outside("lane", SignedDuration::from_mins(5), now, &[candidate])
+            .unwrap()
+            .unwrap();
+        tracker
+            .finish(claim.unit.id, claim.attempt, "it landed", now)
+            .unwrap();
+    }
+
+    fn goal(&self, number: u64) -> Value {
+        let shown: Value = serde_json::from_str(&self.says(&["goals", "list", "--json"])).unwrap();
+        let goals = shown["goals"].as_array().unwrap();
+        let found = goals.iter().find(|goal| goal["number"] == json!(number));
+        found.unwrap().clone()
+    }
+
+    fn view(&self, number: u64) -> String {
+        self.goal(number)["view"].as_str().unwrap().to_owned()
+    }
+
+    fn events(&self, goal: i64) -> Vec<String> {
+        let history = self.store().transitions("owner_view", goal).unwrap();
+        history.into_iter().map(|moved| moved.event).collect()
+    }
+
+    fn refuses(&self, args: &[&str]) -> String {
+        let ran = self.runs(args);
+        assert!(!ran.status.success(), "{args:?}: {ran:?}");
+        String::from_utf8(ran.stderr).unwrap()
+    }
+}
+
+#[test]
+fn a_correction_is_kept_on_a_goal_without_units_and_outlives_the_log() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    checkout.says(&[
+        "goals",
+        "correct",
+        "4",
+        "--misunderstood",
+        "Dust is not the point",
+        "--wanted",
+        "Fewer files",
+        "--issue",
+        "3",
+    ]);
+    checkout.says(&["goals", "correct", "4", "--misunderstood", "Nor is mud"]);
+    std::fs::remove_file(wf::log_path(&checkout.at().join("state"))).unwrap();
+
+    let goal = checkout.goal(4);
+    assert_eq!(goal["issues"][0]["units"], json!([]));
+    assert_eq!(goal["view"], json!("corrected"));
+    let corrections = goal["corrections"].as_array().unwrap();
+    assert_eq!(corrections.len(), 2, "{goal}");
+    assert_eq!(
+        corrections[0]["misunderstood"],
+        json!("Dust is not the point")
+    );
+    assert_eq!(corrections[0]["wanted"], json!("Fewer files"));
+    assert_eq!(corrections[0]["issue"], json!(3));
+    assert_eq!(corrections[1]["misunderstood"], json!("Nor is mud"));
+    assert_eq!(corrections[1]["wanted"], Value::Null);
+    assert_eq!(checkout.view(1), "not_seen");
+
+    let words = checkout.says(&["goals", "list"]);
+    for said in [
+        "The owner's view: corrected",
+        "Dust is not the point",
+        "Fewer files",
+        "Nor is mud",
+    ] {
+        assert!(words.contains(said), "{said:?}: {words}");
+    }
+}
+
+#[test]
+fn an_issue_landing_after_the_goal_was_seen_makes_it_not_seen_again() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    checkout.lands(3);
+    checkout.says(&["goals", "seen", "1", "4"]);
+    assert_eq!(
+        (checkout.view(1), checkout.view(4)),
+        ("seen".into(), "seen".into())
+    );
+    checkout.says(&["schedule", "run", "goals"]);
+    assert_eq!(checkout.events(1), ["see"], "What landed before was seen");
+
+    checkout.lands(2);
+    assert_eq!(
+        (checkout.view(1), checkout.view(4)),
+        ("not_seen".into(), "seen".into())
+    );
+    assert_eq!(checkout.events(1), ["see"], "Listing records nothing");
+    checkout.says(&["schedule", "run", "goals"]);
+    checkout.says(&["schedule", "run", "goals"]);
+    assert_eq!(checkout.events(1), ["see", "change"]);
+    assert_eq!(checkout.events(4), ["see"]);
+    assert_eq!(checkout.view(1), "not_seen");
+}
+
+#[test]
+fn a_correction_stays_open_through_a_landing_until_the_goal_is_seen() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    checkout.says(&["goals", "correct", "1", "--misunderstood", "Not Fridays"]);
+    checkout.lands(2);
+    let goal = checkout.goal(1);
+    assert_eq!(goal["view"], json!("not_seen"));
+    assert_eq!(
+        goal["corrections"][0]["misunderstood"],
+        json!("Not Fridays")
+    );
+
+    let said = checkout.says(&["goals", "seen", "1"]);
+    assert!(said.contains("closed 1 correction"), "{said}");
+    assert_eq!(checkout.events(1), ["correct", "change", "see"]);
+    let goal = checkout.goal(1);
+    assert_eq!(
+        (&goal["view"], &goal["corrections"]),
+        (&json!("seen"), &json!([]))
+    );
+
+    checkout.says(&["goals", "correct", "1", "--misunderstood", "Not Mondays"]);
+    checkout.says(&["goals", "seen", "1"]);
+    checkout.says(&["goals", "seen", "1"]);
+    assert_eq!(
+        checkout.events(1),
+        ["correct", "change", "see", "correct", "see"]
+    );
+    assert_eq!(checkout.goal(1)["corrections"], json!([]));
+}
+
+#[test]
+fn a_number_that_is_no_goal_or_a_blank_text_records_nothing() {
+    let checkout = Checkout::new();
+    let unread = checkout.refuses(&["goals", "seen", "1"]);
+    assert!(unread.contains("goals refresh"), "{unread}");
+    checkout.says(&["goals", "refresh"]);
+    let child = checkout.refuses(&["goals", "seen", "1", "2"]);
+    assert!(child.contains("Release on Fridays (#1)"), "{child}");
+    let unknown = checkout.refuses(&["goals", "correct", "9", "--misunderstood", "It"]);
+    assert!(unknown.contains("goals refresh"), "{unknown}");
+    let blank = checkout.refuses(&["goals", "correct", "1", "--misunderstood", " "]);
+    assert!(blank.contains("--misunderstood"), "{blank}");
+    let blank = checkout.refuses(&[
+        "goals",
+        "correct",
+        "1",
+        "--misunderstood",
+        "It",
+        "--wanted",
+        "",
+    ]);
+    assert!(blank.contains("--wanted"), "{blank}");
+    assert!(checkout.events(1).is_empty());
+}
+
 #[test]
 fn goals_group_issues_by_parent_and_carry_the_work_on_each() {
     let checkout = Checkout::new();
@@ -186,6 +356,8 @@ fn goals_group_issues_by_parent_and_carry_the_work_on_each() {
                 "url": url(1),
                 "title": "Release on Fridays",
                 "reason": "Users wait too long.",
+                "view": "not_seen",
+                "corrections": [],
                 "issues": [
                     bare(1, "Release on Fridays"),
                     {
@@ -209,6 +381,8 @@ fn goals_group_issues_by_parent_and_carry_the_work_on_each() {
                 "url": url(4),
                 "title": "Tidy up",
                 "reason": "Dust gathers.",
+                "view": "not_seen",
+                "corrections": [],
                 "issues": [bare(4, "Tidy up")]
             }
         ])

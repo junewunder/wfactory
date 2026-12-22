@@ -6,7 +6,9 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use wf::UnitId;
 
+use crate::given::{Began, Given};
 use crate::manifest::Manifest;
 
 const DATABASE: &str = "state.db";
@@ -15,13 +17,16 @@ const DATABASE: &str = "state.db";
 pub(crate) struct Assignment {
     pub(crate) head: String,
     pub(crate) files: BTreeMap<String, String>,
+    pub(crate) given: Given,
 }
 
 struct Step {
     id: i64,
+    seq: u32,
     kind: String,
     input: String,
     result: Option<String>,
+    build: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -74,8 +79,11 @@ pub(crate) fn assignment(state_dir: &Path, manifest: &Manifest) -> anyhow::Resul
     let conn = open(&state_dir.join(DATABASE))?;
     let (key, attempt) = (&manifest.unit, manifest.attempt);
     let units = units_with_the_attempt(&conn, key, attempt)?;
-    let read = |unit: i64| {
-        steps(&conn, unit, attempt).and_then(|steps| as_its_worker_got_it(&steps, manifest))
+    let read = |unit: i64| -> anyhow::Result<Assignment> {
+        let steps = steps(&conn, unit, attempt)?;
+        let (head, files) = as_its_worker_got_it(&steps, manifest)?;
+        let given = given(state_dir, UnitId(unit), attempt, &steps)?;
+        Ok(Assignment { head, files, given })
     };
     match units[..] {
         [] => bail!("the journal holds no attempt {attempt} of a unit with the key {key:?}"),
@@ -93,6 +101,17 @@ pub(crate) fn assignment(state_dir: &Path, manifest: &Manifest) -> anyhow::Resul
             }
         }
     }
+}
+
+fn given(state_dir: &Path, unit: UnitId, attempt: u32, steps: &[Step]) -> anyhow::Result<Given> {
+    let Some(first) = steps.iter().find(|step| step.kind == "session") else {
+        return Ok(Given::by_no_session());
+    };
+    Given::by(Began {
+        input: first.input()?,
+        build: first.build.clone(),
+        sent_prompt: &wf::sent_prompt_path(state_dir, unit, attempt, first.seq),
+    })
 }
 
 fn open(path: &Path) -> anyhow::Result<Connection> {
@@ -118,21 +137,26 @@ fn units_with_the_attempt(conn: &Connection, key: &str, attempt: u32) -> anyhow:
 fn steps(conn: &Connection, unit: i64, attempt: u32) -> anyhow::Result<Vec<Step>> {
     Ok(conn
         .prepare(
-            "SELECT id, kind, input, result FROM effect
-             WHERE unit = ?1 AND attempt = ?2 AND kind IN ('workspace', 'gather') ORDER BY seq",
+            "SELECT id, seq, kind, input, result, build FROM effect
+             WHERE unit = ?1 AND attempt = ?2 AND kind IN ('workspace', 'gather', 'session') ORDER BY seq",
         )?
         .query_map(params![unit, attempt], |row| {
             Ok(Step {
                 id: row.get(0)?,
-                kind: row.get(1)?,
-                input: row.get(2)?,
-                result: row.get(3)?,
+                seq: row.get(1)?,
+                kind: row.get(2)?,
+                input: row.get(3)?,
+                result: row.get(4)?,
+                build: row.get(5)?,
             })
         })?
         .collect::<Result<_, _>>()?)
 }
 
-fn as_its_worker_got_it(steps: &[Step], manifest: &Manifest) -> anyhow::Result<Assignment> {
+fn as_its_worker_got_it(
+    steps: &[Step],
+    manifest: &Manifest,
+) -> anyhow::Result<(String, BTreeMap<String, String>)> {
     let workspace = steps
         .iter()
         .find(|step| step.kind == "workspace")
@@ -180,7 +204,7 @@ fn as_its_worker_got_it(steps: &[Step], manifest: &Manifest) -> anyhow::Result<A
         !files.is_empty(),
         "the journal holds no finished gather of the attempt, and what its worker was given is read from nowhere else"
     );
-    Ok(Assignment { head, files })
+    Ok((head, files))
 }
 
 fn is_one_file_name(name: &str) -> bool {
