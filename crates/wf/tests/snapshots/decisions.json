@@ -34,6 +34,7 @@
       "reason": "done by hand",
       "title": "say hello",
       "unit": 1,
+      "grant": "drop",
       "state": "queued"
     }
   ]

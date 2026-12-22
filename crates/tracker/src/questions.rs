@@ -98,7 +98,7 @@ impl Tracker<'_> {
             released = released.iter().map(|unit| unit.id.to_string()).collect::<Vec<_>>().join(" "),
             "question.resolved"
         );
-        log_owner_action(&actor, action, note, &Stood::Question(&before));
+        log_owner_action(&actor, action, note, &[], &Stood::Question(&before));
         Ok(Settled {
             question,
             released,

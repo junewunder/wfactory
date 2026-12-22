@@ -259,6 +259,9 @@ fn a_new_experiment_under_a_used_name_is_refused_and_writes_nothing() {
         })
         .unwrap_err()
         .to_string();
-    assert!(refused.contains("which E-001 has or had too"), "{refused}");
+    assert!(
+        refused.contains("One (E-001) once had the name"),
+        "{refused}"
+    );
     assert_eq!(tree.records().all().unwrap().len(), 1);
 }

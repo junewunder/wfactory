@@ -2,6 +2,7 @@
 
 mod fault;
 mod injector;
+mod landed;
 mod leftovers;
 mod plan;
 mod promises;
@@ -21,6 +22,7 @@ use clap::Parser;
 use clap::builder::PossibleValuesParser;
 use jiff::SignedDuration;
 
+pub use landed::{Remote, unchecked_landings};
 pub use plan::Plan;
 pub use promises::breaches;
 pub use report::{Ended, Report};
@@ -36,7 +38,7 @@ use rig::Rig;
 #[command(
     bin_name = "cargo xtask soak",
     about = "Run the toy factory with scripted workers for a bounded time and report what became of every unit",
-    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Lists every unit by title then id with its state, its attempts and, when it is not done, the reason status gives. With --faults, prints the fault plan first and each fault as it is injected and undone. After the run, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then lists the processes, services, unit files, git locks and work trees of done units the run left behind, and removes only the services, their files and its own temporary directory. Exits non-zero on any of those, or when a unit is neither done nor explained. The last line printed is the command that runs the same plan again."
+    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Lists every unit by title then id with its state, its attempts and, when it is not done, the reason status gives. With --faults, prints the fault plan first and each fault as it is injected and undone. After the run, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Then lists the processes, services, unit files, git locks and work trees of done units the run left behind, and removes only the services, their files and its own temporary directory. Exits non-zero on any of those, or when a unit is neither done nor explained. The last line printed is the command that runs the same plan again."
 )]
 pub struct Options {
     #[arg(

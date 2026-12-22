@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use machines::experiment::State;
 
+use crate::record::folded;
 use crate::{Id, Problem, Record, Records};
 
 pub struct Tree<'a> {
@@ -42,8 +43,8 @@ impl Tree<'_> {
         let mut shared = Vec::new();
         for (&id, record) in self.records {
             let mut own = BTreeSet::new();
-            for name in std::iter::once(&record.name).chain(&record.former_names) {
-                let folded = name.trim().to_lowercase();
+            for name in record.names() {
+                let folded = folded(name);
                 if !own.insert(folded.clone()) {
                     continue;
                 }

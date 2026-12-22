@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -91,7 +91,11 @@ impl GithubCalls {
     }
 
     pub fn unanswered_refusal(&self, now: Timestamp) -> Option<&Refused> {
-        let refused = self.recent_refusal(now)?;
+        self.refusal_unanswered_when(now, now)
+    }
+
+    fn refusal_unanswered_when(&self, began: Timestamp, now: Timestamp) -> Option<&Refused> {
+        let refused = self.recent_refusal(began)?;
         let ahead = refused.at > now.saturating_add(REFUSAL_AHEAD).unwrap_or(now);
         (self.state == State::BackingOff && !ahead).then_some(refused)
     }
@@ -129,11 +133,22 @@ impl GithubCalls {
         now: Timestamp,
         resets_at: impl FnOnce() -> Option<Timestamp>,
     ) -> Result<Refused, Illegal> {
+        self.refused_what_began(now, backoff, why, now, resets_at)
+    }
+
+    pub(crate) fn refused_what_began(
+        &mut self,
+        began: Timestamp,
+        backoff: &Backoff,
+        why: &str,
+        now: Timestamp,
+        resets_at: impl FnOnce() -> Option<Timestamp>,
+    ) -> Result<Refused, Illegal> {
         if let Some(already) = self.backing_off(now) {
             return Ok(already.clone());
         }
         let refusals = self
-            .recent_refusal(now)
+            .recent_refusal(began)
             .map_or(0, |last| last.refusals)
             .saturating_add(1);
         let wait = backoff
@@ -146,7 +161,7 @@ impl GithubCalls {
             .map_or(waited_out, |reset| reset.max(waited_out))
             .min(after(LONGEST_RESET));
         let first_at = self
-            .unanswered_refusal(now)
+            .refusal_unanswered_when(began, now)
             .map_or(now, |last| last.first_at.unwrap_or(last.at));
         let refused = Refused {
             first_at: Some(first_at),
@@ -173,8 +188,11 @@ pub fn refused_for_rate_limit(ran: &Ran) -> Option<String> {
     if ran.code == Some(0) {
         return None;
     }
-    ran.stderr
-        .lines()
+    refusal_in(&ran.stderr)
+}
+
+fn refusal_in(said: &str) -> Option<String> {
+    said.lines()
         .find(|line| {
             let line = line.to_lowercase();
             RATE_LIMIT_WORDS.iter().any(|words| line.contains(words))
@@ -283,14 +301,14 @@ impl Backoff {
             .or_else(|| SHARED_FILE.get().and_then(|shared| shared.as_deref()))
     }
 
-    fn known(&self, own: &GithubCalls) -> GithubCalls {
+    pub(crate) fn known(&self, own: &GithubCalls) -> GithubCalls {
         match self.file() {
             Some(path) => read_github(path),
             None => own.clone(),
         }
     }
 
-    fn change<T>(
+    pub(crate) fn change<T>(
         &self,
         own: &mut GithubCalls,
         change: impl FnOnce(&mut GithubCalls) -> Result<T, Illegal>,
@@ -466,12 +484,14 @@ impl Gh {
         wait_before(self, &request.dir, &args, &GithubCalls::default(), waited)
     }
 
-    pub(crate) fn job_ended(&self, job: &jobs::Job) -> Result<(), crate::Error> {
-        let Some(jobs::Ended::Exited { code }) = job.ending.as_ref().map(|ending| &ending.ended)
-        else {
+    pub(crate) fn job_ended(
+        &self,
+        job: &jobs::Job,
+        past_its_limit: Option<SignedDuration>,
+    ) -> Result<(), crate::Error> {
+        let Some(ended) = job.ending.as_ref().map(|ending| &ending.ended) else {
             return Ok(());
         };
-        let dir = &job.spec.dir;
         let args: Vec<_> = job
             .spec
             .command
@@ -479,25 +499,54 @@ impl Gh {
             .skip(1)
             .map(String::as_str)
             .collect();
-        if let Some(refused) = record(
-            self,
-            dir,
-            &args,
-            &mut GithubCalls::default(),
-            job.launched_at,
-            job_refusal(*code, &job.spec.output)?,
-            None,
-        ) {
-            return Err(rate_limited(self, dir, &args, &refused).into());
+        let unanswered = |why| crate::Error::Unanswered {
+            asked: format!("gh {}", args[..args.len().min(2)].join(" ")),
+            why,
+        };
+        if let jobs::Ended::Exited { code } = ended {
+            let dir = &job.spec.dir;
+            let said = if *code == 0 {
+                JobSaid::default()
+            } else {
+                failed_job_said(&job.spec.output)?
+            };
+            if let Some(refused) = record(
+                self,
+                dir,
+                &args,
+                &mut GithubCalls::default(),
+                job.launched_at,
+                said.refusal,
+                None,
+            ) {
+                return Err(rate_limited(self, dir, &args, &refused).into());
+            }
+            if let Some(why) = crate::outage::unanswered_in(&said.last_lines) {
+                return Err(unanswered(why));
+            }
         }
-        Ok(())
+        match past_its_limit {
+            Some(limit) if *ended != (jobs::Ended::Exited { code: 0 }) && !watches(&args) => {
+                Err(unanswered(crate::tools::past_its_limit(limit)))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
-fn job_refusal(code: i32, output: &Path) -> Result<Option<String>, crate::Error> {
-    if code == 0 {
-        return Ok(None);
-    }
+const LINES_OF_GHS_OWN_ERROR: usize = 3;
+
+fn watches(args: &[&str]) -> bool {
+    args.get(1) == Some(&"watch") || args.contains(&"--watch")
+}
+
+#[derive(Default)]
+struct JobSaid {
+    refusal: Option<String>,
+    last_lines: String,
+}
+
+fn failed_job_said(output: &Path) -> Result<JobSaid, crate::Error> {
     let io = |source| crate::Error::Io {
         what: "read",
         path: output.to_owned(),
@@ -505,20 +554,30 @@ fn job_refusal(code: i32, output: &Path) -> Result<Option<String>, crate::Error>
     };
     let file = match std::fs::File::open(output) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(JobSaid::default()),
         Err(error) => return Err(io(error)),
     };
+    let mut last_lines = VecDeque::new();
     for line in BufReader::new(file).split(b'\n') {
-        let ran = Ran {
-            code: Some(code),
-            stdout: String::new(),
-            stderr: String::from_utf8_lossy(&line.map_err(io)?).into_owned(),
-        };
-        if let Some(why) = refused_for_rate_limit(&ran) {
-            return Ok(Some(why));
+        let line = String::from_utf8_lossy(&line.map_err(io)?).into_owned();
+        if let Some(refusal) = refusal_in(&line) {
+            return Ok(JobSaid {
+                refusal: Some(refusal),
+                ..JobSaid::default()
+            });
         }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if last_lines.len() == LINES_OF_GHS_OWN_ERROR {
+            last_lines.pop_front();
+        }
+        last_lines.push_back(line);
     }
-    Ok(None)
+    Ok(JobSaid {
+        refusal: None,
+        last_lines: Vec::from(last_lines).join("\n"),
+    })
 }
 
 #[cfg(test)]

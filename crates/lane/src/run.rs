@@ -202,6 +202,11 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         Ok(Held::LetGo { why }) => Ok(Outcome::SetAside { note: why }),
         Err(error) => Err(Stop::Broken(error)),
     };
+    match &ended {
+        Err(Stop::Broken(error)) => crate::outage::began_if_unanswered(setup, error, started),
+        Ok(_) => crate::outage::passed(setup, started),
+        Err(_) => {}
+    }
     let stopped = match &ended {
         Err(Stop::Suspended { .. }) => Ok(()),
         Err(_) => StopAndWait {

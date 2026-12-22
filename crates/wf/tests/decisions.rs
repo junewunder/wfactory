@@ -8,7 +8,9 @@ use rusqlite::{Connection, params};
 use serde_json::Value;
 use store::Store;
 use tracing_subscriber::layer::SubscriberExt;
-use tracker::{Acting, NewQuestion, OWNER_ACTOR, QuestionId, QuestionRef, Runs, Tracker, Up};
+use tracker::{
+    Acting, Grantable, NewQuestion, OWNER_ACTOR, QuestionId, QuestionRef, Runs, Tracker, Up,
+};
 
 const FIRST: &str = "overseer-1";
 const SECOND: &str = "overseer-2";
@@ -115,6 +117,10 @@ impl Fixture {
                 .unwrap();
         });
         fixture.prioritize(225, OWNER_ACTOR, "mine");
+        let mut runs = Runs::new(&mut fixture.store);
+        let run = runs.open_run().unwrap().unwrap().id;
+        runs.grant(run, Grantable::Drop, "clear the pile", at(228))
+            .unwrap();
         fixture.act(230, SECOND, "done by hand", |store, acting| {
             Tracker::new(store)
                 .acting(acting)
