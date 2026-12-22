@@ -220,11 +220,15 @@ In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,3
 
 ### A followed job keeps the most memory it used each minute
 
-The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing. Admission is unchanged until a replayed fan-out calls for a change.
+The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing.
 
 ### A running job holds what its command's earlier runs used from its minute on
 
 A landing check peaked at 2.8 GiB building, then tested at about 100 MiB for 40 minutes. Held at its command's earlier peak, three such checks held 10.8 GiB while using 0.3 GiB, and builds waited beside 17 GiB available. So past the settle time a job is held at the most its command's last five followed runs used from the same minute on, or at its use now if more. A past peak, its own or theirs, is dropped once that phase is over, unless it outgrew every earlier run. With no run followed from launch to end, it holds its own peak. Given up: a run peaking later than any earlier one, beyond the margin, finds the reserve.
+
+### Settled jobs held at their own peak hold back only the two largest returns to it
+
+A fan-out whose commands differ has no earlier runs to learn from, so 13 jobs each held the gap to a past peak and five commands waited up to 67 minutes beside 16 GiB available. Two factories' kept minutes were replayed with every settled job held at its own peak. Of 643 minutes in which such groups were over 2 GiB below their peaks, the margin alone fell short in 39, the margin with the largest gap in one, with the two largest in none. Given up: three jobs returning at once, by more than that, find the reserve. No fan-out of more than four first runs was followed, so commands that repeat stand in for them.
 
 ### A unit whose last attempt left a job running waits for it, never handed back or escalated
 
