@@ -693,7 +693,7 @@ impl Factory {
         };
         let ran = match &cli.command {
             FactoryCommand::Wf(command) => {
-                crate::run(&cli.global, command.name(), |state_dir, clock, out| {
+                crate::run_command(&cli.global, command, |state_dir, clock, out| {
                     let tracked = format!("{}/{}", self.remote, self.branch);
                     let drafts = crate::logging::main_checkout()
                         .ok()
