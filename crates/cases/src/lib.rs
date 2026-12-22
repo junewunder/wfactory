@@ -2,6 +2,7 @@ mod asked;
 mod check;
 mod cut;
 mod evidence;
+mod fingerprint;
 mod git;
 mod given;
 mod journal;
@@ -29,7 +30,7 @@ pub use evidence::keep_only_evidence;
 pub use given::{Field, GIVEN_FILE, Given};
 pub use known::{known_title, recorded_answer, refuse_held_out};
 pub use materialize::{
-    ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize, materialize_at,
+    ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize, materialize_at, record,
 };
 pub use show::{Shown, show};
 pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};

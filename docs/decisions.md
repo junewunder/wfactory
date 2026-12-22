@@ -62,6 +62,12 @@ A squash merge or a rebase makes a new commit, so the commit a session handed in
 
 When the parent's text came from an account the factory does not read, the journal says there is a parent but not which. Falling back to the issue's own key could put siblings on both sides of the split, so the cut asks for the goal instead.
 
+### A case's fingerprint names what was asked, not where or when
+
+Results are compared across machines, so the fingerprint covers only what decides the work and its judging. Commit ids stay out because the tree says what the work started from. The copy of the sent prompt stays out because it holds paths of the machine that sent it. The reason a field is unknown stays out, so rewording it moves no case.
+
+Only `--record` accepts a difference: a fingerprint renewed in passing would agree with every edit. A case's repository is a trial's to change, so it is rebuilt without asking. An edited assignment is refused, because someone should learn that a session wrote there.
+
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.
