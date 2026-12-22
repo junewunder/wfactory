@@ -55,6 +55,48 @@ fn failed(dir: &Path, args: &[&str], output: &Output) -> anyhow::Error {
     )
 }
 
+pub(crate) fn commit_named(root: &Path, revision: &str) -> anyhow::Result<String> {
+    let commit = format!("{revision}^{{commit}}");
+    answer(
+        root,
+        &["rev-parse", "--verify", "--end-of-options", &commit],
+    )
+    .with_context(|| {
+        format!("{revision:?} names no commit in {}: give a branch, tag or commit id, and fetch it first if only the remote has it", root.display())
+    })
+}
+
+pub(crate) fn publish_to_an_origin_of_its_own(repo: &Path, origin: &Path) -> anyhow::Result<()> {
+    let format = answer(repo, &["rev-parse", "--show-object-format"])?;
+    let shown = origin.to_string_lossy();
+    answer(
+        repo,
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "--template=",
+            &format!("--initial-branch={BRANCH}"),
+            &format!("--object-format={format}"),
+            &shown,
+        ],
+    )?;
+    answer(repo, &["remote", "add", "origin", &shown])?;
+    answer(
+        repo,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "push",
+            "-q",
+            "--set-upstream",
+            "origin",
+            BRANCH,
+        ],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn can_read(dir: &Path, object: &str) -> anyhow::Result<bool> {
     holds(dir, &["cat-file", "-e", object])
 }

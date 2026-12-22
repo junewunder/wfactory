@@ -324,6 +324,10 @@ Closing a proposal is the owner's no, so a search of open issues alone would ask
 
 A trial graded readings against the issue's text alone, and marked readers wrong for knowing the ground rules and the state of a blocker. A choice in a body the factory wrote is still the owner's to make, and a later comment can replace an earlier one. So a grader's reference holds everything in the assignment but GitHub's internal ids, with whose words each text is and when each comment was written, plus the rules and the task, each labelled with its source and quoted so that issue text cannot pass for a label. A reader answers in JSON, because code can then name a missing part, where a grader would have to guess whether prose left it out.
 
+### A trial's git is limited by its environment, not its repository's settings
+
+A worker in a trial can clone or start another repository, where settings of the first do not hold. A limit in the environment reaches every git its lane and its jobs start, so wf passes git's own list of allowed transports through to jobs when a factory runs under one. It holds against a mistake, not against a worker that sets out to get around it: the sign-in it needs for its model stays in its home directory, and the network stays open.
+
 ### Lanes share the search for issues and check each claim afresh
 
 Eight idle lanes could spend nineteen searches a minute asking the same question. Keeping one answer for a minute can delay a new issue, so a session asking for a particular issue skips it. A listing only suggests work. The lane still checks the issue before and after claiming it. Each search has its own lock because a refusal during a search needs the machine's GitHub lock. A draft's state takes one REST call from a separate budget. The full probe keeps its GraphQL call because checks, reviews and comments would take several REST calls. A search stops at a hundred issues, so a lane also reads prioritized ones past that, or raising them would do nothing.

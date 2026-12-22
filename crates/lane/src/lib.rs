@@ -113,7 +113,7 @@ pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
 };
-pub use crate::git::ToolError;
+pub use crate::git::{GIT_PROTOCOLS_ENV, ToolError};
 pub use crate::github::{
     Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
     Refused, github_file, read_github, refused_for_rate_limit, share_github_file,

@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -87,7 +89,7 @@ impl World {
         world
     }
 
-    fn at(&self, name: &str) -> PathBuf {
+    pub fn at(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
 
@@ -168,6 +170,70 @@ eval "$WF_SUBMIT --outcome $outcome --report 'scripted $role'""#,
         self.calls("cargo-calls")
     }
 
+    pub fn runs_a_trial(&self, base: &str, assignment: &Path, world: &Path) -> cases::TrialEnded {
+        let state = self.at("state");
+        let mut caller_env: BTreeMap<OsString, OsString> = std::env::vars_os()
+            .filter(|(name, _)| !SET_BY_A_SURROUNDING_FACTORY.iter().any(|set| name == set))
+            .collect();
+        for (name, value) in [
+            ("PATH", self.path()),
+            ("WFACTORY_TRIAL_WORKER", self.at("bin/worker").into()),
+            ("WF_USAGE_FILE", self.at("usage.json").into()),
+            ("WF_STATE_DIR", state.into()),
+            ("WF_UNIT", "77".into()),
+            ("WF_ATTEMPT", "9".into()),
+            ("WF_EFFECT", "5".into()),
+            ("GIT_DIR", self.repo().join(".git").into()),
+        ] {
+            caller_env.insert(name.into(), value);
+        }
+        self.installs(
+            "factory",
+            &format!(
+                "env > '{}'\nexec timeout --kill-after=10 240 '{}' \"$@\"",
+                self.at("factory-env").display(),
+                env!("CARGO_BIN_EXE_wfactory")
+            ),
+        );
+        cases::Trial {
+            factory: &self.at("bin/factory"),
+            repository: &self.repo(),
+            base,
+            assignment,
+            world,
+            caller_env,
+        }
+        .run()
+        .unwrap()
+    }
+
+    pub fn factory_env(&self) -> Vec<String> {
+        self.calls("factory-env")
+    }
+
+    pub fn saw(&self) -> Vec<String> {
+        self.calls("saw")
+    }
+
+    pub fn worker_first(&self, script: &str) {
+        self.installs(
+            "worker",
+            &format!(
+                "saw='{}'\n{script}\n{}",
+                self.at("saw").display(),
+                self.worker()
+            ),
+        );
+    }
+
+    fn path(&self) -> OsString {
+        std::env::join_paths(
+            std::iter::once(self.at("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap()
+    }
+
     pub fn origin_refs(&self) -> String {
         git(&self.at("origin.git"), &["for-each-ref"])
     }
@@ -193,17 +259,12 @@ eval "$WF_SUBMIT --outcome $outcome --report 'scripted $role'""#,
     }
 
     pub fn usual(&self, args: &[&str]) -> Command {
-        let path = std::env::join_paths(
-            std::iter::once(self.at("bin"))
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-        )
-        .unwrap();
         let mut command = apart_from_a_surrounding_factory("timeout");
         command
             .args(["--kill-after=10", "240", env!("CARGO_BIN_EXE_wfactory")])
             .args(args)
             .current_dir(self.repo())
-            .env("PATH", path)
+            .env("PATH", self.path())
             .env("WF_STATE_DIR", self.at("state"))
             .env("WF_USAGE_FILE", self.at("usage.json"))
             .env("WF_GITHUB_FILE", self.at("github.json"))

@@ -2,11 +2,13 @@ mod git;
 mod journal;
 mod manifest;
 mod materialize;
+mod trial;
 
 use wf::clap::{ArgMatches, Command};
 use wf::{CommandFn, Factory, Hand};
 
 pub use materialize::{ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize};
+pub use trial::{Trial, TrialEnded};
 
 struct Verb {
     command: fn() -> Command,
