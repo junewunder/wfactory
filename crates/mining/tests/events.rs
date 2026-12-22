@@ -87,18 +87,35 @@ fn event_in(arguments: &[TokenTree]) -> Written {
     };
     for argument in arguments.split(|token| is_punct(Some(token), ',')) {
         match argument {
-            [TokenTree::Literal(_), ..] => break,
+            [message @ TokenTree::Literal(_)] => {
+                event.name = literal_name(message);
+                break;
+            }
             [
                 TokenTree::Ident(key),
                 TokenTree::Punct(colon),
-                TokenTree::Literal(name),
+                name @ TokenTree::Literal(_),
             ] if key == "name" && colon.as_char() == ':' => {
-                event.name = Some(name.to_string().trim_matches('"').to_owned());
+                event.name = literal_name(name);
             }
-            _ => event.fields.extend(field_in(argument)),
+            _ => match field_in(argument) {
+                Some(field) if field == "message" => {
+                    event.name = argument.last().and_then(literal_name);
+                }
+                field => event.fields.extend(field),
+            },
         }
     }
     event
+}
+
+fn literal_name(token: &TokenTree) -> Option<String> {
+    let TokenTree::Literal(literal) = token else {
+        return None;
+    };
+    let text = literal.to_string();
+    let name = text.strip_prefix('"')?.strip_suffix('"')?;
+    (!name.contains(['{', '}'])).then(|| name.to_owned())
 }
 
 fn field_in(argument: &[TokenTree]) -> Option<String> {
@@ -132,7 +149,7 @@ fn no_longer_written(event: &ReadEvent, by: &str, rows: &[Written]) -> Option<St
         Some(fields) if fields.is_empty() => return None,
         Some(fields) => format!("without its field {}", fields.join(", ")),
         None => format!(
-            "nowhere, so its fields {} are lost",
+            "nowhere, so its fields {} are lost (the log stores an event under its message, and under name: only when it has no message)",
             event.fields.join(", ")
         ),
     };
@@ -164,7 +181,7 @@ fn undeclared(source: &str) -> Vec<String> {
                 "the fixture event {name} is not declared: add it with its writer to {DECLARED_IN}"
             )),
             None => Some(format!(
-                "a fixture event with the fields {:?} has no literal name: give it name: \"...\", so that it can be looked up in {DECLARED_IN}",
+                "a fixture event with the fields {:?} has no literal name: make its message the event's name, without placeholders, so that it can be looked up in {DECLARED_IN}",
                 row.fields
             )),
         })
@@ -351,9 +368,11 @@ fn a_renamed_event_or_a_dropped_field_names_the_event_the_field_and_the_reader()
     let source = read(&root().join(path));
     for (from, to) in [
         ("\"check.tried\"", "\"check.attempted\""),
+        ("\"check.tried\"\n", "\"check.attempted\"\n"),
+        ("\"check.tried\"\n", "\"tried {check}\"\n"),
         ("verdict = answer.verdict(),", ""),
     ] {
-        assert!(source.contains(from), "{path} holds no {from}");
+        assert!(source.contains(from), "{path} holds no {from:?}");
         let lost = lost_from_source(path, &source.replace(from, to));
         assert_eq!(lost.len(), 1, "{lost:#?}");
         for named in ["check.tried", "verdict", "crates/mining/src/detectors.rs"] {
@@ -368,12 +387,40 @@ fn a_fixture_event_that_is_not_declared_or_has_no_literal_name_is_refused() {
         r#"fn fixture() {
             tracing::info!(name: "session.ended", unit = 1, "session.ended");
             tracing::info!(name: "session.finished", unit = 1, "session.finished");
+            tracing::info!(name: "session.ended", unit = 1, "session.stopped");
             tracing::info!(name: NAME, unit = 1, "{NAME}");
+            tracing::info!(name: "session.ended", unit = 1, "ended {unit}");
+            tracing::info!(unit = 1, "session.ended");
+            tracing::info!(name: "session.ended", unit = 1);
         }"#,
     );
-    assert_eq!(refused.len(), 2, "{refused:#?}");
-    assert!(refused[0].contains("session.finished"), "{refused:#?}");
-    assert!(refused[1].contains("no literal name"), "{refused:#?}");
+    let expected = [
+        "session.finished",
+        "session.stopped",
+        "no literal name",
+        "no literal name",
+    ];
+    assert_eq!(refused.len(), expected.len(), "{refused:#?}");
+    for (refused, named) in refused.iter().zip(expected) {
+        assert!(refused.contains(named), "no {named} in: {refused}");
+    }
+}
+
+#[test]
+fn an_event_is_read_under_the_name_the_log_stores() {
+    for (arguments, stored) in [
+        (r#"name: "a.b", unit = 1, "c.d""#, Some("c.d")),
+        (r#"name: "a.b", unit = 1, "c {}", unit"#, None),
+        (r#"name: "a.b", unit = 1, message = "c.d""#, Some("c.d")),
+        (r#"name: "a.b", unit = 1, message"#, None),
+        (r#"name: "a.b", unit = 1"#, Some("a.b")),
+        (r#"unit = 1, "c.d""#, Some("c.d")),
+        ("unit = 1", None),
+    ] {
+        let event = event_in(&tokens(arguments));
+        assert_eq!(event.name.as_deref(), stored, "{arguments}");
+        assert_eq!(event.fields, [String::from("unit")].into(), "{arguments}");
+    }
 }
 
 #[test]
@@ -392,7 +439,7 @@ fn a_source_is_read_for_every_form_of_field_and_not_for_its_tests() {
     assert_eq!(
         written(&without_tests(&tokens(source))),
         [Written {
-            name: Some(String::from("a.b")),
+            name: None,
             fields: ["unit", "check", "why", "how", "at.path"]
                 .map(String::from)
                 .into(),
