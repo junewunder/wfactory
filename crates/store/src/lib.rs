@@ -156,6 +156,24 @@ impl Store {
         Ok(store)
     }
 
+    pub fn id_while_a_run_is_open(live: &Path) -> Result<Option<Uuid>, Error> {
+        let conn = open_read_only(live)?;
+        let runs_are_kept: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'run')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !runs_are_kept {
+            return Ok(None);
+        }
+        let open: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM run WHERE ended_at IS NULL)",
+            [],
+            |row| row.get(0),
+        )?;
+        open.then(|| schema::stored_id(&conn)).transpose()
+    }
+
     pub fn state_dir(&self) -> &Path {
         &self.state_dir
     }

@@ -92,6 +92,20 @@ impl World {
             .unwrap();
     }
 
+    fn can_no_longer_be_copied(&self) {
+        let store = self.store();
+        let sql = store.sql().unwrap();
+        sql.execute_batch(
+            "CREATE TABLE spare (id INTEGER PRIMARY KEY);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_schema SET rootpage =
+               (SELECT rootpage FROM sqlite_schema WHERE name = 'run_one_open')
+             WHERE name = 'spare';
+             PRAGMA writable_schema = OFF;",
+        )
+        .unwrap();
+    }
+
     fn up(&self, factory: &Factory, words: &[&str]) -> Said {
         let cli = FactoryCli::try_parse_from(["toy", "up"].iter().chain(words)).unwrap();
         let FactoryCommand::Up(args) = cli.command else {
@@ -236,6 +250,83 @@ fn path_and_home_are_no_settings_and_a_secret_is_named_without_its_value() {
     );
     let names: Vec<&str> = changes.iter().map(|change| change.name.as_str()).collect();
     assert_eq!(names, ["GH_TOKEN"]);
-    let refused = crate::up::settings_refused("toy", &changes);
-    assert!(!refused.contains("made-up"), "{refused}");
+    let keeper = os::JobName::new("wf-keeper-1").unwrap();
+    let how = |changes: &[_]| crate::up::how_to_settle("toy", &keeper, changes);
+    let refused = crate::up::settings_refused(&changes, &how(&changes));
+    for absent in ["made-up", "GH_TOKEN=", "env "] {
+        assert!(!refused.contains(absent), "{absent} in {refused}");
+    }
+    for part in [
+        "set GH_TOKEN before toy up, to the value the run was started with",
+        "systemctl --user cat wf-keeper-1.service",
+        "--change-setting GH_TOKEN",
+    ] {
+        assert!(refused.contains(part), "{part} in {refused}");
+    }
+
+    let both = how(&crate::up::setting_changes(
+        &env(&[("GH_TOKEN", "made-up-1"), (MODEL, "one")]),
+        &env(&[]),
+    ));
+    for part in [
+        "as in: env TOY_MODEL=one toy up\n",
+        "That command leaves out GH_TOKEN: set that too",
+    ] {
+        assert!(both.contains(part), "{part} in {both}");
+    }
+    assert!(!both.contains("GH_TOKEN="), "{both}");
+}
+
+#[test]
+fn a_state_that_cannot_be_copied_still_guards_the_settings_and_hand_back_goes_on_without_the_preview()
+ {
+    let world = World::with_a_run_on_this_build();
+    world.can_no_longer_be_copied();
+    let refused =
+        |factory: &Factory, words: &[&str]| match world.unchanged_by(|| world.up(factory, words)) {
+            Said::Refused(why) => why,
+            _ => panic!("up went on"),
+        };
+    let unsettled = refused(&plain(), &["--hand-back"]);
+    assert!(
+        unsettled.contains("env TOY_MODEL=one toy up"),
+        "{unsettled}"
+    );
+    let unknown = refused(&with_model("one"), &[]);
+    assert!(unknown.contains(crate::up::PREVIEW_FAILED), "{unknown}");
+    assert!(
+        unknown.contains("cannot read a copy of the state"),
+        "{unknown}"
+    );
+    let Said::Opened(said) = world.up(&plain(), &["--change-setting", MODEL, "--hand-back"]) else {
+        panic!("--hand-back goes on without knowing");
+    };
+    assert!(
+        said.contains("TOY_MODEL: \"one\" in the run, unset now"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_store_from_before_runs_were_kept_has_no_open_run_and_an_older_open_run_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = uuid::Uuid::from_u128(7);
+    let keeper = |last: &str, sql: &str| {
+        let state = dir.path().join(last);
+        std::fs::create_dir(&state).unwrap();
+        let path = state.join(crate::commands::DATABASE_FILE);
+        store::create_as_of(&path, id, last).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+        crate::up::open_runs_keeper(&state).unwrap()
+    };
+    assert_eq!(keeper("schedule", ""), None);
+    let found = keeper(
+        "runs",
+        "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (1, 1, 1, 0)",
+    );
+    let current = store::Store::open(&dir.path().join("current.db"), id).unwrap();
+    assert_eq!(found, Some(crate::up::keeper_name(&current).unwrap()));
 }

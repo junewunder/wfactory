@@ -144,7 +144,11 @@ pub fn warn_about_older_wf() {
 }
 
 pub fn keeper_name(store: &Store) -> Result<JobName, os::BadName> {
-    let prefix = jobs::name_prefix(&store.id().to_string());
+    keeper_of(store.id())
+}
+
+fn keeper_of(store: uuid::Uuid) -> Result<JobName, os::BadName> {
+    let prefix = jobs::name_prefix(&store.to_string());
     let tail = prefix
         .strip_prefix("wf-")
         .unwrap_or(&prefix)
@@ -198,6 +202,7 @@ pub struct SettingChange {
     pub name: String,
     pub was: Option<String>,
     pub now: Option<String>,
+    pub hidden: bool,
 }
 
 pub fn setting_changes(
@@ -209,9 +214,9 @@ pub fn setting_changes(
         .into_iter()
         .filter(|name| !NOT_SETTINGS.contains(&name.as_str()) && was.get(*name) != now.get(*name))
         .map(|name| {
-            let secret = SECRET_ENDINGS.iter().any(|ending| name.ends_with(ending));
+            let hidden = SECRET_ENDINGS.iter().any(|ending| name.ends_with(ending));
             let shown = |value: &String| {
-                if secret {
+                if hidden {
                     HIDDEN.to_owned()
                 } else {
                     value.clone()
@@ -221,14 +226,15 @@ pub fn setting_changes(
                 name: name.clone(),
                 was: was.get(name).map(shown),
                 now: now.get(name).map(shown),
+                hidden,
             }
         })
         .collect()
 }
 
 fn setting_lines(changes: &[SettingChange]) -> String {
-    let shown = |value: &Option<String>| match value {
-        Some(value) if value == HIDDEN => value.clone(),
+    let shown = |value: &Option<String>, hidden: bool| match value {
+        Some(value) if hidden => value.clone(),
         Some(value) => format!("{value:?}"),
         None => String::from("unset"),
     };
@@ -238,8 +244,8 @@ fn setting_lines(changes: &[SettingChange]) -> String {
             format!(
                 "\n  {}: {} in the run, {} now",
                 change.name,
-                shown(&change.was),
-                shown(&change.now)
+                shown(&change.was, change.hidden),
+                shown(&change.now, change.hidden)
             )
         })
         .collect()
@@ -253,68 +259,78 @@ pub fn unnamed_changes(changes: &[SettingChange], named: &[String]) -> Vec<Setti
         .collect()
 }
 
-fn how_to_settle(factory: &str, unnamed: &[SettingChange]) -> String {
-    let mut keep = vec![String::from("env")];
-    let mut change = Vec::new();
-    for setting in unnamed {
-        let was = setting.was.as_deref().unwrap_or_default();
-        keep.push(format!("{}={was}", setting.name));
-        change.extend([String::from("--change-setting"), setting.name.clone()]);
+pub fn how_to_settle(factory: &str, keeper: &JobName, unnamed: &[SettingChange]) -> String {
+    let (hidden, printed): (Vec<_>, Vec<_>) = unnamed.iter().partition(|setting| setting.hidden);
+    let mut lines = Vec::new();
+    if !printed.is_empty() {
+        let mut keep = vec![String::from("env")];
+        keep.extend(printed.iter().map(|setting| {
+            let was = setting.was.as_deref().unwrap_or_default();
+            format!("{}={was}", setting.name)
+        }));
+        keep.extend([factory.to_owned(), String::from("up")]);
+        lines.push(format!(
+            "To keep what the run has, run up with it set, as in: {}",
+            lane::shell_join(&keep)
+        ));
     }
-    keep.extend([factory.to_owned(), String::from("up")]);
-    format!(
-        "To keep what the run has, run up with it set, as in: {}\nTo change it on purpose, or when the factory's own code now sets it otherwise, add: {}",
-        lane::shell_join(&keep),
+    if !hidden.is_empty() {
+        let names = hidden
+            .iter()
+            .map(|setting| setting.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let start = if printed.is_empty() {
+            format!("To keep what the run has, set {names} before {factory} up")
+        } else {
+            format!("That command leaves out {names}: set that too")
+        };
+        lines.push(format!(
+            "{start}, to the value the run was started with. It is not printed here; the keeper's service file holds it, and systemctl --user cat {} prints that file with every value in it",
+            keeper.systemd_unit()
+        ));
+    }
+    let change: Vec<String> = unnamed
+        .iter()
+        .flat_map(|setting| [String::from("--change-setting"), setting.name.clone()])
+        .collect();
+    lines.push(format!(
+        "To change it on purpose, or when the factory's own code now sets it otherwise, add: {}",
         lane::shell_join(&change)
-    )
+    ));
+    lines.join("\n")
 }
 
-pub fn settings_refused(factory: &str, unnamed: &[SettingChange]) -> String {
+pub fn settings_refused(unnamed: &[SettingChange], how_to_settle: &str) -> String {
     format!(
-        "up changed nothing: the open run has settings that this up would change:{}\n{}",
-        setting_lines(unnamed),
-        how_to_settle(factory, unnamed)
+        "up changed nothing: the open run has settings that this up would change:{}\n{how_to_settle}",
+        setting_lines(unnamed)
     )
 }
 
-pub struct StateCopy {
-    pub store: Store,
-    pub run: Option<Run>,
-    _dir: tempfile::TempDir,
+pub fn open_runs_keeper(state_dir: &Path) -> anyhow::Result<Option<JobName>> {
+    let live = state_dir.join(crate::commands::DATABASE_FILE);
+    if !live.exists() {
+        return Ok(None);
+    }
+    let store = Store::id_while_a_run_is_open(&live).with_context(|| {
+        format!(
+            "up changed nothing: it could not read from {} whether a run is open",
+            live.display()
+        )
+    })?;
+    Ok(store.map(keeper_of).transpose()?)
 }
 
-impl StateCopy {
-    pub fn of(state_dir: &Path) -> anyhow::Result<Option<StateCopy>> {
-        let live = state_dir.join(crate::commands::DATABASE_FILE);
-        if !live.exists() {
-            return Ok(None);
-        }
-        let dir = tempfile::Builder::new()
-            .prefix(PREVIEW_DIR_PREFIX)
-            .tempdir_in(state_dir)?;
-        let mut store = Store::read_a_copy(&live, &dir.path().join(crate::commands::DATABASE_FILE))
-            .with_context(|| format!("cannot read a copy of the state at {}", live.display()))?;
-        let run = tracker::Runs::new(&mut store).open_run()?;
-        Ok(Some(StateCopy {
-            store,
-            run,
-            _dir: dir,
-        }))
-    }
-
-    pub fn setting_changes(
-        &self,
-        os: &dyn Os,
-        now: &BTreeMap<String, String>,
-    ) -> anyhow::Result<Vec<SettingChange>> {
-        if self.run.is_none() {
-            return Ok(Vec::new());
-        }
-        let was = os
-            .service_env(&keeper_name(&self.store)?)
-            .context("up changed nothing: it could not read the settings the open run has")?;
-        Ok(was.map_or_else(Vec::new, |was| setting_changes(&was, now)))
-    }
+pub fn changes_to_the_keepers(
+    os: &dyn Os,
+    keeper: &JobName,
+    now: &BTreeMap<String, String>,
+) -> anyhow::Result<Vec<SettingChange>> {
+    let was = os
+        .service_env(keeper)
+        .context("up changed nothing: it could not read the settings the open run has")?;
+    Ok(was.map_or_else(Vec::new, |was| setting_changes(&was, now)))
 }
 
 pub fn systemd() -> os::Systemd {
@@ -393,10 +409,11 @@ impl InFlightLine {
         self.hands_back + self.diverges + self.cannot_tell
     }
 
-    pub fn telling_how_to_settle(mut self, factory: &str, named: &[String]) -> InFlightLine {
-        let unnamed = unnamed_changes(&self.settings, named);
-        self.how_to_settle = (!unnamed.is_empty()).then(|| how_to_settle(factory, &unnamed));
-        self
+    pub fn telling_how_to_settle(self, how_to_settle: Option<String>) -> InFlightLine {
+        InFlightLine {
+            how_to_settle,
+            ..self
+        }
     }
 }
 

@@ -1707,17 +1707,20 @@ impl Factory {
         let state_dir = std::path::absolute(state_dir)?;
         let now = clock();
         let build = os::Build::running()?;
-        let copy = crate::up::StateCopy::of(&state_dir)?;
-        let settings = match &copy {
-            Some(copy) => copy.setting_changes(os, &self.passed_env())?,
+        let keeper = crate::up::open_runs_keeper(&state_dir)?;
+        let settings = match &keeper {
+            Some(keeper) => crate::up::changes_to_the_keepers(os, keeper, &self.passed_env())?,
             None => Vec::new(),
         };
         let unnamed = crate::up::unnamed_changes(&settings, &args.change_setting);
-        if !args.dry_run && !unnamed.is_empty() {
-            anyhow::bail!(crate::up::settings_refused(&self.name, &unnamed));
+        let how_to_settle = keeper
+            .filter(|_| !unnamed.is_empty())
+            .map(|keeper| crate::up::how_to_settle(&self.name, &keeper, &unnamed));
+        if let Some(how) = how_to_settle.as_ref().filter(|_| !args.dry_run) {
+            anyhow::bail!(crate::up::settings_refused(&unnamed, how));
         }
         let replays = args.dry_run || !settings.is_empty();
-        let in_flight = match self.in_flight(copy, &state_dir, root, &build, replays) {
+        let in_flight = match self.in_flight(&state_dir, root, &build, replays) {
             Ok(in_flight) => crate::up::InFlight {
                 settings,
                 ..in_flight
@@ -1735,7 +1738,7 @@ impl Factory {
             return Ok(Upped::Previewed(
                 in_flight
                     .line(build, lingering, now)
-                    .telling_how_to_settle(&self.name, &args.change_setting),
+                    .telling_how_to_settle(how_to_settle),
             ));
         }
         if in_flight.holds_up() > 0 && !args.hand_back {
@@ -1803,16 +1806,24 @@ impl Factory {
 
     fn in_flight(
         &self,
-        copy: Option<crate::up::StateCopy>,
         state_dir: &Path,
         root: &Path,
         build: &os::Build,
         always: bool,
     ) -> anyhow::Result<crate::up::InFlight> {
-        let Some(mut copy) = copy else {
+        let live = state_dir.join(crate::commands::DATABASE_FILE);
+        if !live.exists() {
             return Ok(crate::up::InFlight::default());
-        };
-        let run = copy.run.take();
+        }
+        let dir = tempfile::Builder::new()
+            .prefix(crate::up::PREVIEW_DIR_PREFIX)
+            .tempdir_in(state_dir)?;
+        let mut store =
+            store::Store::read_a_copy(&live, &dir.path().join(crate::commands::DATABASE_FILE))
+                .with_context(|| {
+                    format!("cannot read a copy of the state at {}", live.display())
+                })?;
+        let run = tracker::Runs::new(&mut store).open_run()?;
         if !always && run.as_ref().is_some_and(|run| run.on_build(build)) {
             return Ok(crate::up::InFlight {
                 run,
@@ -1822,7 +1833,7 @@ impl Factory {
         let os = Systemd::new();
         let clock = SystemClock;
         let mut setup = Setup {
-            store: &mut copy.store,
+            store: &mut store,
             os: &os,
             clock: &clock,
             worker: &*self.worker,
