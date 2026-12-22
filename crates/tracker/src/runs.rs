@@ -5,7 +5,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use store::Store;
 
-use crate::{Error, LabelFilter, Retrying, UnitId};
+use crate::acting::{Stood, log_owner_action};
+use crate::{Acting, Error, LabelFilter, OwnerAction, Retrying, UnitId};
 
 pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
 pub const LANE_HOLDER_PREFIX: &str = "lane-";
@@ -226,11 +227,29 @@ pub struct Opened {
 
 pub struct Runs<'store> {
     pub(crate) store: &'store mut Store,
+    acting: Acting,
 }
 
 impl<'store> Runs<'store> {
     pub fn new(store: &'store mut Store) -> Runs<'store> {
-        Runs { store }
+        Runs {
+            store,
+            acting: Acting::default(),
+        }
+    }
+
+    pub fn acting(mut self, acting: &Acting) -> Runs<'store> {
+        self.acting = acting.clone();
+        self
+    }
+
+    fn log(&self, action: OwnerAction, before: Option<&Run>, after: &Run) {
+        log_owner_action(
+            self.acting.name(),
+            action,
+            self.acting.reason(),
+            &Stood::Run { before, after },
+        );
     }
 
     pub fn open_run(&self) -> Result<Option<Run>, Error> {
@@ -265,6 +284,7 @@ impl<'store> Runs<'store> {
         let resized = load(change.sql(), id)?.ok_or(Error::NoSuchRun(id))?;
         change.commit()?;
         tracing::info!(name: "run.resized", run = id.0, from, lanes, "run.resized");
+        self.log(OwnerAction::Resize, Some(&run), &resized);
         Ok(resized)
     }
 
@@ -282,7 +302,7 @@ impl<'store> Runs<'store> {
         let until = settings.until.map(Timestamp::as_millisecond);
         let grace = grace_millis(settings.grace);
         let kinds = serde_json::json!(settings.kinds).to_string();
-        let (id, new) = match found {
+        let (id, new) = match &found {
             None => {
                 change.sql().execute(
                     "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms, lane_kinds, stack_lander)
@@ -314,7 +334,7 @@ impl<'store> Runs<'store> {
                         settings.stack_lander
                     ],
                 )?;
-                crate::seats::up_brings_back(&mut change, run.id, now)?;
+                crate::seats::up_brings_back(&mut change, run.id, self.acting.name(), now)?;
                 (run.id, false)
             }
         };
@@ -347,18 +367,19 @@ impl<'store> Runs<'store> {
                 "run.changed"
             );
         }
+        self.log(OwnerAction::Up, found.as_ref(), &run);
         Ok(Opened { run, new })
     }
 
     pub fn down(&mut self, skip_grace: bool, now: Timestamp) -> Result<Run, Error> {
         let change = self.store.change()?;
-        let run = open_run(change.sql())?.ok_or(Error::NoOpenRun)?;
-        let until = run.until.map_or(now, |until| until.min(now));
+        let before = open_run(change.sql())?.ok_or(Error::NoOpenRun)?;
+        let until = before.until.map_or(now, |until| until.min(now));
         change.sql().execute(
             "UPDATE run SET until = ?2, grace_ms = CASE WHEN ?3 THEN 0 ELSE grace_ms END WHERE id = ?1",
-            params![run.id.0, until.as_millisecond(), skip_grace],
+            params![before.id.0, until.as_millisecond(), skip_grace],
         )?;
-        let run = load(change.sql(), run.id)?.ok_or(Error::NoSuchRun(run.id))?;
+        let run = load(change.sql(), before.id)?.ok_or(Error::NoSuchRun(before.id))?;
         change.commit()?;
         tracing::info!(
             name: "run.down",
@@ -367,6 +388,7 @@ impl<'store> Runs<'store> {
             skip_grace,
             "run.down"
         );
+        self.log(OwnerAction::Down, Some(&before), &run);
         Ok(run)
     }
 

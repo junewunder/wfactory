@@ -114,6 +114,18 @@ impl Factory {
         git(&self.origin, &["show", "main:notes.txt"])
     }
 
+    fn answered_question_of(&self, unit: i64) {
+        rusqlite::Connection::open(self.root.join(".wf").join("state.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO question (title, asked_by_unit, asked_by_attempt, created_at) VALUES ('Which ending?', ?1, 1, 0)",
+                [unit],
+            )
+            .unwrap();
+        let answered = self.factory(&["tracker", "answer", "q:1", "--note", "a full stop"]);
+        assert!(answered.status.success(), "{answered:?}");
+    }
+
     fn not_counted(&self, id: i64) -> Vec<(i64, String)> {
         let db = rusqlite::Connection::open(self.root.join(".wf").join("state.db")).unwrap();
         db.prepare("SELECT attempt, why FROM attempt_not_counted WHERE unit = ?1 ORDER BY attempt")
@@ -163,6 +175,7 @@ fn mcp_with(dir: &Path, vars: &[(&str, &str)]) -> Mcp {
         .env_remove("T3CODE_THREAD_ID")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("T3CODE_HOME")
+        .env_remove(HOLDS_TAKES.0)
         .envs(vars.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -330,7 +343,23 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
         "{text}"
     );
 
+    factory.answered_question_of(id);
+    let past = mcp.answered("past_answers", json!({"words": "ending"}));
+    assert!(
+        past.ends_with(&format!(
+            "answer given to Write done (unit {id}); this session holds no unit"
+        )),
+        "{past}"
+    );
+
     let asked = mcp.answered("take", json!({"unit": id.to_string(), "wait_seconds": 60}));
+    let past = mcp.answered("past_answers", json!({"words": "ending"}));
+    assert!(
+        past.ends_with(&format!(
+            "answer given to this unit, Write done (unit {id})"
+        )),
+        "{past}"
+    );
     assert!(
         asked.contains("Write the word done into notes.txt."),
         "{asked}"
@@ -339,6 +368,12 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     let tree = work_tree_asked(&asked);
     assert!(tree.starts_with(factory.root.join(".wf")), "{asked}");
     assert_eq!(Checkout::of(&checkout), before);
+    let (refused, text) = mcp.call("run_check", json!({"check": "has_notes"}));
+    assert!(refused, "{text}");
+    assert!(
+        text.ends_with("run_check's check is one of: says_done"),
+        "a session holding a unit keeps that unit's checks: {text}"
+    );
     let unit = factory.unit(id);
     assert_eq!(unit["state"], "claimed");
     assert_eq!(unit["holder"], format!("claude-session-{SESSION}"));
@@ -817,4 +852,110 @@ fn an_owners_session_whose_unit_another_build_began_hears_at_its_next_take_that_
         not_counted[0].1.contains("what an older build asked"),
         "{not_counted:?}"
     );
+}
+
+const HOLDS_TAKES: (&str, &str) = ("TOOL_FACTORY_HOLDS_TAKES", "1");
+
+fn usage_read(path: &Path, used_percent: u32) -> jiff::Timestamp {
+    let now = wall_clock();
+    let resets_at = now + jiff::SignedDuration::from_hours(2);
+    std::fs::write(
+        path,
+        json!({"five_hour": {
+            "used_percent": used_percent, "resets_at": resets_at.to_string(), "read_at": now.to_string()
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    resets_at
+}
+
+fn mcp_reading(tree: &Path, usage: &Path, setting: Option<(&str, &str)>) -> Mcp {
+    let mut vars = vec![
+        ("CLAUDE_CODE_SESSION_ID", SESSION),
+        ("WF_USAGE_FILE", usage.to_str().unwrap()),
+    ];
+    vars.extend(setting);
+    mcp_with(tree, &vars)
+}
+
+#[test]
+fn a_factory_that_holds_takes_refuses_one_while_its_lanes_are_paused_and_claims_once_there_is_room()
+{
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let tree = factory.session_checkout("session");
+    let usage = factory.root.parent().unwrap().join("usage.json");
+    let mut mcp = mcp_reading(&tree, &usage, Some(HOLDS_TAKES));
+
+    let resets_at = usage_read(&usage, 95);
+    let (refused, text) = mcp.call("take", json!({"unit": id, "wait_seconds": 60}));
+    assert!(refused, "{text}");
+    assert!(
+        text.starts_with(&format!("unit {id} is not taken")),
+        "{text}"
+    );
+    assert!(text.contains("5% of the 5-hour window is left"), "{text}");
+    assert!(text.contains(&format!("until {resets_at}")), "{text}");
+    let unit = factory.unit(id);
+    assert_eq!(unit["state"], "queued");
+    assert_eq!(unit["attempt"], 0);
+    assert_eq!(factory.not_counted(id), []);
+
+    usage_read(&usage, 50);
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    assert!(asked.contains("Write the word done"), "{asked}");
+    assert_eq!(factory.unit(id)["attempt"], 1);
+}
+
+#[test]
+fn a_session_that_took_its_unit_before_the_pause_checks_submits_and_lands_it() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let next = factory.add_notes_titled("Write done again");
+    let tree = factory.session_checkout("session");
+    let usage = factory.root.parent().unwrap().join("usage.json");
+    usage_read(&usage, 50);
+    let mut mcp = mcp_reading(&tree, &usage, Some(HOLDS_TAKES));
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+
+    usage_read(&usage, 95);
+    let stands = mcp.answered("take", json!({"wait_seconds": 60}));
+    assert!(stands.contains("Write the word done"), "{stands}");
+    let named = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    assert!(named.contains("Write the word done"), "{named}");
+    commit_notes(&work_tree_asked(&asked), "done\n");
+    let checked = mcp.answered(
+        "run_check",
+        json!({"check": "says_done", "wait_seconds": 60}),
+    );
+    assert!(checked.contains("passed"), "{checked}");
+    let ended = mcp.answered(
+        "submit",
+        json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
+    );
+    assert!(ended.contains("landed"), "{ended}");
+    assert_eq!(factory.unit(id)["state"], "done");
+    assert_eq!(factory.origin_notes(), "done");
+
+    let (refused, text) = mcp.call("take", json!({"unit": next}));
+    assert!(refused, "{text}");
+    assert_eq!(factory.unit(next)["state"], "queued");
+}
+
+#[test]
+fn a_take_is_not_held_with_the_setting_off_or_with_no_usage_file() {
+    for (setting, used) in [(None, Some(95)), (Some(HOLDS_TAKES), None)] {
+        let factory = Factory::new();
+        let id = factory.add_notes();
+        let tree = factory.session_checkout("session");
+        let usage = factory.root.parent().unwrap().join("usage.json");
+        if let Some(used) = used {
+            usage_read(&usage, used);
+        }
+        let mut mcp = mcp_reading(&tree, &usage, setting);
+        let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+        assert!(asked.contains("Write the word done"), "{asked}");
+        assert_eq!(factory.unit(id)["state"], "claimed");
+    }
 }

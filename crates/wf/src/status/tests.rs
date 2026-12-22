@@ -355,7 +355,7 @@ fn status_json_keeps_its_documented_shape() {
             .paused_for_usage(
                 lane,
                 at(600),
-                "5% of the 5-hour window is left, under the 8% the lanes keep",
+                "claude: 5% of the 5-hour window is left, under the 8% the lanes keep",
                 || at(9),
             )
             .unwrap();
@@ -384,8 +384,13 @@ fn status_json_keeps_its_documented_shape() {
         run: String::from("toy mcp --install"),
     });
     assert_eq!(
-        shown.waits.usage.as_ref().map(|usage| usage.until),
-        Some(at(600))
+        shown
+            .waits
+            .usage
+            .iter()
+            .map(|line| (line.provider, line.until))
+            .collect::<Vec<_>>(),
+        [(Some(lane::Plan::Claude), Some(at(600)))]
     );
     let text = crate::output::Render::human(&shown);
     assert!(
@@ -1910,6 +1915,100 @@ fn status_names_the_provider_that_cannot_serve_why_and_when_its_lanes_claim_agai
     );
 }
 
+#[test]
+fn status_gives_each_provider_its_own_end_and_names_the_unit_a_paused_lane_holds() {
+    let db = Db::new();
+    let mut store = db.store();
+    let unit = add(&mut store, "Repair parser", &[], 1);
+    assert_eq!(claim(&mut store, 2).unit.id, unit);
+    let mut waits = LaneWaits::new(&mut store);
+    waits
+        .paused_for_usage("lane-1", at(600), "codex: at capacity", || at(9))
+        .unwrap();
+    waits
+        .paused_for_usage("lane-2", at(7200), "claude: 5% is left", || at(9))
+        .unwrap();
+    let mut shown = running_lanes(&mut store, 10);
+    shown
+        .waits
+        .with_plans([lane::Plan::Claude, lane::Plan::Codex]);
+    let text = crate::output::Render::human(&shown);
+    let expected = format!(
+        "providers:\n  claude is waited for until {}: 5% is left\n    lane-2 takes no new claim until then\n  codex is waited for until {}: at capacity\n    lane-1 holds Repair parser ({unit}) and starts no session on it until then\n",
+        super::clock_time(at(7200)),
+        super::clock_time(at(600)),
+    );
+    assert!(text.contains(&expected), "{text}");
+    assert!(!text.contains("nothing until"), "{text}");
+    let shown = serde_json::to_value(&shown.waits).unwrap();
+    assert_eq!(
+        shown["usage"],
+        json!([
+            { "provider": "claude", "until": at(7200), "why": "claude: 5% is left" },
+            { "provider": "codex", "until": at(600), "why": "codex: at capacity" },
+        ])
+    );
+    assert_eq!(shown["paused"][0]["provider"], "codex");
+    assert_eq!(shown["paused"][0]["unit"], unit.0);
+    assert_eq!(shown["paused"][1]["provider"], "claude");
+    assert_eq!(shown["paused"][1]["unit"], serde_json::Value::Null);
+}
+
+#[test]
+fn lanes_on_one_provider_that_wait_until_different_times_each_show_their_own() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut waits = LaneWaits::new(&mut store);
+    for (lane, until) in [("lane-1", 600), ("lane-2", 7200)] {
+        waits
+            .paused_for_usage(lane, at(until), "codex: at capacity", || at(9))
+            .unwrap();
+    }
+    let mut shown = running_lanes(&mut store, 10);
+    shown
+        .waits
+        .with_plans([lane::Plan::Claude, lane::Plan::Codex]);
+    let text = crate::output::Render::human(&shown);
+    let expected = format!(
+        "providers:\n  claude is free\n  codex is waited for until {}: at capacity\n    lane-1 takes no new claim until {}\n    lane-2 takes no new claim until then\n",
+        super::clock_time(at(7200)),
+        super::clock_time(at(600)),
+    );
+    assert!(text.contains(&expected), "{text}");
+}
+
+#[test]
+fn a_factory_on_one_plan_shows_no_providers_and_a_lane_that_holds_a_unit_is_not_said_to_claim_nothing()
+ {
+    let db = Db::new();
+    let mut store = db.store();
+    let unit = add(&mut store, "Repair parser", &[], 1);
+    claim(&mut store, 2);
+    let show = |store: &mut Store| {
+        let mut shown = running_lanes(store, 10);
+        shown.waits.with_plans([lane::Plan::Claude]);
+        crate::output::Render::human(&shown)
+    };
+    let calm = show(&mut store);
+    assert!(
+        !calm.contains("providers:") && !calm.contains("claude is free"),
+        "{calm}"
+    );
+    for lane in ["lane-1", "lane-2"] {
+        LaneWaits::new(&mut store)
+            .paused_for_usage(lane, at(600), "claude: 5% is left", || at(9))
+            .unwrap();
+    }
+    let until = super::clock_time(at(600));
+    let text = show(&mut store);
+    assert!(
+        text.contains(&format!(
+            "waits:\n  lane-2 claims nothing until {until}: claude: 5% is left\n  lane-1 holds Repair parser ({unit}) and starts no session on it until {until}: claude: 5% is left\n"
+        )),
+        "{text}"
+    );
+}
+
 fn running_lanes(store: &mut Store, second: i64) -> super::Status {
     let mut shown = status(
         store,
@@ -2955,4 +3054,155 @@ fn finished_work_is_late_while_github_cannot_be_asked() {
         .execute("UPDATE probe SET error = 'not signed in'", [])
         .unwrap();
     assert_eq!(not_landing(&mut store, 10 + LATE).unwrap().since, at(10));
+}
+
+const GATE: &str = "cargo xtask check";
+const LAUNCHED: i64 = 10_000;
+
+fn ran_for_minutes(store: &mut Store, os: &os::Scripted, minutes: &[i64], code: i32) {
+    for (run, minutes) in (0..).zip(minutes) {
+        let from = run * 1000;
+        ran_as(
+            store,
+            os,
+            GATE,
+            &format!("/tree-{run}"),
+            (from, from + minutes * 60),
+            code,
+            BTreeMap::new(),
+        );
+    }
+}
+
+fn runs_the_gate(store: &mut Store, os: &os::Scripted, tag: Option<String>) -> jobs::Job {
+    let output = tempfile::tempdir().unwrap();
+    let mut request = job_request(GATE, "/tree-now", output.path());
+    request.tag = tag;
+    let mut jobs = jobs::Jobs::new(store, os);
+    let job = jobs.launch(&request, "lane", at(LAUNCHED)).unwrap();
+    os.set(
+        &job.name,
+        os::Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        },
+    );
+    jobs.observe(job.id, at(LAUNCHED)).unwrap()
+}
+
+fn outlasting(store: &mut Store, os: &os::Scripted, minutes: i64) -> Vec<super::Fault> {
+    status(
+        store,
+        os,
+        at(LAUNCHED + minutes * 60),
+        None,
+        &NO_SCOPES,
+        None,
+    )
+    .unwrap()
+    .faults
+    .into_iter()
+    .filter(|fault| fault.key.starts_with("outlasting:"))
+    .collect()
+}
+
+#[test]
+fn a_job_is_a_fault_once_it_runs_over_twice_the_longest_of_its_commands_last_five_good_runs() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+    ran_for_minutes(&mut store, &os, &[15, 9, 14, 10, 12, 11], 0);
+    let job = runs_the_gate(
+        &mut store,
+        &os,
+        Some(format!("t{unit}.a{attempt}.e1.c0.r1")),
+    );
+    for minutes in [20, 28] {
+        assert_eq!(
+            outlasting(&mut store, &os, minutes),
+            [],
+            "{minutes} minutes"
+        );
+    }
+    assert_eq!(
+        outlasting(&mut store, &os, 30),
+        [super::Fault {
+            key: format!("outlasting:{}", job.name),
+            since: at(LAUNCHED + 28 * 60),
+            reason: format!(
+                "\"Repair parser\" (unit {unit}) has run `cargo xtask check` for 30m, more than twice the longest of its last 5 good runs, which took 9m to 14m."
+            ),
+        }]
+    );
+    os.set(
+        &job.name,
+        os::Observed::Ended(os::End {
+            how: os::How::Exited { code: 0 },
+            ended_at: Some(at(LAUNCHED + 31 * 60)),
+            memory_peak: None,
+            cpu_ns: None,
+            timed_out: false,
+        }),
+    );
+    assert_eq!(
+        outlasting(&mut store, &os, 40),
+        [],
+        "a job that has ended is no fault, even before its lane has seen it end"
+    );
+}
+
+#[test]
+fn two_good_runs_and_any_number_of_failed_ones_do_not_show_how_long_a_command_takes() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+    ran_for_minutes(&mut store, &os, &[9, 14], 0);
+    ran_for_minutes(&mut store, &os, &[1, 1, 1, 1, 1], 2);
+    runs_the_gate(
+        &mut store,
+        &os,
+        Some(format!("t{unit}.a{attempt}.e1.c0.r1")),
+    );
+    assert_eq!(outlasting(&mut store, &os, 300), []);
+    ran_for_minutes(&mut store, &os, &[10], 0);
+    let faults = outlasting(&mut store, &os, 300);
+    assert_eq!(faults.len(), 1);
+    assert!(
+        faults[0]
+            .reason
+            .contains("its last 3 good runs, which took 9m to 14m"),
+        "failed runs are left out of the lengths: {}",
+        faults[0].reason
+    );
+}
+
+#[test]
+fn only_a_units_job_that_no_silence_limit_ends_is_called_outlasting() {
+    for (kind, outlasts) in [
+        (Some("check"), true),
+        (Some("session"), false),
+        (Some("review"), false),
+        (None, false),
+    ] {
+        let db = Db::new();
+        let mut store = db.store();
+        let os = os::Scripted::new();
+        let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+        ran_for_minutes(&mut store, &os, &[9, 10, 14], 0);
+        if let Some(kind) = kind {
+            begin_step(&store, (unit, attempt), kind, "{}", LAUNCHED);
+        }
+        runs_the_gate(
+            &mut store,
+            &os,
+            kind.map(|_| format!("t{unit}.a{attempt}.s0")),
+        );
+        assert_eq!(
+            !outlasting(&mut store, &os, 30).is_empty(),
+            outlasts,
+            "{kind:?}"
+        );
+    }
 }

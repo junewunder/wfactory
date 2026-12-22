@@ -5,9 +5,9 @@ use machines::unit::Event;
 use serde_json::json;
 use store::Store;
 use tracker::{
-    Above, BeforeAttempt, Blocker, Cause, Claim, Cursor, Error, HandOff, LanderTakes, NewQuestion,
-    NewUnit, NewsKind, OWNER_ACTOR, On, QuestionRef, Runs, Stands, StuckUnit, Tier, Tracker, Tried,
-    UnitId, Up, WaitGraph, WaitInput, WaitsBy, before_attempt, news, stuck_units,
+    Above, Acting, BeforeAttempt, Blocker, Cause, Claim, Cursor, Error, HandOff, LanderTakes,
+    NewQuestion, NewUnit, NewsKind, OWNER_ACTOR, On, QuestionRef, Runs, Stands, StuckUnit, Tier,
+    Tracker, Tried, UnitId, Up, WaitGraph, WaitInput, WaitsBy, before_attempt, news, stuck_units,
 };
 use uuid::Uuid;
 
@@ -582,6 +582,26 @@ fn told_before(store: &Store, unit: UnitId, attempt: u32) -> (Vec<(u32, String)>
         ended.map(|ended| (ended.attempt, ended.why)).collect(),
         before.owner_said,
     )
+}
+
+#[test]
+fn an_attempt_is_told_the_note_of_one_acting_for_the_owner() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = add(&mut tracker, "say hello", &[], 0);
+    stick(&mut tracker, Cause::Network, "no route", 1);
+    let overseer = Acting::new("overseer-2", "network was down").unwrap();
+    Tracker::new(&mut store)
+        .acting(&overseer)
+        .requeue(id, "network was down", at(2))
+        .unwrap();
+    let (_, said) = told_before(&store, id, 2);
+    let said: Vec<_> = said
+        .iter()
+        .map(|tried| (&*tried.actor, &*tried.note))
+        .collect();
+    assert_eq!(said, [("overseer-2", "network was down")]);
 }
 
 #[test]

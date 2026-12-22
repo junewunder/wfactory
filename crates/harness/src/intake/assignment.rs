@@ -8,6 +8,10 @@ use wf::{IssueRef, NOT_THE_FACTORYS_WORDS, Timestamp, Trusted};
 
 pub const RAW_FIELDS: &str =
     "id,number,title,body,state,url,labels,comments,parent,subIssues,blockedBy,blocking";
+pub const PARENT_FIELDS: &str = "id,title,body,url";
+const PARENT_BY_ANOTHER_ACCOUNT: &str =
+    "another account wrote its text or edited it last, so it is left out";
+const PARENT_BODY_BLANK: &str = "its body is blank, so it states no reason";
 pub const ASSOCIATION_QUERY: &str =
     "query=query($id:ID!){node(id:$id){... on Comment{authorAssociation}}}";
 
@@ -22,6 +26,12 @@ pub struct Assignment {
     pub url: String,
     pub labels: Vec<String>,
     pub parent: Option<LinkedIssue>,
+    #[serde(
+        default,
+        rename = "reasonForRequestNotWorkToDo",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<Reason>,
     pub sub_issues: LinkedIssues,
     pub blocked_by: LinkedIssues,
     pub blocking: LinkedIssues,
@@ -44,6 +54,19 @@ pub struct Comment {
     pub body: String,
     pub voice: Option<Voice>,
     pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reason {
+    ParentIssue {
+        title: String,
+        body: String,
+        url: String,
+    },
+    ParentUnread {
+        why: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +104,14 @@ struct RawIssue {
 }
 
 #[derive(Deserialize)]
+struct RawParent {
+    id: String,
+    title: String,
+    body: String,
+    url: String,
+}
+
+#[derive(Deserialize)]
 struct RawLabel {
     name: String,
 }
@@ -103,6 +134,11 @@ struct RawAuthor {
     login: String,
 }
 
+pub enum ParentAnswer {
+    Answered(String),
+    Unread { why: String },
+}
+
 #[derive(Deserialize)]
 struct RawAssociation {
     data: RawData,
@@ -123,6 +159,7 @@ impl Assignment {
     pub fn from_raw(
         answer: &str,
         claimed: u64,
+        read_parent: impl FnOnce(&LinkedIssue) -> Result<ParentAnswer, String>,
         trusted: impl FnOnce(&[&str]) -> Result<Trusted, String>,
         association_answer: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<Assignment, String> {
@@ -152,10 +189,16 @@ impl Assignment {
                 ));
             }
         }
+        let parent_answer = raw.parent.as_ref().map(read_parent).transpose()?;
         let trusted = trusted(&raw.ids())?;
         if !trusted.text(&raw.id) {
             return Err(NOT_THE_FACTORYS_WORDS.to_owned());
         }
+        let reason = raw
+            .parent
+            .as_ref()
+            .zip(parent_answer)
+            .map(|(parent, answer)| Reason::from_parent(parent, answer, &trusted));
         let (comments_left_out, linked_issues_left_out) = raw.leave_out_others(&trusted);
         if raw.says_nothing() {
             return Err(format!(
@@ -178,6 +221,7 @@ impl Assignment {
             url: raw.url,
             labels: raw.labels.into_iter().map(|label| label.name).collect(),
             parent: raw.parent,
+            reason,
             sub_issues: raw.sub_issues,
             blocked_by: raw.blocked_by,
             blocking: raw.blocking,
@@ -224,6 +268,30 @@ impl Assignment {
 
     pub fn to_json(&self) -> Result<String, String> {
         serde_json::to_string(self).map_err(|error| error.to_string())
+    }
+}
+
+impl Reason {
+    fn from_parent(parent: &LinkedIssue, answer: ParentAnswer, trusted: &Trusted) -> Reason {
+        let unread = |why: String| Reason::ParentUnread { why };
+        if !trusted.text(&parent.id) {
+            return unread(PARENT_BY_ANOTHER_ACCOUNT.to_owned());
+        }
+        let answer = match answer {
+            ParentAnswer::Answered(answer) => answer,
+            ParentAnswer::Unread { why } => return unread(why),
+        };
+        match parse::<RawParent>(&answer) {
+            Err(error) => unread(format!("gh's answer is not a complete issue: {error}")),
+            Ok(read) if read.id != parent.id => unread(format!(
+                "gh answered with issue {} where the parent is {}",
+                read.id, parent.id
+            )),
+            Ok(read) if read.body.trim().is_empty() => unread(PARENT_BODY_BLANK.to_owned()),
+            Ok(RawParent {
+                title, body, url, ..
+            }) => Reason::ParentIssue { title, body, url },
+        }
     }
 }
 

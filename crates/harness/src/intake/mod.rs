@@ -1,7 +1,14 @@
 mod assignment;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no program files the pieces of a split yet")
+)]
+mod split;
 mod voice;
 
-pub use assignment::{ASSOCIATION_QUERY, Assignment, RAW_FIELDS};
+pub use assignment::{
+    ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS,
+};
 pub use voice::marked;
 #[cfg(test)]
 pub use voice::marked_by;

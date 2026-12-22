@@ -1,11 +1,14 @@
 mod arm;
+mod experiment;
 mod goal_commands;
 mod intake;
 mod lists;
 mod lock;
+mod offered;
 mod passing_faults;
 mod providers;
 mod red_base;
+mod red_tip;
 mod test_target;
 mod trial;
 mod worker;
@@ -16,11 +19,13 @@ use std::process::{Command, ExitCode};
 use wf::{
     Ask, Candidate, Cause, Check, Checked, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef,
     MergeMethod, Merges, Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said,
-    SignedDuration, Stop, Unit, UnitId, Verdict, WordsFrom, Workspace,
+    SignedDuration, Stop, ToolError, Unit, UnitId, Verdict, WordsFrom, Workspace,
 };
 
 use crate::arm::{Arm, Session, Task};
-use crate::intake::{ASSOCIATION_QUERY, Assignment, RAW_FIELDS, marked};
+use crate::intake::{
+    ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
+};
 use crate::providers::{Attempt, CodexShare};
 use crate::red_base::RedBase;
 use crate::trial::Trial;
@@ -42,7 +47,7 @@ fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
 
 fn main() -> ExitCode {
     match factory_asked_for() {
-        Ok(factory) => factory.main(),
+        Ok(factory) => offered::exit_code(factory.main()),
         Err(why) => {
             eprintln!("error: {why}");
             ExitCode::FAILURE
@@ -60,7 +65,7 @@ fn factory_asked_for() -> Result<Factory, String> {
         Some(share) => share.register(factory),
         None => factory,
     };
-    Ok(red_base.register(factory))
+    Ok(offered::register(red_base.register(factory)))
 }
 
 fn usual_factory() -> Factory {
@@ -76,6 +81,11 @@ fn usual_factory() -> Factory {
         .every("issue-needs", SignedDuration::from_mins(1), |hand| {
             hand.issue_needs(QUEUE)
         })
+        .every(
+            "look-past-a-red-tip",
+            SignedDuration::from_mins(1),
+            red_tip::look_for_a_new_tip,
+        )
         .every(
             "requeue-passing-faults",
             SignedDuration::from_mins(5),
@@ -95,6 +105,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = cases::register(factory);
     factory = goal_commands::register(factory);
     factory = mining::register(factory, &owner_job_names());
+    factory = experiment::register(factory);
     factory = cost::register(factory);
     factory
 }
@@ -157,6 +168,7 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
             ..Assignment::from_raw(
                 &answer,
                 at.number,
+                |parent| read_parent(gh, root, parent),
                 |ids| gh.trusted(root, ids).map_err(|error| error.to_string()),
                 |id| {
                     let id = format!("id={id}");
@@ -171,6 +183,19 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
         .to_json()
     })
     .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
+}
+
+fn read_parent(gh: &Gh, root: &Path, parent: &LinkedIssue) -> Result<ParentAnswer, String> {
+    match gh.run(
+        root,
+        &["issue", "view", &parent.url, "--json", PARENT_FIELDS],
+    ) {
+        Ok(answer) => Ok(ParentAnswer::Answered(answer)),
+        Err(refused @ ToolError::RateLimited { .. }) => Err(refused.to_string()),
+        Err(error) => Ok(ParentAnswer::Unread {
+            why: error.to_string(),
+        }),
+    }
 }
 
 fn github_repo(origin: &str) -> Option<&str> {
@@ -201,7 +226,7 @@ const QUEUE: IssueQueue = IssueQueue {
             .ok_or_else(|| "Set origin to this checkout's GitHub SSH or HTTPS URL".to_owned())
     },
     prerequisites: None,
-    holds: None,
+    holds: Some(red_tip::holds),
 };
 
 const GATE_PASSED: &str = "cargo xtask check passed";
