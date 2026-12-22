@@ -29,7 +29,7 @@ impl crate::Stop {
         match self {
             Self::Broken(error) => error.cause(),
             Self::FromAnotherBuild { .. } => Cause::AnotherBuild,
-            Self::GatherFailed { cause, .. } => *cause,
+            Self::GatherFailed { cause, .. } => cause.clone(),
             Self::Diverged { .. } | Self::Previewed { .. } => Cause::Harness,
             Self::ClaimLost
             | Self::Recalled
