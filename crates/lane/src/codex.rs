@@ -3,6 +3,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::claude::{BASH_COMMAND_CHARS, LIMIT_WORDS_CHARS, TOOL_INPUT_CHARS};
+use crate::usage::{RateLimits, Window, WindowName, used_percent};
 use crate::{
     PermissionMode, Plan, SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice,
 };
@@ -50,6 +51,48 @@ fn history(root: &Path, id: &str, depth: u8) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn window_of(value: &Value) -> Option<(WindowName, Window)> {
+    let name = WindowName::lasting(value["window_minutes"].as_u64()?)?;
+    let window = Window {
+        used_percent: used_percent(value["used_percent"].as_f64()? / 100.0)?,
+        resets_at: jiff::Timestamp::from_second(value["resets_at"].as_i64()?).ok()?,
+        refused: false,
+    };
+    Some((name, window))
+}
+
+fn rate_limits_of(token_count: &Value) -> RateLimits {
+    let mut limits = RateLimits::default();
+    for place in ["primary", "secondary"] {
+        if let Some((name, window)) = window_of(&token_count["rate_limits"][place]) {
+            limits.set(name, window);
+        }
+    }
+    limits
+}
+
+fn last_turns_rate_limits(history: &Path) -> RateLimits {
+    let mut limits = RateLimits::default();
+    let Ok(file) = std::fs::File::open(history) else {
+        return limits;
+    };
+    for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+        let Ok(event) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if event["type"] != "event_msg" {
+            continue;
+        }
+        let payload = &event["payload"];
+        match payload["type"].as_str() {
+            Some("task_started") => limits = RateLimits::default(),
+            Some("token_count") => limits = rate_limits_of(payload),
+            _ => {}
+        }
+    }
+    limits
 }
 
 const SERVER_ENV: [&str; 6] = [
@@ -275,6 +318,14 @@ impl Worker for Codex {
                 _ => {}
             }
         }
+        if let Some(history) = transcript
+            .native_id
+            .as_deref()
+            .zip(self.sessions.as_deref())
+            .and_then(|(id, root)| history(root, id, 3))
+        {
+            transcript.rate_limits = last_turns_rate_limits(&history);
+        }
         transcript
     }
 
@@ -450,6 +501,89 @@ mod tests {
                 "{message}"
             );
             assert_eq!(transcript.limit_ended, None);
+        }
+        Ok(())
+    }
+
+    fn limits_after(history: &str) -> std::io::Result<RateLimits> {
+        let id = "00000000-0000-7000-8000-000000000001";
+        let home = tempfile::tempdir()?;
+        let day = home.path().join("2026/01/01");
+        std::fs::create_dir_all(&day)?;
+        std::fs::write(day.join(format!("rollout-{id}.jsonl")), history)?;
+        let output = home.path().join("output");
+        let started = serde_json::json!({"type": "thread.started", "thread_id": id});
+        std::fs::write(&output, started.to_string())?;
+        let worker = Codex {
+            model: "test".into(),
+            sessions: Some(home.path().to_owned()),
+        };
+        Ok(worker.read(&output).rate_limits)
+    }
+
+    fn token_count(rate_limits: Value) -> String {
+        serde_json::json!({
+            "type": "event_msg",
+            "payload": {"type": "token_count", "info": null, "rate_limits": rate_limits},
+        })
+        .to_string()
+    }
+
+    const TURN_STARTED: &str = r#"{"type":"event_msg","payload":{"type":"task_started"}}"#;
+
+    #[test]
+    fn a_window_is_named_by_its_length_wherever_the_history_puts_it() -> std::io::Result<()> {
+        let lasting = |minutes: u64, used: f64| serde_json::json!({"used_percent": used, "window_minutes": minutes, "resets_at": 1_800_000_000});
+        let used = |primary: Value, secondary: Value| {
+            let event =
+                token_count(serde_json::json!({"primary": primary, "secondary": secondary}));
+            limits_after(&event).map(|limits| {
+                [limits.five_hour, limits.seven_day].map(|window| window.map(|w| w.used_percent))
+            })
+        };
+        assert_eq!(used(lasting(10_080, 7.0), Value::Null)?, [None, Some(7)]);
+        assert_eq!(
+            used(lasting(10_080, 7.0), lasting(300, 92.5))?,
+            [Some(93), Some(7)]
+        );
+        assert_eq!(
+            used(lasting(300, 92.5), lasting(10_080, 7.0))?,
+            [Some(93), Some(7)]
+        );
+        assert_eq!(used(lasting(60, 50.0), Value::Null)?, [None, None]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_last_reading_of_the_last_turn_counts_and_a_history_without_one_is_none()
+    -> std::io::Result<()> {
+        let week = |used: u32| {
+            token_count(serde_json::json!({
+                "primary": {"used_percent": used, "window_minutes": 10_080, "resets_at": 1_800_000_000},
+                "secondary": null,
+            }))
+        };
+        let (older, newer) = (week(40), week(41));
+        let absent = token_count(Value::Null);
+        for (history, used, why) in [
+            (
+                format!("{TURN_STARTED}\n{older}\n{newer}\nnot json\n{{\"type\":"),
+                Some(41),
+                "unreadable lines are passed over",
+            ),
+            (
+                format!("{TURN_STARTED}\n{older}\n{TURN_STARTED}\n"),
+                None,
+                "a resumed session refused at once has no reading of its own, and the earlier turn's is old",
+            ),
+            (absent, None, "an event without limits is no reading"),
+            (String::new(), None, "an empty history is no reading"),
+        ] {
+            assert_eq!(
+                limits_after(&history)?.seven_day.map(|w| w.used_percent),
+                used,
+                "{why}"
+            );
         }
         Ok(())
     }
