@@ -324,6 +324,187 @@ fn stopped_at_grace_end(program: lane::Program) {
     );
 }
 
+fn waits_for_the_time_in_its_body(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let ends_at: jiff::Timestamp = unit.body.parse().unwrap();
+    cx.wait_on(lane::Wait::on([tracker::On::Time(ends_at)]))?;
+    Ok(Outcome::Finished {
+        note: String::from("merged"),
+    })
+}
+
+struct WaitedAtTheStopTime {
+    harness: Harness,
+    run: Run,
+    waited: tracker::UnitId,
+    queued: tracker::UnitId,
+    until: jiff::Timestamp,
+    wait_ends: jiff::Timestamp,
+}
+
+const GRACE: SignedDuration = SignedDuration::from_mins(20);
+
+impl WaitedAtTheStopTime {
+    fn new(wait_ends_after_the_stop_time: SignedDuration) -> WaitedAtTheStopTime {
+        let harness = Harness::new();
+        harness.os.on_stop(|_| Some(Observed::Absent));
+        members_run(&harness);
+        let start = harness.clock.now();
+        let until = start + SignedDuration::from_hours(1);
+        let wait_ends = until + wait_ends_after_the_stop_time;
+        let run = open_run(
+            &harness,
+            Up {
+                lanes: Some(2),
+                until: StopTime::At(until),
+                grace: Some(GRACE),
+                ..Up::default()
+            },
+        );
+        let waited = Tracker::new(&mut harness.store())
+            .add("merge the draft", &wait_ends.to_string(), "unit", start)
+            .unwrap();
+        let mut store = harness.store();
+        let settled = lane::work(
+            &mut lane_setup(&harness, &mut store, run.id),
+            &Programs::new().with("unit", waits_for_the_time_in_its_body),
+            Mode::Once,
+        )
+        .unwrap();
+        assert!(
+            matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+            "{settled:?}"
+        );
+        let queued = add(&harness, "unit");
+        keep_once(&harness, &mut || Ok(()));
+        harness.clock.advance(SignedDuration::from_hours(1));
+        WaitedAtTheStopTime {
+            harness,
+            run,
+            waited,
+            queued,
+            until,
+            wait_ends,
+        }
+    }
+
+    fn end_lanes(&self) {
+        for lane in ["lane-1", "lane-2"] {
+            let job = member_jobs(&self.harness, lane).pop().unwrap();
+            self.harness.os.set(&job.name, exited(0));
+        }
+    }
+
+    fn starts(&self) -> [usize; 2] {
+        [
+            member_jobs(&self.harness, "lane-1").len(),
+            member_jobs(&self.harness, "lane-2").len(),
+        ]
+    }
+
+    fn work_until_the_lane_stops(&self) -> Vec<lane::Settled> {
+        let mut store = self.harness.store();
+        let mut setup = lane_setup(&self.harness, &mut store, self.run.id);
+        setup.kind = Some(lane::LaneKind::new("items", |_| {
+            panic!("a lane past its run's stop time reached its take function")
+        }));
+        lane::work(
+            &mut setup,
+            &Programs::new().with("unit", waits_for_the_time_in_its_body),
+            Mode::Forever {
+                idle: SignedDuration::from_mins(1),
+            },
+        )
+        .unwrap()
+    }
+
+    fn closes(&self) {
+        self.end_lanes();
+        let mut nothing = || Ok(());
+        assert_eq!(
+            keep_once(&self.harness, &mut nothing),
+            Kept::Keeping(self.run.id),
+            "the lander is told to stop first"
+        );
+        assert_eq!(
+            keep_once(&self.harness, &mut nothing),
+            Kept::Closed(self.run.id)
+        );
+    }
+
+    fn state_of(&self, unit: tracker::UnitId) -> (State, u32) {
+        let (found, _) = Tracker::new(&mut self.harness.store()).show(unit).unwrap();
+        (found.state, found.attempt)
+    }
+}
+
+#[test]
+fn a_unit_whose_wait_ends_in_the_grace_period_is_finished_and_nothing_queued_is_claimed() {
+    let at_stop = WaitedAtTheStopTime::new(SignedDuration::from_mins(5));
+    let settled = at_stop.work_until_the_lane_stops();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(at_stop.state_of(at_stop.waited), (State::Done, 1));
+    assert_eq!(at_stop.state_of(at_stop.queued), (State::Queued, 0));
+    let stopped = at_stop.harness.clock.now();
+    assert!(
+        stopped >= at_stop.wait_ends && stopped < at_stop.until + GRACE,
+        "with nothing left waiting the lane stops before the grace period ends, at {stopped}"
+    );
+    at_stop.closes();
+}
+
+#[test]
+fn the_keeper_keeps_one_lane_up_through_the_grace_period_while_a_unit_waits() {
+    let at_stop = WaitedAtTheStopTime::new(SignedDuration::from_hours(10));
+    let mut nothing = || Ok(());
+    at_stop.end_lanes();
+    for _ in 0..2 {
+        assert_eq!(
+            keep_once(&at_stop.harness, &mut nothing),
+            Kept::Keeping(at_stop.run.id)
+        );
+        assert_eq!(at_stop.starts(), [2, 1], "one lane is enough to resume it");
+    }
+    at_stop.harness.clock.advance(GRACE);
+    at_stop.closes();
+    assert_eq!(at_stop.starts(), [2, 1], "past the grace none is started");
+}
+
+#[test]
+fn a_wait_that_outlasts_the_grace_period_ends_with_the_lane_and_the_run_says_it_left_it() {
+    let at_stop = WaitedAtTheStopTime::new(SignedDuration::from_hours(10));
+    let settled = at_stop.work_until_the_lane_stops();
+    assert!(settled.is_empty(), "{settled:?}");
+    let stopped = at_stop.harness.clock.now();
+    let grace_ends = at_stop.until + GRACE;
+    assert!(
+        stopped >= grace_ends && stopped < grace_ends + SignedDuration::from_mins(2),
+        "stopped at {stopped}, the grace period ended at {grace_ends}"
+    );
+    assert_eq!(at_stop.state_of(at_stop.waited), (State::Waiting, 1));
+    assert_eq!(at_stop.state_of(at_stop.queued), (State::Queued, 0));
+    at_stop.closes();
+    let told = tracker::news(
+        &at_stop.harness.sql(),
+        tracker::Cursor::START,
+        at_stop.harness.clock.now() + SignedDuration::from_mins(1),
+        lane::USAGE_LIMIT_ENDED,
+    )
+    .unwrap();
+    let ended: Vec<&str> = told
+        .items
+        .iter()
+        .filter(|item| item.kind == tracker::NewsKind::RunEnded)
+        .map(|item| item.says.as_str())
+        .collect();
+    let (run, unit, at) = (at_stop.run.id, at_stop.waited, at_stop.wait_ends);
+    assert_eq!(
+        ended,
+        [format!(
+            "run {run} ended. It left 0 ready to land, 0 stuck, 1 queued and 1 waiting: \"merge the draft\" (unit {unit}) waits on after:{at} \"the clock\": still going (until {at})"
+        )]
+    );
+}
+
 #[test]
 fn a_killed_lane_is_started_again_and_one_killed_twice_quickly_is_left_down_until_up() {
     let harness = Harness::new();

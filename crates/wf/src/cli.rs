@@ -53,6 +53,11 @@ pub enum FactoryCommand {
     )]
     Lander(LanderArgs),
     #[command(
+        about = "Land the pull requests the factory finished, stacked: merge them onto the branch in a tree of its own, gate the stack once, and push the commit the gate passed",
+        after_help = "Run one, on one machine: pull requests from every machine's lanes land through it, and a second one started elsewhere can only push what its own gate passed. Run it inside the factory's git checkout, by hand or as `job start -- <factory> stack-lander`, which outlives the terminal; interrupt it, or `job stop ID`, to stop it. Started again, it reads what is left from GitHub and git. It moves onto a new wf build only when it is stopped and started again.\n\nIt takes open pull requests from this repository's wf/ branches that are not drafts, whose head the factory's gate status passed and on which no check failed, lowest number first. One that conflicts with the branch or with those under it is left out until a later round. When the gate fails, it tries each half in turn. One that fails alone gets the gate's output as a comment and a failed wf/stack-lander status, which wakes its unit to fix it, unless the commit it was merged onto fails the gate by itself: then it is not sent back, and only a pull request that mends the branch lands. One that gets no verdict alone, such as one killed for memory, is set apart so the rest land. When the branch moved while the gate ran, it pushes nothing and starts over. The gate is a job, admitted by the memory and slots its check names. Prints what a round did when it differs from the last."
+    )]
+    StackLander(StackLanderArgs),
+    #[command(
         about = "Serve a session's tools over MCP on stdin and stdout: a lane's session gets its unit's, a session the owner started gets the factory's ground rules, the tools that need no unit, and take, which claims a unit for the session and runs its program there",
         after_help = "Not run by hand, except with --install. A lane's session starts it from its --mcp-config with WF_UNIT, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR set, and gets that one unit's submit, checks, inputs and jobs. Started with none of the first three set, it serves a session the owner started in the repo: wf's ground rules and the factory's in its instructions, past_answers, the factory's jobs and its tools that need no unit. Started with only some, it refuses.\n\nWith --install it serves nothing: it adds the server to the .mcp.json at the top of the checkout it runs in, under the name wf, so the tools are named mcp__wf__<tool> as in a lane's session. The entry runs cargo run on the factory's manifest, relative to the repo's top, so the file names no path of this machine and a session runs the checkout it was started in. It changes only the wf entry, keeps the other servers and the order of keys, and writes the file back indented by two spaces; if the entry is already the one it would write, it changes nothing and says so. Commit the file. Claude Code and T3 Code start the server when a session starts in the repo, and the first session in a checkout with no release build waits for cargo to build it, which may outlast the client's wait for the server: run the factory's status there once to build it first. A session started before the file changed does not see the change. status says, and a lane says when it starts, when the file has no such entry or another one."
     )]
@@ -69,7 +74,7 @@ pub enum FactoryCommand {
     Schedule(ScheduleCommand),
     #[command(
         about = "Start a run, or move it onto the installed wf build: lanes and a lander kept running by a service of their own until a stop time",
-        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. The keeper, lanes and landers start from a copy of this factory in the state directory. Rebuilding in the checkout leaves the run on its wf build until you run up again. A lane that dies twice within ten minutes of starting is left down, and status says why. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. On a run already open, up changes its lanes, stop time, labels or grace in place, keeps what it is not given, and brings back lanes left down. Once the open run's stop time has passed, as after down, up takes it back: the stop time goes and the grace is 20m again, unless --until or --grace says otherwise. Run from a newly installed wf build, up moves the fleet onto it: the keeper starts again on that wf build, and stops and starts each lane and the lander from it; sessions keep running, and the lane that comes back picks its sessions up. From the run's own wf build it restarts nothing. Run it inside the factory's git checkout."
+        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. The keeper, lanes and landers start from a copy of this factory in the state directory. Rebuilding in the checkout leaves the run on its wf build until you run up again. A lane that dies twice within ten minutes of starting is left down, and status says why. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. While a unit waits, a lane stays up through the grace period and works it if its wait ends. On a run already open, up changes its lanes, stop time, labels or grace in place, keeps what it is not given, and brings back lanes left down. Once the open run's stop time has passed, as after down, up takes it back: the stop time goes and the grace is 20m again, unless --until or --grace says otherwise. Run from a newly installed wf build, up moves the fleet onto it: the keeper starts again on that wf build, and stops and starts each lane and the lander from it; sessions keep running, and the lane that comes back picks its sessions up. From the run's own wf build it restarts nothing. Run it inside the factory's git checkout."
     )]
     Up(UpArgs),
     #[command(
@@ -77,8 +82,8 @@ pub enum FactoryCommand {
     )]
     Resize { run: i64, from: u32, to: u32 },
     #[command(
-        about = "Stop the run: lanes stop claiming now, and sessions still running get the grace period",
-        after_help = "Sets the run's stop time to now. With --now, sessions still running are stopped at once, their work kept on the unit's branch and their attempt not counted. The keeper closes the run once nothing of it is left."
+        about = "Stop the run: lanes stop claiming now, and sessions still running and units still waiting get the grace period",
+        after_help = "Sets the run's stop time to now. With --now, sessions still running are stopped at once, their work kept on the unit's branch and their attempt not counted. The keeper closes the run once no lane or lander is left, and news then says what the run left."
     )]
     Down(DownArgs),
     #[command(
@@ -88,7 +93,7 @@ pub enum FactoryCommand {
     Status(StatusArgs),
     #[command(
         about = "Show what happened since a cursor, in two tiers, and with --wait block until something wakes whoever reads it",
-        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck (units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read), the branch broken, a lane left down, the run ended, and every unit left waiting on the owner. Summary: units landed (by the lander or through their pull request), finished, refused or handed back, the branch mended, a session the usage limit ended, a session that has waited 30 minutes, and lanes paused for usage (lanes that paused since the last read until the same time for the same reason share one item). A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news unless the state moved; a lane left down, the run's end and a pause are told once they are 5 seconds old.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane, commit, lanes and until where they apply. In place of unit and title, an incident's item has incident (its id, the same at every read), cause, units (each with unit, title and why) and held_before (how many other units it held before)."
+        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck (units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read), the branch broken, a lane left down, the run ended (with each unit it left waiting and on what, and how many it left ready to land, stuck and queued), and every unit left waiting on the owner. Summary: units landed (by the lander or through their pull request), finished, refused or handed back, the branch mended, a session the usage limit ended, a session that has waited 30 minutes, and lanes paused for usage (lanes that paused since the last read until the same time for the same reason share one item). A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news unless the state moved; a lane left down, the run's end and a pause are told once they are 5 seconds old.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane, commit, lanes and until where they apply. In place of unit and title, an incident's item has incident (its id, the same at every read), cause, units (each with unit, title and why) and held_before (how many other units it held before)."
     )]
     News(NewsArgs),
     #[command(
@@ -277,6 +282,26 @@ pub struct LanderArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct StackLanderArgs {
+    #[arg(
+        long,
+        help = "Make one round over the pull requests finished now, then stop"
+    )]
+    pub once: bool,
+    #[arg(long, default_value = "1m", value_parser = parse_duration, help = "How long to wait before looking again after a round that landed nothing, such as 30s or 5m")]
+    pub idle: SignedDuration,
+    #[arg(long, default_value_t = lane::DEFAULT_MOST_STACKED, value_parser = parse_most, help = "How many pull requests one stack holds at most; a bad one among N costs about 2 log2 N more gate runs")]
+    pub most: usize,
+}
+
+fn parse_most(text: &str) -> Result<usize, String> {
+    text.parse()
+        .ok()
+        .filter(|most| *most > 0)
+        .ok_or_else(|| format!("{text:?} is not a number of pull requests above 0"))
+}
+
+#[derive(Debug, Args)]
 pub struct Global {
     #[arg(
         long,
@@ -383,7 +408,7 @@ pub enum Command {
     Report(ReportCommand),
     #[command(
         about = "List the latest verdict of each check at a commit",
-        after_help = "Reads the check_run view of state.db: every check a gate, a landing or a measurement ran. For each check it shows the newest pass or fail at the commit, or else at its newest ancestor that has one, and says which commit that was. A check that gave no verdict is skipped. Run it inside the factory's git checkout."
+        after_help = "Reads the check_run view of state.db: every check a gate, a landing or a measurement ran. For each check it shows the newest pass or fail at the commit, or else at its newest ancestor that has one, and says which commit that was. A verdict of the command the check last ran also counts at every commit with the same files, and the commit it ran on is named; a check with `reads` counts only at the commits it judged. A check that gave no verdict is skipped. Run it inside the factory's git checkout."
     )]
     Checks {
         #[arg(

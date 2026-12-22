@@ -13,6 +13,7 @@ mod incidents;
 mod labels;
 mod lander_takes;
 mod lane_waits;
+mod left;
 mod left_running;
 mod needs;
 mod news;
@@ -47,7 +48,7 @@ pub use crate::branches::{
     BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
     branch_in_store, branch_of, branch_owners, branch_tag,
 };
-pub use crate::checks::{CheckVerdict, LatestCheck};
+pub use crate::checks::{CheckVerdict, CommitTree, LatestCheck};
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
@@ -102,6 +103,7 @@ pub const DEFAULT_QUEUE_CAP: u32 = 10;
 pub const TRACKER_ACTOR: &str = "tracker";
 pub const LANDER_ACTOR: &str = "lander";
 pub const OWNER_ACTOR: &str = "owner";
+pub const FACTORY_ACTOR: &str = "factory";
 pub const LEASE_EXPIRED: &str = "lease expired";
 pub const LANE_GONE: &str =
     "its lane was gone before the attempt ended, which says nothing about the work";
@@ -927,6 +929,15 @@ impl<'store> Tracker<'store> {
         self.owner(id, Event::Requeue, note, now)
     }
 
+    pub fn requeue_by_factory(
+        &mut self,
+        id: UnitId,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.move_as(FACTORY_ACTOR, id, Event::Requeue, note, now)
+    }
+
     pub fn recall(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, Event::Recall, note, now)
     }
@@ -950,16 +961,19 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
+        self.move_as(OWNER_ACTOR, id, event, note, now)
+    }
+
+    fn move_as(
+        &mut self,
+        actor: &str,
+        id: UnitId,
+        event: Event,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
-        let unit = apply(
-            &mut change,
-            id,
-            event,
-            OWNER_ACTOR,
-            note,
-            now,
-            Keeps::Nothing,
-        )?;
+        let unit = apply(&mut change, id, event, actor, note, now, Keeps::Nothing)?;
         change.commit()?;
         Ok(unit)
     }
@@ -1041,6 +1055,7 @@ const QUEUE_ORDER: &str = "priority DESC, id";
 const UNFENCED_UNDER: &str = "(key IS NOT NULL AND substr(key, 1, length(:fenced)) = :fenced AND id NOT IN (SELECT unit FROM fence))";
 
 pub const PULL_REQUEST_STEP: &str = "pull_request";
+pub const AT_BASE_STEP: &str = "at_base";
 pub const GATE_BASE_STEP: &str = "gate_base";
 pub const PULL_REQUEST_LANDED_STEP: &str = "pull_request_landed";
 

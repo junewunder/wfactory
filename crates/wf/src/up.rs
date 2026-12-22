@@ -552,7 +552,7 @@ impl Render for DownLine {
             )
         } else {
             format!(
-                "run {}: lanes stop claiming; sessions still running get {:#} to finish",
+                "run {}: lanes stop claiming; sessions still running and units still waiting get {:#} to finish",
                 self.run.id, self.run.grace
             )
         }

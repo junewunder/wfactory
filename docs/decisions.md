@@ -42,6 +42,10 @@ A release whose error is the store's lock (busy or locked) says nothing about th
 
 An attempt that does not count can repeat forever: a limit misread from a session's output could run the same long session all week. Counting such attempts would make units stuck for faults that say nothing about their work. So a factory may bound a unit's sessions and reviews over every attempt, counted or not. A landing at the ceiling goes stuck too, since putting it back would only meet the ceiling again. Requeueing starts the count again, because the owner has then seen the unit and wants it tried further.
 
+### This factory requeues a passing fault itself, a bounded number of times
+
+Requeueing a unit after a network failure took a model's wake and no judgement. When a fault has passed is a guess that differs by repo, so the rule is this factory's and wf only records who requeued. The count is read from the unit's transitions, since each run of a scheduled function is a new process. It runs from the last requeue by anyone else, not over sticks in a row: a unit that gets further between two failures would otherwise loop all week. Each such requeue also starts the session ceiling's count again, which the bound of three keeps finite.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
@@ -87,6 +91,10 @@ After a laptop's sleep was read as a dead lane: a claim was judged by its lease,
 ### A label is the one way to narrow what a lane takes
 
 wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--units`, four mechanisms for one question: which units may this lane take. A lane's `--only` and `--not` answer it from a unit's labels, for claiming and resuming alike. A lane that finds only other labels queued says so, rather than reporting an empty queue, so its owner sees work waiting for a lane that does not run. A lane restarted with labels that no longer take a claim it holds hands it back before tidying: kept, it would stay claimed while the lane lives, since a live lane's claim never expires. A changed lane is not a failed attempt, so the unit is queued even on its last one.
+
+### A factory's hold on an issue is asked again at each listing, never stored as a need
+
+A need row outlives the reason it was written for: something must notice that the reason is gone and remove it. The hook's answer is the whole state of its holds, so an issue is free at the first listing where the hook no longer names it. A hook that fails holds nothing. Its reasons only choose a better moment to start, so an error in it may cost a badly timed attempt but must not idle every lane. Blockers are GitHub's and still hold when it fails.
 
 ### The harness never deletes work it has not committed
 
@@ -261,6 +269,12 @@ Waiting for GitHub would hold up the lander or the owner's drop. Forgetting the 
 The branch is shared with the owner, who may push to it. A rebase needs a force push that can drop their commit; merging the branch it lands on keeps every push a fast-forward, as a landing's is, and a squash merge flattens the history anyway. A merge that conflicts is left in the tree with its markers for a session to resolve.
 
 The markers show the other side's lines but not their purpose, and a wrong guess removes landed work. So the session is told which commits there changed each file. The list is bounded over all files too, because a worker takes its prompt as one argument and Linux limits an argument's length.
+
+### Finished pull requests land as one stack
+
+A unit that merges its own pull request must be gated again after every other landing, so ten finished ones cost up to fifty-five gates. One stack costs one. Halving finds a bad one, also when it fails only beside another. The lander keeps no record: GitHub and git say what is finished and what landed. Only a gated commit is pushed, never by force, so a second or restarted lander does no harm.
+
+A failure goes back as a comment and a commit status, because the unit may live on another machine. The status names the comment, so only someone who can write to the repository can wake a session. Nothing goes back while the branch fails by itself.
 
 ### A factory's resolver is not taken at its word
 

@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::cli::{
     DownArgs, FactoryCli, FactoryCommand, Global, LanderArgs, LaneArgs, McpArgs, ScheduleCommand,
-    UpArgs,
+    StackLanderArgs, UpArgs,
 };
 use crate::commands::open_store;
 use crate::hand::Hand;
@@ -85,6 +85,7 @@ pub struct Factory {
     built_from: Option<(String, String)>,
     requires: Vec<String>,
     needs_github_sign_in: bool,
+    stack_lander: Option<(lane::RunCheck, String)>,
 }
 
 impl Factory {
@@ -127,6 +128,7 @@ impl Factory {
             built_from: None,
             requires: Vec::new(),
             needs_github_sign_in: false,
+            stack_lander: None,
         }
     }
 
@@ -338,6 +340,11 @@ impl Factory {
         check: fn(&str) -> Result<Said, String>,
     ) -> Factory {
         self.probes.push(tracker::Probe::new(name, every, check));
+        self
+    }
+
+    pub fn stack_lander(mut self, gate: lane::RunCheck, gate_status: &str) -> Factory {
+        self.stack_lander = Some((gate, gate_status.to_owned()));
         self
     }
 
@@ -585,6 +592,11 @@ impl Factory {
                     self.land(args, state_dir, out)
                 })
             }
+            FactoryCommand::StackLander(args) => {
+                crate::run(&cli.global, "stack-lander", |state_dir, clock, out| {
+                    self.land_stacks(args, state_dir, clock, out)
+                })
+            }
             FactoryCommand::Up(args) => crate::run(&cli.global, "up", |state_dir, clock, out| {
                 self.up(args, state_dir, clock, out)
             }),
@@ -824,6 +836,7 @@ impl Factory {
                     kind = self.kind_named(found.kind_of(seat).or(args.kind.as_deref()))?;
                     if lane::stops_claiming(&args.name, &found, clock.now()).is_some()
                         && Tracker::new(setup.store).held_by(&args.name)?.is_empty()
+                        && !lane::finishes_waits(&mut setup, &found)?
                     {
                         return Ok(ExitCode::SUCCESS);
                     }
@@ -1337,6 +1350,50 @@ impl Factory {
 }
 
 impl Factory {
+    pub(crate) fn land_stacks(
+        &self,
+        args: &StackLanderArgs,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let Some((check, gate_status)) = &self.stack_lander else {
+            anyhow::bail!(crate::stack_lander::NOT_SET_UP);
+        };
+        let _held = lane::hold_stack_lander(state_dir, &self.branch)?;
+        let _awake =
+            crate::awake::stay_awake(&format!("the stack lander of {} is landing", self.branch));
+        let root = crate::logging::main_checkout().context(
+            "a stack lander lands on the branch of the git checkout it runs in, and this directory is not in one",
+        )?;
+        let state_dir = std::path::absolute(state_dir)?;
+        let os = Systemd::new();
+        let mut store = open_store(&state_dir, clock())?;
+        let mut lander =
+            lane::StackLander::new(self.gh.clone(), self.repo(root), &state_dir, gate_status)
+                .most(args.most)
+                .home(std::env::var_os("HOME").map(std::path::PathBuf::from));
+        let ended_by = crate::job::ending_signals()?;
+        let mut gate = crate::stack_lander::GateJobs {
+            store: &mut store,
+            os: &os,
+            policy: jobs::Policy {
+                memory_reserve: self.memory_reserve,
+                machine_file: Some(jobs::machine_file()),
+                ..jobs::Policy::default()
+            },
+            check,
+            env: self.passed_env(),
+            output_dir: state_dir.join(lane::JOBS_DIR),
+            poll: lane::DEFAULT_POLL,
+            room_poll: lane::DEFAULT_ROOM_POLL,
+            clock,
+            ended_by: &ended_by,
+            ended: None,
+        };
+        crate::stack_lander::land(&mut lander, &mut gate, args, out)
+    }
+
     fn exe() -> anyhow::Result<String> {
         Ok(os::executable()?.to_string_lossy().into_owned())
     }
@@ -1884,6 +1941,7 @@ mod tests {
             label: "l",
             repository: |_| Ok(String::from("o/r")),
             prerequisites: None,
+            holds: None,
         };
         for factory in [
             plain().issue_lane("issues", queue),

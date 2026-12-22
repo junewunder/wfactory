@@ -45,6 +45,7 @@ mod session_build;
 mod session_jobs;
 mod settle;
 mod sign_in;
+mod stack_lander;
 mod stale_lock;
 mod start;
 mod submit;
@@ -82,8 +83,8 @@ pub use crate::build::{
 pub use crate::cache_entry::waits_for_cache_entry;
 pub use crate::check::{
     Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS,
-    NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, outside_what_it_may_change,
-    verdict_of,
+    NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,
+    outside_what_it_may_change, verdict_of,
 };
 pub use crate::claude::{
     BASH_COMMAND_CHARS, CONFIG_DIR_VAR, ClaudeCode, LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR,
@@ -112,7 +113,7 @@ pub use crate::github::{
     Refused, github_file, read_github, refused_for_rate_limit, share_github_file,
 };
 pub use crate::hand_off::HandedOff;
-pub use crate::issue_queue::{IssueListing, IssueQueue};
+pub use crate::issue_queue::{HoldsFn, IssueListing, IssueQueue, ListedIssues};
 pub use crate::issues::{
     Assignee, BRANCH_HELD_ELSEWHERE_EVENT, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX,
     HELD_ELSEWHERE_EVENT, HELD_ELSEWHERE_RELOOK, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS,
@@ -142,9 +143,9 @@ pub use crate::pull_request::{
     BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS, CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING,
     FailedCheck, Gh, MergeMethod, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS,
     PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest,
-    RED_AT_BASE_COMMENT, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github,
-    base_kept_moving, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said, pull_request_probes,
-    still_reports_earlier_head,
+    RED_AT_BASE_COMMENT, STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE,
+    UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker,
+    pr_ref, pr_said, pull_request_probes, still_reports_earlier_head,
 };
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
@@ -167,6 +168,10 @@ pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV};
+pub use crate::stack_lander::{
+    DEFAULT_MOST_STACKED, Gated, STACK_LANDER_DIR, STACK_LANDER_STATUS, StackLanded, StackLander,
+    StackRound, ToGate,
+};
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };
@@ -195,8 +200,8 @@ pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, Watched,
     end_waits_left_open, expected_length, expire_claims_of_gone_holders, expire_lapsed,
-    hold_keeper, hold_lander, hold_name, hold_session, holder_gone, lander_gone, stops_claiming,
-    tidy, usage_pause, work, work_one, work_tree_of,
+    finishes_waits, hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander,
+    holder_gone, lander_gone, stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, Workspace};
 pub use cache::{entry_of, state_of};
