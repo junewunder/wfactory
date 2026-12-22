@@ -1,0 +1,129 @@
+mod api;
+mod commands;
+
+use std::path::Path;
+
+use api::Api;
+
+const PAGES: [&str; 2] = ["README.md", "docs/harness.md"];
+
+fn faults(page: &str, text: &str, api: &mut Api) -> Vec<String> {
+    let factory = commands::factory();
+    code_spans(text)
+        .iter()
+        .filter_map(|phrase| {
+            let why = api
+                .fault(phrase)
+                .or_else(|| commands::fault(&factory, phrase))?;
+            Some(format!(
+                "{page}: `{phrase}`: {why}. Fix the page or restore the name."
+            ))
+        })
+        .collect()
+}
+
+fn code_spans(text: &str) -> Vec<String> {
+    paragraphs_outside_fences(text)
+        .iter()
+        .flat_map(|paragraph| spans_of(paragraph))
+        .collect()
+}
+
+fn paragraphs_outside_fences(text: &str) -> Vec<String> {
+    let mut paragraphs = vec![String::new()];
+    let mut fence: Option<&str> = None;
+    for line in text.lines().map(str::trim) {
+        let marker = ["```", "~~~"]
+            .into_iter()
+            .find(|marker| line.starts_with(marker));
+        match (fence, marker) {
+            (None, Some(opened)) => fence = Some(opened),
+            (Some(opened), Some(closed)) if opened == closed => fence = None,
+            (Some(_), _) => continue,
+            (None, None) if !line.is_empty() => {
+                if let Some(paragraph) = paragraphs.last_mut() {
+                    paragraph.push_str(line);
+                    paragraph.push(' ');
+                }
+                continue;
+            }
+            (None, None) => {}
+        }
+        paragraphs.push(String::new());
+    }
+    paragraphs
+}
+
+fn spans_of(paragraph: &str) -> Vec<String> {
+    let mut spans = Vec::new();
+    let mut rest = paragraph;
+    while let Some(start) = rest.find('`') {
+        let opened = &rest[start..];
+        let inside = opened.trim_start_matches('`');
+        let ticks = &opened[..opened.len() - inside.len()];
+        rest = inside;
+        if let Some((span, after)) = inside.split_once(ticks) {
+            spans.push(span.trim().to_owned());
+            rest = after;
+        }
+    }
+    spans
+}
+
+fn workspace() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap()
+}
+
+#[test]
+fn the_pages_name_only_what_wf_has_and_a_page_that_names_more_is_refused() {
+    let mut api = Api::of(&workspace().join("crates"), "wf");
+    let found: Vec<String> = PAGES
+        .iter()
+        .flat_map(|page| {
+            let text = std::fs::read_to_string(workspace().join(page)).unwrap();
+            faults(page, &text, &mut api)
+        })
+        .collect();
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    refuses_what_wf_lacks(&mut api);
+}
+
+fn refuses_what_wf_lacks(api: &mut Api) {
+    for (phrase, why) in [
+        ("Factory::owner_jobs", "Factory has no public"),
+        ("Hand::owner_job", "Hand has no public"),
+        ("cx.gathers", "Cx has no public"),
+        ("cx.gathers(&unit)", "Cx has no public"),
+        ("wf::Cached", "wf exports no Cached"),
+        (
+            "report tools --sinse 7d",
+            "report tools has no flag --sinse",
+        ),
+        ("<factory> reports tools", "no subcommand reports"),
+        ("job rooms", "job has no subcommand rooms"),
+    ] {
+        let found = faults("page.md", &format!("Use `{phrase}` here."), api);
+        assert_eq!(found.len(), 1, "{phrase}: {found:?}");
+        assert!(
+            found[0].starts_with(&format!("page.md: `{phrase}`: ")) && found[0].contains(why),
+            "{found:?}"
+        );
+        assert!(
+            found[0].ends_with("Fix the page or restore the name."),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn only_inline_code_is_read_even_when_it_wraps() {
+    assert_eq!(
+        code_spans(
+            "A `report\n  tools` and ``a`b``.\n\n```rust\nlet x = `Hand::none`;\n```\nA stray ` tick.\n\n`up`"
+        ),
+        ["report tools", "a`b", "up"]
+    );
+}

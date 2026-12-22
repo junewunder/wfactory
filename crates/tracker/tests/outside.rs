@@ -209,7 +209,7 @@ fn an_outside_claim_waits_while_the_landing_queue_is_full() {
         .with_queue_cap(1)
         .claim_outside("lane-1", TTL, at(2), &[issue(29)])
         .unwrap();
-    assert!(matches!(full, Err(Wait::QueueFull)), "{full:?}");
+    assert!(matches!(full, Err(Wait::QueueFull { .. })), "{full:?}");
     assert_eq!(Tracker::new(&mut store).list(None).unwrap().len(), 1);
 }
 

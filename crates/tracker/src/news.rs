@@ -928,8 +928,13 @@ fn last_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
     Ok(conn
         .query_row(
             "SELECT id FROM transition WHERE id <= ?1 AND NOT (machine = ?2 AND event = 'note')
+               AND machine != ?3
              ORDER BY id DESC LIMIT 1",
-            params![cursor.transition, State::NAME],
+            params![
+                cursor.transition,
+                State::NAME,
+                machines::attendance::State::NAME
+            ],
             |row| row.get(0),
         )
         .optional()?

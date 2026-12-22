@@ -3,7 +3,7 @@
 mod support;
 
 use jiff::SignedDuration;
-use lane::{Candidate, Check, Cx, Findings, Outcome, Said, Stop, Verdict, Workspace};
+use lane::{Candidate, Check, Cx, Findings, Outcome, RunCheck, Said, Stop, Verdict, Workspace};
 use os::Observed;
 use support::{
     GREETING, Harness, SessionPlan, captured, check, exited, fix_and_hand_back, greeting_checks,
@@ -228,20 +228,29 @@ fn a_gate_check_is_told_the_state_dir_unit_and_attempt_it_checks() {
 const BUILT_GREETING: &str = "greeting-built";
 
 fn session_checks_then_gate(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
-    session_checks_with_limit_then_gate(cx, unit, SignedDuration::from_mins(5))
+    session_runs_then_gate_runs(cx, unit, built_greeting(), built_greeting())
 }
 
-fn session_checks_with_limit_then_gate(
+fn built_greeting() -> RunCheck {
+    run_check("greeting", BUILT_GREETING)
+}
+
+fn built_greeting_capped_at(memory_max: Option<u64>) -> RunCheck {
+    RunCheck {
+        memory_max,
+        ..built_greeting()
+    }
+}
+
+fn session_runs_then_gate_runs(
     cx: &mut Cx<'_>,
     unit: &tracker::Unit,
-    session_limit: SignedDuration,
+    in_session: RunCheck,
+    at_gate: RunCheck,
 ) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let ask = lane::Ask {
-        may_run: vec![lane::RunCheck {
-            time_limit: session_limit,
-            ..run_check("greeting", BUILT_GREETING)
-        }],
+        may_run: vec![in_session],
         ..support::ask(&unit.body)
     };
     let Said::Done { candidate, .. } = cx.session(&workspace, &ask)? else {
@@ -250,7 +259,7 @@ fn session_checks_with_limit_then_gate(
         });
     };
     Ok(
-        match cx.check(&workspace, &candidate, &[check("greeting", BUILT_GREETING)])? {
+        match cx.check(&workspace, &candidate, &[Check::Run(at_gate)])? {
             Verdict::Pass(checked) => Outcome::HandedBack {
                 why: format!("checked {}", checked.commit()),
             },
@@ -294,13 +303,21 @@ fn worked_by(
     program: fn(&mut Cx<'_>, &tracker::Unit) -> Result<Outcome, Stop>,
 ) -> support::Capture {
     let claim = harness.claim("fix the greeting");
+    worked_on(harness, &claim, program)
+}
+
+fn worked_on(
+    harness: &Harness,
+    claim: &tracker::Claim,
+    program: fn(&mut Cx<'_>, &tracker::Unit) -> Result<Outcome, Stop>,
+) -> support::Capture {
     harness.os.on_stop(|_| Some(Observed::Absent));
     let mut store = harness.store();
     let (settled, capture) = captured(|| {
         lane::run(
             &mut harness.setup(&mut store, &harness.worker),
             program,
-            &claim,
+            claim,
         )
     });
     assert!(
@@ -387,8 +404,122 @@ fn a_session_pass_under_a_longer_time_limit_than_the_gates_is_not_taken() {
     greeting_built_writes(&harness, false);
     harness.plan(session_that_checks(Vec::new()));
     let capture = worked_by(&harness, |cx, unit| {
-        session_checks_with_limit_then_gate(cx, unit, SignedDuration::from_mins(30))
+        let longer = RunCheck {
+            time_limit: SignedDuration::from_mins(30),
+            ..built_greeting()
+        };
+        session_runs_then_gate_runs(cx, unit, longer, built_greeting())
     });
     assert_eq!(starts_of(&harness, BUILT_GREETING).len(), 2);
+    assert!(capture.named("check.reused").is_empty());
+}
+
+#[test]
+fn a_session_pass_of_the_same_check_name_under_another_command_is_not_taken() {
+    const OTHER_COMMAND: &str = "greeting-glanced-at";
+    let harness = Harness::new();
+    greeting_built_writes(&harness, false);
+    harness.check_ends(OTHER_COMMAND, vec![exited(0)]);
+    harness.plan(session_that_checks(Vec::new()));
+    let capture = worked_by(&harness, |cx, unit| {
+        let other = run_check("greeting", OTHER_COMMAND);
+        session_runs_then_gate_runs(cx, unit, other, built_greeting())
+    });
+    assert!(session_said(&harness).contains(lane::GATE_TAKES_THIS_PASS));
+    assert_eq!(starts_of(&harness, OTHER_COMMAND).len(), 1);
+    assert_eq!(starts_of(&harness, BUILT_GREETING).len(), 1);
+    assert!(capture.named("check.reused").is_empty());
+    assert_eq!(reused_session_runs(&harness), [None]);
+}
+
+const GATE_CAP: u64 = 1 << 20;
+
+fn gate_takes_a_session_pass_from(
+    program: fn(&mut Cx<'_>, &tracker::Unit) -> Result<Outcome, Stop>,
+) -> bool {
+    let harness = Harness::new();
+    greeting_built_writes(&harness, false);
+    harness.plan(session_that_checks(Vec::new()));
+    let capture = worked_by(&harness, program);
+    let taken = !capture.named("check.reused").is_empty();
+    assert_eq!(
+        starts_of(&harness, BUILT_GREETING).len(),
+        if taken { 1 } else { 2 }
+    );
+    assert_eq!(reused_session_runs(&harness)[0].is_some(), taken);
+    taken
+}
+
+#[test]
+fn a_session_pass_under_a_larger_memory_cap_than_the_gates_is_not_taken() {
+    assert!(!gate_takes_a_session_pass_from(|cx, unit| {
+        let larger = built_greeting_capped_at(Some(GATE_CAP + 1));
+        session_runs_then_gate_runs(cx, unit, larger, built_greeting_capped_at(Some(GATE_CAP)))
+    }));
+}
+
+#[test]
+fn a_session_pass_under_no_memory_cap_is_not_taken_by_a_gate_with_one() {
+    assert!(!gate_takes_a_session_pass_from(|cx, unit| {
+        let uncapped = built_greeting_capped_at(None);
+        session_runs_then_gate_runs(cx, unit, uncapped, built_greeting_capped_at(Some(GATE_CAP)))
+    }));
+}
+
+#[test]
+fn a_session_pass_under_a_memory_cap_equal_to_the_gates_is_taken() {
+    assert!(gate_takes_a_session_pass_from(|cx, unit| {
+        let equal = built_greeting_capped_at(Some(GATE_CAP));
+        session_runs_then_gate_runs(cx, unit, equal, built_greeting_capped_at(Some(GATE_CAP)))
+    }));
+}
+
+#[test]
+fn a_session_pass_under_a_smaller_memory_cap_than_the_gates_is_taken() {
+    assert!(gate_takes_a_session_pass_from(|cx, unit| {
+        let smaller = built_greeting_capped_at(Some(GATE_CAP - 1));
+        session_runs_then_gate_runs(cx, unit, smaller, built_greeting_capped_at(Some(GATE_CAP)))
+    }));
+}
+
+#[test]
+fn a_session_pass_of_another_unit_on_an_identical_tree_is_not_taken() {
+    let harness = Harness::new();
+    greeting_built_writes(&harness, false);
+    let first = harness.claim("fix the greeting");
+    let second = harness.claim("fix the greeting again");
+    assert_ne!(first.unit.id, second.unit.id);
+    harness.plan(session_that_checks(Vec::new()));
+    worked_on(&harness, &first, session_checks_then_gate);
+    assert_eq!(starts_of(&harness, BUILT_GREETING).len(), 1);
+    harness.plan(SessionPlan {
+        runs_checks: Vec::new(),
+        ..session_that_checks(Vec::new())
+    });
+    let capture = worked_on(&harness, &second, session_checks_then_gate);
+    let tree_of = |claim: &tracker::Claim| {
+        let tree = format!("{}^{{tree}}", harness.branch(claim.unit.id.0));
+        support::git(&harness.root, &["rev-parse", &tree])
+    };
+    assert_eq!(tree_of(&first), tree_of(&second));
+    assert_eq!(starts_of(&harness, BUILT_GREETING).len(), 2);
+    assert!(capture.named("check.reused").is_empty());
+}
+
+#[test]
+fn a_steps_pass_on_the_same_commit_under_another_command_is_not_read_back() {
+    let harness = Harness::new();
+    harness.check_ends("stricter-greeting", vec![exited(1)]);
+    let ((first, second), capture) = captured(|| {
+        with_candidate(&harness, |cx, workspace, candidate| {
+            let first = cx.check(workspace, candidate, &greeting_checks()).unwrap();
+            let stricter = [check("greeting", "stricter-greeting")];
+            let second = cx.check(workspace, candidate, &stricter).unwrap();
+            (first, second)
+        })
+    });
+    assert!(matches!(first, Verdict::Pass(_)), "{first:?}");
+    assert!(matches!(second, Verdict::Fail(_)), "{second:?}");
+    assert_eq!(starts_of(&harness, "stricter-greeting").len(), 1);
     assert!(capture.named("check.reused").is_empty());
 }

@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod another_looks_first;
 mod awake;
 mod build;
 mod busy;
@@ -25,6 +26,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::another_looks_first::AnotherLooksFirst;
 pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, SLEEP_TARGET, sleep_is_masked, stay_awake};
 pub use crate::build::{
     BUILD_HEX_DIGITS, BUILD_SHOWN_DIGITS, Build, BuildUnread, RUNNING_IMAGE, ThisBuild,
@@ -49,7 +51,7 @@ pub use crate::promised::{
     MEMORY_EARLIER_CURVE_ENV, MEMORY_EARLIER_PEAK_ENV, MEMORY_NEEDED_ENV, PROMISE_ENV,
     PROMISED_PROPERTIES, Promised, SLOTS_ENV, parse_promised, runtime_dir,
 };
-pub use crate::run::{call_began, version_on_path};
+pub use crate::run::{call_began, version_of, version_on_path};
 pub use crate::scripted::{Call, NOT_SCRIPTED, OnStart, OnStop, Scripted};
 pub use crate::service::{
     InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS, Service,
