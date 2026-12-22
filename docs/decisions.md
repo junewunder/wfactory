@@ -168,6 +168,10 @@ An alias such as `opus` lets the provider change the model between two sessions 
 
 Chosen by the owner. In a live run about 30% of shell calls were refused, edit scripts among them, and the gate then ran on files without the edit. A list of prefixes still refused heredocs. What wf does itself is denied in its usual spellings: pushes, `gh pr` and `gh issue` writes, and whole-suite runs, which wf makes wait for room. That guards against a slip and is no boundary: another spelling, `gh api` or a script gets around it with the owner's sign-in. What protects the default branch is wf's lander, which pushes only a commit its own gate passed, and against other pushes only a branch rule on GitHub, which wf does not set. Reviewers stay read-only.
 
+### What a worker tells the owner is kept in the work tree's git directory
+
+`tell_owner` keeps its note there, so no commit, `git status` or `git clean -x` can take it up or lose it, and it goes when the attempt's work tree does. The gathered inputs' folder is ignored by git too, but a session that cleans ignored files would delete the note unseen. A table in the store would need a migration for one factory's tool. The program journals the note when a session says done, so a replay needs no file.
+
 ### A test job takes a target, not one job per test file
 
 Nine test files had a job of their own and over a hundred had none, so a session ran the whole gate to debug one test. A job for each would put every name in each session's prompt and in its journaled ask, so a new test file would hand back the units in flight, and a file the session had just written would still have no job. So one job takes a target, and the factory checks it against `cargo metadata` in the session's own work tree before anything starts. The check is a function of the factory, because wf knows nothing of Cargo. Only a whole target is taken: anything wider is the gate's work.

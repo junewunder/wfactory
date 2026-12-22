@@ -4,6 +4,7 @@ mod lock;
 mod passing_faults;
 mod providers;
 mod red_base;
+mod tell_owner;
 mod test_target;
 mod worker;
 
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
         .worker(worker::claude())
         .max_sessions(40)
         .ground_rules(RULES)
+        .tool(tell_owner::tool())
         .owner_job(Run::from(&check()))
         .issue_lane("issues", QUEUE)
         .every("issue-needs", SignedDuration::from_mins(1), |hand| {
@@ -359,6 +361,9 @@ fn maintain_with(
             }
             Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
         };
+        let told = cx.observe(&workspace, tell_owner::OBSERVED, |tree| {
+            tell_owner::told(&tree.path)
+        })?;
         let checked = match cx.check(&workspace, &candidate, &[Check::Run(gate(red_base))])? {
             Verdict::Pass(checked) => checked,
             Verdict::Fail(findings) => {
@@ -384,7 +389,7 @@ fn maintain_with(
         }
         let mut pr = pull_request(
             unit.title.clone(),
-            attempt.body(report),
+            attempt.body(tell_owner::below(&report, told.as_ref())),
             &issue,
             &at.repo,
             red_base,
@@ -607,6 +612,10 @@ mod tests {
         );
         assert!(reviewer.prompt.contains(&at.key()));
         let initial = ask("issue", &issue);
+        assert!(
+            !initial.prompt.contains(tell_owner::TOOL),
+            "Leave the tool out of the prompt: offering it is enough until a trial shows sessions ignore it"
+        );
         assert_eq!(initial.read_first, [issue]);
         assert_eq!(reviewer.read_first, initial.read_first);
         assert_eq!(pr.fix.read_first, initial.read_first);

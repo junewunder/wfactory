@@ -2,6 +2,7 @@
 
 #[path = "../../../lane/tests/support/mod.rs"]
 mod support;
+mod told;
 mod words;
 
 use std::cell::{Cell, RefCell};
@@ -446,8 +447,8 @@ fn with_no_codex_model_claude_does_every_step_and_no_plan_is_read() {
         .harness
         .sql()
         .query_row(
-            "SELECT count(*) FROM effect WHERE kind = 'observe'",
-            [],
+            "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') != ?1",
+            [crate::tell_owner::OBSERVED],
             |row| row.get(0),
         )
         .unwrap();
