@@ -20,7 +20,9 @@ use crate::commands::open_store;
 use crate::hand::Hand;
 use crate::mcp::{JobTarget, OwnerSession, Served, Server, SessionTool, check_tool_names};
 use crate::output::{self, Output, Render};
-use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Runs, Scheduled};
+use crate::schedule::{
+    CommandFn, EveryFn, ExitCodeFn, LaneRun, OwnCommand, OwnRun, RunLine, Runs, Scheduled,
+};
 use crate::up::Upped;
 use tracker::{Acting, Tracker};
 
@@ -376,7 +378,23 @@ impl Factory {
     }
 
     pub fn command(mut self, command: clap::Command, run: CommandFn) -> Factory {
-        self.commands.push(OwnCommand { command, run });
+        self.commands.push(OwnCommand {
+            command,
+            run: OwnRun::Succeeds(run),
+        });
+        self
+    }
+
+    pub fn command_with_exit_code(
+        mut self,
+        command: clap::Command,
+        on_error: u8,
+        run: ExitCodeFn,
+    ) -> Factory {
+        self.commands.push(OwnCommand {
+            command,
+            run: OwnRun::Exits { run, on_error },
+        });
         self
     }
 
@@ -644,12 +662,12 @@ impl Factory {
                 Ok(global) => global,
                 Err(error) => error.exit(),
             };
-            if let Err(refused) = global.acting(None) {
-                return crate::exit_code(Err(refused));
-            }
-            return crate::exit_code(crate::run(&global, "factory", |state_dir, clock, out| {
-                self.own_command(own, sub, state_dir, clock, out)
-            }));
+            let ran = global.acting(None).and_then(|_| {
+                crate::run(&global, "factory", |state_dir, clock, out| {
+                    self.own_command(own, sub, state_dir, clock, out)
+                })
+            });
+            return crate::exit_code_or(ran, own.run.on_error());
         }
         let cli = match FactoryCli::from_arg_matches(&matches) {
             Ok(cli) => cli,
@@ -1011,8 +1029,7 @@ impl Factory {
             gh: self.gh.clone(),
             out,
         };
-        (own.run)(matches, &mut hand)?;
-        Ok(ExitCode::SUCCESS)
+        own.run.call(matches, &mut hand)
     }
 
     fn schedule(

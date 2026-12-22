@@ -1,3 +1,4 @@
+mod active;
 mod arm;
 mod experiment;
 mod goal_commands;
@@ -102,6 +103,7 @@ fn usual_factory() -> Factory {
 
 fn parts(mut factory: Factory) -> Factory {
     factory = focused_jobs(factory);
+    factory = active::register(factory);
     factory = cases::register(factory);
     factory = goal_commands::register(factory);
     factory = mining::register(factory, &owner_job_names());
