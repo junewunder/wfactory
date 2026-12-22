@@ -13,7 +13,7 @@ use store::Store;
 use strum::IntoEnumIterator;
 use tracker::{
     Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, Run, RunId, Runs, Tier,
-    Tracker, UnitId, WaitGraph, WaitsOn,
+    Tracker, Tried, UnitId, WaitGraph, WaitsOn,
 };
 
 use crate::awake::MaySleep;
@@ -46,6 +46,8 @@ pub struct StuckLine {
     pub title: String,
     pub why: String,
     pub since: Timestamp,
+    pub in_a_row: u32,
+    pub tried: Vec<Tried>,
     pub waiting: u32,
     pub above: Vec<Above>,
 }
@@ -489,7 +491,30 @@ impl StuckLine {
             text.push_str(&format!("; {} on it", units(self.waiting)));
         }
         text.push('\n');
+        self.tried_lines(text, depth + 1);
         above_lines(text, &self.above, depth + 1);
+    }
+
+    fn tried_lines(&self, text: &mut String, depth: usize) {
+        let indent = "  ".repeat(depth);
+        match self.in_a_row {
+            0 | 1 if self.incident.is_some() => {}
+            0 | 1 => text.push_str(&format!("{indent}cause {}\n", self.cause)),
+            many => text.push_str(&format!(
+                "{indent}cause {}, {many} times in a row\n",
+                self.cause
+            )),
+        }
+        for tried in &self.tried {
+            text.push_str(&format!(
+                "{indent}tried: {} by {} at {}",
+                tried.event, tried.actor, tried.at
+            ));
+            if !tried.note.is_empty() {
+                text.push_str(&format!(": {}", tried.note));
+            }
+            text.push('\n');
+        }
     }
 }
 
@@ -835,6 +860,8 @@ fn needs_the_owner(
                 why: stuck.why,
                 cause: stuck.cause,
                 since: stuck.since,
+                in_a_row: stuck.in_a_row,
+                tried: stuck.tried,
                 waiting: graph.count_above(blocker),
                 above: graph.above(blocker),
             }

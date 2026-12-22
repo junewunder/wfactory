@@ -2,14 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use machines::Machine;
-use machines::unit::State;
-use rusqlite::{Connection, OptionalExtension, params};
+use machines::unit::{Event, State};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 
-use crate::incidents::incidents;
+use crate::incidents::{Incident, incidents};
 use crate::questions::load_question;
+use crate::types::as_text;
 use crate::wait_input::{WaitRow, open_waits};
-use crate::{Error, On, QuestionId, UnitId};
+use crate::{Cause, Error, On, QuestionId, UnitId, parse, timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(tag = "on", content = "id", rename_all = "snake_case")]
@@ -159,11 +160,22 @@ impl WaitGraph {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StuckUnit {
     pub incident: Option<i64>,
-    pub cause: crate::Cause,
+    pub cause: Cause,
     pub unit: UnitId,
     pub title: String,
     pub why: String,
     pub since: Timestamp,
+    pub in_a_row: u32,
+    pub tried: Vec<Tried>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Tried {
+    #[serde(serialize_with = "as_text")]
+    pub event: Event,
+    pub actor: String,
+    pub at: Timestamp,
+    pub note: String,
 }
 
 pub fn stuck_units(conn: &Connection) -> Result<Vec<StuckUnit>, Error> {
@@ -172,37 +184,70 @@ pub fn stuck_units(conn: &Connection) -> Result<Vec<StuckUnit>, Error> {
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let incidents = incidents(conn)?;
-    let mut stuck = Vec::new();
-    for (id, title) in ids {
-        let unit = UnitId(id);
-        let (why, at, cause, transition): (String, i64, Option<String>, i64) = conn
-            .query_row(
-                "SELECT note, at, detail -> '$.cause', id FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id DESC LIMIT 1",
-                params![State::NAME, id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()?
-            .unwrap_or_default();
-        let since = Timestamp::from_millisecond(at).map_err(|_| Error::Corrupt {
-            id: unit,
-            column: "transition.at",
-            value: at.to_string(),
-        })?;
-        stuck.push(StuckUnit {
-            incident: incidents
-                .iter()
-                .find(|incident| incident.holds(transition))
-                .map(|incident| incident.id),
-            cause: cause
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()?
-                .unwrap_or_default(),
-            unit,
-            title,
-            why,
-            since,
-        });
+    ids.into_iter()
+        .map(|(id, title)| stuck_unit(conn, &incidents, UnitId(id), title))
+        .collect()
+}
+
+fn stuck_unit(
+    conn: &Connection,
+    incidents: &[Incident],
+    unit: UnitId,
+    title: String,
+) -> Result<StuckUnit, Error> {
+    let mut stuck = StuckUnit {
+        incident: None,
+        cause: Cause::default(),
+        unit,
+        title,
+        why: String::new(),
+        since: Timestamp::UNIX_EPOCH,
+        in_a_row: 0,
+        tried: Vec::new(),
+    };
+    let mut after_this_stick = Vec::new();
+    let mut newest_first = conn.prepare(
+        "SELECT event, at, actor, note, detail -> '$.cause', id FROM transition
+         WHERE machine = ?1 AND subject = ?2
+           AND event IN ('escalate', 'requeue', 'note', 'hand_off', 'finish', 'land')
+         ORDER BY id DESC",
+    )?;
+    let mut rows = newest_first.query(params![State::NAME, unit.0])?;
+    while let Some(row) = rows.next()? {
+        let event: Event = parse(unit, "transition.event", &row.get::<_, String>(0)?)?;
+        let at = timestamp(unit, "transition.at", row.get(1)?)?;
+        match event {
+            Event::Escalate => {
+                let cause: Cause = row
+                    .get::<_, Option<String>>(4)?
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()?
+                    .unwrap_or_default();
+                if stuck.in_a_row == 0 {
+                    let transition = row.get(5)?;
+                    stuck.incident = incidents
+                        .iter()
+                        .find(|incident| incident.holds(transition))
+                        .map(|incident| incident.id);
+                    stuck.cause = cause;
+                    stuck.why = row.get(3)?;
+                    stuck.since = at;
+                } else if cause != stuck.cause {
+                    break;
+                }
+                stuck.in_a_row = stuck.in_a_row.saturating_add(1);
+                stuck.tried.append(&mut after_this_stick);
+            }
+            Event::Requeue | Event::Note => after_this_stick.push(Tried {
+                event,
+                actor: row.get(2)?,
+                at,
+                note: row.get(3)?,
+            }),
+            _ => break,
+        }
     }
+    stuck.tried.reverse();
     Ok(stuck)
 }

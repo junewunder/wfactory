@@ -43,7 +43,7 @@ use crate::lander_takes::TAKES;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
-pub use crate::blocked::{Above, Blocker, StuckUnit, WaitGraph, WaitsBy, stuck_units};
+pub use crate::blocked::{Above, Blocker, StuckUnit, Tried, WaitGraph, WaitsBy, stuck_units};
 pub use crate::branch_turns::{BranchTurns, Turn, TurnAsked, TurnId};
 pub use crate::branches::{
     BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
@@ -958,6 +958,10 @@ impl<'store> Tracker<'store> {
 
     pub fn drop_unit(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, Event::Drop, note, now)
+    }
+
+    pub fn note(&mut self, id: UnitId, text: &str, now: Timestamp) -> Result<Unit, Error> {
+        self.owner(id, Event::Note, text, now)
     }
 
     fn owner(

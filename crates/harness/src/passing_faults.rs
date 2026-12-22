@@ -38,7 +38,8 @@ fn requeue_if_due(
 
 fn due(transitions: &[Transition], now: Timestamp) -> Option<String> {
     let stuck = transitions
-        .last()
+        .iter()
+        .rfind(|moved| moved.event != UnitEvent::Note)
         .filter(|last| last.to == UnitState::Stuck)?;
     let fault = passing(stuck.cause)?;
     let requeued = requeued_by_factory(transitions);
@@ -216,6 +217,18 @@ mod tests {
         assert!(!queue.requeues_at(409));
         assert!(queue.requeues_at(410));
         assert!(queue.last().note.contains("requeue 1 of 3"));
+    }
+
+    #[test]
+    fn a_note_on_a_unit_neither_stops_nor_delays_its_requeue() {
+        let queue = Queue::new();
+        queue.sticks(Cause::Network, 0);
+        queue.with(|tracker| {
+            tracker
+                .note(queue.unit, "restarted the proxy", at(9))
+                .unwrap()
+        });
+        assert!(queue.requeues_at(10));
     }
 
     #[test]

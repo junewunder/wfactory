@@ -38,6 +38,15 @@
         "title": "fix the parser",
         "why": "the grammar is ambiguous",
         "since": "2027-01-15T08:00:03Z",
+        "in_a_row": 1,
+        "tried": [
+          {
+            "event": "note",
+            "actor": "owner",
+            "at": "2027-01-15T08:00:09Z",
+            "note": "read the grammar"
+          }
+        ],
         "waiting": 2,
         "above": [
           {
@@ -55,22 +64,26 @@
         ]
       },
       {
-        "incident": 19,
+        "incident": 20,
         "cause": "network",
         "unit": 10,
         "title": "fetch the parser",
         "why": "no route to host",
         "since": "2027-01-15T08:00:09Z",
+        "in_a_row": 1,
+        "tried": [],
         "waiting": 0,
         "above": []
       },
       {
-        "incident": 19,
+        "incident": 20,
         "cause": "network",
         "unit": 11,
         "title": "fetch the lexer",
         "why": "no route to host",
         "since": "2027-01-15T08:00:09Z",
+        "in_a_row": 1,
+        "tried": [],
         "waiting": 0,
         "above": []
       }

@@ -39,6 +39,7 @@ pub enum Event {
     Stop,
     Suspend,
     Resume,
+    Note,
 }
 
 use Event as E;
@@ -52,6 +53,7 @@ impl Machine for State {
         (S::Queued, E::Claim, S::Claimed),
         (S::Queued, E::Park, S::Parked),
         (S::Queued, E::Drop, S::Dropped),
+        (S::Queued, E::Note, S::Queued),
         (S::Claimed, E::Renew, S::Claimed),
         (S::Claimed, E::Finish, S::Done),
         (S::Claimed, E::Release, S::Queued),
@@ -62,6 +64,7 @@ impl Machine for State {
         (S::Waiting, E::Resume, S::Claimed),
         (S::Waiting, E::Park, S::Parked),
         (S::Waiting, E::Drop, S::Dropped),
+        (S::Waiting, E::Note, S::Waiting),
         (S::ReadyToLand, E::Take, S::Landing),
         (S::ReadyToLand, E::Park, S::Parked),
         (S::ReadyToLand, E::Drop, S::Dropped),
@@ -75,8 +78,10 @@ impl Machine for State {
         (S::Stuck, E::Requeue, S::Queued),
         (S::Stuck, E::Park, S::Parked),
         (S::Stuck, E::Drop, S::Dropped),
+        (S::Stuck, E::Note, S::Stuck),
         (S::Parked, E::Unpark, S::Queued),
         (S::Parked, E::Drop, S::Dropped),
+        (S::Parked, E::Note, S::Parked),
     ];
 }
 
@@ -107,6 +112,22 @@ mod tests {
     use strum::IntoEnumIterator;
 
     use super::{Event, State, after_handback, after_refusal};
+    use crate::step;
+
+    #[test]
+    fn a_note_keeps_the_state_of_a_unit_at_rest_and_is_refused_on_any_other() {
+        for state in State::iter() {
+            let at_rest = matches!(
+                state,
+                State::Queued | State::Waiting | State::Stuck | State::Parked
+            );
+            assert_eq!(
+                step(state, Event::Note).ok(),
+                at_rest.then_some(state),
+                "{state}"
+            );
+        }
+    }
 
     #[test]
     fn states_and_events_parse_back_from_snake_case() {
