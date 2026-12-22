@@ -12,9 +12,11 @@ serde.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+clap.workspace = true
 os.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
+soak.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 uuid.workspace = true
 tempfile.workspace = true

@@ -3,6 +3,7 @@ mod comment_lint;
 mod docs_lint;
 mod files;
 mod machine_diagrams;
+mod machine_first;
 mod machine_list;
 mod migration_lint;
 mod program_lint;
@@ -18,6 +19,7 @@ use anyhow::{Context, bail};
 const VERBS: &[Verb] = &[
     Verb::new("check", check),
     Verb::new("machines", write_machines),
+    Verb::new("soak", soak),
 ];
 
 const STEPS: &[Step] = &[
@@ -30,6 +32,7 @@ const STEPS: &[Step] = &[
     Step::reads("store migration lint", check_migrations),
     Step::reads("docs lint", check_docs),
     Step::reads("machines diagrams", machine_diagrams::check),
+    Step::reads("machine first", machine_first::check),
     Step::reads("wf-t3 bridge test", |root| {
         check_bridge(root, &mut Command::new("python3"))
     }),
@@ -139,6 +142,22 @@ fn write_machines(root: &Path) -> anyhow::Result<()> {
     machine_list::format(root)?;
     machine_list::check(root)?;
     machine_diagrams::write(root)
+}
+
+fn soak(root: &Path) -> anyhow::Result<()> {
+    run_cargo(
+        root,
+        &["build", "--quiet", "--package", "toy", "--bins"],
+        "the toy's binaries do not build",
+    )?;
+    let mut soak = cargo(root, &["run", "--quiet", "--package", "soak", "--"]);
+    soak.args(std::env::args_os().skip(2));
+    if !start(&mut soak, CARGO_REMEDY)?.wait()?.success() {
+        bail!(
+            "the soak run could not finish, or left a unit neither done nor explained, as shown above"
+        );
+    }
+    Ok(())
 }
 
 fn workspace_root() -> anyhow::Result<PathBuf> {

@@ -3,16 +3,24 @@ use std::process::ExitCode;
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
 fn main() -> ExitCode {
-    let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from) else {
+    let mut args = std::env::args_os().skip(1);
+    let Some(dir) = args.next().map(PathBuf::from) else {
         eprintln!(
-            "usage: toy-seed <dir>: makes <dir>/origin.git and <dir>/repo with a stub and tests per toy function"
+            "usage: toy-seed <dir> [function...]: makes <dir>/origin.git and <dir>/repo with a stub and tests per toy function, or per function named"
         );
         return ExitCode::FAILURE;
     };
-    let names: Vec<&str> = toy::FUNCTIONS
-        .iter()
-        .map(|function| function.name)
+    let named: Vec<String> = args
+        .map(|name| name.to_string_lossy().into_owned())
         .collect();
+    let names: Vec<&str> = if named.is_empty() {
+        toy::FUNCTIONS
+            .iter()
+            .map(|function| function.name)
+            .collect()
+    } else {
+        named.iter().map(String::as_str).collect()
+    };
     match toy::seed(&dir, &names) {
         Ok(seeded) => {
             println!(

@@ -26,6 +26,7 @@ cost = { path = "crates/cost" }
 jobs = { path = "crates/jobs" }
 lane = { path = "crates/lane" }
 globset = "0.4.18"
+goals = { path = "crates/goals" }
 jiff = { version = "1.1.0", features = ["serde"] }
 logdb = { path = "crates/logdb" }
 machines = { path = "crates/machines" }
@@ -39,6 +40,7 @@ serde_json = { version = "1.0.157", features = ["preserve_order"] }
 serde_path_to_error = "0.1.20"
 sha2 = "0.10.9"
 signal-hook = "0.3.18"
+soak = { path = "crates/soak" }
 store = { path = "crates/store" }
 strum = { version = "0.28.0", features = ["derive"] }
 tempfile = "3.27.0"
