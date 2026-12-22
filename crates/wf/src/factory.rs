@@ -84,6 +84,7 @@ pub struct Factory {
     tools: Vec<SessionTool>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
+    owner_checks: Vec<lane::RunCheck>,
     job_targets: Vec<JobTarget>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
@@ -96,6 +97,7 @@ pub struct Factory {
     expects: BTreeMap<String, SignedDuration>,
     on_down: Option<EveryFn>,
     pause_below: u32,
+    holds_takes_while_paused: bool,
     kinds: Vec<lane::LaneKind>,
     gh: lane::Gh,
     pull_requests_every: Option<SignedDuration>,
@@ -130,6 +132,7 @@ impl Factory {
             tools: Vec::new(),
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
+            owner_checks: Vec::new(),
             job_targets: Vec::new(),
             env: Vec::new(),
             prepare: None,
@@ -142,6 +145,7 @@ impl Factory {
             expects: BTreeMap::new(),
             on_down: None,
             pause_below: lane::DEFAULT_PAUSE_BELOW,
+            holds_takes_while_paused: false,
             kinds: Vec::new(),
             gh: lane::Gh::default(),
             pull_requests_every: None,
@@ -340,6 +344,22 @@ impl Factory {
         self
     }
 
+    pub fn holds_takes_while_paused(mut self, holds: bool) -> Factory {
+        self.holds_takes_while_paused = holds;
+        self
+    }
+
+    fn held_while_paused(&self, holder: Option<&str>) -> Option<crate::owner_take::LanesPlan> {
+        let plan = self
+            .worker
+            .plan()
+            .filter(|_| self.holds_takes_while_paused)?;
+        Some(crate::owner_take::LanesPlan {
+            plan,
+            settings: self.settings(holder?, Vec::new()),
+        })
+    }
+
     pub fn news_tier(mut self, kind: tracker::NewsKind, tier: tracker::Tier) -> Factory {
         self.news_tiers.insert(kind, tier);
         self
@@ -458,6 +478,36 @@ impl Factory {
         self
     }
 
+    pub fn owner_check(mut self, check: lane::RunCheck) -> Factory {
+        self.owner_checks.push(check);
+        self
+    }
+
+    fn refused_owner_checks(&self) -> Result<(), String> {
+        for (n, check) in self.owner_checks.iter().enumerate() {
+            let name = &check.name;
+            if check.keyed.is_some() {
+                return Err(format!(
+                    "the owner's check {name:?} sets keyed, and an owner's check runs in the session's checkout, not in a tree of its own: set keyed to None in the check given to owner_check"
+                ));
+            }
+            if check.red_at_base.is_some() {
+                return Err(format!(
+                    "the owner's check {name:?} sets red_at_base, and a session with no unit has no base to compare with: set red_at_base to None in the check given to owner_check"
+                ));
+            }
+            if self.owner_checks[..n]
+                .iter()
+                .any(|earlier| earlier.name == *name)
+            {
+                return Err(format!(
+                    "two of the owner's checks are named {name:?}: rename one"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn job_target(mut self, target: JobTarget) -> Factory {
         self.job_targets.push(target);
         self
@@ -476,6 +526,13 @@ impl Factory {
     pub fn program(mut self, kind: &str, program: Program) -> Factory {
         self.programs.insert(kind, program);
         self
+    }
+
+    fn plans(&self) -> impl Iterator<Item = lane::Plan> {
+        self.worker
+            .plan()
+            .into_iter()
+            .chain(self.named_workers.values().filter_map(|w| w.plan()))
     }
 
     pub fn named_worker(
@@ -561,6 +618,10 @@ impl Factory {
                 output::error(&anyhow::anyhow!(refused));
                 return ExitCode::FAILURE;
             }
+        }
+        if let Err(refused) = self.refused_owner_checks() {
+            output::error(&anyhow::anyhow!(refused));
+            return ExitCode::FAILURE;
         }
         self.probes = self.all_probes();
         self.pull_requests_every = None;
@@ -723,6 +784,7 @@ impl Factory {
                     }
                     let seen = self.queue_seen(state_dir, now);
                     shown.with_queue(crate::status::queue(&mut store, now, &seen)?);
+                    shown.waits.with_plans(self.plans());
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
                 })
@@ -757,11 +819,7 @@ impl Factory {
                 let file = lane::usage_file().context(
                     "the usage file is under HOME, which is not set: set HOME or WF_USAGE_FILE",
                 )?;
-                let mut plans = self
-                    .worker
-                    .plan()
-                    .into_iter()
-                    .chain(self.named_workers.values().filter_map(|w| w.plan()));
+                let mut plans = self.plans();
                 let first = plans.next();
                 let now = clock();
                 let show = |plan: lane::Plan| {
@@ -1302,13 +1360,15 @@ impl Factory {
             checkout,
             self.owner_jobs.clone(),
             holder.clone().filter(|_| holds_the_lock),
-        );
+        )
+        .with_checks(self.owner_checks.clone());
         let has_programs = self.programs.kinds().next().is_some();
         let instructions = crate::mcp::owner_instructions(&crate::mcp::OwnerRules {
             factory: &self.name,
             state_dir,
             command: &command,
             jobs: &self.owner_jobs,
+            checks: &self.owner_checks,
             ground_rules: &self.ground_rules,
             takes: match (has_programs, &holder) {
                 (false, _) => crate::mcp::Takes::NoPrograms,
@@ -1318,6 +1378,7 @@ impl Factory {
             other_code,
         });
         let taking = has_programs.then(|| crate::owner_take::Taking {
+            held_while_paused: self.held_while_paused(holder.as_deref()),
             holder,
             lease: self.owner_lease,
             max_attempts: self.max_attempts,
@@ -1335,6 +1396,7 @@ impl Factory {
             instructions,
             taking,
             started: Vec::new(),
+            checks: lane::OwnerChecks::new(),
             session_lock,
         })
     }
@@ -2387,5 +2449,42 @@ mod tests {
             .find(|pair| pair[0] == "--model")
             .map(|pair| pair[1].as_str());
         assert_eq!(model, Some("opus"), "{command:?}");
+    }
+
+    #[test]
+    fn an_owners_check_that_needs_a_unit_or_a_taken_name_is_refused_with_its_fix() {
+        let plain = lane::RunCheck {
+            name: String::from("gate"),
+            command: vec![String::from("true")],
+            time_limit: jiff::SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            keyed: None,
+            red_at_base: None,
+        };
+        let keyed = lane::RunCheck {
+            keyed: lane::Keyed::reads(["src/**"]).ok(),
+            ..plain.clone()
+        };
+        let red_at_base = lane::RunCheck {
+            red_at_base: Some(lane::WhenRedAtBase::SameExit),
+            ..plain.clone()
+        };
+        let refused = |checks: Vec<lane::RunCheck>| {
+            checks
+                .into_iter()
+                .fold(Factory::new("f"), Factory::owner_check)
+                .refused_owner_checks()
+        };
+        assert_eq!(refused(vec![plain.clone()]), Ok(()));
+        for (checks, fix) in [
+            (vec![keyed], "set keyed to None"),
+            (vec![red_at_base], "set red_at_base to None"),
+            (vec![plain.clone(), plain], "rename one"),
+        ] {
+            let why = refused(checks).err().unwrap_or_default();
+            assert!(why.contains("\"gate\"") && why.contains(fix), "{why}");
+        }
     }
 }

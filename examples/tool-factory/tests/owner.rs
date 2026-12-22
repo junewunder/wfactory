@@ -268,6 +268,7 @@ fn an_owners_session_is_told_wfs_ground_rules_then_the_factorys() {
                 "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `{FACTORY} cache --help` says how."
             ),
             &format!("The factory's own commands: run `{FACTORY} --help`."),
+            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Its checks: has_notes.",
             "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs.",
             "",
             GROUND_RULES,
@@ -333,6 +334,7 @@ fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_
         "job",
         "count_lines",
         "count_words",
+        "show_file",
         "github_read",
     ];
     assert_eq!(names(&mut mcp), offered);
@@ -356,12 +358,14 @@ fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_
         };
         let (refused, text) = mcp.call(needs_a_unit, arguments);
         assert!(refused, "{needs_a_unit}: {text}");
-        assert_eq!(
-            text,
-            format!(
-                "{needs_a_unit} is for a session that holds a unit: call take with a unit's id or key first"
-            )
-        );
+        let refusal = "is for a session that holds a unit: call take with a unit's id or key first";
+        let expected = match needs_a_unit {
+            "run_check" => format!(
+                "with no unit, run_check's check is one of: has_notes. The check \"says_done\" {refusal}"
+            ),
+            _ => format!("{needs_a_unit} {refusal}"),
+        };
+        assert_eq!(text, expected);
     }
     let reply = mcp.request(
         "tools/call",
@@ -374,6 +378,57 @@ fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_
             .unwrap()
             .contains(&format!("this session's tools are {}", json!(offered))),
         "{reply}"
+    );
+}
+
+#[test]
+fn a_session_with_no_unit_gets_a_verdict_on_its_checkout_and_a_pass_stands_until_a_file_changes() {
+    let checkout = Checkout::new();
+    std::fs::write(checkout.root.join(".gitignore"), ".wf\n").unwrap();
+    let mut mcp = checkout.mcp();
+    let mut has_notes = || {
+        let (refused, text) = mcp.call("run_check", json!({"check": "has_notes"}));
+        assert!(!refused, "{text}");
+        text
+    };
+    let ids = || -> Vec<u64> {
+        let mut ids: Vec<u64> = checkout
+            .jobs()
+            .iter()
+            .map(|job| job["id"].as_u64().unwrap())
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    let first = has_notes();
+    assert!(first.starts_with("the check has_notes passed."), "{first}");
+    assert!(first.trim_end().ends_with("four five six"), "{first}");
+    let job = ids()[0];
+    assert!(
+        first.contains(&format!("Full output for job {job} is in ")),
+        "{first}"
+    );
+    let again = has_notes();
+    assert!(
+        again.contains(&format!(
+            "it already passed on exactly these files, as job {job} at "
+        )),
+        "{again}"
+    );
+    assert_eq!(ids(), [job]);
+    std::fs::write(checkout.root.join("untracked.txt"), "new\n").unwrap();
+    assert!(has_notes().starts_with("the check has_notes passed."));
+    std::fs::write(checkout.root.join("notes.txt"), "nothing\n").unwrap();
+    let failed = has_notes();
+    assert!(
+        failed.starts_with("the check has_notes failed: exit 1."),
+        "{failed}"
+    );
+    let ran = ids();
+    assert_eq!(ran.len(), 3);
+    assert!(
+        failed.contains(&format!("Full output for job {} is in ", ran[2])),
+        "{failed}"
     );
 }
 

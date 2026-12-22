@@ -109,6 +109,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
             instructions: String::new(),
             taking: None,
             started: Vec::new(),
+            checks: lane::OwnerChecks::new(),
             session_lock: None,
         })),
         state_dir: dir.join("state"),

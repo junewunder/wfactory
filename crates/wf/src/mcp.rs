@@ -6,18 +6,19 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use lane::{
     ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, GithubRead, JOB_TOOL,
-    MAX_CHECK_WAIT, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
-    RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
-    TAKE_TOOL, TOOLS_SERVER, Unanswered,
+    MAX_CHECK_WAIT, OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare,
+    READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted,
+    Submitter, TAKE_TOOL, TOOLS_SERVER, Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::{QuestionOption, Unit};
+use tracker::{Question, QuestionOption, Resolution, Tracker, Unit, UnitId};
 
 use crate::output::Render;
 use crate::owner_take::{Taking, owners_submit_tool, take_tool};
+use crate::tool_answer::Answer;
 
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const GITHUB_READ_RULE: &str = "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
@@ -69,6 +70,7 @@ pub struct OwnerSession {
     pub instructions: String,
     pub taking: Option<Taking>,
     pub started: Vec<StartedHere>,
+    pub checks: OwnerChecks,
     pub session_lock: Option<Result<lane::NameGuard, String>>,
 }
 
@@ -219,27 +221,6 @@ struct PastAnswersArgs {
 }
 
 pub const PAST_ANSWERS_SHOWN: usize = 10;
-
-pub(crate) struct Answer {
-    text: String,
-    refused: bool,
-}
-
-impl Answer {
-    pub(crate) fn ok(text: String) -> Answer {
-        Answer {
-            text,
-            refused: false,
-        }
-    }
-
-    pub(crate) fn refused(text: String) -> Answer {
-        Answer {
-            text,
-            refused: true,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
@@ -483,6 +464,15 @@ impl Server<'_> {
             return self.taking_tools(owner);
         }
         let mut tools = vec![past_answers_tool()];
+        if !owner.scope.may_run.is_empty() {
+            tools.push(run_check_tool(
+                &format!(
+                    "Run a named check on this checkout as it stands. {}",
+                    owner_checks_words(&owner.scope)
+                ),
+                Some(owner.scope.check_names()),
+            ));
+        }
         if !owner.scope.may_start.is_empty() {
             tools.push(start_job_tool(
                 format!(
@@ -510,10 +500,23 @@ impl Server<'_> {
             [] => String::new(),
             runs => format!(" This session's own jobs: {}.", listed_runs(runs)),
         };
+        let own_checks = match owner.scope.may_run.as_slice() {
+            [] => String::new(),
+            _ => format!(
+                " While this session holds no unit, it runs a check on this checkout as it stands. {}",
+                owner_checks_words(&owner.scope)
+            ),
+        };
         let mut tools = vec![
             take_tool(),
             owners_submit_tool(),
-            run_check_tool("Use the check name from the prompt after take.", None),
+            run_check_tool(
+                &format!(
+                    "{}{own_checks}",
+                    unit_checks_words("Use the check name from the prompt after take.")
+                ),
+                None,
+            ),
             json!({
                 "name": READ_INPUTS_TOOL,
                 "description": "Return every input the program gathered for the unit this session took, in one call, when its prompt names inputs to read.",
@@ -564,7 +567,7 @@ impl Server<'_> {
                 })
                 .collect();
             tools.push(run_check_tool(
-                &format!("Checks: {}.", listed.join("; ")),
+                &unit_checks_words(&format!("Checks: {}.", listed.join("; "))),
                 Some(scope.check_names()),
             ));
         }
@@ -737,6 +740,7 @@ impl Server<'_> {
             },
             Served::Owner(owner) => match name {
                 PAST_ANSWERS_TOOL => true,
+                RUN_CHECK_TOOL => !owner.scope.may_run.is_empty(),
                 START_JOB_TOOL | JOB_TOOL => !owner.scope.may_start.is_empty(),
                 _ if lane::HARNESS_TOOLS.contains(&name) => false,
                 _ => factory_tool(true),
@@ -794,7 +798,8 @@ impl Server<'_> {
             START_JOB_TOOL => self.start_job(arguments),
             JOB_TOOL => self.job(arguments),
             _ => self.factory_tool(&name, &arguments),
-        };
+        }
+        .within_limit();
         match &self.session {
             Served::Lane(scope) => tracing::info!(
                 name: "tool.called",
@@ -803,6 +808,8 @@ impl Server<'_> {
                 effect = scope.effect,
                 tool = name,
                 refused = answer.refused,
+                bytes = answer.text.len(),
+                left_out_bytes = answer.left_out_bytes,
                 "tool.called"
             ),
             Served::Owner(owner) => tracing::info!(
@@ -810,6 +817,8 @@ impl Server<'_> {
                 owner_session = owner.scope.server,
                 tool = name,
                 refused = answer.refused,
+                bytes = answer.text.len(),
+                left_out_bytes = answer.left_out_bytes,
                 "tool.called"
             ),
         }
@@ -910,27 +919,22 @@ impl Server<'_> {
     }
 
     fn run_check(&mut self, arguments: Value) -> Answer {
+        if let Served::Owner(owner) = &self.session
+            && !owner.scope.may_run.is_empty()
+        {
+            match self.hold() {
+                Ok(None) => return self.run_owner_check(arguments),
+                Ok(Some(_)) => {}
+                Err(text) => return Answer::refused(text),
+            }
+        }
         let scope = match self.unit_scope() {
             Ok(scope) => scope,
             Err(text) => return Answer::refused(format!("run_check {text}")),
         };
-        let shape = format!(
-            "run_check takes check, one of: {}; wait_seconds, from 0 to {}; and restart, true or false",
-            scope.check_names().join(", "),
-            MAX_CHECK_WAIT.as_secs()
-        );
-        let args: RunCheckArgs = match serde_json::from_value(arguments) {
-            Ok(args) => args,
-            Err(error) => return Answer::refused(format!("{shape}: {error}")),
-        };
-        let wait = match crate::owner_take::waited(args.wait_seconds, &shape) {
-            Ok(wait) => wait,
+        let ask = match run_ask(arguments, &scope.check_names()) {
+            Ok(ask) => ask,
             Err(text) => return Answer::refused(text),
-        };
-        let ask = RunAsk {
-            check: args.check,
-            wait,
-            restart: args.restart,
         };
         let mut unanswered = std::mem::take(&mut self.unanswered);
         let ran = scope.run_check(&mut self.runner(), &ask, &mut unanswered);
@@ -941,7 +945,44 @@ impl Server<'_> {
         }
     }
 
-    fn runner(&mut self) -> CheckRunner<'_> {
+    fn run_owner_check(&mut self, arguments: Value) -> Answer {
+        let Served::Owner(owner) = &mut self.session else {
+            return Answer::refused(format!("run_check {NEEDS_A_UNIT}"));
+        };
+        let scope = owner.scope.clone();
+        let takes_units = owner.taking.is_some();
+        let names = scope.check_names();
+        let ask = match run_ask(arguments, &names) {
+            Ok(ask) => ask,
+            Err(text) => return Answer::refused(text),
+        };
+        if takes_units && !names.contains(&ask.check.as_str()) {
+            return Answer::refused(format!(
+                "with no unit, run_check's check is one of: {}. The check {:?} {}",
+                names.join(", "),
+                ask.check,
+                self.no_unit_words()
+            ));
+        }
+        let mut checks = std::mem::take(&mut owner.checks);
+        let mut unanswered = std::mem::take(&mut self.unanswered);
+        let ran = scope.run_check(&mut self.runner(), &ask, &mut checks, &mut unanswered);
+        self.unanswered = unanswered;
+        if let Served::Owner(owner) = &mut self.session {
+            owner.checks = checks;
+        }
+        match ran {
+            Ok(run) => {
+                if let lane::OwnerCheckRun::Running { check, job, .. } = &run {
+                    self.remember_started(check, *job);
+                }
+                Answer::ok(run.in_words())
+            }
+            Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+
+    pub(crate) fn runner(&mut self) -> CheckRunner<'_> {
         CheckRunner {
             store: &mut self.store,
             os: self.os,
@@ -1153,12 +1194,13 @@ impl Server<'_> {
             Served::Owner(owner) => &owner.scope.checkout,
         };
         match lane::github_read(&self.gh, dir, args.kind, args.number) {
+            Ok(log) if args.kind == GithubRead::Job => Answer::log(log),
             Ok(text) => Answer::ok(text),
             Err(error) => Answer::refused(error.to_string()),
         }
     }
 
-    fn past_answers(&self, arguments: Value) -> Answer {
+    fn past_answers(&mut self, arguments: Value) -> Answer {
         let args: PastAnswersArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
             Err(error) => {
@@ -1166,6 +1208,10 @@ impl Server<'_> {
                     "past_answers takes exactly one of words or query: {error}"
                 ));
             }
+        };
+        let searching = match self.unit_held() {
+            Ok(unit) => unit,
+            Err(text) => return Answer::refused(text),
         };
         let found = match lane::past_answers(&self.store, &args.words) {
             Ok(found) => found,
@@ -1177,7 +1223,7 @@ impl Server<'_> {
                 args.words
             ));
         }
-        let shown: Vec<String> = found
+        let shown: Result<Vec<String>, String> = found
             .iter()
             .take(PAST_ANSWERS_SHOWN)
             .map(|question| {
@@ -1193,9 +1239,14 @@ impl Server<'_> {
                 if !question.detail.is_empty() {
                     text.push_str(&format!("\n  asked with: {}", question.detail));
                 }
-                text
+                text.push_str(&format!("\n  {}", self.asked_for(question, searching)?));
+                Ok(text)
             })
             .collect();
+        let shown = match shown {
+            Ok(shown) => shown,
+            Err(text) => return Answer::refused(text),
+        };
         let more = found.len().saturating_sub(PAST_ANSWERS_SHOWN);
         let mut text = shown.join("\n");
         if more > 0 {
@@ -1206,25 +1257,65 @@ impl Server<'_> {
         Answer::ok(text)
     }
 
+    fn unit_held(&mut self) -> Result<Option<UnitId>, String> {
+        let holder = match &self.session {
+            Served::Lane(scope) => return Ok(Some(scope.unit.id)),
+            Served::Owner(owner) => owner
+                .taking
+                .as_ref()
+                .and_then(|taking| taking.holder.clone()),
+        };
+        let Some(holder) = holder else {
+            return Ok(None);
+        };
+        let held = Tracker::new(&mut self.store)
+            .held_by(&holder)
+            .map_err(|error| error.to_string())?;
+        Ok(held.first().map(|claim| claim.unit.id))
+    }
+
+    fn asked_for(
+        &mut self,
+        question: &Question,
+        searching: Option<UnitId>,
+    ) -> Result<String, String> {
+        let Some(asked) = question.asked_by else {
+            return Ok(String::from("asked outside any unit"));
+        };
+        let (unit, _) = Tracker::new(&mut self.store)
+            .show(asked.unit)
+            .map_err(|error| error.to_string())?;
+        let resolved = match &question.resolution {
+            Some(Resolution::Withdrawn { .. }) => "question withdrawn for",
+            Some(Resolution::Answered { .. }) | None => "answer given to",
+        };
+        let named = format!("{} (unit {})", unit.title, unit.id);
+        Ok(match searching {
+            Some(searching) if searching == unit.id => format!("{resolved} this unit, {named}"),
+            Some(_) => format!("{resolved} another unit, {named}"),
+            None => format!("{resolved} {named}; this session holds no unit"),
+        })
+    }
+
     fn read_inputs(&mut self) -> Answer {
         let scope = match self.unit_scope() {
             Ok(scope) => scope,
             Err(text) => return Answer::refused(format!("read_inputs {text}")),
         };
-        let mut text = String::new();
+        let mut answer = Answer::ok(String::new());
         for gathered in &scope.ask.read_first {
             let relative = gathered.relative_path();
             let path = scope.workspace.join(&relative);
             match std::fs::read_to_string(&path) {
                 Ok(content) => {
-                    text.push_str(&format!("# {}\n\n{content}\n", relative.display()));
+                    answer.push_input(&relative.display().to_string(), &content, path);
                 }
                 Err(error) => {
                     return Answer::refused(format!("cannot read {}: {error}", path.display()));
                 }
             }
         }
-        Answer::ok(text)
+        answer
     }
 
     fn factory_tool(&mut self, name: &str, arguments: &Value) -> Answer {
@@ -1313,6 +1404,7 @@ pub struct OwnerRules<'a> {
     pub state_dir: &'a Path,
     pub command: &'a str,
     pub jobs: &'a [lane::Run],
+    pub checks: &'a [lane::RunCheck],
     pub ground_rules: &'a [String],
     pub takes: Takes,
     pub other_code: Option<String>,
@@ -1371,6 +1463,17 @@ pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
     ];
     if let Some(other_code) = &rules.other_code {
         lines.insert(1, other_code.clone());
+    }
+    if !rules.checks.is_empty() {
+        lines.push(format!(
+            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Its checks: {}.",
+            rules
+                .checks
+                .iter()
+                .map(|check| check.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     match rules.takes {
         Takes::NoPrograms => {}
@@ -1451,7 +1554,7 @@ fn factory_tool_json(tool: &SessionTool) -> Value {
 fn past_answers_tool() -> Value {
     json!({
         "name": PAST_ANSWERS_TOOL,
-        "description": "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note. Give the search terms as either words or query. Look here before asking the owner. The answer may already be given.",
+        "description": "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note. Give the search terms as either words or query. Look here before asking the owner. The answer may already be given. Each hit names the unit that asked and says whether it is this session's: an answer given to another unit was about that unit's work.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1469,14 +1572,43 @@ fn past_answers_tool() -> Value {
     })
 }
 
-fn run_check_tool(checks: &str, names: Option<Vec<&str>>) -> Value {
+fn run_ask(arguments: Value, names: &[&str]) -> Result<RunAsk, String> {
+    let shape = format!(
+        "run_check takes check, one of: {}; wait_seconds, from 0 to {}; and restart, true or false",
+        names.join(", "),
+        MAX_CHECK_WAIT.as_secs()
+    );
+    let args: RunCheckArgs =
+        serde_json::from_value(arguments).map_err(|error| format!("{shape}: {error}"))?;
+    Ok(RunAsk {
+        check: args.check,
+        wait: crate::owner_take::waited(args.wait_seconds, &shape)?,
+        restart: args.restart,
+    })
+}
+
+fn unit_checks_words(checks: &str) -> String {
+    format!(
+        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for this or another unit: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."
+    )
+}
+
+fn owner_checks_words(scope: &OwnerScope) -> String {
+    let runs: Vec<lane::Run> = scope.may_run.iter().map(lane::Run::from).collect();
+    format!(
+        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check passed in this session on the files as they stand, uncommitted ones included and ignored ones left out: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
+        listed_runs(&runs)
+    )
+}
+
+fn run_check_tool(description: &str, names: Option<Vec<&str>>) -> Value {
     let mut check = json!({"type": "string", "description": "Which check to run"});
     if let Some(names) = names {
         check["enum"] = json!(names);
     }
     json!({
         "name": RUN_CHECK_TOOL,
-        "description": format!("Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for this or another unit: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."),
+        "description": description,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1815,6 +1947,7 @@ mod tests {
             state_dir: Path::new("/repo/.wf"),
             command: "plain",
             jobs: &[],
+            checks: &[],
             ground_rules: &[],
             takes: super::Takes::NoPrograms,
             other_code: None,
@@ -1840,6 +1973,7 @@ mod tests {
             state_dir: Path::new("/repo/.wf"),
             command: "plain",
             jobs: &[],
+            checks: &[],
             ground_rules: &[],
             takes: super::Takes::NoPrograms,
             other_code: Some(String::from("This server is of other code.")),

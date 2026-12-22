@@ -253,6 +253,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "experiments"
+version = "0.1.0"
+dependencies = [
+ "machines",
+ "serde",
+ "strum",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -281,6 +295,20 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
+name = "follow-ups"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "wf",
+]
 
 [[package]]
 name = "futures-core"
@@ -955,6 +983,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "starter"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "wf",
+]
+
+[[package]]
 name = "store"
 version = "0.1.0"
 dependencies = [
@@ -1409,6 +1446,8 @@ name = "wfactory"
 version = "0.1.0"
 dependencies = [
  "cases",
+ "experiments",
+ "follow-ups",
  "goals",
  "jiff",
  "jobs",

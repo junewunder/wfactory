@@ -20,6 +20,7 @@ mod run_image;
 mod schedule;
 mod stack_lander;
 mod status;
+mod tool_answer;
 mod up;
 mod usage;
 
@@ -39,6 +40,7 @@ pub use crate::hand::Hand;
 pub use crate::logging::log_path;
 pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope};
 pub use crate::schedule::{CommandFn, EveryFn, PROBES_FUNCTION};
+pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
 pub use anyhow;
 pub use cache::{
     COPIED_KEY_FILE, Cache, Entry, Error as CacheError, Got, Hit, Input, InputKind, Key,
@@ -49,9 +51,9 @@ pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
     Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, Candidate, Check, Checked,
-    ClaudeCode, Codex, Cx, FailureNames, Findings, GITHUB_KEY_PREFIX, Gathered, Gh, HandedOff,
-    HoldsFn, HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed,
-    Lander, LaneKind, ListedIssues, MayChange, Measured, MergeMethod, Merges,
+    ClaudeCode, Codex, Cx, FailedAt, FailureNames, Findings, GITHUB_KEY_PREFIX, Gathered, Gh,
+    HandedOff, HoldsFn, HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps,
+    Keyed, Landed, Lander, LaneKind, ListedIssues, MayChange, Measured, MergeMethod, Merges,
     NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, Outcome, Pause, PermissionMode, Placed, Plan,
     Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran,
     Rebase, RedAtBase, Refusal, ResolveFn, Resolver, ReviewAsk, Reviewed, Run, RunCheck,

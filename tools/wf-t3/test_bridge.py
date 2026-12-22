@@ -1,6 +1,6 @@
 """Test of bridge.py against fake factories, a fake ssh and a fake systemctl. Makes no model calls and
 touches no real factory or service. Run it beside bridge.py and overseer.md, or from tools/wf-t3 in the repo."""
-import json, pathlib, shutil, subprocess, sys, tempfile, time
+import datetime, fcntl, json, pathlib, shutil, signal, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 GUIDE = HERE/'overseer.md' if (HERE/'overseer.md').exists() else HERE.parent.parent/'docs'/'overseer.md'
@@ -81,6 +81,19 @@ with tempfile.TemporaryDirectory() as tmp:
     def cursors():
         return json.loads(next(root.glob('wf-oversee-*/cursors.json')).read_text())
 
+    def wakes(*args):
+        done = subprocess.run(bridge + ['wakes', str(root), str(root/'factory'), *args], capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0 and not done.stderr, done
+        return [json.loads(line) for line in done.stdout.splitlines()]
+
+    def state(name):
+        return next(root.glob('wf-oversee-*'))/name
+
+    def given(mode, folder=root):
+        """What the fake factory answers a waiting news call with in this mode."""
+        (folder/'mode').write_text(mode)
+        return json.loads(subprocess.run([str(folder/'factory'), 'news', '--json', '--wait'], cwd=folder, check=True, capture_output=True, text=True).stdout)
+
     def wait(local, other, minutes=1, generation=None):
         (root/'mode').write_text(local)
         (root/'other'/'mode').write_text(other)
@@ -136,10 +149,70 @@ with tempfile.TemporaryDirectory() as tmp:
         assert took < 30 and out.splitlines()[-1] == 'woke: news' and 'unit 1499' in out, 'news larger than a pipe still arrives'
         assert cursors()['local'] == f'{root.name}-big'
 
+        record = wakes()
+        assert len(record) == 3 and [w['ended_by'] for w in record] == ['news', 'time', 'news'], record
+        for earlier, later in zip(record, record[1:]):
+            assert earlier['began'] <= earlier['ended'] <= later['began']
+            for name in ('local', 'other'):
+                assert later['machines'][name]['cursor_before'] == earlier['machines'][name]['cursor_after']
+        first, second, third = (w['machines'] for w in record)
+        assert first['local']['cursor_before'] == f'{root.name}-0' and third['local']['cursor_after'] == cursors()['local']
+        assert first['local']['items'] == given('wake')['items'] and third['local']['items'] == given('big')['items']
+        stuck = first['local']['items'][1]
+        assert (stuck['kind'], stuck['unit'], stuck['at']) == ('unit_stuck', 32, '2026-12-19T01:58:30.493Z')
+        assert first['other'] == dict(host='fakehost', state='stopped', cursor_before='other-0', cursor_after='other-0', items=[], new_faults=[], cleared_faults=[])
+        assert second['other']['state'] == 'news' and second['other']['items'] == []
+        assert record[2]['text'] + '\n' == out and record[2]['generation'] is None
+        assert wakes('--since', record[1]['ended']) == record[1:] and wakes('--since', '2999-01-01') == []
+        local = datetime.datetime.fromisoformat(record[2]['ended']).astimezone().replace(tzinfo=None).isoformat()
+        assert wakes('--since', local) == record[2:], 'a time without an offset is local'
+
+        kept = state('wakes.jsonl').read_bytes()
+        for folder in (root, root/'other'):
+            (folder/'mode').write_text('big')
+        command = bridge + ['wait', str(root), str(root/'factory'), '--minutes', '1']
+        with state('control.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            pair = [subprocess.Popen(command, stdout=subprocess.PIPE, text=True) for _ in range(2)]
+            for waiting in pair:
+                while (line := waiting.stdout.readline()) != 'woke: news\n':
+                    assert line, 'the wait ended without its last line'
+            time.sleep(.5)
+            assert state('wakes.jsonl').read_bytes() == kept, 'a wait records itself only under the lock'
+        for waiting in pair:
+            assert waiting.wait(timeout=60) == 0
+            waiting.stdout.close()
+        assert state('wakes.jsonl').read_bytes().startswith(kept), 'the record is only appended to'
+        assert len(wakes()) == 5
+        for both in wakes()[3:]:
+            assert both['ended_by'] == 'news' and any(len(m['items']) == 1501 for m in both['machines'].values()), 'waits that end together are both whole'
+
+        for folder in (root, root/'other'):
+            (folder/'mode').write_text('sleep')
+        asked = (root/'news-args').read_text().count('--wait')
+        waiting = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+        while (root/'news-args').read_text().count('--wait') == asked:
+            time.sleep(.05)
+        waiting.send_signal(signal.SIGTERM)
+        assert waiting.communicate(timeout=60)[0] == '' and waiting.returncode == 0
+        assert wakes()[-1]['ended_by'] == 'stopped' and wakes()[-1]['text'] == '', 'a wait stopped by a signal is recorded'
+
+        good = state('cursors.json').read_text()
+        state('cursors.json').write_text('not json')
+        out, _ = wait('quiet', 'quiet')
+        assert out.startswith('wait failed: ') and out.endswith('\nwoke: time\n'), out
+        failed = wakes()[-1]
+        assert failed['ended_by'] == 'failed' and failed['error'] in out and failed['text'] + '\n' == out, failed
+        state('cursors.json').write_text(good)
+
         before = cursors()
         out, took = wait('wake', 'wake', generation=1)
         assert out.startswith('superseded:') and took < 30, out
         assert cursors() == before, 'a superseded wait moves no cursor'
+        late = wakes()[-1]
+        assert late['ended_by'] == 'superseded' and late['generation'] == 1 and late['text'] + '\n' == out, late
+        assert {name: m['cursor_after'] for name, m in late['machines'].items()} == before
+        assert {m['state'] for m in late['machines'].values()} == {'not_asked'}
 
         low = {'key': 'low_disk', 'since': '2026-12-19T01:00:00Z', 'reason': 'Free space is below the floor.'}
         down = {'key': 'left_down:lane-2', 'since': '2026-12-19T01:10:00Z', 'reason': 'lane-2 was left down.'}
@@ -156,6 +229,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert out.splitlines()[-1] == 'woke: news', out
         assert '  wake:\n' in out and 'fault low_disk · Free space is below the floor.' in out, out
         assert out.index('other (fakehost):') < out.index('low_disk') and told() == {'local': [], 'other': ['low_disk']}, out
+        assert wakes()[-1]['ended_by'] == 'fault' and wakes()[-1]['machines']['other']['new_faults'] == [low]
         out, _ = wait('quiet', 'quiet')
         assert out.splitlines()[-1] == 'woke: time' and 'low_disk' not in out, 'a fault already told wakes nobody again: ' + out
         faults(low, down)
@@ -169,7 +243,7 @@ with tempfile.TemporaryDirectory() as tmp:
         def inside(code):
             return subprocess.run([sys.executable, '-c', module + code, str(root), str(root/'factory')], cwd=root, check=True, capture_output=True, text=True, timeout=100).stdout
 
-        inside(f'bridge.save_told({{"other": ["low_disk"]}}, {generation - 1})')
+        inside(f'bridge.keep(dict(generation={generation - 1}, ended=bridge.now(), machines={{}}), {{}}, {{"other": ["low_disk"]}})')
         assert told() == {}, 'a wait that outlives a take-over cannot mark faults told for the new overseer'
         out, _ = wait('quiet', 'quiet', generation=generation)
         assert out.splitlines()[-1] == 'woke: news' and 'low_disk' in out and 'left_down:lane-2' in out, out
@@ -197,6 +271,8 @@ with tempfile.TemporaryDirectory() as tmp:
         out, _ = wait('quiet', 'quiet')
         assert 'far (downhost):\n  unreachable: ssh: connect to host downhost' in out and out.splitlines()[-1] == 'woke: time', out
         assert 'far' not in cursors()
+        far = wakes()[-1]['machines']['far']
+        assert far['state'] == 'unreachable' and 'No route to host' in far['error'] and far['cursor_before'] is far['cursor_after'] is None, far
 
         stopped = call('stop')
         assert (root/'downs').read_text().split() == ['down'] and stopped['run'] is None

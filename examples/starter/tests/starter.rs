@@ -1,0 +1,268 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+const GROUND_RULES: &str = "Call where_work_stands before the first edit, so the work builds on what is already under way.";
+
+struct World {
+    _dir: tempfile::TempDir,
+    home: PathBuf,
+    repo: PathBuf,
+}
+
+impl World {
+    fn new() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let world = World {
+            _dir: dir,
+            home: top.join("home"),
+            repo: top.join("repo"),
+        };
+        std::fs::create_dir_all(&world.home).unwrap();
+        std::fs::create_dir_all(world.repo.join("examples/starter")).unwrap();
+        std::fs::write(world.repo.join("examples/starter/Cargo.toml"), "").unwrap();
+        world.git(&["init", "-q", "-b", "trunk"]);
+        world
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&self.repo)
+            .env("HOME", &self.home)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_starter"));
+        command
+            .args(args)
+            .current_dir(&self.repo)
+            .env("HOME", &self.home)
+            .env_remove("WF_STATE_DIR")
+            .env_remove("WF_UNIT")
+            .env_remove("WF_ATTEMPT")
+            .env_remove("WF_EFFECT")
+            .env_remove("T3CODE_THREAD_ID")
+            .env("CLAUDE_CODE_SESSION_ID", "synthetic-session");
+        command
+    }
+
+    fn starter(&self, args: &[&str]) -> String {
+        let output = self.command(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", said(&output));
+        said(&output)
+    }
+
+    fn owners_session(&self) -> OwnersSession {
+        let mut child = self
+            .command(&["mcp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut session = OwnersSession {
+            child,
+            stdin,
+            stdout,
+            next_id: 0,
+            instructions: String::new(),
+        };
+        let initialized = session.request(
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+        );
+        session.instructions = initialized["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        session.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        session
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = self.command(&["job", "sweep"]).output();
+    }
+}
+
+fn said(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+struct OwnersSession {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: i64,
+    instructions: String,
+}
+
+impl OwnersSession {
+    fn send(&mut self, message: &Value) {
+        writeln!(self.stdin, "{message}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"));
+        assert_eq!(reply["id"], id, "{reply}");
+        reply
+    }
+
+    fn call(&mut self, tool: &str, arguments: Value) -> String {
+        let reply = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn tools(&mut self) -> Vec<Value> {
+        self.request("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+}
+
+impl Drop for OwnersSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn install_and_mcp_install_set_a_repository_up_and_status_then_asks_for_neither() {
+    let world = World::new();
+    world.starter(&["install"]);
+    let shim = read(&world.home.join(".local/bin/starter"));
+    assert!(
+        shim.contains("--manifest-path \"$top/examples/starter/Cargo.toml\" --bin starter -- "),
+        "{shim}"
+    );
+    let before = world.starter(&["status"]);
+    assert!(before.contains("run `starter mcp --install`"), "{before}");
+    world.starter(&["mcp", "--install"]);
+    let file: Value = serde_json::from_str(&read(&world.repo.join(".mcp.json"))).unwrap();
+    assert_eq!(
+        file["mcpServers"]["wf"],
+        json!({"command": "sh", "args": ["examples/starter/mcp.sh"]})
+    );
+    let after = world.starter(&["status"]);
+    assert!(!after.contains("mcp --install"), "{after}");
+}
+
+#[test]
+fn an_owners_session_is_told_the_rule_and_offered_one_tool_and_one_job_but_no_take() {
+    let world = World::new();
+    let mut session = world.owners_session();
+    assert!(
+        session.instructions.ends_with(&format!("\n{GROUND_RULES}")),
+        "{}",
+        session.instructions
+    );
+    let tools = session.tools();
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "past_answers",
+            "start_job",
+            "job",
+            "where_work_stands",
+            "github_read"
+        ]
+    );
+    let start_job = tools
+        .iter()
+        .find(|tool| tool["name"] == "start_job")
+        .unwrap();
+    assert_eq!(
+        start_job["inputSchema"]["properties"]["name"]["enum"],
+        json!(["verify_objects"])
+    );
+}
+
+#[test]
+fn the_tool_answers_from_the_checkout_before_and_after_its_first_commit() {
+    let world = World::new();
+    std::fs::write(world.repo.join("draft.txt"), "draft\n").unwrap();
+    let mut session = world.owners_session();
+    let unborn = session.call("where_work_stands", json!({}));
+    assert!(
+        unborn.starts_with(&format!("This checkout, {}:\n", world.repo.display())),
+        "{unborn}"
+    );
+    assert!(unborn.contains("trunk\n"), "{unborn}");
+    assert!(unborn.contains("?? draft.txt\n"), "{unborn}");
+    world.git(&["add", "draft.txt"]);
+    world.git(&[
+        "-c",
+        "user.name=Synthetic",
+        "-c",
+        "user.email=synthetic@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "Add a draft",
+    ]);
+    world.git(&["worktree", "add", "-q", "-b", "elsewhere", "../elsewhere"]);
+    let committed = session.call("where_work_stands", json!({}));
+    assert!(!committed.contains("draft.txt"), "{committed}");
+    assert!(committed.contains("[elsewhere]"), "{committed}");
+}
+
+#[test]
+fn the_job_runs_in_the_checkout() {
+    let world = World::new();
+    std::fs::write(world.repo.join("loose.txt"), "in no commit\n").unwrap();
+    let loose = world.git(&["hash-object", "-w", "loose.txt"]);
+    let mut session = world.owners_session();
+    let started = session.call("start_job", json!({"name": "verify_objects"}));
+    let id: u64 = started
+        .split("as job ")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .unwrap_or_else(|| panic!("{started}"))
+        .parse()
+        .unwrap();
+    let ended = session.call("job", json!({"id": id, "wait_seconds": 60}));
+    assert!(
+        ended.starts_with(&format!(
+            "the job verify_objects (job {id}) succeeded (exit 0)"
+        )),
+        "{ended}"
+    );
+    assert!(ended.contains(&format!("dangling blob {loose}")), "{ended}");
+}

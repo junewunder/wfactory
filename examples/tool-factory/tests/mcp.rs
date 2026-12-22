@@ -1,11 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use wf::{Ask, ReviewAsk, Run, RunCheck, SignedDuration};
+use wf::{ANSWER_LIMIT_BYTES, Ask, ReviewAsk, Run, RunCheck, SignedDuration};
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 
@@ -85,6 +86,10 @@ impl Session {
     }
 
     fn open_step_starting(&self, seq: i64, may_start: Vec<Run>) {
+        self.open_step_of(1, seq, may_start);
+    }
+
+    fn open_step_of(&self, unit: i64, seq: i64, may_start: Vec<Run>) {
         let ask = Ask {
             prompt: String::from("Count the words."),
             time_limit: SignedDuration::from_mins(10),
@@ -115,8 +120,8 @@ impl Session {
         input["read_first"] = json!([{"name": "inputs.md", "bytes": 13}]);
         self.sql()
             .execute(
-                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, 'session', ?2, 0)",
-                rusqlite::params![seq, input.to_string()],
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, ?2, 'session', ?3, 0)",
+                rusqlite::params![unit, seq, input.to_string()],
             )
             .unwrap();
     }
@@ -155,10 +160,11 @@ impl Session {
     }
 
     fn offered(&self) -> Vec<Value> {
-        let logged = factory(
-            &self.state_dir,
-            &["--json", "log", "--name", "tools.offered"],
-        );
+        self.logged("tools.offered")
+    }
+
+    fn logged(&self, name: &str) -> Vec<Value> {
+        let logged = factory(&self.state_dir, &["--json", "log", "--name", name]);
         assert!(logged.status.success(), "{logged:?}");
         serde_json::from_slice::<Vec<Value>>(&logged.stdout)
             .unwrap()
@@ -168,10 +174,19 @@ impl Session {
     }
 
     fn mcp(&self, effect: i64) -> Mcp {
+        self.mcp_of(1, effect)
+    }
+
+    fn mcp_of(&self, unit: i64, effect: i64) -> Mcp {
+        self.mcp_with(unit, effect, &[])
+    }
+
+    fn mcp_with(&self, unit: i64, effect: i64, vars: &[(&str, &OsStr)]) -> Mcp {
         let mut child = Command::new(FACTORY)
             .arg("mcp")
+            .envs(vars.iter().copied())
             .env("WF_STATE_DIR", &self.state_dir)
-            .env("WF_UNIT", "1")
+            .env("WF_UNIT", unit.to_string())
             .env("WF_ATTEMPT", "1")
             .env("WF_EFFECT", effect.to_string())
             .stdin(Stdio::piped())
@@ -300,6 +315,7 @@ fn the_tools_listed_are_submit_the_sessions_checks_its_inputs_and_the_factorys_o
             "ask_owner",
             "count_lines",
             "count_words",
+            "show_file",
             "github_read"
         ]
     );
@@ -625,6 +641,102 @@ fn read_inputs_returns_each_gathered_file_under_its_path() {
     assert_eq!(text, "# .wf-gathered/inputs.md\n\n# the inputs\n\n");
 }
 
+fn kept_and_notice(answer: &str) -> (&str, &str) {
+    let (kept, notice) = answer.rsplit_once("\n\n").unwrap();
+    assert!(kept.len() <= ANSWER_LIMIT_BYTES, "{} bytes", kept.len());
+    (kept, notice)
+}
+
+#[test]
+fn a_factory_tools_long_answer_keeps_its_beginning_and_the_log_says_how_much_was_cut() {
+    let session = Session::new();
+    let long = format!("a{}", "é".repeat(100 * 1024));
+    std::fs::write(session.work_tree.join("long.txt"), &long).unwrap();
+    let mut mcp = session.mcp(1);
+    let (refused, whole) = mcp.call("show_file", json!({"path": "notes.txt"}));
+    assert!(!refused);
+    assert_eq!(whole, "one\ntwo\nthree\n");
+    let (refused, answer) = mcp.call("show_file", json!({"path": "long.txt"}));
+    assert!(!refused);
+    let (kept, notice) = kept_and_notice(&answer);
+    assert_eq!(kept.len(), ANSWER_LIMIT_BYTES - 1);
+    assert!(long.starts_with(kept));
+    let left_out = long.len() - kept.len();
+    assert_eq!(
+        notice,
+        format!(
+            "wf left out the last {left_out} bytes of this answer, since a tool answers with at most 32768."
+        )
+    );
+    mcp.end_session();
+    let called = session.logged("tool.called");
+    let fields = |bytes: usize| {
+        json!({
+            "unit": 1, "attempt": 1, "effect": 1,
+            "tool": "show_file", "refused": false, "bytes": bytes,
+        })
+    };
+    let mut cut = fields(answer.len());
+    cut["left_out_bytes"] = json!(left_out);
+    assert_eq!(called, [fields(whole.len()), cut]);
+}
+
+#[test]
+fn read_inputs_over_the_limit_names_the_path_of_the_input_it_cut() {
+    let session = Session::new();
+    let input = session.work_tree.join(".wf-gathered").join("inputs.md");
+    std::fs::write(&input, "x".repeat(ANSWER_LIMIT_BYTES)).unwrap();
+    let mut mcp = session.mcp(1);
+    let (refused, answer) = mcp.call("read_inputs", json!({}));
+    assert!(!refused);
+    let (kept, notice) = kept_and_notice(&answer);
+    assert!(kept.starts_with("# .wf-gathered/inputs.md\n\nxxx"));
+    assert!(
+        notice.ends_with(&format!("; read what was cut in {}.", input.display())),
+        "{notice}"
+    );
+}
+
+#[test]
+fn github_read_keeps_the_end_of_a_failed_log_and_the_beginning_of_an_issue() {
+    let session = Session::new();
+    let bin = session.state_dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let said = format!("the first line\n{}\nthe last line", "x".repeat(40_000));
+    std::fs::write(bin.join("said"), &said).unwrap();
+    os::write_program(
+        bin.join("gh"),
+        format!("#!/bin/sh\ncat '{}'\n", bin.join("said").display()),
+    )
+    .unwrap();
+    let mut path = bin.clone().into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+    let github_file = bin.join("github.json");
+    let mut mcp = session.mcp_with(
+        1,
+        1,
+        &[("PATH", &path), ("WF_GITHUB_FILE", github_file.as_os_str())],
+    );
+    let (refused, log) = mcp.call("github_read", json!({"kind": "job", "number": 7}));
+    assert!(!refused, "{log}");
+    let (kept, notice) = kept_and_notice(&log);
+    assert!(said.ends_with(kept) && kept.ends_with("the last line"));
+    let left_out = said.len() - ANSWER_LIMIT_BYTES;
+    assert!(
+        notice.starts_with(&format!("wf left out the first {left_out} bytes")),
+        "{notice}"
+    );
+    let (refused, issue) = mcp.call("github_read", json!({"kind": "issue", "number": 7}));
+    assert!(!refused, "{issue}");
+    let (kept, notice) = kept_and_notice(&issue);
+    assert!(kept.starts_with("the first line"));
+    assert!(
+        notice.starts_with(&format!("wf left out the last {left_out} bytes")),
+        "{notice}"
+    );
+}
+
 #[test]
 fn a_factory_tool_is_called_with_the_unit_and_its_work_tree() {
     let session = Session::new();
@@ -661,7 +773,7 @@ fn an_unknown_tool_or_method_and_a_line_that_is_not_json_are_protocol_errors() {
     assert_eq!(unknown["error"]["code"], -32602);
     assert!(
         unknown["error"]["message"].as_str().unwrap().contains(
-            r#"["submit","run_check","read_inputs","past_answers","ask_owner","count_lines","count_words","github_read"]"#
+            r#"["submit","run_check","read_inputs","past_answers","ask_owner","count_lines","count_words","show_file","github_read"]"#
         ),
         "{unknown}"
     );
@@ -772,7 +884,8 @@ fn a_session_finds_a_past_answer_by_a_word_in_its_note_and_asks_an_open_question
     assert!(!refused, "{text}");
     assert!(
         text.starts_with("q:1 \"Count hyphenated words as one?\": answered at ")
-            && text.ends_with(": yes: dictionaries list them as one entry"),
+            && text
+                .ends_with(": yes: dictionaries list them as one entry\n  asked outside any unit"),
         "{text}"
     );
     let (refused, by_query) = mcp.call("past_answers", json!({"query": "dictionaries"}));
@@ -834,6 +947,40 @@ fn a_session_finds_a_past_answer_by_a_word_in_its_note_and_asks_an_open_question
 }
 
 #[test]
+fn a_past_answer_names_the_unit_it_was_given_to_and_says_whether_that_unit_is_searching() {
+    let session = Session::new();
+    let owner = |args: &[&str]| {
+        let done = factory(&session.state_dir, args);
+        assert!(done.status.success(), "{done:?}");
+    };
+    owner(&["tracker", "add", "sort the words"]);
+    owner(&["tracker", "claim", "--holder", "another lane"]);
+    session.open_step_of(2, 1, Vec::new());
+    let mut asking = session.mcp_of(1, 1);
+    for question in ["Count numbers as words?", "Count symbols as words?"] {
+        let (refused, text) = asking.call("ask_owner", json!({"question": question}));
+        assert!(!refused, "{text}");
+    }
+    owner(&["tracker", "answer", "q:1", "--note", "skip them"]);
+    owner(&["tracker", "withdraw", "q:2", "--note", "moot"]);
+
+    let mut other = session.mcp_of(2, 3);
+    for (mcp, whose) in [(&mut asking, "this unit"), (&mut other, "another unit")] {
+        for (word, resolved) in [
+            ("numbers", "answer given to"),
+            ("symbols", "question withdrawn for"),
+        ] {
+            let (refused, text) = mcp.call("past_answers", json!({"words": word}));
+            assert!(!refused, "{text}");
+            assert!(
+                text.ends_with(&format!("\n  {resolved} {whose}, count the words (unit 1)")),
+                "a past answer should name the asking unit by title and say whose it is: {text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_needs_submitted_from_the_command_line_files_its_report_as_a_question() {
     let session = Session::new();
     let cli = Command::new(FACTORY)
@@ -888,7 +1035,13 @@ fn a_reviews_server_offers_a_submit_of_pass_or_fix_only() {
         .collect();
     assert_eq!(
         names,
-        ["submit", "count_lines", "count_words", "github_read"]
+        [
+            "submit",
+            "count_lines",
+            "count_words",
+            "show_file",
+            "github_read"
+        ]
     );
     assert_eq!(
         tools[0]["inputSchema"]["properties"]["outcome"]["enum"],
@@ -973,6 +1126,7 @@ fn a_session_starts_a_job_looks_in_on_it_and_submits_waits_on_it_only_if_it_star
             "job",
             "count_lines",
             "count_words",
+            "show_file",
             "github_read"
         ]
     );
