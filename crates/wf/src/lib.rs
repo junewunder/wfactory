@@ -67,7 +67,7 @@ pub use tracker::Wait as TakeWait;
 pub use tracker::{
     Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, Ensured, FACTORY_ACTOR,
     LabelFilter, LatestCheck, NewUnit, On, Outside, Parent, PayloadMisfit, QuestionId,
-    QuestionOption, QuestionRef, Reply, Tracker, Transition, Unit, UnitId,
+    QuestionOption, QuestionRef, QueueHeld, Reply, Tracker, Transition, Unit, UnitId,
 };
 pub use tracker::{EndedAttempt, Tried};
 pub use tracker::{NewsKind, Tier};

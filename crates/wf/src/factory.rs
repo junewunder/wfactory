@@ -233,6 +233,15 @@ impl Factory {
         self
     }
 
+    fn checked_queue_cap(&self) -> Result<(), String> {
+        match self.queue_cap {
+            0 => Err(String::from(
+                "the factory sets queue_cap(0), so no lane could ever claim a unit: set a cap of at least one, such as .queue_cap(1), or drop queue_cap for the default",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn checked_scopes(&self) -> Result<Option<lane::Scopes>, String> {
         match (self.scopes.is_empty(), self.scope_of) {
             (true, None) => Ok(None),
@@ -540,6 +549,10 @@ impl Factory {
     }
 
     pub fn main(mut self) -> ExitCode {
+        if let Err(refused) = self.checked_queue_cap() {
+            output::error(&anyhow::anyhow!(refused));
+            return ExitCode::FAILURE;
+        }
         lane::share_github_file(lane::github_file());
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
@@ -2102,6 +2115,24 @@ mod tests {
             assert!(why.contains("is less than 100ms"), "{why}");
         }
         assert_eq!(refused(crate::cli::MIN_ROOM_POLL), None);
+    }
+
+    #[test]
+    fn a_factory_with_a_queue_cap_of_nothing_is_refused_when_it_starts() {
+        let refused = Factory::new("f")
+            .queue_cap(0)
+            .checked_queue_cap()
+            .unwrap_err();
+        assert!(
+            refused.contains("queue_cap(0)") && refused.contains("a cap of at least one"),
+            "{refused}"
+        );
+        assert_eq!(
+            format!("{:?}", Factory::new("f").queue_cap(0).main()),
+            format!("{:?}", std::process::ExitCode::FAILURE)
+        );
+        assert_eq!(Factory::new("f").queue_cap(1).checked_queue_cap(), Ok(()));
+        assert_eq!(Factory::new("f").checked_queue_cap(), Ok(()));
     }
 
     #[test]
