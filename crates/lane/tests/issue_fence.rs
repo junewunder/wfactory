@@ -3907,3 +3907,29 @@ fn a_prioritized_issue_past_the_listing_limit_is_still_taken_first() {
         "#501 cannot be read on GitHub and keeps no other issue back"
     );
 }
+
+#[test]
+fn a_lane_waiting_out_held_issues_looks_again_once_a_queued_unit_is_prioritized() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    hand_run_pull_request(&harness, &fake, 71);
+    ready_on_github(&fake, &[71], &[], &[]);
+    prioritized(&machine, 71, 0, harness.clock.now());
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
+    let mut looks_after_a_poll = || {
+        assert!(
+            lane::work(&mut setup, &just_works(), Mode::Once)
+                .unwrap()
+                .is_empty()
+        );
+        harness.clock.advance(IDLE);
+        fake.called("issue list")
+    };
+    assert_eq!([looks_after_a_poll(), looks_after_a_poll()], [1, 1]);
+    prioritized(&machine, 71, 5, harness.clock.now());
+    assert_eq!([looks_after_a_poll(), looks_after_a_poll()], [2, 2]);
+}
