@@ -37,7 +37,7 @@ impl<'a> Rig<'a> {
     ) -> anyhow::Result<Rig<'a>> {
         let world = root.join("world");
         said_by(Command::new(&programs.toy_seed).arg(&world).args(functions))?;
-        write_worker(root, held)?;
+        scripted_worker(root, held)?;
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .context("XDG_RUNTIME_DIR is not set: run this in a systemd user session")?;
         let toy = Toy {
@@ -152,7 +152,7 @@ fn worker(root: &Path) -> PathBuf {
     root.join("worker.sh")
 }
 
-fn write_worker(root: &Path, held: &[String]) -> anyhow::Result<()> {
+pub fn scripted_worker(root: &Path, held: &[String]) -> anyhow::Result<PathBuf> {
     let solutions = root.join("solutions");
     let holds = root.join("held");
     std::fs::create_dir_all(&solutions)?;
@@ -163,8 +163,9 @@ fn write_worker(root: &Path, held: &[String]) -> anyhow::Result<()> {
     for function in held {
         std::fs::write(holds.join(function), "")?;
     }
+    let worker = worker(root);
     os::write_program(
-        worker(root),
+        &worker,
         r#"#!/bin/bash
 set -eu
 root=$(dirname "$0")
@@ -174,7 +175,7 @@ cp "$root/solutions/$name.py" "src/toy/$name.py"
 eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
 "#,
     )?;
-    Ok(())
+    Ok(worker)
 }
 
 fn said_by(command: &mut Command) -> anyhow::Result<Vec<u8>> {

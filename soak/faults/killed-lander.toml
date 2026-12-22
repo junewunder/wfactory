@@ -1,0 +1,20 @@
+fault = "A lander or the stack lander is killed while it lands"
+promises = ["only-checked-work-lands", "a-check-runs-once", "a-run-keeps-its-stack-lander", "a-crash-loses-nothing"]
+recovers = "alone"
+why = "The keeper starts it again. A lander resumes the landing from the journal, and the stack lander reads from GitHub and git what is finished and what landed."
+
+[[tests]]
+file = "crates/lane/tests/crash_sweep.rs"
+function = "a_crash_at_every_clock_read_of_a_hand_off_and_its_lander_lands_the_unit_once"
+
+[[tests]]
+file = "crates/lane/tests/scope_landers.rs"
+function = "a_lander_killed_mid_landing_asks_for_a_turn_again_when_it_starts_and_finishes"
+
+[[tests]]
+file = "crates/lane/tests/stack_lander.rs"
+function = "killed_after_any_command_and_started_again_the_lander_lands_each_pull_request_once"
+
+[[tests]]
+file = "crates/lane/tests/keeper.rs"
+function = "a_killed_stack_lander_is_started_again_and_its_seat_waits_and_is_tried_as_a_lanes_is"

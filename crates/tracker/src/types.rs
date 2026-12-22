@@ -285,12 +285,46 @@ pub struct Claim {
     pub attempt: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct QueueHeld {
+    pub open_pull_requests: u32,
+    pub lander_candidates: u32,
+}
+
+impl QueueHeld {
+    pub(crate) fn fills(self, cap: u32) -> bool {
+        self.open_pull_requests
+            .saturating_add(self.lander_candidates)
+            >= cap
+    }
+}
+
+impl Display for QueueHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pull_requests = match self.open_pull_requests {
+            0 => None,
+            1 => Some(String::from("1 open pull request")),
+            many => Some(format!("{many} open pull requests")),
+        };
+        let candidates = match self.lander_candidates {
+            0 => None,
+            1 => Some(String::from("1 candidate for the lander")),
+            many => Some(format!("{many} candidates for the lander")),
+        };
+        let held: Vec<String> = pull_requests.into_iter().chain(candidates).collect();
+        write!(f, "{}", held.join(" and "))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Wait {
     Empty,
-    QueueFull,
+    QueueFull {
+        held_by: QueueHeld,
+    },
     QueueFullOnTheOwner {
+        held_by: QueueHeld,
         on_the_owner: Vec<String>,
     },
     Blocked {
@@ -316,13 +350,15 @@ impl Display for Wait {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Wait::Empty => write!(f, "nothing queued"),
-            Wait::QueueFull => write!(
+            Wait::QueueFull { held_by } => {
+                write!(f, "the landing queue is full, held by {held_by}")
+            }
+            Wait::QueueFullOnTheOwner {
+                held_by,
+                on_the_owner,
+            } => write!(
                 f,
-                "the landing queue is full: units wait until the lander takes some"
-            ),
-            Wait::QueueFullOnTheOwner { on_the_owner } => write!(
-                f,
-                "the landing queue is full, and only the owner can empty it: {}",
+                "the landing queue is full, held by {held_by}, and only the owner can empty it: {}",
                 on_the_owner.join("; ")
             ),
             Wait::Blocked {

@@ -76,6 +76,10 @@ impl Install {
              echo \"{name}: run it inside a checkout of the factory's repo, main or a worktree: $top has no {manifest}\" >&2\n  \
              exit 1\n\
              }}\n\
+             command -v cargo >/dev/null 2>&1 || {{\n  \
+             echo \"{name}: the factory is a Rust program built where it runs, and there is no cargo on the PATH: install a Rust toolchain with rustup (https://rustup.rs), or put ~/.cargo/bin on the PATH if it is installed\" >&2\n  \
+             exit 127\n\
+             }}\n\
              export {BUILT_FROM_ENV}=\"$top\"\n\
              exec cargo run -q --release --manifest-path \"$top/{manifest}\" --bin {bin} -- \"$@\"\n"
         )
