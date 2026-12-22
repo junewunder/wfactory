@@ -76,24 +76,24 @@ fn read_unit(conn: &Connection, unit: UnitId, ends: &mut RequeueEnds) -> Result<
                         at: moved.at,
                         note: moved.note,
                     },
-                    stuck_before: stuck_for,
+                    stuck_before: stuck_for.clone(),
                     is_told: false,
                 });
             }
             Event::Escalate => {
-                stuck_for = moved.cause;
                 if let Some(latest) = &mut latest {
                     latest.is_told = true;
                     if latest.stuck_before == moved.cause {
                         ends.stuck_again.insert(
                             moved.id,
                             StuckAgain {
-                                cause: moved.cause,
+                                cause: moved.cause.clone(),
                                 requeued: latest.requeued.clone(),
                             },
                         );
                     }
                 }
+                stuck_for = moved.cause;
             }
             Event::HandOff | Event::Finish | Event::Land => {
                 if let Some(latest) = &mut latest

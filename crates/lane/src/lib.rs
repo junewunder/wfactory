@@ -474,6 +474,12 @@ impl Stop {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GaveUp {
+    outcome: Outcome,
+    cause: tracker::Cause,
+}
+
 pub struct Cx<'a> {
     store: &'a mut Store,
     os: &'a dyn Os,
@@ -495,6 +501,8 @@ pub struct Cx<'a> {
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
+    gave_up: Option<GaveUp>,
+    named_cause: Option<String>,
     sessions_used_up: Option<SessionsUsedUp>,
     started_gh: BTreeMap<jobs::JobId, Gh>,
     previewing: bool,
@@ -525,6 +533,8 @@ impl<'a> Cx<'a> {
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
+            gave_up: None,
+            named_cause: None,
             sessions_used_up: None,
             started_gh: BTreeMap::new(),
             previewing: false,
@@ -563,6 +573,8 @@ impl<'a> Cx<'a> {
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,
+            gave_up: None,
+            named_cause: None,
             sessions_used_up: None,
             started_gh: BTreeMap::new(),
             previewing: false,
@@ -591,6 +603,19 @@ impl<'a> Cx<'a> {
 
     pub fn attempt(&self) -> u32 {
         self.attempt
+    }
+
+    pub fn name_cause(&mut self, name: impl Into<String>) {
+        self.named_cause = Some(name.into());
+    }
+
+    fn give_up(&mut self, cause: tracker::Cause, why: String) -> Outcome {
+        let outcome = Outcome::Cant { why };
+        self.gave_up = Some(GaveUp {
+            outcome: outcome.clone(),
+            cause,
+        });
+        outcome
     }
 
     pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {
