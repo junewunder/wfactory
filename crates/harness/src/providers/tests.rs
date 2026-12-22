@@ -117,7 +117,8 @@ impl Factory {
         os::write_program(
             &issue_gh,
             format!(
-                "#!/bin/sh\ncase \"$3\" in */issues/40) cat '{}' ;; *) cat '{}' ;; esac\n",
+                "#!/bin/sh\ncase \"$1\" in api) exec '{}' \"$@\" ;; esac\ncase \"$3\" in */issues/40) cat '{}' ;; *) cat '{}' ;; esac\n",
+                gh.program.display(),
                 parent.display(),
                 issue.display()
             ),
@@ -606,6 +607,10 @@ fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_say
             "{body}"
         );
         assert!(!body.contains("Review 2"), "{body}");
+        assert!(
+            crate::intake::marked_by(&body).is_some(),
+            "Mark what the factory posts: {body}"
+        );
     }
 }
 

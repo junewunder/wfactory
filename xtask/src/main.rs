@@ -3,6 +3,7 @@ mod comment_lint;
 mod docs_lint;
 mod files;
 mod machine_diagrams;
+mod machine_first;
 mod machine_list;
 mod migration_lint;
 mod program_lint;
@@ -31,6 +32,7 @@ const STEPS: &[Step] = &[
     Step::reads("store migration lint", check_migrations),
     Step::reads("docs lint", check_docs),
     Step::reads("machines diagrams", machine_diagrams::check),
+    Step::reads("machine first", machine_first::check),
     Step::reads("wf-t3 bridge test", |root| {
         check_bridge(root, &mut Command::new("python3"))
     }),

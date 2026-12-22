@@ -2,16 +2,21 @@
 
 use std::time::Duration;
 
-use wf::{Gh, IssueRef, Trusted, Value, json};
+use wf::{Gh, IssueRef, Trusted, UnitId, Value, json};
 
 use super::assignment::Reason;
-use super::{Assignment, ParentAnswer};
+use super::voice::{Voice, marked, marked_by};
+use super::{ASSOCIATION_QUERY, Assignment, ParentAnswer};
 use crate::red_base::RedBase;
 
 const GH_PRINTS_THE_ASKED_FIELDS: &str = r#"#!/bin/sh
 set -e
 cd "$(dirname "$0")"
 echo "$*" >> calls
+if [ "$1" = api ]; then
+    [ "$*" = "api graphql -f $(cat association-query) -f id=I_42" ]
+    exec cat association
+fi
 case "$3" in
 https://github.test/*)
     at="${3#https://github.test/}"
@@ -131,6 +136,13 @@ fn without_new_fields(mut record: Value) -> Value {
         .as_object_mut()
         .unwrap()
         .remove("reasonForRequestNotWorkToDo");
+    assert!(
+        record
+            .as_object_mut()
+            .unwrap()
+            .remove("bodyVoice")
+            .is_some()
+    );
     for field in ["commentsLeftOut", "linkedIssuesLeftOut"] {
         assert_eq!(
             record.as_object_mut().unwrap().remove(field),
@@ -139,15 +151,29 @@ fn without_new_fields(mut record: Value) -> Value {
     }
     for comment in record["comments"].as_array_mut().unwrap() {
         let comment = comment.as_object_mut().unwrap();
-        for field in ["association", "createdAt", "edited"] {
+        for field in ["association", "createdAt", "edited", "voice"] {
             assert!(comment.remove(field).is_some(), "{field} is not gathered");
         }
     }
     record
 }
 
+fn associated(association: &str) -> String {
+    json!({"data": {"node": {"authorAssociation": association}}}).to_string()
+}
+
+fn from_raw_by(answer: &Value, association: &str) -> Result<Assignment, String> {
+    Assignment::from_raw(
+        &answer.to_string(),
+        42,
+        |_| Ok(ParentAnswer::Answered(parent_answer().to_string())),
+        |_| Ok(Trusted::everything()),
+        |_| Ok(associated(association)),
+    )
+}
+
 fn from_raw(answer: &Value) -> Result<Assignment, String> {
-    from_text(&answer.to_string())
+    from_raw_by(answer, "OWNER")
 }
 
 fn from_text(answer: &str) -> Result<Assignment, String> {
@@ -155,7 +181,13 @@ fn from_text(answer: &str) -> Result<Assignment, String> {
 }
 
 fn with_parent(answer: &str, parent: ParentAnswer) -> Result<Assignment, String> {
-    Assignment::from_raw(answer, 42, |_| Ok(parent), |_| Ok(Trusted::everything()))
+    Assignment::from_raw(
+        answer,
+        42,
+        |_| Ok(parent),
+        |_| Ok(Trusted::everything()),
+        |_| Ok(associated("OWNER")),
+    )
 }
 
 struct FakeGh {
@@ -178,6 +210,8 @@ impl FakeGh {
             ..Gh::default()
         };
         let fake = FakeGh { dir, gh };
+        fake.writes(".", "association-query", ASSOCIATION_QUERY);
+        fake.writes(".", "association", &associated("NONE"));
         fake.holds("fork/repo/42", issue);
         fake
     }
@@ -236,13 +270,17 @@ fn a_sub_issue_is_gathered_with_its_parents_words_unchanged_as_the_reason() {
 }
 
 #[test]
-fn an_issue_with_no_parent_is_gathered_as_before_with_one_call() {
+fn an_issue_with_no_parent_is_gathered_as_before_with_no_call_for_a_parent() {
     let mut issue = raw_answer(&[]);
     issue["parent"] = Value::Null;
     let fake = FakeGh::new(&issue);
     let gathered = fake.gathers().unwrap();
     assert!(!gathered.contains("reasonForRequest"), "{gathered}");
-    assert_eq!(fake.calls(), 1);
+    assert_eq!(
+        fake.calls(),
+        2,
+        "Ask only for the issue and its author's association"
+    );
 }
 
 #[test]
@@ -295,8 +333,13 @@ fn refusal(answer: &Value) -> String {
 fn gathered_when_gh_prints(answer: &str) -> Result<String, String> {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("answer"), answer).unwrap();
+    std::fs::write(dir.path().join("association"), associated("OWNER")).unwrap();
     let program = dir.path().join("fake-gh");
-    os::write_program(&program, "#!/bin/sh\ncat \"$(dirname \"$0\")/answer\"\n").unwrap();
+    os::write_program(
+        &program,
+        "#!/bin/sh\ncase \"$1\" in api) answer=association ;; *) answer=answer ;; esac\ncat \"$(dirname \"$0\")/$answer\"\n",
+    )
+    .unwrap();
     let gh = Gh {
         program,
         ..Gh::default()
@@ -389,6 +432,7 @@ fn the_claimed_issue_is_gathered_with_who_wrote_each_comment_and_when() {
     let gathered = fake.gathers().unwrap();
 
     let read = Assignment::from_gathered(&gathered).unwrap();
+    assert_eq!(read.body_voice, Some(Voice::SomeoneElse));
     let comments: Vec<_> = read
         .comments
         .iter()
@@ -436,10 +480,12 @@ fn a_file_gathered_before_associations_were_kept_reads_with_them_unknown() {
         .collect();
     assert_eq!(authors, ["stranger", "keeper"]);
     assert_eq!(read.red_base, RedBase::Strict);
+    assert_eq!(read.body_voice, None);
     for comment in &read.comments {
         assert_eq!(comment.association, None);
         assert_eq!(comment.created_at, None);
         assert_eq!(comment.edited, None);
+        assert_eq!(comment.voice, None);
     }
     let again = Assignment::from_gathered(&read.to_json().unwrap()).unwrap();
     assert_eq!(again, read);
@@ -508,4 +554,106 @@ fn a_comment_whose_author_is_gone_is_kept_when_the_factory_reads_everyone() {
     let shaped = from_raw(&answer).unwrap();
     assert_eq!(shaped.comments[0].author, None);
     assert_eq!(shaped.comments[0].body, "Say goodbye instead.");
+}
+
+#[test]
+fn a_marked_comment_under_the_owners_login_is_the_factorys_and_the_owners_own_is_not() {
+    let mut answer = raw_answer(&[]);
+    let mut report = answer["comments"][1].clone();
+    report["body"] = json!(marked("Rename the greeting next.", UnitId(7)));
+    answer["comments"].as_array_mut().unwrap().push(report);
+    let shaped = from_raw(&answer).unwrap();
+    let heard: Vec<_> = shaped
+        .comments
+        .iter()
+        .map(|comment| {
+            (
+                comment.author.as_deref().unwrap(),
+                comment.association.as_deref().unwrap(),
+                comment.voice.unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        heard,
+        [
+            ("stranger", "NONE", Voice::SomeoneElse),
+            ("keeper", "OWNER", Voice::Owner),
+            ("keeper", "OWNER", Voice::Factory),
+        ],
+        "Look for the mark before the association: the factory writes under the owner's login"
+    );
+    for (comment, raw) in shaped
+        .comments
+        .iter()
+        .zip(answer["comments"].as_array().unwrap())
+    {
+        assert_eq!(json!(comment.body), raw["body"], "Gather text as it stands");
+    }
+    let written: Value = serde_json::from_str(&shaped.to_json().unwrap()).unwrap();
+    assert_eq!(written["bodyVoice"], "owner");
+    assert_eq!(written["comments"][0]["voice"], "someoneElse");
+    assert_eq!(written["comments"][2]["voice"], "factory");
+}
+
+#[test]
+fn an_issue_body_gets_its_voice_by_the_rule_a_comment_does() {
+    let plain = "Greet the reader.";
+    let by_unit = marked(plain, UnitId(7));
+    for (body, association, voice) in [
+        (plain, "OWNER", Voice::Owner),
+        (plain, "NONE", Voice::SomeoneElse),
+        (plain, "MEMBER", Voice::SomeoneElse),
+        (&by_unit, "OWNER", Voice::Factory),
+        (&by_unit, "NONE", Voice::Factory),
+    ] {
+        let mut answer = raw_answer(&[]);
+        answer["body"] = json!(body);
+        answer["comments"][0]["body"] = json!(body);
+        answer["comments"][0]["authorAssociation"] = json!(association);
+        let shaped = from_raw_by(&answer, association).unwrap();
+        assert_eq!(shaped.body_voice, Some(voice), "{association}: {body}");
+        assert_eq!(shaped.comments[0].voice, Some(voice));
+        assert_eq!(shaped.body, body, "Gather text as it stands");
+    }
+}
+
+#[test]
+fn an_issue_whose_authors_association_is_unknown_is_refused() {
+    for answer in ["", r#"{"data":{"node":null}}"#, r#"{"data":{"node":{}}}"#] {
+        let why = Assignment::from_raw(
+            &raw_answer(&[]).to_string(),
+            42,
+            |_| Ok(ParentAnswer::Answered(parent_answer().to_string())),
+            |_| Ok(Trusted::everything()),
+            |_| Ok(answer.to_owned()),
+        )
+        .unwrap_err();
+        assert!(why.contains("author is associated"), "{answer}: {why}");
+    }
+}
+
+#[test]
+fn the_mark_is_found_on_a_line_of_its_own_and_nowhere_else() {
+    let text = marked("Renamed the greeting.", UnitId(7));
+    let mark = text.lines().next().unwrap();
+    assert!(mark.starts_with("<!--") && mark.ends_with("-->"));
+    for carries in [
+        text.clone(),
+        text.replace('\n', "\r\n"),
+        format!("{text}\n\nCloses o/r#42"),
+        format!("Moved by hand.\n\n{text}"),
+    ] {
+        assert_eq!(marked_by(&carries), Some(UnitId(7)), "{carries}");
+    }
+    for lacks in [
+        String::new(),
+        String::from("wfactory unit 7 wrote this"),
+        String::from("<!-- a note -->"),
+        format!("> {mark}"),
+        format!("The factory writes `{mark}` first."),
+        mark.replace('7', "seven"),
+    ] {
+        assert_eq!(marked_by(&lacks), None, "{lacks}");
+    }
 }
