@@ -369,3 +369,7 @@ A lane claims a requeued unit within seconds whether or not the fault has passed
 ### A session's server may run an older build than the checkout
 
 A client waits about 30 seconds for its MCP server, and building the factory after a merge takes longer, so most sessions got no tools. A server a few commits behind can do nearly everything the current one can, and it says in its instructions that its code differs, so the session can judge. The checkout's own release build comes first, however old, so that building it is always the way to current tools: cargo leaves the file time of an up-to-date build alone, so picking the newest file would pass it over. A build older than the state's schema cannot open it, so the launcher tries each before it starts one.
+
+### News up to a time reads the same queries over the store as it stood
+
+`news --upto` lays views under the names of the tables, each with only what was there at that time, over a connection of its own. The queries of `news` then run unchanged. Passing the time into each query instead would give two sets of conditions to keep alike, and a query added later would read the present unnoticed. A need keeps no time, so what waits on what is read from the needs there are now, and the reading says so.

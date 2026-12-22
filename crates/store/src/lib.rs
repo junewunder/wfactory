@@ -200,7 +200,12 @@ impl Store {
             .sql()?
             .path()
             .ok_or_else(|| rusqlite::Error::InvalidPath(self.state_dir.clone()))?;
-        open_read_only(Path::new(path))
+        let conn = open_read_only(Path::new(path))?;
+        conn.execute_batch(schema::RUNNING_BUILD)?;
+        if let Some(build) = told_build(&self.conn)? {
+            conn.execute("INSERT INTO temp.running_build (hex) VALUES (?1)", [build])?;
+        }
+        Ok(conn)
     }
 
     pub fn change(&mut self) -> Result<Change<'_>, Error> {

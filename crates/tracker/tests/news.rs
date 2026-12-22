@@ -7,7 +7,8 @@ use store::Store;
 use tracker::{
     Above, Acting, BeforeAttempt, Blocker, Cause, Claim, Cursor, Error, HandOff, LanderTakes,
     NewQuestion, NewUnit, NewsKind, OWNER_ACTOR, On, QuestionRef, Runs, Stands, StuckUnit, Tier,
-    Tracker, Tried, UnitId, Up, WaitGraph, WaitInput, WaitsBy, before_attempt, news, stuck_units,
+    Tracker, Tried, UnitId, Up, WaitGraph, WaitInput, WaitsBy, before_attempt, news, news_up_to,
+    stuck_units,
 };
 use uuid::Uuid;
 
@@ -1619,4 +1620,350 @@ fn what_became_of_each_requeue_reads_the_same_wherever_the_window_is_split() {
             .collect();
         assert_eq!([earlier, later].concat(), whole, "split at {second}");
     }
+}
+
+const LATER: i64 = 10_000;
+
+fn up_to(store: &Store, after: Cursor, second: i64) -> tracker::News {
+    news_up_to(store, after, at(second), at(LATER), USAGE).unwrap()
+}
+
+fn told(items: &[tracker::NewsItem]) -> Vec<(NewsKind, &str)> {
+    items
+        .iter()
+        .map(|item| (item.kind, item.says.as_str()))
+        .collect()
+}
+
+fn gate_base_fails(store: &mut Store, unit: UnitId, base: &str, second: i64) {
+    ended_effect(
+        store,
+        unit,
+        1,
+        tracker::GATE_BASE_STEP,
+        &json!({ "check": "tests" }).to_string(),
+        &json!({ "base": base, "known": { "verdict": "fail" } }).to_string(),
+        second,
+    );
+}
+
+fn tests_pass(store: &mut Store, unit: UnitId, commit: &str, second: i64) {
+    ended_effect(
+        store,
+        unit,
+        1,
+        "check",
+        &json!({ "name": "tests", "commit": commit }).to_string(),
+        &json!({ "check": "tests", "verdict": "pass" }).to_string(),
+        second,
+    );
+}
+
+fn answer(store: &mut Store, name: &str, second: i64) {
+    Tracker::new(store)
+        .answer(
+            &QuestionRef::Name(name.to_owned()),
+            None,
+            "the staging one",
+            at(second),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_question_answered_later_is_in_the_news_up_to_a_time_before_its_answer() {
+    let db = Db::new();
+    let mut store = db.store();
+    ask(
+        &mut Tracker::new(&mut store),
+        "deploy-key",
+        "Which deploy key?",
+        10,
+    );
+    answer(&mut store, "deploy-key", 30);
+    let asked = [(
+        NewsKind::QuestionAsked,
+        "q:deploy-key \"Which deploy key?\" is asked, and 0 units wait on it",
+    )];
+    assert_eq!(told(&up_to(&store, Cursor::START, 10).items), []);
+    assert_eq!(told(&up_to(&store, Cursor::START, 20).items), asked);
+    assert_eq!(told(&up_to(&store, Cursor::START, 30).items), asked);
+    assert_eq!(told(&up_to(&store, Cursor::START, 31).items), []);
+    assert_eq!(kinds(&store, Cursor::START, LATER), []);
+}
+
+#[test]
+fn a_red_base_mended_later_is_broken_up_to_a_time_before_the_mend() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = add(&mut tracker, "meet a red base", &[], 1);
+    claim(&mut tracker, 1);
+    gate_base_fails(&mut store, id, "b1", 10);
+    tests_pass(&mut store, id, "b2", 30);
+    let broken = |news: tracker::News| -> Vec<Option<String>> {
+        news.items
+            .into_iter()
+            .filter(|item| item.kind == NewsKind::BranchBroken)
+            .map(|item| item.commit)
+            .collect()
+    };
+    assert_eq!(
+        broken(up_to(&store, Cursor::START, 20)),
+        [Some(String::from("b1"))]
+    );
+    assert_eq!(broken(up_to(&store, Cursor::START, 40)), []);
+}
+
+type Step = fn(&mut Store, i64);
+
+const A_RUN: [Step; 18] = [
+    |store, second| {
+        let up = Up {
+            lanes: Some(2),
+            ..Up::default()
+        };
+        Runs::new(store).up(&up, at(second)).unwrap();
+    },
+    |store, second| {
+        let mut tracker = Tracker::new(store);
+        let key = ask(&mut tracker, "deploy-key", "Which deploy key?", second);
+        add(&mut tracker, "deploy staging", &[key], second);
+    },
+    |store, second| {
+        let mut tracker = Tracker::new(store);
+        add(&mut tracker, "rename the module", &[], second);
+        claim(&mut tracker, second);
+    },
+    |store, second| gate_base_fails(store, UnitId(2), "b1", second),
+    |store, second| {
+        Tracker::new(store)
+            .escalate(UnitId(2), 1, "the grammar is ambiguous", at(second))
+            .unwrap();
+    },
+    |store, second| {
+        Tracker::new(store)
+            .requeue(UnitId(2), "use the new grammar", at(second))
+            .unwrap();
+    },
+    |store, second| {
+        let mut tracker = Tracker::new(store);
+        let on = ask(&mut tracker, "which-name", "Which name?", second);
+        let claimed = claim(&mut tracker, second);
+        wait_in_session(store, &claimed, vec![on], second);
+    },
+    |store, second| answer(store, "which-name", second),
+    |store, second| {
+        let resumed = Tracker::new(store)
+            .resume("lane-1", TTL, at(second))
+            .unwrap();
+        assert!(
+            matches!(resumed, tracker::Resume::Resumed(_)),
+            "{resumed:?}"
+        );
+        store
+            .sql()
+            .unwrap()
+            .execute(
+                "UPDATE effect SET result = '{}', ended_at = ?1 WHERE kind = 'wait'",
+                [at(second).as_millisecond()],
+            )
+            .unwrap();
+        Tracker::new(store)
+            .finish(UnitId(2), 2, "renamed", at(second))
+            .unwrap();
+    },
+    |store, second| tests_pass(store, UnitId(2), "b2", second),
+    |store, second| {
+        handed(&mut Tracker::new(store), "wait out the break", second);
+    },
+    |store, second| {
+        let taken = Tracker::new(store)
+            .take(at(second), None, &LanderTakes::Every)
+            .unwrap()
+            .unwrap();
+        rebased_onto(store, taken.unit.id, 1, "t1", second);
+        Tracker::new(store)
+            .put_back_on_broken_base(
+                taken.unit.id,
+                taken.candidate.id,
+                "t1",
+                "broken at t1",
+                at(second),
+            )
+            .unwrap();
+    },
+    |store, second| {
+        let run = Runs::new(store).open_run().unwrap().unwrap().id;
+        Runs::new(store)
+            .leave_down(run, 1, "it died twice", || at(second))
+            .unwrap();
+    },
+    |store, second| answer(store, "deploy-key", second),
+    |store, second| {
+        let mut tracker = Tracker::new(store);
+        let claimed = claim(&mut tracker, second);
+        tracker
+            .release(claimed.unit.id, claimed.attempt, "not now", at(second))
+            .unwrap();
+    },
+    |store, second| {
+        let mut tracker = Tracker::new(store);
+        let taken = tracker
+            .take(at(second), Some("t2"), &LanderTakes::Every)
+            .unwrap()
+            .unwrap();
+        tracker
+            .land(taken.unit.id, taken.candidate.id, "t3", at(second))
+            .unwrap();
+    },
+    |store, second| {
+        Tracker::new(store)
+            .drop_unit(UnitId(1), "not needed", at(second))
+            .unwrap();
+    },
+    |store, second| {
+        let down = Runs::new(store).down(true, at(second)).unwrap();
+        assert!(Runs::new(store).close(&down, || at(second)).unwrap());
+    },
+];
+
+fn live_a_run(store: &mut Store) -> Vec<(i64, Vec<tracker::NewsItem>)> {
+    (0..)
+        .map(|step| step * 10)
+        .zip(A_RUN)
+        .map(|(second, step)| {
+            step(store, second);
+            let read = news(store.sql().unwrap(), Cursor::START, at(second + 9), USAGE).unwrap();
+            (second + 4, read.items)
+        })
+        .collect()
+}
+
+#[test]
+fn news_up_to_each_moment_of_a_finished_run_is_what_a_reader_was_given_then() {
+    let db = Db::new();
+    let mut store = db.store();
+    let lived = live_a_run(&mut store);
+    let every: std::collections::BTreeSet<NewsKind> = lived
+        .iter()
+        .flat_map(|(_, items)| items.iter().map(|item| item.kind))
+        .collect();
+    for kind in [
+        NewsKind::QuestionAsked,
+        NewsKind::UnitStuck,
+        NewsKind::BranchBroken,
+        NewsKind::LaneLeftDown,
+        NewsKind::RunEnded,
+        NewsKind::AllWaitOnTheOwner,
+        NewsKind::Landed,
+        NewsKind::BranchMended,
+        NewsKind::RequeueWorked,
+    ] {
+        assert!(every.contains(&kind), "the run never told {kind}");
+    }
+    for (second, items) in lived {
+        assert_eq!(
+            up_to(&store, Cursor::START, second).items,
+            items,
+            "up to second {second}"
+        );
+    }
+}
+
+#[test]
+fn reading_up_to_one_time_and_on_to_a_later_one_gives_the_items_of_one_reading() {
+    let db = Db::new();
+    let mut store = db.store();
+    let moments: Vec<i64> = live_a_run(&mut store)
+        .into_iter()
+        .map(|(second, _)| second)
+        .collect();
+    let later = *moments.last().unwrap();
+    let whole = up_to(&store, Cursor::START, later);
+    let had_ended_by_the_later = |item: &tracker::NewsItem| {
+        item.kind == NewsKind::AllWaitOnTheOwner
+            || item.kind == NewsKind::QuestionAsked
+            || item.commit.as_deref() == Some("b1")
+    };
+    for between in moments {
+        let first = up_to(&store, Cursor::START, between);
+        let rest = up_to(&store, first.cursor, later);
+        let mut joined = first.items;
+        joined.retain(|item| !had_ended_by_the_later(item));
+        joined.extend(rest.items);
+        assert_eq!(joined, whole.items, "split at second {between}");
+        assert_eq!(rest.cursor, whole.cursor);
+    }
+}
+
+#[test]
+fn a_question_and_a_break_that_still_stand_are_told_once_across_two_readings() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = add(&mut tracker, "meet a red base", &[], 1);
+    claim(&mut tracker, 1);
+    ask(&mut tracker, "first", "First?", 10);
+    gate_base_fails(&mut store, id, "b1", 11);
+    ask(&mut Tracker::new(&mut store), "second", "Second?", 30);
+    answer(&mut store, "first", 50);
+    answer(&mut store, "second", 51);
+    tests_pass(&mut store, id, "b2", 52);
+    let whole = up_to(&store, Cursor::START, 40);
+    assert_eq!(whole.items.len(), 3, "{:?}", whole.items);
+    let first = up_to(&store, Cursor::START, 20);
+    let rest = up_to(&store, first.cursor, 40);
+    assert_eq!([first.items, rest.items].concat(), whole.items);
+    assert_eq!(rest.cursor, whole.cursor);
+}
+
+#[test]
+fn a_lane_brought_back_by_a_later_up_is_listed_as_not_as_of_then() {
+    let db = Db::new();
+    let mut store = db.store();
+    let up = Up {
+        lanes: Some(2),
+        ..Up::default()
+    };
+    let run = Runs::new(&mut store).up(&up, at(0)).unwrap().run.id;
+    Runs::new(&mut store)
+        .leave_down(run, 1, "it died twice", || at(10))
+        .unwrap();
+    let kept = [tracker::NotAsOf::UnitsWaiting];
+    assert_eq!(up_to(&store, Cursor::START, 20).not_as_of, kept);
+    Runs::new(&mut store).up(&up, at(30)).unwrap();
+    let read = up_to(&store, Cursor::START, 20);
+    assert_eq!(read.items, []);
+    assert_eq!(
+        read.not_as_of,
+        [
+            tracker::NotAsOf::LaneLeftDown {
+                run,
+                lane: String::from("lane-1"),
+                at: at(10),
+                why: String::from("it died twice"),
+            },
+            tracker::NotAsOf::UnitsWaiting,
+        ]
+    );
+    assert_eq!(up_to(&store, Cursor::START, 10).not_as_of, kept);
+    assert_eq!(up_to(&store, read.cursor, 40).not_as_of, kept);
+}
+
+#[test]
+fn news_up_to_a_time_not_yet_settled_is_refused_and_leaves_the_plain_news_alone() {
+    let db = Db::new();
+    let mut store = db.store();
+    ask(&mut Tracker::new(&mut store), "which", "Which way?", 1);
+    let error = news_up_to(&store, Cursor::START, at(16), at(20), USAGE).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("give a time at least 5 seconds before now"),
+        "{error}"
+    );
+    answer(&mut store, "which", 8);
+    assert_eq!(up_to(&store, Cursor::START, 5).items.len(), 1);
+    assert_eq!(kinds(&store, Cursor::START, 20), []);
 }

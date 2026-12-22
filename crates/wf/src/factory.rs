@@ -731,6 +731,19 @@ impl Factory {
                     std::fs::create_dir_all(state_dir)?;
                     let now = clock();
                     let mut store = open_store(state_dir, now)?;
+                    if let Some(upto) = args.upto {
+                        let upto = upto
+                            .at(now, &jiff::tz::TimeZone::system())
+                            .map_err(anyhow::Error::msg)?;
+                        out.show(&crate::status::read_news_up_to(
+                            &store,
+                            args.after,
+                            upto,
+                            now,
+                            &self.news_tiers,
+                        )?)?;
+                        return Ok(ExitCode::SUCCESS);
+                    }
                     let after = match args.after {
                         Some(after) => after,
                         None => match tracker::Runs::new(&mut store).open_run()? {

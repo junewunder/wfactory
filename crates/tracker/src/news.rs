@@ -7,7 +7,9 @@ use machines::Machine;
 use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, Serializer};
+use store::Store;
 
+use crate::as_of::as_of;
 use crate::blocked::{Blocker, WaitGraph};
 use crate::incidents::{Incident, IncidentUnit, incidents};
 use crate::lane_waits::pauses_started;
@@ -265,6 +267,33 @@ pub struct News {
     pub after: Cursor,
     pub cursor: Cursor,
     pub items: Vec<NewsItem>,
+    pub not_as_of: Vec<NotAsOf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "what", rename_all = "snake_case")]
+pub enum NotAsOf {
+    LaneLeftDown {
+        run: RunId,
+        lane: String,
+        at: Timestamp,
+        why: String,
+    },
+    UnitsWaiting,
+}
+
+impl Display for NotAsOf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotAsOf::LaneLeftDown { run, lane, at, why } => write!(
+                f,
+                "{lane} of run {run} was left down at {at} and brought back since, so it is not among the news: {why}"
+            ),
+            NotAsOf::UnitsWaiting => f.write_str(
+                "how many units wait on a blocker is counted from what units need now, since a need keeps no time",
+            ),
+        }
+    }
 }
 
 fn time(table: &'static str, column: &'static str, ms: i64) -> Result<Timestamp, Error> {
@@ -506,7 +535,92 @@ pub fn news(
     now: Timestamp,
     usage_limit_ended: &str,
 ) -> Result<News, Error> {
-    let cursor = Cursor::now(conn, after, now)?;
+    read(
+        conn,
+        after,
+        Cursor::now(conn, after, now)?,
+        now,
+        usage_limit_ended,
+    )
+}
+
+pub fn news_up_to(
+    store: &Store,
+    after: Cursor,
+    upto: Timestamp,
+    now: Timestamp,
+    usage_limit_ended: &str,
+) -> Result<News, Error> {
+    if now.duration_since(upto) < SETTLED_AFTER {
+        return Err(Error::NewsNotSettled { at: upto, now });
+    }
+    let (conn, last) = as_of(store, upto)?;
+    let cursor = Cursor {
+        transition: last.transition.max(after.transition),
+        question: last.question.max(after.question),
+        at: last.at.max(after.at),
+    };
+    let mut news = read(&conn, after, cursor, upto, usage_limit_ended)?;
+    news.not_as_of = lanes_brought_back(&conn, after, cursor)?;
+    news.not_as_of.push(NotAsOf::UnitsWaiting);
+    Ok(news)
+}
+
+fn lanes_brought_back(
+    conn: &Connection,
+    after: Cursor,
+    cursor: Cursor,
+) -> Result<Vec<NotAsOf>, Error> {
+    use machines::seat::{Event, State};
+    let rows: Vec<(i64, u32, i64, String, Option<String>)> = conn
+        .prepare(
+            "SELECT json_extract(downed.detail, '$.run') AS run, downed.subject, downed.at, downed.note,
+               (SELECT scope FROM scope_seat WHERE seat = downed.subject)
+             FROM main.transition AS downed
+             WHERE downed.machine = ?1 AND downed.event IN (?2, ?3) AND downed.at > ?4 AND downed.at <= ?5
+               AND NOT EXISTS (SELECT 1 FROM lane_left_down AS kept
+                 WHERE kept.run = json_extract(downed.detail, '$.run') AND kept.lane = downed.subject
+                   AND kept.at = downed.at)
+             ORDER BY downed.at, downed.id",
+        )?
+        .query_map(
+            params![
+                State::NAME,
+                Event::DiedFast.to_string(),
+                Event::BuildUnread.to_string(),
+                after.at,
+                cursor.at
+            ],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?
+        .collect::<Result<_, _>>()?;
+    rows.into_iter()
+        .map(|(run, seat, at, why, scope)| {
+            Ok(NotAsOf::LaneLeftDown {
+                run: RunId(run),
+                lane: seat_name(seat, scope.as_deref()),
+                at: time("transition", "at", at)?,
+                why,
+            })
+        })
+        .collect()
+}
+
+fn read(
+    conn: &Connection,
+    after: Cursor,
+    cursor: Cursor,
+    now: Timestamp,
+    usage_limit_ended: &str,
+) -> Result<News, Error> {
     let window = |id: i64| id > after.transition && id <= cursor.transition;
     let mut items = Vec::new();
     let graph = WaitGraph::read(conn)?;
@@ -735,6 +849,7 @@ pub fn news(
         after,
         cursor,
         items,
+        not_as_of: Vec::new(),
     })
 }
 
@@ -1045,6 +1160,18 @@ pub fn last_run_start(conn: &Connection) -> Result<Option<Timestamp>, Error> {
     conn.query_row(
         "SELECT started_at FROM run ORDER BY id DESC LIMIT 1",
         [],
+        |row| row.get::<_, i64>(0),
+    )
+    .optional()?
+    .map(|at| time("run", "started_at", at))
+    .transpose()
+}
+
+pub fn run_start_as_of(conn: &Connection, at: Timestamp) -> Result<Option<Timestamp>, Error> {
+    conn.query_row(
+        "SELECT started_at FROM run WHERE started_at < ?1 AND (ended_at IS NULL OR ended_at >= ?1)
+         ORDER BY id DESC LIMIT 1",
+        params![at.as_millisecond()],
         |row| row.get::<_, i64>(0),
     )
     .optional()?
