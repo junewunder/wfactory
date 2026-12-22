@@ -1016,6 +1016,7 @@ dependencies = [
  "clap",
  "jiff",
  "jobs",
+ "lane",
  "machines",
  "os",
  "rusqlite",

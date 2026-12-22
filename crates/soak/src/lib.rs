@@ -2,6 +2,7 @@
 
 mod fault;
 mod injector;
+mod leftovers;
 mod plan;
 mod random;
 mod report;
@@ -26,13 +27,14 @@ pub use solutions::functions;
 
 use fault::{FAULTS, Fault};
 use injector::Injector;
+use leftovers::Leftovers;
 use rig::Rig;
 
 #[derive(Debug, Parser)]
 #[command(
     bin_name = "cargo xtask soak",
     about = "Run the toy factory with scripted workers for a bounded time and report what became of every unit",
-    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Lists every unit by title then id with its state, its attempts and, when it is not done, the reason status gives. With --faults, prints the fault plan first and each fault as it is injected and undone. Ends with the command that runs the same plan again. Exits non-zero when a unit is neither done nor explained."
+    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Lists every unit by title then id with its state, its attempts and, when it is not done, the reason status gives. With --faults, prints the fault plan first and each fault as it is injected and undone. Once the run is down, lists the processes, services, unit files, git locks and work trees of done units it left behind, and removes only the services, their files and its own temporary directory. Ends with the command that runs the same plan again. Exits non-zero when a unit is neither done nor explained, or anything was left behind."
 )]
 pub struct Options {
     #[arg(
@@ -166,7 +168,7 @@ pub fn run(
     let plan = options.plan()?;
     let rerun = options.rerun()?;
     write!(out, "{plan}")?;
-    let report = match &options.dir {
+    let (report, leftovers) = match &options.dir {
         Some(dir) => {
             std::fs::create_dir_all(dir)?;
             soak(
@@ -181,12 +183,20 @@ pub fn run(
         }
         None => {
             let dir = tempfile::tempdir()?;
-            soak(programs, options, &chosen, &plan, dir.path(), clock, out)?
+            soak(
+                programs,
+                options,
+                &chosen,
+                &plan,
+                &dir.path().canonicalize()?,
+                clock,
+                out,
+            )?
         }
     };
-    write!(out, "{report}")?;
+    write!(out, "{report}{leftovers}")?;
     writeln!(out, "run this plan again: {rerun}")?;
-    Ok(if report.unexplained() == 0 {
+    Ok(if report.unexplained() == 0 && leftovers.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -201,7 +211,7 @@ fn soak(
     dir: &Path,
     clock: &dyn Fn() -> Instant,
     out: &mut dyn Write,
-) -> anyhow::Result<Report> {
+) -> anyhow::Result<(Report, Leftovers)> {
     let rig = Rig::seed(programs, dir, chosen, &options.held, clock)?;
     let function_of = |unit| {
         (1..)
@@ -217,7 +227,8 @@ fn soak(
     let ended = ended?;
     undone?;
     rig.down()?;
-    rig.report(ended)
+    let leftovers = rig.leftovers()?;
+    Ok((rig.report(ended)?, leftovers))
 }
 
 #[cfg(test)]

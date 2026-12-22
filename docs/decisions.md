@@ -36,6 +36,10 @@ The plan is what a rerun can repeat, so it must not change with a dependency: a 
 
 Otherwise a rerun could inject them in another order. The units they strike rise along the plan, since lanes take units about in that order and a fault waiting on a late unit would let the earlier ones pass. A fault can still miss its moment, and the run then says it was never injected. A scripted worker waits until the rig has looked at the store twice since the worker started: without that, a worker that takes milliseconds could finish between two looks.
 
+### A soak looks for what its run left in the process table, and leaves the keeper's unit file out
+
+A process that left its service is the one the service manager cannot name, so the sweep reads every command line for the run's directory. It skips processes older than the soak, such as the shell that was given `--dir`. It looks again for up to a minute, since a keeper ends seconds after its run closes. The keeper's own unit file is not a leftover: `down` keeps it for the next login, one to a factory. Only git's directory is searched for locks, because a work tree may hold files such as `Cargo.lock`.
+
 ### A case's repository is fetched, never linked
 
 A case replays a past assignment, and the commit that landed is its answer. A work tree of the factory's repository, or a clone that borrows its objects, can read that commit by its id, so a case gets a repository holding only the base and its history. A case the journal cannot give whole is refused, never filled from the unit's body or GitHub: today's discussion may tell how the work went.

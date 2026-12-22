@@ -9,11 +9,13 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use test_services::{OwnedServices, own_services};
 
 use crate::Programs;
+use crate::leftovers::{Leftovers, StartedAt, World};
 use crate::report::{Ended, Report, Status, Unit};
 use crate::solutions::SOLUTIONS;
 
 const POLL: Duration = Duration::from_millis(250);
 const CLOSES_WITHIN: Duration = Duration::from_secs(120);
+const SETTLES_WITHIN: Duration = Duration::from_secs(60);
 
 pub struct Rig<'a> {
     _services: OwnedServices,
@@ -93,6 +95,27 @@ impl<'a> Rig<'a> {
         Ok(())
     }
 
+    pub fn leftovers(&self) -> anyhow::Result<Leftovers> {
+        let jobs = self.toy.jobs_prefix()?;
+        let world = World {
+            root: &self.toy.root,
+            git_dir: &self.toy.repo.join(".git"),
+            state_dir: &self.toy.state_dir(),
+            service_dir: &self.toy.service_dir,
+            jobs: &jobs,
+            keeper: &keeper_of(&jobs)?,
+            began: StartedAt::of_this_process()?,
+        };
+        let units = self.toy.units()?;
+        let os = os::Systemd::new();
+        let mut left = Leftovers::default();
+        until(self.clock, SETTLES_WITHIN, || {
+            left = world.left(&units, &os)?;
+            Ok(left.is_empty())
+        })?;
+        Ok(left)
+    }
+
     pub fn report(&self, ended: Ended) -> anyhow::Result<Report> {
         Ok(Report::new(ended, self.toy.units()?, self.toy.status()?))
     }
@@ -133,19 +156,23 @@ impl Toy {
         self.json(&["status"])
     }
 
+    fn state_dir(&self) -> PathBuf {
+        self.repo.join(".wf")
+    }
+
+    fn jobs_prefix(&self) -> anyhow::Result<String> {
+        Ok(jobs::name_prefix(&self.store()?.id().to_string()))
+    }
+
     fn store(&self) -> anyhow::Result<store::Store> {
-        let db = self.repo.join(".wf").join("state.db");
+        let db = self.state_dir().join("state.db");
         ensure!(db.is_file(), "the toy made no store at {}", db.display());
         Ok(store::Store::open(&db, uuid::Uuid::nil())?)
     }
 
     fn own_its_services(&self) -> anyhow::Result<OwnedServices> {
-        let id = self.store()?.id();
-        let jobs = jobs::name_prefix(&id.to_string());
-        let keeper = format!(
-            "{}.service",
-            jobs.replacen("wf-", "wf-keeper-", 1).trim_end_matches('-')
-        );
+        let jobs = self.jobs_prefix()?;
+        let keeper = keeper_of(&jobs)?.systemd_unit();
         Ok(own_services(
             &[keeper.clone(), format!("{jobs}*")],
             &[
@@ -154,6 +181,10 @@ impl Toy {
             ],
         ))
     }
+}
+
+fn keeper_of(jobs: &str) -> Result<os::JobName, os::BadName> {
+    os::JobName::new(jobs.replacen("wf-", "wf-keeper-", 1).trim_end_matches('-'))
 }
 
 fn is_a_factorys(variable: &OsString) -> bool {
