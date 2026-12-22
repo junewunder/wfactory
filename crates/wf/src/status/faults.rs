@@ -106,16 +106,10 @@ fn left_the_queue_since(store: &Store, run: &Run) -> anyhow::Result<Vec<Timestam
             "SELECT max(transition.at) AS left_at FROM transition JOIN unit ON unit.id = transition.subject
              WHERE transition.machine = 'unit' AND transition.from_state = 'queued'
                AND transition.to_state != 'queued' AND unit.state != 'queued' AND transition.at > ?1
-               AND (json_array_length(?3) = 0
-                 OR unit.id IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(?3))))
              GROUP BY unit.id ORDER BY left_at DESC LIMIT ?2",
         )?
         .query_map(
-            (
-                run.upped_at.as_millisecond(),
-                run.lanes,
-                serde_json::to_string(&run.only)?,
-            ),
+            (run.upped_at.as_millisecond(), run.lanes),
             |row| row.get(0),
         )?
         .collect::<Result<_, _>>()?;
@@ -251,7 +245,7 @@ fn finished_not_landing(status: &Status) -> Option<Fault> {
 
 fn queue_short(status: &Status) -> Option<Fault> {
     let evidence = &status.evidence;
-    let run = status.run.as_ref()?;
+    let run = status.run.as_ref().filter(|run| run.only.is_empty())?;
     let work = status.work_for_lanes()?;
     let missing = work.lanes.checked_sub(work.dry.takeable + 1)?;
     if run.until.is_some_and(|stop| !work.dry.before(stop)) {

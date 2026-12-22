@@ -2636,7 +2636,7 @@ fn a_queue_is_not_called_dry_when_no_lane_claims_or_its_work_is_not_all_known() 
 }
 
 #[test]
-fn a_run_limited_to_a_label_is_short_of_work_under_that_label_whatever_else_is_queued() {
+fn a_run_limited_to_a_label_says_what_is_left_under_it_and_running_out_is_no_fault() {
     let db = Db::new();
     let mut store = db.store();
     let labelled = |store: &mut Store, title: &str, label: &str| {
@@ -2651,7 +2651,7 @@ fn a_run_limited_to_a_label_is_short_of_work_under_that_label_whatever_else_is_q
     for title in ["a", "b", "c"] {
         labelled(&mut store, title, "docs");
     }
-    let other = labelled(&mut store, "d", "wf");
+    labelled(&mut store, "d", "wf");
     let up = Up {
         lanes: Some(2),
         only: Only::Labels(vec!["docs".into()]),
@@ -2666,28 +2666,28 @@ fn a_run_limited_to_a_label_is_short_of_work_under_that_label_whatever_else_is_q
             .unwrap()
     };
     claim_docs(100);
-    let enough = with_all_work_listed(&mut store, &[41, 42], 5000);
-    assert_eq!(enough.queue.runs_dry.unwrap().takeable, 2);
-    assert_eq!(dry(&enough), None);
     claim_docs(5000);
-    Tracker::new(&mut store)
-        .park(other, "set aside", at(5500))
-        .unwrap();
     let short = with_all_work_listed(&mut store, &[41, 42], 5600);
-    let fault = dry(&short).unwrap();
     assert_eq!(
-        fault.since,
-        at(5000),
-        "a unit no lane may take did not shorten the queue when it left"
-    );
-    assert_eq!(
-        fault.reason,
-        "The queue holds 1 takeable unit or issue under the labels this run takes (+docs) for 2 running lanes: approve or add work, or run fewer lanes."
+        dry(&short),
+        None,
+        "a run limited with --only is often there to empty those labels"
     );
     let text = crate::output::Render::human(&short);
     assert!(
         text.contains("work for the lanes: 1 takeable unit or issue under the labels this run takes (+docs) for 2 running lanes; at "),
         "{text}"
+    );
+    let everything = Up {
+        only: Only::Every,
+        ..Up::default()
+    };
+    Runs::new(&mut store).up(&everything, at(5601)).unwrap();
+    claim_docs(5602);
+    let unlimited = with_all_work_listed(&mut store, &[], 6300);
+    assert!(
+        dry(&unlimited).is_some(),
+        "the same queue is short for a run that takes everything"
     );
 }
 
