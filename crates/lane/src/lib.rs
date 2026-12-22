@@ -172,10 +172,10 @@ pub use crate::run::{
 pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
 pub use crate::session::{
-    Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, Said, SessionEnded, SessionEnv,
-    SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT, WF_EFFECT,
-    WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice, fresh_session_id,
-    log_session_ended, prompt_with_footer, prompt_with_tools_footer, shell_join,
+    Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, Said, SessionEnded,
+    SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT,
+    WF_EFFECT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
+    fresh_session_id, log_session_ended, prompt_with_footer, prompt_with_tools_footer, shell_join,
 };
 pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
