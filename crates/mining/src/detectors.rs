@@ -2,6 +2,7 @@ use serde_json::Value;
 use wf::report::shell::{InlineScript, Pipeline, Simple, normalize_code};
 use wf::report::{BASH_TOOL, READ_TOOL, Step, read_path};
 
+use crate::assignment::rereads;
 use crate::calls::{Call, Calls};
 use crate::friction::Kind;
 use crate::jobs_directory;
@@ -10,27 +11,37 @@ pub struct Detector {
     pub kind: Kind,
     pub reads_events: fn(Step) -> Vec<&'static str>,
     pub reads_tool: fn(&str) -> bool,
-    pub shapes_of: fn(&Calls, &Call) -> Vec<String>,
+    pub finds: Finds,
 }
+
+pub enum Finds {
+    InEachCall(fn(&Calls, &Call) -> Vec<String>),
+    BeforeFirstEdit {
+        detour: &'static str,
+        calls: for<'a> fn(&Calls, &[&'a Call]) -> Vec<&'a Call>,
+    },
+}
+
+pub const ASSIGNMENT_REREAD: &str = "assignment-reread";
 
 pub const DETECTORS: &[Detector] = &[
     Detector {
         kind: Kind::Command,
         reads_events: the_calls_of,
         reads_tool: is_bash,
-        shapes_of: commands,
+        finds: Finds::InEachCall(commands),
     },
     Detector {
         kind: Kind::InlineScript,
         reads_events: the_calls_of,
         reads_tool: is_bash,
-        shapes_of: inline_scripts,
+        finds: Finds::InEachCall(inline_scripts),
     },
     Detector {
         kind: Kind::Read,
         reads_events: the_calls_of,
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
-        shapes_of: reads,
+        finds: Finds::InEachCall(reads),
     },
     Detector {
         kind: Kind::Request,
@@ -40,13 +51,22 @@ pub const DETECTORS: &[Detector] = &[
                 .iter()
                 .any(|(name, _)| lane::served_name(name) == tool)
         },
-        shapes_of: requests,
+        finds: Finds::InEachCall(requests),
+    },
+    Detector {
+        kind: Kind::Detour,
+        reads_events: the_calls_of,
+        reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
+        finds: Finds::BeforeFirstEdit {
+            detour: ASSIGNMENT_REREAD,
+            calls: rereads,
+        },
     },
     Detector {
         kind: Kind::Detour,
         reads_events: the_calls_of,
         reads_tool: is_bash,
-        shapes_of: detours,
+        finds: Finds::InEachCall(detours),
     },
 ];
 

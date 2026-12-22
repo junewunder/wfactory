@@ -474,6 +474,13 @@ impl Simple {
         &self.words[skip..]
     }
 
+    pub fn program_and_arguments(&self) -> Vec<&str> {
+        self.command_words()
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect()
+    }
+
     pub fn shape(&self) -> String {
         let words = self.command_words();
         let mut parts: Vec<String> = Vec::new();
