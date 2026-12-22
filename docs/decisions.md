@@ -24,6 +24,10 @@ A doc that repeats the code is a second copy of a fact and drifts. This file hol
 
 Chosen by the owner. A factory is a small Rust program that names its kinds of unit and the function that works each, and builds its own command-line tool with every `wf` command in it. The compiler checks a factory's program, and the types carry the rule that only checked work can land. The cost: a Rust toolchain wherever a factory is built.
 
+### A fault record names a test function, and a promise has a short name in code
+
+A record that named only a file would stay green after its test was renamed or deleted, and the ledger would go on calling the fault shown. An ignored test is refused for the same reason: the gate never runs it. The promises are prose that gets reworded, so records use short names, each tied to the opening words of its promise in `docs/harness.md`. A promise added there without a name fails the gate, or it would be missing from the ledger and not read as never exercised. Nobody can check yet that a named rig fault exists; the rig has to bring that check.
+
 ### A case's repository is fetched, never linked
 
 A case replays a past assignment, and the commit that landed is its answer. A work tree of the factory's repository, or a clone that borrows its objects, can read that commit by its id, so a case gets a repository holding only the base and its history. A case the journal cannot give whole is refused, never filled from the unit's body or GitHub: today's discussion may tell how the work went.
@@ -170,7 +174,7 @@ With `WFACTORY_RED_BASE=compare` the gate can pass a commit that `cargo xtask ch
 
 ### A test that passes when run again alone does not fail the gate
 
-Under load the failures kept moving to tests nobody had touched. Each sent good work back for a repair session, and a failed stack is halved and gated again. Fixing them one by one always runs behind. So the gate runs up to three failed tests once more, alone, and passes if they do. It prints each as `flaky test: NAME`, because the cost is that a rare real race passes too, and that line is its only trace. More than three failures, a crashed executable or a failed doc test point at the change, so those are judged by the first run.
+Under load the failures kept moving to tests nobody had touched. Each sent good work back for a repair session, and a failed stack is halved and gated again. Fixing them one by one always runs behind. So the gate runs up to three failed tests once more, alone, and passes if they do. It prints each as `flaky test: NAME`, because the cost is that a rare real race passes too. Nobody opens a green gate, so a scheduled function reads that line and news tells it, at most daily. More than three failures, a crashed executable or a failed doc test point at the change, so those are judged by the first run.
 
 ### An issue's writer is picked once, and a review never waits for a plan
 
@@ -187,6 +191,10 @@ An alias such as `opus` lets the provider change the model between two sessions 
 ### This factory's sessions get the whole shell
 
 Chosen by the owner. In a live run about 30% of shell calls were refused, edit scripts among them, and the gate then ran on files without the edit. A list of prefixes still refused heredocs. What wf does itself is denied in its usual spellings: pushes, `gh pr` and `gh issue` writes, and whole-suite runs, which wf makes wait for room. That guards against a slip and is no boundary: another spelling, `gh api` or a script gets around it with the owner's sign-in. What protects the default branch is wf's lander, which pushes only a commit its own gate passed, and against other pushes only a branch rule on GitHub, which wf does not set. Reviewers stay read-only.
+
+### What a worker tells the owner is kept in the work tree's git directory
+
+`tell_owner` keeps its note there, so no commit, `git status` or `git clean -x` can take it up or lose it, and it goes when the attempt's work tree does. The gathered inputs' folder is ignored by git too, but a session that cleans ignored files would delete the note unseen. A table in the store would need a migration for one factory's tool. The program journals the note when a session says done, so a replay needs no file.
 
 ### A test job takes a target, not one job per test file
 
@@ -336,6 +344,12 @@ A unit that merges its own pull request must be gated again after every other la
 
 A failure goes back as a comment and a commit status, because the unit may live on another machine. The status names the comment, so only someone who can write to the repository can wake a session. Nothing goes back while the branch fails by itself.
 
+### A stack is pushed only over the tip it was built on
+
+A plain push refuses a branch that moved forward but takes one that moved back, so a commit the owner took off the branch during a gate came back with the stack. So the push names the tip it expects, and a move either way costs that gate.
+
+This does not cover a pull request whose own history holds the dropped commit. It still lands and brings the commit back, because its head and the tip look the same as when the commit is simply its own work. Telling them apart takes a record of what the branch once held. A unit's own landing needs the same, so that belongs in one rule for every way to land.
+
 ### The stack lander asks twice before it believes a lone failure
 
 About one gate in fourteen of a live run failed on a flaky test. A lone pull request that flakes would spend a fix session on good work, or never land the change that mends a broken branch, so its first failure is not believed. The second gate costs one gate for each that is really broken. On a broken branch it waits for the next round, since one that mends the branch may land first. A failure of the branch by itself holds for one round only: kept longer, one flake would stop a running lander. While the branch is really broken and finished work waits, that costs one gate a round.
@@ -374,6 +388,10 @@ A run can need attention precisely because no lane is making progress. Putting s
 
 Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a model loop in a user service, and the thread only steered it. Threads that took over never knew their job or how to wake, and the watch's messages never reached the owner. So the thread the owner talks to is the overseer: `overseer_start` and `overseer_take_over` hand it `docs/overseer.md` as its job and a wait command that blocks on every machine's news, which it runs in the background to wake. The `overseer` crate stays, unused by the bridge; removing it is a separate decision.
 
+### The overseer is the last to attend, not the last to wait
+
+A replaced overseer's thread often still has a wait to run. If the latest waiter counted, that wait would take the run back and leave two threads acting on it. So only `attend` names an overseer, and a wait by anyone else ends at once, with its news unread, even when some is pending. A run is called unattended only five minutes after a wait's end, because an overseer that woke needs time to act before it waits again.
+
 ### Units stuck for one machine-wide cause are one incident
 
 A dropped network or a full disk makes every lane's unit stuck within minutes, and an overseer woken once per unit handles one fault six times. Only causes the whole machine shares are grouped: units whose own work failed need a look each, however close together they fail. The gap is measured from the escalation before, so a long outage stays one incident and the same fault hours later is a new one. A requeued unit that gets stuck again is told again, because otherwise the overseer would take the requeue to have worked.
@@ -385,3 +403,7 @@ A lane claims a requeued unit within seconds whether or not the fault has passed
 ### A session's server may run an older build than the checkout
 
 A client waits about 30 seconds for its MCP server, and building the factory after a merge takes longer, so most sessions got no tools. A server a few commits behind can do nearly everything the current one can, and it says in its instructions that its code differs, so the session can judge. The checkout's own release build comes first, however old, so that building it is always the way to current tools: cargo leaves the file time of an up-to-date build alone, so picking the newest file would pass it over. A build older than the state's schema cannot open it, so the launcher tries each before it starts one.
+
+### News up to a time reads the same queries over the store as it stood
+
+`news --upto` lays views under the names of the tables, each with what was there at that time as far as the store can tell. The queries of `news` then run unchanged. Passing the time into each query instead would give two sets of conditions to keep alike, and a query added later would read the present unnoticed. A need and a draft pull request that failed to close keep no time, and a probe keeps only its latest check. The first two are read as they are now, less what cannot have been there yet, and an earlier check is lost, so the reading names what may be wrong.

@@ -54,6 +54,7 @@ impl Checkout {
             .env("WF_STATE_DIR", &self.state_dir)
             .env("HOOK_INTERVAL_SECS", self.interval_secs.to_string())
             .env_remove("HOOK_CLASH")
+            .env_remove("HOOK_NO_ABOUT")
             .env_remove("HOOK_SLEEP_MS");
         command
     }
@@ -129,6 +130,19 @@ fn a_command_that_clashes_with_a_built_in_is_refused_at_start_naming_both() {
         stderr.contains("\"land\"") && stderr.contains("\"lander\""),
         "{stderr}"
     );
+}
+
+#[test]
+fn a_command_whose_subcommand_has_no_about_is_refused_at_start_by_its_path() {
+    let checkout = Checkout::new();
+    let refused = checkout
+        .command(&["tracker", "list"])
+        .env("HOOK_NO_ABOUT", "1")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let (_, stderr) = text(&refused);
+    assert!(stderr.contains("\"tally open\" has no about"), "{stderr}");
 }
 
 #[test]

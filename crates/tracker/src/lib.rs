@@ -3,6 +3,8 @@
 mod acting;
 mod added;
 mod ahead;
+mod as_of;
+mod attendance;
 mod before_attempt;
 mod blocked;
 mod branch_turns;
@@ -11,6 +13,7 @@ mod checks;
 mod children;
 mod error;
 mod fences;
+mod flaky_tests;
 mod incidents;
 mod labels;
 mod lander_takes;
@@ -48,6 +51,9 @@ use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
 pub use crate::acting::{Acting, NO_STOP_TIME, OwnerAction};
+pub use crate::attendance::{
+    Attendance, Attended, Attends, OverseerWait, UNATTENDED_AFTER, attended, superseded_by,
+};
 pub use crate::before_attempt::{BeforeAttempt, EndedAttempt, before_attempt};
 pub use crate::blocked::{Above, Blocker, StuckUnit, Tried, WaitGraph, WaitsBy, stuck_units};
 pub use crate::branch_turns::{BranchTurns, Turn, TurnAsked, TurnId};
@@ -55,12 +61,15 @@ pub use crate::branches::{
     BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
     branch_in_store, branch_of, branch_owners, branch_tag,
 };
-pub use crate::checks::{CheckVerdict, CommitTree, LatestCheck, VerdictRun, verdict_at_commit};
+pub use crate::checks::{
+    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, VerdictRun, verdict_at_commit,
+};
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
@@ -68,8 +77,9 @@ pub use crate::lane_waits::{
 };
 pub use crate::left_running::LeftRunning;
 pub use crate::news::{
-    BrokenAt, Cursor, LANDER_SEAT, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, SETTLED_AFTER,
-    Tier, broken_branch, failing_checks, landed_since, last_run_start, news,
+    BrokenAt, Cursor, LANDER_SEAT, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, NotAsOf,
+    SETTLED_AFTER, Tier, broken_branch, failing_checks, landed_since, last_run_start, news,
+    news_up_to, run_start_as_of,
 };
 pub use crate::outside::Outside;
 pub use crate::probes::{

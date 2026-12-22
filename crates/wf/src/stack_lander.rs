@@ -107,7 +107,9 @@ impl GateJobs<'_> {
                 std::thread::sleep(self.poll.unsigned_abs());
                 self.jobs().observe(job.id, clock())?
             } else {
-                self.jobs().stop(job.id, STACK_LANDER_ACTOR, why, clock())?
+                self.jobs()
+                    .stop(job.id, STACK_LANDER_ACTOR, why, clock())?
+                    .job
             };
         }
         Ok(())

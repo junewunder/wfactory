@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{
-    BaseMoved, Between, Clock, Cx, FIX_HEADING, Gated, Gh, MergeMethod, Merges, Mode,
+    BaseMoved, Between, Clock, Cx, FIX_HEADING, Gated, Gh, MergeMethod, MergedFiles, Merges, Mode,
     OWNER_PR_PROBE, Outcome, PR_PROBE, Programs, PullRequest, Repo, Resolver, ReviewAsk,
     STACK_FINDINGS, STACK_LANDER_PR_PROBE, STACK_LANDER_STATUS, Settled, StackLander, StackRound,
     Stop, Submitted, ToGate, WordsFrom,
@@ -440,6 +440,7 @@ fn landed_by_the_owner(method: &str) {
     assert_eq!(landed.commit(), gh.merge_commit(1));
     assert_eq!(landed.commit(), support::remote_head(&harness));
     assert_ne!(landed.commit(), pushed);
+    assert_eq!(landed.merged_files(), Some(MergedFiles::SameAsGated));
     assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
     assert_eq!(unit(&harness, id).state, State::Done);
     assert_eq!(
@@ -642,6 +643,140 @@ fn a_factory_merged_pull_request_a_human_merged_first_still_ends_landed() {
     assert_eq!(landed.commit(), gh.merge_commit(1));
     assert_eq!(unit(&harness, id).state, State::Done);
     assert_eq!(gh.called("pr merge"), 2, "{:?}", gh.calls());
+}
+
+fn files_merged(harness: &Harness, gh: &FakeGh, id: UnitId, work: impl FnOnce()) -> MergedFiles {
+    let ((), log) = support::captured(work);
+    let merged = log.named("pull_request.merged");
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    let recorded: String = harness
+        .sql()
+        .query_row(
+            "SELECT result FROM effect WHERE unit = ?1 AND kind = ?2",
+            rusqlite::params![id.0, tracker::PULL_REQUEST_LANDED_STEP],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let recorded: serde_json::Value = serde_json::from_str(&recorded).unwrap();
+    let files: MergedFiles = serde_json::from_value(recorded["files"].clone()).unwrap();
+    assert_eq!(recorded["commit"], gh.merge_commit(1));
+    assert_eq!(merged[0]["files"], files.name());
+    assert_eq!(unit(harness, id).state, State::Done);
+    assert_eq!(
+        tracker::landed_commit(&harness.sql(), id).unwrap(),
+        Some(gh.merge_commit(1))
+    );
+    files
+}
+
+fn landed_files(settled: &[Settled]) -> Option<MergedFiles> {
+    match &settled.last().unwrap().ended {
+        Ok(Outcome::Landed(landed)) => landed.merged_files(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_base_that_moves_right_before_the_merge_lands_files_the_gate_never_ran_on() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    let elsewhere = harness.dir.path().join("elsewhere");
+    support::git(
+        harness.dir.path(),
+        &["clone", "-q", harness.origin.to_str().unwrap(), "elsewhere"],
+    );
+    std::fs::write(elsewhere.join("other.txt"), "from main").unwrap();
+    support::git(&elsewhere, &["add", "-A"]);
+    support::git(&elsewhere, &["commit", "-q", "-m", "elsewhere: other"]);
+    gh.hook_before(
+        "pr-merge",
+        &format!("git -C '{}' push -q origin main", elsewhere.display()),
+    );
+    harness.plan(SessionPlan::done("hello, world"));
+    let files = files_merged(&harness, &gh, id, || {
+        let settled = lane.work(Mode::UntilEmpty);
+        assert_eq!(
+            landed_files(&settled),
+            Some(MergedFiles::DifferentFromGated)
+        );
+    });
+    assert!(gh.ran_hook_before("pr-merge"));
+    assert_eq!(files, MergedFiles::DifferentFromGated);
+}
+
+#[test]
+fn a_head_the_owner_pushed_and_merged_with_no_gate_lands_files_the_gate_never_ran_on() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    let gated = gh.head();
+    let owners = harness.dir.path().join("owners");
+    support::git(
+        harness.dir.path(),
+        &[
+            "clone",
+            "-q",
+            "-b",
+            &gh.branch,
+            harness.origin.to_str().unwrap(),
+            "owners",
+        ],
+    );
+    std::fs::write(owners.join("notes.txt"), "by the owner").unwrap();
+    support::git(&owners, &["add", "-A"]);
+    support::git(&owners, &["commit", "-q", "-m", "owner: notes"]);
+    support::git(&owners, &["push", "-q", "origin", &gh.branch]);
+    assert_ne!(gh.head(), gated);
+    gh.owner_merges(1, "--squash");
+    harness.clock.advance(EVERY);
+    let files = files_merged(&harness, &gh, id, || {
+        let settled = lane.work(Mode::UntilEmpty);
+        assert_eq!(
+            landed_files(&settled),
+            Some(MergedFiles::DifferentFromGated)
+        );
+    });
+    assert_eq!(files, MergedFiles::DifferentFromGated);
+}
+
+#[test]
+fn a_landing_journaled_before_files_were_compared_replays_as_unknown() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    gh.owner_merges(1, "--squash");
+    harness.clock.advance(EVERY);
+    assert!(support::killed_after(
+        |command| command.contains("^{tree}"),
+        || {
+            lane.work(Mode::UntilEmpty);
+        }
+    ));
+    let ended_as_before = harness
+        .sql()
+        .execute(
+            "UPDATE effect SET result = json_quote(json_extract(input, '$.commit')), ended_at = started_at
+             WHERE kind = ?1 AND result IS NULL",
+            [tracker::PULL_REQUEST_LANDED_STEP],
+        )
+        .unwrap();
+    assert_eq!(ended_as_before, 1);
+    let settled = lane.work(Mode::UntilEmpty);
+    assert_eq!(landed_files(&settled), Some(MergedFiles::Unknown));
+    assert_eq!(unit(&harness, id).attempt, 1);
+    assert_eq!(
+        tracker::landed_commit(&harness.sql(), id).unwrap(),
+        Some(gh.merge_commit(1))
+    );
 }
 
 fn fix_session_after(
@@ -1517,6 +1652,7 @@ fn a_merge_github_refuses_because_the_base_moved_into_a_conflict_lands_after_one
     let settled = lane.work(Mode::UntilEmpty);
     assert!(gh.ran_hook_before("pr-merge"));
     landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(landed_files(&settled), Some(MergedFiles::SameAsGated));
     assert_eq!(gh.called("pr merge"), 2, "{:?}", gh.calls());
     let sessions = starts_of(&harness, "claude");
     assert_eq!(sessions.len(), 2);
@@ -2841,9 +2977,7 @@ fn a_green_pull_request_whose_base_moved_merges_once_github_checks_the_combined_
     gh.checks_on_head(1, PASSED_TEST);
     harness.clock.advance(EVERY);
     let settled = lane.work(Mode::UntilEmpty);
-    let Ok(Outcome::Landed(_)) = &settled.last().unwrap().ended else {
-        panic!("{settled:?}");
-    };
+    assert_eq!(landed_files(&settled), Some(MergedFiles::SameAsGated));
     assert_eq!(
         merges_called(&gh),
         vec![format!(

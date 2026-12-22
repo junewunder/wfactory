@@ -1,4 +1,5 @@
 mod assignment;
+pub mod readiness;
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "no program files the pieces of a split yet")

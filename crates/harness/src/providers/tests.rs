@@ -3,6 +3,7 @@
 mod arms;
 #[path = "../../../lane/tests/support/mod.rs"]
 pub(crate) mod support;
+mod told;
 mod words;
 
 use std::cell::{Cell, RefCell};
@@ -331,6 +332,51 @@ fn a_fix_the_reviewer_refuses_is_neither_posted_as_passed_nor_landed_and_the_nex
 }
 
 #[test]
+fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_report() {
+    let factory = Factory::new(&[], None);
+    let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = heads.clone();
+    factory.harness.check_does(GATE, move |spec| {
+        let mut seen = seen.lock().unwrap();
+        seen.push(support::git(&spec.dir, &["rev-parse", "HEAD"]));
+        if seen.len() > 1 {
+            return vec![exited(0)];
+        }
+        std::fs::write(&spec.output, "Error: too quiet\n").unwrap();
+        vec![exited(1)]
+    });
+    factory
+        .session(SessionPlan::done("hello"))
+        .session(SessionPlan::done("hello, world"))
+        .session(finds())
+        .session(SessionPlan::done("hello, world!"))
+        .session(passes());
+    let settled = factory.work();
+    let heads = heads.lock().unwrap();
+    let [first, second, third] = &heads[..] else {
+        panic!("three rounds each run the gate once: {heads:?}");
+    };
+    let told = crate::tell_owner::below("wrote hello, world!", None);
+    let heading = crate::observed::HEADING;
+    let from = crate::observed::FROM;
+    let gate = format!("**The gate, `{GATE}`,** on");
+    assert_eq!(
+        factory.body().trim_end(),
+        crate::intake::marked(
+            &format!(
+                "{told}\n\n{heading}\n\n`{GATE}` passed on `{third}`.\n\n{from}\n\n\
+             ### Round 1\n\n{gate} `{first}`: failed\n\n```text\nexit 1\nError: too quiet\n```\n\n\
+             ### Round 2\n\n{gate} `{second}`: passed\n\n\
+             **The review** on `{second}`: failed\n\n```text\nsay it louder\n```\n\n\
+             ### Round 3\n\n{gate} `{third}`: passed\n\n\
+             **The review** on `{third}`: passed\n\n```text\nread it all\n```"
+            ),
+            settled[0].unit
+        )
+    );
+}
+
+#[test]
 fn the_worker_the_reviewer_and_the_repair_session_read_one_record_with_the_parents_reason() {
     let readings = Readings::default();
     let asked = wrote_repaired_and_fixed_reading(&Factory::new(&[], None), Some(&readings));
@@ -494,8 +540,8 @@ fn with_no_codex_model_claude_does_every_step_and_no_plan_is_read() {
         .harness
         .sql()
         .query_row(
-            "SELECT count(*) FROM effect WHERE kind = 'observe'",
-            [],
+            "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') != ?1",
+            [crate::tell_owner::OBSERVED],
             |row| row.get(0),
         )
         .unwrap();
@@ -668,7 +714,14 @@ fn sessions_to_land_when_the_mode_becomes(
                 .into_iter()
                 .find(|description| command == posts(description))
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let body = factory.body();
+    assert_eq!(
+        body.contains("The gate passed that commit because the base fails too")
+            && body.contains("fails at the base"),
+        posted.first() == Some(&crate::NO_NEW_FAILURES),
+        "the pull request must not say the check passed on a red commit: {body}"
+    );
     (factory.asked().len(), posted)
 }
 

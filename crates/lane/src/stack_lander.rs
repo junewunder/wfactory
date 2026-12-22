@@ -252,7 +252,7 @@ impl StackLander {
     }
 
     fn landed(&self, stack: &Stack, round: &mut StackRound) -> Result<bool, Error> {
-        if !self.still_finished(stack)? || !self.pushed(&stack.commit)? {
+        if !self.still_finished(stack)? || !self.pushed(stack)? {
             tracing::info!(name: "stack_lander.started_over", commit = stack.commit, base = stack.base, "stack_lander.started_over");
             round.started_over = true;
             return Ok(false);
@@ -521,10 +521,18 @@ impl StackLander {
         Ok(gated)
     }
 
-    fn pushed(&self, commit: &str) -> Result<bool, Error> {
+    fn pushed(&self, stack: &Stack) -> Result<bool, Error> {
         let tree = self.tree();
-        let refspec = format!("{commit}:refs/heads/{}", self.repo.branch);
-        let args = ["push", "-q", &self.repo.remote, &refspec];
+        let branch = &self.repo.branch;
+        let only_over_its_base = format!("--force-with-lease=refs/heads/{branch}:{}", stack.base);
+        let refspec = format!("{}:refs/heads/{branch}", stack.commit);
+        let args = [
+            "push",
+            "-q",
+            &only_over_its_base,
+            &self.repo.remote,
+            &refspec,
+        ];
         let ran = self.git.ran(&tree, &args)?;
         if ran.code == Some(0) {
             return Ok(true);
@@ -599,7 +607,7 @@ fn numbers(on: &[Finished]) -> Vec<u64> {
     on.iter().map(Finished::number).collect()
 }
 
-fn fence_around(text: &str) -> String {
+pub fn fence_around(text: &str) -> String {
     let longest = text
         .split(|character| character != '`')
         .map(str::len)

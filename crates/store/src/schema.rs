@@ -1199,6 +1199,22 @@ const MIGRATIONS: &[Migration] = &[
         sql: "ALTER TABLE run ADD COLUMN stack_lander INTEGER NOT NULL DEFAULT 0 CHECK (stack_lander IN (0, 1));",
         then: None,
     },
+    Migration {
+        name: "flaky_test",
+        sql: "
+CREATE TABLE flaky_output_read (
+  job INTEGER PRIMARY KEY REFERENCES job(id),
+  unit INTEGER REFERENCES unit(id),
+  at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE flaky_test (
+  job INTEGER NOT NULL REFERENCES flaky_output_read(job),
+  test TEXT NOT NULL CHECK (length(test) > 0),
+  PRIMARY KEY (job, test)
+) STRICT;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
