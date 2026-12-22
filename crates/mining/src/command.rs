@@ -27,12 +27,12 @@ fn command(owner_jobs: &[String]) -> Command {
         .subcommand(
             Command::new("list")
                 .about("Rank commands, inline scripts, reads, and check and job requests called more than once")
-                .after_help("Most sessions first, then most units, then most calls. A session is one run of a lane's session or of a reviewer that logged a tool call. A call that repeats a shape within itself counts once, where report tools counts each time. A name is its kind and a hash of its title, so it stays the same from run to run.")
+                .after_help("Most sessions first, then most units, then most calls. A session is one run of a lane's session or of a reviewer. SESSIONS reads as sessions with the friction, of the sessions judged. A session is not judged when calls it ran are missing from the log, when it ran before the log had an event the count reads, or when an input was cut at the limit and nothing in the session matched. Each record and the whole list say how many were not judged and why. The list calls a session judged when every kind of friction could be judged in it. A call that repeats a shape within itself counts once, where report tools counts each time. A name is its kind and a hash of its title, so it stays the same from run to run.")
                 .arg(
                     Arg::new("since")
                         .long("since")
                         .value_parser(wf::parse_report_window)
-                        .help("Only tool calls logged this recently, such as 2h or 7d (each day is 24 hours)"),
+                        .help("Only sessions that ended this recently, such as 2h or 7d (each day is 24 hours)"),
                 ),
         )
         .subcommand(

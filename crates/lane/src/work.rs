@@ -74,6 +74,7 @@ pub struct Tidied {
     pub removed: Vec<PathBuf>,
     pub deleted_refs: Vec<String>,
     pub builds: crate::entries::Pruned,
+    pub gave_back: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -511,6 +512,10 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         &setup.state_dir,
         setup.settings.builds_kept_unused,
         now,
+    )?;
+    tidied.gave_back = crate::give_back::give_back_builds(
+        &Jobs::new(setup.store, setup.os),
+        setup.settings.git_limit,
     )?;
     Ok(tidied)
 }

@@ -50,12 +50,20 @@ pub struct FactoryCli {
 
 impl Cli {
     pub fn acting(&self) -> anyhow::Result<Acting> {
+        if self.command.by_picks_what_is_listed() {
+            return Ok(Acting::default());
+        }
         self.global.acting(self.command.owner_act())
     }
 }
 
 impl FactoryCli {
     pub fn acting(&self) -> anyhow::Result<Acting> {
+        if let FactoryCommand::Wf(command) = &self.command
+            && command.by_picks_what_is_listed()
+        {
+            return Ok(Acting::default());
+        }
         self.global.acting(self.command.owner_act())
     }
 }
@@ -107,7 +115,7 @@ pub enum FactoryCommand {
     Schedule(ScheduleCommand),
     #[command(
         about = "Start a run, or move it onto the installed wf build: lanes and a lander kept running by a service of their own until a stop time",
-        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. The keeper, lanes and landers start from a copy of this factory in the state directory. Rebuilding in the checkout leaves the run on its wf build until you run up again. A lane or lander that dies twice within ten minutes of starting is left down, and the keeper tries it again after ten minutes, then after twice as long each time up to two hours, until the stop time; status says why it is down and when the next try is. One whose file could not be read stays down until up. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. While a unit waits, a lane stays up through the grace period and works it if its wait ends. On a run already open, up changes its lanes, stop time, labels or grace in place, keeps what it is not given, and brings back lanes left down. Once the open run's stop time has passed, as after down, up takes it back: the stop time goes and the grace is 20m again, unless --until or --grace says otherwise. Run from a newly installed wf build, up moves the fleet onto it: the keeper starts again on that wf build, and stops and starts each lane and the lander from it; sessions keep running, and the lane that comes back picks its sessions up. A stack lander the run keeps is not stopped for a move: it ends itself once the gate it runs is through and what passed is pushed, and is then started from the new wf build. It waits for one started by hand on this machine to end. From the run's own wf build it restarts nothing. Run it inside the factory's git checkout."
+        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. The keeper, lanes and landers start from a copy of this factory in the state directory. Rebuilding in the checkout leaves the run on its wf build until you run up again. A lane or lander that dies twice within ten minutes of starting is left down, and the keeper tries it again after ten minutes, then after twice as long each time up to two hours, until the stop time; status says why it is down and when the next try is. One whose file could not be read stays down until up. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. While a unit waits, a lane stays up through the grace period and works it if its wait ends. On a run already open, up changes its lanes, stop time, labels or grace in place, keeps what it is not given, and brings back lanes left down. Once the open run's stop time has passed, as after down, up takes it back: the stop time goes and the grace is 20m again, unless --until or --grace says otherwise. Run from a newly installed wf build, up moves the fleet onto it: the keeper starts again on that wf build, and stops and starts each lane and the lander from it; sessions keep running, and the lane that comes back picks its sessions up. A stack lander the run keeps is not stopped for a move: it ends itself once the gate it runs is through and what passed is pushed, and is then started from the new wf build. It waits for one started by hand on this machine to end. From the run's own wf build it restarts nothing. The settings of a run are the environment variables the factory passes to its lanes, kept in the keeper's service. On an open run, up refuses when one would change or go, unless --change-setting names it; the keeper then starts again, and each lane takes the change once it next starts. Run it inside the factory's git checkout."
     )]
     Up(UpArgs),
     #[command(
@@ -132,7 +140,7 @@ pub enum FactoryCommand {
     Down(DownArgs),
     #[command(
         about = "Show how the factory is doing: what waits on the owner, whether the branch is broken, what runs, what waits and on what, and what landed",
-        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck, the cause and how many times in a row it stuck for it, every requeue and note since the first of those, and every unit waiting on it up to the top, those stuck for one machine-wide cause under their incident; free disk space at the state directory, listed under \"waits on the owner\" when less than the smaller of 10% and 20 GiB is free; how much disk the factory keeps, as status --disk last measured it; standing faults with a stable key, when each began and why; the commit since which the branch is broken and the checks that fail there; the open run, who attends it as overseer and until when they wait for news, or since when nobody does; each lane with the unit and step it is on and since when, the lander and the owner's sessions; how much work is takeable under the labels the run takes for how many running lanes that still claim, and when it runs out at the rate lanes claimed over the last six hours of the run, unless a lane takes from a tracker of its own; queued units waiting on a need, units whose session waits and on what, each lane waiting for disk space, memory or a slot to start a job and since when, and each lane paused for its provider's usage or outage, why and until when, with the unit it holds or that it claims nothing, grouped by provider when the factory uses more than one, with a provider no lane waits for shown as free; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nOnly --disk looks at the files the factory keeps. Without it, status shows the last reading and how old it is, or that there is none, and names the work trees made since. A reading covers the units' work trees, the trees kept between units, cache entries, those not finished yet, and job output, each with its largest. It counts the space given to each file, ignored files included. A file with several hard links counts once, where it is met first in that order, and no symbolic link is followed. Files that share blocks as copy-on-write clones each count in full, so removing them can free less. What could not be read is counted apart, and its size is then given as \"at least\".\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWhile GitHub refuses gh calls for its rate limit, a line near the top says since when, GitHub's words and until when no gh call is made. Every factory on the machine shares that wait in one file, ~/.local/state/wf/github.json (WF_GITHUB_FILE sets another): the first refusal waits a minute, each refusal that follows doubles the wait up to 8 minutes, and a spent hourly limit is waited out to its reset. A lane that takes GitHub issues, and a probe of a pull request, skip their calls until then; a call a unit's program makes waits where it is, up to 15 minutes, and an attempt that still ended on the rate limit does not count.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, github while GitHub refuses, needs_the_owner, disk, disk_usage (reading is measured, not_measured or unknown; when measured, measured_at, age_seconds, not_measured with the work trees made since, and total, work_trees, other_trees, cache_entries, unfinished_cache_entries and job_output, each with bytes, unread and unread_because), faults, broken_branch, run, attended (null if no overseer has attended the open run; else by, attended_at, waiting_until and unattended_since), lanes, lander, owner_sessions, waits, landed and counts."
+        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck, the cause and how many times in a row it stuck for it, every requeue and note since the first of those, and every unit waiting on it up to the top, those stuck for one machine-wide cause under their incident; free disk space at the state directory, listed under \"waits on the owner\" when less than the smaller of 10% and 20 GiB is free; how much disk the factory keeps, as status --disk last measured it; standing faults with a stable key, when each began and why; the commit since which the branch is broken and the checks that fail there; the open run, who attends it as overseer and until when they wait for news, or since when nobody does; each lane with the unit and step it is on and since when, the lander and the owner's sessions; how much work is takeable under the labels the run takes for how many running lanes that still claim, and when it runs out at the rate lanes claimed over the last six hours of the run, unless a lane takes from a tracker of its own; queued units waiting on a need, units whose session waits and on what, each lane waiting for disk space, memory or a slot to start a job and since when, and each lane paused for its provider's usage or outage, why and until when, with the unit it holds or that it claims nothing, grouped by provider when the factory uses more than one, with a provider no lane waits for shown as free; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nOnly --disk looks at the files the factory keeps. Without it, status shows the last reading and how old it is, or that there is none, and names the work trees made since. A reading covers the units' work trees, the trees kept between units, the stack lander's tree, cache entries, those not finished yet, and job output, each with its largest. It counts the space given to each file, ignored files included. A file with several hard links counts once, where it is met first in that order, and no symbolic link is followed. Files that share blocks as copy-on-write clones each count in full, so removing them can free less. What could not be read is counted apart, and its size is then given as \"at least\".\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWhile GitHub refuses gh calls for its rate limit, a line near the top says since when, GitHub's words and until when no gh call is made. Every factory on the machine shares that wait in one file, ~/.local/state/wf/github.json (WF_GITHUB_FILE sets another): the first refusal waits a minute, each refusal that follows doubles the wait up to 8 minutes, and a spent hourly limit is waited out to its reset. A lane that takes GitHub issues, and a probe of a pull request, skip their calls until then; a call a unit's program makes waits where it is, up to 15 minutes, and an attempt that still ended on the rate limit does not count.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, github while GitHub refuses, needs_the_owner, disk, disk_usage (reading is measured, not_measured or unknown; when measured, measured_at, age_seconds, not_measured with the work trees made since, and total, work_trees, other_trees, stack_lander_tree once there is one, cache_entries, unfinished_cache_entries and job_output, each with bytes, unread and unread_because), faults, broken_branch, run, attended (null if no overseer has attended the open run; else by, attended_at, waiting_until and unattended_since), lanes, lander, owner_sessions, waits, landed and counts."
     )]
     Status(StatusArgs),
     #[command(
@@ -208,15 +216,21 @@ pub struct UpArgs {
     pub grace: Option<SignedDuration>,
     #[arg(
         long,
-        help = "Change nothing: list each unit in flight and what this wf build does with it once the lanes move onto it, whether it carries on, keeps its session, or is handed back to start over"
+        help = "Change nothing: list the settings that would change, then each unit in flight and what this wf build does with it once the lanes move onto it, whether it carries on, keeps its session, or is handed back to start over"
     )]
     pub dry_run: bool,
     #[arg(
         long,
         conflicts_with = "dry_run",
-        help = "Move the lanes onto this wf build even when it hands units in flight back to start over, losing their sessions' work; without it, up stops and lists them"
+        help = "Go on even when this wf build or a changed setting hands units in flight back to start over or makes them diverge and go stuck, losing their sessions' work; without it, up stops and lists them"
     )]
     pub hand_back: bool,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Let this environment variable, which the factory passes to its lanes, change or go in the open run; repeat for more. Without it, up refuses when one would, and names it. PATH and HOME need none"
+    )]
+    pub change_setting: Vec<String>,
     #[arg(
         long,
         value_name = "true|false",
@@ -417,10 +431,9 @@ pub struct Global {
         long,
         global = true,
         value_name = "NAME",
-        default_value = OWNER_ACTOR,
-        help = "Who runs an owner's command: the log names them, and anyone but owner must say why with --note"
+        help = "Who runs an owner's command, owner when left out: the log names them, and anyone but owner must say why with --note"
     )]
-    pub by: String,
+    pub by: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -431,12 +444,12 @@ pub struct OwnerAct<'a> {
 
 impl Global {
     pub fn acting(&self, act: Option<OwnerAct<'_>>) -> anyhow::Result<Acting> {
+        let by = self.by.as_deref().unwrap_or(OWNER_ACTOR);
         match act {
-            Some(act) => Ok(Acting::new(&self.by, act.note)?),
-            None if self.by == OWNER_ACTOR => Ok(Acting::default()),
+            Some(act) => Ok(Acting::new(by, act.note)?),
+            None if by == OWNER_ACTOR => Ok(Acting::default()),
             None => anyhow::bail!(
-                "this command does not record who runs it, so it takes no --by {}: run it without --by, which is for {}",
-                self.by,
+                "this command does not record who runs it, so it takes no --by {by}: run it without --by, which is for {}",
                 OwnerAction::iter()
                     .map(|action| action.to_string())
                     .collect::<Vec<_>>()
@@ -544,6 +557,10 @@ pub enum Command {
 }
 
 impl Command {
+    pub fn by_picks_what_is_listed(&self) -> bool {
+        matches!(self, Command::Report(ReportCommand::Decisions(_)))
+    }
+
     pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
         match self {
             Command::Tracker(tracker) => tracker.owner_act(),
@@ -999,6 +1016,29 @@ pub enum ReportCommand {
         after_help = "Reads the session.tool and review.tool events in log.db and each unit's kind from state.db. A session counts once it logged a tool call. A review step's reviewer counts as a session of its own, listed apart as the reviews of its unit's kind, with no line on edits, since a reviewer only reads. A T3 Code thread that took a unit has its calls copied from T3 Code's store when it submits, so it counts as a lane's session does. The session's own submit, the command its prompt told it to end with or a call to the submit tool (mcp__wf__submit), counts in the totals by tool but not as a recurring command or a call before the first edit. An edit is a call to Edit, Write, MultiEdit or NotebookEdit, or a Bash call that writes a file in the work tree: a redirect with > or >> to a path other than /dev/null, tee, sed -i, perl -i, cp, mv or rm into it, git apply, patch, or an inline script that opens a file for writing (best effort). A command's shape is its program, its first plain word and its flags, with paths, numbers, quoted strings and other arguments as placeholders; commands joined by && or ; are counted apart, a pipeline as one. An inline script is code given to python, node, ruby, perl or php with -c or -e, or on stdin from a heredoc; it is grouped by its code with whitespace, comments and literals left out. Reads are the Read tool and cat, head, tail and sed -n on a file, relative to the session's work tree. Check and job requests count run_check and start_job calls by name, including calls to keep waiting or restart. They count requests, even if refused. A list shows only what was called more than once, most sessions first, then most calls: one session looping can call a thing many times, many sessions calling it is what a tool would save.\n\nWith --transcripts the same report comes from Claude Code's transcript files, and log.db and state.db are not read. Each file is one session, in no unit, so two files never count as one session. They are listed under the kind transcript. A subagent's file, one whose every tool call is on a line marked isSidechain, is a session of its own and is listed apart under the kind subagent. Reads are relative to the directory on the call's own line (cwd), which can change within a session. A line that is not JSON, such as the last one of a session still running, is skipped, and a file with no tool call is not counted."
     )]
     Tools(ToolsAsked),
+    #[command(
+        about = "List what others than the owner decided for the owner in a run, oldest first: when, who, the action, on what, and why",
+        after_help = "Reads the owner.acted events in log.db, which every owner's command logs, and the runs in state.db. A run's list goes on until the next run starts, so what was decided after it ended is in it. What was decided before the first run is in no list. Titles are as they stood when the decision was made. --json gives each event whole, with what stood at the time: a unit's state and latest note, or a run's lanes and stop time before and after. For an owner's commands in every run, see log --name owner.acted."
+    )]
+    Decisions(DecisionsAsked),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct DecisionsAsked {
+    #[arg(
+        long,
+        value_name = "N",
+        help = "The run to list, by its id; the open run, or the last one when none is open, unless given"
+    )]
+    pub run: Option<i64>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Only what this one decided, such as overseer-2, or owner for the owner's own"
+    )]
+    pub by: Option<String>,
+    #[arg(long, help = "Include what the owner decided")]
+    pub all: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -1028,6 +1068,7 @@ impl ReportCommand {
     pub fn name(&self) -> &'static str {
         match self {
             ReportCommand::Tools(_) => "report tools",
+            ReportCommand::Decisions(_) => "report decisions",
         }
     }
 }

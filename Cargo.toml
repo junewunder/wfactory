@@ -62,7 +62,8 @@ wait-timeout = "0.2.1"
 wf = { path = "crates/wf" }
 
 [profile.dev]
-debug = "line-tables-only"
+debug = false
+strip = "debuginfo"
 
 [profile.dev.package.sha2]
 opt-level = 3

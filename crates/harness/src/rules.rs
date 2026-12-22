@@ -1,0 +1,157 @@
+use std::sync::LazyLock;
+
+const SHELL_HOOK: &str = "crates/harness/src/offered.rs";
+
+pub struct Rule {
+    id: &'static str,
+    sentence: &'static str,
+    held_by: HeldBy,
+}
+
+pub enum HeldBy {
+    Check {
+        file: &'static str,
+        message: &'static str,
+    },
+    WfWords {
+        file: &'static str,
+        phrase: &'static str,
+    },
+    Nothing {
+        why: &'static str,
+    },
+}
+
+const LIST: &[Rule] = &[
+    Rule {
+        id: "read-agents-md",
+        sentence: "Read AGENTS.md before editing.",
+        held_by: HeldBy::Nothing {
+            why: "No check exists. A tool call can show that the file was opened, never that the session took it in, and the gate sees only the tree the session leaves.",
+        },
+    },
+    Rule {
+        id: "machine-first",
+        sentence: "For a new stateful component, generate the diagram with cargo xtask machines and commit the Machine and diagram on their own before the implementation.",
+        held_by: HeldBy::Check {
+            file: "xtask/src/machine_first.rs",
+            message: "a state machine and its diagram come before the code that uses them, in a commit that touches only crates/machines/ and machines/",
+        },
+    },
+    Rule {
+        id: "test-file-as-a-job",
+        sentence: "To run one test file, call start_job with test and a target such as -p lane --test check_runs.",
+        held_by: HeldBy::Check {
+            file: SHELL_HOOK,
+            message: "Not run in the shell, where it cannot wait for memory: call {tool}",
+        },
+    },
+    Rule {
+        id: "build-and-clippy-as-jobs",
+        sentence: "For a build or Clippy of the workspace, call it with build or clippy.",
+        held_by: HeldBy::Check {
+            file: SHELL_HOOK,
+            message: "Not run in the shell, where it cannot wait for memory: call {tool}",
+        },
+    },
+    Rule {
+        id: "job-by-id",
+        sentence: "Pass the returned id to job.",
+        held_by: HeldBy::WfWords {
+            file: "crates/wf/src/mcp.rs",
+            phrase: "The job's id, as start_job answered",
+        },
+    },
+    Rule {
+        id: "wf-waits-for-room",
+        sentence: "Let wf wait for room.",
+        held_by: HeldBy::WfWords {
+            file: "crates/lane/src/session_jobs.rs",
+            phrase: "it waits for memory, {no_room}. Make the same start_job call to try again.",
+        },
+    },
+    Rule {
+        id: "no-job-may-use-the-shell",
+        sentence: "A target with no job, such as one test by name with cargo test -p PACKAGE NAME, may run in the shell.",
+        held_by: HeldBy::Nothing {
+            why: "No check exists. The sentence permits something and orders nothing, so no session can break it.",
+        },
+    },
+    Rule {
+        id: "format-before-the-gate",
+        sentence: "Format Rust changes with cargo fmt --all before the gate.",
+        held_by: HeldBy::Check {
+            file: "xtask/src/main.rs",
+            message: "cargo fmt found unformatted code: run cargo fmt --all",
+        },
+    },
+    Rule {
+        id: "check-at-every-commit",
+        sentence: "Run xtask_check at every commit with run_check inside a claim or start_job outside one.",
+        held_by: HeldBy::WfWords {
+            file: "crates/lane/src/session.rs",
+            phrase: "Before you submit, run the checks with the `run_check` tool",
+        },
+    },
+    Rule {
+        id: "whole-suite-never-in-the-shell",
+        sentence: "Never run it or the whole test suite in the shell, where wf cannot make it wait for room.",
+        held_by: HeldBy::Check {
+            file: SHELL_HOOK,
+            message: "Not run in the shell, where it cannot wait for memory: call {tool}",
+        },
+    },
+    Rule {
+        id: "wf-pushes-and-merges",
+        sentence: "Leave pushes, issue and PR updates and merging to wf.",
+        held_by: HeldBy::Nothing {
+            why: "No check of ours can. The worker's settings deny the usual spellings with no message that names the fix, and gh api or a script gets around them with the owner's sign-in. Only a branch rule on the host refuses every push.",
+        },
+    },
+];
+
+const _: () = assert!(
+    all_stated(LIST),
+    "a ground rule in LIST has a blank part: give it an id, a sentence, and the file and words that hold it or the reason no check can"
+);
+
+const fn all_stated(mut rules: &[Rule]) -> bool {
+    while let [rule, rest @ ..] = rules {
+        if !rule.is_stated() {
+            return false;
+        }
+        rules = rest;
+    }
+    true
+}
+
+const fn is_blank(text: &str) -> bool {
+    text.trim_ascii().is_empty()
+}
+
+impl Rule {
+    const fn is_stated(&self) -> bool {
+        let held = match self.held_by {
+            HeldBy::Check { file, message } => !is_blank(file) && !is_blank(message),
+            HeldBy::WfWords { file, phrase } => !is_blank(file) && !is_blank(phrase),
+            HeldBy::Nothing { why } => !is_blank(why),
+        };
+        held && !is_blank(self.id) && !is_blank(self.sentence)
+    }
+}
+
+pub fn text() -> &'static str {
+    static TEXT: LazyLock<String> = LazyLock::new(|| joined(LIST));
+    &TEXT
+}
+
+fn joined(rules: &[Rule]) -> String {
+    rules
+        .iter()
+        .map(|rule| rule.sentence)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests;
