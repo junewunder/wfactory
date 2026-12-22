@@ -62,8 +62,9 @@ impl Tracker<'_> {
         check: &str,
         command: &[String],
         at: CommitTree<'_>,
+        judged: Option<UnitId>,
     ) -> Result<Option<CheckVerdict>, Error> {
-        self.verdict_run_at(check, command, at)?
+        self.verdict_run_at(check, command, at, judged)?
             .map(verdict_of_row)
             .transpose()
     }
@@ -73,9 +74,10 @@ impl Tracker<'_> {
         check: &str,
         command: &[String],
         at: CommitTree<'_>,
+        judged: Option<UnitId>,
     ) -> Result<Option<i64>, Error> {
         Ok(self
-            .verdict_run_at(check, command, at)?
+            .verdict_run_at(check, command, at, judged)?
             .map(|(effect, _)| effect))
     }
 
@@ -84,6 +86,7 @@ impl Tracker<'_> {
         check: &str,
         command: &[String],
         at: CommitTree<'_>,
+        judged: Option<UnitId>,
     ) -> Result<Option<(i64, String)>, Error> {
         let command = serde_json::Value::from(command.to_vec()).to_string();
         Ok(self
@@ -93,12 +96,19 @@ impl Tracker<'_> {
                 &format!(
                     "SELECT check_run.effect, check_run.verdict FROM check_run JOIN effect ON effect.id = check_run.effect
                      WHERE check_run.check_name = ?1
-                       AND (check_run.commit_id = ?3 OR (check_run.tree_id = ?4 AND NOT {IS_KEYED}))
+                       AND (check_run.commit_id = ?3
+                         OR (check_run.tree_id = ?4 AND NOT {IS_KEYED} AND check_run.unit IS NOT ?5))
                        AND check_run.verdict IN ('pass', 'fail')
                        AND json_extract(effect.input, '$.command') = json(?2)
                      ORDER BY check_run.ended_at DESC, check_run.effect DESC LIMIT 1"
                 ),
-                rusqlite::params![check, command, at.commit, at.tree],
+                rusqlite::params![
+                    check,
+                    command,
+                    at.commit,
+                    at.tree,
+                    judged.map(|unit| unit.0)
+                ],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?)

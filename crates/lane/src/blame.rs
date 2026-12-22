@@ -97,7 +97,12 @@ impl Cx<'_> {
                     commit,
                     tree: &tree,
                 };
-                Tracker::new(&mut *self.store).verdict_at(&run.name, &run.command, at)?
+                Tracker::new(&mut *self.store).verdict_at(
+                    &run.name,
+                    &run.command,
+                    at,
+                    Some(self.unit.id),
+                )?
             }
         };
         Ok(match verdict {

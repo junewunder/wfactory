@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use rusqlite::params;
 use serde_json::json;
 use store::Store;
-use tracker::{CheckVerdict, CommitTree, Tracker};
+use tracker::{CheckVerdict, CommitTree, Tracker, UnitId};
 use uuid::Uuid;
 
 struct Ran<'a> {
@@ -117,7 +117,13 @@ impl Runs {
 
     fn at_merge(&mut self, command_name: &str) -> Option<CheckVerdict> {
         Tracker::new(&mut self.store)
-            .verdict_at("tests", &command(command_name), MERGE)
+            .verdict_at("tests", &command(command_name), MERGE, None)
+            .unwrap()
+    }
+
+    fn at_merge_judging(&mut self, unit: i64) -> Option<CheckVerdict> {
+        Tracker::new(&mut self.store)
+            .verdict_at("tests", &command("one"), MERGE, Some(UnitId(unit)))
             .unwrap()
     }
 
@@ -198,22 +204,15 @@ fn a_verdict_at_a_commit_is_read_only_from_runs_of_the_same_check_and_command() 
         tree: &tree,
     };
     let tracker = Tracker::new(&mut runs.store);
-    assert_eq!(
-        tracker.verdict_at("tests", &command("one"), c1).unwrap(),
-        Some(CheckVerdict::Fail)
-    );
-    assert_eq!(
-        tracker.verdict_at("tests", &command("two"), c1).unwrap(),
-        Some(CheckVerdict::Pass)
-    );
-    assert_eq!(
-        tracker.verdict_at("tests", &command("three"), c1).unwrap(),
-        None
-    );
-    assert_eq!(
-        tracker.verdict_at("lint", &command("one"), c1).unwrap(),
-        None
-    );
+    let verdict = |check: &str, command_name: &str| {
+        tracker
+            .verdict_at(check, &command(command_name), c1, None)
+            .unwrap()
+    };
+    assert_eq!(verdict("tests", "one"), Some(CheckVerdict::Fail));
+    assert_eq!(verdict("tests", "two"), Some(CheckVerdict::Pass));
+    assert_eq!(verdict("tests", "three"), None);
+    assert_eq!(verdict("lint", "one"), None);
 }
 
 #[test]
@@ -260,6 +259,24 @@ fn the_later_of_two_verdicts_on_one_tree_wins_and_a_run_with_no_verdict_never_co
     });
     assert_eq!(runs.at_merge("one"), Some(CheckVerdict::Fail));
     assert_eq!(runs.listed_at_merge()[0].1, "third");
+}
+
+#[test]
+fn a_judged_units_own_run_counts_at_the_commit_it_ran_on_and_not_by_its_tree() {
+    let mut runs = Runs::new();
+    runs.ran_on(&Ran {
+        verdict: "fail",
+        ..SUITE
+    });
+    assert_eq!(runs.at_merge_judging(1), None);
+    assert_eq!(runs.at_merge_judging(2), Some(CheckVerdict::Fail));
+    runs.ran_on(&Ran {
+        commit: "merge",
+        ended_at: 5,
+        ..SUITE
+    });
+    assert_eq!(runs.at_merge_judging(1), Some(CheckVerdict::Pass));
+    assert_eq!(runs.at_merge_judging(2), Some(CheckVerdict::Fail));
 }
 
 #[test]

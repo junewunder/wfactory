@@ -110,8 +110,12 @@ impl Cx<'_> {
                     commit: base,
                     tree: &tree,
                 };
-                let step =
-                    Tracker::new(&mut *self.store).verdict_step_at(&run.name, &run.command, at)?;
+                let step = Tracker::new(&mut *self.store).verdict_step_at(
+                    &run.name,
+                    &run.command,
+                    at,
+                    Some(self.unit.id),
+                )?;
                 match step {
                     Some(effect) => self.store.sql()?.query_row(
                         "SELECT result FROM effect WHERE id = ?1",
