@@ -6,7 +6,7 @@ use wf::{Outcome, Value, json};
 use super::{Factory, support, wrote_repaired_and_fixed};
 use crate::arm;
 
-fn given_while(work: impl FnOnce()) -> Vec<Value> {
+pub(super) fn given_while(work: impl FnOnce()) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("log.db");
     let (layer, guard) =

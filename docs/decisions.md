@@ -252,6 +252,10 @@ Chosen by the owner. In a live run about 30% of shell calls were refused, edit s
 
 Nine test files had a job of their own and over a hundred had none, so a session ran the whole gate to debug one test. A job for each would put every name in each session's prompt and in its journaled ask, so a new test file would hand back the units in flight, and a file the session had just written would still have no job. So one job takes a target, and the factory checks it against `cargo metadata` in the session's own work tree before anything starts. The check is a function of the factory, because wf knows nothing of Cargo. Only a whole target is taken: anything wider is the gate's work.
 
+### A guide is called for by the issue's own words, and left out of what is read first
+
+A guide's words are looked for in the title, the body and the discussion. The parent's text and the titles of linked issues describe other work, so a word there would offer the guide to sessions that have no use for it. The guide's file stays out of `read_first`, because `read_inputs` returns all of that at once, and then the log could not tell a session that chose to open the guide from one that did not. A guide an arm never offers is left out of the arm's fingerprint, so adding one does not start that arm's repeats over.
+
 ## Jobs, memory and systemd
 
 ### A unit of work has jobs; systemd's unit is a service

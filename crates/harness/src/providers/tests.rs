@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod arms;
+mod guides;
 #[path = "../../../lane/tests/support/mod.rs"]
 pub(crate) mod support;
 mod told;
@@ -17,6 +18,7 @@ use tracker::{NewUnit, Tracker, Unit};
 use wf::{Cx, Gh, IssueRef, Outcome, Stop, json};
 
 use super::{CodexShare, DEFAULT_SHARE, MODEL, Provider, SHARE};
+use crate::arm::Arm;
 use crate::intake::tests::{WHY_IT_WAS_ASKED, parent_answer, raw_answer};
 use crate::red_base::RedBase;
 use support::{Harness, Reading, Readings, SessionPlan, exited};
@@ -32,12 +34,16 @@ const PASSED: &str =
 thread_local! {
     static GIVEN: RefCell<Option<(Gh, Option<CodexShare>)>> = const { RefCell::new(None) };
     static RED_BASE: RefCell<RedBase> = const { RefCell::new(RedBase::Strict) };
+    static ARM: RefCell<Option<Arm>> = const { RefCell::new(None) };
 }
 
 fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let (gh, share) = GIVEN.with_borrow(|given| given.clone().unwrap());
     let red_base = RED_BASE.with_borrow(RedBase::clone);
-    crate::maintain_with(cx, unit, &gh, share.as_ref(), &red_base)
+    match ARM.with_borrow(Clone::clone) {
+        Some(arm) => crate::maintain_under(cx, unit, &arm, &gh, share.as_ref(), &red_base),
+        None => crate::maintain_with(cx, unit, &gh, share.as_ref(), &red_base),
+    }
 }
 
 const STATUSES: [&str; 2] = [crate::GATE_PASSED, crate::NO_NEW_FAILURES];

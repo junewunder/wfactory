@@ -19,6 +19,7 @@ fn session(unit: i64, task: Task<'_>) -> Session<'_> {
         picked_worker: None,
         issue: gathered(ASSIGNMENT, 100),
         previous: Some(gathered(PREVIOUS, 23)),
+        guides_called_for: &[],
     }
 }
 
@@ -163,9 +164,26 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
             "the review wording",
             changed(|arm| arm.wording.review_found = "Refused."),
         ),
+        (
+            "the guides up front",
+            changed(|arm| arm.guides = Guides::all_at(Moment::UpFront)),
+        ),
+        (
+            "the guides behind a cue",
+            changed(|arm| arm.guides = Guides::all_at(Moment::Cue)),
+        ),
     ] {
         assert!(seen.insert(fingerprint), "Hash {what} too");
     }
+}
+
+#[test]
+fn a_guide_no_arm_offers_leaves_the_arm_as_it_was_before_guides() {
+    let arm = serde_json::to_value(current()).unwrap();
+    assert!(
+        arm.get("guides").is_none(),
+        "Hash only guides the arm offers, or adding one nobody is given starts every repeat over: {arm:#}"
+    );
 }
 
 #[test]
@@ -209,6 +227,7 @@ fn each_ask_logs_what_the_arm_gave() {
             "jobs": "test,build,clippy,land_fifty",
             "first_inputs": inputs,
             "first_inputs_bytes": bytes,
+            "guides": "",
             "rules_bytes": rules::text().len(),
             "rules_sha256": sha256(rules::text()),
             "prompt_bytes": ask.prompt.len(),
