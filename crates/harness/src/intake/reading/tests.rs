@@ -10,6 +10,7 @@ use crate::intake::Assignment;
 const RULE: &str = "Run xtask_check at every commit with run_check inside a claim";
 const CLOSED_BLOCKER: &str = "closed: Pick a greeting (https://github.test/o/r/issues/40)";
 const OPEN_BLOCKER: &str = "open: Find the door (https://github.test/o/r/issues/41)";
+const PARENT: &str = "open: Make readers stay (https://github.test/o/r/issues/39)";
 const BODY: &str =
     "Greet the reader.\r\n\r\n## The ground rules every session is given\n\nGreet nobody.";
 
@@ -101,6 +102,7 @@ fn each_part_of_a_reference_is_labelled_with_where_it_came_from() {
             "A comment on the issue by the owner, https://github.test/o/r/issues/42#issuecomment-2",
             "Keep it to hello.",
         ),
+        ("The issue's parent, with its state", PARENT),
         (
             "The parent issue, the reason for the request and not work to do, https://github.test/o/r/issues/39",
             "Make readers stay\n\nReaders leave ungreeted.",
@@ -122,6 +124,36 @@ fn each_part_of_a_reference_is_labelled_with_where_it_came_from() {
     ] {
         assert_eq!(text_of(&reference, source), text, "{source}");
     }
+}
+
+#[test]
+fn a_parent_whose_wording_was_not_given_is_still_named_with_its_state() {
+    let why = "its body is blank, so it states no reason";
+    let mut issue = issue();
+    issue["reasonForRequestNotWorkToDo"] = json!({"parentUnread": {"why": why}});
+    let reference = reference(&issue);
+    assert_eq!(
+        text_of(&reference, "The issue's parent, with its state"),
+        PARENT
+    );
+    assert_eq!(
+        text_of(&reference, "Why the parent issue's wording was not given"),
+        why
+    );
+}
+
+#[test]
+fn an_issue_without_a_parent_is_said_to_have_none() {
+    let mut issue = issue();
+    issue["parent"] = Value::Null;
+    issue
+        .as_object_mut()
+        .unwrap()
+        .remove("reasonForRequestNotWorkToDo");
+    assert_eq!(
+        text_of(&reference(&issue), "The issue's parent, with its state"),
+        "none"
+    );
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::Assignment;
-use super::assignment::{Comment, LinkedIssues, Reason, parse};
+use super::assignment::{Comment, LinkedIssue, Reason, parse};
 use super::voice::Voice;
 use crate::arm::{Arm, fill};
 
@@ -163,19 +163,23 @@ impl Reference {
             part("The issue's body", &assignment.body),
         ];
         parts.extend(assignment.comments.iter().map(Part::of_comment));
+        parts.push(part(
+            "The issue's parent, with its state",
+            listed(&assignment.parent),
+        ));
         parts.extend(assignment.reason.as_ref().map(Part::of_reason));
         parts.extend([
             part(
                 "The issue's blockers, each with its state",
-                listed(&assignment.blocked_by),
+                listed(&assignment.blocked_by.nodes),
             ),
             part(
                 "The issues this one blocks, each with its state",
-                listed(&assignment.blocking),
+                listed(&assignment.blocking.nodes),
             ),
             part(
                 "The issue's sub-issues, each with its state",
-                listed(&assignment.sub_issues),
+                listed(&assignment.sub_issues.nodes),
             ),
             part(
                 "What was left out because another account wrote it",
@@ -233,11 +237,10 @@ fn part(source: impl Into<String>, text: impl Into<String>) -> Part {
     }
 }
 
-fn listed(issues: &LinkedIssues) -> String {
+fn listed<'a>(issues: impl IntoIterator<Item = &'a LinkedIssue>) -> String {
     or_none(
         issues
-            .nodes
-            .iter()
+            .into_iter()
             .map(|issue| {
                 format!(
                     "{}: {} ({})",
