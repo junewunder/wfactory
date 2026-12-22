@@ -276,6 +276,9 @@ fn a_comment_mark_shown_as_text_hides_nothing_after_it() {
         "Strip `a\n<!--` from the body.",
         "```html\n<!--\n```",
         "- ```html\n  <!--\n  ```",
+        "Strip this:\n\n```html\n<!--\n```",
+        "Strip this:\n```html\n<!--\n```",
+        "Strip this:\n\n~~~html\n<!--\n~~~",
         "Strip <!-- from the body.",
     ] {
         let body = format!("{shown}\n\nBlocked by #12.\n\n## Done when\n\n- It greets.");
@@ -287,6 +290,7 @@ fn a_comment_mark_shown_as_text_hides_nothing_after_it() {
         "<!--\n```\n\nBlocked by #12.\n-->",
         "Greet. <!-- `Blocked` by\n#12. --> Again.",
         "<!-- Blocked by #12.",
+        "Greet:\n\n```\nhello\n  ```\n\n<!-- Blocked by #12. -->",
     ] {
         assert_reads("prerequisites", hidden, Answer::Yes, &[]);
     }

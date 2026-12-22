@@ -117,13 +117,17 @@ pub fn without_html_comments(text: &str) -> String {
             continue;
         }
         let line = &text[at..end];
-        let next = [line.find('`'), line.find("<!--")]
+        let mark = [line.find('`'), line.find("<!--")]
             .into_iter()
             .flatten()
-            .min()
-            .map_or(end, |found| at + found);
-        kept.push_str(&text[at..next]);
-        at = next;
+            .min();
+        let Some(before_mark) = mark else {
+            kept.push_str(line);
+            at = end;
+            continue;
+        };
+        kept.push_str(&line[..before_mark]);
+        at += before_mark;
         if text[at..].starts_with("<!--") {
             let is_block = kept
                 .rsplit('\n')
