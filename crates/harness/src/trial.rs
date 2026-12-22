@@ -105,7 +105,7 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         Ok(arm) => arm,
         Err(unknown) => {
             return Ok(Outcome::Cant {
-                why: unknown.to_string(),
+                why: unknown.in_a_payload(),
             });
         }
     };

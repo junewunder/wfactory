@@ -17,10 +17,6 @@ pub struct Guide {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no arm of this factory offers a guide yet")
-)]
 pub enum Moment {
     Never,
     UpFront,
@@ -193,6 +189,21 @@ impl Guides {
         )
     }
 
+    pub fn place(&mut self, name: &str, moment: Moment) -> Result<(), String> {
+        let known = self.0.iter().map(|placed| placed.guide.name);
+        let known = known.collect::<Vec<_>>().join(", ");
+        match self.0.iter_mut().find(|placed| placed.guide.name == name) {
+            None => Err(format!("it has no guide {name:?}; its guides: {known}")),
+            Some(placed) if placed.moment != Moment::Never => Err(format!(
+                "it already offers the guide {name:?}: give each guide one moment"
+            )),
+            Some(placed) => {
+                placed.moment = moment;
+                Ok(())
+            }
+        }
+    }
+
     fn at(&self, moment: Moment) -> impl Iterator<Item = &'static Guide> {
         self.0
             .iter()
@@ -271,4 +282,4 @@ impl Serialize for Guides {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

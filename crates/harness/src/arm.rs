@@ -1,3 +1,5 @@
+mod change;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wf::{
@@ -5,18 +7,25 @@ use wf::{
     WorkerChoice, json,
 };
 
+use crate::arm::change::{Change, FORMS};
 use crate::guide::{CalledFor, Guides, Moment};
-use crate::{PREVIOUS, cargo_jobs, check, rules, worker};
+use crate::rules::Rules;
+use crate::{PREVIOUS, cargo_jobs, check, worker};
+
+#[cfg(test)]
+pub use crate::arm::change::names_one_model;
 
 pub const CURRENT: &str = "current";
+pub const MINIMAL: &str = "minimal";
+const THEN: char = '+';
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Arm {
     #[serde(skip)]
-    pub name: &'static str,
+    pub name: String,
     pub worker: Option<WorkerChoice>,
     pub time_limit: SignedDuration,
-    pub rules: &'static str,
+    pub rules: Rules,
     pub checks: Vec<RunCheck>,
     pub jobs: Vec<Run>,
     pub first_inputs: FirstInputs,
@@ -76,16 +85,16 @@ pub struct Session<'a> {
     pub guides_called_for: &'a [CalledFor],
 }
 
-pub fn arms() -> Vec<Arm> {
-    vec![current()]
+pub fn bases() -> [Arm; 2] {
+    [current(), minimal()]
 }
 
 fn current() -> Arm {
     Arm {
-        name: CURRENT,
+        name: CURRENT.to_owned(),
         worker: None,
         time_limit: SignedDuration::from_mins(90),
-        rules: rules::text(),
+        rules: Rules::all(),
         checks: vec![check()],
         jobs: cargo_jobs(),
         first_inputs: FirstInputs {
@@ -104,21 +113,48 @@ fn current() -> Arm {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnknownArm(String);
+fn minimal() -> Arm {
+    Arm {
+        name: MINIMAL.to_owned(),
+        rules: Rules::no_check_can_hold(),
+        jobs: Vec::new(),
+        first_inputs: FirstInputs {
+            work: vec![Input::Issue],
+            fix: vec![Input::Issue],
+        },
+        ..current()
+    }
+}
 
-pub fn known() -> String {
-    let names: Vec<&str> = arms().iter().map(|arm| arm.name).collect();
-    names.join(", ")
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownArm {
+    name: String,
+    why: String,
+}
+
+impl UnknownArm {
+    pub fn in_a_payload(&self) -> String {
+        format!(
+            "the payload's arm cannot be worked: {self}. The payload is fixed at add, so drop the unit and add it again with an arm this factory has, or with no arm for {CURRENT}"
+        )
+    }
+}
+
+pub fn how_to_name() -> String {
+    format!(
+        "{}, each alone or followed by changes that each begin with {THEN}: {FORMS}",
+        bases().map(|arm| arm.name).join(", ")
+    )
 }
 
 impl std::fmt::Display for UnknownArm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "the payload names arm {:?}, which this factory does not have. Its arms: {}. The payload is fixed at add, so drop the unit and add it again with one of them, or with no arm for {CURRENT}",
-            self.0,
-            known()
+            "this factory has no arm {:?}: {}. Its arms: {}",
+            self.name,
+            self.why,
+            how_to_name()
         )
     }
 }
@@ -134,10 +170,32 @@ pub fn named_by(unit: &Unit) -> Result<Result<Arm, UnknownArm>, PayloadMisfit> {
 
 pub fn named(arm: Option<String>) -> Result<Arm, UnknownArm> {
     let name = arm.unwrap_or_else(|| CURRENT.to_owned());
-    arms()
+    spelled(&name).map_err(|why| UnknownArm { name, why })
+}
+
+fn spelled(name: &str) -> Result<Arm, String> {
+    let mut words = name.split(THEN);
+    let base = words.next().unwrap_or_default();
+    let mut arm = bases()
         .into_iter()
-        .find(|arm| arm.name == name)
-        .ok_or(UnknownArm(name))
+        .find(|arm| arm.name == base)
+        .ok_or_else(|| format!("{base:?} is not the name of an arm to begin from"))?;
+    let changes: Vec<&str> = words.collect();
+    for written in &changes {
+        Change::parse(written)?
+            .apply(&mut arm)
+            .map_err(|why| format!("{written:?} does not fit {:?}: {why}", arm.name))?;
+        arm.name = format!("{}{THEN}{written}", arm.name);
+    }
+    if !changes.is_sorted() {
+        let mut sorted = changes;
+        sorted.sort_unstable();
+        return Err(format!(
+            "write its changes in alphabetical order, so an arm has one name: {base}{THEN}{}",
+            sorted.join(&THEN.to_string())
+        ));
+    }
+    Ok(arm)
 }
 
 impl Arm {
@@ -177,8 +235,10 @@ impl Arm {
             Task::Fix => (self.wording.fix.to_owned(), &self.first_inputs.fix),
         };
         let offers = self.guides.offered(guides_called_for);
-        let rules = std::iter::once(self.rules)
+        let own_rules = self.rules.text();
+        let rules = std::iter::once(own_rules.as_str())
             .chain(offers.iter().map(|offer| offer.text.as_str()))
+            .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
         let ask = Ask {
@@ -218,8 +278,8 @@ impl Arm {
             first_inputs = names(ask.read_first.iter().map(Gathered::name)),
             first_inputs_bytes = ask.read_first.iter().map(Gathered::bytes).sum::<usize>(),
             guides = names(offers.iter().map(|offer| offer.name)),
-            rules_bytes = self.rules.len(),
-            rules_sha256 = sha256(self.rules),
+            rules_bytes = own_rules.len(),
+            rules_sha256 = sha256(&own_rules),
             prompt_bytes = ask.prompt.len(),
             prompt_sha256 = sha256(&ask.prompt),
             "arm.given"
@@ -280,4 +340,4 @@ pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

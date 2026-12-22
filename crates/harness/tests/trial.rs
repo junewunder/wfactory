@@ -77,9 +77,11 @@ fn a_trial_unit_may_name_its_arm_and_an_unknown_one_starts_no_session() {
         let unit = worked_on(&world, &payload);
         (unit.to_string(), world.prompts().len())
     };
-    let (ended, sessions) = naming("current");
-    assert!(ended.contains("finished: handed in "), "{ended}");
-    assert_eq!(sessions, 2);
+    for arm in ["current", "minimal", "current+no-job-build"] {
+        let (ended, sessions) = naming(arm);
+        assert!(ended.contains("finished: handed in "), "{arm}: {ended}");
+        assert_eq!(sessions, 2, "{arm}");
+    }
     let (ended, sessions) = naming("curent");
     assert!(ended.contains("Its arms: current"), "{ended}");
     assert_eq!(sessions, 0);
