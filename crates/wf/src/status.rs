@@ -12,17 +12,18 @@ use serde::Serialize;
 use store::Store;
 use strum::IntoEnumIterator;
 use tracker::{
-    Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, NotAsOf, Run, RunId, Runs,
-    Tier, Tracker, Tried, UnitId, WaitGraph, WaitsOn,
+    Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, NotAsOf, OverseerWait, Run,
+    RunId, Runs, Tier, Tracker, Tried, UnitId, WaitGraph, WaitsOn,
 };
 
 use crate::awake::MaySleep;
 use crate::output::Render;
-use crate::usage::PausedLine;
 
+mod attended;
 mod faults;
 mod queue;
 
+pub use attended::{AttendedLine, AttendsShown};
 pub use faults::Fault;
 
 pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, RunsDry, held_in_log, queue};
@@ -260,9 +261,113 @@ impl KeyLine {
 #[derive(Debug, Serialize)]
 pub struct PausedLane {
     pub lane: String,
+    pub provider: Option<lane::Plan>,
+    pub unit: Option<UnitId>,
+    pub title: Option<String>,
     pub until: Timestamp,
     pub why: String,
     pub since: Timestamp,
+}
+
+impl PausedLane {
+    fn does_not(&self) -> String {
+        match (self.unit, &self.title) {
+            (Some(unit), Some(title)) => {
+                format!("holds {title} ({unit}) and starts no session on it")
+            }
+            _ => String::from("takes no new claim"),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProviderLine {
+    pub provider: Option<lane::Plan>,
+    pub until: Option<Timestamp>,
+    pub why: Option<String>,
+}
+
+impl ProviderLine {
+    fn free(plan: lane::Plan) -> ProviderLine {
+        ProviderLine {
+            provider: Some(plan),
+            until: None,
+            why: None,
+        }
+    }
+
+    fn of(paused: &[PausedLane]) -> Vec<ProviderLine> {
+        let mut last: BTreeMap<Option<lane::Plan>, &PausedLane> = BTreeMap::new();
+        for lane in paused {
+            let kept = last.entry(lane.provider).or_insert(lane);
+            if lane.until > kept.until {
+                *kept = lane;
+            }
+        }
+        last.into_iter()
+            .map(|(provider, lane)| ProviderLine {
+                provider,
+                until: Some(lane.until),
+                why: Some(lane.why.clone()),
+            })
+            .collect()
+    }
+
+    fn human(&self, text: &mut String, paused: &[PausedLane]) {
+        let name = self.provider.map_or("unknown provider", lane::Plan::name);
+        let Some(until) = self.until else {
+            text.push_str(&format!("  {name} is free\n"));
+            return;
+        };
+        let why = self.why.as_deref().unwrap_or_default();
+        let why = lane::Plan::named_in(why).map_or(why, |(_, why)| why);
+        text.push_str(&format!(
+            "  {name} is waited for until {}: {why}\n",
+            clock_time(until)
+        ));
+        for lane in paused.iter().filter(|lane| lane.provider == self.provider) {
+            let ends = if lane.until == until {
+                String::from("then")
+            } else {
+                clock_time(lane.until)
+            };
+            text.push_str(&format!(
+                "    {} {} until {ends}\n",
+                lane.lane,
+                lane.does_not()
+            ));
+        }
+    }
+}
+
+fn paused_on_one_provider(text: &mut String, paused: &[PausedLane]) {
+    let mut pauses: Vec<(Timestamp, &str, Vec<&str>)> = Vec::new();
+    for lane in paused.iter().filter(|lane| lane.unit.is_none()) {
+        match pauses
+            .iter_mut()
+            .find(|(until, why, _)| *until == lane.until && *why == lane.why)
+        {
+            Some((_, _, lanes)) => lanes.push(&lane.lane),
+            None => pauses.push((lane.until, &lane.why, vec![&lane.lane])),
+        }
+    }
+    for (until, why, lanes) in pauses {
+        text.push_str(&format!(
+            "  {} {} nothing until {}: {why}\n",
+            lanes.join(", "),
+            if lanes.len() == 1 { "claims" } else { "claim" },
+            clock_time(until)
+        ));
+    }
+    for lane in paused.iter().filter(|lane| lane.unit.is_some()) {
+        text.push_str(&format!(
+            "  {} {} until {}: {}\n",
+            lane.lane,
+            lane.does_not(),
+            clock_time(lane.until),
+            lane.why
+        ));
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -271,13 +376,24 @@ pub struct Waits {
     pub issues: Vec<String>,
     pub needs: Vec<NeedsLine>,
     pub waiting: Vec<WaitingLine>,
-    pub usage: Option<PausedLine>,
+    pub usage: Vec<ProviderLine>,
     pub room: Vec<RoomLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub builds: Vec<BuildLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<KeyLine>,
     pub paused: Vec<PausedLane>,
+}
+
+impl Waits {
+    pub fn with_plans(&mut self, plans: impl IntoIterator<Item = lane::Plan>) {
+        for plan in plans {
+            if !self.usage.iter().any(|line| line.provider == Some(plan)) {
+                self.usage.push(ProviderLine::free(plan));
+            }
+        }
+        self.usage.sort_by_key(|line| line.provider);
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -325,6 +441,7 @@ pub struct Status {
     pub disk: jobs::DiskSpace,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
+    pub attended: Option<AttendedLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lingering: Option<os::Lingering>,
     pub unit_scopes: Vec<String>,
@@ -635,6 +752,12 @@ impl Render for Status {
             )),
             None => text.push_str("no run is open\n"),
         }
+        if self.run.is_some() {
+            text.push_str(&format!(
+                "  {}\n",
+                attended::line(self.attended.as_ref(), self.evidence.now)
+            ));
+        }
         if self.no_stack_lander {
             text.push_str(&format!("  {}\n", crate::up::NO_STACK_LANDER));
         }
@@ -699,13 +822,14 @@ impl Render for Status {
         }
         self.queue.human(&mut text);
         let waits = &self.waits;
+        let one_provider = waits.usage.len() <= 1;
         if !waits.issues.is_empty()
             || !waits.needs.is_empty()
             || !waits.waiting.is_empty()
             || !waits.room.is_empty()
             || !waits.builds.is_empty()
             || !waits.keys.is_empty()
-            || !waits.paused.is_empty()
+            || (one_provider && !waits.paused.is_empty())
         {
             text.push_str("waits:\n");
         }
@@ -761,23 +885,13 @@ impl Render for Status {
             text.push_str(&line.line());
             text.push('\n');
         }
-        let mut pauses: Vec<(Timestamp, &str, Vec<&str>)> = Vec::new();
-        for paused in &waits.paused {
-            match pauses
-                .iter_mut()
-                .find(|(until, why, _)| *until == paused.until && *why == paused.why)
-            {
-                Some((_, _, lanes)) => lanes.push(&paused.lane),
-                None => pauses.push((paused.until, &paused.why, vec![&paused.lane])),
+        if one_provider {
+            paused_on_one_provider(&mut text, &waits.paused);
+        } else {
+            text.push_str("providers:\n");
+            for line in &waits.usage {
+                line.human(&mut text, &waits.paused);
             }
-        }
-        for (until, why, lanes) in pauses {
-            text.push_str(&format!(
-                "  {} {} nothing until {}: {why}\n",
-                lanes.join(", "),
-                if lanes.len() == 1 { "claims" } else { "claim" },
-                clock_time(until)
-            ));
         }
         if !self.worth_caching.is_empty() {
             text.push_str(
@@ -943,22 +1057,25 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
                 why: wait.why,
                 since: wait.started_at,
             }),
-            (WaitsOn::Usage, _, _, Some(until)) => paused.push(PausedLane {
-                lane: wait.holder,
-                until,
-                why: wait.why,
-                since: wait.started_at,
-            }),
+            (WaitsOn::Usage, _, _, Some(until)) => {
+                let held = all.iter().find(|unit| {
+                    unit.state == State::Claimed
+                        && unit.holder.as_deref() == Some(wait.holder.as_str())
+                });
+                paused.push(PausedLane {
+                    lane: wait.holder,
+                    provider: lane::Plan::named_in(&wait.why).map(|(plan, _)| plan),
+                    unit: held.map(|unit| unit.id),
+                    title: held.map(|unit| unit.title.clone()),
+                    until,
+                    why: wait.why,
+                    since: wait.started_at,
+                });
+            }
             _ => {}
         }
     }
-    let usage = paused
-        .iter()
-        .max_by_key(|paused| paused.until)
-        .map(|paused| PausedLine {
-            until: paused.until,
-            why: paused.why.clone(),
-        });
+    let usage = ProviderLine::of(&paused);
     let issues = crate::issue_needs::issue_waits(store.state_dir())?;
     Ok(Waits {
         issues,
@@ -1158,6 +1275,11 @@ pub fn status(
         needs_the_owner,
         disk,
         broken_branch,
+        attended: match &run {
+            Some(run) => tracker::attended(store.sql()?, run.id)?
+                .map(|attended| AttendedLine::at(attended, now)),
+            None => None,
+        },
         lingering: run.as_ref().map(|_| os.lingering()),
         run,
         unit_scopes: landers
@@ -1405,6 +1527,21 @@ pub struct NewsShown {
     pub items: Vec<TieredItem>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_as_of: Vec<NotAsOf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+}
+
+impl NewsShown {
+    fn superseded(after: Cursor, by: String) -> NewsShown {
+        NewsShown {
+            after,
+            cursor: after,
+            woke: false,
+            items: Vec::new(),
+            not_as_of: Vec::new(),
+            superseded_by: Some(by),
+        }
+    }
 }
 
 impl Render for NewsShown {
@@ -1438,7 +1575,11 @@ impl Render for NewsShown {
                 }
             }
         }
-        if self.items.is_empty() {
+        if let Some(by) = &self.superseded_by {
+            text.push_str(&format!(
+                "{by} attends this run now, so this wait ended without reading the news\n"
+            ));
+        } else if self.items.is_empty() {
             text.push_str("no news\n");
         }
         for not in &self.not_as_of {
@@ -1494,6 +1635,7 @@ fn in_tiers(news: tracker::News, tiers: &BTreeMap<NewsKind, Tier>) -> NewsShown 
         woke: items.iter().any(|item| item.tier == Tier::Wake),
         items,
         not_as_of: news.not_as_of,
+        superseded_by: None,
     }
 }
 
@@ -1504,8 +1646,42 @@ pub fn wait_for_news(
     clock: &dyn Clock,
     tiers: &BTreeMap<NewsKind, Tier>,
 ) -> anyhow::Result<NewsShown> {
+    wait_until_news_or_superseded(store, None, after, wait, clock, tiers)
+}
+
+pub fn wait_for_news_as(
+    store: &mut Store,
+    name: &str,
+    after: Cursor,
+    wait: SignedDuration,
+    clock: &dyn Clock,
+    tiers: &BTreeMap<NewsKind, Tier>,
+) -> anyhow::Result<NewsShown> {
+    let now = clock.now();
+    let until = now.checked_add(wait)?;
+    match tracker::Attendance::new(store).wait(name, until, now)? {
+        OverseerWait::SupersededBy(by) => Ok(NewsShown::superseded(after, by)),
+        OverseerWait::Recorded | OverseerWait::NoRunToAttend => {
+            wait_until_news_or_superseded(store, Some(name), after, wait, clock, tiers)
+        }
+    }
+}
+
+fn wait_until_news_or_superseded(
+    store: &Store,
+    overseer: Option<&str>,
+    after: Cursor,
+    wait: SignedDuration,
+    clock: &dyn Clock,
+    tiers: &BTreeMap<NewsKind, Tier>,
+) -> anyhow::Result<NewsShown> {
     let started = clock.now();
     loop {
+        if let Some(name) = overseer
+            && let Some(by) = tracker::superseded_by(store.sql()?, name)?
+        {
+            return Ok(NewsShown::superseded(after, by));
+        }
         let now = clock.now();
         let shown = read_news(store, after, now, tiers)?;
         let left = wait.saturating_sub(now.duration_since(started));

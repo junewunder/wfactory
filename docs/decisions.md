@@ -24,6 +24,10 @@ A doc that repeats the code is a second copy of a fact and drifts. This file hol
 
 Chosen by the owner. A factory is a small Rust program that names its kinds of unit and the function that works each, and builds its own command-line tool with every `wf` command in it. The compiler checks a factory's program, and the types carry the rule that only checked work can land. The cost: a Rust toolchain wherever a factory is built.
 
+### A fault record names a test function, and a promise has a short name in code
+
+A record that named only a file would stay green after its test was renamed or deleted, and the ledger would go on calling the fault shown. An ignored test is refused for the same reason: the gate never runs it. The promises are prose that gets reworded, so records use short names, each tied to the opening words of its promise in `docs/harness.md`. A promise added there without a name fails the gate, or it would be missing from the ledger and not read as never exercised. Nobody can check yet that a named rig fault exists; the rig has to bring that check.
+
 ### A case's repository is fetched, never linked
 
 A case replays a past assignment, and the commit that landed is its answer. A work tree of the factory's repository, or a clone that borrows its objects, can read that commit by its id, so a case gets a repository holding only the base and its history. A case the journal cannot give whole is refused, never filled from the unit's body or GitHub: today's discussion may tell how the work went.
@@ -50,6 +54,10 @@ An attempt that does not count can repeat forever: a limit misread from a sessio
 
 Requeueing a unit after a network failure took a model's wake and no judgement. When a fault has passed is a guess that differs by repo, so the rule is this factory's and wf only records who requeued. The count is read from the unit's transitions, since each run of a scheduled function is a new process. It runs from the last requeue by anyone else, not over sticks in a row: a unit that gets further between two failures would otherwise loop all week. Each such requeue also starts the session ceiling's count again, which the bound of three keeps finite.
 
+### An experiment is a tracked file, not a row in the store
+
+What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
@@ -57,6 +65,10 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 ### The log keeps what each session called, and a report ranks what recurs
 
 Across 252 Rust threads, 222 both searched for declarations and read line ranges. That tells us how agents explore unfamiliar code. It gives us no reason to expect a wrapper around grep to help. An issue discussion and the memory other builds need are different. The factory knows the assignment and shares a scheduler across sessions, so it can spare agents those lookups. We rank by distinct sessions first because a loop in one session can dominate raw call counts. Judge a change by the work the next session can skip.
+
+### A typed message is told from an injected one by what Claude Code marks
+
+Claude Code writes a person's message, a tool's result and a program's notice all as `user` lines. A message counts as typed unless a mark says otherwise: `isMeta`, an `origin` that is not a person, a headless entrypoint, or a known opening such as T3 Code's. So a program that marks nothing passes for a person. A message sent while the agent works is an attachment, and the reason given with a refusal is inside a tool result, so both are read too. After an interruption Claude Code often writes a reply of its own, which is no turn. The records hold a person's words, so the log gets only counts, and no error quotes a line.
 
 ## Programs, units and claims
 
@@ -144,9 +156,17 @@ The lander still protects the branch. A later pass clears the warning even on a 
 
 `WFACTORY_RED_BASE=compare` passes a change whose failed tests all fail at its merge base too. That is honest only if nothing else can hide behind them. So the gate runs its tests last, and it writes `failed test: FILE: NAME` only when such lines are the whole list. A lint, a build error, a crash or a failed doc test names nothing, and stays strict: lints are quick to fix, and a crash hides the tests after it. A flaky test that passed alone is not listed. The gate of a stack stays strict, so a change passed this way lands once the branch is mended.
 
+### A red tip holds new issues, and the factory fetches only to see it move
+
+An issue taken on a broken branch meets failures before it has changed a line. Only the tip counts: an earlier red commit says nothing of the branch now and would hold for good. The hold starts no gate, so one unit may start on a new tip that is red too. With every lane held nothing else need fetch, so a scheduled function does while the tip is red, or a repair merged elsewhere would never be seen. `strict` holds nothing, since one flake on a change that alters no file would stop every lane. The cost: with `compare` a flake at the tip holds the queue until the branch moves or a gate passes there.
+
 ### An attempt keeps the red-base mode it began with
 
 The owner turns `WFACTORY_RED_BASE=compare` on when the branch is already red and units are repairing it. Their journals hold a repair where the new mode would ask for the merge base, so reading the setting on each replay would stop exactly those attempts. The mode is kept with the issue gathered at an attempt's start, and `strict` is written as nothing, so an attempt begun before the setting existed replays as strict. A step of its own would have made every such attempt diverge. The cost: a unit already repairing goes on until its next attempt.
+
+### A sub-issue's parent is read by a second call, and a failed read is written down
+
+A sub-issue keeps the limit of a larger request and can lose its need, so a session gets the parent's own words with it. One combined query would mean writing GraphQL that pages the comments and links `gh issue view` already gathers, to save a call only sub-issues make. A parent that cannot be read does not stop the work, which its own issue still describes. A rate limit does stop the gather: it clears by itself, and a record made during one would lack the reason for the whole attempt.
 
 ### A status that may stand on a red commit says so
 
@@ -357,6 +377,10 @@ A run can need attention precisely because no lane is making progress. Putting s
 ### The chat thread is the overseer, and the background watch is retired
 
 Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a model loop in a user service, and the thread only steered it. Threads that took over never knew their job or how to wake, and the watch's messages never reached the owner. So the thread the owner talks to is the overseer: `overseer_start` and `overseer_take_over` hand it `docs/overseer.md` as its job and a wait command that blocks on every machine's news, which it runs in the background to wake. The `overseer` crate stays, unused by the bridge; removing it is a separate decision.
+
+### The overseer is the last to attend, not the last to wait
+
+A replaced overseer's thread often still has a wait to run. If the latest waiter counted, that wait would take the run back and leave two threads acting on it. So only `attend` names an overseer, and a wait by anyone else ends at once, with its news unread, even when some is pending. A run is called unattended only five minutes after a wait's end, because an overseer that woke needs time to act before it waits again.
 
 ### Units stuck for one machine-wide cause are one incident
 

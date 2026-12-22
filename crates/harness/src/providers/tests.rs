@@ -2,7 +2,7 @@
 
 mod arms;
 #[path = "../../../lane/tests/support/mod.rs"]
-mod support;
+pub(crate) mod support;
 mod words;
 
 use std::cell::{Cell, RefCell};
@@ -16,7 +16,7 @@ use tracker::{NewUnit, Tracker, Unit};
 use wf::{Cx, Gh, IssueRef, Outcome, Stop, json};
 
 use super::{CodexShare, DEFAULT_SHARE, MODEL, Provider, SHARE};
-use crate::intake::tests::raw_answer;
+use crate::intake::tests::{WHY_IT_WAS_ASKED, parent_answer, raw_answer};
 use crate::red_base::RedBase;
 use support::{Harness, Reading, Readings, SessionPlan, exited};
 
@@ -111,12 +111,15 @@ impl Factory {
         };
         let issue = root.join("issue.json");
         std::fs::write(&issue, raw_answer(labels).to_string()).unwrap();
+        let parent = root.join("parent.json");
+        std::fs::write(&parent, parent_answer().to_string()).unwrap();
         let issue_gh = root.join("issue-gh");
         os::write_program(
             &issue_gh,
             format!(
-                "#!/bin/sh\ncase \"$1\" in api) exec '{}' \"$@\" ;; esac\ncat '{}'\n",
+                "#!/bin/sh\ncase \"$1\" in api) exec '{}' \"$@\" ;; esac\ncase \"$3\" in */issues/40) cat '{}' ;; *) cat '{}' ;; esac\n",
                 gh.program.display(),
+                parent.display(),
                 issue.display()
             ),
         )
@@ -248,6 +251,10 @@ fn finds() -> SessionPlan {
 }
 
 fn wrote_repaired_and_fixed(factory: &Factory) -> Vec<String> {
+    wrote_repaired_and_fixed_reading(factory, None)
+}
+
+fn wrote_repaired_and_fixed_reading(factory: &Factory, readings: Option<&Readings>) -> Vec<String> {
     let fixed = "hello, world!!";
     let checks = factory.gh_state.join("checks");
     std::fs::write(&checks, FAILED).unwrap();
@@ -257,13 +264,19 @@ fn wrote_repaired_and_fixed(factory: &Factory) -> Vec<String> {
         }
         vec![exited(0)]
     });
-    factory
-        .session(wrote())
-        .session(finds())
-        .session(SessionPlan::done("hello, world!"))
-        .session(passes())
-        .session(SessionPlan::done(fixed))
-        .session(passes());
+    for plan in [
+        wrote(),
+        finds(),
+        SessionPlan::done("hello, world!"),
+        passes(),
+        SessionPlan::done(fixed),
+        passes(),
+    ] {
+        factory.session(SessionPlan {
+            reads_what_its_prompt_names: readings.cloned(),
+            ..plan
+        });
+    }
     let settled = factory.work();
     assert!(
         matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
@@ -315,6 +328,68 @@ fn a_fix_the_reviewer_refuses_is_neither_posted_as_passed_nor_landed_and_the_nex
     let starts = support::starts_of(&factory.harness, "claude");
     let next = support::prompt_of(&starts[4]);
     assert!(next.contains("say it louder"), "{next}");
+}
+
+#[test]
+fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_report() {
+    let factory = Factory::new(&[], None);
+    let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = heads.clone();
+    factory.harness.check_does(GATE, move |spec| {
+        let mut seen = seen.lock().unwrap();
+        seen.push(support::git(&spec.dir, &["rev-parse", "HEAD"]));
+        if seen.len() > 1 {
+            return vec![exited(0)];
+        }
+        std::fs::write(&spec.output, "Error: too quiet\n").unwrap();
+        vec![exited(1)]
+    });
+    factory
+        .session(SessionPlan::done("hello"))
+        .session(SessionPlan::done("hello, world"))
+        .session(finds())
+        .session(SessionPlan::done("hello, world!"))
+        .session(passes());
+    let settled = factory.work();
+    let heads = heads.lock().unwrap();
+    let [first, second, third] = &heads[..] else {
+        panic!("three rounds each run the gate once: {heads:?}");
+    };
+    let heading = crate::observed::HEADING;
+    let from = crate::observed::FROM;
+    let gate = format!("**The gate, `{GATE}`,** on");
+    assert_eq!(
+        factory.body().trim_end(),
+        crate::intake::marked(
+            &format!(
+                "wrote hello, world!\n\n{heading}\n\n`{GATE}` passed on `{third}`.\n\n{from}\n\n\
+             ### Round 1\n\n{gate} `{first}`: failed\n\n```text\nexit 1\nError: too quiet\n```\n\n\
+             ### Round 2\n\n{gate} `{second}`: passed\n\n\
+             **The review** on `{second}`: failed\n\n```text\nsay it louder\n```\n\n\
+             ### Round 3\n\n{gate} `{third}`: passed\n\n\
+             **The review** on `{third}`: passed\n\n```text\nread it all\n```"
+            ),
+            settled[0].unit
+        )
+    );
+}
+
+#[test]
+fn the_worker_the_reviewer_and_the_repair_session_read_one_record_with_the_parents_reason() {
+    let readings = Readings::default();
+    let asked = wrote_repaired_and_fixed_reading(&Factory::new(&[], None), Some(&readings));
+    let read = readings.lock().unwrap().clone();
+    let records: Vec<&str> = read
+        .iter()
+        .filter(|one| one.path.ends_with(crate::ASSIGNMENT))
+        .map(|one| one.content.as_str())
+        .collect();
+    assert_eq!(records.len(), asked.len(), "{read:?}");
+    assert!(records[0].contains(WHY_IT_WAS_ASKED), "{}", records[0]);
+    assert!(
+        records.iter().all(|record| *record == records[0]),
+        "{records:?}"
+    );
 }
 
 #[test]
@@ -637,7 +712,14 @@ fn sessions_to_land_when_the_mode_becomes(
                 .into_iter()
                 .find(|description| command == posts(description))
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let body = factory.body();
+    assert_eq!(
+        body.contains("The gate passed that commit because the base fails too")
+            && body.contains("fails at the base"),
+        posted.first() == Some(&crate::NO_NEW_FAILURES),
+        "the pull request must not say the check passed on a red commit: {body}"
+    );
     (factory.asked().len(), posted)
 }
 

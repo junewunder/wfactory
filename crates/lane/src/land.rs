@@ -7,6 +7,7 @@ use crate::check::{Check, Checked, Findings, Judging, Verdict};
 use crate::fence::Spliced;
 use crate::git::failed;
 use crate::lander_of::{LanderOf, lander_seems_gone};
+use crate::pull_request::MergedFiles;
 use crate::session::Candidate;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -17,9 +18,14 @@ pub const MOVED_WITHOUT_LANDING_CHECK: &str = "the branch moved and no landing c
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Landed {
     pub(crate) commit: String,
+    pub(crate) merged_files: Option<MergedFiles>,
 }
 
 impl Landed {
+    pub fn merged_files(&self) -> Option<MergedFiles> {
+        self.merged_files
+    }
+
     pub fn commit(&self) -> &str {
         &self.commit
     }
@@ -462,7 +468,13 @@ impl Cx<'_> {
             cx.push(workspace, &head, in_flight.resuming)
         })?;
         Ok(match pushed {
-            Pushed::Landed { .. } => Next::Ends(Event::Pushed, Ok(Landed { commit: head })),
+            Pushed::Landed { .. } => Next::Ends(
+                Event::Pushed,
+                Ok(Landed {
+                    commit: head,
+                    merged_files: None,
+                }),
+            ),
             Pushed::Moved if rounds.rounds == LAND_ROUNDS => Next::Ends(
                 Event::KeptMoving,
                 Err(Refusal::KeptMoving {
