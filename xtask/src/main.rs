@@ -1,4 +1,6 @@
 mod branch_lint;
+#[cfg(test)]
+mod build_profile;
 mod code_words;
 mod comment_lint;
 mod docs_lint;
