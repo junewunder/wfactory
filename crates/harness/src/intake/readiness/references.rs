@@ -1,3 +1,12 @@
+const NOUNS: [&str; 6] = [
+    "issues",
+    "issue",
+    "prs",
+    "pr",
+    "pull requests",
+    "pull request",
+];
+
 #[derive(Debug, Clone, Copy)]
 pub struct Repository<'a> {
     host: &'a str,
@@ -23,8 +32,10 @@ impl<'a> Repository<'a> {
             .split(|c: char| c.is_whitespace() || matches!(c, ',' | ')' | ']'))
             .next()?;
         let (name, from) = if let Some(path) = word.strip_prefix(self.host) {
-            let (name, _) = path.strip_prefix('/')?.split_once("/issues/")?;
-            (name, self.host.len() + 1 + name.len() + "/issues/".len())
+            ["/issues/", "/pull/"].into_iter().find_map(|kind| {
+                let (name, _) = path.strip_prefix('/')?.split_once(kind)?;
+                Some((name, self.host.len() + 1 + name.len() + kind.len()))
+            })?
         } else {
             let (name, _) = word.split_once('#')?;
             (name, name.len() + 1)
@@ -60,6 +71,33 @@ impl<'a> Repository<'a> {
         }
         (issues, rest)
     }
+
+    pub fn first_issues(self, text: &str) -> Option<(&str, Vec<String>, &str)> {
+        let mut before = None;
+        for (at, c) in text.char_indices() {
+            let starts_here = !before.is_some_and(is_inside_a_reference);
+            before = Some(c);
+            if starts_here && self.leading_issue(&text[at..]).is_some() {
+                let (issues, rest) = self.leading_issues(&text[at..]);
+                return Some((&text[..at], issues, rest));
+            }
+        }
+        None
+    }
+
+    pub fn issues_in(self, text: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut unread = text;
+        while let Some((_, issues, rest)) = self.first_issues(unread) {
+            found.extend(issues);
+            unread = rest;
+        }
+        found
+    }
+}
+
+fn is_inside_a_reference(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '#')
 }
 
 fn after_link_and_aside(text: &str) -> &str {
@@ -84,9 +122,13 @@ fn after_separator(text: &str) -> &str {
 pub fn before_issue(text: &str) -> &str {
     let opening = |c: char| c.is_whitespace() || matches!(c, ':' | '*' | '_' | '(' | '[');
     let text = text.trim_start_matches(opening);
-    ["issues ", "issue ", "Issues ", "Issue "]
+    NOUNS
         .into_iter()
-        .find_map(|noun| text.strip_prefix(noun))
+        .find_map(|noun| {
+            let (start, after) = text.split_at_checked(noun.len())?;
+            let is_noun = start.eq_ignore_ascii_case(noun);
+            is_noun.then(|| after.strip_prefix(' ')).flatten()
+        })
         .unwrap_or(text)
         .trim_start_matches(opening)
 }

@@ -1,5 +1,8 @@
 mod general;
 mod markdown;
+mod phrases;
+mod places;
+mod prerequisites;
 mod references;
 #[cfg(test)]
 mod tests;

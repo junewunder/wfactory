@@ -94,6 +94,19 @@ fn a_path_or_symbol_in_code_formatting_names_where() {
         "greeter.hello()",
         "Greeter.hello(name)",
         "greet::Greeter.hello()",
+        "fn say_hello",
+        "fn hello",
+        "pub(crate) async fn hello(name: &str)",
+        "struct Greeter",
+        "Option<Greeter>",
+        "HashMap<Name, Greeter>",
+        "greet::Greeter<'a>",
+        "src/greet.rs#L12",
+        "src/greet.rs#L12-L15",
+        "src/greet.rs:say_hello",
+        "cat src/greet.rs",
+        "greet --from=src/greet.rs",
+        "*.rs",
     ] {
         assert_reads(
             "place",
@@ -104,6 +117,8 @@ fn a_path_or_symbol_in_code_formatting_names_where() {
     }
     let pasted = "```text\npanicked at src/greet.rs:12:5:\n```";
     assert_reads("place", pasted, Answer::Yes, &["src/greet.rs:12:5"]);
+    let declared = "```rust\nstruct Greeter;\n```";
+    assert_reads("place", declared, Answer::Yes, &["struct Greeter;"]);
 }
 
 #[test]
@@ -112,6 +127,8 @@ fn no_place_is_named_by_plain_text_a_command_a_number_or_a_link() {
         "Look at src/greet.rs and say_hello.",
         "Run `make all` for `#12` and `1.2`, with `--loud`.",
         "See `https://greet.test/a`.",
+        "Run `curl https://greet.test/a?b=c/d` or `go mod tidy`.",
+        "Write `<b>` and `x < 2`.",
         "```\nmake all\n```",
     ] {
         assert_reads("place", body, Answer::No, &[]);
@@ -121,6 +138,12 @@ fn no_place_is_named_by_plain_text_a_command_a_number_or_a_link() {
 #[test]
 fn one_bare_word_in_code_formatting_may_be_a_symbol() {
     assert_reads("place", "Change `hello`.", Answer::Unknown, &["hello"]);
+    assert_reads(
+        "place",
+        "Return `Greeter { name }`.",
+        Answer::Unknown,
+        &["Greeter { name }"],
+    );
 }
 
 #[test]
@@ -175,6 +198,35 @@ fn a_stated_prerequisite_that_is_no_native_blocker_is_quoted() {
         ("Do it after #12 is merged.", "after #12"),
         ("Do it after #12. Changed my mind.", "after #12"),
         ("Requires #12 merged.", "Requires #12"),
+        ("Do it after #12.", "after #12"),
+        ("After #12, do it.", "After #12"),
+        ("This can only start after #12.", "after #12"),
+        ("Do it after #12, which added the greeting.", "after #12"),
+        (
+            "Do it after the greeting fix (#12).",
+            "after the greeting fix (#12)",
+        ),
+        ("Blocked by PR #12.", "Blocked by PR #12"),
+        (
+            "Blocked by https://github.test/o/r/pull/12.",
+            "Blocked by https://github.test/o/r/pull/12",
+        ),
+        (
+            "Depends on the greeting fix (#12).",
+            "Depends on the greeting fix (#12)",
+        ),
+        (
+            "## Blocked by\n\n- The greeting (#12)",
+            "## Blocked by The greeting (#12)",
+        ),
+        (
+            "## Blocked by\n\n- [The greeting](https://github.test/o/r/issues/12)",
+            "## Blocked by [The greeting](https://github.test/o/r/issues/12)",
+        ),
+        (
+            "## Blocked by\n\nThe greeting (#12).",
+            "## Blocked by The greeting (#12).",
+        ),
     ] {
         assert_reads("prerequisites", body, Answer::No, &[evidence]);
     }
@@ -185,6 +237,12 @@ fn an_issue_cited_as_history_is_no_prerequisite() {
     for body in [
         "`#12` added the greeting.",
         "#12 added the greeting, and #13 (see #14) changed it.",
+        "The greeting broke after #12.",
+        "After #12, the greeting broke.",
+        "After #12 the greeting broke.",
+        "But after #12, which added the greeting, it broke.",
+        "The greeting stopped working after #12.",
+        "The greeting broke after the parser change (#12).",
         "The greeting broke after #12 landed.",
         "The greeting broke after #12 changed the parser.",
         "The greeting broke after #12 added the greeting.",
@@ -196,6 +254,66 @@ fn an_issue_cited_as_history_is_no_prerequisite() {
         "```\nblocked by #12\n```",
         "Hereafter #12 is called the greeting.",
         "What came after:\n\n#12 was wrong.",
+    ] {
+        assert_reads("prerequisites", body, Answer::Yes, &[]);
+    }
+}
+
+#[test]
+fn an_order_or_reference_the_text_does_not_settle_is_unknown_and_quoted() {
+    for (body, evidence) in [
+        ("After #12.", "After #12"),
+        ("The greeting fails after #12.", "after #12"),
+        ("The greeting does not start after #12.", "after #12"),
+        ("The rename planned after #12.", "after #12"),
+        ("The split after #12.", "after #12"),
+        ("Remove the code added after #12.", "after #12"),
+        ("Do it after #12 landed.", "after #12"),
+        (
+            "Blocked by the greeting fix.",
+            "Blocked by the greeting fix",
+        ),
+        ("Blocked by `hello`.", "Blocked by `"),
+        ("This depends on:\n- #12", "depends on:"),
+        (
+            "Depends on the greeting (see #12).",
+            "Depends on the greeting (see #12)",
+        ),
+        (
+            "Depends on the greeting (#41) and the parser (#12).",
+            "Depends on the greeting (#41) and the parser (#12)",
+        ),
+        (
+            "## Blocked by\n\n- The greeting",
+            "## Blocked by The greeting",
+        ),
+        (
+            "## Blocked by\n\n- #41 and the parser (#12)",
+            "## Blocked by #41 and the parser (#12)",
+        ),
+        (
+            "## Blocked by\n\n- No longer the greeting (#12)",
+            "## Blocked by No longer the greeting (#12)",
+        ),
+        (
+            "## Blocked by\n\nThe greeting.",
+            "## Blocked by The greeting.",
+        ),
+    ] {
+        assert_reads("prerequisites", body, Answer::Unknown, &[evidence]);
+    }
+}
+
+#[test]
+fn a_prerequisite_said_to_be_nothing_is_none() {
+    for body in [
+        "Blocked by: none.",
+        "It depends on nothing else.",
+        "It doesn't depend on #12.",
+        "## Blocked by\n\n- None",
+        "## Dependencies\n\nN/A",
+        "## Blocked by\n\n## Notes\n\nGreet.",
+        "What is it blocked by?",
     ] {
         assert_reads("prerequisites", body, Answer::Yes, &[]);
     }
