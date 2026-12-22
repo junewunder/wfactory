@@ -6,6 +6,8 @@ use anyhow::{Context, bail};
 use proof::POINTS_GIT_ELSEWHERE;
 
 const BRANCH: &str = "main";
+pub(crate) const GIT_DIR: &str = ".git";
+const LINKED_TREES_DIR: &str = "worktrees";
 
 fn ran(dir: &Path, args: &[&str]) -> anyhow::Result<Output> {
     let mut command = Command::new("git");
@@ -114,6 +116,32 @@ pub(crate) fn refuse_missing(root: &Path, what: &str, commit: &str) -> anyhow::R
     Ok(())
 }
 
+pub(crate) fn keep_without_a_work_tree(
+    repo: &Path,
+    name: &str,
+    commit: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        repo.join(GIT_DIR).is_dir(),
+        "{} is not a repository of its own, so it cannot keep the handed-in commit {commit}",
+        repo.display()
+    );
+    refuse_missing(repo, "handed-in commit", commit)?;
+    answer(repo, &["update-ref", name, commit])?;
+    answer(repo, &["config", "core.bare", "true"])?;
+    Ok(())
+}
+
+pub(crate) fn forget_linked_trees(repo: &Path) -> anyhow::Result<()> {
+    let linked = repo.join(GIT_DIR).join(LINKED_TREES_DIR);
+    match std::fs::remove_dir_all(&linked) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("cannot remove {}", linked.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) struct FileAt {
     pub(crate) content: Vec<u8>,
     pub(crate) executable: bool,
@@ -159,7 +187,7 @@ pub(crate) fn directories_of(repo: &Path) -> anyhow::Result<Vec<PathBuf>> {
         |what| answer(repo, &["rev-parse", "--path-format=absolute", what]).map(PathBuf::from);
     let shared = shown("--git-common-dir")?;
     let holder = match shared.parent() {
-        Some(parent) if shared.ends_with(".git") => parent.to_path_buf(),
+        Some(parent) if shared.ends_with(GIT_DIR) => parent.to_path_buf(),
         _ => shared,
     };
     Ok(std::iter::once(holder)

@@ -1,8 +1,9 @@
 mod log;
 mod place;
+mod tidy;
 
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cases::{ASSIGNMENT_DIR, Asked, Candidate, REPO_DIR, Resumed, TrialEnded, Use};
 use experiments::{Arm, Ending, Id, Records, Slot, Trials, Verdict};
@@ -12,6 +13,7 @@ use wf::{Factory, Hand, Judged, Timestamp, UnitState, json};
 
 use crate::trial_run::log::Told;
 use crate::trial_run::place::Place;
+use crate::trial_run::tidy::Tidy;
 use crate::{ASSIGNMENT, GATE_FAILED, REVIEW_ROUNDS, SESSION_ENDED, arm, worker};
 
 const NAME: &str = "trial";
@@ -33,12 +35,13 @@ const CANNOT_RESUME: &str = "cannot_resume";
 #[derive(Subcommand)]
 enum Trial {
     Run(Run),
+    Tidy(Tidy),
 }
 
 #[derive(Args)]
 #[command(
     about = "Run one arm on one case in a repository of its own and record what the case's sealed check says",
-    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nExits 0 once the trial has a record, whatever its verdict. The record's evidence is the directory that keeps the case, the repository and the trial's own state and log."
+    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
 )]
 struct Run {
     #[arg(
@@ -72,7 +75,10 @@ fn command() -> Command {
 }
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
-    let Trial::Run(asked) = Trial::from_arg_matches(matches)?;
+    let asked = match Trial::from_arg_matches(matches)? {
+        Trial::Run(asked) => asked,
+        Trial::Tidy(asked) => return asked.run(hand),
+    };
     let span = tracing::info_span!(
         "trial_run",
         case = asked.case,
@@ -112,11 +118,7 @@ impl Run {
         let purpose = self.purpose(&trials, &records, &slot)?;
         cases::refuse_held_out(root, &self.case, purpose)?;
 
-        let worlds = hand
-            .state_dir()
-            .canonicalize()
-            .with_context(|| format!("cannot find {}", hand.state_dir().display()))?
-            .join(WORLDS_DIR);
+        let worlds = worlds_in(hand.state_dir())?;
         let place = Place::hold(&worlds, &self.world_name(&slot), &named)?;
         if shows_a_recorded()? {
             return Ok(());
@@ -158,9 +160,34 @@ impl Run {
             facts: told.facts,
         };
         let path = trials.append(&trial, &records)?;
+        let (gave_back, freed, not_tidied) = match tidy::reduce(&place.at, &trial) {
+            Ok(freed) => (
+                format!("freed {}", jobs::bytes_in_words(freed)),
+                Some(freed),
+                None,
+            ),
+            Err(error) => (
+                format!(
+                    "it still holds its work trees and builds: {error:#}; correct that and run trial tidy"
+                ),
+                None,
+                Some(format!("{error:#}")),
+            ),
+        };
         hand.show(
-            &format!("{named}: {}\nwrote {}", trial.verdict, path.display()),
-            &json!({ "title": title, "path": path, "trial": trial, "already_recorded": false }),
+            &format!(
+                "{named}: {}\nwrote {}\n{gave_back}",
+                trial.verdict,
+                path.display()
+            ),
+            &json!({
+                "title": title,
+                "path": path,
+                "trial": trial,
+                "already_recorded": false,
+                "freed_bytes": freed,
+                "not_tidied": not_tidied,
+            }),
         )
     }
 
@@ -312,6 +339,13 @@ impl Run {
             |checked| checked.judged,
         )
     }
+}
+
+fn worlds_in(state_dir: &Path) -> Result<PathBuf> {
+    Ok(state_dir
+        .canonicalize()
+        .with_context(|| format!("cannot find {}", state_dir.display()))?
+        .join(WORLDS_DIR))
 }
 
 struct Scored {

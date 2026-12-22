@@ -18,8 +18,8 @@ use crate::journal::{self, DATABASE};
 use crate::materialize::REPO_DIR;
 
 const ORIGIN_DIR: &str = "origin.git";
-const STATE_DIR: &str = "state";
-const PROGRAMS_DIR: &str = "bin";
+pub(crate) const STATE_DIR: &str = "state";
+pub(crate) const PROGRAMS_DIR: &str = "bin";
 const ASSIGNMENT: &str = "assignment.json";
 const BEGUN_FILE: &str = "begun.json";
 const ANSWERED_FILE: &str = "answered.json";

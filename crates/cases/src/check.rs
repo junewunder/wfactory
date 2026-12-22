@@ -14,13 +14,13 @@ use crate::git::{self, FileAt};
 use crate::manifest::{Manifest, SealedCheck};
 use crate::materialize::{ID, id};
 use crate::relay;
+use crate::removal::remove;
 use crate::split::Use;
 
 pub(crate) const NO_VERDICT: u8 = 75;
 const FAIL: u8 = 1;
 const REPO: &str = "repo";
 const CANDIDATE: &str = "candidate";
-const OWNER_MAY_CHANGE: u32 = 0o700;
 const OWNER_MAY_RUN: u32 = 0o100;
 
 pub struct Candidate<'a> {
@@ -351,24 +351,4 @@ fn ended_with(status: ExitStatus) -> anyhow::Result<jobs::Ended> {
         (None, Some(signal)) => Ok(jobs::Ended::Signaled { signal }),
         (None, None) => bail!("the command ended with {status}, which says nothing"),
     }
-}
-
-fn remove(scratch: &Path) -> std::io::Result<()> {
-    if std::fs::remove_dir_all(scratch).is_ok() {
-        return Ok(());
-    }
-    let mut closed = vec![scratch.to_path_buf()];
-    while let Some(directory) = closed.pop() {
-        std::fs::set_permissions(
-            &directory,
-            std::fs::Permissions::from_mode(OWNER_MAY_CHANGE),
-        )?;
-        for entry in std::fs::read_dir(&directory)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                closed.push(entry.path());
-            }
-        }
-    }
-    std::fs::remove_dir_all(scratch)
 }
