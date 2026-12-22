@@ -98,6 +98,11 @@ pub(crate) fn publish_to_an_origin_of_its_own(repo: &Path, origin: &Path) -> any
     Ok(())
 }
 
+pub(crate) fn tree_of(root: &Path, commit: &str) -> anyhow::Result<String> {
+    let tree = format!("{commit}^{{tree}}");
+    answer(root, &["rev-parse", "--verify", "--end-of-options", &tree])
+}
+
 pub(crate) fn can_read(dir: &Path, object: &str) -> anyhow::Result<bool> {
     holds(dir, &["cat-file", "-e", object])
 }

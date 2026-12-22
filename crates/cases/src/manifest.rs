@@ -9,6 +9,7 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
 use crate::asked::RecordedAnswer;
+use crate::fingerprint::{Fingerprint, Places};
 use crate::materialize::CASES_DIR;
 use crate::named_results::NamedResults;
 use crate::split::{Split, Use};
@@ -27,6 +28,7 @@ pub(crate) struct Manifest {
     pub(crate) landed: Option<String>,
     pub(crate) split: Split,
     pub(crate) test_paths: Option<TestPaths>,
+    pub(crate) fingerprint: Option<Fingerprint>,
     pub(crate) sealed_check: Option<SealedCheck>,
     pub(crate) recorded_answer: Option<RecordedAnswer>,
 }
@@ -47,6 +49,16 @@ struct Sealing<'a> {
     sealed_check: &'a SealedCheck,
 }
 
+#[derive(Serialize)]
+struct Recording<'a> {
+    fingerprint: &'a Fingerprint,
+}
+
+#[derive(Deserialize)]
+struct Recorded {
+    fingerprint: Option<Places>,
+}
+
 pub(crate) struct Written {
     path: PathBuf,
     text: String,
@@ -54,25 +66,59 @@ pub(crate) struct Written {
 
 impl Written {
     pub(crate) fn add_sealed_check(&self, check: &SealedCheck) -> anyhow::Result<()> {
-        let path = self.path.display();
         let table = toml::to_string_pretty(&Sealing {
             sealed_check: check,
         })
         .context("cannot write the sealed check as TOML")?;
+        let sealed = self.with_table_at_its_end(&table);
+        toml::from_str::<Manifest>(&sealed).with_context(|| {
+            format!(
+                "{} would not describe a case with the sealed check at its end",
+                self.path.display()
+            )
+        })?;
+        self.replace_with(
+            &sealed,
+            "changed while the check ran, so it is left as it is: seal the case again",
+        )
+    }
+
+    pub(crate) fn record(&self, fingerprint: &Fingerprint) -> anyhow::Result<()> {
+        let path = self.path.display();
+        let Recorded {
+            fingerprint: places,
+        } = toml::from_str(&self.text)
+            .with_context(|| format!("cannot find the fingerprint in {path}"))?;
+        let recorded = match places {
+            Some(places) => places.filled(&self.text, fingerprint),
+            None => {
+                let table = toml::to_string(&Recording { fingerprint })
+                    .context("cannot write the fingerprint as TOML")?;
+                self.with_table_at_its_end(&table)
+            }
+        };
+        toml::from_str::<Manifest>(&recorded).with_context(|| {
+            format!("{path} would not describe a case with the fingerprint in it")
+        })?;
+        self.replace_with(
+            &recorded,
+            "changed while the case was written, so its fingerprint is not recorded: run case materialize --record again",
+        )
+    }
+
+    fn with_table_at_its_end(&self, table: &str) -> String {
         let gap = match self.text.ends_with('\n') {
             true => "\n",
             false => "\n\n",
         };
-        let sealed = format!("{}{gap}{table}", self.text);
-        toml::from_str::<Manifest>(&sealed).with_context(|| {
-            format!("{path} would not describe a case with the sealed check at its end")
-        })?;
+        format!("{}{gap}{table}", self.text)
+    }
+
+    fn replace_with(&self, text: &str, if_changed: &str) -> anyhow::Result<()> {
+        let path = self.path.display();
         let now = std::fs::read_to_string(&self.path)
             .with_context(|| format!("cannot read {path} again"))?;
-        ensure!(
-            now == self.text,
-            "{path} changed while the check ran, so it is left as it is: seal the case again"
-        );
+        ensure!(now == self.text, "{path} {if_changed}");
         let directory = self
             .path
             .parent()
@@ -82,7 +128,7 @@ impl Written {
             .with_context(cannot)?
             .permissions();
         let partial = tempfile::NamedTempFile::new_in(directory).with_context(cannot)?;
-        std::fs::write(partial.path(), sealed).with_context(cannot)?;
+        std::fs::write(partial.path(), text).with_context(cannot)?;
         partial
             .as_file()
             .set_permissions(permissions)
@@ -94,7 +140,15 @@ impl Written {
 
 impl Manifest {
     pub(crate) fn open(root: &Path, id: &str, purpose: Use) -> anyhow::Result<Manifest> {
-        let manifest = Manifest::read(root, id)?;
+        Manifest::open_as_written(root, id, purpose).map(|(manifest, _)| manifest)
+    }
+
+    pub(crate) fn open_as_written(
+        root: &Path,
+        id: &str,
+        purpose: Use,
+    ) -> anyhow::Result<(Manifest, Written)> {
+        let (manifest, written) = Manifest::as_written(root, id)?;
         ensure!(
             purpose.may_open(manifest.split),
             "{} ({id}) is held out, so development use may not open it: choose a development case, or pass --use evaluation if this run judges finished work",
@@ -109,7 +163,7 @@ impl Manifest {
             "use" = purpose.name(),
             "case.opened"
         );
-        Ok(manifest)
+        Ok((manifest, written))
     }
 
     pub(crate) fn read_all(root: &Path) -> anyhow::Result<BTreeMap<String, Manifest>> {
