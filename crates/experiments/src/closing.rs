@@ -1,5 +1,5 @@
 use crate::records::Error;
-use crate::{Outcome, Record};
+use crate::{Id, Outcome, Record};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Closing {
@@ -11,25 +11,13 @@ pub struct Closing {
 
 impl Closing {
     pub(crate) fn fill(&self, record: &mut Record) -> Result<(), Error> {
-        let blank = |text: &String| text.trim().is_empty();
-        let flags: Vec<&'static str> = [
-            ("--outcome", blank(&self.outcome)),
-            (
-                "--learned",
-                self.learned.is_empty() || self.learned.iter().any(blank),
-            ),
-            ("--uncertain", blank(&self.uncertain)),
-            ("--next", blank(&self.next)),
-        ]
-        .into_iter()
-        .filter_map(|(flag, unsaid)| unsaid.then_some(flag))
-        .collect();
-        if !flags.is_empty() {
-            return Err(Error::Unsaid {
-                id: record.id,
-                flags,
-            });
-        }
+        refuse_unsaid(
+            record.id,
+            Some(&self.outcome),
+            &self.learned,
+            Some(&self.uncertain),
+            Some(&self.next),
+        )?;
         let outcome: Outcome = self
             .outcome
             .trim()
@@ -49,4 +37,41 @@ impl Closing {
         record.next = Some(self.next.trim().to_owned());
         Ok(())
     }
+}
+
+pub(crate) fn refuse_unclosing(record: &Record) -> Result<(), Error> {
+    let outcome = record.outcome.map(|outcome| outcome.to_string());
+    refuse_unsaid(
+        record.id,
+        outcome.as_deref(),
+        &record.learned,
+        record.uncertain.as_deref(),
+        record.next.as_deref(),
+    )
+}
+
+fn refuse_unsaid(
+    id: Id,
+    outcome: Option<&str>,
+    learned: &[String],
+    uncertain: Option<&str>,
+    next: Option<&str>,
+) -> Result<(), Error> {
+    let blank = |text: &str| text.trim().is_empty();
+    let flags: Vec<&'static str> = [
+        ("--outcome", outcome.is_none_or(blank)),
+        (
+            "--learned",
+            learned.is_empty() || learned.iter().any(|finding| blank(finding)),
+        ),
+        ("--uncertain", uncertain.is_none_or(blank)),
+        ("--next", next.is_none_or(blank)),
+    ]
+    .into_iter()
+    .filter_map(|(flag, unsaid)| unsaid.then_some(flag))
+    .collect();
+    if flags.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Unsaid { id, flags })
 }

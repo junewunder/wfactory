@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use machines::Machine;
 use machines::experiment::{Event, State};
 
+use crate::closing::refuse_unclosing;
 use crate::design::{lacks, listed};
 use crate::{BadId, Closing, Design, Goal, Id, Lack, Outcome, Record};
 
@@ -166,6 +167,7 @@ impl Records {
 
     pub fn close(&self, id: Id, closing: &Closing) -> Result<Record, Error> {
         let mut record = self.read(id)?;
+        after(&record, Event::Close)?;
         closing.fill(&mut record)?;
         self.transition(record, Event::Close)
     }
@@ -183,8 +185,10 @@ impl Records {
         let kept = self.read(id)?;
         let from = kept.status;
         let to = after(&kept, event)?;
-        if event == Event::Start {
-            refuse_undesigned(&record, lacks(&record))?;
+        match event {
+            Event::Start => refuse_undesigned(&record, lacks(&record))?,
+            Event::Close => refuse_unclosing(&record)?,
+            Event::Reopen => {}
         }
         record.status = to;
         let path = self.path(id);

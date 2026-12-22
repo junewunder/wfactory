@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
 
-use experiments::{Design, Event, New, Outcome, Record, Records, Relation, State};
+use experiments::{Closing, Design, Event, New, Outcome, Record, Records, Relation, State};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
@@ -87,6 +87,15 @@ fn designed() -> Design {
         session_budget: Some(12),
         stop_rule: Some(String::from("stop after two failures")),
         ..Design::default()
+    }
+}
+
+fn closing() -> Closing {
+    Closing {
+        outcome: String::from("refuted"),
+        learned: vec![String::from("it did not help")],
+        uncertain: String::from("whether two help"),
+        next: String::from("try two"),
     }
 }
 
@@ -251,7 +260,24 @@ fn a_transition_is_written_and_logged_once_and_a_refused_one_is_neither() {
         let running = checkout.records.start(open.id(), designed()).unwrap();
         assert_eq!(running.status(), State::Running);
         assert_eq!(checkout.records.read(open.id()).unwrap(), running);
-        checkout.records.transition(running, Event::Close).unwrap();
+        let designed = std::fs::read(&path).unwrap();
+        let mut half_said = running.clone();
+        half_said.outcome = Some(Outcome::Refuted);
+        half_said.learned = vec![String::from("it did not help"), String::from(" ")];
+        half_said.next = Some(String::from("try two"));
+        for (record, flags) in [
+            (running, "--outcome, --learned, --uncertain, --next:"),
+            (half_said, "blank: --learned, --uncertain:"),
+        ] {
+            let unsaid = checkout
+                .records
+                .transition(record, Event::Close)
+                .unwrap_err()
+                .to_string();
+            assert!(unsaid.contains(flags), "{flags}: {unsaid}");
+            assert_eq!(std::fs::read(&path).unwrap(), designed);
+        }
+        checkout.records.close(open.id(), &closing()).unwrap();
         let before = std::fs::read(&path).unwrap();
         let refused = checkout
             .records

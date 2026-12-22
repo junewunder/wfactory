@@ -468,12 +468,21 @@ fn a_refuted_experiment_shows_each_finding_the_uncertainty_and_the_next_question
     );
     let path = at.join("experiments/E-001.toml");
     let before = std::fs::read(&path).unwrap();
-    let refused = checkout.refuses(&closing_as("supported"));
-    assert!(
-        refused.contains("experiment: cannot close while closed"),
-        "{refused}"
-    );
-    assert_eq!(std::fs::read(path).unwrap(), before);
+    let mut blank = CLOSE;
+    blank[12] = " ";
+    for again in [
+        &CLOSE[..3],
+        &blank,
+        &closing_as("failed"),
+        &closing_as("supported"),
+    ] {
+        let refused = checkout.refuses(again);
+        assert!(
+            refused.contains("E-001: experiment: cannot close while closed"),
+            "{again:?}: {refused}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
 }
 
 #[test]

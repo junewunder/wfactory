@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use experiments::{Arm, Ending, Event, Id, New, Records, Trial, Trials, Usage, Verdict, Worker};
+use experiments::{
+    Arm, Ending, Event, Id, New, Outcome, Records, Trial, Trials, Usage, Verdict, Worker,
+};
 use serde_json::{Map, Value, json};
 
 type Change = fn(&mut Trial);
@@ -34,6 +36,10 @@ impl World {
         record.change = Some(String::from("one reminding sentence"));
         record.session_budget = Some(12.try_into().unwrap());
         record.stop_rule = Some(String::from("stop after two failures"));
+        record.outcome = Some(Outcome::Refuted);
+        record.learned = vec![String::from("it did not help")];
+        record.uncertain = Some(String::from("whether two help"));
+        record.next = Some(String::from("try two"));
         for event in events {
             record = self.records.transition(record, *event).unwrap();
         }
