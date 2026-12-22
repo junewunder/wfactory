@@ -288,6 +288,7 @@ dependencies = [
  "machines",
  "serde",
  "serde_json",
+ "sha2",
  "strum",
  "tempfile",
  "thiserror",
