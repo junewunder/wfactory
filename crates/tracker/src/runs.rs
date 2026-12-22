@@ -101,10 +101,10 @@ impl Run {
     pub fn stops_claiming(&self, lane: u32, now: Timestamp) -> Option<StopsClaiming> {
         if self.ended_at.is_some() {
             Some(StopsClaiming::RunClosed)
-        } else if self.past_until(now) {
-            Some(StopsClaiming::StopTime)
         } else if lane > self.lanes {
             Some(StopsClaiming::LaneRemoved)
+        } else if self.past_until(now) {
+            Some(StopsClaiming::StopTime)
         } else {
             None
         }
@@ -386,6 +386,9 @@ impl<'store> Runs<'store> {
                 grace_millis(seen.grace)
             ],
         )? == 1;
+        if closed {
+            crate::left::record(change.sql(), seen.id, now)?;
+        }
         change.commit()?;
         if closed {
             tracing::info!(name: "run.closed", run = seen.id.0, "run.closed");
