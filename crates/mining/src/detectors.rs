@@ -4,6 +4,7 @@ use wf::report::{BASH_TOOL, READ_TOOL, Step, read_path};
 
 use crate::calls::{Call, Calls};
 use crate::friction::Kind;
+use crate::jobs_directory;
 
 pub struct Detector {
     pub kind: Kind,
@@ -40,6 +41,12 @@ pub const DETECTORS: &[Detector] = &[
                 .any(|(name, _)| lane::served_name(name) == tool)
         },
         shapes_of: requests,
+    },
+    Detector {
+        kind: Kind::Detour,
+        reads_events: the_calls_of,
+        reads_tool: is_bash,
+        shapes_of: detours,
     },
 ];
 
@@ -99,6 +106,13 @@ fn reads(calls: &Calls, call: &Call) -> Vec<String> {
         .flat_map(Simple::reads)
         .chain(by_tool)
         .map(|path| calls.in_work_tree(call, &path))
+        .collect()
+}
+
+fn detours(calls: &Calls, call: &Call) -> Vec<String> {
+    jobs_directory::is_searched_by(calls, call)
+        .then(|| String::from(jobs_directory::DETOUR))
+        .into_iter()
         .collect()
 }
 

@@ -39,6 +39,8 @@ pub struct Calls {
     pub workspaces: HashMap<SessionKey, PathBuf>,
     pub unit_titles: HashMap<i64, String>,
     pub owner_jobs: Vec<String>,
+    pub state_dir: PathBuf,
+    pub home: Option<PathBuf>,
 }
 
 impl StateLog {
@@ -68,6 +70,9 @@ impl StateLog {
             workspaces: sources.workspaces,
             unit_titles: self.unit_titles()?,
             owner_jobs: owner_jobs.to_vec(),
+            state_dir: std::path::absolute(&self.state_dir)
+                .with_context(|| format!("cannot make {} absolute", self.state_dir.display()))?,
+            home: std::env::home_dir(),
         })
     }
 
@@ -93,15 +98,18 @@ impl StateLog {
 }
 
 impl Calls {
-    pub fn in_work_tree(&self, call: &Call, path: &str) -> String {
+    pub fn directory<'a>(&'a self, call: &'a Call) -> Option<&'a Path> {
         let of_the_run = self
             .workspaces
             .get(&call.session.key)
             .filter(|_| call.logged.cwd.is_none());
-        let directory = of_the_run
+        of_the_run
             .map(PathBuf::as_path)
-            .or_else(|| call.logged.directory(&self.workspaces));
-        wf::report::relative(path, directory)
+            .or_else(|| call.logged.directory(&self.workspaces))
+    }
+
+    pub fn in_work_tree(&self, call: &Call, path: &str) -> String {
+        wf::report::relative(path, self.directory(call))
     }
 }
 

@@ -13,6 +13,7 @@ enum Token {
 struct Word {
     text: String,
     quoted: bool,
+    literal: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -249,6 +250,7 @@ impl Lexer {
                     let word = self.word();
                     word.text.push_str(&text);
                     word.quoted = true;
+                    word.literal |= c == '\'';
                 }
                 '`' => {
                     self.at += 1;
@@ -580,6 +582,127 @@ impl Simple {
         }
         operands.retain(|operand| operand != "-");
         operands
+    }
+}
+
+const KEYWORDS_BEFORE_A_COMMAND: [&str; 10] = [
+    "do", "then", "else", "if", "elif", "while", "until", "time", "{", "!",
+];
+
+fn substituted(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(['$', '`']) {
+        let from = &rest[at..];
+        let inside = if let Some(quoted) = from.strip_prefix('`') {
+            quoted.split_once('`').map(|(inside, _)| inside)
+        } else if from.starts_with("$((") {
+            None
+        } else {
+            from.strip_prefix("$(").and_then(up_to_the_closing_paren)
+        };
+        match inside {
+            Some(inside) => {
+                found.push(inside.to_owned());
+                let past_the_opening = if from.starts_with('`') { 1 } else { 2 };
+                rest = &from[past_the_opening + inside.len() + 1..];
+            }
+            None => rest = &from[1..],
+        }
+    }
+    found
+}
+
+fn up_to_the_closing_paren(text: &str) -> Option<&str> {
+    let mut depth = 1;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(&text[..at]);
+        }
+    }
+    None
+}
+
+impl Simple {
+    fn after_keywords(&self) -> &[Word] {
+        let words = self.command_words();
+        let skip = words
+            .iter()
+            .take_while(|word| KEYWORDS_BEFORE_A_COMMAND.contains(&word.text.as_str()))
+            .count();
+        &words[skip..]
+    }
+
+    pub fn paths_named(&self) -> Vec<String> {
+        let Some((program, args)) = self.after_keywords().split_first() else {
+            return Vec::new();
+        };
+        let program = program_of(program);
+        if matches!(program.as_str(), "echo" | "printf") {
+            return Vec::new();
+        }
+        let (flags, mut operands): (Vec<&Word>, Vec<&Word>) = args
+            .iter()
+            .partition(|word| !word.quoted && word.text.starts_with('-') && word.text.len() > 1);
+        let takes_a_pattern = matches!(
+            program.as_str(),
+            "grep" | "egrep" | "fgrep" | "zgrep" | "rg" | "ag"
+        );
+        let pattern_in_a_flag = flags.iter().any(|word| {
+            short_flag_has(word, 'e')
+                || short_flag_has(word, 'f')
+                || ["--regexp", "--file"]
+                    .iter()
+                    .any(|flag| word.text.starts_with(flag))
+        });
+        if takes_a_pattern
+            && !pattern_in_a_flag
+            && let Some(pattern) = operands.iter().position(|word| !is_number(&word.text))
+        {
+            operands.remove(pattern);
+        }
+        flags
+            .iter()
+            .filter_map(|word| word.text.split_once('=').map(|(_, value)| value))
+            .chain(operands.iter().map(|word| word.text.as_str()))
+            .map(String::from)
+            .collect()
+    }
+
+    pub fn changes_directory_to(&self) -> Option<String> {
+        let (program, args) = self.after_keywords().split_first()?;
+        if !matches!(program.text.as_str(), "cd" | "pushd") {
+            return None;
+        }
+        let target = args
+            .iter()
+            .find(|word| word.text == "-" || !word.text.starts_with('-'));
+        Some(target.map_or_else(|| String::from("~"), |word| word.text.clone()))
+    }
+
+    pub fn shell_variables_set(&self) -> Vec<(String, String)> {
+        if !self.command_words().is_empty() {
+            return Vec::new();
+        }
+        self.words
+            .iter()
+            .filter_map(|word| word.text.split_once('='))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect()
+    }
+
+    pub fn substitutions(&self) -> Vec<Pipeline> {
+        self.words
+            .iter()
+            .filter(|word| !word.literal)
+            .flat_map(|word| substituted(&word.text))
+            .flat_map(|command| pipelines(&command))
+            .collect()
     }
 }
 
@@ -992,5 +1115,36 @@ mod tests {
         assert_eq!(reads("sed -i 's/a/b/' src/main.rs"), Vec::<String>::new());
         assert_eq!(reads("cat > out.txt <<EOF\nx\nEOF"), Vec::<String>::new());
         assert_eq!(reads("git log | tail -5"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_command_names_its_operands_and_flag_values_but_not_a_pattern_or_printed_text() {
+        let named = |command: &str| pipelines(command)[0].commands[0].paths_named();
+        assert_eq!(named("ls -t out"), ["out"]);
+        assert_eq!(named("tool --in=out x"), ["out", "x"]);
+        assert_eq!(named("grep -rn -A 3 FAILED out"), ["3", "out"]);
+        assert_eq!(named("grep -rne FAILED out"), ["FAILED", "out"]);
+        assert_eq!(named("rg out"), Vec::<String>::new());
+        assert_eq!(named("echo out"), Vec::<String>::new());
+        assert_eq!(named("do cat out"), ["out"]);
+    }
+
+    #[test]
+    fn a_substituted_command_is_read_unless_single_quotes_keep_it_as_text() {
+        let inside = |command: &str| -> Vec<String> {
+            pipelines(command)[0].commands[0]
+                .substitutions()
+                .into_iter()
+                .map(|pipeline| pipeline.text)
+                .collect()
+        };
+        assert_eq!(
+            inside("tail $(ls -t out | head -1)"),
+            ["ls -t out | head -1"]
+        );
+        assert_eq!(inside("tail \"$(ls \"out\")\""), ["ls out"]);
+        assert_eq!(inside("X=`ls out`"), ["ls out"]);
+        assert_eq!(inside("echo '$(ls out)'"), Vec::<String>::new());
+        assert_eq!(inside("echo $((1 + 2)) $("), Vec::<String>::new());
     }
 }

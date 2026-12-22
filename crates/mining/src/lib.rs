@@ -4,6 +4,7 @@ mod calls;
 mod command;
 mod detectors;
 mod friction;
+mod jobs_directory;
 mod judged;
 mod offers;
 

@@ -19,6 +19,7 @@ pub enum Kind {
     InlineScript,
     Read,
     Request,
+    Detour,
 }
 
 impl Kind {
@@ -28,6 +29,7 @@ impl Kind {
             Kind::InlineScript => "inline-script",
             Kind::Read => "read",
             Kind::Request => "request",
+            Kind::Detour => "detour",
         }
     }
 }
@@ -103,6 +105,9 @@ pub fn friction(calls: &Calls) -> FrictionList {
 }
 
 fn name_of(kind: Kind, shape: &str) -> String {
+    if kind == Kind::Detour {
+        return format!("{}:{shape}", kind.as_str());
+    }
     let hash: String = Sha256::digest(shape.as_bytes())
         .iter()
         .take(4)
