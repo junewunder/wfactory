@@ -712,3 +712,56 @@ fn a_pull_request_that_holds_a_dropped_commit_is_told_so_once_and_lands_when_let
     stacks.round_of(&mut lander);
     stacks.assert_merged(number);
 }
+
+#[test]
+fn a_dropped_tip_that_could_not_be_fetched_holds_the_round_and_is_asked_for_again() {
+    let stacks = Stacks::new();
+    let older = stacks.pushes("main", "origin/main", "older.txt", "a bad landing");
+    let number = stacks.finishes("one.txt");
+    let newer = stacks.pushes("main", "origin/main", "newer.txt", "another");
+    support::moves_the_branch_back(&stacks.harness.origin);
+    support::moves_the_branch_back(&stacks.harness.origin);
+    std::fs::write(stacks.gh.state.join("moved_back_from"), &newer).unwrap();
+    let before = stacks.tip();
+    let scratch = stacks.harness.dir.path();
+    let upload_pack = scratch.join("drops-the-second-connection.sh");
+    std::fs::write(
+        &upload_pack,
+        format!(
+            "cd {} || exit 1\nif mkdir first 2>/dev/null; then exec git-upload-pack \"$@\"; fi\nif mkdir second 2>/dev/null; then echo 'the connection dropped' >&2; exit 1; fi\nexec git-upload-pack \"$@\"\n",
+            scratch.display()
+        ),
+    )
+    .unwrap();
+    let root = &stacks.harness.root;
+    let runs = format!("sh {}", upload_pack.display());
+    support::git(root, &["config", "remote.origin.uploadpack", &runs]);
+    let mut lander = stacks.lander();
+    let failed = lander
+        .round(&mut |asked: &ToGate<'_>| Ok::<_, lane::Error>(stacks.gate(asked)))
+        .unwrap_err()
+        .to_string();
+    assert!(failed.contains("the connection dropped"), "{failed}");
+    assert!(failed.contains(&newer), "{failed}");
+    assert_eq!((stacks.gates(), stacks.comments().len()), (0, 0));
+    assert_eq!(stacks.round_of(&mut lander).sent_back, [number]);
+    assert_eq!((stacks.gates(), stacks.tip()), (0, before));
+    stacks.assert_left(number);
+    let comments = stacks.comments();
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0].contains(&older), "{}", comments[0]);
+}
+
+#[test]
+fn a_dropped_tip_the_remote_no_longer_has_keeps_no_pull_request_from_landing() {
+    let stacks = Stacks::new();
+    let gone = stacks.pushes("main", "origin/main", "gone.txt", "a bad landing");
+    let origin = &stacks.harness.origin;
+    support::moves_the_branch_back(origin);
+    support::git(origin, &["prune", "--expire=now"]);
+    support::git(&stacks.writer, &["fetch", "-q", "origin"]);
+    let number = stacks.finishes("one.txt");
+    std::fs::write(stacks.gh.state.join("moved_back_from"), &gone).unwrap();
+    assert_eq!(stacks.round().landed.len(), 1);
+    stacks.assert_merged(number);
+}

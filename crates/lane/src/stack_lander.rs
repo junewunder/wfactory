@@ -17,6 +17,7 @@ pub const STACK_LANDER_DIR: &str = "stack-lander";
 pub const DEFAULT_MOST_STACKED: usize = 16;
 const FAILURES_BELIEVED_ALONE: usize = 2;
 const TREE: &str = "tree";
+const REMOTE_LACKS_IT: &str = "not our ref";
 const LISTED_AT_MOST: &str = "200";
 const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable,statusCheckRollup,reviews";
 
@@ -426,10 +427,12 @@ impl StackLander {
             {
                 continue;
             }
-            let fetched = self
-                .git
-                .ran(tree, &["fetch", "-q", &self.repo.remote, tip])?;
+            let fetch = ["fetch", "-q", &self.repo.remote, tip];
+            let fetched = self.git.ran(tree, &fetch)?;
             if fetched.code != Some(0) {
+                if !fetched.stderr.contains(REMOTE_LACKS_IT) {
+                    return Err(crate::git::failed(tree, &fetch, &fetched).into());
+                }
                 tracing::warn!(name: "stack_lander.dropped_tip_not_fetched", tip, why = fetched.stderr.trim(), "stack_lander.dropped_tip_not_fetched");
                 self.not_fetchable.insert(tip.clone());
             }
