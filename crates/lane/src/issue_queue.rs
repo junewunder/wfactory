@@ -118,11 +118,12 @@ impl IssueQueue {
         let Some(holds) = self.holds else {
             return Ok(BTreeMap::new());
         };
+        let read_only = store.read_only().map_err(tracker::Error::from)?;
         let listed = ListedIssues {
             open,
             checkout: &issues.dir,
             state_dir: store.state_dir(),
-            store: store.sql().map_err(tracker::Error::from)?,
+            store: &read_only,
         };
         match holds(&listed) {
             Ok(mut held) => {

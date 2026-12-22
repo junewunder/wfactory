@@ -3268,6 +3268,36 @@ fn holds_as_the_state_directory_says(
     }
 }
 
+const WRITES_A_HOOK_MAY_TRY: [&str; 4] = [
+    "UPDATE unit SET state = 'dropped'",
+    "DELETE FROM need",
+    "PRAGMA query_only = false; DELETE FROM unit",
+    "BEGIN; DELETE FROM unit",
+];
+
+fn tries_to_write_to_the_store(
+    listed: &lane::ListedIssues<'_>,
+) -> Result<BTreeMap<u64, String>, String> {
+    let refused = WRITES_A_HOOK_MAY_TRY
+        .iter()
+        .filter(|sql| {
+            listed
+                .store
+                .execute_batch(sql)
+                .is_err_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::ReadOnly))
+        })
+        .count();
+    let left_open = !listed.store.is_autocommit();
+    let tried = listed.state_dir.join("tried");
+    let before = std::fs::read_to_string(&tried).unwrap_or_default();
+    std::fs::write(
+        &tried,
+        format!("{before}refused={refused} transaction_left_open={left_open}\n"),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(BTreeMap::new())
+}
+
 struct HeldQueue {
     harness: Harness,
     fake: FakeGh,
@@ -3276,6 +3306,10 @@ struct HeldQueue {
 
 impl HeldQueue {
     fn new(why: &str) -> HeldQueue {
+        HeldQueue::asking(holds_as_the_state_directory_says, why)
+    }
+
+    fn asking(holds: lane::HoldsFn, why: &str) -> HeldQueue {
         let harness = Harness::new();
         let fake = FakeGh::new(&harness);
         let numbers = [61, 62, 63];
@@ -3309,7 +3343,7 @@ impl HeldQueue {
                 label: READY,
                 repository: |_| Ok(REPO.into()),
                 prerequisites: None,
-                holds: Some(holds_as_the_state_directory_says),
+                holds: Some(holds),
             },
         );
         HeldQueue {
@@ -3392,6 +3426,23 @@ fn a_hook_that_fails_holds_nothing_and_says_so_in_the_log() {
     assert_eq!(worked, [1, 1, 1]);
     assert_eq!(held.state_of(62), Some(State::Done));
     assert_eq!(log.named("issue.holds_failed").len(), 3);
+}
+
+#[test]
+fn a_hook_cannot_write_to_the_store_and_the_lane_still_claims_after_it_tried() {
+    let held = HeldQueue::asking(tries_to_write_to_the_store, "");
+    assert_eq!([held.work_once(), held.work_once()], [1, 1]);
+    assert_eq!(
+        [61, 62, 63].map(|n| held.state_of(n)),
+        [Some(State::Done), Some(State::Done), None],
+        "the second hook call must leave the finished unit as it was"
+    );
+    let tried = std::fs::read_to_string(held.harness.state_dir.join("tried")).unwrap();
+    assert_eq!(
+        tried.lines().collect::<Vec<_>>(),
+        ["refused=4 transaction_left_open=true"; 2],
+        "give the hook Store::read_only, never the lane's own connection"
+    );
 }
 
 const READY: &str = "wf-ready";
