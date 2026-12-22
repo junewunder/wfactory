@@ -2,6 +2,7 @@
 
 mod added;
 mod ahead;
+mod attendance;
 mod before_attempt;
 mod blocked;
 mod branch_turns;
@@ -45,6 +46,9 @@ use crate::lander_takes::TAKES;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
+pub use crate::attendance::{
+    Attendance, Attended, Attends, OverseerWait, UNATTENDED_AFTER, attended, superseded_by,
+};
 pub use crate::before_attempt::{BeforeAttempt, EndedAttempt, before_attempt};
 pub use crate::blocked::{Above, Blocker, StuckUnit, Tried, WaitGraph, WaitsBy, stuck_units};
 pub use crate::branch_turns::{BranchTurns, Turn, TurnAsked, TurnId};

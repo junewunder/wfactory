@@ -92,6 +92,10 @@ pub enum Error {
     NoSuchRun(crate::RunId),
     #[error("no run is open: start one with up --lanes N")]
     NoOpenRun,
+    #[error(
+        "nobody attends run {run} yet, and a wait never makes an overseer: run `attend {name}` first, then wait again"
+    )]
+    NobodyAttends { run: crate::RunId, name: String },
     #[error("no run is open, so up needs --lanes N to start one")]
     FirstUpNeedsLanes,
     #[error("run {id}: column {column} holds {value:?}, which is not a valid value")]

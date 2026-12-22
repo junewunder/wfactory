@@ -709,6 +709,16 @@ impl Factory {
                     Ok(ExitCode::SUCCESS)
                 })
             }
+            FactoryCommand::Attend { name } => {
+                crate::run(&cli.global, "attend", |state_dir, clock, out| {
+                    std::fs::create_dir_all(state_dir)?;
+                    let now = clock();
+                    let mut store = open_store(state_dir, now)?;
+                    let attends = tracker::Attendance::new(&mut store).attend(name, now)?;
+                    out.show(&crate::status::AttendsShown(attends))?;
+                    Ok(ExitCode::SUCCESS)
+                })
+            }
             FactoryCommand::News(args) => {
                 crate::run(&cli.global, "news", |state_dir, clock, out| {
                     std::fs::create_dir_all(state_dir)?;
@@ -721,15 +731,25 @@ impl Factory {
                             None => tracker::Cursor::START,
                         },
                     };
-                    let shown = match args.wait {
-                        Some(wait) => crate::status::wait_for_news(
+                    let shown = match (args.wait, &args.attended_by) {
+                        (Some(wait), Some(name)) => crate::status::wait_for_news_as(
+                            &mut store,
+                            name,
+                            after,
+                            wait,
+                            &SystemClock,
+                            &self.news_tiers,
+                        )?,
+                        (Some(wait), None) => crate::status::wait_for_news(
                             &store,
                             after,
                             wait,
                             &SystemClock,
                             &self.news_tiers,
                         )?,
-                        None => crate::status::read_news(&store, after, now, &self.news_tiers)?,
+                        (None, _) => {
+                            crate::status::read_news(&store, after, now, &self.news_tiers)?
+                        }
                     };
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
