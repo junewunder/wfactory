@@ -112,6 +112,7 @@ pub struct Factory {
     requires: Vec<String>,
     needs_github_sign_in: bool,
     stack_lander: Option<(lane::RunCheck, String)>,
+    stack_lander_keeps: u64,
 }
 
 impl Factory {
@@ -160,6 +161,7 @@ impl Factory {
             requires: Vec::new(),
             needs_github_sign_in: false,
             stack_lander: None,
+            stack_lander_keeps: lane::DEFAULT_MOST_IGNORED_BYTES,
         }
     }
 
@@ -428,6 +430,11 @@ impl Factory {
 
     pub fn stack_lander(mut self, gate: lane::RunCheck, gate_status: &str) -> Factory {
         self.stack_lander = Some((gate, gate_status.to_owned()));
+        self
+    }
+
+    pub fn stack_lander_keeps_at_most(mut self, ignored_bytes: u64) -> Factory {
+        self.stack_lander_keeps = ignored_bytes;
         self
     }
 
@@ -1600,6 +1607,7 @@ impl Factory {
         let mut lander =
             lane::StackLander::new(self.gh.clone(), self.repo(root), &state_dir, gate_status)
                 .most(args.most)
+                .most_ignored_bytes(self.stack_lander_keeps)
                 .home(std::env::var_os("HOME").map(std::path::PathBuf::from));
         let ended_by = crate::job::ending_signals()?;
         let mut gate = crate::stack_lander::GateJobs {
@@ -1634,6 +1642,7 @@ impl Factory {
             clock,
             ended_by,
             ended: None,
+            round_failed: false,
             kept_by: None,
         }
     }
@@ -1677,9 +1686,7 @@ impl Factory {
             Upped::Previewed(line) => out.show(&line)?,
             Upped::HeldUp(line) => {
                 out.show(&line)?;
-                anyhow::bail!(crate::up::hand_back_refused(
-                    line.hands_back + line.cannot_tell
-                ));
+                anyhow::bail!(crate::up::hand_back_refused(line.held_up()));
             }
         }
         Ok(ExitCode::SUCCESS)
@@ -1709,21 +1716,41 @@ impl Factory {
         let state_dir = std::path::absolute(state_dir)?;
         let now = clock();
         let build = os::Build::running()?;
-        let in_flight = match self.in_flight(&state_dir, root, &build, args.dry_run) {
-            Ok(in_flight) => in_flight,
+        let keeper = crate::up::open_runs_keeper(&state_dir)?;
+        let settings = match &keeper {
+            Some(keeper) => crate::up::changes_to_the_keepers(os, keeper, &self.passed_env())?,
+            None => Vec::new(),
+        };
+        let unnamed = crate::up::unnamed_changes(&settings, &args.change_setting);
+        let how_to_settle = keeper
+            .filter(|_| !unnamed.is_empty())
+            .map(|keeper| crate::up::how_to_settle(&self.name, &keeper, &unnamed));
+        if let Some(how) = how_to_settle.as_ref().filter(|_| !args.dry_run) {
+            anyhow::bail!(crate::up::settings_refused(&unnamed, how));
+        }
+        let replays = args.dry_run || !settings.is_empty();
+        let in_flight = match self.in_flight(&state_dir, root, &build, replays) {
+            Ok(in_flight) => crate::up::InFlight {
+                settings,
+                ..in_flight
+            },
             Err(error) if args.hand_back => {
                 tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
                 crate::up::InFlight {
-                    run: None,
-                    units: Vec::new(),
+                    settings,
+                    ..crate::up::InFlight::default()
                 }
             }
             Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
         };
         if args.dry_run {
-            return Ok(Upped::Previewed(in_flight.line(build, lingering, now)));
+            return Ok(Upped::Previewed(
+                in_flight
+                    .line(build, lingering, now)
+                    .telling_how_to_settle(how_to_settle),
+            ));
         }
-        if in_flight.moves(&build) && in_flight.holds_up() > 0 && !args.hand_back {
+        if in_flight.holds_up() > 0 && !args.hand_back {
             return Ok(Upped::HeldUp(in_flight.line(build, lingering, now)));
         }
         let until = args
@@ -1780,6 +1807,7 @@ impl Factory {
             lingering,
             build,
             unit_scopes: self.unit_scopes(),
+            settings: in_flight.settings,
             in_flight: in_flight.units,
             now,
         })))
@@ -1792,13 +1820,9 @@ impl Factory {
         build: &os::Build,
         always: bool,
     ) -> anyhow::Result<crate::up::InFlight> {
-        let nothing = crate::up::InFlight {
-            run: None,
-            units: Vec::new(),
-        };
         let live = state_dir.join(crate::commands::DATABASE_FILE);
         if !live.exists() {
-            return Ok(nothing);
+            return Ok(crate::up::InFlight::default());
         }
         let dir = tempfile::Builder::new()
             .prefix(crate::up::PREVIEW_DIR_PREFIX)
@@ -1812,7 +1836,7 @@ impl Factory {
         if !always && run.as_ref().is_some_and(|run| run.on_build(build)) {
             return Ok(crate::up::InFlight {
                 run,
-                units: Vec::new(),
+                ..crate::up::InFlight::default()
             });
         }
         let os = Systemd::new();
@@ -1838,7 +1862,11 @@ impl Factory {
             scopes: self.scoped.clone(),
         };
         let units = lane::preview(&mut setup, &self.programs)?;
-        Ok(crate::up::InFlight { run, units })
+        Ok(crate::up::InFlight {
+            run,
+            units,
+            ..crate::up::InFlight::default()
+        })
     }
 
     fn down(
@@ -2066,6 +2094,9 @@ mod words_tests;
 
 #[cfg(test)]
 mod owner_act_tests;
+
+#[cfg(test)]
+mod settings_tests;
 
 #[cfg(test)]
 mod tests {

@@ -92,7 +92,8 @@ fn the_factory_lists_friction_and_shows_a_record_by_a_name_that_stays() {
         shown,
         format!(
             "just check ({name})
-sessions: 3 of 3 examined, units: 2, calls: 3
+sessions: 3 of 3 judged, units: 2, calls: 3
+sessions examined: 3, judged: 3, not judged: 0
 examples:
   Fix the login (unit 1), attempt 1, job 10, call 0
     Bash: just check

@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -7,7 +8,8 @@ use machines::experiment::{Event, State};
 
 use crate::closing::refuse_unclosing;
 use crate::design::{lacks, listed};
-use crate::{BadId, Closing, Design, Goal, Id, Lack, Outcome, Record};
+use crate::rules::Tree;
+use crate::{Closing, Design, Goal, Id, Lack, Outcome, Problem, Problems, Record};
 
 pub const DIRECTORY: &str = "experiments";
 const EXTENSION: &str = "toml";
@@ -30,19 +32,8 @@ pub enum Error {
     NameSpansLines(String),
     #[error("there is no experiment {id}: {} does not exist, and experiment list shows the ones there are", path.display())]
     Missing { id: Id, path: PathBuf },
-    #[error("{} is named for no experiment: rename it to its id: {why}", path.display())]
-    BadFileName { path: PathBuf, why: BadId },
-    #[error(
-        "{} says its id is {says}: a record's file is named by its id, so correct the id or the file's name", path.display()
-    )]
-    OtherId { path: PathBuf, says: Id },
-    #[error(
-        "{} is not an experiment record: correct it where the message points, removing or respelling a key it does not know: {why}", path.display()
-    )]
-    Unparsed {
-        path: PathBuf,
-        why: Box<toml::de::Error>,
-    },
+    #[error(transparent)]
+    Problems(#[from] Problems),
     #[error("cannot write {id} as TOML: {why}")]
     Unwritten { id: Id, why: toml::ser::Error },
     #[error("{id}: {why}")]
@@ -124,45 +115,31 @@ impl Records {
         new.check()?;
         std::fs::create_dir_all(&self.directory)
             .map_err(|why| io("create", &self.directory, why))?;
-        let mut id = self.ids()?.last().map_or(Id::FIRST, |last| last.next());
         loop {
+            let records = self.load()?;
+            let id = records
+                .last_key_value()
+                .map_or(Id::FIRST, |(last, _)| last.next());
             let record = new.record(id);
+            self.check_with(records, &record)?;
             let path = self.path(id);
             match self.written(&record)?.persist_noclobber(&path) {
                 Ok(_) => {
                     tracing::info!(name: "experiment.created", id = %id, goal = %record.goal, "experiment.created");
                     return Ok(record);
                 }
-                Err(taken) if taken.error.kind() == ErrorKind::AlreadyExists => id = id.next(),
+                Err(taken) if taken.error.kind() == ErrorKind::AlreadyExists => {}
                 Err(failed) => return Err(io("write", &path, failed.error)),
             }
         }
     }
 
-    pub fn all(&self) -> Result<Vec<Record>, Error> {
-        self.ids()?.into_iter().map(|id| self.read(id)).collect()
+    pub fn all(&self) -> Result<Vec<Record>, Problems> {
+        Ok(self.load()?.into_values().collect())
     }
 
     pub fn read(&self, id: Id) -> Result<Record, Error> {
-        let path = self.path(id);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(why) if why.kind() == ErrorKind::NotFound => {
-                return Err(Error::Missing { id, path });
-            }
-            Err(why) => return Err(io("read", &path, why)),
-        };
-        let record: Record = toml::from_str(&text).map_err(|why| Error::Unparsed {
-            path: path.clone(),
-            why: Box::new(why),
-        })?;
-        if record.id != id {
-            return Err(Error::OtherId {
-                path,
-                says: record.id,
-            });
-        }
-        Ok(record)
+        self.load()?.remove(&id).ok_or_else(|| self.missing(id))
     }
 
     pub fn close(&self, id: Id, closing: &Closing) -> Result<Record, Error> {
@@ -182,15 +159,17 @@ impl Records {
 
     pub fn transition(&self, mut record: Record, event: Event) -> Result<Record, Error> {
         let id = record.id;
-        let kept = self.read(id)?;
+        let records = self.load()?;
+        let kept = records.get(&id).ok_or_else(|| self.missing(id))?;
         let from = kept.status;
-        let to = after(&kept, event)?;
+        let to = after(kept, event)?;
         match event {
             Event::Start => refuse_undesigned(&record, lacks(&record))?,
             Event::Close => refuse_unclosing(&record)?,
             Event::Reopen => {}
         }
         record.status = to;
+        self.check_with(records, &record)?;
         let path = self.path(id);
         self.written(&record)?
             .persist(&path)
@@ -207,28 +186,110 @@ impl Records {
         Ok(record)
     }
 
-    fn ids(&self) -> Result<Vec<Id>, Error> {
+    fn missing(&self, id: Id) -> Error {
+        Error::Missing {
+            id,
+            path: self.path(id),
+        }
+    }
+
+    fn load(&self) -> Result<BTreeMap<Id, Record>, Problems> {
+        let mut problems = Vec::new();
+        let files = self.files(&mut problems);
+        let mut records = BTreeMap::new();
+        for &id in &files {
+            match self.parsed(id) {
+                Ok(record) => {
+                    if record.id != id {
+                        problems.push(Problem::OtherId {
+                            path: self.path(id),
+                            says: record.id,
+                        });
+                    }
+                    records.insert(id, record);
+                }
+                Err(problem) => problems.push(problem),
+            }
+        }
+        self.check(&files, &records, problems)?;
+        Ok(records)
+    }
+
+    fn check_with(
+        &self,
+        mut records: BTreeMap<Id, Record>,
+        record: &Record,
+    ) -> Result<(), Problems> {
+        records.insert(record.id, record.clone());
+        let files = records.keys().copied().collect();
+        self.check(&files, &records, Vec::new())
+    }
+
+    fn check(
+        &self,
+        files: &BTreeSet<Id>,
+        records: &BTreeMap<Id, Record>,
+        mut problems: Vec<Problem>,
+    ) -> Result<(), Problems> {
+        let tree = Tree {
+            at: self,
+            files,
+            records,
+        };
+        problems.extend(tree.problems());
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(Problems(problems))
+        }
+    }
+
+    fn files(&self, problems: &mut Vec<Problem>) -> BTreeSet<Id> {
+        let unreadable = |why| Problem::Unreadable {
+            path: self.directory.clone(),
+            why,
+        };
+        let mut ids = BTreeSet::new();
         let entries = match std::fs::read_dir(&self.directory) {
             Ok(entries) => entries,
-            Err(why) if why.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(why) => return Err(io("list", &self.directory, why)),
+            Err(why) if why.kind() == ErrorKind::NotFound => return ids,
+            Err(why) => {
+                problems.push(unreadable(why));
+                return ids;
+            }
         };
-        let mut ids = Vec::new();
         for entry in entries {
-            let path = entry
-                .map_err(|why| io("list", &self.directory, why))?
-                .path();
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(why) => {
+                    problems.push(unreadable(why));
+                    continue;
+                }
+            };
             if path.extension().is_none_or(|found| found != EXTENSION) {
                 continue;
             }
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             match stem.parse() {
-                Ok(id) => ids.push(id),
-                Err(why) => return Err(Error::BadFileName { path, why }),
+                Ok(id) => {
+                    ids.insert(id);
+                }
+                Err(why) => problems.push(Problem::BadFileName { path, why }),
             }
         }
-        ids.sort();
-        Ok(ids)
+        ids
+    }
+
+    fn parsed(&self, id: Id) -> Result<Record, Problem> {
+        let path = self.path(id);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(why) => return Err(Problem::Unreadable { path, why }),
+        };
+        toml::from_str(&text).map_err(|why| Problem::Unparsed {
+            path,
+            why: Box::new(why),
+        })
     }
 
     fn written(&self, record: &Record) -> Result<tempfile::NamedTempFile, Error> {

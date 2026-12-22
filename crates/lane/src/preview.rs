@@ -60,6 +60,10 @@ pub enum Fate {
         step: u32,
         why: String,
     },
+    Diverges {
+        step: u32,
+        why: String,
+    },
     CannotTell {
         step: u32,
         step_kind: String,
@@ -74,8 +78,15 @@ impl Fate {
         matches!(self, Fate::HandedBack { .. })
     }
 
+    pub fn diverges(&self) -> bool {
+        matches!(self, Fate::Diverges { .. })
+    }
+
     pub fn holds_up_a_move(&self) -> bool {
-        matches!(self, Fate::HandedBack { .. } | Fate::CannotTell { .. })
+        matches!(
+            self,
+            Fate::HandedBack { .. } | Fate::Diverges { .. } | Fate::CannotTell { .. }
+        )
     }
 }
 
@@ -162,6 +173,12 @@ fn fate_of(cx: &mut Cx<'_>, ended: std::thread::Result<Result<crate::Outcome, St
         return Fate::HandedBack {
             step: back.seq(),
             why: back.stop().to_string(),
+        };
+    }
+    if let Ok(Err(stop @ Stop::Diverged { seq, .. })) = &ended {
+        return Fate::Diverges {
+            step: *seq,
+            why: stop.to_string(),
         };
     }
     if let Some(step) = cx.kept_begun_input {

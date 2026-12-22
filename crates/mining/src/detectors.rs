@@ -1,105 +1,119 @@
-use std::collections::BTreeMap;
-
 use serde_json::Value;
 use wf::report::shell::{InlineScript, Pipeline, Simple, normalize_code};
-use wf::report::{READ_TOOL, read_path};
+use wf::report::{BASH_TOOL, READ_TOOL, Step, read_path};
 
 use crate::calls::{Call, Calls};
-use crate::friction::{Friction, Kind};
+use crate::friction::Kind;
 
-pub type Detector = fn(&Calls) -> Vec<Friction>;
+pub struct Detector {
+    pub kind: Kind,
+    pub reads_events: fn(Step) -> Vec<&'static str>,
+    pub reads_tool: fn(&str) -> bool,
+    pub shapes_of: fn(&Calls, &Call) -> Vec<String>,
+}
 
-pub const DETECTORS: &[Detector] = &[commands, inline_scripts, reads, requests];
+pub const DETECTORS: &[Detector] = &[
+    Detector {
+        kind: Kind::Command,
+        reads_events: the_calls_of,
+        reads_tool: is_bash,
+        shapes_of: commands,
+    },
+    Detector {
+        kind: Kind::InlineScript,
+        reads_events: the_calls_of,
+        reads_tool: is_bash,
+        shapes_of: inline_scripts,
+    },
+    Detector {
+        kind: Kind::Read,
+        reads_events: the_calls_of,
+        reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
+        shapes_of: reads,
+    },
+    Detector {
+        kind: Kind::Request,
+        reads_events: the_calls_of,
+        reads_tool: |tool| {
+            REQUESTS
+                .iter()
+                .any(|(name, _)| lane::served_name(name) == tool)
+        },
+        shapes_of: requests,
+    },
+];
 
-fn recurring(calls: &Calls, kind: Kind, shapes_of: impl Fn(&Call) -> Vec<String>) -> Vec<Friction> {
-    let mut by_shape: BTreeMap<String, Vec<&Call>> = BTreeMap::new();
-    for call in &calls.calls {
-        let mut shapes = shapes_of(call);
-        shapes.sort();
-        shapes.dedup();
-        for shape in shapes {
-            by_shape.entry(shape).or_default().push(call);
-        }
-    }
-    let examined = calls.sessions();
-    by_shape
-        .into_iter()
-        .filter(|(_, behind)| behind.len() > 1)
-        .map(|(shape, behind)| Friction::new(kind, shape, &behind, examined, &calls.unit_titles))
-        .collect()
+const REQUESTS: [(&str, &str); 2] = [
+    (lane::RUN_CHECK_TOOL, "check"),
+    (lane::START_JOB_TOOL, "name"),
+];
+
+fn the_calls_of(step: Step) -> Vec<&'static str> {
+    vec![step.tool_event(), step.ended_event()]
+}
+
+fn is_bash(tool: &str) -> bool {
+    tool == BASH_TOOL
 }
 
 fn inline_script(pipeline: &Pipeline) -> Option<InlineScript> {
     pipeline.commands.iter().find_map(Simple::inline_script)
 }
 
-fn commands(calls: &Calls) -> Vec<Friction> {
-    recurring(calls, Kind::Command, |call| {
-        call.pipelines_besides_submit
-            .iter()
-            .filter(|pipeline| inline_script(pipeline).is_none())
-            .map(|pipeline| {
-                pipeline
-                    .commands
-                    .iter()
-                    .map(Simple::shape)
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            })
-            .collect()
-    })
+fn commands(_: &Calls, call: &Call) -> Vec<String> {
+    call.pipelines_besides_submit
+        .iter()
+        .filter(|pipeline| inline_script(pipeline).is_none())
+        .map(|pipeline| {
+            pipeline
+                .commands
+                .iter()
+                .map(Simple::shape)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+        .collect()
 }
 
-fn inline_scripts(calls: &Calls) -> Vec<Friction> {
-    recurring(calls, Kind::InlineScript, |call| {
-        call.pipelines_besides_submit
-            .iter()
-            .filter_map(inline_script)
-            .map(|script| {
-                format!(
-                    "{}: {}",
-                    script.interpreter,
-                    normalize_code(&script.code, &script.interpreter)
-                )
-            })
-            .collect()
-    })
+fn inline_scripts(_: &Calls, call: &Call) -> Vec<String> {
+    call.pipelines_besides_submit
+        .iter()
+        .filter_map(inline_script)
+        .map(|script| {
+            format!(
+                "{}: {}",
+                script.interpreter,
+                normalize_code(&script.code, &script.interpreter)
+            )
+        })
+        .collect()
 }
 
-fn reads(calls: &Calls) -> Vec<Friction> {
-    recurring(calls, Kind::Read, |call| {
-        let by_tool = (call.logged.tool == READ_TOOL)
-            .then(|| read_path(&call.logged.input))
-            .flatten();
-        call.pipelines_besides_submit
-            .iter()
-            .flat_map(|pipeline| &pipeline.commands)
-            .flat_map(Simple::reads)
-            .chain(by_tool)
-            .map(|path| calls.in_work_tree(call, &path))
-            .collect()
-    })
+fn reads(calls: &Calls, call: &Call) -> Vec<String> {
+    let by_tool = (call.logged.tool == READ_TOOL)
+        .then(|| read_path(&call.logged.input))
+        .flatten();
+    call.pipelines_besides_submit
+        .iter()
+        .flat_map(|pipeline| &pipeline.commands)
+        .flat_map(Simple::reads)
+        .chain(by_tool)
+        .map(|path| calls.in_work_tree(call, &path))
+        .collect()
 }
 
-fn requests(calls: &Calls) -> Vec<Friction> {
-    let served = [
-        (lane::RUN_CHECK_TOOL, "check"),
-        (lane::START_JOB_TOOL, "name"),
-    ]
-    .map(|(tool, field)| (lane::served_name(tool), tool, field));
-    recurring(calls, Kind::Request, |call| {
-        served
-            .iter()
-            .find(|(name, _, _)| *name == call.logged.tool)
-            .and_then(|(_, tool, field)| {
-                let args: Value = serde_json::from_str(&call.logged.input).ok()?;
-                let asked_for = args[*field].as_str()?;
-                Some(match args["target"].as_str() {
-                    Some(target) => format!("{tool} {asked_for} {target}"),
-                    None => format!("{tool} {asked_for}"),
-                })
+fn requests(_: &Calls, call: &Call) -> Vec<String> {
+    REQUESTS
+        .iter()
+        .find(|(tool, _)| lane::served_name(tool) == call.logged.tool)
+        .and_then(|(tool, field)| {
+            let args: Value = serde_json::from_str(&call.logged.input).ok()?;
+            let asked_for = args[*field].as_str()?;
+            Some(match args["target"].as_str() {
+                Some(target) => format!("{tool} {asked_for} {target}"),
+                None => format!("{tool} {asked_for}"),
             })
-            .into_iter()
-            .collect()
-    })
+        })
+        .into_iter()
+        .collect()
 }
