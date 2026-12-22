@@ -1,0 +1,26 @@
+[package]
+name = "mining"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap = { workspace = true, features = ["string"] }
+jiff.workspace = true
+lane.workspace = true
+logdb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+wf.workspace = true
+
+[dev-dependencies]
+jobs.workspace = true
+tempfile.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracker.workspace = true

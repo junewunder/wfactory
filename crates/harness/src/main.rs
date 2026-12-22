@@ -17,11 +17,13 @@ use std::process::{Command, ExitCode};
 use wf::{
     Ask, Candidate, Cause, Check, Checked, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef,
     MergeMethod, Merges, Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said,
-    SignedDuration, Stop, Unit, Verdict, WordsFrom, Workspace,
+    SignedDuration, Stop, ToolError, Unit, UnitId, Verdict, WordsFrom, Workspace,
 };
 
 use crate::arm::{Arm, Session, Task};
-use crate::intake::{Assignment, RAW_FIELDS};
+use crate::intake::{
+    ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
+};
 use crate::providers::{Attempt, CodexShare};
 use crate::red_base::RedBase;
 use crate::tell_owner::Told;
@@ -96,6 +98,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = offered_to_sessions(factory);
     factory = cases::register(factory);
     factory = goal_commands::register(factory);
+    factory = mining::register(factory, &owner_job_names());
     factory
 }
 
@@ -105,6 +108,12 @@ fn offered_to_sessions(factory: Factory) -> Factory {
         .fold(factory, Factory::owner_job)
         .job_target(test_target::job_target())
         .tool(tell_owner::tool())
+}
+
+fn owner_job_names() -> Vec<String> {
+    std::iter::once(check().name)
+        .chain(cargo_jobs().into_iter().map(|job| job.name))
+        .collect()
 }
 
 fn cargo_jobs() -> Vec<Run> {
@@ -149,13 +158,37 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
     .and_then(|answer| {
         Assignment {
             red_base: red_base.clone(),
-            ..Assignment::from_raw(&answer, at.number, |ids| {
-                gh.trusted(root, ids).map_err(|error| error.to_string())
-            })?
+            ..Assignment::from_raw(
+                &answer,
+                at.number,
+                |parent| read_parent(gh, root, parent),
+                |ids| gh.trusted(root, ids).map_err(|error| error.to_string()),
+                |id| {
+                    let id = format!("id={id}");
+                    gh.run(
+                        root,
+                        &["api", "graphql", "-f", ASSOCIATION_QUERY, "-f", &id],
+                    )
+                    .map_err(|error| error.to_string())
+                },
+            )?
         }
         .to_json()
     })
     .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
+}
+
+fn read_parent(gh: &Gh, root: &Path, parent: &LinkedIssue) -> Result<ParentAnswer, String> {
+    match gh.run(
+        root,
+        &["issue", "view", &parent.url, "--json", PARENT_FIELDS],
+    ) {
+        Ok(answer) => Ok(ParentAnswer::Answered(answer)),
+        Err(refused @ ToolError::RateLimited { .. }) => Err(refused.to_string()),
+        Err(error) => Ok(ParentAnswer::Unread {
+            why: error.to_string(),
+        }),
+    }
 }
 
 fn github_repo(origin: &str) -> Option<&str> {
@@ -223,6 +256,7 @@ fn review(at: &IssueRef, issue: &Gathered) -> ReviewAsk {
 }
 
 fn pull_request(
+    unit: UnitId,
     title: String,
     report: String,
     repo: &str,
@@ -236,7 +270,7 @@ fn pull_request(
     };
     Ok(PullRequest {
         title,
-        body: report,
+        body: marked(&report, unit),
         merges: Merges::StackLander,
         method: MergeMethod::Merge,
         fix,
@@ -304,6 +338,51 @@ fn began_with(workspace: &Workspace, issue: &Gathered) -> Result<RedBase, Stop> 
         })
 }
 
+const GATE_FAILED: &str = "gate failed";
+const REVIEW_ROUNDS: &str = "review rounds";
+const SESSION_ENDED: &str = "session ended";
+
+enum Ended {
+    Unjudged(String),
+    Gate(String),
+    Review(String),
+    Session(Outcome),
+}
+
+fn named(ended: Ended) -> (Option<&'static str>, Outcome) {
+    match ended {
+        Ended::Unjudged(why) => (None, Outcome::Cant { why }),
+        Ended::Gate(why) => (Some(GATE_FAILED), Outcome::Cant { why }),
+        Ended::Review(why) => (Some(REVIEW_ROUNDS), Outcome::Cant { why }),
+        Ended::Session(outcome) => (Some(SESSION_ENDED), outcome),
+    }
+}
+
+fn gives_up(cx: &mut Cx<'_>, ended: Ended) -> Outcome {
+    let (cause, outcome) = named(ended);
+    if let Some(cause) = cause {
+        cx.name_cause(cause);
+    }
+    outcome
+}
+
+fn work_of(said: Said) -> Result<(Candidate, String), Outcome> {
+    Err(match said {
+        Said::Done {
+            candidate, report, ..
+        } => return Ok((candidate, report)),
+        Said::Cant { why, .. } => Outcome::Cant { why },
+        Said::Needs { question, .. } => Outcome::Needs { question },
+        Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
+            Outcome::HandedBack { why }
+        }
+        Said::Silent => Outcome::HandedBack {
+            why: String::from("the session ended without submitting"),
+        },
+        Said::Lost { how } => Outcome::HandedBack { why: how },
+    })
+}
+
 struct Passed {
     candidate: Candidate,
     checked: Checked,
@@ -360,6 +439,7 @@ fn maintain_with(
         previous: None,
     });
     let pr = pull_request(
+        cx.unit(),
         unit.title.clone(),
         attempt.body(tell_owner::below(&report, told.as_ref())),
         &at.repo,
@@ -405,6 +485,7 @@ fn rounds(
         Some(_) => arm.wording.started_before(cx.attempt()),
         None => String::new(),
     };
+    let mut ended: fn(String) -> Ended = Ended::Unjudged;
     for _ in 0..3 {
         let ask = arm.ask(Session {
             unit: cx.unit(),
@@ -417,21 +498,9 @@ fn rounds(
             issue: issue.clone(),
             previous: previous.take(),
         });
-        let (candidate, report) = match cx.session_until_settled(workspace, &ask, 2)? {
-            Said::Done {
-                candidate, report, ..
-            } => (candidate, report),
-            Said::Cant { why, .. } => return Ok(Rounds::Ended(Outcome::Cant { why })),
-            Said::Needs { question, .. } => return Ok(Rounds::Ended(Outcome::Needs { question })),
-            Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
-                return Ok(Rounds::Ended(Outcome::HandedBack { why }));
-            }
-            Said::Silent => {
-                return Ok(Rounds::Ended(Outcome::HandedBack {
-                    why: String::from("the session ended without submitting"),
-                }));
-            }
-            Said::Lost { how } => return Ok(Rounds::Ended(Outcome::HandedBack { why: how })),
+        let (candidate, report) = match work_of(cx.session_until_settled(workspace, &ask, 2)?) {
+            Ok(work) => work,
+            Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
         };
         let told = cx.observe(workspace, tell_owner::OBSERVED, |tree| {
             tell_owner::told(&tree.path)
@@ -439,6 +508,7 @@ fn rounds(
         let checked = match cx.check(workspace, &candidate, &[Check::Run(gate(&red_base))])? {
             Verdict::Pass(checked) => checked,
             Verdict::Fail(findings) => {
+                ended = Ended::Gate;
                 feedback =
                     arm.wording
                         .gate_failed(&findings.check, &findings.why, &findings.output_tail);
@@ -455,6 +525,7 @@ fn rounds(
         match cx.review(workspace, &candidate, &reviewer)? {
             Reviewed::Pass { .. } => {}
             Reviewed::Fix { findings } => {
+                ended = Ended::Review;
                 feedback = arm.wording.review_found(&findings);
                 continue;
             }
@@ -470,7 +541,7 @@ fn rounds(
             red_base,
         })));
     }
-    Ok(Rounds::Ended(Outcome::Cant { why: feedback }))
+    Ok(Rounds::Ended(gives_up(cx, ended(feedback))))
 }
 
 #[cfg(test)]
@@ -527,6 +598,27 @@ mod tests {
             names.contains(&test_target::job_target().job),
             "Offer the job whose target test_target checks, or a session cannot run one test file"
         );
+    }
+
+    #[test]
+    fn giving_up_names_what_ended_the_work_and_keeps_its_words() {
+        let why = || String::from("the last words");
+        let cant = || Outcome::Cant { why: why() };
+        assert_eq!(named(Ended::Gate(why())), (Some("gate failed"), cant()));
+        assert_eq!(named(Ended::Review(why())), (Some("review rounds"), cant()));
+        assert_eq!(named(Ended::Unjudged(why())), (None, cant()));
+        for (said, words) in [
+            (Said::Silent, "the session ended without submitting"),
+            (Said::Lost { how: why() }, "the last words"),
+        ] {
+            assert_eq!(
+                work_of(said).map_err(|outcome| named(Ended::Session(outcome))),
+                Err((
+                    Some("session ended"),
+                    Outcome::HandedBack { why: words.into() }
+                ))
+            );
+        }
     }
 
     fn names_one_model(id: &str) -> bool {
@@ -638,7 +730,7 @@ mod tests {
             .ok_or_else(|| wf::anyhow::anyhow!("Keep the arm units get by default"))?;
         let asks = |task| {
             current.ask(Session {
-                unit: wf::UnitId(1),
+                unit: UnitId(1),
                 attempt: 1,
                 task,
                 picked_worker: None,
@@ -648,6 +740,7 @@ mod tests {
         };
         let opened = |red_base: &RedBase| {
             pull_request(
+                UnitId(68),
                 "change".into(),
                 "report".into(),
                 &at.repo,
@@ -657,6 +750,11 @@ mod tests {
             )
         };
         let pr = opened(&RedBase::Strict)?;
+        assert_eq!(
+            pr.body,
+            marked("report", UnitId(68)),
+            "Mark the report, or a worker's words posted under the owner's login read as the owner's"
+        );
         let compare = RedBase::read(Some("compare")).map_err(wf::anyhow::Error::msg)?;
         assert!(matches!(
             gate(&compare).red_at_base,

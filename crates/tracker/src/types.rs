@@ -197,7 +197,7 @@ pub struct Taken {
     pub candidate: Candidate,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cause {
     StoreLock,
@@ -209,12 +209,17 @@ pub enum Cause {
     Disk,
     Network,
     Harness,
+    FixRounds,
+    ConflictRounds,
+    BaseKeptMoving,
+    NeedsOwner,
+    Named(String),
     #[default]
     Unclassified,
 }
 
 impl Cause {
-    pub fn is_machine_wide(self) -> bool {
+    pub fn is_machine_wide(&self) -> bool {
         match self {
             Cause::StoreLock
             | Cause::GithubRateLimit
@@ -222,9 +227,15 @@ impl Cause {
             | Cause::ProviderLimit
             | Cause::Disk
             | Cause::Network => true,
-            Cause::ProviderUnreachable | Cause::StopTime | Cause::Harness | Cause::Unclassified => {
-                false
-            }
+            Cause::ProviderUnreachable
+            | Cause::StopTime
+            | Cause::Harness
+            | Cause::FixRounds
+            | Cause::ConflictRounds
+            | Cause::BaseKeptMoving
+            | Cause::NeedsOwner
+            | Cause::Named(_)
+            | Cause::Unclassified => false,
         }
     }
 }
@@ -241,6 +252,11 @@ impl Display for Cause {
             Cause::Disk => "disk",
             Cause::Network => "network",
             Cause::Harness => "harness",
+            Cause::FixRounds => "fix rounds",
+            Cause::ConflictRounds => "conflict rounds",
+            Cause::BaseKeptMoving => "base kept moving",
+            Cause::NeedsOwner => "needs the owner",
+            Cause::Named(name) => name,
             Cause::Unclassified => "unclassified",
         })
     }

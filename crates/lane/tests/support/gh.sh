@@ -170,6 +170,7 @@ case "$command" in
             done
             echo "{\"data\":{\"viewer\":$(viewer),\"nodes\":[$nodes]}}"
             exit 0 ;;
+        *"node(id:"*authorAssociation*) echo '{"data":{"node":{"authorAssociation":"OWNER"}}}'; exit 0 ;;
         *"query={viewer{"*) echo "{\"data\":{\"viewer\":$(viewer)}}"; exit 0 ;;
     esac
     if [[ "$*" == *--cache* ]]; then cat "$S/listing"; else cat "$S/fresh"; fi ;;
@@ -178,6 +179,7 @@ case "$command" in
     ;;
 "issue view")
     if [[ "$*" == *"--jq .id"* ]]; then echo "I_$1"; exit 0; fi
+    if [[ "$*" == *body* ]] && [ -f "$S/issue_text-${1##*/}" ]; then cat "$S/issue_text-${1##*/}"; exit 0; fi
     if [[ "$*" == *body* ]] && [ -f "$S/issue_text" ]; then cat "$S/issue_text"; exit 0; fi
     issue="$1"
     shift

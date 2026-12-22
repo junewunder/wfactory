@@ -7,6 +7,8 @@ use serde_json::Value;
 use machines::unit::State;
 
 use crate::divergence::{Divergence, bounded, divergence};
+use crate::review::REVIEW_STEP;
+use crate::session::SESSION_STEP;
 use crate::{Cx, Error, Stop};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,8 +57,8 @@ fn diverged_hint(journaled: &str, asked: &str, recorded: &Value, input: &Value) 
             fields
         })
     };
-    let only_may_run_differs = journaled == "session"
-        && asked == "session"
+    let only_may_run_differs = journaled == SESSION_STEP
+        && asked == SESSION_STEP
         && recorded.get("may_run") != input.get("may_run")
         && without_may_run(recorded) == without_may_run(input);
     if only_may_run_differs {
@@ -81,7 +83,7 @@ fn sessions_used_up(
     kind: &str,
     ceiling: Option<u32>,
 ) -> Result<Option<SessionsUsedUp>, Error> {
-    let Some(ceiling) = ceiling.filter(|_| matches!(kind, "session" | "review")) else {
+    let Some(ceiling) = ceiling.filter(|_| matches!(kind, SESSION_STEP | REVIEW_STEP)) else {
         return Ok(None);
     };
     let started = tracker::sessions_since_requeue(conn, unit)?;

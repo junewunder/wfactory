@@ -1,7 +1,10 @@
 use jiff::{SignedDuration, Timestamp};
+use machines::Machine;
+use os::Os;
 use serde::{Deserialize, Serialize};
 use store::Store;
-use tracker::Run;
+use strum::IntoEnumIterator;
+use tracker::{Run, Tracker};
 
 use super::queue::LaneClaims;
 use super::{NeedsTheOwner, RoomLine, Status};
@@ -11,8 +14,10 @@ const ROOM_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const LANDING_LIMIT: SignedDuration = SignedDuration::from_mins(45);
 const SHORT_QUEUE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const GITHUB_LIMIT: SignedDuration = SignedDuration::from_hours(1);
+const RUNS_THAT_SHOW_A_LENGTH: usize = 3;
+const TIMES_THE_LONGEST: i32 = 2;
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Fault {
     pub key: String,
     pub since: Timestamp,
@@ -29,12 +34,14 @@ pub(super) struct Evidence {
     left_down: Vec<(lane::Member, tracker::LeftDown)>,
     unlanded: Vec<lane::Unlanded>,
     left_the_queue: Vec<Timestamp>,
+    outlasting: Vec<Fault>,
     pub(super) lane_claims: Option<LaneClaims>,
 }
 
 impl Evidence {
     pub(super) fn read(
         store: &mut Store,
+        os: &dyn Os,
         now: Timestamp,
         run: Option<&Run>,
         owner: &NeedsTheOwner,
@@ -94,9 +101,60 @@ impl Evidence {
             left_down,
             unlanded,
             left_the_queue,
+            outlasting: outlasting(store, os, now)?,
             lane_claims,
         })
     }
+}
+
+fn outlasting(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<Vec<Fault>> {
+    let mut running = Vec::new();
+    for state in machines::job::State::iter().filter(|state| !state.is_final()) {
+        running.extend(jobs::Jobs::new(store, os).list(Some(state))?);
+    }
+    running.sort_by_key(|job| job.id);
+    let mut faults = Vec::new();
+    for job in running {
+        let Some(tag) = job.tag.as_deref() else {
+            continue;
+        };
+        let Some((unit, _)) = lane::attempt_of_job(tag) else {
+            continue;
+        };
+        if lane::ended_by_its_silence_limit(store, tag)? {
+            continue;
+        }
+        let mut jobs = jobs::Jobs::new(store, os);
+        let earlier = jobs.lengths_of_good_runs_before(&job)?;
+        let (Some(&shortest), Some(&longest)) = (earlier.iter().min(), earlier.iter().max()) else {
+            continue;
+        };
+        let since = job.launched_at + longest * TIMES_THE_LONGEST;
+        if earlier.len() < RUNS_THAT_SHOW_A_LENGTH
+            || now <= since
+            || jobs.observe(job.id, now)?.state.is_final()
+        {
+            continue;
+        }
+        let title = Tracker::new(store).show(unit)?.0.title;
+        faults.push(Fault {
+            key: format!("outlasting:{}", job.name),
+            since,
+            reason: format!(
+                "{title:?} (unit {unit}) has run `{}` for {:#}, more than twice the longest of its last {} good runs, which took {:#} to {:#}.",
+                job.spec.command.join(" "),
+                whole_seconds(now.duration_since(job.launched_at)),
+                earlier.len(),
+                whole_seconds(shortest),
+                whole_seconds(longest)
+            ),
+        });
+    }
+    Ok(faults)
+}
+
+fn whole_seconds(ran: SignedDuration) -> SignedDuration {
+    SignedDuration::from_secs(ran.as_secs())
 }
 
 fn left_the_queue_since(store: &Store, run: &Run) -> anyhow::Result<Vec<Timestamp>> {
@@ -157,6 +215,7 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults.extend(stranded(status));
     faults.extend(finished_not_landing(status));
     faults.extend(queue_short(status));
+    faults.extend(evidence.outlasting.iter().cloned());
     faults
 }
 

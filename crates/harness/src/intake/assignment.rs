@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::voice::Voice;
 use crate::red_base::RedBase;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,12 @@ use wf::{IssueRef, NOT_THE_FACTORYS_WORDS, Timestamp, Trusted};
 
 pub const RAW_FIELDS: &str =
     "id,number,title,body,state,url,labels,comments,parent,subIssues,blockedBy,blocking";
+pub const PARENT_FIELDS: &str = "id,title,body,url";
+const PARENT_BY_ANOTHER_ACCOUNT: &str =
+    "another account wrote its text or edited it last, so it is left out";
+const PARENT_BODY_BLANK: &str = "its body is blank, so it states no reason";
+pub const ASSOCIATION_QUERY: &str =
+    "query=query($id:ID!){node(id:$id){... on Comment{authorAssociation}}}";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,10 +21,17 @@ pub struct Assignment {
     pub number: u64,
     pub title: String,
     pub body: String,
+    pub body_voice: Option<Voice>,
     pub state: String,
     pub url: String,
     pub labels: Vec<String>,
     pub parent: Option<LinkedIssue>,
+    #[serde(
+        default,
+        rename = "reasonForRequestNotWorkToDo",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<Reason>,
     pub sub_issues: LinkedIssues,
     pub blocked_by: LinkedIssues,
     pub blocking: LinkedIssues,
@@ -38,7 +52,21 @@ pub struct Comment {
     pub created_at: Option<Timestamp>,
     pub edited: Option<bool>,
     pub body: String,
+    pub voice: Option<Voice>,
     pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reason {
+    ParentIssue {
+        title: String,
+        body: String,
+        url: String,
+    },
+    ParentUnread {
+        why: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +104,14 @@ struct RawIssue {
 }
 
 #[derive(Deserialize)]
+struct RawParent {
+    id: String,
+    title: String,
+    body: String,
+    url: String,
+}
+
+#[derive(Deserialize)]
 struct RawLabel {
     name: String,
 }
@@ -98,11 +134,34 @@ struct RawAuthor {
     login: String,
 }
 
+pub enum ParentAnswer {
+    Answered(String),
+    Unread { why: String },
+}
+
+#[derive(Deserialize)]
+struct RawAssociation {
+    data: RawData,
+}
+
+#[derive(Deserialize)]
+struct RawData {
+    node: RawNode,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawNode {
+    author_association: String,
+}
+
 impl Assignment {
     pub fn from_raw(
         answer: &str,
         claimed: u64,
+        read_parent: impl FnOnce(&LinkedIssue) -> Result<ParentAnswer, String>,
         trusted: impl FnOnce(&[&str]) -> Result<Trusted, String>,
+        association_answer: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<Assignment, String> {
         let mut raw: RawIssue = parse(answer)
             .map_err(|error| format!("gh's answer is not a complete issue: {error}"))?;
@@ -130,24 +189,39 @@ impl Assignment {
                 ));
             }
         }
+        let parent_answer = raw.parent.as_ref().map(read_parent).transpose()?;
         let trusted = trusted(&raw.ids())?;
         if !trusted.text(&raw.id) {
             return Err(NOT_THE_FACTORYS_WORDS.to_owned());
         }
+        let reason = raw
+            .parent
+            .as_ref()
+            .zip(parent_answer)
+            .map(|(parent, answer)| Reason::from_parent(parent, answer, &trusted));
         let (comments_left_out, linked_issues_left_out) = raw.leave_out_others(&trusted);
         if raw.says_nothing() {
             return Err(format!(
                 "its body is empty and no comment the factory reads says anything ({comments_left_out} left out). Write the work in the issue's body, then requeue the unit"
             ));
         }
+        let association = parse::<RawAssociation>(&association_answer(&raw.id)?)
+            .map_err(|error| {
+                format!("gh's answer does not say how the issue's author is associated with the repository: {error}")
+            })?
+            .data
+            .node
+            .author_association;
         Ok(Assignment {
             number: raw.number,
             title: raw.title,
+            body_voice: Some(Voice::of(&raw.body, &association)),
             body: raw.body,
             state: raw.state,
             url: raw.url,
             labels: raw.labels.into_iter().map(|label| label.name).collect(),
             parent: raw.parent,
+            reason,
             sub_issues: raw.sub_issues,
             blocked_by: raw.blocked_by,
             blocking: raw.blocking,
@@ -197,6 +271,30 @@ impl Assignment {
     }
 }
 
+impl Reason {
+    fn from_parent(parent: &LinkedIssue, answer: ParentAnswer, trusted: &Trusted) -> Reason {
+        let unread = |why: String| Reason::ParentUnread { why };
+        if !trusted.text(&parent.id) {
+            return unread(PARENT_BY_ANOTHER_ACCOUNT.to_owned());
+        }
+        let answer = match answer {
+            ParentAnswer::Answered(answer) => answer,
+            ParentAnswer::Unread { why } => return unread(why),
+        };
+        match parse::<RawParent>(&answer) {
+            Err(error) => unread(format!("gh's answer is not a complete issue: {error}")),
+            Ok(read) if read.id != parent.id => unread(format!(
+                "gh answered with issue {} where the parent is {}",
+                read.id, parent.id
+            )),
+            Ok(read) if read.body.trim().is_empty() => unread(PARENT_BODY_BLANK.to_owned()),
+            Ok(RawParent {
+                title, body, url, ..
+            }) => Reason::ParentIssue { title, body, url },
+        }
+    }
+}
+
 impl RawIssue {
     fn ids(&self) -> Vec<&str> {
         let linked = [&self.sub_issues, &self.blocked_by, &self.blocking];
@@ -241,6 +339,7 @@ impl From<RawComment> for Comment {
     fn from(raw: RawComment) -> Comment {
         Comment {
             author: raw.author.map(|author| author.login),
+            voice: Some(Voice::of(&raw.body, &raw.author_association)),
             association: Some(raw.author_association),
             created_at: Some(raw.created_at),
             edited: Some(raw.includes_created_edit),

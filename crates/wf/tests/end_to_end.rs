@@ -178,6 +178,38 @@ fn park_and_unpark_through_the_binary() {
 }
 
 #[test]
+fn by_is_logged_through_the_binary_and_the_owners_own_output_does_not_mention_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["tracker", "add", "later"]);
+    let parked = wf(state_dir, &["tracker", "park", "1"]);
+    let stderr = String::from_utf8(parked.stderr).unwrap();
+    assert!(!stderr.contains("owner.acted"), "{stderr}");
+    let unpark = ["--by", "overseer-2", "tracker", "unpark", "1"];
+    let refused = String::from_utf8(failing(state_dir, &unpark).stderr).unwrap();
+    assert!(refused.contains("--note"), "{refused}");
+    wf(
+        state_dir,
+        &[&unpark[..], &["--note", "it is time"]].concat(),
+    );
+    let events = wf_json(state_dir, &["log", "--name", "owner.acted", "--unit", "1"]);
+    let acted: Vec<(&Value, &Value, &Value)> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| &event["fields"])
+        .map(|fields| (&fields["actor"], &fields["action"], &fields["reason"]))
+        .collect();
+    assert_eq!(
+        acted,
+        [
+            (&"owner".into(), &"park".into(), &"".into()),
+            (&"overseer-2".into(), &"unpark".into(), &"it is time".into()),
+        ]
+    );
+}
+
+#[test]
 fn claim_with_nothing_queued_waits_and_exits_zero() {
     let temp = tempfile::tempdir().unwrap();
     let human = wf(temp.path(), &["tracker", "claim", "--holder", "lane"]);
