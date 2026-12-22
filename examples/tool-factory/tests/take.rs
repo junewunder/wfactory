@@ -175,6 +175,7 @@ fn mcp_with(dir: &Path, vars: &[(&str, &str)]) -> Mcp {
         .env_remove("T3CODE_THREAD_ID")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("T3CODE_HOME")
+        .env_remove(HOLDS_TAKES.0)
         .envs(vars.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -332,6 +333,7 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
             "job",
             "count_lines",
             "count_words",
+            "show_file",
             "github_read"
         ]
     );
@@ -397,15 +399,9 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
         started.contains("when you submit the unit") && !started.contains("submit waits"),
         "An owner follows a unit job with job and cannot submit waits: {started}"
     );
-    let job = started
-        .split("as job ")
-        .nth(1)
-        .and_then(|rest| rest.split('.').next())
-        .unwrap_or_else(|| panic!("{started}"))
-        .to_owned();
     let ran = mcp.answered(
         "job",
-        json!({"id": job.parse::<i64>().unwrap(), "wait_seconds": 60}),
+        json!({"id": job_started(&started), "wait_seconds": 60}),
     );
     assert!(ran.contains("succeeded"), "{ran}");
     assert!(ran.trim_end().ends_with('1'), "{ran}");
@@ -480,6 +476,184 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
         "{text}"
     );
     assert_eq!(Checkout::of(&checkout), before);
+}
+
+fn job_started(started: &str) -> i64 {
+    started
+        .split("as job ")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .and_then(|job| job.parse().ok())
+        .unwrap_or_else(|| panic!("{started}"))
+}
+
+fn assert_says_to_follow_the_job(text: &str) {
+    assert!(
+        text.contains("stopped when you submit")
+            && text.contains("follow the job with the `job` tool until it ends, then submit done"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("ask the owner") && !text.contains("hands_back"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_owners_submit_of_waits_says_to_follow_the_job_and_leaves_the_unit_and_the_job_as_they_were() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let checkout = factory.session_checkout("session");
+    let mut mcp = mcp_in(&checkout, Some(SESSION));
+    let waits = json!({"outcome": "waits", "report": "then I read the count"});
+    let waits_on = |job: Value| {
+        let mut call = waits.clone();
+        call["job"] = job;
+        call
+    };
+
+    let (refused, text) = mcp.call("submit", waits_on(json!(1)));
+    assert!(refused, "{text}");
+    assert!(
+        text.contains("call take with a unit's id or key first"),
+        "{text}"
+    );
+
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    let notes = work_tree_asked(&asked).join("notes.txt");
+    let (refused, text) = mcp.call("submit", waits.clone());
+    assert!(refused, "{text}");
+    assert_says_to_follow_the_job(&text);
+    assert!(
+        text.contains(&format!("started for unit {id} at attempt 1: none.")),
+        "{text}"
+    );
+
+    std::fs::remove_file(&notes).unwrap();
+    let made = Command::new("mkfifo").arg(&notes).status().unwrap();
+    assert!(made.success());
+    let job = job_started(&mcp.answered("start_job", json!({"name": "count_note_lines"})));
+
+    for named in [json!(job), json!(job.to_string())] {
+        let (refused, text) = mcp.call("submit", waits_on(named));
+        assert!(refused, "{text}");
+        assert_says_to_follow_the_job(&text);
+        assert!(
+            text.contains(&format!(
+                "the job count_note_lines (job {job}) is still running"
+            )),
+            "{text}"
+        );
+    }
+    for call in [
+        waits.clone(),
+        waits_on(json!(job + 100)),
+        waits_on(json!("count_note_lines")),
+    ] {
+        let (refused, text) = mcp.call("submit", call);
+        assert!(refused, "{text}");
+        assert_says_to_follow_the_job(&text);
+        assert!(
+            text.contains(&format!("started for unit {id} at attempt 1: {job}.")),
+            "{text}"
+        );
+    }
+    for needs in [
+        json!({"outcome": "needs", "report": "which word?"}),
+        json!({"outcome": "needs", "report": "which word?", "job": job}),
+    ] {
+        let (refused, text) = mcp.call("submit", needs);
+        assert!(refused, "{text}");
+        assert_eq!(
+            text,
+            "needs is not offered to an owner's session: ask the owner in the thread, and to walk away from the unit, submit hands_back"
+        );
+    }
+    let (refused, text) = mcp.call(
+        "submit",
+        json!({"outcome": "hands_back", "report": "later", "job": job}),
+    );
+    assert!(refused, "{text}");
+    assert!(text.contains("hands_back takes no job"), "{text}");
+
+    let unit = factory.unit(id);
+    assert_eq!(unit["state"], "claimed");
+    assert_eq!(unit["holder"], format!("claude-session-{SESSION}"));
+    let now = mcp.answered("job", json!({"id": job, "wait_seconds": 0}));
+    assert!(now.contains("is still running"), "{now}");
+
+    std::fs::write(&notes, "one\ntwo\n").unwrap();
+    let ran = mcp.answered("job", json!({"id": job, "wait_seconds": 60}));
+    assert!(ran.contains("succeeded"), "{ran}");
+    let (refused, text) = mcp.call("submit", waits_on(json!(job)));
+    assert!(refused, "{text}");
+    assert_says_to_follow_the_job(&text);
+    assert!(
+        text.contains(&format!("the job count_note_lines (job {job}) succeeded")),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_owners_submit_of_waits_knows_the_jobs_the_units_earlier_prompts_started() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let checkout = factory.session_checkout("session");
+    let mut mcp = mcp_in(&checkout, Some(SESSION));
+    let waits = json!({"outcome": "waits", "report": "then I read the count"});
+
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    let tree = work_tree_asked(&asked);
+    let notes = tree.join("notes.txt");
+    let hold_open = || {
+        std::fs::remove_file(&notes).unwrap();
+        let made = Command::new("mkfifo").arg(&notes).status().unwrap();
+        assert!(made.success());
+    };
+    hold_open();
+    let earlier = job_started(&mcp.answered("start_job", json!({"name": "count_note_lines"})));
+    let keeps_it_reading = std::fs::File::options().write(true).open(&notes).unwrap();
+    std::fs::remove_file(&notes).unwrap();
+    git(&tree, &["checkout", "-q", "--", "notes.txt"]);
+    let asked = mcp.answered(
+        "submit",
+        json!({"outcome": "done", "report": "written", "wait_seconds": 60}),
+    );
+    assert!(asked.contains("The last try did not pass"), "{asked}");
+    assert_eq!(work_tree_asked(&asked), tree);
+    drop(keeps_it_reading);
+
+    let mut waits_on_earlier = waits.clone();
+    waits_on_earlier["job"] = json!(earlier);
+    let (refused, text) = mcp.call("submit", waits_on_earlier);
+    assert!(refused, "{text}");
+    assert_says_to_follow_the_job(&text);
+    assert!(
+        text.contains(&format!(
+            "the job count_note_lines (job {earlier}) was stopped: the session that started it submitted."
+        )) && text.contains("start it again with `start_job`"),
+        "{text}"
+    );
+
+    let (refused, text) = mcp.call("submit", waits.clone());
+    assert!(refused, "{text}");
+    assert_says_to_follow_the_job(&text);
+    assert!(
+        text.contains(&format!("started for unit {id} at attempt 1: {earlier}.")),
+        "{text}"
+    );
+
+    hold_open();
+    let again = job_started(&mcp.answered("start_job", json!({"name": "count_note_lines"})));
+    let (refused, text) = mcp.call("submit", waits);
+    assert!(refused, "{text}");
+    assert!(
+        text.contains(&format!(
+            "started for unit {id} at attempt 1: {earlier}, {again}."
+        )),
+        "{text}"
+    );
+    assert_eq!(factory.unit(id)["state"], "claimed");
 }
 
 #[test]
@@ -851,4 +1025,110 @@ fn an_owners_session_whose_unit_another_build_began_hears_at_its_next_take_that_
         not_counted[0].1.contains("what an older build asked"),
         "{not_counted:?}"
     );
+}
+
+const HOLDS_TAKES: (&str, &str) = ("TOOL_FACTORY_HOLDS_TAKES", "1");
+
+fn usage_read(path: &Path, used_percent: u32) -> jiff::Timestamp {
+    let now = wall_clock();
+    let resets_at = now + jiff::SignedDuration::from_hours(2);
+    std::fs::write(
+        path,
+        json!({"five_hour": {
+            "used_percent": used_percent, "resets_at": resets_at.to_string(), "read_at": now.to_string()
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    resets_at
+}
+
+fn mcp_reading(tree: &Path, usage: &Path, setting: Option<(&str, &str)>) -> Mcp {
+    let mut vars = vec![
+        ("CLAUDE_CODE_SESSION_ID", SESSION),
+        ("WF_USAGE_FILE", usage.to_str().unwrap()),
+    ];
+    vars.extend(setting);
+    mcp_with(tree, &vars)
+}
+
+#[test]
+fn a_factory_that_holds_takes_refuses_one_while_its_lanes_are_paused_and_claims_once_there_is_room()
+{
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let tree = factory.session_checkout("session");
+    let usage = factory.root.parent().unwrap().join("usage.json");
+    let mut mcp = mcp_reading(&tree, &usage, Some(HOLDS_TAKES));
+
+    let resets_at = usage_read(&usage, 95);
+    let (refused, text) = mcp.call("take", json!({"unit": id, "wait_seconds": 60}));
+    assert!(refused, "{text}");
+    assert!(
+        text.starts_with(&format!("unit {id} is not taken")),
+        "{text}"
+    );
+    assert!(text.contains("5% of the 5-hour window is left"), "{text}");
+    assert!(text.contains(&format!("until {resets_at}")), "{text}");
+    let unit = factory.unit(id);
+    assert_eq!(unit["state"], "queued");
+    assert_eq!(unit["attempt"], 0);
+    assert_eq!(factory.not_counted(id), []);
+
+    usage_read(&usage, 50);
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    assert!(asked.contains("Write the word done"), "{asked}");
+    assert_eq!(factory.unit(id)["attempt"], 1);
+}
+
+#[test]
+fn a_session_that_took_its_unit_before_the_pause_checks_submits_and_lands_it() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let next = factory.add_notes_titled("Write done again");
+    let tree = factory.session_checkout("session");
+    let usage = factory.root.parent().unwrap().join("usage.json");
+    usage_read(&usage, 50);
+    let mut mcp = mcp_reading(&tree, &usage, Some(HOLDS_TAKES));
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+
+    usage_read(&usage, 95);
+    let stands = mcp.answered("take", json!({"wait_seconds": 60}));
+    assert!(stands.contains("Write the word done"), "{stands}");
+    let named = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    assert!(named.contains("Write the word done"), "{named}");
+    commit_notes(&work_tree_asked(&asked), "done\n");
+    let checked = mcp.answered(
+        "run_check",
+        json!({"check": "says_done", "wait_seconds": 60}),
+    );
+    assert!(checked.contains("passed"), "{checked}");
+    let ended = mcp.answered(
+        "submit",
+        json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
+    );
+    assert!(ended.contains("landed"), "{ended}");
+    assert_eq!(factory.unit(id)["state"], "done");
+    assert_eq!(factory.origin_notes(), "done");
+
+    let (refused, text) = mcp.call("take", json!({"unit": next}));
+    assert!(refused, "{text}");
+    assert_eq!(factory.unit(next)["state"], "queued");
+}
+
+#[test]
+fn a_take_is_not_held_with_the_setting_off_or_with_no_usage_file() {
+    for (setting, used) in [(None, Some(95)), (Some(HOLDS_TAKES), None)] {
+        let factory = Factory::new();
+        let id = factory.add_notes();
+        let tree = factory.session_checkout("session");
+        let usage = factory.root.parent().unwrap().join("usage.json");
+        if let Some(used) = used {
+            usage_read(&usage, used);
+        }
+        let mut mcp = mcp_reading(&tree, &usage, setting);
+        let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+        assert!(asked.contains("Write the word done"), "{asked}");
+        assert_eq!(factory.unit(id)["state"], "claimed");
+    }
 }

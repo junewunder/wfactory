@@ -18,7 +18,6 @@ use tracker::{
 
 use crate::awake::MaySleep;
 use crate::output::Render;
-use crate::usage::PausedLine;
 
 mod attended;
 mod faults;
@@ -262,9 +261,113 @@ impl KeyLine {
 #[derive(Debug, Serialize)]
 pub struct PausedLane {
     pub lane: String,
+    pub provider: Option<lane::Plan>,
+    pub unit: Option<UnitId>,
+    pub title: Option<String>,
     pub until: Timestamp,
     pub why: String,
     pub since: Timestamp,
+}
+
+impl PausedLane {
+    fn does_not(&self) -> String {
+        match (self.unit, &self.title) {
+            (Some(unit), Some(title)) => {
+                format!("holds {title} ({unit}) and starts no session on it")
+            }
+            _ => String::from("takes no new claim"),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProviderLine {
+    pub provider: Option<lane::Plan>,
+    pub until: Option<Timestamp>,
+    pub why: Option<String>,
+}
+
+impl ProviderLine {
+    fn free(plan: lane::Plan) -> ProviderLine {
+        ProviderLine {
+            provider: Some(plan),
+            until: None,
+            why: None,
+        }
+    }
+
+    fn of(paused: &[PausedLane]) -> Vec<ProviderLine> {
+        let mut last: BTreeMap<Option<lane::Plan>, &PausedLane> = BTreeMap::new();
+        for lane in paused {
+            let kept = last.entry(lane.provider).or_insert(lane);
+            if lane.until > kept.until {
+                *kept = lane;
+            }
+        }
+        last.into_iter()
+            .map(|(provider, lane)| ProviderLine {
+                provider,
+                until: Some(lane.until),
+                why: Some(lane.why.clone()),
+            })
+            .collect()
+    }
+
+    fn human(&self, text: &mut String, paused: &[PausedLane]) {
+        let name = self.provider.map_or("unknown provider", lane::Plan::name);
+        let Some(until) = self.until else {
+            text.push_str(&format!("  {name} is free\n"));
+            return;
+        };
+        let why = self.why.as_deref().unwrap_or_default();
+        let why = lane::Plan::named_in(why).map_or(why, |(_, why)| why);
+        text.push_str(&format!(
+            "  {name} is waited for until {}: {why}\n",
+            clock_time(until)
+        ));
+        for lane in paused.iter().filter(|lane| lane.provider == self.provider) {
+            let ends = if lane.until == until {
+                String::from("then")
+            } else {
+                clock_time(lane.until)
+            };
+            text.push_str(&format!(
+                "    {} {} until {ends}\n",
+                lane.lane,
+                lane.does_not()
+            ));
+        }
+    }
+}
+
+fn paused_on_one_provider(text: &mut String, paused: &[PausedLane]) {
+    let mut pauses: Vec<(Timestamp, &str, Vec<&str>)> = Vec::new();
+    for lane in paused.iter().filter(|lane| lane.unit.is_none()) {
+        match pauses
+            .iter_mut()
+            .find(|(until, why, _)| *until == lane.until && *why == lane.why)
+        {
+            Some((_, _, lanes)) => lanes.push(&lane.lane),
+            None => pauses.push((lane.until, &lane.why, vec![&lane.lane])),
+        }
+    }
+    for (until, why, lanes) in pauses {
+        text.push_str(&format!(
+            "  {} {} nothing until {}: {why}\n",
+            lanes.join(", "),
+            if lanes.len() == 1 { "claims" } else { "claim" },
+            clock_time(until)
+        ));
+    }
+    for lane in paused.iter().filter(|lane| lane.unit.is_some()) {
+        text.push_str(&format!(
+            "  {} {} until {}: {}\n",
+            lane.lane,
+            lane.does_not(),
+            clock_time(lane.until),
+            lane.why
+        ));
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -273,13 +376,24 @@ pub struct Waits {
     pub issues: Vec<String>,
     pub needs: Vec<NeedsLine>,
     pub waiting: Vec<WaitingLine>,
-    pub usage: Option<PausedLine>,
+    pub usage: Vec<ProviderLine>,
     pub room: Vec<RoomLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub builds: Vec<BuildLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<KeyLine>,
     pub paused: Vec<PausedLane>,
+}
+
+impl Waits {
+    pub fn with_plans(&mut self, plans: impl IntoIterator<Item = lane::Plan>) {
+        for plan in plans {
+            if !self.usage.iter().any(|line| line.provider == Some(plan)) {
+                self.usage.push(ProviderLine::free(plan));
+            }
+        }
+        self.usage.sort_by_key(|line| line.provider);
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -708,13 +822,14 @@ impl Render for Status {
         }
         self.queue.human(&mut text);
         let waits = &self.waits;
+        let one_provider = waits.usage.len() <= 1;
         if !waits.issues.is_empty()
             || !waits.needs.is_empty()
             || !waits.waiting.is_empty()
             || !waits.room.is_empty()
             || !waits.builds.is_empty()
             || !waits.keys.is_empty()
-            || !waits.paused.is_empty()
+            || (one_provider && !waits.paused.is_empty())
         {
             text.push_str("waits:\n");
         }
@@ -770,23 +885,13 @@ impl Render for Status {
             text.push_str(&line.line());
             text.push('\n');
         }
-        let mut pauses: Vec<(Timestamp, &str, Vec<&str>)> = Vec::new();
-        for paused in &waits.paused {
-            match pauses
-                .iter_mut()
-                .find(|(until, why, _)| *until == paused.until && *why == paused.why)
-            {
-                Some((_, _, lanes)) => lanes.push(&paused.lane),
-                None => pauses.push((paused.until, &paused.why, vec![&paused.lane])),
+        if one_provider {
+            paused_on_one_provider(&mut text, &waits.paused);
+        } else {
+            text.push_str("providers:\n");
+            for line in &waits.usage {
+                line.human(&mut text, &waits.paused);
             }
-        }
-        for (until, why, lanes) in pauses {
-            text.push_str(&format!(
-                "  {} {} nothing until {}: {why}\n",
-                lanes.join(", "),
-                if lanes.len() == 1 { "claims" } else { "claim" },
-                clock_time(until)
-            ));
         }
         if !self.worth_caching.is_empty() {
             text.push_str(
@@ -952,22 +1057,25 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
                 why: wait.why,
                 since: wait.started_at,
             }),
-            (WaitsOn::Usage, _, _, Some(until)) => paused.push(PausedLane {
-                lane: wait.holder,
-                until,
-                why: wait.why,
-                since: wait.started_at,
-            }),
+            (WaitsOn::Usage, _, _, Some(until)) => {
+                let held = all.iter().find(|unit| {
+                    unit.state == State::Claimed
+                        && unit.holder.as_deref() == Some(wait.holder.as_str())
+                });
+                paused.push(PausedLane {
+                    lane: wait.holder,
+                    provider: lane::Plan::named_in(&wait.why).map(|(plan, _)| plan),
+                    unit: held.map(|unit| unit.id),
+                    title: held.map(|unit| unit.title.clone()),
+                    until,
+                    why: wait.why,
+                    since: wait.started_at,
+                });
+            }
             _ => {}
         }
     }
-    let usage = paused
-        .iter()
-        .max_by_key(|paused| paused.until)
-        .map(|paused| PausedLine {
-            until: paused.until,
-            why: paused.why.clone(),
-        });
+    let usage = ProviderLine::of(&paused);
     let issues = crate::issue_needs::issue_waits(store.state_dir())?;
     Ok(Waits {
         issues,

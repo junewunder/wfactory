@@ -97,6 +97,7 @@ pub struct Factory {
     expects: BTreeMap<String, SignedDuration>,
     on_down: Option<EveryFn>,
     pause_below: u32,
+    holds_takes_while_paused: bool,
     kinds: Vec<lane::LaneKind>,
     gh: lane::Gh,
     pull_requests_every: Option<SignedDuration>,
@@ -144,6 +145,7 @@ impl Factory {
             expects: BTreeMap::new(),
             on_down: None,
             pause_below: lane::DEFAULT_PAUSE_BELOW,
+            holds_takes_while_paused: false,
             kinds: Vec::new(),
             gh: lane::Gh::default(),
             pull_requests_every: None,
@@ -342,6 +344,22 @@ impl Factory {
         self
     }
 
+    pub fn holds_takes_while_paused(mut self, holds: bool) -> Factory {
+        self.holds_takes_while_paused = holds;
+        self
+    }
+
+    fn held_while_paused(&self, holder: Option<&str>) -> Option<crate::owner_take::LanesPlan> {
+        let plan = self
+            .worker
+            .plan()
+            .filter(|_| self.holds_takes_while_paused)?;
+        Some(crate::owner_take::LanesPlan {
+            plan,
+            settings: self.settings(holder?, Vec::new()),
+        })
+    }
+
     pub fn news_tier(mut self, kind: tracker::NewsKind, tier: tracker::Tier) -> Factory {
         self.news_tiers.insert(kind, tier);
         self
@@ -508,6 +526,13 @@ impl Factory {
     pub fn program(mut self, kind: &str, program: Program) -> Factory {
         self.programs.insert(kind, program);
         self
+    }
+
+    fn plans(&self) -> impl Iterator<Item = lane::Plan> {
+        self.worker
+            .plan()
+            .into_iter()
+            .chain(self.named_workers.values().filter_map(|w| w.plan()))
     }
 
     pub fn named_worker(
@@ -758,6 +783,7 @@ impl Factory {
                     }
                     let seen = self.queue_seen(state_dir, now);
                     shown.with_queue(crate::status::queue(&mut store, now, &seen)?);
+                    shown.waits.with_plans(self.plans());
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
                 })
@@ -812,11 +838,7 @@ impl Factory {
                 let file = lane::usage_file().context(
                     "the usage file is under HOME, which is not set: set HOME or WF_USAGE_FILE",
                 )?;
-                let mut plans = self
-                    .worker
-                    .plan()
-                    .into_iter()
-                    .chain(self.named_workers.values().filter_map(|w| w.plan()));
+                let mut plans = self.plans();
                 let first = plans.next();
                 let now = clock();
                 let show = |plan: lane::Plan| {
@@ -1375,6 +1397,7 @@ impl Factory {
             other_code,
         });
         let taking = has_programs.then(|| crate::owner_take::Taking {
+            held_while_paused: self.held_while_paused(holder.as_deref()),
             holder,
             lease: self.owner_lease,
             max_attempts: self.max_attempts,

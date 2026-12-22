@@ -10,6 +10,8 @@ workspace = true
 [dependencies]
 cases.workspace = true
 goals.workspace = true
+lane.workspace = true
+logdb.workspace = true
 mining.workspace = true
 experiments.workspace = true
 serde.workspace = true
@@ -22,8 +24,6 @@ wf.workspace = true
 [dev-dependencies]
 jiff.workspace = true
 jobs.workspace = true
-lane.workspace = true
-logdb.workspace = true
 os.workspace = true
 rusqlite.workspace = true
 store.workspace = true

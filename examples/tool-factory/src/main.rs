@@ -12,6 +12,7 @@ pub const COUNT_IN: &str = "count_in";
 pub const HAS_NOTES: &str = "has_notes";
 pub const NOTES: &str = "notes";
 pub const SAYS_DONE: &str = "says_done";
+pub const HOLDS_TAKES_ENV: &str = "TOOL_FACTORY_HOLDS_TAKES";
 pub const NOTES_ROUNDS: usize = 3;
 
 fn main() -> ExitCode {
@@ -20,6 +21,7 @@ fn main() -> ExitCode {
         .program("unit", works_nothing)
         .program(NOTES, write_notes)
         .ground_rules(GROUND_RULES)
+        .holds_takes_while_paused(std::env::var_os(HOLDS_TAKES_ENV).is_some())
         .tool(SessionTool {
             name: String::from("count_lines"),
             description: String::from(
@@ -43,6 +45,17 @@ fn main() -> ExitCode {
                 "additionalProperties": false
             }),
             call: ToolFn::Anywhere(count_words),
+        })
+        .tool(SessionTool {
+            name: String::from("show_file"),
+            description: String::from("Return the whole text of one file in this checkout"),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "path": { "type": "string", "description": "A path relative to the checkout" } },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            call: ToolFn::Anywhere(show_file),
         })
         .owner_job(shell_run("count_notes", "wc -l < notes.txt", SignedDuration::from_mins(1)))
         .owner_job(shell_run("count_slowly", "sleep 30", SignedDuration::from_mins(1)))
@@ -196,4 +209,12 @@ fn count_words(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, Str
         text.split_whitespace().count(),
         checkout.root.display()
     ))
+}
+
+fn show_file(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
+    let path = arguments["path"]
+        .as_str()
+        .ok_or("show_file takes path, a path relative to the checkout")?;
+    std::fs::read_to_string(checkout.root.join(path))
+        .map_err(|error| format!("cannot read {path}: {error}"))
 }

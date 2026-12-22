@@ -4,9 +4,11 @@ mod goal_commands;
 mod intake;
 mod lists;
 mod lock;
+mod offered;
 mod passing_faults;
 mod providers;
 mod red_base;
+mod red_tip;
 mod test_target;
 mod trial;
 mod worker;
@@ -45,7 +47,7 @@ fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
 
 fn main() -> ExitCode {
     match factory_asked_for() {
-        Ok(factory) => factory.main(),
+        Ok(factory) => offered::exit_code(factory.main()),
         Err(why) => {
             eprintln!("error: {why}");
             ExitCode::FAILURE
@@ -63,7 +65,7 @@ fn factory_asked_for() -> Result<Factory, String> {
         Some(share) => share.register(factory),
         None => factory,
     };
-    Ok(red_base.register(factory))
+    Ok(offered::register(red_base.register(factory)))
 }
 
 fn usual_factory() -> Factory {
@@ -79,6 +81,11 @@ fn usual_factory() -> Factory {
         .every("issue-needs", SignedDuration::from_mins(1), |hand| {
             hand.issue_needs(QUEUE)
         })
+        .every(
+            "look-past-a-red-tip",
+            SignedDuration::from_mins(1),
+            red_tip::look_for_a_new_tip,
+        )
         .every(
             "requeue-passing-faults",
             SignedDuration::from_mins(5),
@@ -218,7 +225,7 @@ const QUEUE: IssueQueue = IssueQueue {
             .ok_or_else(|| "Set origin to this checkout's GitHub SSH or HTTPS URL".to_owned())
     },
     prerequisites: None,
-    holds: None,
+    holds: Some(red_tip::holds),
 };
 
 const GATE_PASSED: &str = "cargo xtask check passed";

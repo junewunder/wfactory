@@ -1,6 +1,6 @@
 use wf::{ClaudeCode, json};
 
-use crate::CLAUDE_MODEL;
+use crate::{CLAUDE_MODEL, offered};
 
 const PUSHES: [&str; 3] = [
     "Bash(git push:*)",
@@ -47,7 +47,13 @@ pub fn claude() -> ClaudeCode {
         .chain(PULL_REQUEST_WRITES.map(|write| format!("Bash(gh pr {write}:*)")))
         .chain(ISSUE_WRITES.map(|write| format!("Bash(gh issue {write}:*)")))
         .collect();
-    let settings = json!({ "permissions": { "allow": ["Bash"], "deny": denied } });
+    let settings = json!({
+        "permissions": { "allow": ["Bash"], "deny": denied },
+        "hooks": { "PreToolUse": [{
+            "matcher": "Bash",
+            "hooks": [{ "type": "command", "command": offered::hook() }],
+        }] },
+    });
     ClaudeCode::new(CLAUDE_MODEL).settings(&settings.to_string())
 }
 
@@ -71,16 +77,19 @@ mod tests {
         )
     }
 
-    fn rules(permission: &str) -> wf::anyhow::Result<Vec<String>> {
+    fn settings() -> wf::anyhow::Result<wf::Value> {
         let argv = command_line(WorkerChoice::default());
         let settings = argv
             .iter()
             .skip_while(|arg| *arg != "--settings")
             .nth(1)
             .ok_or_else(|| wf::anyhow::anyhow!("Pass --settings to work sessions: {argv:?}"))?;
-        let settings: wf::Value = serde_json::from_str(settings)?;
+        Ok(serde_json::from_str(settings)?)
+    }
+
+    fn rules(permission: &str) -> wf::anyhow::Result<Vec<String>> {
         Ok(serde_json::from_value(
-            settings["permissions"][permission].clone(),
+            settings()?["permissions"][permission].clone(),
         )?)
     }
 
@@ -112,6 +121,28 @@ mod tests {
             rules("allow")?,
             ["Bash"],
             "Allow Bash as a whole: a list of prefixes refuses every edit script, and the gate then runs on files without the edit"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_shell_call_is_shown_first_to_the_factory_binary_wf_submit_names() -> wf::anyhow::Result<()>
+    {
+        let hook = &settings()?["hooks"]["PreToolUse"][0];
+        assert_eq!(hook["matcher"], "Bash");
+        let command = hook["hooks"][0]["command"].as_str().unwrap_or_default();
+        let dir = tempfile::tempdir()?;
+        let factory = dir.path().join("the owner's build");
+        os::write_program(&factory, "#!/bin/sh\necho \"$@\"\nexit 2\n")?;
+        let submit = [factory.display().to_string(), "submit".into()];
+        let ran = std::process::Command::new("sh")
+            .args(["-c", command])
+            .env(lane::WF_SUBMIT, lane::shell_join(&submit))
+            .output()?;
+        assert_eq!(ran.status.code(), Some(2), "{ran:?}");
+        assert_eq!(
+            String::from_utf8(ran.stdout)?.trim(),
+            format!("{} --quiet", offered::COMMAND)
         );
         Ok(())
     }
