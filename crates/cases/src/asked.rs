@@ -27,14 +27,14 @@ pub(crate) struct Question {
     pub(crate) options: Vec<QuestionOption>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
     Answer(RecordedAnswer),
     Unanswered(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asked {
     pub question: String,
     pub detail: String,
@@ -42,6 +42,14 @@ pub struct Asked {
     pub changed_paths: Vec<String>,
     #[serde(flatten)]
     pub reply: Reply,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Answered {
+    pub(crate) question: QuestionId,
+    pub(crate) answer: RecordedAnswer,
+    pub(crate) asked: Asked,
 }
 
 impl Question {
@@ -112,8 +120,15 @@ pub(crate) enum Recorded<'a> {
 }
 
 impl<'a> Recorded<'a> {
-    pub(crate) fn of(answer: Option<&'a RecordedAnswer>) -> Recorded<'a> {
-        answer.map_or(Recorded::Nothing, Recorded::Ready)
+    pub(crate) fn of(
+        answer: Option<&'a RecordedAnswer>,
+        answered: Option<&Answered>,
+    ) -> Recorded<'a> {
+        match (answered, answer) {
+            (Some(_), _) => Recorded::Given,
+            (None, Some(answer)) => Recorded::Ready(answer),
+            (None, None) => Recorded::Nothing,
+        }
     }
 
     pub(crate) fn reply_to(&self, questions: &[Question]) -> Reply {

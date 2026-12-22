@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 use std::io::BufRead;
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct NamePattern(Arc<regex::Regex>);
 
 #[derive(Debug, thiserror::Error)]
@@ -36,6 +36,12 @@ impl TryFrom<String> for NamePattern {
                 why: error.to_string(),
             }),
         }
+    }
+}
+
+impl From<NamePattern> for String {
+    fn from(pattern: NamePattern) -> String {
+        pattern.pattern().to_owned()
     }
 }
 

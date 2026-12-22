@@ -11,7 +11,7 @@ use wf::UnitId;
 use crate::given::{Began, Given};
 use crate::manifest::Manifest;
 
-const DATABASE: &str = "state.db";
+pub(crate) const DATABASE: &str = "state.db";
 
 #[derive(Debug)]
 pub(crate) struct Assignment {

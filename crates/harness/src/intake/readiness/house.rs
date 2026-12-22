@@ -13,21 +13,25 @@ pub const HOUSE: &[Question] = &[
     Question {
         key: "wrong-implementation",
         asks: "Does a `Done when` item name a wrong implementation and what makes it fail?",
+        ready: Answer::Yes,
         read: wrong_implementation,
     },
     Question {
         key: "gate-named",
         asks: "Does the closing line name the gate command, `cargo xtask check`?",
+        ready: Answer::Yes,
         read: gate_named,
     },
     Question {
         key: "length",
         asks: "Is the body between 120 and 280 words?",
+        ready: Answer::Yes,
         read: length,
     },
     Question {
         key: "plain-title",
         asks: "Is the title free of an id prefix?",
+        ready: Answer::Yes,
         read: plain_title,
     },
 ];

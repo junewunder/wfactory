@@ -139,6 +139,11 @@ fn repo_url(issue_url: &str) -> &str {
         .map_or(issue_url, |(repo, _)| repo)
 }
 
+pub fn goal_in_the_same_repo(issue: (u64, &str), parent: Option<(u64, &str)>) -> Option<u64> {
+    let (goal, url) = parent.unwrap_or(issue);
+    (repo_url(url) == repo_url(issue.1)).then_some(goal)
+}
+
 fn named(title: Option<&str>, reference: &str) -> String {
     format!("{} ({reference})", title.unwrap_or(BY_ANOTHER_ACCOUNT))
 }
