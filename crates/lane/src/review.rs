@@ -9,7 +9,6 @@ use crate::session::{
 };
 use crate::submit::Submitted;
 use crate::tools::{SUBMIT_TOOL, served_name};
-use crate::usage::USAGE_LIMIT_ENDED;
 use crate::wait::ended_in_words;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -30,6 +29,8 @@ pub(crate) struct ReviewStep {
     pub ask: ReviewAsk,
     pub commit: String,
 }
+
+pub(crate) const REVIEW_STEP: &str = "review";
 
 impl ReviewStep {
     pub fn as_ask(&self) -> Ask {
@@ -134,7 +135,7 @@ impl Cx<'_> {
         };
         let worker = self.resolve(&step.choice())?;
         let selected = self.selected(step, worker)?;
-        let record: ReviewRecord = self.step("review", &selected, |cx, in_flight| {
+        let record: ReviewRecord = self.step(REVIEW_STEP, &selected, |cx, in_flight| {
             cx.run_review(workspace, &selected.input, worker, in_flight)
         })?;
         self.unless_called_off()?;
@@ -235,25 +236,22 @@ impl Cx<'_> {
                 Some((other, _)) => Reviewed::NoVerdict {
                     why: format!("the reviewer submitted {}, not pass or fix", other.stored()),
                 },
-                None if worked.limit_ended.is_some() => Reviewed::NoVerdict {
-                    why: format!(
-                        "{USAGE_LIMIT_ENDED}: {}",
-                        worked.limit_ended.as_deref().unwrap_or_default()
-                    ),
-                },
-                None if worked.waited.silent => Reviewed::NoVerdict {
-                    why: String::from("the reviewer fell silent without submitting pass or fix"),
-                },
-                None if worked.ended_well() => Reviewed::NoVerdict {
-                    why: String::from("the reviewer ended without submitting pass or fix"),
-                },
-                None => Reviewed::NoVerdict {
-                    why: worked
-                        .transcript
-                        .failure
-                        .clone()
-                        .unwrap_or_else(|| ended_in_words(&worked.waited, step.ask.time_limit)),
-                },
+                None => {
+                    Reviewed::NoVerdict {
+                        why: match &worked.unserved {
+                            Some(unserved) => unserved.to_string(),
+                            None if worked.waited.silent => String::from(
+                                "the reviewer fell silent without submitting pass or fix",
+                            ),
+                            None if worked.ended_well() => {
+                                String::from("the reviewer ended without submitting pass or fix")
+                            }
+                            None => worked.transcript.failure.clone().unwrap_or_else(|| {
+                                ended_in_words(&worked.waited, step.ask.time_limit)
+                            }),
+                        },
+                    }
+                }
             }
         };
         let record = ReviewRecord {

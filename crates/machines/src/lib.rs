@@ -91,6 +91,7 @@ machines! {
     pub mod github;
     pub mod draft_close;
     pub mod seat;
+    pub mod provider;
 }
 
 #[cfg(test)]

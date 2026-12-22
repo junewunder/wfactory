@@ -1066,6 +1066,34 @@ fn usage_shows_the_machines_reading_and_that_lanes_are_paused_for_it() {
 }
 
 #[test]
+fn usage_names_the_provider_that_cannot_serve_why_and_when_the_wait_ends() {
+    let toy = Toy::new(&[]);
+    let until = "2100-01-01T05:00:00Z";
+    let outage = serde_json::json!({
+        "at": "2026-01-01T00:00:00Z", "until": until, "doubles_after": until, "in_a_row": 3, "why": "API Error: Overloaded",
+    });
+    std::fs::write(
+        toy.root.join("usage.json"),
+        serde_json::json!({ "outage": outage }).to_string(),
+    )
+    .unwrap();
+    let usage = |args: &[&str]| {
+        let output = toy.toy(args).env_remove("TOY_WORKER").output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let shown: Value = serde_json::from_str(&usage(&["--json", "usage"])).unwrap();
+    assert_eq!(shown["provider"], "claude");
+    assert_eq!(shown["outage"], outage);
+    assert_eq!(shown["paused"]["until"], until);
+    let human = usage(&["usage"]);
+    assert!(human.starts_with("claude\n"), "{human}");
+    assert!(
+        human.contains("could not serve sessions 3 times in a row (API Error: Overloaded)"),
+        "{human}"
+    );
+}
+
+#[test]
 fn a_unit_waiting_on_a_question_lets_its_lane_work_others_and_finishes_once_answered() {
     let toy = Toy::new(&RIGHT);
     toy.json(&[

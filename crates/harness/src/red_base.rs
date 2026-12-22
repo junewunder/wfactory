@@ -1,0 +1,125 @@
+use serde::{Deserialize, Serialize};
+use wf::{Factory, FailureNames, WhenRedAtBase};
+
+pub const RED_BASE: &str = "WFACTORY_RED_BASE";
+
+const STRICT: &str = "strict";
+const COMPARE: &str = "compare";
+const FAILED_TESTS: &str = r"^failed test: (.+)$";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RedBase {
+    #[default]
+    Strict,
+    Compare(FailureNames),
+}
+
+impl RedBase {
+    pub fn from_env() -> Result<RedBase, String> {
+        let value = std::env::var_os(RED_BASE).map(|value| value.to_string_lossy().into_owned());
+        RedBase::read(value.as_deref())
+    }
+
+    pub fn read(value: Option<&str>) -> Result<RedBase, String> {
+        match value {
+            None | Some(STRICT) => Ok(RedBase::Strict),
+            Some(COMPARE) => FailureNames::new(FAILED_TESTS)
+                .map(RedBase::Compare)
+                .map_err(|error| error.to_string()),
+            Some(other) => Err(format!(
+                "{RED_BASE} is {other:?}: set it to {STRICT} for the gate to fail whenever cargo xtask check does, or {COMPARE} for it to pass a change whose failing tests all fail at its merge base too"
+            )),
+        }
+    }
+
+    pub fn is_strict(&self) -> bool {
+        *self == RedBase::Strict
+    }
+
+    pub fn register(&self, factory: Factory) -> Factory {
+        factory.env(
+            RED_BASE,
+            match self {
+                RedBase::Strict => STRICT,
+                RedBase::Compare(_) => COMPARE,
+            },
+        )
+    }
+
+    pub fn when_red(&self) -> Option<WhenRedAtBase> {
+        match self {
+            RedBase::Strict => None,
+            RedBase::Compare(names) => Some(WhenRedAtBase::NoNewFailures(names.clone())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TWO_FAILED: &str = include_str!("../../../xtask/src/test_run/two_failed.txt");
+    const FIRST: &str = "first/tests/first.rs: tests::first_made_up";
+    const SECOND: &str = "second/tests/second.rs: second_made_up";
+
+    fn named(output: &str) -> wf::anyhow::Result<Vec<String>> {
+        let RedBase::Compare(names) =
+            RedBase::read(Some(COMPARE)).map_err(wf::anyhow::Error::msg)?
+        else {
+            wf::anyhow::bail!("compare must hold a pattern");
+        };
+        Ok(names.named_in(output.as_bytes())?)
+    }
+
+    #[test]
+    fn each_failed_test_is_named_once_with_its_file_and_a_flaky_one_that_passed_is_not()
+    -> wf::anyhow::Result<()> {
+        assert!(
+            TWO_FAILED.contains("\nflaky test: passes_alone\n")
+                && TWO_FAILED.contains("\ntest result: FAILED. ")
+        );
+        assert_eq!(named(TWO_FAILED)?, [FIRST, SECOND]);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_failure_the_unit_adds_is_new() -> wf::anyhow::Result<()> {
+        let base: String = TWO_FAILED
+            .split_inclusive('\n')
+            .filter(|line| !line.contains("second"))
+            .collect();
+        let base = named(&base)?;
+        assert_eq!(base, [FIRST]);
+        let mut added = named(TWO_FAILED)?;
+        added.retain(|name| !base.contains(name));
+        assert_eq!(added, [SECOND]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_that_is_no_named_test_leaves_nothing_named_so_it_stays_strict()
+    -> wf::anyhow::Result<()> {
+        for output in [
+            "xtask check: cargo clippy\nerror[E0425]: cannot find value `made_up` in this scope\n --> src/lib.rs:5:9\nerror: could not compile `made` (lib test) due to 1 previous error\nError: cargo clippy: cargo clippy found warnings\n",
+            "xtask check: tests\nerror: could not compile `made` (test \"up\") due to 1 previous error\nError: tests: the tests do not build\n",
+            "Diff in /w/src/lib.rs:1:\n-fn  a() {}\n+fn a() {}\nError: cargo fmt: cargo fmt found unformatted code: run cargo fmt --all\n",
+            "xtask check: comment lint\nsrc/lib.rs:1\nError: comment lint: say it in code\n",
+            "test a ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n    failed test: one/tests/one.rs: quoted\nError: tests: 2 failed:\none/tests/one.rs: a\nkilled/tests/killed.rs: signal: 9 (SIGKILL)\n",
+        ] {
+            assert_eq!(named(output)?, Vec::<String>::new(), "{output}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_strict_and_compare_are_read_and_strict_is_the_default() {
+        for strict in [None, Some(STRICT)] {
+            assert_eq!(RedBase::read(strict), Ok(RedBase::Strict));
+        }
+        for other in ["", "Compare", "on"] {
+            let why = RedBase::read(Some(other)).err().unwrap_or_default();
+            assert!(why.contains(STRICT) && why.contains(COMPARE), "{why}");
+        }
+    }
+}

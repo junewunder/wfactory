@@ -46,6 +46,7 @@ fn state_after_a_run(state_dir: &Path, unit: UnitId) -> UnitState {
         .env_remove("WFACTORY_CODEX_MODEL")
         .env_remove("WFACTORY_CODEX_SHARE")
         .env_remove("WFACTORY_CODEX_REVIEWS")
+        .env_remove("WFACTORY_RED_BASE")
         .output()
         .unwrap();
     assert!(ran.status.success(), "{ran:?}");

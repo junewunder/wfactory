@@ -3,6 +3,7 @@
 use wf::{Gh, IssueRef, Trusted, Value, json};
 
 use super::Assignment;
+use crate::red_base::RedBase;
 
 const GH_PRINTS_THE_ASKED_FIELDS: &str = r#"#!/bin/sh
 set -e
@@ -137,7 +138,7 @@ fn the_claimed_issue_is_gathered_with_who_wrote_each_comment_and_when() {
         number: 42,
     };
 
-    let gathered = crate::assignment(&gh, dir.path(), &at).unwrap();
+    let gathered = crate::assignment(&gh, dir.path(), &at, &RedBase::Strict).unwrap();
 
     let read = Assignment::from_gathered(&gathered).unwrap();
     let comments: Vec<_> = read
@@ -186,6 +187,7 @@ fn a_file_gathered_before_associations_were_kept_reads_with_them_unknown() {
         .map(|comment| comment.author.as_deref().unwrap())
         .collect();
     assert_eq!(authors, ["stranger", "keeper"]);
+    assert_eq!(read.red_base, RedBase::Strict);
     for comment in &read.comments {
         assert_eq!(comment.association, None);
         assert_eq!(comment.created_at, None);

@@ -16,6 +16,7 @@ use wf::{Cx, Gh, IssueRef, Outcome, Stop, json};
 
 use super::{CodexShare, DEFAULT_SHARE, MODEL, Provider, SHARE};
 use crate::intake::tests::raw_answer;
+use crate::red_base::RedBase;
 use support::{Harness, Reading, Readings, SessionPlan, exited};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
@@ -28,11 +29,19 @@ const PASSED: &str =
 
 thread_local! {
     static GIVEN: RefCell<Option<(Gh, Option<CodexShare>)>> = const { RefCell::new(None) };
+    static RED_BASE: RefCell<RedBase> = const { RefCell::new(RedBase::Strict) };
 }
 
 fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let (gh, share) = GIVEN.with_borrow(|given| given.clone().unwrap());
-    crate::maintain_with(cx, unit, &gh, share.as_ref())
+    let red_base = RED_BASE.with_borrow(RedBase::clone);
+    crate::maintain_with(cx, unit, &gh, share.as_ref(), &red_base)
+}
+
+const STATUSES: [&str; 2] = [crate::GATE_PASSED, crate::NO_NEW_FAILURES];
+
+fn posts(description: &str) -> String {
+    crate::post_status("o/r", description).command.join(" ")
 }
 
 fn codex_writes(percent: u8) -> Option<CodexShare> {
@@ -117,10 +126,9 @@ impl Factory {
             )
             .unwrap();
         harness.check_ends(GATE, vec![exited(0)]);
-        harness.check_ends(
-            &crate::post_status(&at.repo).command.join(" "),
-            vec![exited(0)],
-        );
+        for description in STATUSES {
+            harness.check_ends(&posts(description), vec![exited(0)]);
+        }
         let usage = root.join("usage.json");
         Factory {
             gh_state,
@@ -237,13 +245,59 @@ fn wrote_repaired_and_fixed(factory: &Factory) -> Vec<String> {
         .session(finds())
         .session(SessionPlan::done("hello, world!"))
         .session(passes())
-        .session(SessionPlan::done(fixed));
+        .session(SessionPlan::done(fixed))
+        .session(passes());
     let settled = factory.work();
     assert!(
         matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
         "{settled:?}"
     );
     factory.asked()
+}
+
+#[test]
+fn a_fix_the_reviewer_refuses_is_neither_posted_as_passed_nor_landed_and_the_next_session_hears_why()
+ {
+    let factory = Factory::new(&[], None);
+    let checks = factory.gh_state.join("checks");
+    std::fs::write(&checks, FAILED).unwrap();
+    let greeting =
+        |spec: &os::JobSpec| std::fs::read_to_string(spec.dir.join(support::GREETING)).unwrap();
+    factory.harness.check_does(GATE, move |spec| {
+        if greeting(spec) != "hello, world" {
+            std::fs::write(&checks, PASSED).unwrap();
+        }
+        vec![exited(0)]
+    });
+    let posted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let posts = posted.clone();
+    let status = crate::post_status("o/r", crate::GATE_PASSED)
+        .command
+        .join(" ");
+    factory.harness.check_does(&status, move |spec| {
+        posts.lock().unwrap().push(greeting(spec));
+        vec![exited(0)]
+    });
+    factory
+        .session(wrote())
+        .session(passes())
+        .session(SessionPlan::done("refused"))
+        .session(finds())
+        .session(SessionPlan::done("corrected"))
+        .session(passes());
+    let settled = factory.work();
+    assert!(
+        matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(*posted.lock().unwrap(), ["hello, world", "corrected"]);
+    assert_eq!(
+        support::remote_file(&factory.harness, support::GREETING),
+        "corrected"
+    );
+    let starts = support::starts_of(&factory.harness, "claude");
+    let next = support::prompt_of(&starts[4]);
+    assert!(next.contains("say it louder"), "{next}");
 }
 
 #[test]
@@ -331,8 +385,8 @@ fn the_picked_provider_writes_repairs_and_fixes_and_the_other_reviews() {
     let asked = |labels: &[&str], percent| {
         wrote_repaired_and_fixed(&Factory::new(labels, codex_writes(percent)))
     };
-    let codex_wrote = ["codex", "claude", "codex", "claude", "codex"];
-    let claude_wrote = ["claude", "codex", "claude", "codex", "claude"];
+    let codex_wrote = ["codex", "claude", "codex", "claude", "codex", "claude"];
+    let claude_wrote = ["claude", "codex", "claude", "codex", "claude", "codex"];
     assert_eq!(asked(&[], 100), codex_wrote);
     assert_eq!(asked(&[], 0), claude_wrote);
     assert_eq!(asked(&["worker-claude"], 100), claude_wrote);
@@ -342,25 +396,25 @@ fn the_picked_provider_writes_repairs_and_fixes_and_the_other_reviews() {
 #[test]
 fn with_reviews_off_claude_reviews_whoever_wrote() {
     let factory = Factory::new(&[], codex_never_reviews(0));
-    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 5]);
+    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 6]);
     assert!(!factory.body().contains("was held"), "{}", factory.body());
     assert_eq!(
         wrote_repaired_and_fixed(&Factory::new(&[], codex_never_reviews(100))),
-        ["codex", "claude", "codex", "claude", "codex"]
+        ["codex", "claude", "codex", "claude", "codex", "claude"]
     );
 }
 
 #[test]
 fn an_attempt_keeps_the_reviewer_it_began_with_when_reviews_are_turned_off_under_it() {
     let factory = Factory::new(&[], codex_writes(0));
-    let status = crate::post_status("o/r").command.join(" ");
+    let status = posts(crate::GATE_PASSED);
     factory.harness.check_does(&status, |_| {
         GIVEN.with_borrow_mut(|given| given.as_mut().unwrap().1 = codex_never_reviews(0));
         vec![exited(0)]
     });
     assert_eq!(
         wrote_repaired_and_fixed(&factory),
-        ["claude", "codex", "claude", "codex", "claude"],
+        ["claude", "codex", "claude", "codex", "claude", "codex"],
         "the lane replays the attempt after its wait, so a reviewer read afresh diverges from the journal"
     );
 }
@@ -386,7 +440,7 @@ fn with_reviews_off_and_no_share_an_issue_waits_for_claude_and_never_moves_to_co
 #[test]
 fn with_no_codex_model_claude_does_every_step_and_no_plan_is_read() {
     let factory = Factory::new(&["worker-codex"], None);
-    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 5]);
+    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 6]);
     assert_eq!(factory.body().matches("Review").count(), 0);
     let observed: i64 = factory
         .harness
@@ -506,6 +560,121 @@ fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_say
         );
         assert!(!body.contains("Review 2"), "{body}");
     }
+}
+
+const FAILING: &str = "failing.txt";
+
+fn compare() -> RedBase {
+    RedBase::read(Some("compare")).unwrap()
+}
+
+fn sessions_to_land_over_a_base_failing_a(
+    red_base: RedBase,
+    planned: Vec<SessionPlan>,
+) -> (usize, Vec<&'static str>) {
+    sessions_to_land_when_the_mode_becomes(red_base.clone(), red_base, planned)
+}
+
+fn sessions_to_land_when_the_mode_becomes(
+    later: RedBase,
+    red_base: RedBase,
+    planned: Vec<SessionPlan>,
+) -> (usize, Vec<&'static str>) {
+    RED_BASE.set(red_base);
+    let factory = Factory::new(&[], None);
+    for description in STATUSES {
+        let later = later.clone();
+        factory.harness.check_does(&posts(description), move |_| {
+            RED_BASE.set(later.clone());
+            vec![exited(0)]
+        });
+    }
+    factory.harness.check_does(GATE, |spec| {
+        let failing = std::fs::read_to_string(spec.dir.join(FAILING)).unwrap_or_default();
+        let output: String = failing
+            .lines()
+            .map(|name| format!("failed test: tests/t.rs: {name}\n"))
+            .collect();
+        std::fs::write(&spec.output, output).unwrap();
+        vec![exited(i32::from(!failing.is_empty()))]
+    });
+    support::push_elsewhere(&factory.harness.origin, FAILING, "a\n");
+    for session in planned {
+        factory.session(session);
+    }
+    let settled = factory.work();
+    assert!(
+        matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    let starts = factory.harness.os.starts();
+    let posted = starts
+        .iter()
+        .filter_map(|spec| {
+            let command = spec.command.join(" ");
+            STATUSES
+                .into_iter()
+                .find(|description| command == posts(description))
+        })
+        .collect();
+    (factory.asked().len(), posted)
+}
+
+#[test]
+fn only_a_factory_started_to_compare_spends_no_repair_on_a_test_the_base_fails_too() {
+    assert_eq!(
+        sessions_to_land_over_a_base_failing_a(compare(), vec![wrote(), passes()]),
+        (2, vec![crate::NO_NEW_FAILURES]),
+        "the status of a red commit must not say the check passed"
+    );
+    assert_eq!(
+        sessions_to_land_over_a_base_failing_a(
+            compare(),
+            vec![SessionPlan::writes(FAILING, ""), passes()]
+        ),
+        (2, vec![crate::GATE_PASSED]),
+        "a green commit gets the strict status in both modes, so changing the mode keeps its journaled step"
+    );
+    let mends_the_base = SessionPlan::writes(FAILING, "");
+    assert_eq!(
+        sessions_to_land_over_a_base_failing_a(
+            RedBase::Strict,
+            vec![wrote(), mends_the_base, passes()]
+        ),
+        (3, vec![crate::GATE_PASSED])
+    );
+    let breaks_b = SessionPlan::writes(FAILING, "a\nb\n");
+    let mends_b = SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes(FAILING, "a\n")
+    };
+    assert_eq!(
+        sessions_to_land_over_a_base_failing_a(compare(), vec![breaks_b, mends_b, passes()]),
+        (3, vec![crate::NO_NEW_FAILURES]),
+        "a failure the unit adds is still sent back"
+    );
+}
+
+#[test]
+fn an_attempt_begun_strict_replays_strict_once_the_factory_compares() {
+    assert_eq!(
+        sessions_to_land_when_the_mode_becomes(
+            compare(),
+            RedBase::Strict,
+            vec![wrote(), SessionPlan::writes(FAILING, ""), passes()]
+        ),
+        (3, vec![crate::GATE_PASSED]),
+        "its journal holds the repair of a failed gate, where compare would ask for the merge base"
+    );
+}
+
+#[test]
+fn an_attempt_begun_to_compare_still_compares_once_the_factory_is_strict() {
+    assert_eq!(
+        sessions_to_land_when_the_mode_becomes(RedBase::Strict, compare(), vec![wrote(), passes()]),
+        (2, vec![crate::NO_NEW_FAILURES]),
+        "its journal holds the gate at the merge base, where strict would ask for a repair"
+    );
 }
 
 #[test]

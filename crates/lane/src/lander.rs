@@ -8,7 +8,7 @@ use crate::lander_of::LanderOf;
 use crate::review::Reviewed;
 use crate::scope::{SHARED_SCOPE, Scopes};
 use crate::session::{Candidate, SaidRecord};
-use crate::usage::{USAGE_LIMIT_ENDED, USAGE_RECHECK};
+use crate::usage::{USAGE_RECHECK, Unserved};
 use crate::work::{Mode, expire_lapsed, record_pause, tidy, usage_pause};
 use crate::workspace::{Workspace, hold_trees, remove_work_tree};
 use crate::{Cx, Error, Setup, Stop, base_tree, candidate_ref, landing_tree, unit_branch};
@@ -141,7 +141,7 @@ pub struct LanderSettled {
     pub attempt: u32,
     pub candidate: CandidateId,
     pub ended: Landing,
-    pub limit_ended: Option<String>,
+    pub unserved: Option<Unserved>,
     pub wrote: Result<Option<Unit>, Error>,
 }
 
@@ -155,7 +155,7 @@ impl LanderSettled {
         if self.recalled_while_settling() {
             return "stopped";
         }
-        if self.limit_ended.is_some() {
+        if self.unserved.is_some() {
             return "put_back";
         }
         match &self.ended {
@@ -176,8 +176,8 @@ impl LanderSettled {
             Ok(Err(refusal)) => refusal.describe(),
             Err(stop) => stop.to_string(),
         };
-        let ended = match &self.limit_ended {
-            Some(words) => format!("{ended}; {}", not_counted_for_usage(words)),
+        let ended = match &self.unserved {
+            Some(unserved) => format!("{ended}; {}", unserved.while_it_landed()),
             None => ended,
         };
         if self.recalled_while_settling() {
@@ -427,19 +427,19 @@ fn settle_after_stopping(
     stopped: Result<(), String>,
 ) -> LanderSettled {
     let now = setup.clock.now();
-    let limit_ended = match &ended {
+    let unserved = match &ended {
         Ok(Ok(_) | Err(Refusal::BranchBroken { .. }))
         | Err(Stop::ClaimLost | Stop::Recalled | Stop::SessionsUsedUp(_)) => None,
         _ => setup
             .store
             .sql()
             .ok()
-            .and_then(|conn| limit_ended_in_landing(conn, unit, attempt, candidate)),
+            .and_then(|conn| unserved_in_landing(conn, unit, attempt, candidate)),
     };
     let mut tracker = Tracker::new(setup.store)
         .with_max_refusals(setup.settings.max_refusals)
         .with_max_put_backs(setup.settings.max_put_backs);
-    let wrote = match (&ended, &limit_ended) {
+    let wrote = match (&ended, &unserved) {
         (Err(stop @ Stop::FromAnotherBuild { .. }), _) => tracker
             .put_back_not_counted_with_cause(unit, candidate, &stop.to_string(), stop.cause(), now)
             .map(Some)
@@ -448,12 +448,12 @@ fn settle_after_stopping(
             .put_back_not_counted_with_cause(unit, candidate, &stop.to_string(), stop.cause(), now)
             .map(Some)
             .map_err(Error::from),
-        (_, Some(words)) => tracker
+        (_, Some(unserved)) => tracker
             .put_back_not_counted_with_cause(
                 unit,
                 candidate,
-                &not_counted_for_usage(words),
-                tracker::Cause::ProviderLimit,
+                &unserved.while_it_landed(),
+                unserved.cause(),
                 now,
             )
             .map(Some)
@@ -511,7 +511,7 @@ fn settle_after_stopping(
         attempt,
         candidate,
         ended,
-        limit_ended,
+        unserved,
         wrote,
     };
     match (&settled.ended, &settled.wrote, &stopped) {
@@ -545,16 +545,12 @@ fn settle_after_stopping(
     settled
 }
 
-pub fn not_counted_for_usage(words: &str) -> String {
-    format!("{USAGE_LIMIT_ENDED} while it landed, so nothing is counted: {words}")
-}
-
-fn limit_ended_in_landing(
+fn unserved_in_landing(
     conn: &rusqlite::Connection,
     unit: UnitId,
     attempt: u32,
     candidate: CandidateId,
-) -> Option<String> {
+) -> Option<Unserved> {
     let read = || -> Result<Vec<(String, String)>, rusqlite::Error> {
         conn.prepare(
             "SELECT effect.kind, effect.result FROM effect JOIN candidate ON candidate.id = ?3
@@ -575,10 +571,10 @@ fn limit_ended_in_landing(
         }
     };
     rows.into_iter()
-        .find_map(|(kind, result)| limit_ended_words(&kind, &result))
+        .find_map(|(kind, result)| unserved_in_step(&kind, &result))
 }
 
-fn limit_ended_words(kind: &str, result: &str) -> Option<String> {
+fn unserved_in_step(kind: &str, result: &str) -> Option<Unserved> {
     let why = if kind == "review" {
         match serde_json::from_str(result).ok()? {
             Reviewed::NoVerdict { why } => why,
@@ -590,8 +586,7 @@ fn limit_ended_words(kind: &str, result: &str) -> Option<String> {
             _ => return None,
         }
     };
-    why.strip_prefix(USAGE_LIMIT_ENDED)
-        .map(|words| words.trim_start_matches(": ").to_owned())
+    Unserved::read_back(&why)
 }
 
 fn clear_away(setup: &Setup<'_>, settled: &LanderSettled) {
@@ -666,25 +661,27 @@ pub(crate) fn delete_ref(git: &Git, root: &std::path::Path, name: &str) -> Resul
 mod tests {
     use serde_json::json;
 
-    use super::limit_ended_words;
-    use crate::usage::USAGE_LIMIT_ENDED;
+    use super::unserved_in_step;
+    use crate::usage::Unserved;
 
     #[test]
-    fn a_review_or_session_the_limit_ended_is_read_back_from_its_step_and_others_are_not() {
-        let limit = format!("{USAGE_LIMIT_ENDED}: You've hit your limit");
-        let review = json!({"reviewed": "no_verdict", "why": limit, "job": 4}).to_string();
-        let session = json!({"said": "lost", "how": limit, "job": 4}).to_string();
-        for (kind, result) in [("review", &review), ("session", &session)] {
-            assert_eq!(
-                limit_ended_words(kind, result).as_deref(),
-                Some("You've hit your limit"),
-                "{kind}"
-            );
+    fn a_review_or_session_not_served_is_read_back_from_its_step_and_others_are_not() {
+        for unserved in [
+            Unserved::Limit(String::from("You've hit your limit")),
+            Unserved::Outage(String::from("API Error: Overloaded")),
+        ] {
+            let why = unserved.to_string();
+            let review = json!({"reviewed": "no_verdict", "why": why, "job": 4}).to_string();
+            let session = json!({"said": "lost", "how": why, "job": 4}).to_string();
+            for (kind, result) in [("review", &review), ("session", &session)] {
+                let read = unserved_in_step(kind, result);
+                assert_eq!(read.as_ref(), Some(&unserved), "{kind}");
+            }
+            let passed = json!({"reviewed": "pass", "report": why}).to_string();
+            assert_eq!(unserved_in_step("review", &passed), None);
         }
         let silent =
             json!({"reviewed": "no_verdict", "why": "the reviewer fell silent"}).to_string();
-        let passed = json!({"reviewed": "pass", "report": limit}).to_string();
-        assert_eq!(limit_ended_words("review", &silent), None);
-        assert_eq!(limit_ended_words("review", &passed), None);
+        assert_eq!(unserved_in_step("review", &silent), None);
     }
 }

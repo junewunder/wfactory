@@ -3,6 +3,7 @@ mod lists;
 mod lock;
 mod passing_faults;
 mod providers;
+mod red_base;
 mod test_target;
 mod worker;
 
@@ -10,13 +11,14 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use wf::{
-    Ask, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges, Outcome,
-    PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit,
-    Verdict, WordsFrom,
+    Ask, Cause, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges,
+    Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop,
+    Unit, Verdict, WordsFrom, Workspace,
 };
 
 use crate::intake::{Assignment, RAW_FIELDS};
 use crate::providers::{Attempt, CodexShare};
+use crate::red_base::RedBase;
 
 const READY: &str = "wf-ready";
 const WORDS_FROM: WordsFrom = WordsFrom::SignedInAccount;
@@ -28,9 +30,13 @@ const STACK_GATE_MEMORY: u64 = 8 << 30;
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
 const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with cargo xtask machines and commit the Machine and diagram on their own before the implementation. To run one test file, call start_job with test and a target such as -p lane --test check_runs. For a build or Clippy of the workspace, call it with build or clippy. Pass the returned id to job. Let wf wait for room. A target with no job, such as one test by name with cargo test -p PACKAGE NAME, may run in the shell. Format Rust changes with cargo fmt --all before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Never run it or the whole test suite in the shell, where wf cannot make it wait for room. Leave pushes, issue and PR updates and merging to wf.";
 
+fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
+    Ok((CodexShare::from_env()?, RedBase::from_env()?))
+}
+
 fn main() -> ExitCode {
-    let share = match CodexShare::from_env() {
-        Ok(share) => share,
+    let (share, red_base) = match settings() {
+        Ok(settings) => settings,
         Err(why) => {
             eprintln!("error: {why}");
             return ExitCode::FAILURE;
@@ -62,7 +68,7 @@ fn main() -> ExitCode {
     if let Some(share) = share {
         factory = share.register(factory);
     }
-    parts(factory).main()
+    parts(red_base.register(factory)).main()
 }
 
 fn parts(mut factory: Factory) -> Factory {
@@ -102,7 +108,7 @@ fn github() -> Gh {
     }
 }
 
-fn assignment(gh: &Gh, root: &Path, at: &IssueRef) -> Result<String, String> {
+fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result<String, String> {
     gh.run(
         root,
         &[
@@ -117,9 +123,12 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef) -> Result<String, String> {
     )
     .map_err(|error| error.to_string())
     .and_then(|answer| {
-        Assignment::from_raw(&answer, |ids| {
-            gh.trusted(root, ids).map_err(|error| error.to_string())
-        })?
+        Assignment {
+            red_base: red_base.clone(),
+            ..Assignment::from_raw(&answer, |ids| {
+                gh.trusted(root, ids).map_err(|error| error.to_string())
+            })?
+        }
         .to_json()
     })
     .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
@@ -156,14 +165,20 @@ const QUEUE: IssueQueue = IssueQueue {
     holds: None,
 };
 
-fn post_status(repo: &str) -> RunCheck {
-    let script = r#"set -e
+const GATE_PASSED: &str = "cargo xtask check passed";
+const NO_NEW_FAILURES: &str =
+    "cargo xtask check passed, or every test it fails also fails at the merge base";
+
+fn post_status(repo: &str, description: &str) -> RunCheck {
+    let script = format!(
+        r#"set -e
 head=$(git rev-parse HEAD)
 git push -q origin "$head:refs/wf-checked/$head"
-gh api --silent -X POST "repos/$1/statuses/$head" -f state=success -f context=wfactory/xtask -f 'description=cargo xtask check passed'"#;
+gh api --silent -X POST "repos/$1/statuses/$head" -f state=success -f context=wfactory/xtask -f 'description={description}'"#
+    );
     RunCheck {
         name: "post-checks-status".into(),
-        command: ["sh", "-c", script, "post-checks-status", repo]
+        command: ["sh", "-c", &script, "post-checks-status", repo]
             .map(String::from)
             .into(),
         time_limit: SignedDuration::from_mins(3),
@@ -188,7 +203,13 @@ fn pull_request(
     report: String,
     issue: &Gathered,
     repo: &str,
+    red_base: &RedBase,
+    review: ReviewAsk,
 ) -> Result<PullRequest, Stop> {
+    let description = match red_base {
+        RedBase::Strict => GATE_PASSED,
+        RedBase::Compare(_) => NO_NEW_FAILURES,
+    };
     Ok(PullRequest {
         title,
         body: report,
@@ -198,7 +219,9 @@ fn pull_request(
             "Address the PR feedback and failing checks. Preserve the separate machine commit.",
             issue,
         ),
-        gate: vec![Check::Run(check()), Check::Run(post_status(repo))],
+        review: Some(review),
+        gate: vec![Check::Run(gate(red_base))],
+        after_review: vec![Check::Run(post_status(repo, description))],
         rounds: 3,
         base_moved: wf::BaseMoved::MergesAsChecked,
         conflict_rounds: wf::CONFLICT_ROUNDS,
@@ -252,9 +275,18 @@ fn check() -> RunCheck {
     }
 }
 
+fn gate(red_base: &RedBase) -> RunCheck {
+    RunCheck {
+        red_at_base: red_base.when_red(),
+        ..check()
+    }
+}
+
 fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    match CodexShare::from_env() {
-        Ok(share) => maintain_with(cx, unit, &cx.gh().clone(), share.as_ref()),
+    match settings() {
+        Ok((share, red_base)) => {
+            maintain_with(cx, unit, &cx.gh().clone(), share.as_ref(), &red_base)
+        }
         Err(why) => Ok(Outcome::HandedBack { why }),
     }
 }
@@ -265,17 +297,29 @@ fn started_before(attempt: u32) -> String {
     )
 }
 
+fn began_with(workspace: &Workspace, issue: &Gathered) -> Result<RedBase, Stop> {
+    Assignment::read(&workspace.path.join(issue.relative_path()))
+        .map(|gathered| gathered.red_base)
+        .map_err(|why| Stop::GatherFailed {
+            name: ASSIGNMENT.into(),
+            why,
+            cause: Cause::Unclassified,
+        })
+}
+
 fn maintain_with(
     cx: &mut Cx<'_>,
     unit: &Unit,
     gh: &Gh,
     share: Option<&CodexShare>,
+    red_base: &RedBase,
 ) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let at: IssueRef = unit.payload()?;
     let issue = cx.gather(&workspace, ASSIGNMENT, |tree| {
-        assignment(gh, &tree.path, &at)
+        assignment(gh, &tree.path, &at, red_base)
     })?;
+    let red_base = &began_with(&workspace, &issue)?;
     let mut previous = match cx.previous_attempt()? {
         Some(previous) => Some(cx.gather(&workspace, PREVIOUS, |_| {
             serde_json::to_string_pretty(&previous)
@@ -315,7 +359,7 @@ fn maintain_with(
             }
             Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
         };
-        let checked = match cx.check(&workspace, &candidate, &[Check::Run(check())])? {
+        let checked = match cx.check(&workspace, &candidate, &[Check::Run(gate(red_base))])? {
             Verdict::Pass(checked) => checked,
             Verdict::Fail(findings) => {
                 feedback = format!(
@@ -338,9 +382,22 @@ fn maintain_with(
             }
             Reviewed::NoVerdict { why } => return Ok(Outcome::HandedBack { why }),
         }
-        let mut pr = pull_request(unit.title.clone(), attempt.body(report), &issue, &at.repo)?;
+        let mut pr = pull_request(
+            unit.title.clone(),
+            attempt.body(report),
+            &issue,
+            &at.repo,
+            red_base,
+            reviewer,
+        )?;
         pr.fix.worker = attempt.writer();
-        match cx.check(&workspace, &candidate, &[Check::Run(post_status(&at.repo))])? {
+        let description = if checked.red_at_base().is_empty() {
+            GATE_PASSED
+        } else {
+            NO_NEW_FAILURES
+        };
+        let status = post_status(&at.repo, description);
+        match cx.check(&workspace, &candidate, &[Check::Run(status)])? {
             Verdict::Pass(_) => return cx.land_by_pull_request(&workspace, checked, &pr),
             Verdict::Fail(failure) => {
                 return Ok(Outcome::HandedBack {
@@ -451,15 +508,21 @@ mod tests {
         git(&["init", "-q", "--bare", "remote"])?;
         git(&["remote", "add", "origin", "./remote"])?;
         std::os::unix::fs::symlink("/bin/echo", root.join("gh"))?;
-        let status = post_status("fork/repo");
-        let publish = || {
+        let publish = |description: &str| {
+            let status = post_status("fork/repo", description);
             Command::new(&status.command[0])
                 .args(&status.command[1..])
                 .current_dir(root)
                 .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
                 .output()
         };
-        for message in ["candidate", "fix"] {
+        for (description, says) in [
+            (GATE_PASSED, "cargo xtask check passed"),
+            (
+                NO_NEW_FAILURES,
+                "cargo xtask check passed, or every test it fails also fails at the merge base",
+            ),
+        ] {
             git(&[
                 "-c",
                 "user.name=wf",
@@ -468,10 +531,10 @@ mod tests {
                 "commit",
                 "--allow-empty",
                 "-m",
-                message,
+                description,
             ])?;
             let head = git(&["rev-parse", "HEAD"])?;
-            let posted = publish()?;
+            let posted = publish(description)?;
             assert!(posted.status.success(), "{posted:?}");
             assert_eq!(
                 git(&[
@@ -485,13 +548,13 @@ mod tests {
             assert_eq!(
                 String::from_utf8(posted.stdout)?.trim(),
                 format!(
-                    "api --silent -X POST repos/fork/repo/statuses/{head} -f state=success -f context=wfactory/xtask -f description=cargo xtask check passed"
+                    "api --silent -X POST repos/fork/repo/statuses/{head} -f state=success -f context=wfactory/xtask -f description={says}"
                 ),
                 "Report the gate on the checked head in the issue's repository"
             );
         }
         git(&["remote", "set-url", "origin", "./missing"])?;
-        let failed = publish()?;
+        let failed = publish(GATE_PASSED)?;
         assert!(
             !failed.status.success() && failed.stdout.is_empty(),
             "Stop before posting success if the push failed"
@@ -500,14 +563,48 @@ mod tests {
     }
 
     #[test]
-    fn the_factory_merges_reviewed_issues_and_posts_the_gate_on_fixes() -> wf::anyhow::Result<()> {
+    fn the_factory_lands_reviewed_issues_and_posts_the_gate_on_reviewed_fixes()
+    -> wf::anyhow::Result<()> {
         let issue: Gathered = serde_json::from_value(wf::json!({"name":ASSIGNMENT,"bytes":100}))?;
         let at = IssueRef {
             repo: "fork/repo".into(),
             number: 42,
         };
-        let pr = pull_request("change".into(), "report".into(), &issue, &at.repo)?;
         let reviewer = review(&at, &issue);
+        let opened = |red_base: &RedBase| {
+            pull_request(
+                "change".into(),
+                "report".into(),
+                &issue,
+                &at.repo,
+                red_base,
+                reviewer.clone(),
+            )
+        };
+        let pr = opened(&RedBase::Strict)?;
+        let compare = RedBase::read(Some("compare")).map_err(wf::anyhow::Error::msg)?;
+        assert!(matches!(
+            gate(&compare).red_at_base,
+            Some(wf::WhenRedAtBase::NoNewFailures(_))
+        ));
+        let comparing = opened(&compare)?;
+        assert_eq!(
+            (comparing.gate, comparing.after_review),
+            (
+                vec![Check::Run(gate(&compare))],
+                vec![Check::Run(post_status(&at.repo, NO_NEW_FAILURES))]
+            ),
+            "Compare the gate alone, since post_status run at the base would post success there, and let the status say the head may be red"
+        );
+        assert_eq!(
+            comparing.fix, pr.fix,
+            "Ask sessions the same in both modes, or changing the mode starts the attempts in flight over"
+        );
+        assert_eq!(
+            pr.review.as_ref(),
+            Some(&reviewer),
+            "Set review, or a fix no reviewer read lands"
+        );
         assert!(reviewer.prompt.contains(&at.key()));
         let initial = ask("issue", &issue);
         assert_eq!(initial.read_first, [issue]);
@@ -531,6 +628,10 @@ mod tests {
         assert_eq!(check().command, ["cargo", "xtask", "check"]);
         let stacked = stack_gate();
         assert_eq!(
+            stacked.red_at_base, None,
+            "Keep the stack gate strict: what it passes becomes the default branch"
+        );
+        assert_eq!(
             stacked.command,
             ["cargo", "--locked", "xtask", "check"],
             "Gate a stack with the check every pull request passed, spelled apart from it: wf sizes a job by its command's earlier runs, and an uncapped one fills 13 GiB with files the kernel could drop"
@@ -541,13 +642,17 @@ mod tests {
             "Name the stack gate's memory, or it starts whether or not the machine has room"
         );
         assert!(
-            post_status(&at.repo).command[2].contains(&format!(" -f context={GATE_STATUS} ")),
+            post_status(&at.repo, GATE_PASSED).command[2]
+                .contains(&format!(" -f context={GATE_STATUS} ")),
             "Post the status the stack lander looks for, or it lands nothing"
         );
         assert_eq!(
-            pr.gate,
-            [Check::Run(check()), Check::Run(post_status(&at.repo))],
-            "Run xtask before reporting success on each repaired head"
+            (pr.gate, pr.after_review),
+            (
+                vec![Check::Run(check())],
+                vec![Check::Run(post_status(&at.repo, GATE_PASSED))]
+            ),
+            "Post success in after_review, not in gate: the stack lander trusts that status, and a fix the reviewer refuses must not get it"
         );
         assert_eq!(pr.fix.may_run, [check()]);
         assert_eq!(initial.may_run, [check()]);

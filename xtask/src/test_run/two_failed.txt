@@ -1,0 +1,65 @@
+xtask check: tests
+     Failed tests/second.rs (/w/second-0123456789abcdef): 1 test(s), shown at the end
+     Failed tests/first.rs (/w/first-0123456789abcdef): 1 test(s), shown at the end
+     Failed tests/flaky.rs (/w/flaky-0123456789abcdef): 1 test(s), shown at the end
+run again alone, second_made_up did not pass:
+     Running tests/second.rs (/w/second-0123456789abcdef)
+test second_made_up ... FAILED
+
+failures:
+
+---- second_made_up stdout ----
+
+failures:
+    second_made_up
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored
+run again alone, tests::first_made_up did not pass:
+     Running tests/first.rs (/w/first-0123456789abcdef)
+test tests::first_made_up ... FAILED
+
+failures:
+
+---- tests::first_made_up stdout ----
+
+failures:
+    tests::first_made_up
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored
+flaky test: passes_alone
+     Running tests/flaky.rs (/w/flaky-0123456789abcdef)
+first run of passes_alone failed, and alone it passed
+
+failures:
+
+first run of passes_alone wrote:
+
+failures:
+    passes_alone
+
+first run: 0 passed; 1 failed; 0 ignored
+     Running tests/second.rs (/w/second-0123456789abcdef)
+test second_made_up ... FAILED
+
+failures:
+
+---- second_made_up stdout ----
+
+failures:
+    second_made_up
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored
+     Running tests/first.rs (/w/first-0123456789abcdef)
+test tests::first_made_up ... FAILED
+
+failures:
+
+---- tests::first_made_up stdout ----
+
+failures:
+    tests::first_made_up
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored
+Error: tests: 2 failed:
+failed test: second/tests/second.rs: second_made_up
+failed test: first/tests/first.rs: tests::first_made_up

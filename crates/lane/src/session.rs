@@ -15,7 +15,7 @@ use crate::tools::{
     ASK_OWNER_TOOL, JOB_TOOL, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, START_JOB_TOOL,
     SUBMIT_TOOL, served_name,
 };
-use crate::usage::{RateLimits, USAGE_LIMIT_ENDED, take_limit_hit};
+use crate::usage::{RateLimits, SessionRan, Unserved, take_limit_hit, take_outage, take_served};
 use crate::wait::{Launch, Waited, Watch, ended_in_words};
 use crate::work::SessionJobTag;
 use crate::workspace::Workspace;
@@ -319,10 +319,22 @@ pub(crate) struct Worked {
     pub waited: Waited,
     pub submitted: Option<Submission>,
     pub session: SessionRef,
-    pub limit_ended: Option<String>,
+    pub unserved: Option<Unserved>,
 }
 
 impl Worked {
+    fn served_since(&self, ended_at: jiff::Timestamp) -> Option<jiff::Timestamp> {
+        if self.ended_well() {
+            Some(ended_at)
+        } else {
+            self.used_a_tool().then_some(self.waited.job.launched_at)
+        }
+    }
+
+    fn used_a_tool(&self) -> bool {
+        self.submitted.is_some() || !self.transcript.tools.is_empty()
+    }
+
     pub fn ended_well(&self) -> bool {
         !self.waited.timed_out
             && self
@@ -451,6 +463,14 @@ pub struct Transcript {
     pub tools: Vec<ToolCall>,
     pub rate_limits: RateLimits,
     pub limit_ended: Option<String>,
+    pub outage_ended: Option<String>,
+}
+
+impl Transcript {
+    fn unserved(&self) -> Option<Unserved> {
+        let limit = self.limit_ended.clone().map(Unserved::Limit);
+        limit.or_else(|| self.outage_ended.clone().map(Unserved::Outage))
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -827,19 +847,18 @@ impl<'a> Cx<'a> {
                     other.stored()
                 ),
             },
-            None if worked.limit_ended.is_some() => SaidRecord::Lost {
-                how: format!(
-                    "{USAGE_LIMIT_ENDED}: {}",
-                    worked.limit_ended.as_deref().unwrap_or_default()
-                ),
-            },
-            None if worked.waited.silent || worked.ended_well() => SaidRecord::Silent,
-            None => SaidRecord::Lost {
-                how: worked
-                    .transcript
-                    .failure
-                    .clone()
-                    .unwrap_or_else(|| ended_in_words(waited, ask.time_limit)),
+            None => match &worked.unserved {
+                Some(unserved) => SaidRecord::Lost {
+                    how: unserved.to_string(),
+                },
+                None if worked.waited.silent || worked.ended_well() => SaidRecord::Silent,
+                None => SaidRecord::Lost {
+                    how: worked
+                        .transcript
+                        .failure
+                        .clone()
+                        .unwrap_or_else(|| ended_in_words(waited, ask.time_limit)),
+                },
             },
         };
         let kept = match &said {
@@ -966,36 +985,38 @@ impl<'a> Cx<'a> {
         let now = self.clock.now();
         let ended_at = waited.job.ended_at.unwrap_or(now).min(now);
         self.take_reading(worker.plan(), &transcript.rate_limits, ended_at, now);
-        let limit_ended = transcript
-            .limit_ended
-            .clone()
-            .filter(|_| submitted.is_none());
-        if let Some(words) = &limit_ended {
-            self.limit_ended(worker.plan(), words, ended_at, now)?;
-        }
-        Ok(Worked {
+        let unserved = transcript.unserved().filter(|_| submitted.is_none());
+        let worked = Worked {
             transcript,
             waited,
             submitted,
             session,
-            limit_ended,
-        })
+            unserved,
+        };
+        if let Some(unserved) = &worked.unserved {
+            let ran = SessionRan {
+                launched_at: worked.waited.job.launched_at,
+                ended_at,
+                was_served: worked.used_a_tool(),
+            };
+            self.not_served(worker.plan(), unserved, ran, now)?;
+        } else if let Some(since) = worked.served_since(ended_at) {
+            self.keep_in_usage_file(worker.plan(), |path| take_served(path, since, now));
+        }
+        Ok(worked)
     }
 
-    fn limit_ended(
+    fn not_served(
         &mut self,
         plan: Option<crate::Plan>,
-        words: &str,
-        at: jiff::Timestamp,
+        unserved: &Unserved,
+        ran: SessionRan,
         now: jiff::Timestamp,
     ) -> Result<(), Stop> {
-        if let Some(path) = plan
-            .zip(self.settings.usage_file.as_ref())
-            .map(|(p, f)| p.file(f))
-            && let Err(error) = take_limit_hit(&path, words, at, now)
-        {
-            tracing::warn!(name: "usage.not_kept", path = %path.display(), why = %error, "usage.not_kept");
-        }
+        self.keep_in_usage_file(plan, |path| match unserved {
+            Unserved::Limit(words) => take_limit_hit(path, words, ran.ended_at, now),
+            Unserved::Outage(words) => take_outage(path, words, ran, now),
+        });
         if self.fence != crate::Fence::Claim {
             return Ok(());
         }
@@ -1003,9 +1024,9 @@ impl<'a> Cx<'a> {
             .do_not_count_with_cause(
                 self.unit.id,
                 self.attempt,
-                &format!("{USAGE_LIMIT_ENDED}: {words}"),
-                tracker::Cause::ProviderLimit,
-                at,
+                &unserved.to_string(),
+                unserved.cause(),
+                ran.ended_at,
             )
             .map_err(Error::from)?;
         Ok(())

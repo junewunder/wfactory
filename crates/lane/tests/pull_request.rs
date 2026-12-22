@@ -11,9 +11,9 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use lane::{
     BaseMoved, Between, Clock, Cx, FIX_HEADING, Gated, Gh, MergeMethod, Merges, Mode,
-    OWNER_PR_PROBE, Outcome, PR_PROBE, Programs, PullRequest, Repo, Resolver, STACK_FINDINGS,
-    STACK_LANDER_PR_PROBE, STACK_LANDER_STATUS, Settled, StackLander, StackRound, Stop, ToGate,
-    WordsFrom,
+    OWNER_PR_PROBE, Outcome, PR_PROBE, Programs, PullRequest, Repo, Resolver, ReviewAsk,
+    STACK_FINDINGS, STACK_LANDER_PR_PROBE, STACK_LANDER_STATUS, Settled, StackLander, StackRound,
+    Stop, Submitted, ToGate, WordsFrom,
 };
 use machines::unit::State;
 use store::Store;
@@ -40,7 +40,9 @@ fn pull_request(merges: Merges) -> PullRequest {
         merges,
         method: MergeMethod::Squash,
         fix: ask("Fix what the pull request needs."),
+        review: None,
         gate: greeting_checks(),
+        after_review: Vec::new(),
         rounds: 3,
         base_moved: BaseMoved::MergesAsChecked,
         conflict_rounds: CONFLICT_ROUNDS,
@@ -302,6 +304,7 @@ impl<'h> Lane<'h> {
             &Programs::new()
                 .with("owner", self.owner_program)
                 .with("factory", factory_merges)
+                .with("factory-reviews", factory_reviews_fixes)
                 .with("factory-gated", factory_merges_gated_for_breaks)
                 .with("factory-rechecks", factory_rechecks_a_moved_base)
                 .with("factory-resolves", factory_resolves)
@@ -668,6 +671,37 @@ fn failed_checks_run_a_fix_session_with_the_failing_log_and_the_unit_waits_on_th
     );
     lane.work(Mode::UntilEmpty);
     assert_eq!(support::ref_of(&harness, "refs/wf/pr/t1"), None);
+}
+
+#[test]
+fn a_fix_session_the_provider_could_not_serve_keeps_its_half_fix_off_the_pull_request() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let usage = usage_path(&harness);
+    let mut lane = Lane::new(&harness, &gh);
+    lane.usage_file = Some(usage.clone());
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    let opened_at = gh.head();
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.plan(ended_by_the_limit(
+        "half a fix",
+        r#"{"type":"result","is_error":true,"api_error_status":529,"result":"API Error: Overloaded"}"#,
+    ));
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::CalledOff { why }) if why.starts_with(lane::PROVIDER_OUTAGE_ENDED)),
+        "{settled:?}"
+    );
+    let found = unit(&harness, id);
+    assert_eq!((found.state, found.attempt), (State::Queued, 1));
+    assert_eq!(tracker::counted_attempts(&harness.sql(), id, 1).unwrap(), 0);
+    assert_eq!(gh.head(), opened_at, "the half fix was pushed");
+    assert_eq!(lane::read_usage(&usage).outage.unwrap().in_a_row, 1);
+    assert!(lane.work(Mode::Once).is_empty(), "the lane waits a minute");
 }
 
 #[test]
@@ -1057,14 +1091,7 @@ fn no_unit_is_claimed_while_the_cap_is_held_by_the_landers_queue_and_open_pull_r
     assert_eq!(unit(&harness, third).state, State::Queued);
 }
 
-#[test]
-fn a_commit_the_owner_pushed_to_the_branch_survives_the_next_fix() {
-    let harness = Harness::new();
-    let gh = FakeGh::new(&harness);
-    let lane = Lane::new(&harness, &gh);
-    let id = add(&harness, "owner");
-    harness.plan(SessionPlan::done("hello, world"));
-    lane.work(Mode::UntilEmpty);
+fn the_owner_pushes_to_the_branch(harness: &Harness, gh: &FakeGh) -> String {
     let owners = harness.dir.path().join("owners");
     support::git(
         harness.dir.path(),
@@ -1081,7 +1108,18 @@ fn a_commit_the_owner_pushed_to_the_branch_survives_the_next_fix() {
     support::git(&owners, &["add", "-A"]);
     support::git(&owners, &["commit", "-q", "-m", "the owner's commit"]);
     support::git(&owners, &["push", "-q", "origin", &gh.branch]);
-    let owners_head = gh.head();
+    gh.head()
+}
+
+#[test]
+fn a_commit_the_owner_pushed_to_the_branch_survives_the_next_fix() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    let owners_head = the_owner_pushes_to_the_branch(&harness, &gh);
     gh.checks_on_head(1, FAILED_TEST);
     harness.plan(SessionPlan::writes("notes.txt", "fixed"));
     harness.clock.advance(EVERY);
@@ -2575,6 +2613,656 @@ fn a_base_that_keeps_moving_under_a_green_pull_request_stops_the_unit_saying_so(
     assert_eq!(unit(&harness, id).state, State::Stuck);
 }
 
+const REFUSAL: &str = "notes.txt drops the reason the greeting changed";
+
+fn factory_lands_with(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    review: Option<ReviewAsk>,
+) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                review,
+                base_moved: BaseMoved::Rechecks { times: RECHECKS },
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn fix_review() -> ReviewAsk {
+    ReviewAsk {
+        prompt: String::from("Review the fix against its unit."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    }
+}
+
+fn factory_reviews_fixes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    factory_lands_with(cx, unit, Some(fix_review()))
+}
+
+const POSTS_STATUS: &str = "posts-status";
+
+fn posts_after_the_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                review: Some(fix_review()),
+                after_review: vec![support::check(POSTS_STATUS, POSTS_STATUS)],
+                base_moved: BaseMoved::Rechecks { times: RECHECKS },
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn posts_in_its_gate_and_reviews_no_fix(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let mut gate = greeting_checks();
+    gate.push(support::check(POSTS_STATUS, POSTS_STATUS));
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                gate,
+                base_moved: BaseMoved::Rechecks { times: RECHECKS },
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn gated_by_chance_and_reviewed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                review: Some(fix_review()),
+                gate: vec![support::check(NO_BREAKS, NO_BREAKS)],
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn factory_resolves_and_reviews(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                review: Some(fix_review()),
+                gate: vec![support::check(NO_BREAKS, NO_BREAKS)],
+                resolvers: vec![Resolver::new("list", [LIST], settles)?],
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn factory_reviews_no_fix(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    factory_lands_with(cx, unit, None)
+}
+
+fn records_pushed_heads(harness: &Harness, gh: &FakeGh) -> PathBuf {
+    let pushed = gh.state.join("pushed-heads");
+    std::fs::write(&pushed, "").unwrap();
+    let hooks = harness.origin.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    os::write_program(
+        hooks.join("update"),
+        format!(
+            "#!/bin/sh\n[ \"$1\" = 'refs/heads/{}' ] && echo \"$3\" >> '{}'\nexit 0\n",
+            gh.branch,
+            pushed.display()
+        ),
+    )
+    .unwrap();
+    pushed
+}
+
+fn heads_in(pushed: &Path) -> Vec<String> {
+    std::fs::read_to_string(pushed)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn reviewed_commits(harness: &Harness) -> Vec<String> {
+    harness
+        .sql()
+        .prepare("SELECT input FROM effect WHERE kind = 'review' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|input| serde_json::from_str::<serde_json::Value>(&input.unwrap()).unwrap())
+        .map(|input| input["commit"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn steps(harness: &Harness) -> Vec<String> {
+    harness
+        .sql()
+        .prepare("SELECT kind FROM effect ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn opened_with_failing_checks(harness: &Harness, gh: &FakeGh, lane: &Lane<'_>) -> String {
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    gh.checks_on_head(1, FAILED_TEST);
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    gh.head()
+}
+
+#[test]
+fn a_fix_the_reviewer_refuses_is_never_pushed_and_the_next_session_gets_the_reviewers_words() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let pushed = records_pushed_heads(&harness, &gh);
+    let id = add(&harness, "factory-reviews");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "refused"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::writes("notes.txt", "corrected"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    let reviewed = reviewed_commits(&harness);
+    let [refused, passed] = &reviewed[..] else {
+        panic!("{reviewed:?}");
+    };
+    assert_ne!(refused, passed);
+    assert_eq!(
+        heads_in(&pushed),
+        [opened, passed.clone()],
+        "review a fix before pushing it: the refused commit is {refused}"
+    );
+    assert_eq!(
+        merges_called(&gh),
+        vec![format!("pr merge 1 --squash --match-head-commit {passed}")]
+    );
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 5);
+    let next = prompt_of(&sessions[3]);
+    assert!(next.contains(lane::REFUSED_FIX_FINDINGS), "{next}");
+    assert!(next.contains(REFUSAL), "{next}");
+    assert_eq!(support::remote_file(&harness, "notes.txt"), "corrected");
+}
+
+#[test]
+fn a_refused_conflict_resolution_is_corrected_in_the_tree_that_holds_the_merge() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let pushed = records_pushed_heads(&harness, &gh);
+    let id = add(&harness, "factory-reviews");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = gh.head();
+    support::push_elsewhere(&harness.origin, GREETING, "hi");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::writes("notes.txt", "the reason"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "both sides are kept"));
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    let reviewed = reviewed_commits(&harness);
+    assert_eq!(reviewed.len(), 2);
+    assert_eq!(heads_in(&pushed), [opened, reviewed[1].clone()]);
+    assert_eq!(effects(&harness, "pull_request_sync"), 1);
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    assert_eq!(support::remote_file(&harness, "notes.txt"), "the reason");
+}
+
+#[test]
+fn a_refused_conflict_resolution_uses_the_fix_rounds_and_only_the_conflict_itself_a_conflict_round()
+{
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-reviews");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = gh.head();
+    support::push_elsewhere(&harness.origin, GREETING, "hi");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    for round in 1..=3 {
+        harness.plan(SessionPlan::writes("notes.txt", &format!("fix {round}")));
+        harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    }
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("still needs fixing after 3 rounds"), "{why}");
+    assert_eq!(reviewed_commits(&harness).len(), 4);
+    assert_eq!(gh.head(), opened);
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+}
+
+#[test]
+fn a_status_posted_after_the_review_never_says_a_refused_fix_passed() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    harness.check_ends(POSTS_STATUS, vec![support::exited(0)]);
+    let lane = Lane {
+        owner_program: posts_after_the_review,
+        ..Lane::new(&harness, &gh)
+    };
+    let pushed = records_pushed_heads(&harness, &gh);
+    let id = add(&harness, "owner");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "refused"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::writes("notes.txt", "corrected"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    let reviewed = reviewed_commits(&harness);
+    let with_the_base = gh.head();
+    assert_ne!(with_the_base, reviewed[1], "the base was merged in after");
+    assert_eq!(
+        gated(&harness, POSTS_STATUS),
+        [reviewed[1].clone(), with_the_base.clone()],
+        "a refused fix is told to nobody as passed, and a merge that needed no review still is"
+    );
+    assert_eq!(
+        heads_in(&pushed),
+        [opened, reviewed[1].clone(), with_the_base]
+    );
+}
+
+#[test]
+fn a_correction_that_fails_the_gate_goes_back_with_the_reviewers_words_still_there() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let pushed = records_pushed_heads(&harness, &gh);
+    let id = add(&harness, "factory-reviews");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "refused"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::done("not the greeting"));
+    harness.plan(SessionPlan {
+        writes: vec![(String::from("notes.txt"), String::from("corrected"))],
+        ..SessionPlan::done("hello, world")
+    });
+    harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    let reviewed = reviewed_commits(&harness);
+    assert_eq!(reviewed.len(), 2, "a fix the gate fails is not reviewed");
+    assert_eq!(heads_in(&pushed), [opened, reviewed[1].clone()]);
+    let last_fix = prompt_of(&starts_of(&harness, "claude")[4]);
+    assert!(
+        last_fix.contains("The fix fails the check greeting"),
+        "{last_fix}"
+    );
+    assert!(last_fix.contains(REFUSAL), "{last_fix}");
+}
+
+#[test]
+fn a_correction_the_gate_failed_by_chance_is_reviewed_and_pushed_when_the_next_session_leaves_it_be()
+ {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: gated_by_chance_and_reviewed,
+        ..Lane::new(&harness, &gh)
+    };
+    let failed_once = std::sync::atomic::AtomicBool::new(false);
+    harness.check_does(NO_BREAKS, move |spec| {
+        let notes = std::fs::read_to_string(spec.dir.join("notes.txt")).unwrap_or_default();
+        let flakes =
+            notes == "corrected" && !failed_once.swap(true, std::sync::atomic::Ordering::SeqCst);
+        vec![support::exited(i32::from(flakes))]
+    });
+    let pushed = records_pushed_heads(&harness, &gh);
+    let id = add(&harness, "owner");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "refused"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::writes("notes.txt", "corrected"));
+    harness.plan(SessionPlan::says(Submitted::Done, "it was right"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    let reviewed = reviewed_commits(&harness);
+    assert_eq!(reviewed.len(), 2, "{reviewed:?}");
+    assert_eq!(heads_in(&pushed), [opened, reviewed[1].clone()]);
+    assert_eq!(support::remote_file(&harness, "notes.txt"), "corrected");
+}
+
+#[test]
+fn a_fix_after_a_correction_was_pushed_starts_from_the_branch_and_hears_nothing_of_the_old_refusal()
+{
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-reviews");
+    opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "refused"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::writes("notes.txt", "corrected"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+    lane.ask_github();
+    lane.work(Mode::Once);
+    let corrected = gh.head();
+    assert_eq!(reviewed_commits(&harness).last(), Some(&corrected));
+    let owners_head = the_owner_pushes_to_the_branch(&harness, &gh);
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed again"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "the check passes"));
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    let reviewed = reviewed_commits(&harness);
+    assert_eq!(reviewed.len(), 3, "{reviewed:?}");
+    assert_eq!(
+        support::git(&harness.origin, &["merge-base", &owners_head, &reviewed[2]]),
+        owners_head,
+        "a fix after the push starts from the branch as pushed, not from the corrected tree"
+    );
+    assert_eq!(effects(&harness, "pull_request_sync"), 2);
+    let next = prompt_of(&starts_of(&harness, "claude")[5]);
+    assert!(next.contains("The check test failed"), "{next}");
+    assert!(!next.contains(REFUSAL), "{next}");
+}
+
+#[test]
+fn each_refused_fix_uses_a_round_and_the_last_refusal_is_told_to_the_owner() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-reviews");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    for round in 1..=3 {
+        harness.plan(SessionPlan::writes("notes.txt", &format!("fix {round}")));
+        harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    }
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("still needs fixing after 3 rounds"), "{why}");
+    assert!(why.contains(REFUSAL), "{why}");
+    assert_eq!(gh.head(), opened);
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+}
+
+#[test]
+fn a_correction_that_changes_nothing_ends_the_unit_with_the_refusal_and_no_second_review() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    add(&harness, "factory-reviews");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "refused"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::says(Submitted::Done, "it was right"));
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("changed nothing"), "{why}");
+    assert!(why.contains(REFUSAL), "{why}");
+    assert_eq!(reviewed_commits(&harness).len(), 1);
+    assert_eq!(gh.head(), opened);
+}
+
+#[test]
+fn a_review_of_a_fix_that_gives_no_verdict_hands_the_unit_back_with_nothing_pushed() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    add(&harness, "factory-reviews");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    harness.plan(SessionPlan::ends(vec![support::exited(0)]));
+    lane.ask_github();
+    let settled = lane.work(Mode::Once);
+    let Ok(Outcome::HandedBack { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("gave no verdict"), "{why}");
+    assert_eq!(gh.head(), opened);
+}
+
+#[test]
+fn a_base_merge_without_a_conflict_starts_no_review() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-reviews");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = gh.head();
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_ne!(gh.head(), opened, "the base was merged in");
+    assert_eq!(effects(&harness, "review"), 0);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+}
+
+#[test]
+fn a_conflict_the_resolvers_settle_alone_starts_no_review() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: factory_resolves_and_reviews,
+        ..Lane::new(&harness, &gh)
+    };
+    no_breaks_check(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(writes_the_list());
+    lane.work(Mode::Once);
+    let opened = gh.head();
+    support::push_elsewhere(&harness.origin, LIST, "theirs");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_ne!(gh.head(), opened);
+    assert_eq!(resolver_runs().len(), 1);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    assert_eq!(effects(&harness, "review"), 0);
+}
+
+#[test]
+fn a_fix_pushed_before_fixes_were_reviewed_replays_and_lands_in_the_same_attempt() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let before = Lane {
+        owner_program: factory_reviews_no_fix,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    before.work(Mode::Once);
+    let opened = gh.head();
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.clock.advance(EVERY);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    before.ask_github();
+    let settled = before.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert_ne!(gh.head(), opened);
+    let journaled = steps(&harness);
+    let sync = journaled
+        .iter()
+        .position(|step| step == "pull_request_sync")
+        .unwrap();
+    assert_eq!(
+        journaled[sync..sync + 5],
+        [
+            "pull_request_sync",
+            "pull_request_findings",
+            "session",
+            "check",
+            "pull_request_push"
+        ],
+        "a landing with no review named journals what it did before reviews could be named"
+    );
+    gh.checks_on_head(1, PASSED_TEST);
+    harness.clock.advance(EVERY);
+    let after = Lane {
+        build: support::next_build(),
+        owner_program: factory_reviews_fixes,
+        ..Lane::new(&harness, &gh)
+    };
+    let settled = after.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(unit(&harness, id).attempt, 1);
+    assert_eq!(effects(&harness, "review"), 0);
+}
+
+#[test]
+fn killed_between_any_two_steps_a_refused_fix_is_corrected_reviewed_and_pushed_once() {
+    quiet_crashes();
+    let killed = at_no_point_and_then_every_point(|at| {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let lane = Lane::new(&harness, &gh);
+        let pushed = records_pushed_heads(&harness, &gh);
+        let id = add(&harness, "factory-reviews");
+        let opened = opened_with_failing_checks(&harness, &gh, &lane);
+        harness.plan(SessionPlan::writes("notes.txt", "refused"));
+        harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+        harness.plan(SessionPlan::writes("notes.txt", "corrected"));
+        harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+        let clock = PanicAt {
+            inner: harness.clock.clone(),
+            calls: AtomicU32::new(0),
+            at,
+        };
+        let crashed = catch_unwind(AssertUnwindSafe(|| {
+            lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
+        }))
+        .is_err();
+        if crashed {
+            lane.work(Mode::UntilEmpty);
+        }
+        let unit = unit(&harness, id);
+        assert_eq!(
+            (unit.state, unit.attempt),
+            (State::Done, 1),
+            "killed at clock call {at:?}"
+        );
+        let reviewed = reviewed_commits(&harness);
+        assert_eq!(reviewed.len(), 2, "killed at clock call {at:?}");
+        assert_eq!(
+            heads_in(&pushed),
+            [opened, reviewed[1].clone()],
+            "killed at clock call {at:?}"
+        );
+        assert_eq!(
+            starts_of(&harness, "claude").len(),
+            5,
+            "killed at clock call {at:?}"
+        );
+        Swept {
+            crashed,
+            clock_reads: clock.calls.into_inner(),
+            found: (),
+        }
+    });
+    assert!(killed.len() > 10, "{}", killed.len());
+}
+
+#[test]
+fn a_fix_an_older_build_was_killed_in_lands_in_the_same_attempt_reviewed_unless_its_status_was_posted()
+ {
+    quiet_crashes();
+    let reviewed = at_no_point_and_then_every_point(|at| {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        harness.check_ends(POSTS_STATUS, vec![support::exited(0)]);
+        let before = Lane {
+            owner_program: posts_in_its_gate_and_reviews_no_fix,
+            ..Lane::new(&harness, &gh)
+        };
+        let id = add(&harness, "owner");
+        opened_with_failing_checks(&harness, &gh, &before);
+        harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+        harness.plan_review(SessionPlan::says(Submitted::Pass, "read it all"));
+        let clock = PanicAt {
+            inner: harness.clock.clone(),
+            calls: AtomicU32::new(0),
+            at,
+        };
+        let crashed = catch_unwind(AssertUnwindSafe(|| {
+            before.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
+        }))
+        .is_err();
+        let posting = !gated(&harness, POSTS_STATUS).is_empty();
+        if crashed {
+            Lane {
+                build: support::next_build(),
+                owner_program: posts_after_the_review,
+                ..Lane::new(&harness, &gh)
+            }
+            .work(Mode::UntilEmpty);
+        }
+        let unit = unit(&harness, id);
+        assert_eq!(
+            (unit.state, unit.attempt),
+            (State::Done, 1),
+            "killed at clock call {at:?}"
+        );
+        assert_eq!(
+            effects(&harness, "review"),
+            i64::from(crashed && !posting),
+            "killed at clock call {at:?}"
+        );
+        Swept {
+            crashed,
+            clock_reads: clock.calls.into_inner(),
+            found: !posting,
+        }
+    });
+    assert!(
+        reviewed.contains(&true) && reviewed.contains(&false),
+        "{reviewed:?}"
+    );
+}
+
 const LIST: &str = "list.txt";
 
 thread_local! {
@@ -3076,6 +3764,48 @@ fn sent_back_then_fixed(words_from: WordsFrom) {
     let round = stack_lander_round(&harness, &gh);
     assert_eq!(round.landed[0].pull_requests, [1], "{round:?}");
     lands_where_the_stack_did(&harness, &gh, &lane, id);
+}
+
+fn stacked_and_reviewed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let mut gate = support::greeting_checks();
+    gate.push(support::check(EXPECTS, EXPECTS));
+    match support::fix_and_gate_with(cx, unit, &gate)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                gate,
+                review: Some(fix_review()),
+                ..pull_request(Merges::StackLander)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+#[test]
+fn a_sent_back_pull_request_the_base_alone_repairs_is_pushed_with_no_review() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked_and_reviewed,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = gh.head();
+    passes_the_gate(&gh);
+    support::push_elsewhere(&harness.origin, EXPECTED, "hello");
+    assert_eq!(stack_lander_round(&harness, &gh).sent_back, [1]);
+    support::push_elsewhere(&harness.origin, EXPECTED, "hello, world");
+    harness.plan(SessionPlan::says(Submitted::Done, "the base mends it"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    assert_ne!(gh.head(), opened);
+    assert_eq!(effects(&harness, "review"), 0);
+    waits_for_the_stack_lander(&harness, &gh, id);
 }
 
 const BY_KEEPER: &str =

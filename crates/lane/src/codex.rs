@@ -51,6 +51,31 @@ const SERVER_ENV: [&str; 6] = [
 
 const NO_WEB_SEARCH: &str = r#"web_search="disabled""#;
 
+pub const CODEX_OUTAGE_OPENINGS: [&str; 15] = [
+    "server overloaded",
+    "selected model is at capacity",
+    "we're currently experiencing high demand",
+    "exceeded retry limit, last status: 429",
+    "exceeded retry limit, last status: 5",
+    "unexpected status 5",
+    "connection failed: ",
+    "error while reading the server response",
+    "request timed out",
+    "stream disconnected before completion: stream closed before response.completed",
+    "stream disconnected before completion: websocket closed by server",
+    "stream disconnected before completion: error sending request",
+    "stream disconnected before completion: error decoding response body",
+    "stream disconnected before completion: idle timeout",
+    "stream disconnected before completion: transport error",
+];
+
+fn names_an_outage(message: &str) -> bool {
+    let lower = message.trim().to_lowercase().replace('’', "'");
+    CODEX_OUTAGE_OPENINGS
+        .iter()
+        .any(|opening| lower.starts_with(opening))
+}
+
 fn server(command: &[String]) -> String {
     let env = Value::from(SERVER_ENV.to_vec());
     let program = Value::from(command.first().cloned().unwrap_or_default());
@@ -201,6 +226,9 @@ impl Worker for Codex {
                     {
                         transcript.limit_ended =
                             Some(message.chars().take(LIMIT_WORDS_CHARS).collect());
+                    } else if names_an_outage(message) {
+                        transcript.outage_ended =
+                            Some(message.chars().take(LIMIT_WORDS_CHARS).collect());
                     }
                 }
                 Some("turn.started" | "turn.completed") => {
@@ -214,6 +242,7 @@ impl Worker for Codex {
                         transcript.output_tokens = usage["output_tokens"].as_u64();
                     }
                     transcript.limit_ended = None;
+                    transcript.outage_ended = None;
                     transcript.failure = None;
                 }
                 Some("item.started" | "item.completed" | "item.failed") => {
@@ -362,6 +391,50 @@ mod tests {
                 "Codex starts the tool server with only the variables SERVER_ENV names, and without {variable} {without_it}: {config}"
             );
         }
+    }
+
+    #[test]
+    fn only_a_failed_turn_that_opens_with_a_provider_failure_is_an_outage() -> std::io::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let printed = r#"{"type":"item.completed","item":{"id":"1","type":"command_execution","command":"curl","aggregated_output":"connection failed: connection refused"}}"#;
+        for (message, outage) in [
+            (
+                "Selected model is at capacity. Please try a different model.",
+                true,
+            ),
+            (
+                "We’re currently experiencing high demand, which may cause temporary errors.",
+                true,
+            ),
+            (
+                "unexpected status 503 Service Unavailable: upstream connect error",
+                true,
+            ),
+            (
+                "stream disconnected before completion: error sending request for url",
+                true,
+            ),
+            (
+                "unexpected status 400 Bad Request: the input says connection failed: 503",
+                false,
+            ),
+            (
+                "stream disconnected before completion: Incomplete response returned, reason: content_filter",
+                false,
+            ),
+            ("the command failed: connection refused", false),
+        ] {
+            let failed = serde_json::json!({"type": "turn.failed", "error": {"message": message}});
+            std::fs::write(file.path(), format!("{printed}\n{failed}\n"))?;
+            let transcript = Codex::new("test").read(file.path());
+            assert_eq!(
+                transcript.outage_ended.as_deref(),
+                outage.then_some(message),
+                "{message}"
+            );
+            assert_eq!(transcript.limit_ended, None);
+        }
+        Ok(())
     }
 
     #[test]
