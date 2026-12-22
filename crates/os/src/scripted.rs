@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::{
     ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, InstallError, Installed, JobName,
     JobSpec, Lingering, Memory, Observed, Os, Promised, Service, StartError, Unreachable,
-    fence_refusal, systemd_unit_text,
+    fence_refusal, systemd_unit_env, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,7 @@ pub enum Call {
     Cores,
     MemoryHeld(JobName),
     InstallService(Service),
+    ServiceEnv(JobName),
     StartService { name: JobName, restart: bool },
     ManagerAnswers,
     Lingering,
@@ -323,6 +324,17 @@ impl Os for Scripted {
                 Some(_) => Installed::Changed,
             },
         )
+    }
+
+    fn service_env(
+        &self,
+        name: &JobName,
+    ) -> Result<Option<BTreeMap<String, String>>, InstallError> {
+        let script = self.record(Call::ServiceEnv(name.clone()))?;
+        Ok(script
+            .installed
+            .get(name)
+            .map(|text| systemd_unit_env(text)))
     }
 
     fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {

@@ -1357,7 +1357,7 @@ fn a_run_left_on_a_wf_build_older_than_the_migrated_schema_waits_on_the_owner_fi
     );
     drop(store);
     store::rewrite_as_of(&db.path, "effect_session_start").unwrap();
-    let mut store = db.store();
+    let mut store = Store::open_to_move_the_run(&db.path, Uuid::from_u128(1)).unwrap();
     assert!(store.migrated_on_open());
     let key = ask(&mut store, "deploy-key", "Which deploy key?", 2);
     add(&mut store, "deploy staging", std::slice::from_ref(&key), 3);

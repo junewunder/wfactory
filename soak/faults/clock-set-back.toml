@@ -1,0 +1,25 @@
+fault = "The clock is set back after scheduled functions and probes were dated by it"
+promises = ["a-crash-loses-nothing"]
+recovers = "alone"
+why = "A run or a check dated ahead of the clock by more than a small margin counts as due now, and the log says so. One dated ahead within the margin waits its interval, and a probe already met stays met."
+not_shown = "A lane working through a real clock change: the tests hand the tracker the times. Nor a function still running when the clock is set back, which counts as due and can be started a second time."
+
+[[tests]]
+file = "crates/tracker/tests/schedule.rs"
+function = "a_run_dated_an_hour_ahead_is_due_now_and_one_ten_seconds_ago_or_a_second_ahead_waits"
+
+[[tests]]
+file = "crates/tracker/tests/schedule.rs"
+function = "a_function_taken_after_the_clock_was_set_back_is_not_taken_again_while_it_runs"
+
+[[tests]]
+file = "crates/tracker/tests/probes.rs"
+function = "a_probe_checked_an_hour_ahead_is_due_now_and_one_checked_a_second_ahead_waits"
+
+[[tests]]
+file = "crates/tracker/tests/probes.rs"
+function = "a_probe_met_an_hour_ahead_stays_met"
+
+[[tests]]
+file = "crates/tracker/tests/transition_log.rs"
+function = "a_schedule_and_a_probe_due_because_they_are_dated_ahead_are_each_logged_once"

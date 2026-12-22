@@ -86,6 +86,41 @@ pub(crate) fn starts_with_program(text: &str, program: &str) -> bool {
     })
 }
 
+pub fn systemd_unit_env(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("Environment="))
+        .filter_map(|word| {
+            let word = unquoted(word);
+            let (key, value) = word.split_once('=')?;
+            Some((key.to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+fn unquoted(word: &str) -> String {
+    let inner = word
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(word);
+    let mut out = String::new();
+    let mut chars = inner.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some(escaped) => out.push(escaped),
+                None => out.push(ch),
+            },
+            '%' => {
+                chars.next_if_eq(&'%');
+                out.push(ch);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 fn one_line(text: &str) -> String {
     text.replace(['\n', '\r'], " ").replace('%', "%%")
 }
@@ -117,8 +152,29 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use super::{Service, systemd_unit_text};
+    use super::{Service, systemd_unit_env, systemd_unit_text};
     use crate::JobName;
+
+    #[test]
+    fn a_units_environment_reads_back_as_it_was_given() {
+        let env: BTreeMap<String, String> = [
+            ("PLAIN", "v"),
+            ("EMPTY", ""),
+            ("HARD", "a=\"b\" \\n \\\\ %h 100%% $c\nnext\\"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+        let text = systemd_unit_text(&Service {
+            name: JobName::new("wf-keeper-1").unwrap(),
+            description: String::from("keeper"),
+            command: vec![String::from("/bin/toy")],
+            dir: PathBuf::from("/work"),
+            env: env.clone(),
+            output: PathBuf::from("/out/keeper.out"),
+        });
+        assert_eq!(systemd_unit_env(&text), env, "{text}");
+    }
 
     #[test]
     fn a_unit_quotes_every_word_and_passes_dollars_and_percents_through() {

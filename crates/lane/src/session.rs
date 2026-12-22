@@ -710,6 +710,17 @@ pub const WF_PROMPT_FILE: &str = "WF_PROMPT_FILE";
 pub const WF_SUBMIT: &str = "WF_SUBMIT";
 pub const PROMPTS_DIR: &str = "prompts";
 
+pub fn sent_prompt_path(
+    state_dir: &Path,
+    unit: tracker::UnitId,
+    attempt: u32,
+    seq: u32,
+) -> PathBuf {
+    state_dir
+        .join(PROMPTS_DIR)
+        .join(format!("{}.txt", crate::step_tag(unit, attempt, seq)))
+}
+
 impl Ask {
     fn same_but_for_its_words(&self, other: &Ask) -> bool {
         let unworded = |ask: &Ask| Ask {
@@ -1230,7 +1241,7 @@ impl<'a> Cx<'a> {
             path: dir.clone(),
             source,
         })?;
-        let path = dir.join(format!("{}.txt", self.tag(seq)));
+        let path = sent_prompt_path(self.state_dir, self.unit.id, self.attempt, seq);
         std::fs::write(&path, prompt).map_err(|source| Error::Io {
             what: "write",
             path: path.clone(),
