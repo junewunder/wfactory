@@ -563,6 +563,7 @@ dependencies = [
  "sha2",
  "store",
  "strum",
+ "synthetic",
  "tempfile",
  "thiserror",
  "tracing",

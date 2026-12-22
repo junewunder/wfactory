@@ -13,7 +13,7 @@ use lane::{
 };
 use machines::unit::State;
 use store::Store;
-use support::fake_gh::fork_opens_from;
+use support::fake_gh::{FakeGh, fork_opens_from};
 use support::{GREETING, Harness, SessionPlan, ask, fix_and_gate, greeting_checks};
 use tracker::{Claim, LabelFilter, NewFence, Outside, Tracker, Unit, UnitId, Wait};
 use uuid::Uuid;
@@ -22,119 +22,6 @@ const REPO: &str = "o/r";
 const ISSUE_KIND: &str = "issue";
 const TTL: SignedDuration = SignedDuration::from_mins(30);
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
-
-struct FakeGh {
-    state: PathBuf,
-    program: PathBuf,
-}
-
-impl FakeGh {
-    fn new(harness: &Harness) -> FakeGh {
-        let state = harness.dir.path().join("gh");
-        std::fs::create_dir_all(state.join("pr")).unwrap();
-        std::fs::write(state.join("calls"), "").unwrap();
-        let program = harness.dir.path().join("fake-gh");
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/gh.sh");
-        os::write_program(
-            &program,
-            format!(
-                "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
-                state.display(),
-                harness.origin.display(),
-                script.display()
-            ),
-        )
-        .unwrap();
-        let gh = FakeGh { state, program };
-        gh.now(harness.clock.now());
-        gh
-    }
-
-    fn now(&self, now: Timestamp) {
-        std::fs::write(self.state.join("now"), now.to_string()).unwrap();
-    }
-
-    fn gh(&self) -> Gh {
-        Gh {
-            program: self.program.clone(),
-            ..Gh::default()
-        }
-    }
-
-    fn written(&self, id: &str, login: &str) {
-        let at = self.state.join("written");
-        std::fs::create_dir_all(&at).unwrap();
-        std::fs::write(
-            at.join(id),
-            format!(
-                r#""author":{},"editor":null,"lastEditedAt":null"#,
-                account(login)
-            ),
-        )
-        .unwrap();
-    }
-
-    fn shared(&self) -> Gh {
-        let mut gh = self.gh();
-        gh.backoff.file = Some(self.state.join("github.json"));
-        gh
-    }
-
-    fn run(&self, args: &[&str]) -> String {
-        let ran = std::process::Command::new(&self.program)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(ran.status.success(), "gh {args:?}: {ran:?}");
-        String::from_utf8(ran.stdout).unwrap().trim().to_owned()
-    }
-
-    fn called(&self, start: &str) -> usize {
-        std::fs::read_to_string(self.state.join("calls"))
-            .unwrap()
-            .lines()
-            .filter(|call| call.starts_with(start))
-            .count()
-    }
-
-    fn pull_requests(&self) -> Vec<u64> {
-        let mut found: Vec<u64> = std::fs::read_dir(self.state.join("pr"))
-            .unwrap()
-            .map(|entry| {
-                entry
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .parse()
-                    .unwrap()
-            })
-            .collect();
-        found.sort_unstable();
-        found
-    }
-
-    fn pr_file(&self, number: u64, file: &str) -> String {
-        std::fs::read_to_string(self.state.join("pr").join(number.to_string()).join(file))
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    }
-
-    fn is_draft(&self, number: u64) -> bool {
-        self.state
-            .join("pr")
-            .join(number.to_string())
-            .join("draft")
-            .exists()
-    }
-
-    fn on_branch(&self, branch: &str) -> Vec<u64> {
-        self.pull_requests()
-            .into_iter()
-            .filter(|number| self.pr_file(*number, "branch") == branch)
-            .collect()
-    }
-}
 
 struct Machine {
     root: PathBuf,
@@ -3158,7 +3045,11 @@ fn a_refused_close_survives_setting_aside_and_waits_out_the_shared_rate_limit() 
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
     let machine = Machine::first(&harness);
-    let gh = fake.shared();
+    let mut gh = fake.shared();
+    gh.backoff = lane::Backoff {
+        file: gh.backoff.file,
+        ..lane::Backoff::default()
+    };
     std::fs::write(fake.state.join("refuse_close"), "API rate limit exceeded").unwrap();
     let programs = Programs::new().with(ISSUE_KIND, sets_aside);
     machine.work(&harness, &gh, &[50], &programs, Mode::Once);
@@ -3708,7 +3599,13 @@ fn a_listing_to_show_leaves_out_the_titles_and_bodies_other_accounts_wrote() {
 fn an_owners_take_by_key_and_a_unit_queued_here_do_not_pass_the_hold_on_another_accounts_issue() {
     let held = queue_of_other_peoples_issues(WordsFrom::SignedInAccount);
     let gh = held.gh();
-    held.fake.written("I_62", "stranger");
+    held.fake.written(
+        "I_62",
+        &format!(
+            r#""author":{},"editor":null,"lastEditedAt":null"#,
+            account("stranger")
+        ),
+    );
     for kind in [
         held.kind.clone(),
         LaneKind::new("listed", |take| {
