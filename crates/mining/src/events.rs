@@ -16,9 +16,11 @@ pub struct ReadEvent {
 const CALLS: &str = "StateLog::calls in crates/mining/src/calls.rs";
 const SESSIONS: &str = "StateLog::logged_sessions in crates/mining/src/offers.rs and StateLog::calls in crates/mining/src/calls.rs";
 const DETECTORS: &str = "any detector in crates/mining/src/detectors.rs that counts it";
+const OWNER_SESSIONS: &str = "StateLog::owner_sessions in crates/mining/src/owners.rs";
 
 const TAKEN_BY: Writer = Writer::PrivateCodeIn("crates/lane/src/taken_by.rs");
 const CHECK_TOOLS: Writer = Writer::PrivateCodeIn("crates/lane/src/tools.rs");
+const HARNESS_TOOLS: Writer = Writer::PrivateCodeIn("crates/wf/src/mcp.rs");
 
 pub const READ_EVENTS: &[ReadEvent] = &[
     ReadEvent {
@@ -94,7 +96,31 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     ReadEvent {
         name: "tool.called",
         fields: &["unit", "attempt", "effect", "tool", "refused"],
-        writer: Writer::PrivateCodeIn("crates/wf/src/mcp.rs"),
+        writer: HARNESS_TOOLS,
         reader: DETECTORS,
+    },
+    ReadEvent {
+        name: "tool.called",
+        fields: &["owner_session", "tool", "refused"],
+        writer: HARNESS_TOOLS,
+        reader: OWNER_SESSIONS,
+    },
+    ReadEvent {
+        name: "mcp.owner_session_started",
+        fields: &["owner_session"],
+        writer: Writer::PrivateCodeIn("crates/wf/src/factory.rs"),
+        reader: OWNER_SESSIONS,
+    },
+    ReadEvent {
+        name: "job.started_by_owner_session",
+        fields: &["owner_session", "run"],
+        writer: Writer::PrivateCodeIn("crates/lane/src/owner.rs"),
+        reader: OWNER_SESSIONS,
+    },
+    ReadEvent {
+        name: "session.tool",
+        fields: &["thread"],
+        writer: TAKEN_BY,
+        reader: OWNER_SESSIONS,
     },
 ];
