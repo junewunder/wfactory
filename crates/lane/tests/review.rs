@@ -566,6 +566,38 @@ fn a_review_after_a_resolved_conflict_shows_the_resolution_and_not_what_the_bran
 }
 
 #[test]
+fn a_review_after_a_conflict_resolved_as_git_left_it_shows_the_conflict_and_the_whole_change() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let first = done_with(&mut cx, &workspace);
+    harness.plan(SessionPlan::says(Submitted::Pass, "right"));
+    cx.review(&workspace, &first, &review_ask()).unwrap();
+    support::push_elsewhere(&harness.origin, "other.txt", "brought by the branch");
+    let elsewhere = harness.origin.with_file_name("elsewhere");
+    support::git(&elsewhere, &["rm", "-q", GREETING]);
+    support::git(&elsewhere, &["commit", "-q", "-m", "drop the greeting"]);
+    support::git(&elsewhere, &["push", "-q", "origin", "main"]);
+    harness.plan(merges_the_moved_branch("hello, world"));
+    let resolved = done_with(&mut cx, &workspace);
+    let parents = support::git(&workspace.path, &["log", "-1", "--format=%P"]);
+    assert_eq!(parents.split(' ').count(), 2, "{parents}");
+    harness.plan(SessionPlan::says(Submitted::Pass, "the file is wanted"));
+    cx.review(&workspace, &resolved, &review_ask()).unwrap();
+    let prompt = reviews_prompt(&harness);
+    assert!(prompt.contains("passed it"), "{prompt}");
+    assert!(prompt.contains("CONFLICT (modify/delete)"), "{prompt}");
+    assert!(prompt.contains("holds exactly what git left"), "{prompt}");
+    assert!(!prompt.contains("Nothing changed since"), "{prompt}");
+    assert!(!prompt.contains("conflict markers"), "{prompt}");
+    assert!(prompt.contains("\n+hello, world"), "{prompt}");
+}
+
+#[test]
 fn a_review_whose_only_earlier_one_gave_no_verdict_is_asked_as_the_first_was() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");

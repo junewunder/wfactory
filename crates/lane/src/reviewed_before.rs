@@ -98,13 +98,24 @@ impl EarlierReview {
         let whole_at = format!(
             "The whole change, against {diffed_from}, where it meets the branch it lands on, is at `{GATHERED_DIR}/{REVIEW_DIFF}`."
         );
+        let conflicts = conflicts_in_words(&merged.conflicts);
+        if since.is_empty() && !conflicts.is_empty() {
+            return Ok(format!(
+                "{verdict}\n\n## What changed since that review\n\nThe branch this work lands on was merged in.{conflicts}\n\nThe commit under review holds exactly what git left, so no diff shows how these conflicts were resolved: check that what git left is right. {whole_at}{}",
+                whole_change()?
+            ));
+        }
         if since.is_empty() {
             return Ok(format!(
                 "{verdict}\n\nNothing changed since that review, except for what the branch this work lands on brought in. {whole_at}{}",
                 whole_change()?
             ));
         }
-        let conflicts = conflicts_in_words(&merged.conflicts, &self.commit, diffed_from);
+        let conflicts = if conflicts.is_empty() {
+            conflicts
+        } else {
+            conflicts + &resolution_in_words(&self.commit, diffed_from)
+        };
         let in_prompt = verdict.len() + conflicts.len() + since.len();
         let shown = if in_prompt <= DIFF_IN_PROMPT_MAX {
             format!("```diff\n{since}\n```")
@@ -136,13 +147,19 @@ impl EarlierReview {
     }
 }
 
-fn conflicts_in_words(conflicts: &[String], ours: &str, theirs: &str) -> String {
+fn conflicts_in_words(conflicts: &[String]) -> String {
     if conflicts.is_empty() {
         return String::new();
     }
     format!(
-        " Merging that branch conflicted, so the diff starts from the merge as git left it: it removes the conflict markers and the lines not kept, where `<<<<<<< {ours}` marks this work's side and `>>>>>>> {theirs}` the branch's.\n\n```\n{}\n```",
+        " Merging that branch conflicted:\n\n```\n{}\n```",
         conflicts.join("\n")
+    )
+}
+
+fn resolution_in_words(ours: &str, theirs: &str) -> String {
+    format!(
+        "\n\nThe diff starts from the merge as git left it. Where git wrote both sides into a file, it removes the conflict markers and the lines not kept: `<<<<<<< {ours}` marks this work's side and `>>>>>>> {theirs}` the branch's. Where git left one side's version without markers, as for a deleted or a binary file, a resolution that kept that version shows nothing in the diff."
     )
 }
 

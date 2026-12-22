@@ -412,7 +412,7 @@ The owner chose a review of every fix. After the push would be too late: GitHub'
 
 ### A later review starts from git's own merge of the reviewed commit
 
-A diff between the two reviewed commits shows everything the base branch brought in. `git show --remerge-diff` avoids that but covers one merge commit: a fix committed after it, or commits someone else pushed that merged cleanly, would go unseen. So git merges the reviewed commit with the base again, conflict markers and all, and the diff runs from that tree to the new commit. The one diff holds every fix and resolution since, and nothing the base did alone.
+A diff between the two reviewed commits shows everything the base branch brought in. `git show --remerge-diff` avoids that but covers one merge commit: a fix committed after it, or commits someone else pushed that merged cleanly, would go unseen. So git merges the reviewed commit with the base again, conflict markers and all, and the diff runs from that tree to the new commit. The one diff holds every fix and resolution since, and nothing the base did alone. A resolution that keeps what git left, such as a file the base deleted, has no lines in it, so git's conflict notices are shown too.
 
 ### Finished pull requests land as one stack
 
