@@ -1,13 +1,14 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, Checkout, Cx, Factory, Outcome, Run, RunCheck, Said, SessionTool, SignedDuration,
-    Stop, ToolFn, ToolScope, Unit, Value, Verdict, json,
+    Ask, Check, Checkout, Cx, Factory, JobTarget, Outcome, Run, RunCheck, Said, SessionTool,
+    SignedDuration, Stop, ToolFn, ToolScope, Unit, Value, Verdict, json,
 };
 
 pub const SERVES_TOOLS_ONLY: &str =
     "this factory exists to serve session tools to its tests, and works no unit";
 pub const GROUND_RULES: &str = "Count with the factory's tools rather than by hand.";
+pub const COUNT_IN: &str = "count_in";
 pub const NOTES: &str = "notes";
 pub const SAYS_DONE: &str = "says_done";
 pub const NOTES_ROUNDS: usize = 3;
@@ -45,7 +46,19 @@ fn main() -> ExitCode {
         .owner_job(shell_run("count_notes", "wc -l < notes.txt", SignedDuration::from_mins(1)))
         .owner_job(shell_run("count_slowly", "sleep 30", SignedDuration::from_mins(1)))
         .owner_job(shell_run("count_too_long", "sleep 30", SignedDuration::from_secs(1)))
+        .job_target(JobTarget {
+            job: String::from(COUNT_IN),
+            description: String::from("a file in the work tree"),
+            args: file_in,
+        })
         .main()
+}
+
+fn file_in(root: &std::path::Path, target: &str) -> Result<Vec<String>, String> {
+    match root.join(target).is_file() {
+        true => Ok(vec![target.to_owned()]),
+        false => Err(format!("{target} is no file here")),
+    }
 }
 
 fn shell_run(name: &str, script: &str, time_limit: SignedDuration) -> Run {

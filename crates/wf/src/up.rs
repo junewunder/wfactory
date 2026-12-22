@@ -226,10 +226,13 @@ pub struct UpLine {
     pub build: os::Build,
     pub moves: bool,
     pub unit_scopes: Vec<String>,
+    pub no_stack_lander: bool,
     pub in_flight: Vec<Preview>,
     #[serde(skip)]
     pub now: Timestamp,
 }
+
+pub const NO_STACK_LANDER: &str = "this run keeps no stack lander: finished pull requests land only while one runs, so unless another machine's run keeps it or it was started by hand, run up --stack-lander here";
 
 #[derive(Debug, Serialize)]
 pub struct InFlightLine {
@@ -440,6 +443,9 @@ impl Render for UpLine {
                 shown_build(self.run.build.as_ref().map(|run| &run.build))
             ));
         }
+        if self.no_stack_lander {
+            text.push_str(&format!("\n{NO_STACK_LANDER}"));
+        }
         text.push_str(&in_flight_lines(&self.in_flight, self.now));
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
@@ -486,7 +492,15 @@ pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
             unit_scopes.join(", ")
         )
     };
-    format!("{lanes}{landers} {until} (grace {:#}){only}", run.grace)
+    let stack_lander = if run.stack_lander {
+        ", keeping the stack lander"
+    } else {
+        ""
+    };
+    format!(
+        "{lanes}{landers} {until} (grace {:#}){only}{stack_lander}",
+        run.grace
+    )
 }
 
 fn kinds_in_words(run: &Run) -> Option<String> {
@@ -552,7 +566,7 @@ impl Render for DownLine {
             )
         } else {
             format!(
-                "run {}: lanes stop claiming; sessions still running get {:#} to finish",
+                "run {}: lanes stop claiming; sessions still running and units still waiting get {:#} to finish",
                 self.run.id, self.run.grace
             )
         }

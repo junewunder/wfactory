@@ -3,10 +3,13 @@ use serde::{Deserialize, Serialize};
 use store::Store;
 use tracker::Run;
 
+use super::queue::LaneClaims;
 use super::{NeedsTheOwner, RoomLine, Status};
 
 const IDLE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const ROOM_LIMIT: SignedDuration = SignedDuration::from_mins(10);
+const LANDING_LIMIT: SignedDuration = SignedDuration::from_mins(45);
+const SHORT_QUEUE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const GITHUB_LIMIT: SignedDuration = SignedDuration::from_hours(1);
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -24,6 +27,9 @@ pub(super) struct Evidence {
     low_since: Option<Timestamp>,
     stranded_since: Option<Timestamp>,
     left_down: Vec<(lane::Member, tracker::LeftDown)>,
+    unlanded: Vec<lane::Unlanded>,
+    left_the_queue: Vec<Timestamp>,
+    pub(super) lane_claims: Option<LaneClaims>,
 }
 
 impl Evidence {
@@ -35,19 +41,26 @@ impl Evidence {
     ) -> anyhow::Result<Self> {
         let mut left_down = Vec::new();
         let mut quiet_since = None;
+        let mut unlanded = Vec::new();
+        let mut left_the_queue = Vec::new();
+        let mut lane_claims = None;
         if let Some(run) = run {
             for (&seat, down) in &run.left_down {
                 let member = lane::Member::in_seat(store, seat)?;
                 left_down.push((member, down.clone()));
             }
             let latest: Option<i64> = store.sql()?.query_row(
-                "SELECT max(at) FROM (SELECT max(at) AS at FROM transition WHERE machine = 'unit'
+                "SELECT max(at) FROM (SELECT max(at) AS at FROM transition WHERE machine = 'unit' AND event != 'note'
                  UNION ALL SELECT max(ended_at) FROM lane_wait)",
                 [],
                 |row| row.get(0),
             )?;
             quiet_since =
                 Some(run.upped_at).max(latest.map(Timestamp::from_millisecond).transpose()?);
+            unlanded = lane::unlanded(store, now)?;
+            unlanded.retain(|unit| unit.seen_unlanded_at >= run.started_at);
+            left_the_queue = left_the_queue_since(store, run)?;
+            lane_claims = Some(LaneClaims::in_run(store, run, now)?);
         }
         let stranded = owner.stranded_run.as_ref().map(|s| s.run.0);
         let previous = if owner.low_disk || stranded.is_some() {
@@ -79,8 +92,31 @@ impl Evidence {
             low_since,
             stranded_since,
             left_down,
+            unlanded,
+            left_the_queue,
+            lane_claims,
         })
     }
+}
+
+fn left_the_queue_since(store: &Store, run: &Run) -> anyhow::Result<Vec<Timestamp>> {
+    let times: Vec<i64> = store
+        .sql()?
+        .prepare(
+            "SELECT max(transition.at) AS left_at FROM transition JOIN unit ON unit.id = transition.subject
+             WHERE transition.machine = 'unit' AND transition.from_state = 'queued'
+               AND transition.to_state != 'queued' AND unit.state != 'queued' AND transition.at > ?1
+             GROUP BY unit.id ORDER BY left_at DESC LIMIT ?2",
+        )?
+        .query_map(
+            (run.upped_at.as_millisecond(), run.lanes),
+            |row| row.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    Ok(times
+        .into_iter()
+        .map(Timestamp::from_millisecond)
+        .collect::<Result<_, _>>()?)
 }
 
 #[derive(Default, Deserialize)]
@@ -119,6 +155,8 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults.extend(evidence.low_since.map(low_disk));
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
+    faults.extend(finished_not_landing(status));
+    faults.extend(queue_short(status));
     faults
 }
 
@@ -170,6 +208,61 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
         key: "idle_with_work".into(),
         since,
         reason: format!("A running lane is idle while {work}."),
+    })
+}
+
+fn finished_not_landing(status: &Status) -> Option<Fault> {
+    let late: Vec<&lane::Unlanded> = status
+        .evidence
+        .unlanded
+        .iter()
+        .filter(|unit| unit.seen_unlanded_at.duration_since(unit.passed_at) >= LANDING_LIMIT)
+        .collect();
+    let oldest = late.first()?;
+    let how_many = match late.len() {
+        1 => String::from("1 finished pull request has"),
+        n => format!("{n} finished pull requests have"),
+    };
+    let lands = if status.run.as_ref().is_some_and(|run| run.stack_lander) {
+        "This run keeps the stack lander that lands them: check that it is up and not stuck."
+    } else if status.no_stack_lander {
+        "This run keeps no stack lander: check that one runs on another machine or was started by hand, and is not stuck."
+    } else {
+        "Check that what lands them, the stack lander or else the lanes, runs and is not stuck."
+    };
+    Some(Fault {
+        key: "finished_not_landing".into(),
+        since: oldest.passed_at,
+        reason: format!(
+            "{how_many} not landed {} minutes after first passing the gate; the oldest is #{} {:?} (unit {}). {lands}",
+            LANDING_LIMIT.as_mins(),
+            oldest.pull_request,
+            oldest.title,
+            oldest.unit
+        ),
+    })
+}
+
+fn queue_short(status: &Status) -> Option<Fault> {
+    let evidence = &status.evidence;
+    let run = status.run.as_ref().filter(|run| run.only.is_empty())?;
+    let work = status.work_for_lanes()?;
+    let missing = work.lanes.checked_sub(work.dry.takeable + 1)?;
+    if run.until.is_some_and(|stop| !work.dry.before(stop)) {
+        return None;
+    }
+    let since = *evidence
+        .left_the_queue
+        .get(missing)
+        .unwrap_or(&run.upped_at);
+    (evidence.now.duration_since(since) >= SHORT_QUEUE_LIMIT).then(|| Fault {
+        key: "queue_short".into(),
+        since,
+        reason: format!(
+            "The queue holds {} for {}: approve or add work, or run fewer lanes.",
+            work.units_and_issues(),
+            work.running_lanes()
+        ),
     })
 }
 

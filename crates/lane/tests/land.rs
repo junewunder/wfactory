@@ -25,8 +25,18 @@ struct Landing {
 }
 
 fn land_after_gate(harness: &Harness, between: impl FnOnce(), checks: &[Check]) -> Landing {
+    let plan = SessionPlan::done("hello, world");
+    land_planned(harness, plan, between, checks)
+}
+
+fn land_planned(
+    harness: &Harness,
+    plan: SessionPlan,
+    between: impl FnOnce(),
+    checks: &[Check],
+) -> Landing {
     let claim = harness.claim("fix the greeting");
-    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(plan);
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     let mut cx = Cx::new(&mut setup, &claim);
@@ -168,6 +178,27 @@ fn a_lane_landing_on_a_broken_branch_hears_so_and_its_base_tree_is_removed() {
     );
     assert!(!lane::base_tree(&harness.state_dir, tracker::UnitId(1), 1).exists());
     assert_eq!(remote_head(&harness), before);
+}
+
+#[test]
+fn an_empty_change_that_fails_a_check_its_tip_passed_does_not_blame_the_branch() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let first = land_after_gate(&harness, || {}, &landing_checks());
+    let tip = first.landed.unwrap();
+    harness.check_ends("suite", vec![exited(1)]);
+    let plan = SessionPlan::commits_nothing();
+    let empty = land_planned(&harness, plan, || {}, &landing_checks());
+    assert_ne!(empty.checked.commit(), tip.commit());
+    let Err(Refusal::Failed(findings)) = empty.landed else {
+        panic!("{:?}", empty.landed);
+    };
+    assert_eq!((findings.check.as_str(), findings.exit), ("suite", Some(1)));
+    assert_eq!(
+        starts_of(&harness, "suite").len(),
+        2,
+        "the pass at the tip is known, so nothing runs there again"
+    );
 }
 
 #[test]

@@ -621,7 +621,7 @@ impl<'a> Jobs<'a> {
 
     fn apply(
         &mut self,
-        job: &Job,
+        seen: &Job,
         event: Event,
         actor: &str,
         note: &str,
@@ -629,6 +629,10 @@ impl<'a> Jobs<'a> {
         now: Timestamp,
     ) -> Result<Job, Error> {
         let mut change = self.store.change()?;
+        let job = load_job(change.sql(), seen.id)?;
+        if job.state != seen.state {
+            return Ok(job);
+        }
         let to = step(job.state, event)?;
         let outcome = to.is_final().then(|| {
             outcome.unwrap_or(Outcome {

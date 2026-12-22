@@ -202,6 +202,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
             .env_remove("TOY_CODEX_MODEL")
             .env_remove("TOY_FIX_WITH")
+            .env(toy::POLL_MS_ENV, "100")
             .env("TOY_WORKER", self.root.join("worker.sh"));
         command
     }
@@ -232,6 +233,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
             .env_remove("TOY_CODEX_MODEL")
             .env_remove("TOY_FIX_WITH")
+            .env(toy::POLL_MS_ENV, "100")
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .output()
             .unwrap();

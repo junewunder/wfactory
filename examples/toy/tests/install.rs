@@ -85,7 +85,7 @@ fn status_names_mcp_install_until_it_has_written_the_wf_entry() {
         serde_json::from_str(&std::fs::read_to_string(repo.join(".mcp.json")).unwrap()).unwrap();
     assert_eq!(
         file["mcpServers"]["wf"],
-        json!({"command": "cargo", "args": ["run", "-q", "--release", "--manifest-path", "examples/toy/Cargo.toml", "--bin", "toy", "--", "mcp"]})
+        json!({"command": "sh", "args": ["examples/toy/mcp.sh"]})
     );
     let after = toy(&repo, home.path(), &["status"]);
     assert!(!said(&after).contains(".mcp.json"), "{}", said(&after));

@@ -54,6 +54,12 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = match std::env::var(toy::POLL_MS_ENV).map(|ms| ms.parse()) {
+        Ok(Ok(ms)) => factory
+            .looks_at_jobs_every(SignedDuration::from_millis(ms))
+            .env(toy::POLL_MS_ENV, &ms.to_string()),
+        _ => factory,
+    };
     let factory = if let Ok(worker) = std::env::var("TOY_FIX_WITH") {
         factory.env("TOY_FIX_WITH", &worker)
     } else {

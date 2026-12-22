@@ -17,7 +17,10 @@ impl Display for UnitId {
     }
 }
 
-fn as_text<T: Display, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn as_text<T: Display, S: Serializer>(
+    value: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
     serializer.collect_str(value)
 }
 
@@ -210,6 +213,39 @@ pub enum Cause {
     Unclassified,
 }
 
+impl Cause {
+    pub fn is_machine_wide(self) -> bool {
+        match self {
+            Cause::StoreLock
+            | Cause::GithubRateLimit
+            | Cause::AnotherBuild
+            | Cause::ProviderLimit
+            | Cause::Disk
+            | Cause::Network => true,
+            Cause::ProviderUnreachable | Cause::StopTime | Cause::Harness | Cause::Unclassified => {
+                false
+            }
+        }
+    }
+}
+
+impl Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Cause::StoreLock => "store lock",
+            Cause::GithubRateLimit => "GitHub rate limit",
+            Cause::AnotherBuild => "another build",
+            Cause::ProviderLimit => "provider limit",
+            Cause::ProviderUnreachable => "provider unreachable",
+            Cause::StopTime => "stop time",
+            Cause::Disk => "disk",
+            Cause::Network => "network",
+            Cause::Harness => "harness",
+            Cause::Unclassified => "unclassified",
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Transition {
     pub cause: Cause,
@@ -305,7 +341,7 @@ impl Display for Wait {
             ),
             Wait::OnlyOtherLabels { queued } => write!(
                 f,
-                "{queued} units are queued, none with labels this lane takes: a lane with other --only or --not works them"
+                "{queued} queued units or listed issues, none with labels this lane takes: a lane with other --only or --not works them"
             ),
             Wait::Waiting {
                 moving: 0,

@@ -1,0 +1,208 @@
+use std::path::Path;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use wf::{NOT_THE_FACTORYS_WORDS, Timestamp, Trusted};
+
+pub const RAW_FIELDS: &str =
+    "id,number,title,body,state,url,labels,comments,parent,subIssues,blockedBy,blocking";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Assignment {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub state: String,
+    pub url: String,
+    pub labels: Vec<String>,
+    pub parent: Option<LinkedIssue>,
+    pub sub_issues: LinkedIssues,
+    pub blocked_by: LinkedIssues,
+    pub blocking: LinkedIssues,
+    pub comments: Vec<Comment>,
+    #[serde(default)]
+    pub comments_left_out: usize,
+    #[serde(default)]
+    pub linked_issues_left_out: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comment {
+    pub author: Option<String>,
+    pub association: Option<String>,
+    pub created_at: Option<Timestamp>,
+    pub edited: Option<bool>,
+    pub body: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedIssue {
+    pub id: String,
+    pub number: u64,
+    pub state: String,
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedIssues {
+    pub nodes: Vec<LinkedIssue>,
+    pub total_count: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawIssue {
+    id: String,
+    number: u64,
+    title: String,
+    body: String,
+    state: String,
+    url: String,
+    labels: Vec<RawLabel>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    parent: Option<LinkedIssue>,
+    sub_issues: LinkedIssues,
+    blocked_by: LinkedIssues,
+    blocking: LinkedIssues,
+    comments: Vec<RawComment>,
+}
+
+#[derive(Deserialize)]
+struct RawLabel {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawComment {
+    id: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    author: Option<RawAuthor>,
+    author_association: String,
+    created_at: Timestamp,
+    includes_created_edit: bool,
+    body: String,
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct RawAuthor {
+    login: String,
+}
+
+impl Assignment {
+    pub fn from_raw(
+        answer: &str,
+        trusted: impl FnOnce(&[&str]) -> Result<Trusted, String>,
+    ) -> Result<Assignment, String> {
+        let mut raw: RawIssue = parse(answer)
+            .map_err(|error| format!("gh's answer is not a complete issue: {error}"))?;
+        for (field, linked) in [
+            ("subIssues", &raw.sub_issues),
+            ("blockedBy", &raw.blocked_by),
+            ("blocking", &raw.blocking),
+        ] {
+            let listed = linked.nodes.len();
+            if listed < linked.total_count {
+                return Err(format!(
+                    "gh's answer is cut short: `{field}` lists {listed} of {} issues. Requeue the unit once `gh issue view --json {field}` lists them all",
+                    linked.total_count
+                ));
+            }
+        }
+        let trusted = trusted(&raw.ids())?;
+        if !trusted.text(&raw.id) {
+            return Err(NOT_THE_FACTORYS_WORDS.to_owned());
+        }
+        let (comments_left_out, linked_issues_left_out) = raw.leave_out_others(&trusted);
+        Ok(Assignment {
+            number: raw.number,
+            title: raw.title,
+            body: raw.body,
+            state: raw.state,
+            url: raw.url,
+            labels: raw.labels.into_iter().map(|label| label.name).collect(),
+            parent: raw.parent,
+            sub_issues: raw.sub_issues,
+            blocked_by: raw.blocked_by,
+            blocking: raw.blocking,
+            comments: raw.comments.into_iter().map(Comment::from).collect(),
+            comments_left_out,
+            linked_issues_left_out,
+        })
+    }
+
+    pub fn from_gathered(text: &str) -> Result<Assignment, String> {
+        parse(text)
+    }
+
+    pub fn read(path: &Path) -> Result<Assignment, String> {
+        std::fs::read_to_string(path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| Assignment::from_gathered(&text))
+            .map_err(|error| format!("cannot read the issue in {}: {error}", path.display()))
+    }
+
+    pub fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|error| error.to_string())
+    }
+}
+
+impl RawIssue {
+    fn ids(&self) -> Vec<&str> {
+        let linked = [&self.sub_issues, &self.blocked_by, &self.blocking];
+        std::iter::once(&self.id)
+            .chain(self.parent.iter().map(|parent| &parent.id))
+            .chain(
+                linked
+                    .into_iter()
+                    .flat_map(|list| &list.nodes)
+                    .map(|issue| &issue.id),
+            )
+            .chain(self.comments.iter().map(|comment| &comment.id))
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn leave_out_others(&mut self, trusted: &Trusted) -> (usize, usize) {
+        let comments = self.comments.len();
+        self.comments.retain(|comment| trusted.comment(&comment.id));
+        let mut linked = usize::from(self.parent.take_if(|it| !trusted.text(&it.id)).is_some());
+        for list in [
+            &mut self.sub_issues,
+            &mut self.blocked_by,
+            &mut self.blocking,
+        ] {
+            let all = list.nodes.len();
+            list.nodes.retain(|issue| trusted.text(&issue.id));
+            list.total_count = list.nodes.len();
+            linked += all - list.nodes.len();
+        }
+        (comments - self.comments.len(), linked)
+    }
+}
+
+impl From<RawComment> for Comment {
+    fn from(raw: RawComment) -> Comment {
+        Comment {
+            author: raw.author.map(|author| author.login),
+            association: Some(raw.author_association),
+            created_at: Some(raw.created_at),
+            edited: Some(raw.includes_created_edit),
+            body: raw.body,
+            url: raw.url,
+        }
+    }
+}
+
+fn parse<T: DeserializeOwned>(text: &str) -> Result<T, String> {
+    let mut json = serde_json::Deserializer::from_str(text);
+    let parsed = serde_path_to_error::deserialize(&mut json).map_err(|error| error.to_string())?;
+    json.end().map_err(|error| error.to_string())?;
+    Ok(parsed)
+}

@@ -2,6 +2,7 @@
 
 mod added;
 mod ahead;
+mod before_attempt;
 mod blocked;
 mod branch_turns;
 mod branches;
@@ -9,9 +10,11 @@ mod checks;
 mod children;
 mod error;
 mod fences;
+mod incidents;
 mod labels;
 mod lander_takes;
 mod lane_waits;
+mod left;
 mod left_running;
 mod needs;
 mod news;
@@ -21,6 +24,7 @@ mod questions;
 mod runs;
 mod schedule;
 mod scope_seats;
+mod seats;
 mod take_unit;
 mod types;
 mod wait_input;
@@ -40,18 +44,20 @@ use crate::lander_takes::TAKES;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
-pub use crate::blocked::{Above, Blocker, StuckUnit, WaitGraph, WaitsBy, stuck_units};
+pub use crate::before_attempt::{BeforeAttempt, EndedAttempt, before_attempt};
+pub use crate::blocked::{Above, Blocker, StuckUnit, Tried, WaitGraph, WaitsBy, stuck_units};
 pub use crate::branch_turns::{BranchTurns, Turn, TurnAsked, TurnId};
 pub use crate::branches::{
     BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
     branch_in_store, branch_of, branch_owners, branch_tag,
 };
-pub use crate::checks::{CheckVerdict, LatestCheck};
+pub use crate::checks::{CheckVerdict, CommitTree, LatestCheck, VerdictRun};
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
     BuildWait, LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,
@@ -72,13 +78,16 @@ pub use crate::questions::{
 };
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, Runs,
-    StopTime, StopsClaiming, Up, counted_attempts, handed_back_by, lane_holder, lane_of_holder,
-    median_finished_attempt, not_counted, queued_kinds, sessions_since_requeue,
+    StopTime, StopsClaiming, Up, counted_attempts, handed_back_by, lane_claims_since, lane_holder,
+    lane_of_holder, median_finished_attempt, not_counted, queued_kinds, sessions_since_requeue,
 };
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
 };
-pub use crate::scope_seats::{SCOPE_SEATS_FROM, SHARED_SCOPE, ScopeSeats, lander_holder};
+pub use crate::scope_seats::{
+    SCOPE_SEATS_FROM, SHARED_SCOPE, STACK_LANDER_SEAT, ScopeSeats, lander_holder,
+};
+pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Retrying};
 pub use crate::take_unit::NotTaken;
 pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Cause, Claim, EVERY_LABEL, Ensured, HandOff,
@@ -99,7 +108,10 @@ pub const DEFAULT_MAX_PUT_BACKS: u32 = 3;
 pub const DEFAULT_QUEUE_CAP: u32 = 10;
 pub const TRACKER_ACTOR: &str = "tracker";
 pub const LANDER_ACTOR: &str = "lander";
+pub const STACK_LANDER_ACTOR: &str = "stack-lander";
+pub const KEEPER_ACTOR: &str = "keeper";
 pub const OWNER_ACTOR: &str = "owner";
+pub const FACTORY_ACTOR: &str = "factory";
 pub const LEASE_EXPIRED: &str = "lease expired";
 pub const LANE_GONE: &str =
     "its lane was gone before the attempt ended, which says nothing about the work";
@@ -925,6 +937,15 @@ impl<'store> Tracker<'store> {
         self.owner(id, Event::Requeue, note, now)
     }
 
+    pub fn requeue_by_factory(
+        &mut self,
+        id: UnitId,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.move_as(FACTORY_ACTOR, id, Event::Requeue, note, now)
+    }
+
     pub fn recall(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, Event::Recall, note, now)
     }
@@ -941,6 +962,10 @@ impl<'store> Tracker<'store> {
         self.owner(id, Event::Drop, note, now)
     }
 
+    pub fn note(&mut self, id: UnitId, text: &str, now: Timestamp) -> Result<Unit, Error> {
+        self.owner(id, Event::Note, text, now)
+    }
+
     fn owner(
         &mut self,
         id: UnitId,
@@ -948,16 +973,19 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
+        self.move_as(OWNER_ACTOR, id, event, note, now)
+    }
+
+    fn move_as(
+        &mut self,
+        actor: &str,
+        id: UnitId,
+        event: Event,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
-        let unit = apply(
-            &mut change,
-            id,
-            event,
-            OWNER_ACTOR,
-            note,
-            now,
-            Keeps::Nothing,
-        )?;
+        let unit = apply(&mut change, id, event, actor, note, now, Keeps::Nothing)?;
         change.commit()?;
         Ok(unit)
     }
@@ -1013,13 +1041,7 @@ impl<'store> Tracker<'store> {
 
     pub fn show(&self, id: UnitId) -> Result<(Unit, Vec<Transition>), Error> {
         let unit = load(self.store.sql()?, id)?;
-        let transitions = self
-            .store
-            .transitions(State::NAME, id.0)?
-            .into_iter()
-            .map(|row| typed_transition(id, row))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((unit, transitions))
+        Ok((unit, transitions_of(self.store.sql()?, id)?))
     }
 }
 
@@ -1039,6 +1061,7 @@ const QUEUE_ORDER: &str = "priority DESC, id";
 const UNFENCED_UNDER: &str = "(key IS NOT NULL AND substr(key, 1, length(:fenced)) = :fenced AND id NOT IN (SELECT unit FROM fence))";
 
 pub const PULL_REQUEST_STEP: &str = "pull_request";
+pub const AT_BASE_STEP: &str = "at_base";
 pub const GATE_BASE_STEP: &str = "gate_base";
 pub const PULL_REQUEST_LANDED_STEP: &str = "pull_request_landed";
 
@@ -1551,6 +1574,13 @@ impl UnitRow {
             priority: self.priority,
         })
     }
+}
+
+pub(crate) fn transitions_of(conn: &Connection, id: UnitId) -> Result<Vec<Transition>, Error> {
+    store::transitions(conn, State::NAME, id.0)?
+        .into_iter()
+        .map(|row| typed_transition(id, row))
+        .collect()
 }
 
 fn typed_transition(unit: UnitId, row: store::Transition) -> Result<Transition, Error> {
