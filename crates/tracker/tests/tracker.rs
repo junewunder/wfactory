@@ -287,6 +287,58 @@ fn release_requeues_until_the_attempts_are_used_up_then_the_owner_decides() {
     assert_eq!(db.transition_count(), transitions + 1);
 }
 
+fn requeued_with_its_attempts_used_up(store: &mut Store) -> UnitId {
+    let mut tracker = Tracker::new(store);
+    let id = tracker.add("unlucky", "", "unit", at(0)).unwrap();
+    for second in 1..=3 {
+        let claim = claimed(tracker.claim("lane", TTL, at(second)).unwrap());
+        tracker
+            .release(id, claim.attempt, "tests fail", at(second))
+            .unwrap();
+    }
+    assert_eq!(unit(&tracker, id).state, State::Stuck);
+    tracker.requeue(id, "try again", at(4)).unwrap();
+    id
+}
+
+#[test]
+fn after_a_requeue_attempts_that_do_not_count_queue_the_unit_and_one_that_does_makes_it_stuck() {
+    let db = Db::new();
+    let mut store = db.store();
+    let id = requeued_with_its_attempts_used_up(&mut store);
+    for second in [5, 6] {
+        let claim = claimed(
+            Tracker::new(&mut store)
+                .claim("lane", TTL, at(second))
+                .unwrap(),
+        );
+        tracker::Runs::new(&mut store)
+            .do_not_count(id, claim.attempt, "the provider was out", at(second))
+            .unwrap();
+        let released = Tracker::new(&mut store)
+            .release(id, claim.attempt, "the provider was out", at(second))
+            .unwrap();
+        assert_eq!(released.state, State::Queued);
+    }
+    let mut tracker = Tracker::new(&mut store);
+    let claim = claimed(tracker.claim("lane", TTL, at(7)).unwrap());
+    let failed = tracker
+        .release(id, claim.attempt, "tests fail", at(8))
+        .unwrap();
+    assert_eq!(failed.state, State::Stuck);
+}
+
+#[test]
+fn after_a_requeue_a_lease_its_gone_lane_left_to_lapse_queues_the_unit_until_three_park_it() {
+    let db = Db::new();
+    let mut store = db.store();
+    requeued_with_its_attempts_used_up(&mut store);
+    let mut tracker = Tracker::new(&mut store);
+    assert_eq!(lapse(&mut tracker, "lane", 100).state, State::Queued);
+    assert_eq!(lapse(&mut tracker, "lane", 300).state, State::Queued);
+    assert_eq!(lapse(&mut tracker, "lane", 500).state, State::Parked);
+}
+
 #[test]
 fn requeue_returns_a_stuck_unit_and_drop_works_from_queued_and_stuck() {
     let db = Db::new();
