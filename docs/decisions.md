@@ -218,7 +218,7 @@ The same crate source unpacked at another path is the same input, and a umask di
 
 ### status reads who holds a key from the kernel and takes no lock
 
-A process writing a key holds a lock file, and a process waiting on it either blocks on that lock or, while a lane's step writes the key, holds the key's waiting lock between polls, so `/proc/locks` names them all. Trying the lock instead would take it for a moment and could keep a writer out. A lock is matched by inode and the file being open in that process, because btrfs gives `stat` a device `/proc/locks` does not print. A writer's job is the systemd service in its cgroup. A lane polls, so it records its wait as a row.
+A process writing a key holds a lock file. One waiting on it blocks on that lock or, while a lane's step writes the key, holds the key's waiting lock between polls, so `/proc/locks` names them all. Trying the lock instead would take it for a moment and could keep a writer out. The kernel gives that list a page at a time, and a lock let go between pages hides another, so wf joins several readings. A lock is matched by inode and open file, because btrfs gives `stat` a device the list lacks. A writer's job is the systemd service in its cgroup. A lane polls, so it records its wait as a row.
 
 ### The folder a hit is copied to is the cache's
 
