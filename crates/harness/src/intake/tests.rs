@@ -112,11 +112,101 @@ fn without_new_fields(mut record: Value) -> Value {
 }
 
 fn from_raw(answer: &Value) -> Result<Assignment, String> {
-    Assignment::from_raw(&answer.to_string(), |_| Ok(Trusted::everything()))
+    Assignment::from_raw(&answer.to_string(), 42, |_| Ok(Trusted::everything()))
 }
 
 fn refusal(answer: &Value) -> String {
     from_raw(answer).unwrap_err()
+}
+
+fn gathered_when_gh_prints(answer: &str) -> Result<String, String> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("answer"), answer).unwrap();
+    let program = dir.path().join("fake-gh");
+    os::write_program(&program, "#!/bin/sh\ncat \"$(dirname \"$0\")/answer\"\n").unwrap();
+    let gh = Gh {
+        program,
+        ..Gh::default()
+    };
+    let at = IssueRef {
+        repo: String::from("fork/repo"),
+        number: 42,
+    };
+    crate::assignment(&gh, dir.path(), &at, &RedBase::Strict)
+}
+
+fn with(changes: &[(&str, Value)]) -> String {
+    let mut answer = raw_answer(&[]);
+    for (field, value) in changes {
+        answer[*field] = value.clone();
+    }
+    answer.to_string()
+}
+
+#[test]
+fn an_answer_that_cannot_carry_the_work_is_refused_by_its_fault_and_the_claimed_issue() {
+    let blank_comment = {
+        let mut comment = raw_answer(&[])["comments"][0].clone();
+        comment["body"] = json!(" \n");
+        json!([comment])
+    };
+    for (answer, fault) in [
+        (String::new(), "the text is empty"),
+        (String::from("\n"), "the text is empty"),
+        (String::from("no issue here"), "not a complete issue"),
+        (
+            json!({"number": 42, "title": "", "body": ""}).to_string(),
+            "not a complete issue: missing field",
+        ),
+        (
+            with(&[("number", json!(8))]),
+            "answered with issue 8 when issue 42 was claimed",
+        ),
+        (with(&[("title", json!(""))]), "its title is empty"),
+        (with(&[("title", json!(" \t"))]), "its title is empty"),
+        (
+            with(&[("body", json!("")), ("comments", json!([]))]),
+            "its body is empty",
+        ),
+        (
+            with(&[("body", json!("\r\n")), ("comments", blank_comment)]),
+            "its body is empty",
+        ),
+    ] {
+        let why = gathered_when_gh_prints(&answer).unwrap_err();
+        assert!(
+            why.contains(fault) && why.contains("fork/repo#42"),
+            "{answer:?}: {why}"
+        );
+    }
+}
+
+#[test]
+fn an_answer_cut_off_anywhere_in_its_json_is_refused_as_cut_short_and_not_as_empty() {
+    let whole = raw_answer(&["wf-ready"]).to_string();
+    for end in 1..whole.len() {
+        let why =
+            Assignment::from_raw(&whole[..end], 42, |_| Ok(Trusted::everything())).unwrap_err();
+        assert!(
+            why.contains("cut short") && !why.contains("empty"),
+            "{end}: {why}"
+        );
+    }
+    let why = gathered_when_gh_prints(&whole[..whole.len() / 2]).unwrap_err();
+    assert!(
+        why.contains("cut short") && why.contains("fork/repo#42"),
+        "{why}"
+    );
+}
+
+#[test]
+fn an_empty_body_with_one_comment_is_accepted() {
+    let mut answer = raw_answer(&[]);
+    answer["body"] = json!("");
+    answer["comments"].as_array_mut().unwrap().truncate(1);
+    let gathered = gathered_when_gh_prints(&answer.to_string()).unwrap();
+    let read = Assignment::from_gathered(&gathered).unwrap();
+    assert_eq!(read.comments[0].body, "Say goodbye instead.");
 }
 
 #[test]

@@ -1424,8 +1424,13 @@ impl Render for NewsShown {
                 }
                 text.push_str(&format!(": {}\n", item.says));
                 for stuck in item.units.iter().flatten() {
+                    let again = stuck
+                        .stuck_again
+                        .as_ref()
+                        .map(|requeued| format!(" stuck again after {requeued}"))
+                        .unwrap_or_default();
                     text.push_str(&format!(
-                        "    unit {} {:?}: {}\n",
+                        "    unit {} {:?}{again}: {}\n",
                         stuck.unit, stuck.title, stuck.why
                     ));
                 }
