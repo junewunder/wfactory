@@ -1,0 +1,501 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::git::{AUTHOR, Git};
+use crate::pull_request::{
+    LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
+    push_refused_for_a_moved_branch, said_of_open, tail, unmerged,
+};
+use crate::workspace::{hold_trees, remove_work_tree};
+use crate::{Error, Gh, Merges, Repo};
+
+pub const STACK_LANDER_STATUS: &str = "wf/stack-lander";
+pub const STACK_LANDER_DIR: &str = "stack-lander";
+pub const DEFAULT_MOST_STACKED: usize = 16;
+const TREE: &str = "tree";
+const LISTED_AT_MOST: &str = "200";
+const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable,statusCheckRollup,reviews";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gated {
+    Passed,
+    Failed { why: String, output: String },
+    NoVerdict { why: String },
+}
+
+pub struct ToGate<'a> {
+    pub tree: &'a Path,
+    pub commit: &'a str,
+    pub pull_requests: &'a [u64],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StackLanded {
+    pub pull_requests: Vec<u64>,
+    pub commit: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct StackRound {
+    pub landed: Vec<StackLanded>,
+    pub sent_back: Vec<u64>,
+    pub conflicts: BTreeMap<u64, Vec<String>>,
+    pub fail_with_the_branch: Vec<u64>,
+    pub started_over: bool,
+    pub no_verdict: Option<String>,
+}
+
+impl StackRound {
+    pub fn did_nothing(&self) -> bool {
+        *self == StackRound::default()
+    }
+
+    pub fn look_again_now(&self) -> bool {
+        !self.landed.is_empty() || !self.sent_back.is_empty() || self.started_over
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Finished {
+    title: String,
+    is_draft: bool,
+    is_cross_repository: bool,
+    head_ref_name: String,
+    #[serde(flatten)]
+    viewed: Viewed,
+}
+
+impl Finished {
+    fn number(&self) -> u64 {
+        self.viewed.number
+    }
+
+    fn head(&self) -> &str {
+        &self.viewed.head_ref_oid
+    }
+
+    fn is_finished(&self, gate_status: &str) -> bool {
+        let checks = &self.viewed.status_check_rollup;
+        !self.is_draft
+            && !self.is_cross_repository
+            && self.head_ref_name.starts_with(tracker::BRANCH_PREFIX)
+            && checks.iter().any(|check| {
+                check.context.as_deref() == Some(gate_status)
+                    && check.standing() == Standing::Passed
+            })
+            && !checks
+                .iter()
+                .any(|check| check.standing() == Standing::Failed)
+            && said_of_open(&self.viewed, self.head(), Merges::StackLander).is_none()
+    }
+}
+
+struct Stack {
+    on: Vec<Finished>,
+    base: String,
+    commit: String,
+    files: String,
+}
+
+struct Red {
+    pull_request: Finished,
+    base: String,
+    why: String,
+    output: String,
+}
+
+pub struct StackLander {
+    gh: Gh,
+    repo: Repo,
+    git: Git<'static>,
+    state_dir: PathBuf,
+    gate_status: String,
+    most: usize,
+    home: Option<PathBuf>,
+    verdicts: BTreeMap<String, Gated>,
+    sent_back: BTreeSet<(u64, String)>,
+}
+
+impl StackLander {
+    pub fn new(gh: Gh, repo: Repo, state_dir: &Path, gate_status: &str) -> StackLander {
+        StackLander {
+            gh,
+            repo,
+            git: Git::limited_to(crate::DEFAULT_GIT_LIMIT),
+            state_dir: state_dir.to_path_buf(),
+            gate_status: gate_status.to_owned(),
+            most: DEFAULT_MOST_STACKED,
+            home: None,
+            verdicts: BTreeMap::new(),
+            sent_back: BTreeSet::new(),
+        }
+    }
+
+    pub fn most(mut self, most: usize) -> StackLander {
+        self.most = most;
+        self
+    }
+
+    pub fn home(mut self, home: Option<PathBuf>) -> StackLander {
+        self.home = home;
+        self
+    }
+
+    pub fn round<E: From<Error>>(
+        &mut self,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<StackRound, E> {
+        let span = tracing::info_span!("stack_lander.round", branch = self.repo.branch);
+        let _entered = span.enter();
+        let mut round = StackRound::default();
+        let mut red = Vec::new();
+        let mut branch_passes = false;
+        let mut to_try = vec![self.finished()?];
+        while let Some(asked) = to_try.pop() {
+            let Some(mut stack) = self.stacked(&asked, &mut round)? else {
+                continue;
+            };
+            match self.gated(&stack, gate)? {
+                Gated::Passed => {
+                    branch_passes = true;
+                    if !self.still_finished(&stack)? || !self.pushed(&stack.commit)? {
+                        tracing::info!(name: "stack_lander.started_over", commit = stack.commit, base = stack.base, "stack_lander.started_over");
+                        round.started_over = true;
+                        break;
+                    }
+                    let landed = StackLanded {
+                        pull_requests: numbers(&stack.on),
+                        commit: stack.commit,
+                    };
+                    tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, "stack_lander.landed");
+                    round.landed.push(landed);
+                }
+                Gated::Failed { why, output } if stack.on.len() == 1 => {
+                    red.extend(stack.on.pop().map(|pull_request| Red {
+                        pull_request,
+                        base: stack.base,
+                        why,
+                        output,
+                    }));
+                }
+                Gated::Failed { .. } => {
+                    let second = stack.on.split_off(stack.on.len() / 2);
+                    to_try.push(second);
+                    to_try.push(stack.on);
+                }
+                Gated::NoVerdict { why } => {
+                    round.no_verdict = Some(why);
+                    break;
+                }
+            }
+        }
+        if !red.is_empty() && !branch_passes && round.no_verdict.is_none() {
+            let alone = self.branch_alone()?;
+            match self.gated(&alone, gate)? {
+                Gated::Passed => branch_passes = true,
+                Gated::Failed { .. } => {
+                    round.fail_with_the_branch =
+                        red.iter().map(|red| red.pull_request.number()).collect();
+                    tracing::warn!(name: "stack_lander.branch_fails", commit = alone.commit, pull_requests = ?round.fail_with_the_branch, "stack_lander.branch_fails");
+                }
+                Gated::NoVerdict { why } => round.no_verdict = Some(why),
+            }
+        }
+        if branch_passes {
+            for red in &red {
+                self.send_back(red)?;
+                round.sent_back.push(red.pull_request.number());
+            }
+        }
+        Ok(round)
+    }
+
+    fn finished(&self) -> Result<Vec<Finished>, Error> {
+        let args = [
+            "pr",
+            "list",
+            "--state",
+            "open",
+            "--base",
+            &self.repo.branch,
+            "--limit",
+            LISTED_AT_MOST,
+            "--json",
+            LISTED_FIELDS,
+        ];
+        let shown = self.gh.run(&self.repo.root, &args)?;
+        let mut open: Vec<Finished> =
+            serde_json::from_str(&shown).map_err(|error| Error::GhAnswer {
+                asked: args.join(" "),
+                answer: shown.clone(),
+                why: error.to_string(),
+            })?;
+        open.retain(|one| {
+            one.is_finished(&self.gate_status)
+                && !self
+                    .sent_back
+                    .contains(&(one.number(), one.head().to_owned()))
+        });
+        open.sort_by_key(Finished::number);
+        Ok(open)
+    }
+
+    fn still_finished(&self, stack: &Stack) -> Result<bool, Error> {
+        let now = self.finished()?;
+        Ok(stack.on.iter().all(|gated| {
+            now.iter()
+                .any(|one| one.number() == gated.number() && one.head() == gated.head())
+        }))
+    }
+
+    fn tree(&self) -> PathBuf {
+        self.state_dir.join(STACK_LANDER_DIR).join(TREE)
+    }
+
+    fn is_a_work_tree(&self, tree: &Path) -> Result<bool, Error> {
+        let Ok(at) = tree.canonicalize() else {
+            return Ok(false);
+        };
+        let top = self.git.ran(&at, &["rev-parse", "--show-toplevel"])?;
+        Ok(top.code == Some(0) && Path::new(top.stdout.trim_end()) == at)
+    }
+
+    fn at_the_branch(&self) -> Result<(PathBuf, String), Error> {
+        let root = &self.repo.root;
+        self.git.run(root, &["fetch", "-q", &self.repo.remote])?;
+        let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
+        let base = self.git.run(root, &["rev-parse", "--verify", &tip])?;
+        let tree = self.tree();
+        if !self.is_a_work_tree(&tree)? {
+            let trees = hold_trees(&self.state_dir)?;
+            remove_work_tree(&trees, &self.git, root, &tree)?;
+            self.git.run(root, &["worktree", "prune"])?;
+            let shown = tree.to_string_lossy();
+            self.git
+                .run(root, &["worktree", "add", "-q", "--detach", &shown, &base])?;
+        } else {
+            self.remove_the_lock_a_killed_git_left(&tree)?;
+        }
+        self.git.restore(&tree, &base)?;
+        Ok((tree, base))
+    }
+
+    fn remove_the_lock_a_killed_git_left(&self, tree: &Path) -> Result<(), Error> {
+        let lock = self
+            .git
+            .run(tree, &["rev-parse", "--git-path", "index.lock"])?;
+        let lock = tree.join(lock);
+        match std::fs::remove_file(&lock) {
+            Ok(()) => {
+                tracing::warn!(name: "stack_lander.removed_lock", lock = %lock.display(), "stack_lander.removed_lock");
+                Ok(())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(Error::Io {
+                what: "remove",
+                path: lock,
+                source,
+            }),
+        }
+    }
+
+    fn branch_alone(&self) -> Result<Stack, Error> {
+        let (tree, base) = self.at_the_branch()?;
+        Ok(Stack {
+            on: Vec::new(),
+            commit: base.clone(),
+            files: self.git.run(&tree, &["rev-parse", "HEAD^{tree}"])?,
+            base,
+        })
+    }
+
+    fn stacked(&self, asked: &[Finished], round: &mut StackRound) -> Result<Option<Stack>, Error> {
+        if asked.is_empty() {
+            return Ok(None);
+        }
+        let (tree, base) = self.at_the_branch()?;
+        let mut on: Vec<Finished> = Vec::new();
+        for one in asked {
+            if on.len() == self.most {
+                break;
+            }
+            let commit = format!("{}^{{commit}}", one.head());
+            let known = self
+                .git
+                .ran(&tree, &["rev-parse", "--verify", "--quiet", &commit])?;
+            if known.code != Some(0) || is_ancestor(&self.git, &tree, one.head(), "HEAD")? {
+                tracing::info!(name: "stack_lander.passed_over", pull_request = one.number(), head = one.head(), fetched = known.code == Some(0), "stack_lander.passed_over");
+                continue;
+            }
+            match self.merged_onto(&tree, one)? {
+                None => {
+                    round.conflicts.remove(&one.number());
+                    on.push(one.clone());
+                }
+                Some(files) => {
+                    tracing::info!(name: "stack_lander.left_out", pull_request = one.number(), head = one.head(), conflicts = ?files, after = ?numbers(&on), "stack_lander.left_out");
+                    round.conflicts.insert(one.number(), files);
+                }
+            }
+        }
+        if on.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Stack {
+            on,
+            base,
+            commit: self.git.head(&tree)?,
+            files: self.git.run(&tree, &["rev-parse", "HEAD^{tree}"])?,
+        }))
+    }
+
+    fn merged_onto(&self, tree: &Path, one: &Finished) -> Result<Option<Vec<String>>, Error> {
+        let before = self.git.head(tree)?;
+        let message = format!(
+            "Merge pull request #{} from {}\n\n{}",
+            one.number(),
+            one.head_ref_name,
+            one.title
+        );
+        let mut args: Vec<&str> = AUTHOR.to_vec();
+        args.extend(["merge", "-q", "--no-ff", "-m", &message, one.head()]);
+        let ran = self.git.ran(tree, &args)?;
+        if ran.code == Some(0) {
+            return Ok(None);
+        }
+        let conflicted = unmerged(&self.git, tree)?;
+        if conflicted.is_empty() {
+            return Err(crate::git::failed(tree, &args, &ran).into());
+        }
+        self.git.restore(tree, &before)?;
+        Ok(Some(conflicted))
+    }
+
+    fn gated<E: From<Error>>(
+        &mut self,
+        stack: &Stack,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Gated, E> {
+        let pull_requests = numbers(&stack.on);
+        if let Some(known) = self.verdicts.get(&stack.files) {
+            tracing::info!(name: "stack_lander.gated_before", pull_requests = ?pull_requests, commit = stack.commit, files = stack.files, "stack_lander.gated_before");
+            return Ok(known.clone());
+        }
+        let span = tracing::info_span!("stack_lander.gate", pull_requests = ?pull_requests, commit = stack.commit, base = stack.base);
+        let _entered = span.enter();
+        tracing::info!(name: "stack_lander.gating", pull_requests = ?pull_requests, commit = stack.commit, "stack_lander.gating");
+        let tree = self.tree();
+        let gated = gate(&ToGate {
+            tree: &tree,
+            commit: &stack.commit,
+            pull_requests: &pull_requests,
+        })?;
+        let (verdict, why) = match &gated {
+            Gated::Passed => ("passed", ""),
+            Gated::Failed { why, .. } => ("failed", why.as_str()),
+            Gated::NoVerdict { why } => ("no_verdict", why.as_str()),
+        };
+        tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, verdict, why, "stack_lander.gated");
+        if !matches!(gated, Gated::NoVerdict { .. }) {
+            self.verdicts.insert(stack.files.clone(), gated.clone());
+        }
+        Ok(gated)
+    }
+
+    fn pushed(&self, commit: &str) -> Result<bool, Error> {
+        let tree = self.tree();
+        let refspec = format!("{commit}:refs/heads/{}", self.repo.branch);
+        let args = ["push", "-q", &self.repo.remote, &refspec];
+        let ran = self.git.ran(&tree, &args)?;
+        if ran.code == Some(0) {
+            return Ok(true);
+        }
+        if push_refused_for_a_moved_branch(&ran) {
+            return Ok(false);
+        }
+        Err(crate::git::failed(&tree, &args, &ran).into())
+    }
+
+    fn send_back(&mut self, red: &Red) -> Result<(), Error> {
+        let one = &red.pull_request;
+        let output = tail(&self.without_paths(&red.output), LOG_TAIL_CHARS);
+        let fence = fence_around(&output);
+        let body = format!(
+            "body=The stack lander merged {} onto {} at {}, and the gate failed there ({}), so this pull request did not land. The gate's output ends:\n\n{fence}text\n{}\n{fence}",
+            one.head(),
+            self.repo.branch,
+            red.base,
+            red.why,
+            output.trim_end()
+        );
+        let root = &self.repo.root;
+        let comments = format!("repos/{{owner}}/{{repo}}/issues/{}/comments", one.number());
+        let link = self
+            .gh
+            .run(root, &["api", &comments, "-f", &body, "--jq", ".html_url"])?;
+        if comment_of_link(&link).is_none() {
+            return Err(Error::GhAnswer {
+                asked: format!("api {comments}"),
+                answer: link,
+                why: String::from("it names no comment the unit could read"),
+            });
+        }
+        self.gh.run(
+            root,
+            &[
+                "api",
+                &format!("repos/{{owner}}/{{repo}}/statuses/{}", one.head()),
+                "--silent",
+                "-f",
+                "state=failure",
+                "-f",
+                &format!("context={STACK_LANDER_STATUS}"),
+                "-f",
+                &format!(
+                    "description=The gate failed with this merged onto {}",
+                    self.repo.branch
+                ),
+                "-f",
+                &format!("target_url={link}"),
+            ],
+        )?;
+        tracing::info!(name: "stack_lander.sent_back", pull_request = one.number(), head = one.head(), base = red.base, comment = link, "stack_lander.sent_back");
+        self.sent_back.insert((one.number(), one.head().to_owned()));
+        Ok(())
+    }
+
+    fn without_paths(&self, output: &str) -> String {
+        let output = output.replace(&*self.tree().to_string_lossy(), ".");
+        match &self.home {
+            Some(home) => output.replace(&*home.to_string_lossy(), "~"),
+            None => output,
+        }
+    }
+}
+
+fn numbers(on: &[Finished]) -> Vec<u64> {
+    on.iter().map(Finished::number).collect()
+}
+
+fn fence_around(text: &str) -> String {
+    let longest = text
+        .split(|character| character != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    "`".repeat((longest + 1).max(3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fence_around;
+
+    #[test]
+    fn output_that_holds_a_code_fence_is_fenced_by_a_longer_one() {
+        assert_eq!(fence_around("plain `code`"), "```");
+        assert_eq!(fence_around("```\ninner\n````"), "`````");
+    }
+}

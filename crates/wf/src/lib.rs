@@ -18,6 +18,7 @@ mod report;
 mod room;
 mod run_image;
 mod schedule;
+mod stack_lander;
 mod status;
 mod up;
 mod usage;

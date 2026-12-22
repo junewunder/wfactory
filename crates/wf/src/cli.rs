@@ -53,6 +53,11 @@ pub enum FactoryCommand {
     )]
     Lander(LanderArgs),
     #[command(
+        about = "Land the pull requests the factory finished, stacked: merge them onto the branch in a tree of its own, gate the stack once, and push the commit the gate passed",
+        after_help = "Run one, on one machine: pull requests from every machine's lanes land through it, and a second one started elsewhere can only push what its own gate passed. Run it inside the factory's git checkout, by hand or as `job start -- <factory> stack-lander`, which outlives the terminal; interrupt it, or `job stop ID`, to stop it. Started again, it reads what is left from GitHub and git. It moves onto a new wf build only when it is stopped and started again.\n\nIt takes open pull requests from this repository's wf/ branches that are not drafts, whose head the factory's gate status passed and on which no check failed, lowest number first. One that conflicts with the branch or with those under it is left out until a later round. When the gate fails, it tries each half in turn. One that fails alone gets the gate's output as a comment and a failed wf/stack-lander status, which wakes its unit to fix it, unless the branch fails the gate by itself: then nothing is sent back, and only a pull request that mends the branch lands. When the branch moved while the gate ran, it pushes nothing and starts over. The gate is a job, admitted by the memory and slots its check names. Prints one line per round that did anything."
+    )]
+    StackLander(StackLanderArgs),
+    #[command(
         about = "Serve a session's tools over MCP on stdin and stdout: a lane's session gets its unit's, a session the owner started gets the factory's ground rules, the tools that need no unit, and take, which claims a unit for the session and runs its program there",
         after_help = "Not run by hand, except with --install. A lane's session starts it from its --mcp-config with WF_UNIT, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR set, and gets that one unit's submit, checks, inputs and jobs. Started with none of the first three set, it serves a session the owner started in the repo: wf's ground rules and the factory's in its instructions, past_answers, the factory's jobs and its tools that need no unit. Started with only some, it refuses.\n\nWith --install it serves nothing: it adds the server to the .mcp.json at the top of the checkout it runs in, under the name wf, so the tools are named mcp__wf__<tool> as in a lane's session. The entry runs cargo run on the factory's manifest, relative to the repo's top, so the file names no path of this machine and a session runs the checkout it was started in. It changes only the wf entry, keeps the other servers and the order of keys, and writes the file back indented by two spaces; if the entry is already the one it would write, it changes nothing and says so. Commit the file. Claude Code and T3 Code start the server when a session starts in the repo, and the first session in a checkout with no release build waits for cargo to build it, which may outlast the client's wait for the server: run the factory's status there once to build it first. A session started before the file changed does not see the change. status says, and a lane says when it starts, when the file has no such entry or another one."
     )]
@@ -274,6 +279,26 @@ pub struct LanderArgs {
         help = "The scope this lander lands, in a factory with scopes, which needs one lander per scope; a factory without scopes refuses it"
     )]
     pub scope: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct StackLanderArgs {
+    #[arg(
+        long,
+        help = "Make one round over the pull requests finished now, then stop"
+    )]
+    pub once: bool,
+    #[arg(long, default_value = "1m", value_parser = parse_duration, help = "How long to wait before looking again after a round that landed nothing, such as 30s or 5m")]
+    pub idle: SignedDuration,
+    #[arg(long, default_value_t = lane::DEFAULT_MOST_STACKED, value_parser = parse_most, help = "How many pull requests one stack holds at most; a bad one among N costs about 2 log2 N more gate runs")]
+    pub most: usize,
+}
+
+fn parse_most(text: &str) -> Result<usize, String> {
+    text.parse()
+        .ok()
+        .filter(|most| *most > 0)
+        .ok_or_else(|| format!("{text:?} is not a number of pull requests above 0"))
 }
 
 #[derive(Debug, Args)]
