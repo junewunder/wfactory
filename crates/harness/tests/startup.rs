@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -62,14 +64,9 @@ impl Checkout {
     }
 
     fn previews_up(&self, env: &[(&str, &str)]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_wfactory"))
+        support::wfactory()
             .args(["up", "--dry-run"])
             .current_dir(self.at())
-            .env_remove("WF_STATE_DIR")
-            .env_remove("WFACTORY_CODEX_MODEL")
-            .env_remove("WFACTORY_CODEX_SHARE")
-            .env_remove("WFACTORY_CODEX_REVIEWS")
-            .env_remove("WFACTORY_RED_BASE")
             .env("PATH", self.at().join("bin"))
             .env("WF_USAGE_FILE", self.at().join("usage.json"))
             .env("WF_GITHUB_FILE", self.at().join("github.json"))
