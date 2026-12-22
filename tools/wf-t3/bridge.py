@@ -3,9 +3,10 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
 
   python3 bridge.py ROOT FACTORY           serve MCP on stdio for the factory binary FACTORY run in ROOT
   python3 bridge.py wait ROOT FACTORY [--minutes N]
-                                           block until any machine of ROOT reports news in the wake tier,
-                                           or N minutes (default 30) pass; print what happened, grouped by
-                                           machine, ending with "woke: news" or "woke: time"; always exit 0
+                                           block until any machine of ROOT reports news in the wake tier
+                                           or a standing fault not told before, or N minutes (default 30)
+                                           pass; print what happened, grouped by machine, with each told
+                                           fault that has cleared, ending with "woke: news" or "woke: time"; always exit 0
   python3 bridge.py install [DIR]          copy bridge.py, test_bridge.py and docs/overseer.md into DIR
                                            (default ~/.local/share/wf-t3), backing up the old bridge.py
   python3 bridge.py remote HOST DIR PROG [ARGS...]
@@ -13,7 +14,8 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
                                            quoted, so it can be a factory command in config.json
 
 State lives in BASE = DIR/wf-oversee-<hash of ROOT>: cursors.json holds each machine's news cursor,
-which overseer_start and overseer_take_over set to the present and each wait moves on.
+which overseer_start and overseer_take_over set to the present and each wait moves on. faults.json holds the
+keys of the standing faults each machine's waits have told, which those two tools forget.
 
 Optional DIR/config.json:
   {"path": [dirs prepended to PATH],
@@ -30,6 +32,7 @@ Path = pathlib.Path
 HERE = Path(__file__).resolve().parent
 NOTES = Path('docs')/'overseeing-a-run.md'
 ROOT = FACTORY = NAME = BASE = None
+FAULTS_EVERY = 5*60
 SUPERSEDED = ('superseded: another thread has taken over as the overseer. Stop waiting, run nothing more for this run, '
               'and tell the owner in one line that this thread has handed over.')
 
@@ -118,11 +121,11 @@ def machine_view(name, command, local=None):
     lanes = [{k: l.get(k) for k in ('lane', 'unit', 'step', 'since', 'running', 'left_down')} for l in s.get('lanes') or []]
     return dict(machine=host(name, command), run=s.get('run'), active=active(s), counts=s.get('counts'), lanes=lanes,
                 needs_the_owner=s.get('needs_the_owner'), waits=s.get('waits'),
-                broken_branch=s.get('broken_branch'), github=s.get('github'))
+                broken_branch=s.get('broken_branch'), github=s.get('github'), faults=s.get('faults'))
 
 
-def views(local=None):
-    every = machines()
+def views(local=None, every=None):
+    every = every or machines()
     with ThreadPoolExecutor(len(every)) as pool:
         found = {name: pool.submit(machine_view, name, command, local) for name, command in every.items()}
         return {name: f.result() for name, f in found.items()}
@@ -149,8 +152,11 @@ def retire_watch(r):
 
 
 def new_generation():
-    generation = read(BASE/'overseer.json', {'generation': 0})['generation'] + 1
-    write(BASE/'overseer.json', {'generation': generation})
+    """Make every earlier wait superseded and forget the faults told, so the new overseer is told each one standing."""
+    with exclusive():
+        generation = read(BASE/'overseer.json', {'generation': 0})['generation'] + 1
+        write(BASE/'overseer.json', {'generation': generation})
+        write(BASE/'faults.json', {})
     return generation
 
 
@@ -194,6 +200,18 @@ def mark_now():
 def save_cursors(new):
     with exclusive():
         write(BASE/'cursors.json', read(BASE/'cursors.json') | new)
+
+
+def save_told(new, generation):
+    with exclusive():
+        if not superseded(generation):
+            write(BASE/'faults.json', read(BASE/'faults.json') | new)
+
+
+def fault_news(told, faults):
+    """The faults to wake for, and the told keys that have cleared."""
+    standing = {f['key'] for f in faults}
+    return [f for f in faults if f['key'] not in told], [key for key in told if key not in standing]
 
 
 def handoff(s, *, retired):
@@ -366,7 +384,8 @@ def kill(p):
 
 
 def wait(minutes, generation=None):
-    """Block on every machine's news at once and print what woke it. Exits 0 whatever happens."""
+    """Block on every machine's news at once, reading their standing faults now and then, and print what woke it.
+    Exits 0 whatever happens."""
     if superseded(generation):
         print(SUPERSEDED, flush=True)
         return
@@ -396,12 +415,27 @@ def wait(minutes, generation=None):
 
     signal.signal(signal.SIGTERM, stop_children)
     signal.signal(signal.SIGHUP, stop_children)
+    def look():
+        reachable = {name: command for name, command in every.items() if outcome.get(name, ('',))[0] != 'unreachable'}
+        return views(every=reachable) if reachable else {}
+
+    def news_of(seen):
+        told = read(BASE/'faults.json')
+        return {name: fault_news(told.get(name, []), view['faults']) for name, view in seen.items() if view.get('faults') is not None}
+
     deadline = began + minutes*60 + 120
-    woke = False
+    next_look = began + FAULTS_EVERY
+    woke, seen = False, None
     try:
         while procs and not woke and time.monotonic() < deadline:
+            if time.monotonic() >= next_look:
+                looked = look()
+                next_look = time.monotonic() + FAULTS_EVERY
+                if any(new for new, _ in news_of(looked).values()):
+                    woke, seen = True, looked
+                    break
             try:
-                name, code, out, err = done.get(timeout=max(.1, min(5, deadline - time.monotonic())))
+                name, code, out, err = done.get(timeout=max(.1, min(5, deadline - time.monotonic(), next_look - time.monotonic())))
             except queue.Empty:
                 continue
             del procs[name]
@@ -419,23 +453,32 @@ def wait(minutes, generation=None):
             outcome.setdefault(name, ('stopped', None))
     if all(o[0] == 'unreachable' for o in outcome.values()):
         time.sleep(max(0, began + minutes*60 - time.monotonic()))
+    if seen is None:
+        seen = look()
+    faults = news_of(seen)
+    stopped_early = woke
+    woke = woke or any(new for new, _ in faults.values())
     lines = []
     for name, command in every.items():
         kind, value = outcome[name]
+        new, cleared = faults.get(name, ([], []))
+        items = [i for i in value.get('items') or [] if isinstance(i, dict)] if kind == 'news' else []
         lines.append(f'{name} ({host(name, command)}):')
         if kind == 'unreachable':
             lines.append(f'  unreachable: {value}')
         elif kind == 'stopped':
-            lines.append('  nothing yet (stopped when another machine woke; its cursor stays put)'
-                         if woke else '  no answer before the deadline (its cursor stays put)')
-        else:
-            items = [i for i in value.get('items') or [] if isinstance(i, dict)]
-            if not items:
-                lines.append('  nothing new')
-            for tier, chosen in (('wake', [i for i in items if i.get('tier') == 'wake']), ('summary', [i for i in items if i.get('tier') != 'wake'])):
-                if chosen:
-                    lines.append(f'  {tier}:')
-                    lines.extend(describe(i) for i in chosen)
+            lines.append('  no news yet (stopped when something else ended the wait; its cursor stays put)'
+                         if stopped_early else '  no answer before the deadline (its cursor stays put)')
+        elif not (items or new or cleared):
+            lines.append('  nothing new')
+        if seen.get(name, {}).get('error'):
+            lines.append(f'  standing faults not read: {seen[name]["error"]}')
+        wake = [i for i in items if i.get('tier') == 'wake'] + [dict(at=f.get('since'), kind='fault '+f['key'], says=f.get('reason', '')) for f in new]
+        summary = [i for i in items if i.get('tier') != 'wake'] + [dict(kind='fault '+key, says='cleared') for key in cleared]
+        for tier, chosen in (('wake', wake), ('summary', summary)):
+            if chosen:
+                lines.append(f'  {tier}:')
+                lines.extend(describe(i) for i in chosen)
     if superseded(generation):
         print(SUPERSEDED, flush=True)
         return
@@ -444,6 +487,7 @@ def wait(minutes, generation=None):
     finished = {name: o[1]['cursor'] for name, o in outcome.items() if o[0] == 'news' and o[1].get('cursor')}
     if finished:
         save_cursors(finished)
+    save_told({name: [f['key'] for f in seen[name]['faults']] for name in faults}, generation)
 
 
 def remote(host, directory, program, *args):
