@@ -46,8 +46,8 @@ pub struct Coverage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UnjudgedSession {
     pub unit_title: Option<String>,
-    pub unit: i64,
-    pub attempt: i64,
+    pub unit: Option<i64>,
+    pub attempt: Option<i64>,
     pub job: Option<i64>,
     pub step: Step,
     #[serde(flatten)]
@@ -194,10 +194,13 @@ pub(crate) fn of_the_list(
         .map(|((session, reason), not_judged_by)| {
             let of_session = logged.get(&session);
             UnjudgedSession {
-                unit_title: calls.unit_titles.get(&session.key.unit).cloned(),
-                unit: session.key.unit,
-                attempt: session.key.attempt,
-                job: session.key.job,
+                unit_title: session
+                    .key
+                    .unit()
+                    .and_then(|unit| calls.unit_titles.get(&unit).cloned()),
+                unit: session.key.unit(),
+                attempt: session.key.attempt(),
+                job: session.key.job(),
                 step: session.step,
                 reason,
                 calls_logged: of_session.map_or(0, |session| session.calls.len()),
@@ -236,13 +239,19 @@ impl UnjudgedSession {
 
 pub(crate) fn session_in_words(
     title: Option<&str>,
-    unit: i64,
-    attempt: i64,
+    unit: Option<i64>,
+    attempt: Option<i64>,
     job: Option<i64>,
 ) -> String {
-    let title = title.unwrap_or("no unit in the store");
+    let unit = match unit {
+        Some(unit) => format!("{} (unit {unit})", title.unwrap_or("no unit in the store")),
+        None => String::from("a session in no unit"),
+    };
+    let attempt = attempt
+        .map(|attempt| format!(", attempt {attempt}"))
+        .unwrap_or_default();
     let job = job.map(|job| format!(", job {job}")).unwrap_or_default();
-    format!("{title} (unit {unit}), attempt {attempt}{job}")
+    format!("{unit}{attempt}{job}")
 }
 
 pub(crate) fn unjudged_in_words(unjudged: &[UnjudgedSession]) -> Option<String> {

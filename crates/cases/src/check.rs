@@ -1,0 +1,291 @@
+use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{ExitCode, ExitStatus};
+use std::time::Duration;
+
+use anyhow::{Context, bail, ensure};
+use jobs::Ended;
+use proof::HeldSignals;
+use wf::clap::{Arg, ArgMatches, Command, value_parser};
+use wf::{Hand, Judged, json};
+
+use crate::git::{self, FileAt};
+use crate::manifest::{Manifest, SealedCheck};
+use crate::materialize::{ID, id};
+use crate::split::Use;
+
+pub(crate) const NO_VERDICT: u8 = 75;
+const FAIL: u8 = 1;
+const REPO: &str = "repo";
+const CANDIDATE: &str = "candidate";
+const OWNER_MAY_CHANGE: u32 = 0o700;
+
+pub struct Candidate<'a> {
+    pub repo: &'a Path,
+    pub revision: &'a str,
+}
+
+#[derive(Debug)]
+pub struct Checked {
+    pub title: String,
+    pub judged: Judged,
+}
+
+struct Sealed<'a> {
+    path: &'a str,
+    file: FileAt,
+}
+
+pub(crate) fn command() -> Command {
+    Command::new("check")
+        .about("Run a case's sealed check on a candidate revision: exits 0 on a pass, 1 on a fail, 75 on no verdict")
+        .long_about("Check a candidate revision out into a fresh repository in the temporary directory, write the case's sealed files over it, run the sealed command there and remove it all. The command's output goes to stderr.\n\nExits 0 when the command exits 0, 1 when it exits otherwise or runs past its time limit, and 75 for no verdict: the candidate, a sealed file or the program is missing, the command was killed, or it exited 75, 126 or 127, which say it could not run.\n\nThe case's file holds the check as a table sealed_check with command (a list of words, run at the top of the candidate), time_limit (such as \"5m\"), files (paths from the top of the factory's repository) and, to read them from another commit than the landed one, revision (a full commit id). TMPDIR chooses the temporary directory, which must be outside both repositories.")
+        .arg(id())
+        .arg(Use::arg())
+        .arg(
+            Arg::new(REPO)
+                .long(REPO)
+                .value_name("PATH")
+                .required(true)
+                .value_parser(value_parser!(PathBuf))
+                .help("The git repository that has the candidate, such as the case's repo/"),
+        )
+        .arg(
+            Arg::new(CANDIDATE)
+                .long(CANDIDATE)
+                .value_name("REV")
+                .required(true)
+                .help("The commit, branch or tag of that repository to judge"),
+        )
+}
+
+pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
+    let id = matches.get_one::<String>(ID).context("name a case")?;
+    let candidate = Candidate {
+        repo: matches
+            .get_one::<PathBuf>(REPO)
+            .context("check needs --repo")?,
+        revision: matches
+            .get_one::<String>(CANDIDATE)
+            .context("check needs --candidate")?,
+    };
+    let Checked { title, judged } = check(hand.root()?, id, &candidate, Use::asked(matches)?)?;
+    let (code, verdict, why) = match &judged {
+        Judged::Pass => (0, "pass", None),
+        Judged::Fail { why, .. } => (FAIL, "fail", Some(why)),
+        Judged::NoVerdict { why } => (NO_VERDICT, "no verdict", Some(why)),
+    };
+    let because = why.map(|why| format!(": {why}")).unwrap_or_default();
+    let mut answer = json!({
+        "id": id,
+        "title": title,
+        "candidate": candidate.revision,
+    });
+    if let (Some(fields), wf::Value::Object(judged)) =
+        (answer.as_object_mut(), serde_json::to_value(&judged)?)
+    {
+        fields.extend(judged);
+    }
+    hand.show(&format!("{title} ({id}): {verdict}{because}"), &answer)?;
+    Ok(ExitCode::from(code))
+}
+
+pub fn check(
+    root: &Path,
+    id: &str,
+    candidate: &Candidate<'_>,
+    purpose: Use,
+) -> anyhow::Result<Checked> {
+    let manifest = Manifest::open(root, id, purpose)?;
+    let span = tracing::info_span!("case", case = id, key = manifest.unit);
+    let _entered = span.enter();
+    let judged = judge(root, &manifest, candidate).unwrap_or_else(|error| Judged::NoVerdict {
+        why: format!("{error:#}"),
+    });
+    tracing::info!(
+        name: "case.checked",
+        case = id,
+        repo = %candidate.repo.display(),
+        candidate = candidate.revision,
+        judged = ?judged,
+        "case.checked"
+    );
+    Ok(Checked {
+        title: manifest.title,
+        judged,
+    })
+}
+
+fn judge(root: &Path, manifest: &Manifest, candidate: &Candidate<'_>) -> anyhow::Result<Judged> {
+    manifest.refuse_short_revisions()?;
+    let check = manifest
+        .sealed_check
+        .as_ref()
+        .context("the case has no sealed check: add a table sealed_check to its file")?;
+    ensure!(
+        !check.files.is_empty(),
+        "its sealed_check names no files, so the candidate would be judged by its own: name the files it is judged by"
+    );
+    let limit = Duration::try_from(check.time_limit)
+        .ok()
+        .filter(|limit| !limit.is_zero())
+        .context("its sealed_check has a time_limit that is not above zero")?;
+    let sealed = sealed_files(root, manifest, check)?;
+    let repo = candidate
+        .repo
+        .canonicalize()
+        .with_context(|| format!("cannot find the repository {}", candidate.repo.display()))?;
+    let commit = git::commit_named(&repo, candidate.revision)?;
+    let outside = temporary_directory_outside([root, &repo])?;
+    let mut signals = HeldSignals::hold()?;
+    let scratch = tempfile::Builder::new()
+        .prefix("case-check-")
+        .tempdir_in(&outside)
+        .with_context(|| format!("cannot write in {}", outside.display()))?;
+    let tree = scratch.path().join(REPO);
+    let judged = git::make_repository_of_its_own(&repo, &tree, &commit)
+        .and_then(|()| {
+            sealed.iter().try_for_each(|sealed| {
+                write_over(&tree, sealed)
+                    .with_context(|| format!("cannot write the sealed {}", sealed.path))
+            })
+        })
+        .and_then(|()| ran_in(&tree, check, limit, &mut signals));
+    remove(scratch.path())
+        .with_context(|| format!("cannot remove {}: remove it", scratch.path().display()))?;
+    judged
+}
+
+fn sealed_files<'a>(
+    root: &Path,
+    manifest: &Manifest,
+    check: &'a SealedCheck,
+) -> anyhow::Result<Vec<Sealed<'a>>> {
+    let revision = check.revision.as_ref().unwrap_or(&manifest.landed);
+    git::refuse_missing(root, "sealed files' revision", revision)?;
+    check
+        .files
+        .iter()
+        .map(|path| {
+            let file = git::file_at(root, revision, path)
+                .with_context(|| format!("cannot read the sealed {path}"))?;
+            Ok(Sealed { path, file })
+        })
+        .collect()
+}
+
+fn temporary_directory_outside(repos: [&Path; 2]) -> anyhow::Result<PathBuf> {
+    let asked = std::env::temp_dir();
+    let at = asked
+        .canonicalize()
+        .with_context(|| format!("cannot find the temporary directory {}", asked.display()))?;
+    for repo in repos {
+        for directory in git::directories_of(repo)? {
+            let directory = directory
+                .canonicalize()
+                .with_context(|| format!("cannot find {}", directory.display()))?;
+            ensure!(
+                !at.starts_with(&directory),
+                "the temporary directory {} is inside the repository {}: set TMPDIR to one outside it",
+                at.display(),
+                directory.display()
+            );
+        }
+    }
+    Ok(at)
+}
+
+fn write_over(tree: &Path, sealed: &Sealed<'_>) -> anyhow::Result<()> {
+    let path = tree.join(sealed.path);
+    let mut directory = tree.to_path_buf();
+    for part in Path::new(sealed.path).parent().into_iter().flatten() {
+        directory.push(part);
+        if !is_a_directory_itself(&directory)? {
+            clear(&directory)?;
+            std::fs::create_dir(&directory)?;
+        }
+    }
+    clear(&path)?;
+    let FileAt {
+        content,
+        executable,
+    } = &sealed.file;
+    if *executable {
+        os::write_program(&path, content)?;
+    } else {
+        std::fs::write(&path, content)?;
+    }
+    Ok(())
+}
+
+fn is_a_directory_itself(path: &Path) -> std::io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(found) => Ok(found.is_dir()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn clear(path: &Path) -> std::io::Result<()> {
+    if is_a_directory_itself(path)? {
+        return std::fs::remove_dir_all(path);
+    }
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn ran_in(
+    tree: &Path,
+    check: &SealedCheck,
+    limit: Duration,
+    signals: &mut HeldSignals,
+) -> anyhow::Result<Judged> {
+    let Some((program, args)) = check.command.split_first() else {
+        bail!("its sealed_check has an empty command");
+    };
+    let program = match program.contains('/') {
+        true => tree.join(program),
+        false => PathBuf::from(program),
+    };
+    let mut asked = std::process::Command::new(program);
+    asked.args(args).current_dir(tree).stdout(std::io::stderr());
+    let ran = proof::run_to_its_end(asked, Some(limit), signals)?;
+    let ended = match ran.timed_out {
+        true => Ended::Stopped,
+        false => ended_with(ran.status)?,
+    };
+    Ok(lane::verdict_of(&ended, ran.timed_out, check.time_limit))
+}
+
+fn ended_with(status: ExitStatus) -> anyhow::Result<Ended> {
+    use std::os::unix::process::ExitStatusExt;
+
+    match (status.code(), status.signal()) {
+        (Some(code), _) => Ok(Ended::Exited { code }),
+        (None, Some(signal)) => Ok(Ended::Signaled { signal }),
+        (None, None) => bail!("the command ended with {status}, which says nothing"),
+    }
+}
+
+fn remove(scratch: &Path) -> std::io::Result<()> {
+    if std::fs::remove_dir_all(scratch).is_ok() {
+        return Ok(());
+    }
+    let mut closed = vec![scratch.to_path_buf()];
+    while let Some(directory) = closed.pop() {
+        std::fs::set_permissions(
+            &directory,
+            std::fs::Permissions::from_mode(OWNER_MAY_CHANGE),
+        )?;
+        for entry in std::fs::read_dir(&directory)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                closed.push(entry.path());
+            }
+        }
+    }
+    std::fs::remove_dir_all(scratch)
+}

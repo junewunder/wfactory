@@ -30,6 +30,10 @@ impl World {
             goal: "#12".parse().unwrap(),
         };
         let mut record = self.records.create(&new).unwrap();
+        record.baseline = Some(String::from("no reminder"));
+        record.change = Some(String::from("one reminding sentence"));
+        record.session_budget = Some(12.try_into().unwrap());
+        record.stop_rule = Some(String::from("stop after two failures"));
         for event in events {
             record = self.records.transition(record, *event).unwrap();
         }

@@ -385,8 +385,8 @@ fn a_session_with_fewer_rows_than_calls_is_listed_as_missing_calls() {
     let every_kind = vec![Kind::Command, Kind::InlineScript, Kind::Read, Kind::Request];
     let unjudged = |job, calls_logged, calls_ran| UnjudgedSession {
         unit_title: Some(String::from("two")),
-        unit: 2,
-        attempt: 1,
+        unit: Some(2),
+        attempt: Some(1),
         job: Some(job),
         step: wf::report::Step::Session,
         reason: Reason::CallsMissing,

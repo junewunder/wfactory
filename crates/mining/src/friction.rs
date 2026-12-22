@@ -35,8 +35,8 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Example {
     pub unit_title: Option<String>,
-    pub unit: i64,
-    pub attempt: i64,
+    pub unit: Option<i64>,
+    pub attempt: Option<i64>,
     pub job: Option<i64>,
     pub n: i64,
     pub tool: String,
@@ -138,7 +138,10 @@ impl Friction {
         unit_titles: &HashMap<i64, String>,
     ) -> Friction {
         let sessions: BTreeSet<Session> = behind.iter().map(|call| call.session).collect();
-        let units: BTreeSet<i64> = sessions.iter().map(|session| session.key.unit).collect();
+        let units: BTreeSet<i64> = sessions
+            .iter()
+            .filter_map(|session| session.key.unit())
+            .collect();
         Friction {
             name: name_of(kind, &shape),
             title: shape,
@@ -150,10 +153,14 @@ impl Friction {
             examples: one_per_session_first(behind)
                 .into_iter()
                 .map(|call| Example {
-                    unit_title: unit_titles.get(&call.session.key.unit).cloned(),
-                    unit: call.session.key.unit,
-                    attempt: call.session.key.attempt,
-                    job: call.session.key.job,
+                    unit_title: call
+                        .session
+                        .key
+                        .unit()
+                        .and_then(|unit| unit_titles.get(&unit).cloned()),
+                    unit: call.session.key.unit(),
+                    attempt: call.session.key.attempt(),
+                    job: call.session.key.job(),
                     n: call.logged.n,
                     tool: call.logged.tool.clone(),
                     input: call.logged.input.clone(),

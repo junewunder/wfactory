@@ -6,7 +6,7 @@ use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
 pub struct StateLog {
-    reader: logdb::Reader,
+    pub(crate) reader: logdb::Reader,
     state_dir: PathBuf,
 }
 
@@ -94,9 +94,14 @@ impl StateLog {
 
 impl Calls {
     pub fn in_work_tree(&self, call: &Call, path: &str) -> String {
-        let of_the_run = self.workspaces.get(&call.session.key);
-        let workspace = of_the_run.or_else(|| self.workspaces.get(&call.logged.session));
-        wf::report::relative(path, workspace.map(PathBuf::as_path))
+        let of_the_run = self
+            .workspaces
+            .get(&call.session.key)
+            .filter(|_| call.logged.cwd.is_none());
+        let directory = of_the_run
+            .map(PathBuf::as_path)
+            .or_else(|| call.logged.directory(&self.workspaces));
+        wf::report::relative(path, directory)
     }
 }
 
@@ -106,19 +111,19 @@ enum Entry<'a> {
 }
 
 impl Entry<'_> {
-    fn event(&self) -> i64 {
+    fn event(&self) -> Option<i64> {
         match self {
-            Entry::End(end) => end.event,
+            Entry::End(end) => Some(end.event),
             Entry::Call(call) => call.event,
         }
     }
 
-    fn attempt(&self) -> (i64, i64, Step) {
+    fn attempt(&self) -> (SessionKey, Step) {
         let (key, step) = match self {
             Entry::End(end) => (end.session, end.step),
             Entry::Call(call) => (call.session, call.step),
         };
-        (key.unit, key.attempt, step)
+        (key.without_job(), step)
     }
 }
 
@@ -153,7 +158,7 @@ impl<'a> Run<'a> {
     }
 
     fn goes_on_with(&self, call: &LoggedCall) -> bool {
-        let same_job = call.session.job.is_none() || call.session.job == self.key.job;
+        let same_job = call.session.job().is_none() || call.session.job() == self.key.job();
         same_job
             && !self.end.is_some_and(ends_after_its_calls)
             && self.calls.last().is_none_or(|last| call.n > last.n)
@@ -161,13 +166,13 @@ impl<'a> Run<'a> {
 
     fn last_at_micros(&self) -> i64 {
         let end = self.end.map(|end| end.at_micros);
-        let calls = self.calls.iter().map(|call| call.at_micros);
+        let calls = self.calls.iter().filter_map(|call| call.at_micros);
         calls.chain(end).max().unwrap_or_default()
     }
 }
 
 fn ends_after_its_calls(end: &LoggedEnd) -> bool {
-    end.session.job.is_none()
+    end.session.job().is_none()
 }
 
 fn runs_of(sources: &Sources) -> Vec<Run<'_>> {
@@ -179,7 +184,7 @@ fn runs_of(sources: &Sources) -> Vec<Run<'_>> {
         .collect();
     entries.sort_by_key(Entry::event);
     let mut runs: Vec<Run<'_>> = Vec::new();
-    let mut latest: HashMap<(i64, i64, Step), usize> = HashMap::new();
+    let mut latest: HashMap<(SessionKey, Step), usize> = HashMap::new();
     for entry in entries {
         let attempt = entry.attempt();
         let run = latest
