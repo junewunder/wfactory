@@ -1,0 +1,190 @@
+use std::collections::{HashMap, HashSet};
+
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use wf::report::{SessionKey, Step};
+
+use crate::calls::StateLog;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LoggedSession {
+    #[serde(flatten)]
+    pub key: SessionKey,
+    pub effect: Option<i64>,
+    pub step: Step,
+    pub build: Option<String>,
+    pub offer: Offer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Offer {
+    Unknown,
+    Known(Offered),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Offered {
+    pub checks: Vec<NamedCommand>,
+    pub jobs: Vec<NamedCommand>,
+    pub inputs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedCommand {
+    pub name: String,
+    pub command: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct InputName {
+    name: String,
+}
+
+const STEPS_WITHOUT_THEIR_PROMPTS: &str = "
+SELECT id, unit, attempt, kind, build,
+  CASE WHEN json_valid(result) THEN json_extract(result, '$.job') END,
+  CASE WHEN json_valid(input) THEN json_extract(input, '$.may_run') END,
+  CASE WHEN json_valid(input) THEN json_extract(input, '$.may_start') END,
+  CASE WHEN json_valid(input) THEN json_extract(input, '$.read_first') END,
+  json_valid(input)
+FROM state.effect WHERE kind IN ('session', 'review')";
+
+struct StepRow {
+    unit: i64,
+    attempt: i64,
+    step: Step,
+    job: Option<i64>,
+    build: Option<String>,
+    offer: Offer,
+}
+
+#[derive(Default)]
+struct Steps {
+    by_effect: HashMap<i64, StepRow>,
+    effect_by_job: HashMap<i64, i64>,
+}
+
+impl StateLog {
+    pub fn logged_sessions(&self, since_micros: Option<i64>) -> anyhow::Result<Vec<LoggedSession>> {
+        let steps = self.steps()?;
+        let mut ended = Vec::new();
+        for step in [Step::Session, Step::Review] {
+            let rows = self.reader.events(&logdb::Filter {
+                name: Some(step.ended_event().to_owned()),
+                since_micros,
+                limit: u32::MAX,
+                ..logdb::Filter::default()
+            })?;
+            ended.extend(rows.into_iter().map(|row| (row.id, step, row.fields)));
+        }
+        ended.sort_by_key(|(id, ..)| *id);
+        let mut seen = HashSet::new();
+        let mut sessions = Vec::new();
+        for (_, step, fields) in ended {
+            let Some(key) = wf::report::session_of(&fields) else {
+                continue;
+            };
+            let reviewer_never_ran = step == Step::Review && key.job.is_none();
+            if reviewer_never_ran {
+                continue;
+            }
+            let effect = fields["effect"].as_i64();
+            let names_its_session = key.job.is_some() || effect.is_some();
+            let told_apart_by = (step, key, effect.filter(|_| key.job.is_none()));
+            if names_its_session && !seen.insert(told_apart_by) {
+                continue;
+            }
+            let ran = steps.that_ran(key, step, effect);
+            sessions.push(LoggedSession {
+                key,
+                effect,
+                step,
+                build: ran.and_then(|ran| ran.build.clone()),
+                offer: ran.map_or(Offer::Unknown, |ran| ran.offer.clone()),
+            });
+        }
+        Ok(sessions)
+    }
+
+    fn steps(&self) -> anyhow::Result<Steps> {
+        let mut steps = Steps::default();
+        for row in self.reader.query(STEPS_WITHOUT_THEIR_PROMPTS)?.rows {
+            let [
+                effect,
+                unit,
+                attempt,
+                kind,
+                build,
+                job,
+                checks,
+                jobs,
+                inputs,
+                readable,
+            ] = row.as_slice()
+            else {
+                anyhow::bail!("the journal gave a step with {} columns, not 10", row.len());
+            };
+            let integer = |value: &Value| value.as_i64().context("a journal id is not an integer");
+            let effect = integer(effect)?;
+            let step = match kind.as_str() {
+                Some("review") => Step::Review,
+                _ => Step::Session,
+            };
+            let job = job.as_i64();
+            if let Some(job) = job {
+                steps.effect_by_job.insert(job, effect);
+            }
+            let offered = (readable.as_i64() == Some(1))
+                .then(|| offered(step, checks, jobs, inputs))
+                .flatten();
+            steps.by_effect.insert(
+                effect,
+                StepRow {
+                    unit: integer(unit)?,
+                    attempt: integer(attempt)?,
+                    step,
+                    job,
+                    build: build.as_str().map(String::from),
+                    offer: offered.map_or(Offer::Unknown, Offer::Known),
+                },
+            );
+        }
+        Ok(steps)
+    }
+}
+
+impl Steps {
+    fn that_ran(&self, key: SessionKey, step: Step, effect: Option<i64>) -> Option<&StepRow> {
+        let by_job = key.job.and_then(|job| self.effect_by_job.get(&job));
+        let by_effect = || {
+            let row = self.by_effect.get(&effect?)?;
+            row.job.is_none().then_some(row)
+        };
+        by_job
+            .and_then(|effect| self.by_effect.get(effect))
+            .or_else(by_effect)
+            .filter(|row| (row.unit, row.attempt, row.step) == (key.unit, key.attempt, step))
+    }
+}
+
+fn offered(step: Step, checks: &Value, jobs: &Value, inputs: &Value) -> Option<Offered> {
+    let checks = match step {
+        Step::Session => serde_json::from_str(checks.as_str()?).ok()?,
+        Step::Review => Vec::new(),
+    };
+    let inputs: Vec<InputName> = listed_unless_empty(inputs)?;
+    Some(Offered {
+        checks,
+        jobs: listed_unless_empty(jobs)?,
+        inputs: inputs.into_iter().map(|input| input.name).collect(),
+    })
+}
+
+fn listed_unless_empty<T: serde::de::DeserializeOwned>(column: &Value) -> Option<Vec<T>> {
+    match column {
+        Value::Null => Some(Vec::new()),
+        listed => serde_json::from_str(listed.as_str()?).ok(),
+    }
+}

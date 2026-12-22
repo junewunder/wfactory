@@ -162,6 +162,7 @@ pub const DEFAULT_MEMORY_RESERVE: u64 = 3 << 30;
 pub const DEFAULT_MEMORY_SETTLE: SignedDuration = SignedDuration::from_mins(2);
 pub const MARGIN_FLOOR: u64 = 512 << 20;
 pub const EARLIER_RUNS: usize = 5;
+pub const RETURNS_HELD: usize = 2;
 
 impl Default for Policy {
     fn default() -> Policy {
@@ -349,7 +350,9 @@ pub struct Promise {
     pub held: Memory,
     pub peak: Option<u64>,
     pub expected: Expected,
+    pub settled: bool,
     pub held_back: u64,
+    pub return_not_held: u64,
 }
 
 impl Promise {
@@ -367,8 +370,20 @@ impl Promise {
             held: service.held.clone(),
             peak: service.peak.or(service.held.known()),
             expected,
+            settled: service.launched_at.is_some_and(|launched_at| {
+                now >= launched_at.checked_add(settle).unwrap_or(Timestamp::MAX)
+            }),
             held_back,
+            return_not_held: 0,
         }
+    }
+
+    fn holds_a_return_to_its_own_peak(&self) -> bool {
+        self.settled
+            && matches!(
+                self.expected.basis,
+                Basis::Shown { .. } | Basis::ShownUnrecorded { .. }
+            )
     }
 }
 
@@ -397,6 +412,19 @@ pub struct Room {
 }
 
 impl Room {
+    pub fn holding_only_the_largest_returns(mut self) -> Room {
+        let mut returning: Vec<&mut Promise> = self
+            .promised
+            .iter_mut()
+            .filter(|promise| promise.holds_a_return_to_its_own_peak())
+            .collect();
+        returning.sort_by_key(|promise| std::cmp::Reverse(promise.held_back));
+        for promise in returning.into_iter().skip(RETURNS_HELD) {
+            promise.return_not_held = std::mem::take(&mut promise.held_back);
+        }
+        self
+    }
+
     pub fn held_for_others(&self) -> u64 {
         self.promised
             .iter()

@@ -295,7 +295,7 @@
     {
       "key": "low_disk",
       "since": "2027-01-15T08:00:09Z",
-      "reason": "Free space is below the disk warning floor."
+      "reason": "Free space is below the disk warning floor. status --disk measures what the factory keeps."
     }
   ]
 }

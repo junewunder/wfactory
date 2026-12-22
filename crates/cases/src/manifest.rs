@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Context, ensure};
+use jiff::SignedDuration;
 use serde::Deserialize;
 
 use crate::materialize::CASES_DIR;
@@ -30,6 +31,16 @@ pub(crate) struct Manifest {
     pub(crate) base: String,
     pub(crate) landed: String,
     pub(crate) split: Split,
+    pub(crate) sealed_check: Option<SealedCheck>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SealedCheck {
+    pub(crate) command: Vec<String>,
+    pub(crate) time_limit: SignedDuration,
+    pub(crate) files: Vec<String>,
+    pub(crate) revision: Option<String>,
 }
 
 impl Manifest {
@@ -46,7 +57,15 @@ impl Manifest {
     }
 
     pub(crate) fn refuse_short_revisions(&self) -> anyhow::Result<()> {
-        for (field, revision) in [("base", &self.base), ("landed", &self.landed)] {
+        let sealed = self
+            .sealed_check
+            .as_ref()
+            .and_then(|sealed| sealed.revision.as_ref())
+            .map(|revision| ("sealed_check.revision", revision));
+        for (field, revision) in [("base", &self.base), ("landed", &self.landed)]
+            .into_iter()
+            .chain(sealed)
+        {
             ensure!(
                 is_full_revision(revision),
                 "its {field} is {revision:?}: write the full commit id, as git rev-parse prints it"
