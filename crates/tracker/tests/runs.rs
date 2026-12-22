@@ -522,7 +522,7 @@ fn a_seat_waits_twice_as_long_each_time_and_ten_minutes_again_once_it_outlives_a
         let next = runs.get(id).unwrap().next_try(1, at(minute)).unwrap();
         next.duration_since(at(minute)).as_mins()
     };
-    let mut try_again = |runs: &mut Runs<'_>| {
+    let try_again = |runs: &mut Runs<'_>| {
         assert!(runs.try_again(id, 1, at(500)).unwrap());
         let run = runs.get(id).unwrap();
         assert!(run.left_down.is_empty() && run.retrying.contains_key(&1));
