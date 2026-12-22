@@ -357,6 +357,10 @@ impl Cx<'_> {
         Ok(Some(row.kind == kind && recorded == input))
     }
 
+    pub(crate) fn next_step_kind(&self) -> Result<Option<String>, Error> {
+        Ok(self.find(self.next_seq)?.map(|row| row.kind))
+    }
+
     fn unless_previewing<T>(
         &mut self,
         seq: u32,

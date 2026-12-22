@@ -18,6 +18,7 @@ mod report;
 mod room;
 mod run_image;
 mod schedule;
+mod stack_lander;
 mod status;
 mod up;
 mod usage;
@@ -47,23 +48,23 @@ pub use jobs::JobId;
 pub use lane::{
     Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, Candidate, Check, Checked,
     ClaudeCode, Codex, Cx, FailureNames, Findings, GITHUB_KEY_PREFIX, Gathered, Gh, HandedOff,
-    HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander,
-    LaneKind, MayChange, Measured, MergeMethod, Merges, ONLY_MAY_RUN_DIFFERS, Outcome, Pause,
-    PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program,
-    PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver, ReviewAsk,
-    Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv,
-    SessionRef, SessionStart, Standing, Stands, Started, Stop, Take, TakeFailed, Took, ToolCall,
-    Transcript, Verdict, Wait, WhenRedAtBase, Woke, Worker, WorkerChoice, Workspace,
-    issue_in_output, issue_key, parse_issue,
+    HoldsFn, HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed,
+    Lander, LaneKind, ListedIssues, MayChange, Measured, MergeMethod, Merges, ONLY_MAY_RUN_DIFFERS,
+    Outcome, Pause, PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt,
+    PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ResolveFn,
+    Resolver, ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes,
+    Script, SessionEnv, SessionRef, SessionStart, Standing, Stands, Started, Stop, Take,
+    TakeFailed, Took, ToolCall, Transcript, Verdict, Wait, WhenRedAtBase, Woke, Worker,
+    WorkerChoice, Workspace, issue_in_output, issue_key, parse_issue,
 };
 pub use machines::unit::State as UnitState;
 pub use os::executable;
 pub use serde_json::{Value, json};
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
-    Answer, CandidateId, CheckVerdict, Child, Ensured, LabelFilter, LatestCheck, NewUnit, On,
-    Outside, Parent, PayloadMisfit, QuestionId, QuestionOption, QuestionRef, Reply, Tracker, Unit,
-    UnitId,
+    Answer, CandidateId, CheckVerdict, Child, CommitTree, Ensured, LabelFilter, LatestCheck,
+    NewUnit, On, Outside, Parent, PayloadMisfit, QuestionId, QuestionOption, QuestionRef, Reply,
+    Tracker, Unit, UnitId,
 };
 pub use tracker::{NewsKind, Tier};
 pub use tracker::{ProbeFn, Probing};
