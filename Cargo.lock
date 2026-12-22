@@ -253,6 +253,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "experiments"
+version = "0.1.0"
+dependencies = [
+ "machines",
+ "serde",
+ "strum",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -955,6 +969,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "starter"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "wf",
+]
+
+[[package]]
 name = "store"
 version = "0.1.0"
 dependencies = [
@@ -1409,6 +1432,7 @@ name = "wfactory"
 version = "0.1.0"
 dependencies = [
  "cases",
+ "experiments",
  "goals",
  "jiff",
  "jobs",
