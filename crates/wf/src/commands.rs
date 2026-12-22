@@ -471,8 +471,20 @@ fn pin_start(start: &Start, id: UnitId) -> anyhow::Result<()> {
 }
 
 pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
+    open_store_with(state_dir, now, Store::open)
+}
+
+pub fn open_store_to_move_the_run(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
+    open_store_with(state_dir, now, Store::open_to_move_the_run)
+}
+
+fn open_store_with(
+    state_dir: &Path,
+    now: Timestamp,
+    open: fn(&Path, uuid::Uuid) -> Result<Store, store::Error>,
+) -> anyhow::Result<Store> {
     let path = state_dir.join(DATABASE_FILE);
-    let store = match Store::open(&path, crate::uuid_v7(now)) {
+    let store = match open(&path, crate::uuid_v7(now)) {
         Err(error @ store::Error::SchemaTooNew { .. }) => return Err(error.into()),
         opened => opened.with_context(|| format!("cannot open the state at {}", path.display()))?,
     };

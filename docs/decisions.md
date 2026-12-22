@@ -290,6 +290,10 @@ The older wf build refuses the store a newer one migrated. A wf build without on
 
 Two units once took the same schema version, because each wrote the next number in its own SQL. A new migration holds no number, so when two branches each add one, whichever lands second keeps both entries and changes nothing in its own. Its version is final only once it lands. A store migrated by a wf build from an unlanded branch may therefore count another migration under the same number, and the landed build would skip one of them. Never run such a build on a store that is to be kept.
 
+### Opening the store never migrates it under a run on another wf build
+
+A session trying its own branch's build once could end the run, and if that branch had not landed, no build on the default branch could open the store again. So the refusal is what `Store::open` does, and a factory's own code that opens the store gets it too. `up` asks for the other way by name, and only after it has checked its arguments, because an `up` that migrated and then failed would strand the run as well. A run that names no wf build counts as another's: only an older build could have opened it on an older store.
+
 ### wf's messages call the binary a wf build, and a kept build is the only build they name
 
 Since steps named the binary that began them and lanes began keeping builds, "build" meant both in what wf says to a person: "another build" could be the binary or a kept output. Chosen by the owner: the kept build keeps the plain word, because a factory's author declares and names it, and the binary is always "wf build" in status, `up`, the keeper's reasons, tool answers, hand-backs and errors. A message about a kept build names it, "the build out", so neither reading is left to guess. Identifiers, columns and log event names keep `build` for both.
