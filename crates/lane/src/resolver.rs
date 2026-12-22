@@ -69,11 +69,18 @@ struct ResolveInput<'a> {
     conflicted: &'a [String],
 }
 
-struct Merge<'a> {
-    git: Git<'a>,
-    path: &'a Path,
-    head: &'a str,
-    base: &'a str,
+pub(crate) struct Merge<'a> {
+    pub(crate) git: Git<'a>,
+    pub(crate) path: &'a Path,
+    pub(crate) head: &'a str,
+    pub(crate) base: &'a str,
+}
+
+pub(crate) struct ResolverRan<'a> {
+    pub(crate) resolver: &'a str,
+    pub(crate) handed: String,
+    pub(crate) settled: usize,
+    pub(crate) left: String,
 }
 
 struct Settled {
@@ -138,49 +145,19 @@ impl Cx<'_> {
         if let Some(head) = merge.committed()? {
             return Ok(merge.settled_as(head));
         }
-        let mut settled: Vec<Settled> = Vec::new();
-        let mut conflicted = merge.start_with(&settled)?;
-        for resolver in resolvers {
-            let handed: Vec<String> = conflicted
-                .iter()
-                .filter(|file| resolver.settles(file))
-                .cloned()
-                .collect();
-            if handed.is_empty() {
-                continue;
-            }
-            let before = settled.len();
-            let mut left: Vec<String> = Vec::new();
-            match resolver.resolve(merge.path, &handed) {
-                Err(why) => left.push(why),
-                Ok(()) if !merging(&merge.git, merge.path)? => {
-                    left.push(String::from(NOT_MERGING));
-                }
-                Ok(()) => {
-                    for file in &handed {
-                        match merge.left_by_resolver(file)? {
-                            Ok(staged) => settled.push(Settled {
-                                file: file.clone(),
-                                staged,
-                            }),
-                            Err(why) => left.push(format!("{file}: {why}")),
-                        }
-                    }
-                }
-            }
+        let conflicted = merge.settle_with(resolvers, |ran| {
             tracing::info!(
                 name: "pull_request.resolver_ran",
                 unit = self.unit.id.0,
                 attempt = self.attempt,
                 number,
-                resolver = resolver.name(),
-                handed = handed.join(", "),
-                settled = settled.len() - before,
-                left = left.join("; "),
+                resolver = ran.resolver,
+                handed = ran.handed,
+                settled = ran.settled,
+                left = ran.left,
                 "pull_request.resolver_ran"
             );
-            conflicted = merge.start_with(&settled)?;
-        }
+        })?;
         if !conflicted.is_empty() {
             return Ok(merge.left_to_a_session(conflicted)?);
         }
@@ -192,6 +169,52 @@ impl Cx<'_> {
 }
 
 impl Merge<'_> {
+    pub(crate) fn settle_with(
+        &self,
+        resolvers: &[Resolver],
+        told: impl Fn(&ResolverRan<'_>),
+    ) -> Result<Vec<String>, ToolError> {
+        let mut settled: Vec<Settled> = Vec::new();
+        let mut conflicted = self.start_with(&settled)?;
+        for resolver in resolvers {
+            let handed: Vec<String> = conflicted
+                .iter()
+                .filter(|file| resolver.settles(file))
+                .cloned()
+                .collect();
+            if handed.is_empty() {
+                continue;
+            }
+            let before = settled.len();
+            let mut left: Vec<String> = Vec::new();
+            match resolver.resolve(self.path, &handed) {
+                Err(why) => left.push(why),
+                Ok(()) if !merging(&self.git, self.path)? => {
+                    left.push(String::from(NOT_MERGING));
+                }
+                Ok(()) => {
+                    for file in &handed {
+                        match self.left_by_resolver(file)? {
+                            Ok(staged) => settled.push(Settled {
+                                file: file.clone(),
+                                staged,
+                            }),
+                            Err(why) => left.push(format!("{file}: {why}")),
+                        }
+                    }
+                }
+            }
+            told(&ResolverRan {
+                resolver: resolver.name(),
+                handed: handed.join(", "),
+                settled: settled.len() - before,
+                left: left.join("; "),
+            });
+            conflicted = self.start_with(&settled)?;
+        }
+        Ok(conflicted)
+    }
+
     fn settled_as(&self, head: String) -> Synced {
         Synced {
             head,

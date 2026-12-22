@@ -64,6 +64,13 @@ impl FactoryCli {
         {
             return Ok(Acting::default());
         }
+        if let FactoryCommand::Grant(GrantArgs {
+            note: Some(note), ..
+        }) = &self.command
+        {
+            let by = self.global.by.as_deref().unwrap_or(OWNER_ACTOR);
+            return Ok(Acting::new(by, note)?);
+        }
         self.global.acting(self.command.owner_act())
     }
 }
@@ -134,13 +141,18 @@ pub enum FactoryCommand {
         note: String,
     },
     #[command(
+        about = "Owner: let whoever acts for you with --by do, in one run, what is otherwise yours alone, or list the grants",
+        after_help = "Without a grant, --by with any name but owner may not drop a unit (drop), move the open run's stop time later or clear it (later-stop), or change its --only or --kind or add lanes past the ones its --kind named (wider-run). A grant holds until its run ends, and the next run starts with none. The owner.acted event of a command that used one names it. Refused under --by."
+    )]
+    Grant(GrantArgs),
+    #[command(
         about = "Stop the run: lanes stop claiming now, and sessions still running and units still waiting get the grace period",
         after_help = "Sets the run's stop time to now. With --now, sessions still running are stopped at once, their work kept on the unit's branch and their attempt not counted. The keeper closes the run once no lane or lander is left, and news then says what the run left."
     )]
     Down(DownArgs),
     #[command(
         about = "Show how the factory is doing: what waits on the owner, whether the branch is broken, what runs, what waits and on what, and what landed",
-        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck, the cause and how many times in a row it stuck for it, every requeue and note since the first of those, and every unit waiting on it up to the top, those stuck for one machine-wide cause under their incident; free disk space at the state directory, listed under \"waits on the owner\" when less than the smaller of 10% and 20 GiB is free; how much disk the factory keeps, as status --disk last measured it; standing faults with a stable key, when each began and why; the commit since which the branch is broken and the checks that fail there; the open run, who attends it as overseer and until when they wait for news, or since when nobody does; each lane with the unit and step it is on and since when, the lander and the owner's sessions; how much work is takeable under the labels the run takes for how many running lanes that still claim, and when it runs out at the rate lanes claimed over the last six hours of the run, unless a lane takes from a tracker of its own; queued units waiting on a need, units whose session waits and on what, each lane waiting for disk space, memory or a slot to start a job and since when, and each lane paused for its provider's usage or outage or for its worker's missing program, why and until when, with the unit it holds or that it claims nothing, grouped by provider when the factory uses more than one, with a provider no lane waits for shown as free; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nOnly --disk looks at the files the factory keeps. Without it, status shows the last reading and how old it is, or that there is none, and names the work trees made since. A reading covers the units' work trees, the trees kept between units, the stack lander's tree, cache entries, those not finished yet, and job output, each with its largest. It counts the space given to each file, ignored files included. A file with several hard links counts once, where it is met first in that order, and no symbolic link is followed. Files that share blocks as copy-on-write clones each count in full, so removing them can free less. What could not be read is counted apart, and its size is then given as \"at least\".\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWhile GitHub refuses gh calls for its rate limit, a line near the top says since when, GitHub's words and until when no gh call is made. Every factory on the machine shares that wait in one file, ~/.local/state/wf/github.json (WF_GITHUB_FILE sets another): the first refusal waits a minute, each refusal that follows doubles the wait up to 8 minutes, and a spent hourly limit is waited out to its reset. A lane that takes GitHub issues, and a probe of a pull request, skip their calls until then; a call a unit's program makes waits where it is, up to 15 minutes, and an attempt that still ended on the rate limit does not count.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, github while GitHub refuses, needs_the_owner, disk, disk_usage (reading is measured, not_measured or unknown; when measured, measured_at, age_seconds, not_measured with the work trees made since, and total, work_trees, other_trees, stack_lander_tree once there is one, cache_entries, unfinished_cache_entries and job_output, each with bytes, unread and unread_because), faults, broken_branch, run, attended (null if no overseer has attended the open run; else by, attended_at, waiting_until and unattended_since), lanes, lander, owner_sessions, waits, landed and counts."
+        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck, the cause and how many times in a row it stuck for it, every requeue and note since the first of those, and every unit waiting on it up to the top, those stuck for one machine-wide cause under their incident; free disk space at the state directory, listed under \"waits on the owner\" when less than the smaller of 10% and 20 GiB is free; how much disk the factory keeps, as status --disk last measured it; standing faults with a stable key, when each began and why; the commit since which the branch is broken and the checks that fail there; the open run, who attends it as overseer and until when they wait for news, or since when nobody does; each lane with the unit and step it is on and since when, the lander and the owner's sessions; how much work is takeable under the labels the run takes for how many running lanes that still claim, and when it runs out at the rate lanes claimed over the last six hours of the run, unless a lane takes from a tracker of its own; queued units waiting on a need, units whose session waits and on what, each lane waiting for disk space, memory or a slot to start a job and since when, and each lane paused for its provider's usage or outage or for its worker's missing program, why and until when, with the unit it holds or that it claims nothing, grouped by provider when the factory uses more than one, with a provider no lane waits for shown as free; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nOnly --disk looks at the files the factory keeps. Without it, status shows the last reading and how old it is, or that there is none, and names the work trees made since. A reading covers the units' work trees, the trees kept between units, the stack lander's tree, cache entries, those not finished yet, and job output, each with its largest. It counts the space given to each file, ignored files included. A file with several hard links counts once, where it is met first in that order, and no symbolic link is followed. Files that share blocks as copy-on-write clones each count in full, so removing them can free less. What could not be read is counted apart, and its size is then given as \"at least\".\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWhile GitHub refuses gh calls for its rate limit, a line near the top says since when, GitHub's words and until when no gh call is made. Every factory on the machine shares that wait in one file, ~/.local/state/wf/github.json (WF_GITHUB_FILE sets another): the first refusal waits a minute, each refusal that follows doubles the wait up to 8 minutes, and a spent hourly limit is waited out to its reset. A lane that takes GitHub issues, and a probe of a pull request, skip their calls until then; a call a unit's program makes waits where it is, up to 15 minutes, and an attempt that still ended on the rate limit does not count.\n\nWhen a gh call, a push or a fetch meets a server error, no connection or no answer within its time limit, the attempt it ends does not count, and a line says until when no lane on the machine takes work and no lander of wf's own queue lands. The stack lander does not wait. That wait is shared in github-outage.json beside the other file and grows the same way, from a minute up to 8. An attempt that began after the wait and got through ends it. It is also forgotten when no attempt begins within ten minutes of the wait.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, github while GitHub refuses, github_outage while lanes wait out an outage, needs_the_owner, disk, disk_usage (reading is measured, not_measured or unknown; when measured, measured_at, age_seconds, not_measured with the work trees made since, and total, work_trees, other_trees, stack_lander_tree once there is one, cache_entries, unfinished_cache_entries and job_output, each with bytes, unread and unread_because), faults, broken_branch, run, attended (null if no overseer has attended the open run; else by, attended_at, waiting_until and unattended_since), lanes, lander, owner_sessions, waits, landed and counts."
     )]
     Status(StatusArgs),
     #[command(
@@ -287,6 +299,42 @@ fn parse_overseer(text: &str) -> Result<String, String> {
 fn parse_cursor(text: &str) -> Result<tracker::Cursor, String> {
     text.parse()
         .map_err(|error: tracker::Error| error.to_string())
+}
+
+#[derive(Debug, Args)]
+pub struct GrantArgs {
+    #[arg(
+        required_unless_present = "list",
+        requires = "action",
+        help = "The id of the open run, as status shows it"
+    )]
+    pub run: Option<i64>,
+    #[arg(
+        value_parser = parse_grantable,
+        requires = "note",
+        help = "What to allow: drop, later-stop or wider-run"
+    )]
+    pub action: Option<tracker::Grantable>,
+    #[arg(long, value_name = "WHY", help = "Why you allow it")]
+    pub note: Option<String>,
+    #[arg(
+        long,
+        conflicts_with_all = ["run", "action", "note"],
+        help = "List every grant, with its run, when it was given and why"
+    )]
+    pub list: bool,
+}
+
+fn parse_grantable(text: &str) -> Result<tracker::Grantable, String> {
+    text.parse().map_err(|_| {
+        let actions: Vec<String> = tracker::Grantable::iter()
+            .map(|action| action.to_string())
+            .collect();
+        format!(
+            "{text:?} is not an action to grant: use one of {}",
+            actions.join(", ")
+        )
+    })
 }
 
 #[derive(Debug, Args)]

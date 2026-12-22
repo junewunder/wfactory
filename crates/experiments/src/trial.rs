@@ -37,6 +37,13 @@ pub struct Arm {
     pub fingerprint: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slot {
+    pub case: String,
+    pub arm: Arm,
+    pub repeat: NonZeroU32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Worker {
@@ -53,6 +60,16 @@ pub struct Ending {
     pub how: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+}
+
+impl Trial {
+    pub fn slot(&self) -> Slot {
+        Slot {
+            case: self.case.clone(),
+            arm: self.arm.clone(),
+            repeat: self.repeat,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

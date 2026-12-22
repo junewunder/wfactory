@@ -1,0 +1,272 @@
+use std::ops::Range;
+
+use ra_ap_rustc_lexer::{DocStyle, FrontmatterAllowed, TokenKind, strip_shebang, tokenize};
+
+#[derive(Clone, Copy)]
+struct Word<'a> {
+    text: &'a str,
+    at: usize,
+    is_doc: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestFunction {
+    pub name: String,
+    pub code: String,
+}
+
+fn words(source: &str) -> Vec<Word<'_>> {
+    let mut at = strip_shebang(source).unwrap_or(0);
+    let mut words = Vec::new();
+    for token in tokenize(&source[at..], FrontmatterAllowed::Yes) {
+        let end = at + token.len as usize;
+        let is_doc = matches!(
+            token.kind,
+            TokenKind::LineComment {
+                doc_style: Some(DocStyle::Outer)
+            } | TokenKind::BlockComment {
+                doc_style: Some(DocStyle::Outer),
+                ..
+            }
+        );
+        let says_nothing = matches!(
+            token.kind,
+            TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }
+        );
+        if is_doc || !says_nothing {
+            words.push(Word {
+                text: &source[at..end],
+                at,
+                is_doc,
+            });
+        }
+        at = end;
+    }
+    words
+}
+
+fn text<'a>(words: &[Word<'a>], at: usize) -> &'a str {
+    words.get(at).map_or("", |word| word.text)
+}
+
+fn after_group(words: &[Word<'_>], opening: usize) -> usize {
+    let mut depth = 0usize;
+    for (at, word) in words.iter().enumerate().skip(opening) {
+        match word.text {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0 {
+            return at + 1;
+        }
+    }
+    words.len()
+}
+
+fn after_visibility(words: &[Word<'_>], at: usize) -> usize {
+    match text(words, at + 1) {
+        "(" => after_group(words, at + 1),
+        _ => at + 1,
+    }
+}
+
+fn builds_only_with_tests(attribute: &[Word<'_>]) -> bool {
+    let says = |wanted: &[&str]| {
+        attribute.windows(wanted.len()).any(|found| {
+            found
+                .iter()
+                .map(|word| word.text)
+                .eq(wanted.iter().copied())
+        })
+    };
+    says(&["[", "cfg", "("]) && says(&["test"]) && !says(&["not", "(", "test"])
+}
+
+fn marks_a_test(attribute: &[Word<'_>]) -> bool {
+    attribute
+        .iter()
+        .skip(2)
+        .map(|word| word.text)
+        .take_while(|word| !matches!(*word, "(" | "]" | "="))
+        .last()
+        == Some("test")
+}
+
+fn test_modules(source: &str) -> Vec<Range<usize>> {
+    let words = words(source);
+    let mut found = Vec::new();
+    let mut began = None;
+    let mut only_with_tests = false;
+    let mut at = 0;
+    while let Some(word) = words.get(at) {
+        match (word.text, text(&words, at + 1)) {
+            _ if word.is_doc => {
+                began.get_or_insert(word.at);
+                at += 1;
+            }
+            ("#", "[") => {
+                began.get_or_insert(word.at);
+                let after = after_group(&words, at + 1);
+                only_with_tests |= builds_only_with_tests(&words[at..after]);
+                at = after;
+            }
+            ("pub", _) => at = after_visibility(&words, at),
+            ("mod", _) => {
+                let after = match text(&words, at + 2) {
+                    "{" => after_group(&words, at + 2),
+                    _ => (at + 3).min(words.len()),
+                };
+                if let (Some(start), true) = (began, only_with_tests) {
+                    let last = words[after - 1];
+                    found.push(start..last.at + last.text.len());
+                }
+                (began, only_with_tests) = (None, false);
+                at = after;
+            }
+            (what, _) => {
+                (began, only_with_tests) = (None, false);
+                at = match what {
+                    "(" | "[" | "{" => after_group(&words, at),
+                    _ => at + 1,
+                };
+            }
+        }
+    }
+    found
+}
+
+fn without(source: &str, ranges: &[Range<usize>]) -> String {
+    let mut kept = String::new();
+    let mut from = 0;
+    for range in ranges {
+        kept.push_str(&source[from..range.start]);
+        from = range.end;
+    }
+    kept.push_str(&source[from..]);
+    kept
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum TakenBack {
+    NothingButTests,
+    AsAtTheBase,
+    WithTheCandidatesTests(String),
+}
+
+pub fn taken_back(base: &str, candidate: &str) -> TakenBack {
+    let modules = test_modules(candidate);
+    if modules.is_empty() {
+        return TakenBack::AsAtTheBase;
+    }
+    let before = without(base, &test_modules(base));
+    if before.trim_end() == without(candidate, &modules).trim_end() {
+        return TakenBack::NothingButTests;
+    }
+    let mut source = before.trim_end().to_owned();
+    for module in modules {
+        source.push_str("\n\n");
+        source.push_str(&candidate[module]);
+    }
+    source.push('\n');
+    TakenBack::WithTheCandidatesTests(source)
+}
+
+pub fn test_functions(source: &str) -> Vec<TestFunction> {
+    let words: Vec<Word<'_>> = words(source)
+        .into_iter()
+        .filter(|word| !word.is_doc)
+        .collect();
+    let mut found = Vec::new();
+    let mut inside: Vec<Option<&str>> = Vec::new();
+    let mut is_test = false;
+    let mut at = 0;
+    while let Some(word) = words.get(at) {
+        let next = text(&words, at + 1);
+        match (word.text, next) {
+            ("#", "[") => {
+                let after = after_group(&words, at + 1);
+                is_test |= marks_a_test(&words[at..after]);
+                at = after;
+                continue;
+            }
+            ("pub", _) => {
+                at = after_visibility(&words, at);
+                continue;
+            }
+            ("async" | "unsafe" | "const" | "extern", _) => {}
+            ("fn", name) if is_test && name != "$" => {
+                is_test = false;
+                let opening = (at..words.len())
+                    .find(|at| text(&words, *at) == "{")
+                    .unwrap_or(words.len());
+                let after = after_group(&words, opening);
+                let path = inside.iter().flatten().copied().chain([name]);
+                found.push(TestFunction {
+                    name: path.collect::<Vec<_>>().join("::"),
+                    code: words[at..after]
+                        .iter()
+                        .map(|word| word.text)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                });
+                at = after;
+                continue;
+            }
+            ("mod", name) if text(&words, at + 2) == "{" => {
+                is_test = false;
+                inside.push(Some(name));
+                at += 3;
+                continue;
+            }
+            ("{", _) => {
+                is_test = false;
+                inside.push(None);
+            }
+            ("}", _) => {
+                is_test = false;
+                inside.pop();
+            }
+            _ => is_test = false,
+        }
+        at += 1;
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TakenBack, taken_back, test_functions};
+
+    #[test]
+    fn tests_are_named_by_their_modules_and_quoted_or_unmarked_functions_are_not_tests() {
+        let source = "// #[test] fn noted() {}\nconst S: &str = \"#[test] fn quoted() { }}\";\nfn helper() { if a { b } }\n#[test]\n#[should_panic(expected = \"]\")]\nfn top() {}\nmod tests {\n    mod deep {\n        #[tokio::test(flavor = \"current_thread\")]\n        pub(crate) async fn inner() { let c = '{'; }\n    }\n    fn unmarked() {}\n    #[test]\n    fn after() {}\n}\nmacro_rules! m { ($n:ident) => { #[test] fn $n() {} } }\n#[cfg(test)]\nfn seam() {}\n";
+        let names: Vec<String> = test_functions(source)
+            .into_iter()
+            .map(|test| test.name)
+            .collect();
+        assert_eq!(names, ["top", "tests::deep::inner", "tests::after"]);
+    }
+
+    #[test]
+    fn a_source_file_goes_back_to_the_base_with_the_candidates_test_modules() {
+        let base = "fn a() { old }\n\n#[cfg(test)]\nmod tests { old }\n";
+        let candidate = "#[cfg(test)]\nmod first;\nfn a() { new }\n#[cfg(not(test))]\nmod real {}\n\n/// Tests.\n#[cfg(all(test, unix))]\n#[allow(x)]\npub(crate) mod tests { new }\n";
+        assert_eq!(
+            taken_back(base, candidate),
+            TakenBack::WithTheCandidatesTests(String::from(
+                "fn a() { old }\n\n#[cfg(test)]\nmod first;\n\n/// Tests.\n#[cfg(all(test, unix))]\n#[allow(x)]\npub(crate) mod tests { new }\n"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_file_that_changed_only_its_test_module_has_nothing_to_take_back() {
+        let with = |tests: &str| format!("fn a() {{}}\n{tests}");
+        let module = with("\n#[cfg(test)]\nmod tests { new }\n");
+        assert_eq!(taken_back(&with(""), &module), TakenBack::NothingButTests);
+        let old = with("\n#[cfg(test)]\nmod tests { old }\n");
+        assert_eq!(taken_back(&old, &module), TakenBack::NothingButTests);
+        assert_eq!(taken_back(&old, &with("")), TakenBack::AsAtTheBase);
+    }
+}

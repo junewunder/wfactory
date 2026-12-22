@@ -249,6 +249,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             repository: &self.repo(),
             base,
             assignment,
+            arm: None,
             world,
             caller_env,
         }

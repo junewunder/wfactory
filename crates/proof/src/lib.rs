@@ -3,12 +3,16 @@
 mod borrowed;
 mod command;
 mod git;
+mod new_tests;
+mod result_lines;
+mod rust_source;
 mod with_base;
 
 use clap::{ArgMatches, Command};
 
-pub use command::{HeldSignals, Ran, run_to_its_end};
+pub use command::{HeldSignals, Ran, Show, run_to_its_end};
 pub use git::POINTS_GIT_ELSEWHERE;
+pub use new_tests::{Added, NewTests, Reading, Why, new_tests, verdict};
 pub use with_base::{WithBase, with_base};
 
 struct Verb {
@@ -16,10 +20,16 @@ struct Verb {
     run: fn(&ArgMatches) -> anyhow::Result<u8>,
 }
 
-const VERBS: &[Verb] = &[Verb {
-    command: with_base::command,
-    run: with_base::run,
-}];
+const VERBS: &[Verb] = &[
+    Verb {
+        command: with_base::command,
+        run: with_base::run,
+    },
+    Verb {
+        command: new_tests::command,
+        run: new_tests::run,
+    },
+];
 
 pub fn command() -> Command {
     Command::new("proof")

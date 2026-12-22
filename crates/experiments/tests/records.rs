@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
 
-use experiments::{Closing, Design, Event, New, Outcome, Record, Records, Relation, State};
+use experiments::{
+    Closing, Design, Event, Matched, New, Outcome, Record, Records, Relation, State,
+};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
@@ -414,4 +416,137 @@ fn a_flag_changes_its_own_field_of_the_arms_and_keeps_the_rest() {
     assert_eq!(started.arms, expected.arms);
     assert_eq!(started.cases, expected.cases);
     assert_eq!(started.baseline, expected.baseline);
+}
+
+impl Checkout {
+    fn asks(&self, name: &str, question: &str) -> Record {
+        self.records
+            .create(&New {
+                name: name.to_owned(),
+                question: question.to_owned(),
+                goal: "#12".parse().unwrap(),
+            })
+            .unwrap()
+    }
+
+    fn finds(&self, words: &str) -> Vec<(String, Matched)> {
+        self.records
+            .find(words)
+            .unwrap()
+            .into_iter()
+            .map(|found| (found.record.id().to_string(), found.matched))
+            .collect()
+    }
+
+    fn finds_ids(&self, words: &str) -> Vec<String> {
+        self.finds(words).into_iter().map(|(id, _)| id).collect()
+    }
+}
+
+#[test]
+fn a_renamed_record_keeps_its_file_and_every_name_in_order_and_is_found_by_the_first() {
+    let checkout = Checkout::new();
+    let id = checkout.creates("First name").id();
+    checkout.records.rename(id, " Second name ").unwrap();
+    let renamed = checkout.records.rename(id, "Third").unwrap();
+    assert_eq!(renamed.title(), "Third (E-001)");
+    assert_eq!(renamed.former_names, ["First name", "Second name"]);
+    assert_eq!(checkout.records.all().unwrap(), [renamed]);
+    assert!(checkout.records.path(id).ends_with("E-001.toml"));
+    assert_eq!(
+        checkout.finds("first NAME"),
+        [(
+            String::from("E-001"),
+            Matched::FormerName(String::from("First name"))
+        )]
+    );
+}
+
+#[test]
+fn a_name_another_record_has_or_had_is_refused_to_a_new_and_to_a_renamed_one() {
+    let checkout = Checkout::new();
+    let first = checkout.creates("Old").id();
+    checkout.records.rename(first, "Current").unwrap();
+    let second = checkout.creates("Other").id();
+    let before = checkout.records.all().unwrap();
+    for (name, says) in [
+        ("oLD ", "Current (E-001) once had the name \"oLD\""),
+        ("current", "Current (E-001) has the name \"current\""),
+    ] {
+        let new = New {
+            name: name.to_owned(),
+            question: String::from("Does it help?"),
+            goal: "#12".parse().unwrap(),
+        };
+        for refused in [
+            checkout.records.create(&new).unwrap_err().to_string(),
+            checkout
+                .records
+                .rename(second, name)
+                .unwrap_err()
+                .to_string(),
+        ] {
+            for part in [says, "relate to it instead", "id = \"E-001\""] {
+                assert!(refused.contains(part), "{part}: {refused}");
+            }
+        }
+    }
+    assert_eq!(checkout.records.all().unwrap(), before);
+}
+
+#[test]
+fn a_record_may_take_back_its_own_name_but_not_a_blank_an_unchanged_or_a_split_one() {
+    let checkout = Checkout::new();
+    let id = checkout.creates("Old").id();
+    checkout.records.rename(id, "New").unwrap();
+    let back = checkout.records.rename(id, "Old").unwrap();
+    assert_eq!(back.former_names, ["Old", "New"]);
+    for (name, says) in [
+        (" ", "the name is blank"),
+        ("Old", "Old (E-001) already has that name"),
+        ("Made\nup", "give it on one line"),
+    ] {
+        let refused = checkout.records.rename(id, name).unwrap_err().to_string();
+        assert!(refused.contains(says), "{refused}");
+    }
+    let missing = checkout.records.rename("E-009".parse().unwrap(), "Any");
+    assert!(missing.unwrap_err().to_string().contains("E-009"));
+    assert_eq!(checkout.records.read(id).unwrap(), back);
+}
+
+#[test]
+fn one_word_finds_a_record_by_part_of_its_name_or_by_its_question_alone() {
+    let checkout = Checkout::new();
+    checkout.asks("issue wording test", "Does it help?");
+    checkout.asks("Made-up sign", "Is a reminder read?");
+    assert_eq!(checkout.finds_ids("wording"), ["E-001"]);
+    assert_eq!(checkout.finds_ids("WORD, rewritten"), ["E-001"]);
+    assert_eq!(
+        checkout.finds("reminder"),
+        [(
+            String::from("E-002"),
+            Matched::Question(String::from("Is a reminder read?"))
+        )]
+    );
+    assert_eq!(checkout.finds("nothing similar"), []);
+    assert_eq!(checkout.finds("he"), []);
+    assert_eq!(checkout.finds_ids("it"), ["E-001"]);
+    let blank = checkout.records.find(" ").unwrap_err().to_string();
+    assert!(blank.contains("the search is blank"), "{blank}");
+}
+
+#[test]
+fn the_best_match_is_a_whole_name_then_the_most_words_then_name_former_name_and_question() {
+    let checkout = Checkout::new();
+    checkout.asks("Alpha", "Does a sign help?");
+    let renamed = checkout.asks("Old sign", "Does beta help?").id();
+    checkout.records.rename(renamed, "Bravo").unwrap();
+    checkout.asks("A longer sign", "Does it help?");
+    checkout.asks("Sign", "Does it help?");
+    checkout.asks("Gamma", "Does a gamma sign beat beta?");
+    assert_eq!(
+        checkout.finds_ids("sign"),
+        ["E-004", "E-003", "E-002", "E-001", "E-005"]
+    );
+    assert_eq!(checkout.finds_ids("sign beta")[..2], ["E-005", "E-002"]);
 }

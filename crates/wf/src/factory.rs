@@ -13,8 +13,8 @@ use os::{Os, Systemd};
 use serde::Serialize;
 
 use crate::cli::{
-    DownArgs, FactoryCli, FactoryCommand, Global, LanderArgs, LaneArgs, McpArgs, ScheduleCommand,
-    StackLanderArgs, UpArgs,
+    DownArgs, FactoryCli, FactoryCommand, Global, GrantArgs, LanderArgs, LaneArgs, McpArgs,
+    ScheduleCommand, StackLanderArgs, UpArgs,
 };
 use crate::commands::open_store;
 use crate::hand::Hand;
@@ -68,6 +68,26 @@ fn resize(
     Ok(ExitCode::SUCCESS)
 }
 
+fn grant(
+    args: &GrantArgs,
+    acting: &Acting,
+    state_dir: &Path,
+    clock: &dyn Fn() -> Timestamp,
+    out: Output,
+) -> anyhow::Result<ExitCode> {
+    let now = clock();
+    let mut store = open_store(state_dir, now)?;
+    let mut runs = tracker::Runs::new(&mut store).acting(acting);
+    match (args.run, args.action, &args.note) {
+        (Some(run), Some(action), Some(note)) => {
+            let granted = runs.grant(tracker::RunId(run), action, note, now)?;
+            out.show(&crate::up::Granted(granted))?;
+        }
+        _ => out.show(&crate::up::GrantTable(runs.grants()?))?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 pub struct Factory {
     name: String,
     programs: Programs,
@@ -113,6 +133,7 @@ pub struct Factory {
     needs_github_sign_in: bool,
     stack_lander: Option<(lane::RunCheck, String)>,
     stack_lander_keeps: u64,
+    stack_lander_resolvers: Vec<lane::Resolver>,
 }
 
 impl Factory {
@@ -162,6 +183,7 @@ impl Factory {
             needs_github_sign_in: false,
             stack_lander: None,
             stack_lander_keeps: lane::DEFAULT_MOST_IGNORED_BYTES,
+            stack_lander_resolvers: Vec::new(),
         }
     }
 
@@ -454,6 +476,15 @@ impl Factory {
     pub fn stack_lander_keeps_at_most(mut self, ignored_bytes: u64) -> Factory {
         self.stack_lander_keeps = ignored_bytes;
         self
+    }
+
+    pub fn stack_lander_resolves_with(mut self, resolvers: Vec<lane::Resolver>) -> Factory {
+        self.stack_lander_resolvers = resolvers;
+        self
+    }
+
+    pub fn stack_lander_resolvers(&self) -> &[lane::Resolver] {
+        &self.stack_lander_resolvers
     }
 
     pub fn pull_requests(mut self, every: SignedDuration) -> Factory {
@@ -791,6 +822,11 @@ impl Factory {
             FactoryCommand::Resize { run, from, to, .. } => {
                 crate::run(&cli.global, "resize", |state_dir, clock, out| {
                     resize(*run, (*from, *to), &acting, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Grant(args) => {
+                crate::run(&cli.global, "grant", |state_dir, clock, out| {
+                    grant(args, &acting, state_dir, clock, out)
                 })
             }
             FactoryCommand::Down(args) => {
@@ -1403,13 +1439,19 @@ impl Factory {
                         scopes: scopes.clone(),
                     };
                     let settled = lane::work_one(&mut setup, &programs, &claim);
+                    let next = match &settled.settle {
+                        lane::Settle::Suspended { .. } => format!(
+                            "Its work tree is kept, and this session holds no unit now. Once what it waits on has ended, call take with unit {} to go on with it, unless a lane took it first.",
+                            settled.unit
+                        ),
+                        _ => String::from(
+                            "This session holds no unit now: call take with a unit to work another.",
+                        ),
+                    };
                     handover.set(lane::Handing::Ended {
                         unit: settled.unit,
                         attempt: settled.attempt,
-                        how: format!(
-                            "{}. This session holds no unit now: call take with a unit to work another.",
-                            SettledLine::from(&settled).human()
-                        ),
+                        how: format!("{}. {next}", SettledLine::from(&settled).human()),
                         heard: false,
                     });
                 }
@@ -1623,17 +1665,27 @@ impl Factory {
         )?;
         let state_dir = std::path::absolute(state_dir)?;
         let os = Systemd::new();
-        let mut lander =
-            lane::StackLander::new(self.gh.clone(), self.repo(root), &state_dir, gate_status)
-                .most(args.most)
-                .most_ignored_bytes(self.stack_lander_keeps)
-                .home(std::env::var_os("HOME").map(std::path::PathBuf::from));
+        let mut lander = self
+            .lander_of_stacks(root, &state_dir, gate_status)
+            .most(args.most);
         let ended_by = crate::job::ending_signals()?;
         let mut gate = crate::stack_lander::GateJobs {
             kept_by,
             ..self.gate_jobs(&mut store, &os, check, &state_dir, clock, &ended_by)
         };
         crate::stack_lander::land(&mut lander, &mut gate, args, out)
+    }
+
+    fn lander_of_stacks(
+        &self,
+        root: std::path::PathBuf,
+        state_dir: &Path,
+        gate_status: &str,
+    ) -> lane::StackLander {
+        lane::StackLander::new(self.gh.clone(), self.repo(root), state_dir, gate_status)
+            .most_ignored_bytes(self.stack_lander_keeps)
+            .resolve_with(self.stack_lander_resolvers.clone())
+            .home(std::env::var_os("HOME").map(std::path::PathBuf::from))
     }
 
     fn gate_jobs<'a>(
@@ -1749,6 +1801,18 @@ impl Factory {
             kinds.extend((0..*lanes).map(|_| kind.name().to_owned()));
         }
         let by_kind = !args.kind.is_empty();
+        let up = tracker::Up {
+            lanes: if by_kind {
+                Some(u32::try_from(kinds.len())?)
+            } else {
+                args.lanes
+            },
+            kinds: by_kind.then_some(kinds),
+            until,
+            only,
+            grace: args.grace,
+            stack_lander: args.stack_lander,
+        };
         let build = os::Build::running()?;
         let settings = self.settings_that_change(os, &state_dir, &args.change_setting)?;
         if let Some(refused) = settings.refused.as_ref().filter(|_| !args.dry_run) {
@@ -1762,12 +1826,22 @@ impl Factory {
                 ..in_flight
             })
         };
+        let refuse_ungranted = |in_flight: &crate::up::InFlight, at| -> anyhow::Result<()> {
+            if let Some(run) = &in_flight.run {
+                let needed = up.grants_needed(run, at)?;
+                tracker::grants_used(acting, run.id, &needed, &in_flight.grants)?;
+            }
+            Ok(())
+        };
         let looked_at = clock.now();
         let first = match look(settings.changes.clone()) {
             Ok(first) => {
                 let names_lanes = by_kind || args.lanes.is_some();
                 if first.run.is_none() && !names_lanes && !args.dry_run {
                     return Err(tracker::Error::FirstUpNeedsLanes.into());
+                }
+                if !args.dry_run {
+                    refuse_ungranted(&first, looked_at)?;
                 }
                 first
             }
@@ -1826,6 +1900,9 @@ impl Factory {
                 anyhow::bail!(refused);
             }
         }
+        if waited.is_some() {
+            refuse_ungranted(&in_flight, now)?;
+        }
         if in_flight.holds_up() > 0 && !args.hand_back {
             return Ok(Upped::HeldUp(in_flight.line(
                 build,
@@ -1842,18 +1919,6 @@ impl Factory {
         if store.migrated_on_open() {
             crate::up::warn_about_older_wf();
         }
-        let up = tracker::Up {
-            lanes: if by_kind {
-                Some(u32::try_from(kinds.len())?)
-            } else {
-                args.lanes
-            },
-            kinds: by_kind.then_some(kinds),
-            until,
-            only,
-            grace: args.grace,
-            stack_lander: args.stack_lander,
-        };
         let mut runs = tracker::Runs::new(&mut store).acting(acting);
         let opened = match waited {
             None => runs.up(&up, now),
@@ -1929,10 +1994,13 @@ impl Factory {
                 .with_context(|| {
                     format!("cannot read a copy of the state at {}", live.display())
                 })?;
-        let run = tracker::Runs::new(&mut store).open_run()?;
+        let runs = tracker::Runs::new(&mut store);
+        let run = runs.open_run()?;
+        let grants = runs.grants()?;
         if !always && run.as_ref().is_some_and(|run| run.on_build(build)) {
             return Ok(crate::up::InFlight {
                 run,
+                grants,
                 ..crate::up::InFlight::default()
             });
         }
@@ -1962,6 +2030,7 @@ impl Factory {
         Ok(crate::up::InFlight {
             run,
             units,
+            grants,
             ..crate::up::InFlight::default()
         })
     }
@@ -2258,6 +2327,17 @@ mod tests {
         words: &[&str],
         on_sleep: &dyn Fn(jiff::Timestamp),
     ) -> Result<String, String> {
+        let owner = tracker::Acting::default();
+        up_acting(factory, os, dir, (&owner, words), on_sleep)
+    }
+
+    fn up_acting(
+        factory: &Factory,
+        os: &Scripted,
+        dir: &Path,
+        (acting, words): (&tracker::Acting, &[&str]),
+        on_sleep: &dyn Fn(jiff::Timestamp),
+    ) -> Result<String, String> {
         let cli = FactoryCli::try_parse_from(["f", "up"].iter().chain(words)).unwrap();
         let FactoryCommand::Up(args) = cli.command else {
             panic!("up parses as up");
@@ -2266,7 +2346,7 @@ mod tests {
             os,
             (dir, Path::new("/bin/f")),
             &args,
-            &tracker::Acting::default(),
+            acting,
             &dir.join("state"),
             &Sleeps {
                 now: std::cell::Cell::new(jiff::Timestamp::UNIX_EPOCH),
@@ -2623,6 +2703,38 @@ mod tests {
     }
 
     #[test]
+    fn up_when_quiet_refuses_an_ungranted_change_before_it_waits_and_one_the_wait_made_ungranted() {
+        let at = |minutes: i64| jiff::Timestamp::from_second(minutes * 60).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let claim = holds_up_a_move(dir.path());
+        opens_a_run_on_an_earlier_build(dir.path(), tracker::StopTime::At(at(60)));
+        let factory = asks_no_worker().program("unit", works_in_a_tree);
+        let os = Scripted::new();
+        let overseer = tracker::Acting::new("overseer-1", "a quiet night").unwrap();
+        let up = |until: &str, on_sleep: &dyn Fn(jiff::Timestamp)| {
+            let words = ["--when-quiet", "8h", "--until", until];
+            up_acting(&factory, &os, dir.path(), (&overseer, &words), on_sleep).unwrap_err()
+        };
+        let refused = up("none", &|_| panic!("up waited before it refused"));
+        assert!(refused.contains("`grant 1 later-stop --note"), "{refused}");
+        assert_eq!(open_run(dir.path()).unwrap().until, Some(at(60)));
+
+        let refused = up("30m", &|now| {
+            on_the_runs(dir.path(), |runs| {
+                let earlier = tracker::Up {
+                    until: tracker::StopTime::At(at(10)),
+                    ..tracker::Up::default()
+                };
+                runs.up(&earlier, now).unwrap();
+            });
+            finish(dir.path(), &claim, now);
+        });
+        assert!(refused.contains("`grant 1 later-stop --note"), "{refused}");
+        assert_eq!(open_run(dir.path()).unwrap().until, Some(at(10)));
+        assert!(!dir.path().join("state/run").exists());
+    }
+
+    #[test]
     fn up_and_its_dry_run_name_a_sign_in_that_ends_before_the_run_stops_or_within_a_week() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
@@ -2698,6 +2810,15 @@ mod tests {
         assert!(!says_so(&lands_stacks(), &["--stack-lander"]));
         assert!(!says_so(&lands_stacks(), &["--lanes", "2"]));
         assert!(says_so(&lands_stacks(), &["--stack-lander=false"]));
+    }
+
+    #[test]
+    fn the_stack_lander_gets_the_resolvers_its_factory_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = lane::Resolver::new("list", ["list.txt"], |_, _| Ok(())).unwrap();
+        let factory = lands_stacks().stack_lander_resolves_with(vec![list.clone()]);
+        let lander = factory.lander_of_stacks(dir.path().to_path_buf(), dir.path(), "gate");
+        assert_eq!(lander.resolvers(), [list]);
     }
 
     #[test]

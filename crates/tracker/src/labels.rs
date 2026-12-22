@@ -61,6 +61,7 @@ impl Tracker<'_> {
             acting.name(),
             OwnerAction::Prioritize,
             acting.reason(),
+            &[],
             &Stood::Unit(&stood),
         );
         Ok(Unit { priority, ..before })
