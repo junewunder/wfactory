@@ -340,6 +340,12 @@ A unit that merges its own pull request must be gated again after every other la
 
 A failure goes back as a comment and a commit status, because the unit may live on another machine. The status names the comment, so only someone who can write to the repository can wake a session. Nothing goes back while the branch fails by itself.
 
+### A stack is pushed only over the tip it was built on
+
+A plain push refuses a branch that moved forward but takes one that moved back, so a commit the owner took off the branch during a gate came back with the stack. So the push names the tip it expects, and a move either way costs that gate.
+
+This does not cover a pull request whose own history holds the dropped commit. It still lands and brings the commit back, because its head and the tip look the same as when the commit is simply its own work. Telling them apart takes a record of what the branch once held. A unit's own landing needs the same, so that belongs in one rule for every way to land.
+
 ### The stack lander asks twice before it believes a lone failure
 
 About one gate in fourteen of a live run failed on a flaky test. A lone pull request that flakes would spend a fix session on good work, or never land the change that mends a broken branch, so its first failure is not believed. The second gate costs one gate for each that is really broken. On a broken branch it waits for the next round, since one that mends the branch may land first. A failure of the branch by itself holds for one round only: kept longer, one flake would stop a running lander. While the branch is really broken and finished work waits, that costs one gate a round.
@@ -393,3 +399,7 @@ A lane claims a requeued unit within seconds whether or not the fault has passed
 ### A session's server may run an older build than the checkout
 
 A client waits about 30 seconds for its MCP server, and building the factory after a merge takes longer, so most sessions got no tools. A server a few commits behind can do nearly everything the current one can, and it says in its instructions that its code differs, so the session can judge. The checkout's own release build comes first, however old, so that building it is always the way to current tools: cargo leaves the file time of an up-to-date build alone, so picking the newest file would pass it over. A build older than the state's schema cannot open it, so the launcher tries each before it starts one.
+
+### News up to a time reads the same queries over the store as it stood
+
+`news --upto` lays views under the names of the tables, each with what was there at that time as far as the store can tell. The queries of `news` then run unchanged. Passing the time into each query instead would give two sets of conditions to keep alike, and a query added later would read the present unnoticed. A need and a draft pull request that failed to close keep no time, and a probe keeps only its latest check. The first two are read as they are now, less what cannot have been there yet, and an earlier check is lost, so the reading names what may be wrong.

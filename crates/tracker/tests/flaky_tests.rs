@@ -6,7 +6,9 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use serde_json::json;
 use store::Store;
-use tracker::{Cursor, NewsItem, NewsKind, TOLD_AGAIN_AFTER, Tier, Tracker, UnitId, news};
+use tracker::{
+    Cursor, NewsItem, NewsKind, TOLD_AGAIN_AFTER, Tier, Tracker, UnitId, news, news_up_to,
+};
 use uuid::Uuid;
 
 const GATE: [&str; 3] = ["cargo", "xtask", "check"];
@@ -77,6 +79,15 @@ impl Gates {
             .collect();
         (flaky, told.cursor)
     }
+
+    fn told_up_to(&self, upto: SignedDuration, now: SignedDuration) -> Vec<NewsItem> {
+        news_up_to(&self.store, Cursor::START, at(upto), at(now), "")
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|item| item.kind == NewsKind::FlakyTest)
+            .collect()
+    }
 }
 
 #[test]
@@ -89,6 +100,7 @@ fn a_name_is_told_once_a_day_and_every_time_it_came_up_is_counted() {
         .map(|item| (item.test.as_deref(), item.unit, item.job))
         .collect();
     let unit = Some(gates.unit);
+    let first_told = told.clone();
     assert_eq!(
         seen,
         [
@@ -106,6 +118,11 @@ fn a_name_is_told_once_a_day_and_every_time_it_came_up_is_counted() {
     assert_eq!(told.len(), 1, "a day after the item, not after the second");
     assert_eq!(told[0].job, Some(last));
     assert_eq!(gates.told(Cursor::START, hours(30)).0.len(), 3);
+    assert_eq!(
+        gates.told_up_to(hours(2), hours(30)),
+        first_told,
+        "a name that came up again later is in the news as of before then"
+    );
 
     let listed: Vec<_> = Tracker::new(&mut gates.store)
         .flaky_tests()

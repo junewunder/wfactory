@@ -72,8 +72,8 @@ pub use serde_json::{Value, json};
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
     Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, Ensured, FACTORY_ACTOR, FlakyTest,
-    LabelFilter, LatestCheck, NewUnit, On, Outside, Parent, PayloadMisfit, QuestionId,
-    QuestionOption, QuestionRef, QueueHeld, Reply, Tracker, Transition, Unit, UnitId,
+    LabelFilter, LatestCheck, NewUnit, NoVerdictRun, On, Outside, Parent, PayloadMisfit,
+    QuestionId, QuestionOption, QuestionRef, QueueHeld, Reply, Tracker, Transition, Unit, UnitId,
 };
 pub use tracker::{EndedAttempt, Tried};
 pub use tracker::{NewsKind, Tier};

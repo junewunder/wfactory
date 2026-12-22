@@ -271,6 +271,39 @@ fn a_branch_that_moves_while_the_gate_runs_is_not_pushed_until_a_gated_commit_ho
 }
 
 #[test]
+fn a_commit_taken_off_the_branch_while_the_gate_runs_is_not_put_back() {
+    let stacks = Stacks::new();
+    let kept = stacks.tip();
+    support::push_elsewhere(&stacks.harness.origin, "dropped.txt", "text");
+    let dropped = stacks.tip();
+    stacks.finishes("one.txt");
+    stacks.finishes("two.txt");
+    let mut lander = stacks.lander();
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            assert!(asked.tree.join("dropped.txt").exists());
+            support::git(
+                &stacks.harness.origin,
+                &["update-ref", "refs/heads/main", &kept, &dropped],
+            );
+            Ok::<_, lane::Error>(stacks.gate(asked))
+        })
+        .unwrap();
+    assert_eq!(stacks.tip(), kept, "{round:?}");
+    assert!(round.started_over && round.look_again_now(), "{round:?}");
+    assert!(round.landed.is_empty(), "{round:?}");
+    stacks.assert_left(1);
+    stacks.assert_left(2);
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed[0].pull_requests, [1, 2], "{round:?}");
+    stacks.assert_merged(1);
+    stacks.assert_merged(2);
+    assert_eq!(stacks.gated.borrow().last(), Some(&stacks.tip()));
+    let landed = support::git(&stacks.harness.origin, &["rev-list", "main"]);
+    assert!(landed.contains(&kept) && !landed.contains(&dropped));
+}
+
+#[test]
 fn a_pull_request_that_changes_while_the_gate_runs_is_not_landed_as_it_was() {
     for change in ["push", "draft"] {
         let stacks = Stacks::new();
