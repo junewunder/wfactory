@@ -1,4 +1,10 @@
 mod assignment;
+pub mod readiness;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no program asks for a reading or grades one yet")
+)]
+mod reading;
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "no program files the pieces of a split yet")

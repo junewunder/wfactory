@@ -43,6 +43,19 @@ impl Hand<'_> {
         crate::checks::checks_at(self.store, &root, rev)
     }
 
+    pub fn run_copy(&mut self) -> crate::RunCopy {
+        crate::RunCopy::of_open_run(self.store, self.state_dir)
+    }
+
+    pub fn run_holds(&self, copy: &crate::RunCopy, rev: &str) -> crate::Holds {
+        match self.root() {
+            Ok(root) => copy.holds(root, rev),
+            Err(error) => crate::Holds::CannotTell {
+                why: error.to_string(),
+            },
+        }
+    }
+
     pub fn failed_at(
         &mut self,
         rev: &str,

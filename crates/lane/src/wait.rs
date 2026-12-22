@@ -367,11 +367,11 @@ impl Cx<'_> {
             }
             if past_limit && !asked && job.state != State::Stopping {
                 let note = past_its_limit(time_limit);
-                Jobs::new(self.store, self.os)
-                    .stop_past_limit(id, LANE_ACTOR, &note, time_limit, now)
-                    .map_err(Error::from)?;
                 asked = true;
-                timed_out = true;
+                timed_out = Jobs::new(self.store, self.os)
+                    .stop_past_limit(id, LANE_ACTOR, &note, time_limit, now)
+                    .map_err(Error::from)?
+                    .asked;
             }
             if let Some(watch) = session {
                 hearing.listen(watch.worker, &job.spec.output, self.clock, watch.resumed);
@@ -423,11 +423,11 @@ impl Cx<'_> {
                     && watch.worker.follows_tool_calls()
                     && hearing.silent_for(self.clock, watch.silent_after)
                 {
-                    Jobs::new(self.store, self.os)
-                        .stop(id, LANE_ACTOR, &silent_for(watch.silent_after), now)
-                        .map_err(Error::from)?;
                     asked = true;
-                    silent = true;
+                    silent = Jobs::new(self.store, self.os)
+                        .stop(id, LANE_ACTOR, &silent_for(watch.silent_after), now)
+                        .map_err(Error::from)?
+                        .asked;
                 }
             }
             if let Err(stop) = self.keep_lease(now) {

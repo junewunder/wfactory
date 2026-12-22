@@ -84,12 +84,11 @@ pub fn reads_only(args: &[OsString]) -> bool {
 }
 
 pub fn version_on_path(program: &str) -> Option<Ran> {
-    run_within(
-        Path::new(program),
-        &["--version".into()],
-        Duration::from_secs(2),
-    )
-    .ok()
+    version_of(Path::new(program), Duration::from_secs(2)).ok()
+}
+
+pub fn version_of(program: &Path, limit: Duration) -> Result<Ran, RunError> {
+    run_within(program, &["--version".into()], limit)
 }
 
 fn run_within(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {
