@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::session::{SessionEnv, SessionStart, ToolCall, Transcript, Worker, shell_join};
+use crate::session::{
+    SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice, shell_join,
+};
 use crate::tools::{TOOLS_SERVER, all_served_tools};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 
@@ -56,6 +58,14 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            PermissionMode::AcceptEdits => "accept_edits",
+            PermissionMode::Auto => "auto",
+            PermissionMode::ReadOnly => "read_only",
+        }
+    }
+
     pub fn flag(self) -> &'static str {
         match self {
             PermissionMode::AcceptEdits => "acceptEdits",
@@ -111,6 +121,14 @@ impl ClaudeCode {
         self
     }
 
+    fn model_for<'a>(&'a self, choice: &'a WorkerChoice) -> &'a str {
+        choice.model.as_deref().unwrap_or(&self.model)
+    }
+
+    fn mode_for(&self, choice: &WorkerChoice) -> PermissionMode {
+        choice.permission_mode.unwrap_or(self.permission_mode)
+    }
+
     pub fn transcript(&self, id: &str, workspace: &Path) -> Option<PathBuf> {
         self.projects_dir.as_ref().map(|dir| {
             dir.join(project_dir_name(workspace))
@@ -139,9 +157,15 @@ impl Worker for ClaudeCode {
     fn provider(&self) -> &str {
         "claude"
     }
+    fn asked_model<'a>(&'a self, choice: &'a WorkerChoice) -> Option<&'a str> {
+        Some(self.model_for(choice))
+    }
+    fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
+        Some(self.mode_for(choice))
+    }
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
-        let model = env.choice.model.as_deref().unwrap_or(&self.model);
-        let mode = env.choice.permission_mode.unwrap_or(self.permission_mode);
+        let model = self.model_for(&env.choice);
+        let mode = self.mode_for(&env.choice);
         let read_only = mode == PermissionMode::ReadOnly;
         let mut argv: Vec<String> = [
             "claude",
@@ -403,6 +427,12 @@ pub fn parse_stream_json(text: &str) -> Transcript {
         {
             transcript.native_id = Some(id.to_owned());
         }
+        if value["type"] == "system"
+            && value["subtype"] == "init"
+            && let Some(model) = value["model"].as_str()
+        {
+            transcript.reported_model = Some(model.to_owned());
+        }
         transcript.rate_limits.update(rate_limits_of(&value));
         if let Some(words) = limit_ended_by(&value) {
             transcript.limit_ended = Some(words);
@@ -491,6 +521,10 @@ mod tests {
     #[test]
     fn a_real_session_reads_as_its_cost_turns_duration_and_tool_calls() {
         let transcript = parse_stream_json(ECHO_HI);
+        assert_eq!(
+            transcript.reported_model.as_deref(),
+            Some("claude-haiku-5-5")
+        );
         assert_eq!(transcript.cost_micro_usd, Some(7553));
         assert_eq!(transcript.turns, Some(2));
         assert_eq!(transcript.duration_ms, Some(2528));

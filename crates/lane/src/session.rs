@@ -451,6 +451,7 @@ pub struct ToolCall {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Transcript {
     pub native_id: Option<String>,
+    pub reported_model: Option<String>,
     pub input_tokens: Option<u64>,
     pub cached_input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -491,6 +492,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
         name: "session.ended",
         provider = transcript.provider,
         worker = transcript.worker.as_deref().unwrap_or("default"),
+        reported_model = transcript.reported_model,
         unit = ended.unit.0,
         attempt = ended.attempt,
         effect = ended.effect,
@@ -538,6 +540,12 @@ pub trait Worker {
     }
     fn provider(&self) -> &str {
         std::any::type_name::<Self>()
+    }
+    fn asked_model<'a>(&'a self, _choice: &'a WorkerChoice) -> Option<&'a str> {
+        None
+    }
+    fn asked_permission_mode(&self, _choice: &WorkerChoice) -> Option<PermissionMode> {
+        None
     }
 
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
@@ -887,8 +895,8 @@ impl<'a> Cx<'a> {
         let found = self.found_by_tag(in_flight.seq)?;
         let pinned = self.pinned_start(dir, ask, in_flight.effect, found.is_some())?;
         let resumed = found.is_some();
-        let job = match found {
-            Some(job) => job,
+        let (job, prompt_bytes) = match found {
+            Some(job) => (job, None),
             None => {
                 let tools_command = self
                     .settings
@@ -926,7 +934,7 @@ impl<'a> Cx<'a> {
                         shell_join(&self.settings.submit_command),
                     ),
                 ]);
-                self.launch_within(
+                let job = self.launch_within(
                     in_flight.seq,
                     Launch {
                         sandbox: None,
@@ -940,16 +948,22 @@ impl<'a> Cx<'a> {
                     None,
                     None,
                     worker.plan(),
-                )?
+                )?;
+                (job, Some(prompt.len()))
             }
         };
         tracing::info!(
-            name = "worker.selected",
+            name: "worker.selected",
             unit = self.unit.id.0,
             attempt = self.attempt,
             job = job.id.0,
             worker = ask.choice.name.as_deref().unwrap_or("default"),
             provider = worker.provider(),
+            model = worker.asked_model(&ask.choice),
+            permission_mode = worker
+                .asked_permission_mode(&ask.choice)
+                .map(PermissionMode::name),
+            prompt_bytes,
             "worker.selected"
         );
         let waited = self.wait(

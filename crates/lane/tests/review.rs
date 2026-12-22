@@ -612,6 +612,74 @@ fn a_session_stopped_before_its_result_line_logs_no_token_fields() {
     }
 }
 
+const INIT: &str = r#"{"type":"system","subtype":"init","session_id":"s","model":"claude-haiku-5-5"}
+"#;
+
+#[test]
+fn a_session_and_its_review_log_the_model_asked_for_and_the_model_that_answered() {
+    let choices = [
+        WorkerChoice::default(),
+        WorkerChoice::model("haiku"),
+        WorkerChoice::named("editor"),
+        WorkerChoice {
+            name: Some("editor".into()),
+            ..WorkerChoice::model("other")
+        },
+    ];
+    for choice in choices {
+        let harness = Harness::new();
+        let claim = harness.claim("fix the greeting");
+        harness.plan(SessionPlan {
+            output: Some(INIT.to_owned()),
+            ..SessionPlan::done("hello, world")
+        });
+        harness.plan(SessionPlan {
+            output: Some(INIT.to_owned()),
+            ..SessionPlan::says(Submitted::Pass, "right")
+        });
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        register_codex(&harness, &mut setup);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let (_, capture) = captured(|| {
+            let workspace = cx.workspace().unwrap();
+            let mut request = ask("fix it, naïvely");
+            request.worker = Some(choice.clone());
+            let Said::Done { candidate, .. } = cx.session(&workspace, &request).unwrap() else {
+                panic!("not done");
+            };
+            let mut review = review_ask();
+            review.worker = Some(choice.clone());
+            cx.review(&workspace, &candidate, &review).unwrap()
+        });
+        let selected = capture.named("worker.selected");
+        let starts = harness.os.starts();
+        assert_eq!((selected.len(), starts.len()), (2, 2), "{choice:?}");
+        for (event, spec) in selected.iter().zip(&starts) {
+            assert_eq!(
+                Some(event["model"].as_str()),
+                arg_after(spec, "--model"),
+                "{choice:?}"
+            );
+            assert_eq!(event["prompt_bytes"], prompt_of(spec).len().to_string());
+            if let Some(asked) = &choice.model {
+                assert_eq!(&event["model"], asked);
+            }
+        }
+        assert_eq!(selected[0]["permission_mode"], "accept_edits");
+        assert_eq!(selected[1]["permission_mode"], "read_only");
+        for name in ["session.ended", "review.ended"] {
+            let ended = capture.named(name);
+            assert_eq!(ended.len(), 1, "{name}");
+            assert_eq!(
+                ended[0].get("reported_model").map(String::as_str),
+                choice.name.is_none().then_some("claude-haiku-5-5"),
+                "{name} of {choice:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_named_codex_review_cannot_write_or_resume_and_a_missing_worker_never_launches() {
     let h = Harness::new();
