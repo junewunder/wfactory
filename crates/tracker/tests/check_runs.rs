@@ -111,8 +111,32 @@ impl Runs {
             .latest_checks(at)
             .unwrap()
             .into_iter()
-            .map(|one| (one.check, one.verdict, one.commit, one.commits_back))
+            .map(|one| {
+                (
+                    one.check,
+                    one.verdict.unwrap(),
+                    one.commit,
+                    one.commits_back,
+                )
+            })
             .collect()
+    }
+
+    fn no_verdict_since(&mut self, newest_first: &[CommitTree<'_>]) -> Option<(String, u32, i64)> {
+        let listed = Tracker::new(&mut self.store)
+            .latest_checks(newest_first.iter().copied())
+            .unwrap();
+        let [only] = listed.as_slice() else {
+            panic!("one check is listed: {listed:?}");
+        };
+        assert!(only.verdict.is_some(), "{only:?}");
+        only.no_verdict_since.as_ref().map(|run| {
+            (
+                run.commit.clone(),
+                run.commits_back,
+                run.at.as_millisecond(),
+            )
+        })
     }
 
     fn at_merge(&mut self, command_name: &str) -> Option<CheckVerdict> {
@@ -136,7 +160,14 @@ impl Runs {
             .latest_checks([MERGE, base])
             .unwrap()
             .into_iter()
-            .map(|one| (one.verdict, one.commit, one.holds_at, one.commits_back))
+            .map(|one| {
+                (
+                    one.verdict.unwrap(),
+                    one.commit,
+                    one.holds_at,
+                    one.commits_back,
+                )
+            })
             .collect()
     }
 }
@@ -359,4 +390,97 @@ fn a_check_of_what_changed_does_not_count_by_its_tree_since_it_depends_on_the_ba
         10,
     );
     assert!(runs.listed_at_merge().is_empty());
+}
+
+const HISTORY: [CommitTree<'_>; 3] = [
+    CommitTree {
+        commit: "c3",
+        tree: "t-c3",
+    },
+    CommitTree {
+        commit: "c2",
+        tree: "t-c2",
+    },
+    CommitTree {
+        commit: "c1",
+        tree: "t-c1",
+    },
+];
+
+#[test]
+fn only_the_newest_run_with_no_verdict_since_the_verdict_shown_is_named() {
+    let mut runs = Runs::new();
+    runs.ran("tests", "c1", "no_verdict", 5);
+    runs.ran("tests", "c2", "no_verdict", 6);
+    runs.ran("tests", "c2", "pass", 10);
+    assert_eq!(runs.no_verdict_since(&HISTORY), None);
+    runs.ran("tests", "c1", "no_verdict", 15);
+    assert_eq!(
+        runs.no_verdict_since(&HISTORY),
+        None,
+        "a run on an older commit than the verdict says nothing newer"
+    );
+    runs.ran("tests", "c2", "no_verdict", 20);
+    assert_eq!(
+        runs.no_verdict_since(&HISTORY),
+        Some((String::from("c2"), 1, 20))
+    );
+    runs.ran("tests", "c3", "no_verdict", 30);
+    runs.ran("tests", "c3", "no_verdict", 40);
+    assert_eq!(
+        runs.no_verdict_since(&HISTORY),
+        Some((String::from("c3"), 0, 40))
+    );
+    runs.ran("tests", "c3", "fail", 50);
+    assert_eq!(runs.no_verdict_since(&HISTORY), None);
+}
+
+#[test]
+fn a_check_with_only_runs_without_a_verdict_does_not_hide_an_older_verdict_of_another() {
+    let mut runs = Runs::new();
+    runs.ran("lint", "c3", "no_verdict", 10);
+    runs.ran("tests", "c1", "pass", 5);
+    let listed: Vec<_> = Tracker::new(&mut runs.store)
+        .latest_checks(HISTORY)
+        .unwrap()
+        .into_iter()
+        .map(|one| (one.check, one.verdict, one.commits_back))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (String::from("lint"), None, 0),
+            (String::from("tests"), Some(CheckVerdict::Pass), 2),
+        ]
+    );
+}
+
+#[test]
+fn a_run_with_no_verdict_counts_by_its_tree_only_for_the_command_the_check_last_ran() {
+    let mut runs = Runs::new();
+    let base = CommitTree {
+        commit: "base",
+        tree: "older files",
+    };
+    let on_base = Ran {
+        commit: "base",
+        tree: "older files",
+        ..SUITE
+    };
+    runs.ran_on(&on_base);
+    runs.ran_on(&Ran {
+        verdict: "no_verdict",
+        ended_at: 20,
+        ..SUITE
+    });
+    assert_eq!(
+        runs.no_verdict_since(&[MERGE, base]),
+        Some((String::from("head"), 0, 20))
+    );
+    runs.ran_on(&Ran {
+        command: "two",
+        ended_at: 30,
+        ..on_base
+    });
+    assert_eq!(runs.no_verdict_since(&[MERGE, base]), None);
 }
