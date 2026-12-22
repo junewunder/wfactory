@@ -5,6 +5,7 @@ use wf::{Outcome, json};
 
 use super::support::{self, exited};
 use super::{Factory, GATE, passes, wrote};
+use crate::intake::marked;
 use crate::tell_owner::tests::call;
 use crate::tell_owner::{HEADING, NOTHING_RECORDED};
 
@@ -36,9 +37,9 @@ fn the_last_thing_told_stands_directly_below_the_report_and_no_commit_holds_it()
     );
     let body = factory.body();
     assert!(
-        body.starts_with(&format!(
+        body.starts_with(&marked(&format!(
             "wrote hello, world\n\n{HEADING}\n\n    greet --loud\n\nShows: It greets.\n\nScope: as asked\n\n---"
-        )),
+        ), UnitId(1))),
         "{body}"
     );
 }
@@ -51,8 +52,9 @@ fn a_session_that_told_nothing_costs_no_round_and_the_body_says_so() {
     assert_eq!(factory.asked().len(), 2);
     let body = factory.body();
     assert!(
-        body.starts_with(&format!(
-            "wrote hello, world\n\n{HEADING}\n\n{NOTHING_RECORDED}\n\n---"
+        body.starts_with(&marked(
+            &format!("wrote hello, world\n\n{HEADING}\n\n{NOTHING_RECORDED}\n\n---"),
+            UnitId(1)
         )),
         "{body}"
     );
