@@ -36,6 +36,10 @@ The plan is what a rerun can repeat, so it must not change with a dependency: a 
 
 Otherwise a rerun could inject them in another order. The units they strike rise along the plan, since lanes take units about in that order and a fault waiting on a late unit would let the earlier ones pass. A fault can still miss its moment, and the run then says it was never injected. A scripted worker waits until the rig has looked at the store twice since the worker started: without that, a worker that takes milliseconds could finish between two looks.
 
+### A soak judges its units only by what stood for the whole settle time
+
+The keeper looks for a killed lane every 2 seconds, and the lane then needs a look or two of its own. Judged the moment its bound passes, a run in recovery would read as a loss. So the check looks many times over 10 seconds, and an idle lane, a lapsed claim with its holder gone or a commit on no branch counts only if every look saw it. A lease lasts 30 minutes, too long to wait out, so a claim whose lease still runs is listed as still moving. The check reads the store itself, since `toy status` records jobs it finds ended and would change what is judged.
+
 ### A soak proves a landing from its own attempt's checks after the last rebase
 
 The branch can move until the last rebase, so an earlier pass may be on a commit that never landed. For a lander's candidate, each landing check it was handed off with must have passed there; with none, each gate check. A lane landing its own work leaves no list, so its checks after the rebase count, or the gate's when it ran none. The push step says where a landing begins, so a stray commit beneath it is not taken for the unit's. A push cut off before it was recorded is no breach while its attempt can still record it. A scope's checks are not in the store, so a soak refuses to judge its landings.
@@ -98,6 +102,10 @@ A negative or abandoned experiment teaches as much as one that worked, and is th
 
 A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
 
+### A trial is one attempt, and only the work can fail it
+
+A second attempt starts from what the first left and what ended it, so it is no longer the arm on the case. So a unit handed back ends its trial, and a usage limit is not waited out. A session that was lost, silent or stopped by a limit says nothing about the arm, and counting it as a fail would charge the arm for the machine's bad day; giving up, by the worker or by running out of rounds, is the arm's own doing. What an experiment would refuse at the end is refused before the first session, because by then the sessions are spent.
+
 ### An experiment's trials run in rounds, in an order drawn from its id
 
 Usage windows and the machine's load drift during a run, so the two arms of a case run back to back and a coin per pair says which goes first. Every case runs once before any is repeated, so an experiment its stop rule ends early has still tried its cases about equally often. Each draw is a hash of the seed, the repeat and the case, not a step of a generator: a program that replays gets the same order from any build, and raising the repeats or adding a case leaves the other pairs in the order they had.
@@ -109,6 +117,10 @@ Usage windows and the machine's load drift during a run, so the two arms of a ca
 ### The log keeps what each session called, and a report ranks what recurs
 
 Across 252 Rust threads, 222 both searched for declarations and read line ranges. That tells us how agents explore unfamiliar code. It gives us no reason to expect a wrapper around grep to help. An issue discussion and the memory other builds need are different. The factory knows the assignment and shares a scheduler across sessions, so it can spare agents those lookups. We rank by distinct sessions first because a loop in one session can dominate raw call counts. Judge a change by the work the next session can skip.
+
+### Mining declares what it reads, and a test reads what the writers do
+
+A renamed event or a dropped field makes a count zero, and a zero reads as a detour that went away. Fixtures keep passing, since they write what the reader expects. So the test calls a writer that is public and reads the source of one that is private: making those functions public, or sharing names as constants, would shape the harness for a report that only watches it.
 
 ### A typed message is told from an injected one by what Claude Code marks
 
@@ -425,6 +437,10 @@ The markers show the other side's lines but not their purpose, and a wrong guess
 ### A fix is reviewed before it is pushed, and a refused one stays in the tree
 
 The owner chose a review of every fix. After the push would be too late: GitHub's checks could pass there and what the reviewer refused would land. A commit status posted before the review would call a refused commit passed, so such a check has a place of its own after it. The next session corrects the refused fix instead of starting from the pushed head, since the findings are about that fix and a conflict would otherwise be resolved again. The cost: the refused commit stays in the branch's history, as a refused first candidate does. The reviewer is chosen once per landing, so a fix's review can wait for a held plan.
+
+### A later review starts from git's own merge of the reviewed commit
+
+A diff between the two reviewed commits shows everything the base branch brought in. `git show --remerge-diff` avoids that but covers one merge commit: a fix committed after it, or commits someone else pushed that merged cleanly, would go unseen. So git merges the reviewed commit with the base again, conflict markers and all, and the diff runs from that tree to the new commit. The one diff holds every fix and resolution since, and nothing the base did alone. A resolution that keeps what git left, such as a file the base deleted, has no lines in it, so git's conflict notices are shown too.
 
 ### Finished pull requests land as one stack
 

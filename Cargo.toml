@@ -34,6 +34,7 @@ logdb = { path = "crates/logdb" }
 machines = { path = "crates/machines" }
 mining = { path = "crates/mining" }
 os = { path = "crates/os" }
+proc-macro2 = "1.0.107"
 proof = { path = "crates/proof" }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 ra-ap-rustc_lexer = "0.189.0"

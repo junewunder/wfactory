@@ -526,3 +526,39 @@ fn a_copy_read_from_a_live_store_holds_its_rows_and_refuses_every_change() {
         1
     );
 }
+
+#[test]
+fn a_store_opened_to_read_follows_the_live_one_and_refuses_every_change() {
+    let live = Db::new();
+    let writer = Store::open(&live.path, id(1)).unwrap();
+    let mut read = Store::open_to_read(&live.path).unwrap();
+    assert_eq!(read.id(), id(1));
+    assert_eq!(read.state_dir(), writer.state_dir());
+    writer
+        .sql()
+        .unwrap()
+        .execute("INSERT INTO meta (key, value) VALUES ('seen', 'later')", [])
+        .unwrap();
+    let seen: String = read
+        .sql()
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = 'seen'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(seen, "later");
+    assert!(
+        read.sql()
+            .unwrap()
+            .execute("DELETE FROM meta WHERE key = 'seen'", [])
+            .is_err()
+    );
+    let change = read.change().unwrap();
+    assert!(change.sql().execute("DELETE FROM meta", []).is_err());
+    drop(change);
+    live.move_to(MOVED.found);
+    assert!(matches!(
+        Store::open_to_read(&live.path),
+        Err(Error::Moved(moved)) if moved == MOVED
+    ));
+}
