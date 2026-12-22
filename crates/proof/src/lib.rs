@@ -7,6 +7,8 @@ mod with_base;
 
 use clap::{ArgMatches, Command};
 
+pub use command::{HeldSignals, Ran, run_to_its_end};
+pub use git::POINTS_GIT_ELSEWHERE;
 pub use with_base::{WithBase, with_base};
 
 struct Verb {

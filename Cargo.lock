@@ -131,8 +131,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "jiff",
+ "jobs",
  "lane",
  "os",
+ "proof",
  "rusqlite",
  "serde",
  "serde_json",
@@ -752,6 +754,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "os",
  "rustix",
  "signal-hook",
  "tempfile",
