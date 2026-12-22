@@ -88,6 +88,10 @@ After a laptop's sleep was read as a dead lane: a claim was judged by its lease,
 
 wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--units`, four mechanisms for one question: which units may this lane take. A lane's `--only` and `--not` answer it from a unit's labels, for claiming and resuming alike. A lane that finds only other labels queued says so, rather than reporting an empty queue, so its owner sees work waiting for a lane that does not run. A lane restarted with labels that no longer take a claim it holds hands it back before tidying: kept, it would stay claimed while the lane lives, since a live lane's claim never expires. A changed lane is not a failed attempt, so the unit is queued even on its last one.
 
+### A factory's hold on an issue is asked again at each listing, never stored as a need
+
+A need row outlives the reason it was written for: something must notice that the reason is gone and remove it. The hook's answer is the whole state of its holds, so an issue is free at the first listing where the hook no longer names it. A hook that fails holds nothing. Its reasons only choose a better moment to start, so an error in it may cost a badly timed attempt but must not idle every lane. Blockers are GitHub's and still hold when it fails.
+
 ### The harness never deletes work it has not committed
 
 In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the last one ended. The cost: the landed history keeps those commits.

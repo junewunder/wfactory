@@ -145,6 +145,16 @@ impl SessionPlan {
         }
     }
 
+    pub fn commits_nothing() -> SessionPlan {
+        let commit = ["commit", "-q", "--allow-empty", "-m", "nothing changed"];
+        SessionPlan {
+            git_first: vec![commit.map(String::from).to_vec()],
+            submits: vec![(Submitted::Done, String::from("changed nothing"))],
+            then: vec![exited(0)],
+            ..SessionPlan::default()
+        }
+    }
+
     pub fn says(outcome: Submitted, report: &str) -> SessionPlan {
         SessionPlan {
             greeting: None,

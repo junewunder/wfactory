@@ -132,6 +132,7 @@ const QUEUE: IssueQueue = IssueQueue {
             .ok_or_else(|| "Set origin to this checkout's GitHub SSH or HTTPS URL".to_owned())
     },
     prerequisites: None,
+    holds: None,
 };
 
 fn post_status(repo: &str) -> RunCheck {

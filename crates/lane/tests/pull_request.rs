@@ -2263,6 +2263,101 @@ fn a_change_lands_past_a_check_that_fails_at_the_base_with_the_same_failures_and
 }
 
 #[test]
+fn a_gate_that_fails_on_a_merge_of_a_checked_head_runs_nothing_at_that_merge() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    suite_fails_the_tests_named_in_failing(&harness);
+    add(&harness, "red-base");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let head = gh.head();
+    gh.checks_on_head(1, PASSED_TEST);
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    let merge = gh.merge_commit(1);
+    let tree = |commit: &str| {
+        support::git(
+            &harness.origin,
+            &["rev-parse", &format!("{commit}^{{tree}}")],
+        )
+    };
+    assert_ne!(merge, head);
+    assert_eq!(tree(&merge), tree(&head));
+    add(&harness, "red-base");
+    harness.plan(SessionPlan::writes(FAILING, "new_break\n"));
+    let settled = lane.work(Mode::Once);
+    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(why, "exit 101");
+    assert_eq!(
+        suite_runs_at(&harness, &merge),
+        0,
+        "the suite passed on these files at {head}"
+    );
+}
+
+fn suite_fails_on_the_work_only(harness: &Harness) {
+    let base = harness.state_dir.join(lane::BASE_DIR);
+    harness.check_does(SUITE, move |spec| {
+        let (output, exit) = if spec.dir.starts_with(&base) {
+            ("running tests\n", 0)
+        } else {
+            ("test flaky ... FAILED\n", 101)
+        };
+        std::fs::write(&spec.output, output).unwrap();
+        vec![support::exited(exit)]
+    });
+}
+
+fn an_empty_change_fails_the_suite(harness: &Harness, lane: &Lane<'_>) {
+    suite_fails_on_the_work_only(harness);
+    add(harness, "red-base");
+    harness.plan(SessionPlan::commits_nothing());
+    let settled = lane.work(Mode::Once);
+    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
+        panic!("its own failure is not the base's: {settled:?}");
+    };
+    assert_eq!(why, "exit 101");
+    let broken = tracker::broken_branch(harness.store().sql().unwrap()).unwrap();
+    assert!(broken.is_empty(), "{broken:?}");
+}
+
+#[test]
+fn an_empty_change_that_fails_a_check_its_base_passed_fails_the_gate() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    suite_fails_the_tests_named_in_failing(&harness);
+    add(&harness, "red-base");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    gh.checks_on_head(1, PASSED_TEST);
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    an_empty_change_fails_the_suite(&harness, &lane);
+    assert_eq!(suite_runs_at(&harness, &gh.merge_commit(1)), 0);
+}
+
+#[test]
+fn an_empty_change_that_fails_a_check_never_run_at_its_base_is_judged_by_a_run_there() {
+    let harness = Harness::new();
+    support::push_elsewhere(&harness.origin, GREETING, "hello, world");
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let base = support::remote_head(&harness);
+    an_empty_change_fails_the_suite(&harness, &lane);
+    assert_eq!(suite_runs_at(&harness, &base), 1);
+}
+
+#[test]
 fn a_change_that_adds_a_failure_to_a_check_red_at_the_base_fails_the_gate_naming_it() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
