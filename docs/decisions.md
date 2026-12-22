@@ -396,6 +396,10 @@ GitHub refused calls with most of the hourly budget left. Each refusal ended an 
 
 Chosen by the owner over requeueing the units: at seconds a session, a short outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from it costs an attempt, cheaper than pausing every lane. Codex without a network never fails, so five minutes of only its reconnect events count too. It tries about once a minute, so a two-minute gap means it got through. Only a session launched after the last failure's wait doubles the next, so lanes that fail together count once. An older one repeats the same wait.
 
+### A refused sign-in is an outage that names itself
+
+A sign-in that had ended made 60 units stuck in 82 seconds. The same refusal can also pass by itself, as a proxy's 403 did after half an hour, so the lanes keep trying instead of waiting for the owner. It is known only by the CLI's `error` field together with a failed result, since a command can print the same words. Other failures leave it standing, because a lost network says nothing about the sign-in. `up` only warns of a sign-in that will end, because the owner may renew it during the run. It asks the CLI for the date, so wf never reads a credential.
+
 ### A refused gh job hands the attempt back
 
 A step that runs gh as a job can post a comment. Repeating it inside the step would give one journal entry two jobs, so a refusal hands the attempt back and the next attempt waits before it starts the job. A gather can return any error the factory can print. To keep that freedom, wf keeps the refusals its own calls returned on that thread during the gather and passes one up only if the error includes it. A file about rate limits can still fail to read for a real reason.

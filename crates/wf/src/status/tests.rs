@@ -3445,3 +3445,53 @@ fn only_a_units_job_that_no_silence_limit_ends_is_called_outlasting() {
         );
     }
 }
+
+#[test]
+fn a_refused_sign_in_is_one_fault_from_the_first_refusal_until_a_session_is_served() {
+    let db = Db::new();
+    let mut store = db.store();
+    let file = db._dir.path().join("usage.json");
+    let ran = |second: i64| lane::SessionRan {
+        launched_at: at(second),
+        ended_at: at(second),
+        was_served: false,
+    };
+    let faults = |store: &mut Store, second: i64| {
+        let mut shown = running_lanes(store, second);
+        shown.with_sign_ins([lane::Plan::Claude, lane::Plan::Claude], Some(&file));
+        shown
+            .faults
+            .retain(|fault| fault.key.starts_with("sign_in"));
+        shown.faults
+    };
+    lane::take_sign_in_refused(&file, "no token", ran(10), at(10)).unwrap();
+    assert!(faults(&mut store, 11).is_empty(), "no run is open");
+    Runs::new(&mut store)
+        .up(
+            &tracker::Up {
+                lanes: Some(2),
+                ..tracker::Up::default()
+            },
+            at(0),
+        )
+        .unwrap();
+    let first = faults(&mut store, 11);
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        (first[0].key.as_str(), first[0].since),
+        ("sign_in:claude", at(10))
+    );
+    for part in ["claude", "sign-in", "no token", "claude auth login"] {
+        assert!(first[0].reason.contains(part), "{}", first[0].reason);
+    }
+    lane::take_sign_in_refused(&file, "no token", ran(80), at(80)).unwrap();
+    lane::take_outage(&file, "Unable to connect to API", ran(300), at(300)).unwrap();
+    assert_eq!(faults(&mut store, 301), first);
+    assert_eq!(
+        faults(&mut store, 9000),
+        first,
+        "it stands while no lane waits"
+    );
+    lane::take_served(&file, at(9000), at(9000)).unwrap();
+    assert!(faults(&mut store, 9001).is_empty());
+}
