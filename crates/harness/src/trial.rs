@@ -5,9 +5,10 @@ use wf::{Cause, Cx, Factory, Gh, Outcome, Script, Stop, Unit};
 
 use crate::arm;
 use crate::intake::Assignment;
+use crate::issue_work::rounds::{Rounds, rounds};
 use crate::red_base::RedBase;
 use crate::rules;
-use crate::{MAX_SESSIONS, Rounds, check, github, offered_to_sessions, rounds, settings, worker};
+use crate::{MAX_SESSIONS, check, github, offered_to_sessions, settings, worker};
 
 pub const TRIAL: &str = "WFACTORY_TRIAL";
 pub const TRIAL_WORKER: &str = "WFACTORY_TRIAL_WORKER";
@@ -119,7 +120,7 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     Ok(
         match rounds(cx, &arm, &workspace, &at, &issue, share.as_ref())? {
             Rounds::Passed(passed) => Outcome::Finished {
-                note: format!("handed in {}", passed.candidate.commit()),
+                note: format!("handed in {}", passed.candidate().commit()),
             },
             Rounds::Ended(outcome) => outcome,
         },
