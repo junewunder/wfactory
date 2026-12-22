@@ -1,5 +1,5 @@
 fault = "GitHub refuses calls for its rate limit"
-promises = ["a-crash-loses-nothing"]
+promises = ["a-crash-loses-nothing", "an-unlanded-attempt-keeps-its-cause"]
 recovers = "alone"
 why = "The machine waits and the call is made again. An attempt the refusal ends is released without counting."
 

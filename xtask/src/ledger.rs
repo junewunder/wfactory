@@ -44,6 +44,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A crash loses nothing",
     },
     Promise {
+        name: "an-unlanded-attempt-keeps-its-cause",
+        opening: "An attempt that ends without landing keeps a cause beside its note",
+    },
+    Promise {
         name: "jobs-wait-for-room",
         opening: "A command started as a job waits for the machine's memory and slots",
     },
