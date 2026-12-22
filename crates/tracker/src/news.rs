@@ -17,7 +17,7 @@ use crate::questions::load_question;
 use crate::requeues::{RequeueEnds, Requeued, StuckAgain, requeue_ends};
 use crate::runs::{LANE_HOLDER_PREFIX, RunId};
 use crate::waits::moving_without_the_owner;
-use crate::{Cause, Error, QuestionId, QuestionRef, UnitId};
+use crate::{Cause, Error, On, QuestionId, QuestionRef, Stands, UnitId};
 
 pub const LONG_WAIT: SignedDuration = SignedDuration::from_mins(30);
 pub const SETTLED_AFTER: SignedDuration = SignedDuration::from_secs(5);
@@ -279,6 +279,12 @@ pub enum NotAsOf {
         at: Timestamp,
         why: String,
     },
+    ProbeCheck {
+        unit: UnitId,
+        probe: String,
+        arg: String,
+        checked_at: Timestamp,
+    },
     UnitsWaiting,
     DraftClose {
         units: Vec<UnitId>,
@@ -291,6 +297,15 @@ impl Display for NotAsOf {
             NotAsOf::LaneLeftDown { run, lane, at, why } => write!(
                 f,
                 "{lane} of run {run} was left down at {at} and brought back since, so it is not among the news: {why}"
+            ),
+            NotAsOf::ProbeCheck {
+                unit,
+                probe,
+                arg,
+                checked_at,
+            } => write!(
+                f,
+                "whether probe:{probe}:{arg}, which unit {unit} had long waited on, had been checked by then, and what it said, is not kept: a probe keeps only its latest check, and that came later, at {checked_at}"
             ),
             NotAsOf::UnitsWaiting => f.write_str(
                 "what each unit needs is read from the needs there are now, since a need keeps no time: how many units wait on a blocker may have differed, and a need added or removed since can add or hide the news that every unit left waits on the owner",
@@ -616,7 +631,8 @@ pub fn news_up_to(
         at: last.at.max(after.at),
     };
     let mut news = read(&conn, after, cursor, upto, usage_limit_ended)?;
-    news.not_as_of = lanes_brought_back(&conn, after, cursor)?;
+    news.not_as_of
+        .splice(0..0, lanes_brought_back(&conn, after, cursor)?);
     news.not_as_of.push(NotAsOf::UnitsWaiting);
     let units = queued_after_a_fence(&conn, upto)?;
     if !units.is_empty() {
@@ -653,6 +669,10 @@ fn lanes_brought_back(
                AND NOT EXISTS (SELECT 1 FROM lane_left_down AS kept
                  WHERE kept.run = json_extract(downed.detail, '$.run') AND kept.lane = downed.subject
                    AND kept.at = downed.at)
+               AND NOT EXISTS (SELECT 1 FROM transition AS back
+                 WHERE back.machine = ?1 AND back.subject = downed.subject AND back.id > downed.id
+                   AND json_extract(back.detail, '$.run') = json_extract(downed.detail, '$.run')
+                   AND back.event IN (?6, ?7))
              ORDER BY downed.at, downed.id",
         )?
         .query_map(
@@ -661,7 +681,9 @@ fn lanes_brought_back(
                 Event::DiedFast.to_string(),
                 Event::BuildUnread.to_string(),
                 after.at,
-                cursor.at
+                cursor.at,
+                Event::Up.to_string(),
+                Event::Retry.to_string()
             ],
             |row| {
                 Ok((
@@ -695,6 +717,7 @@ fn read(
 ) -> Result<News, Error> {
     let window = |id: i64| id > after.transition && id <= cursor.transition;
     let mut items = Vec::new();
+    let mut not_as_of = Vec::new();
     let graph = WaitGraph::read(conn)?;
     let questions: Vec<i64> = conn
         .prepare(
@@ -861,7 +884,7 @@ fn read(
             .iter()
             .filter_map(|incident| incident_in_window(incident, &requeues, after, cursor)),
     );
-    items.extend(long_waits(conn, after, cursor)?);
+    items.extend(long_waits(conn, after, cursor, &mut not_as_of)?);
     let left_down: Vec<(i64, u32, String, i64, Option<String>)> = conn
         .prepare(
             "SELECT run, lane, why, at, (SELECT scope FROM scope_seat WHERE seat = lane_left_down.lane)
@@ -921,7 +944,7 @@ fn read(
         after,
         cursor,
         items,
-        not_as_of: Vec::new(),
+        not_as_of,
     })
 }
 
@@ -1056,7 +1079,29 @@ fn paused_in_words(lanes: &[String], until: Timestamp, why: &str) -> String {
     )
 }
 
-fn long_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<NewsItem>, Error> {
+fn checked_only_later(
+    conn: &Connection,
+    name: &str,
+    arg: &str,
+) -> Result<Option<Timestamp>, Error> {
+    conn.query_row(
+        "SELECT latest.checked_at FROM main.probe AS latest JOIN probe AS stood ON stood.id = latest.id
+         WHERE latest.name = ?1 AND latest.arg = ?2
+           AND latest.checked_at IS NOT NULL AND stood.checked_at IS NULL",
+        params![name, arg],
+        |row| row.get::<_, i64>(0),
+    )
+    .optional()?
+    .map(|at| time("probe", "checked_at", at))
+    .transpose()
+}
+
+fn long_waits(
+    conn: &Connection,
+    after: Cursor,
+    cursor: Cursor,
+    not_as_of: &mut Vec<NotAsOf>,
+) -> Result<Vec<NewsItem>, Error> {
     let long = i64::try_from(LONG_WAIT.as_millis()).unwrap_or(i64::MAX);
     let rows: Vec<(i64, String, i64)> = conn
         .prepare(
@@ -1088,16 +1133,28 @@ fn long_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<Ne
                 tracing::warn!(name: "news.wait_unread", unit, why = %error, "news.wait_unread");
                 None
             });
-            let going: Vec<String> = waiting
-                .map(|waiting| {
-                    waiting
-                        .things
-                        .iter()
-                        .filter(|thing| !thing.stands.ended())
-                        .map(ToString::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let mut going = Vec::new();
+            for mut thing in waiting.into_iter().flat_map(|waiting| waiting.things) {
+                if thing.stands.ended() {
+                    continue;
+                }
+                if let On::Probe { name, arg } = &thing.on
+                    && let Some(checked_at) = checked_only_later(conn, name, arg)?
+                {
+                    thing.stands = Stands::Going {
+                        now: format!(
+                            "whether it had been checked by then, and what it said, is not kept, as it was checked later, at {checked_at}"
+                        ),
+                    };
+                    not_as_of.push(NotAsOf::ProbeCheck {
+                        unit: UnitId(unit),
+                        probe: name.clone(),
+                        arg: arg.clone(),
+                        checked_at,
+                    });
+                }
+                going.push(thing.to_string());
+            }
             let says = if going.is_empty() {
                 format!("its session has waited {LONG_WAIT:#} since {since}")
             } else {

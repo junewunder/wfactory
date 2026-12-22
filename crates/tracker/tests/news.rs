@@ -1965,6 +1965,105 @@ fn a_lane_brought_back_by_a_later_up_is_listed_as_not_as_of_then() {
     );
     assert_eq!(up_to(&store, Cursor::START, 10).not_as_of, kept);
     assert_eq!(up_to(&store, read.cursor, 40).not_as_of, kept);
+    assert_eq!(up_to(&store, Cursor::START, 30).not_as_of, read.not_as_of);
+    assert_eq!(up_to(&store, Cursor::START, 40).not_as_of, kept);
+}
+
+#[test]
+fn a_lane_the_keeper_tried_again_is_not_as_of_then_only_while_it_was_down() {
+    let db = Db::new();
+    let mut store = db.store();
+    let up = Up {
+        lanes: Some(2),
+        ..Up::default()
+    };
+    let run = Runs::new(&mut store).up(&up, at(0)).unwrap().run.id;
+    for (down, retry) in [(10, 30), (50, 70)] {
+        let mut runs = Runs::new(&mut store);
+        runs.leave_down(run, 1, "it died twice", || at(down))
+            .unwrap();
+        assert!(runs.try_again(run, 1, at(retry)).unwrap());
+    }
+    let left_down = |second: i64| -> Vec<Timestamp> {
+        up_to(&store, Cursor::START, second)
+            .not_as_of
+            .into_iter()
+            .filter_map(|not| match not {
+                tracker::NotAsOf::LaneLeftDown { at, .. } => Some(at),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(left_down(20), [at(10)]);
+    assert_eq!(left_down(40), []);
+    assert_eq!(left_down(60), [at(50)]);
+    assert_eq!(left_down(80), []);
+}
+
+#[test]
+fn a_long_wait_on_a_probe_checked_again_later_says_its_earlier_check_is_not_kept() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = add(&mut tracker, "land the fix", &[], 0);
+    let claimed = claim(&mut tracker, 1);
+    let on = On::Probe {
+        name: String::from("pr"),
+        arg: String::from("3@abc"),
+    };
+    wait_in_session(&mut store, &claimed, vec![on], 2);
+    let probes = [tracker::Probe::new(
+        "pr",
+        SignedDuration::from_mins(2),
+        no_check_yet,
+    )];
+    let check = |store: &mut Store, second: i64| {
+        let ran = tracker::Probes::new(store)
+            .run_due(&probes, &|| at(second))
+            .unwrap();
+        assert_eq!(ran.len(), 1);
+    };
+    let long_wait = |store: &Store, second: i64| -> (String, Vec<tracker::NotAsOf>) {
+        let read = up_to(store, Cursor::START, second);
+        let long = read
+            .items
+            .into_iter()
+            .find(|item| item.kind == NewsKind::LongWait)
+            .unwrap();
+        (long.says, read.not_as_of)
+    };
+    let upto = 2 + tracker::LONG_WAIT.as_secs() + 10;
+    check(&mut store, 3);
+    let (kept, not_as_of) = long_wait(&store, upto);
+    assert!(kept.contains("not met when checked at"), "{kept}");
+    assert_eq!(not_as_of, [tracker::NotAsOf::UnitsWaiting]);
+    check(&mut store, upto + 60);
+    let (lost, not_as_of) = long_wait(&store, upto);
+    assert!(!lost.contains("not checked yet"), "{lost}");
+    assert!(
+        lost.contains(&format!(
+            "on probe:pr:3@abc \"pr\": still going (whether it had been checked by then, and what it said, is not kept, as it was checked later, at {})",
+            at(upto + 60)
+        )),
+        "{lost}"
+    );
+    assert_eq!(
+        not_as_of,
+        [
+            tracker::NotAsOf::ProbeCheck {
+                unit: id,
+                probe: String::from("pr"),
+                arg: String::from("3@abc"),
+                checked_at: at(upto + 60),
+            },
+            tracker::NotAsOf::UnitsWaiting,
+        ]
+    );
+    assert_eq!(
+        up_to(&store, Cursor::START, 20).not_as_of,
+        [tracker::NotAsOf::UnitsWaiting],
+        "no long wait is told yet, so nothing told depends on the lost check"
+    );
 }
 
 #[test]
