@@ -1,4 +1,5 @@
 mod check;
+mod evidence;
 mod git;
 mod given;
 mod journal;
@@ -7,6 +8,7 @@ mod manifest;
 mod materialize;
 mod named_results;
 mod relay;
+mod removal;
 mod show;
 mod split;
 mod trial;
@@ -17,6 +19,7 @@ use wf::clap::{ArgMatches, Command};
 use wf::{ExitCodeFn, Factory, Hand};
 
 pub use check::{Candidate, Checked, check};
+pub use evidence::keep_only_evidence;
 pub use given::{Field, GIVEN_FILE, Given};
 pub use known::refuse_unknown;
 pub use materialize::{

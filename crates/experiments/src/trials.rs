@@ -120,6 +120,16 @@ impl Trials {
         read_all(&self.folder(None))
     }
 
+    pub fn all(&self) -> Result<Vec<Trial>, TrialError> {
+        let mut all = Vec::new();
+        for folder in listed(&self.directory)? {
+            if folder.is_dir() {
+                all.extend(read_all(&folder)?);
+            }
+        }
+        Ok(all)
+    }
+
     fn folder(&self, experiment: Option<Id>) -> PathBuf {
         self.directory
             .join(experiment.map_or_else(|| OUTSIDE_ANY_EXPERIMENT.to_owned(), |id| id.to_string()))
@@ -196,6 +206,14 @@ fn running(records: &Records, id: Id) -> Result<Record, TrialError> {
 }
 
 fn read_all(folder: &Path) -> Result<Vec<Trial>, TrialError> {
+    listed(folder)?
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|found| found == EXTENSION))
+        .map(read)
+        .collect()
+}
+
+fn listed(folder: &Path) -> Result<Vec<PathBuf>, TrialError> {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(why) if why.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -203,13 +221,10 @@ fn read_all(folder: &Path) -> Result<Vec<Trial>, TrialError> {
     };
     let mut paths = Vec::new();
     for entry in entries {
-        let path = entry.map_err(|why| io("list", folder, why))?.path();
-        if path.extension().is_some_and(|found| found == EXTENSION) {
-            paths.push(path);
-        }
+        paths.push(entry.map_err(|why| io("list", folder, why))?.path());
     }
     paths.sort();
-    paths.into_iter().map(read).collect()
+    Ok(paths)
 }
 
 fn read(path: PathBuf) -> Result<Trial, TrialError> {

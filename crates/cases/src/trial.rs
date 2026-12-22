@@ -13,8 +13,8 @@ use crate::git;
 use crate::materialize::REPO_DIR;
 
 const ORIGIN_DIR: &str = "origin.git";
-const STATE_DIR: &str = "state";
-const PROGRAMS_DIR: &str = "bin";
+pub(crate) const STATE_DIR: &str = "state";
+pub(crate) const PROGRAMS_DIR: &str = "bin";
 const ASSIGNMENT: &str = "assignment.json";
 
 const TRIAL_FACTORY: (&str, &str) = ("WFACTORY_TRIAL", "on");

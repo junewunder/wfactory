@@ -171,6 +171,10 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
         std::fs::write(self.at("gate-needs"), lines.to_string()).unwrap();
     }
 
+    pub fn gate_first(&self, script: &str) {
+        self.installs("cargo", &format!("{script}\n{}", self.gate()));
+    }
+
     pub fn next_review_finds(&self, findings: &str) {
         std::fs::write(self.at("findings"), findings).unwrap();
     }

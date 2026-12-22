@@ -1,7 +1,8 @@
 mod log;
+mod tidy;
 
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cases::{ASSIGNMENT_DIR, Candidate, REPO_DIR, TrialEnded, Use};
 use experiments::{Arm, Ending, Id, Records, Slot, Trials, Verdict};
@@ -10,6 +11,7 @@ use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Judged, UnitState, json};
 
 use crate::trial_run::log::Told;
+use crate::trial_run::tidy::Tidy;
 use crate::{ASSIGNMENT, GATE_FAILED, REVIEW_ROUNDS, SESSION_ENDED, arm, worker};
 
 const NAME: &str = "trial";
@@ -26,12 +28,13 @@ const HANDED_BACK: &str = "handed_back";
 #[derive(Subcommand)]
 enum Trial {
     Run(Run),
+    Tidy(Tidy),
 }
 
 #[derive(Args)]
 #[command(
     about = "Run one arm on one case in a repository of its own and record what the case's sealed check says",
-    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner, or a check or review gave no verdict.\n\nExits 0 once a record is appended, whatever its verdict. The record's evidence is the directory that keeps the case, the repository and the trial's own state and log."
+    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner, or a check or review gave no verdict.\n\nExits 0 once a record is appended, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
 )]
 struct Run {
     #[arg(
@@ -66,7 +69,10 @@ fn command() -> Command {
 }
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
-    let Trial::Run(asked) = Trial::from_arg_matches(matches)?;
+    let asked = match Trial::from_arg_matches(matches)? {
+        Trial::Run(asked) => asked,
+        Trial::Tidy(asked) => return asked.run(hand),
+    };
     let span = tracing::info_span!(
         "trial_run",
         case = asked.case,
@@ -86,12 +92,7 @@ impl Run {
         cases::refuse_unknown(root, &self.case)?;
         let purpose = self.purpose(&trials, &records)?;
 
-        let place = hand
-            .state_dir()
-            .canonicalize()
-            .with_context(|| format!("cannot find {}", hand.state_dir().display()))?
-            .join(WORLDS_DIR)
-            .join(uuid::Uuid::now_v7().to_string());
+        let place = worlds_in(hand.state_dir())?.join(uuid::Uuid::now_v7().to_string());
         let case = cases::materialize_at(
             root,
             hand.state_dir(),
@@ -167,16 +168,36 @@ impl Run {
             facts,
         };
         let path = trials.append(&trial, &records)?;
+        let (gave_back, freed, not_tidied) = match tidy::reduce(&place, &trial) {
+            Ok(freed) => (
+                format!("freed {}", jobs::bytes_in_words(freed)),
+                Some(freed),
+                None,
+            ),
+            Err(error) => (
+                format!(
+                    "it still holds its work trees and builds: {error:#}; correct that and run trial tidy"
+                ),
+                None,
+                Some(format!("{error:#}")),
+            ),
+        };
         hand.show(
             &format!(
-                "{} ({}) under arm {}: {}\nwrote {}",
+                "{} ({}) under arm {}: {}\nwrote {}\n{gave_back}",
                 case.title,
                 trial.case,
                 trial.arm.name,
                 trial.verdict,
                 path.display()
             ),
-            &json!({ "title": case.title, "path": path, "trial": trial }),
+            &json!({
+                "title": case.title,
+                "path": path,
+                "trial": trial,
+                "freed_bytes": freed,
+                "not_tidied": not_tidied,
+            }),
         )
     }
 
@@ -221,6 +242,13 @@ impl Run {
             |checked| checked.judged,
         )
     }
+}
+
+fn worlds_in(state_dir: &Path) -> Result<PathBuf> {
+    Ok(state_dir
+        .canonicalize()
+        .with_context(|| format!("cannot find {}", state_dir.display()))?
+        .join(WORLDS_DIR))
 }
 
 fn verdict_of(judged: Judged) -> Verdict {
