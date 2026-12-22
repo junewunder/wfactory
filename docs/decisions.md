@@ -430,6 +430,10 @@ The markers show the other side's lines but not their purpose, and a wrong guess
 
 The owner chose a review of every fix. After the push would be too late: GitHub's checks could pass there and what the reviewer refused would land. A commit status posted before the review would call a refused commit passed, so such a check has a place of its own after it. The next session corrects the refused fix instead of starting from the pushed head, since the findings are about that fix and a conflict would otherwise be resolved again. The cost: the refused commit stays in the branch's history, as a refused first candidate does. The reviewer is chosen once per landing, so a fix's review can wait for a held plan.
 
+### A later review starts from git's own merge of the reviewed commit
+
+A diff between the two reviewed commits shows everything the base branch brought in. `git show --remerge-diff` avoids that but covers one merge commit: a fix committed after it, or commits someone else pushed that merged cleanly, would go unseen. So git merges the reviewed commit with the base again, conflict markers and all, and the diff runs from that tree to the new commit. The one diff holds every fix and resolution since, and nothing the base did alone. A resolution that keeps what git left, such as a file the base deleted, has no lines in it, so git's conflict notices are shown too.
+
 ### Finished pull requests land as one stack
 
 A unit that merges its own pull request must be gated again after every other landing, so ten finished ones cost up to fifty-five gates. One stack costs one. Halving finds a bad one, also when it fails only beside another. The lander keeps no record: GitHub and git say what is finished and what landed. Only a gated commit is pushed, never by force, so a second or restarted lander does no harm.

@@ -4,6 +4,7 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
 use crate::gather::{GATHERED_DIR, Gathered, read_first_section, write_gathered};
+use crate::reviewed_before::UnderReview;
 use crate::session::{
     Ask, Candidate, DEFAULT_SILENT_AFTER, Transcript, Worked, WorkerAsk, WorkerChoice, shell_join,
 };
@@ -73,9 +74,9 @@ impl Reviewed {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ReviewRecord {
+pub(crate) struct ReviewRecord {
     #[serde(flatten)]
-    reviewed: Reviewed,
+    pub(crate) reviewed: Reviewed,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     job: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,24 +176,38 @@ impl Cx<'_> {
             step.ask.prompt,
             read_first_section(&step.ask.read_first)
         );
-        let shown = match diff.len() <= DIFF_IN_PROMPT_MAX {
-            true => format!("```diff\n{diff}\n```"),
-            false => {
-                write_gathered(dir, REVIEW_DIFF, &diff)?;
-                let stat = git
-                    .run(
+        let whole_change = || -> Result<String, Error> {
+            let shown = match diff.len() <= DIFF_IN_PROMPT_MAX {
+                true => format!("```diff\n{diff}\n```"),
+                false => {
+                    write_gathered(dir, REVIEW_DIFF, &diff)?;
+                    let stat = git.run(
                         &self.repo.root,
                         &["diff", "--stat", &diffed_from, &step.commit],
+                    )?;
+                    format!(
+                        "The diff is {} bytes, too long to show here: read it at `{}/{REVIEW_DIFF}`. What it changes:\n\n```\n{stat}\n```",
+                        diff.len(),
+                        GATHERED_DIR
                     )
-                    .map_err(Error::from)?;
-                format!(
-                    "The diff is {} bytes, too long to show here: read it at `{}/{REVIEW_DIFF}`. What it changes:\n\n```\n{stat}\n```",
-                    diff.len(),
-                    GATHERED_DIR
-                )
-            }
+                }
+            };
+            Ok(change_section(&step.commit, &diffed_from, &shown))
         };
-        let change = change_section(&step.commit, &diffed_from, &shown);
+        let change = match self.earlier_review(in_flight.seq)? {
+            None => whole_change()?,
+            Some(earlier) => earlier.section(
+                &git,
+                &UnderReview {
+                    root: &self.repo.root,
+                    work_tree: dir,
+                    commit: &step.commit,
+                    diffed_from: &diffed_from,
+                    whole_diff: &diff,
+                },
+                whole_change,
+            )?,
+        };
         let submit_command = self.settings.submit_command.clone();
         let worked: Worked = self.run_worker(
             dir,
