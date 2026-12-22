@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use machines::Machine;
 use machines::experiment::{Event, State};
 
+use crate::design::{lacks, listed};
 use crate::rules::Tree;
-use crate::{Goal, Id, Problem, Problems, Record};
+use crate::{Design, Goal, Id, Lack, Problem, Problems, Record};
 
 pub const DIRECTORY: &str = "experiments";
 const EXTENSION: &str = "toml";
@@ -26,6 +27,11 @@ pub enum Error {
     Unwritten { id: Id, why: toml::ser::Error },
     #[error("{id}: {why}")]
     Refused { id: Id, why: machines::Illegal },
+    #[error(
+        "{title} cannot start before its design is stated. Give each of these to experiment start, or write it in the record: {}",
+        listed(lacks)
+    )]
+    Undesigned { title: String, lacks: Vec<Lack> },
     #[error("cannot {doing} {}: {why}", path.display())]
     Io {
         doing: &'static str,
@@ -125,11 +131,23 @@ impl Records {
         self.load()?.remove(&id).ok_or_else(|| self.missing(id))
     }
 
+    pub fn start(&self, id: Id, design: Design) -> Result<Record, Error> {
+        let mut record = self.read(id)?;
+        after(&record, Event::Start)?;
+        let lacks = design.write_to(&mut record);
+        refuse_undesigned(&record, lacks)?;
+        self.transition(record, Event::Start)
+    }
+
     pub fn transition(&self, mut record: Record, event: Event) -> Result<Record, Error> {
         let id = record.id;
         let records = self.load()?;
-        let from = records.get(&id).ok_or_else(|| self.missing(id))?.status;
-        let to = machines::step(from, event).map_err(|why| Error::Refused { id, why })?;
+        let kept = records.get(&id).ok_or_else(|| self.missing(id))?;
+        let from = kept.status;
+        let to = after(kept, event)?;
+        if event == Event::Start {
+            refuse_undesigned(&record, lacks(&record))?;
+        }
         record.status = to;
         self.check_with(records, &record)?;
         let path = self.path(id);
@@ -266,6 +284,20 @@ impl Records {
         };
         write().map_err(|why| io("write in", &self.directory, why))
     }
+}
+
+fn after(record: &Record, event: Event) -> Result<State, Error> {
+    machines::step(record.status, event).map_err(|why| Error::Refused { id: record.id, why })
+}
+
+fn refuse_undesigned(record: &Record, lacks: Vec<Lack>) -> Result<(), Error> {
+    if lacks.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Undesigned {
+        title: record.title(),
+        lacks,
+    })
 }
 
 fn io(doing: &'static str, path: &Path, why: std::io::Error) -> Error {

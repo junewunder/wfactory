@@ -13,6 +13,7 @@ use wf::{Hand, Judged, json};
 use crate::git::{self, FileAt};
 use crate::manifest::{Manifest, SealedCheck};
 use crate::materialize::{ID, id};
+use crate::split::Use;
 
 pub(crate) const NO_VERDICT: u8 = 75;
 const FAIL: u8 = 1;
@@ -41,6 +42,7 @@ pub(crate) fn command() -> Command {
         .about("Run a case's sealed check on a candidate revision: exits 0 on a pass, 1 on a fail, 75 on no verdict")
         .long_about("Check a candidate revision out into a fresh repository in the temporary directory, write the case's sealed files over it, run the sealed command there and remove it all. The command's output goes to stderr.\n\nExits 0 when the command exits 0, 1 when it exits otherwise or runs past its time limit, and 75 for no verdict: the candidate, a sealed file or the program is missing, the command was killed, or it exited 75, 126 or 127, which say it could not run.\n\nThe case's file holds the check as a table sealed_check with command (a list of words, run at the top of the candidate), time_limit (such as \"5m\"), files (paths from the top of the factory's repository) and, to read them from another commit than the landed one, revision (a full commit id). TMPDIR chooses the temporary directory, which must be outside both repositories.")
         .arg(id())
+        .arg(Use::arg())
         .arg(
             Arg::new(REPO)
                 .long(REPO)
@@ -68,7 +70,7 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
             .get_one::<String>(CANDIDATE)
             .context("check needs --candidate")?,
     };
-    let Checked { title, judged } = check(hand.root()?, id, &candidate)?;
+    let Checked { title, judged } = check(hand.root()?, id, &candidate, Use::asked(matches)?)?;
     let (code, verdict, why) = match &judged {
         Judged::Pass => (0, "pass", None),
         Judged::Fail { why, .. } => (FAIL, "fail", Some(why)),
@@ -89,8 +91,13 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
     Ok(ExitCode::from(code))
 }
 
-pub fn check(root: &Path, id: &str, candidate: &Candidate<'_>) -> anyhow::Result<Checked> {
-    let manifest = Manifest::read(root, id)?;
+pub fn check(
+    root: &Path,
+    id: &str,
+    candidate: &Candidate<'_>,
+    purpose: Use,
+) -> anyhow::Result<Checked> {
+    let manifest = Manifest::open(root, id, purpose)?;
     let span = tracing::info_span!("case", case = id, key = manifest.unit);
     let _entered = span.enter();
     let judged = judge(root, &manifest, candidate).unwrap_or_else(|error| Judged::NoVerdict {

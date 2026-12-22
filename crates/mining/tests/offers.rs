@@ -225,7 +225,7 @@ fn each_session_of_an_attempt_gets_the_offer_and_build_of_its_own_step() {
     let found: Vec<_> = factory
         .sessions()
         .into_iter()
-        .map(|s| (s.key.job, s.step, s.build, s.offer))
+        .map(|s| (s.key.job(), s.step, s.build, s.offer))
         .collect();
     assert_eq!(
         found,
@@ -339,6 +339,19 @@ fn a_step_whose_input_cannot_be_read_is_unknown_and_keeps_its_build() {
         .map(|s| (s.build, s.offer))
         .collect();
     assert_eq!(found, vec![(Some(build('a')), Offer::Unknown); 3]);
+}
+
+#[test]
+fn a_logged_session_is_written_with_its_unit_attempt_and_job_beside_its_offer() {
+    let factory = Factory::new();
+    let effect = factory.begins(0, "session", &ask(&[], &[], &[]).to_string(), None);
+    factory.logs_session(effect, 70);
+    let written = serde_json::to_value(&factory.sessions()[0]).unwrap();
+    assert_eq!(
+        (&written["unit"], &written["attempt"], &written["job"]),
+        (&json!(1), &json!(1), &json!(70)),
+        "Keep SessionKey untagged, so its fields are flattened into the session: {written}"
+    );
 }
 
 #[test]
