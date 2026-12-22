@@ -28,8 +28,10 @@ impl Missing {
 
     fn pause(&self, program: &str, now: Timestamp) -> Option<Pause> {
         let until = self.tries.pause(now, 0)?.until;
-        let since = self.since.round(jiff::Unit::Second).unwrap_or(self.since);
-        let why = format!("{PROGRAM_MISSING_ENDED}: {program}, missing since {since}");
+        let why = format!(
+            "{PROGRAM_MISSING_ENDED}: {}",
+            missing_since(program, self.since)
+        );
         Some(Pause {
             until,
             why: match self.plan {
@@ -59,13 +61,19 @@ fn file(state_dir: &Path) -> PathBuf {
     state_dir.join(MISSING_PROGRAMS_FILE)
 }
 
+pub(crate) fn missing_since(program: &str, since: Timestamp) -> String {
+    let since = since.round(jiff::Unit::Second).unwrap_or(since);
+    format!("{program}, missing since {since}")
+}
+
 pub(crate) fn could_not_start(
     state_dir: &Path,
     program: &str,
     worker: NamedWorker<'_>,
     ran: SessionRan,
     now: Timestamp,
-) -> Result<(), Error> {
+) -> Result<Timestamp, Error> {
+    let mut since = ran.ended_at;
     change_kept(&file(state_dir), |programs: &mut MissingPrograms| {
         let missing = programs
             .entry(program.to_owned())
@@ -75,9 +83,11 @@ pub(crate) fn could_not_start(
                 workers: BTreeSet::new(),
                 tries: Usage::default(),
             });
+        since = missing.since;
         let joined = missing.workers.insert(worker.name.map(str::to_owned));
         legal(missing.tries.failed_to_serve(program, ran, now)) || joined
-    })
+    })?;
+    Ok(since)
 }
 
 pub(crate) fn started(

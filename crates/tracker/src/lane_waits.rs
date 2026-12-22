@@ -70,20 +70,22 @@ pub struct RoomWait {
 pub const PROGRAM_MISSING_ENDED: &str = "the worker's program could not be found or executed";
 
 impl LaneWait {
-    pub(crate) fn is_for_a_missing_program(&self) -> bool {
-        self.why.contains(PROGRAM_MISSING_ENDED)
+    pub(crate) fn missing_program(&self) -> Option<&str> {
+        self.why
+            .find(PROGRAM_MISSING_ENDED)
+            .and_then(|start| self.why.get(start..))
     }
 }
 
-pub(crate) fn paused_for_the_same_before(
+pub(crate) fn paused_for_the_missing_program(
     conn: &Connection,
-    wait: &LaneWait,
-    before: i64,
+    missing: &str,
+    upto: i64,
 ) -> Result<bool, Error> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM lane_wait
-         WHERE waits_on = 'usage' AND why = ?1 AND started_at <= ?2)",
-        params![wait.why, before],
+         WHERE waits_on = 'usage' AND instr(why, ?1) > 0 AND started_at <= ?2)",
+        params![missing, upto],
         |row| row.get(0),
     )?)
 }

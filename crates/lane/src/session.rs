@@ -1032,21 +1032,21 @@ impl<'a> Cx<'a> {
             .map(Unserved::ProgramMissing)
             .or_else(|| transcript.unserved())
             .filter(|_| submitted.is_none());
-        let worked = Worked {
+        let mut worked = Worked {
             transcript,
             waited,
             submitted,
             session,
             unserved,
         };
-        if let Some(unserved) = &worked.unserved {
+        if let Some(unserved) = worked.unserved.take() {
             let ran = SessionRan {
                 launched_at: worked.waited.job.launched_at,
                 ended_at,
                 was_served: worked.used_a_tool(),
             };
             let worker = NamedWorker::of(ask.choice.name.as_deref(), worker);
-            self.not_served(worker, unserved, ran, now)?;
+            worked.unserved = Some(self.not_served(worker, unserved, ran, now)?);
         } else if let Some(since) = worked.served_since(ended_at) {
             self.keep_in_usage_file(worker.plan(), |path| take_served(path, since, now));
         }
@@ -1069,11 +1069,11 @@ impl<'a> Cx<'a> {
     fn not_served(
         &mut self,
         worker: NamedWorker<'_>,
-        unserved: &Unserved,
+        mut unserved: Unserved,
         ran: SessionRan,
         now: jiff::Timestamp,
-    ) -> Result<(), Stop> {
-        match unserved {
+    ) -> Result<Unserved, Stop> {
+        match &mut unserved {
             Unserved::Limit(words) => self.keep_in_usage_file(worker.plan, |path| {
                 take_limit_hit(path, words, ran.ended_at, now)
             }),
@@ -1081,15 +1081,17 @@ impl<'a> Cx<'a> {
                 self.keep_in_usage_file(worker.plan, |path| take_outage(path, words, ran, now));
             }
             Unserved::ProgramMissing(program) => {
-                if let Err(error) =
+                let since =
                     missing_program::could_not_start(self.state_dir, program, worker, ran, now)
-                {
-                    tracing::warn!(name: "missing_program.not_kept", program, why = %error, "missing_program.not_kept");
-                }
+                        .unwrap_or_else(|error| {
+                            tracing::warn!(name: "missing_program.not_kept", program = program.as_str(), why = %error, "missing_program.not_kept");
+                            ran.ended_at
+                        });
+                *program = missing_program::missing_since(program, since);
             }
         }
         if self.fence != crate::Fence::Claim {
-            return Ok(());
+            return Ok(unserved);
         }
         tracker::Runs::new(self.store)
             .do_not_count_with_cause(
@@ -1100,7 +1102,7 @@ impl<'a> Cx<'a> {
                 ran.ended_at,
             )
             .map_err(Error::from)?;
-        Ok(())
+        Ok(unserved)
     }
 
     pub(crate) fn unless_called_off(&self) -> Result<(), Stop> {

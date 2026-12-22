@@ -259,6 +259,65 @@ fn a_reviewer_whose_program_is_gone_costs_no_attempt() {
 }
 
 #[test]
+fn news_tells_a_missing_reviewer_once_while_the_default_worker_is_healthy() {
+    fn reviewed_by_the_other(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+        let workspace = cx.workspace()?;
+        let Said::Done { candidate, .. } = cx.session(&workspace, &ask(&unit.body))? else {
+            unreachable!("the session is planned to be done");
+        };
+        let review = ReviewAsk {
+            prompt: String::from("Review the greeting."),
+            read_first: Vec::new(),
+            time_limit: SignedDuration::from_mins(10),
+            worker: Some(WorkerChoice::named("other")),
+        };
+        cx.review(&workspace, &candidate, &review)?;
+        unreachable!("the reviewer's program is missing");
+    }
+    let installed = Installed::new();
+    let harness = &installed.harness;
+    let unit = installed.add("greet");
+    let attempt = || {
+        harness.plan(SessionPlan::done("hello, world"));
+        installed.with_setup(&harness.worker, "lane-1", |setup| {
+            setup.settings.max_sessions = None;
+            setup.named_workers.insert(
+                String::from("other"),
+                std::sync::Arc::new(lane::Script {
+                    command: vec![String::from("other-agent")],
+                }),
+            );
+            let programs = Programs::new().with("unit", reviewed_by_the_other);
+            lane::work(setup, &programs, Mode::Once).unwrap();
+        });
+        assert_eq!(installed.state(unit), State::Queued);
+    };
+    let names_it = |news: &tracker::News| {
+        news.items
+            .iter()
+            .filter(|item| item.says.contains("other-agent, missing since"))
+            .count()
+    };
+    attempt();
+    assert!(
+        tracker::open_lane_waits(&harness.sql()).unwrap().is_empty(),
+        "no lane pauses, so only the unit handed back can tell it"
+    );
+    let first = installed.news(tracker::Cursor::START);
+    assert_eq!((first.items.len(), names_it(&first)), (1, 1), "{first:?}");
+    assert_eq!(first.items[0].kind, NewsKind::HandedBack);
+    for minutes in [40, 0] {
+        harness.clock.advance(SignedDuration::from_mins(minutes));
+        attempt();
+        let later = installed.news(first.cursor);
+        assert!(later.items.is_empty(), "told once: {later:?}");
+        let whole = installed.news(tracker::Cursor::START);
+        assert_eq!((whole.items.len(), names_it(&whole)), (1, 1), "{whole:?}");
+    }
+    assert_eq!(installed.counted(unit), 0);
+}
+
+#[test]
 fn a_worker_that_started_and_exited_with_127_costs_its_attempt() {
     let installed = Installed::new();
     let harness = &installed.harness;

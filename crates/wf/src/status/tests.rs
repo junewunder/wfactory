@@ -2032,14 +2032,14 @@ fn a_factory_on_one_plan_shows_no_providers_and_a_lane_that_holds_a_unit_is_not_
     let text = show(&mut store);
     assert!(
         text.contains(&format!(
-            "waits:\n  lane-2 claims nothing until {until}: claude: 5% is left\n  lane-1 holds Repair parser ({unit}) and starts no session on it until {until}: claude: 5% is left\n"
+            "waits:\n  2 lanes wait until {until}: claude: 5% is left\n    lane-1 holds Repair parser ({unit}) and starts no session on it\n    lane-2 takes no new claim\n"
         )),
         "{text}"
     );
 }
 
 #[test]
-fn lanes_that_hold_units_for_one_missing_program_name_it_once() {
+fn lanes_that_wait_for_one_missing_program_name_it_once_whether_or_not_they_hold_a_unit() {
     let db = Db::new();
     let mut store = db.store();
     let why = format!(
@@ -2056,14 +2056,18 @@ fn lanes_that_hold_units_for_one_missing_program_name_it_once() {
             .paused_for_usage(lane, at(600), &why, || at(9))
             .unwrap();
     }
+    LaneWaits::new(&mut store)
+        .paused_for_usage("lane-3", at(600), &why, || at(9))
+        .unwrap();
     let text = crate::output::Render::human(&running_lanes(&mut store, 10));
     let until = super::clock_time(at(600));
     assert!(
         text.contains(&format!(
-            "  2 lanes wait until {until}: {why}\n    lane-1 holds Repair parser"
+            "  3 lanes wait until {until}: {why}\n    lane-1 holds Repair parser"
         )),
         "{text}"
     );
+    assert!(text.contains("    lane-3 takes no new claim\n"), "{text}");
     assert_eq!(text.matches(&why).count(), 1, "{text}");
 }
 
