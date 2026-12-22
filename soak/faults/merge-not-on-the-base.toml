@@ -1,0 +1,13 @@
+fault = "GitHub says a pull request merged as a commit that is not on the base"
+promises = ["only-checked-work-lands"]
+recovers = "alone"
+why = "The lane fetches the base and looks for the commit a few times before the unit lands. If it is still missing, the attempt ends without landing and counts, and the next one looks again. Only a unit that runs out of attempts goes stuck and waits for a person."
+not_shown = "That a later attempt lands the unit when the commit reaches the base only after an attempt gave up."
+
+[[tests]]
+file = "crates/lane/tests/pull_request.rs"
+function = "a_merge_on_the_pull_request_branch_alone_never_lands"
+
+[[tests]]
+file = "crates/lane/tests/pull_request.rs"
+function = "a_delayed_merge_lands_once_even_when_the_base_has_advanced_past_it"

@@ -1,0 +1,13 @@
+fault = "GitHub's list of pull requests lags the create of one"
+promises = ["a-crash-loses-nothing"]
+recovers = "alone"
+why = "The lane reads the list again a few times and goes on in the same attempt, with no second create. If the list stays empty, the attempt ends and counts, and the next one lists again before it creates. Only a unit that runs out of attempts goes stuck and waits for a person."
+not_shown = "That the next attempt finds the pull request after the list stayed empty for a whole attempt."
+
+[[tests]]
+file = "crates/lane/tests/pull_request.rs"
+function = "an_empty_list_after_create_is_read_again_and_the_same_attempt_lands"
+
+[[tests]]
+file = "crates/lane/tests/pull_request.rs"
+function = "three_empty_lists_after_create_end_the_attempt_without_another_create"
