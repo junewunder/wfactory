@@ -100,6 +100,10 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 
 What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber. A gap in the ids is refused because a deleted experiment looks like one nobody tried; one given up is closed as abandoned instead.
 
+### A started experiment's design is held by a fingerprint in its own record
+
+A record is edited by hand, so only the loader the gate runs can see a design change under trials already counted. The fingerprint is over the parsed values, not the file's bytes, so tidying the file is free. How the arms are compared is part of it, because a pass mark moved after the results are in is drift too. A record closed before it ever started has no fingerprint, so deleting the line from a closed record goes unrefused and is left to whoever reads the diff.
+
 ### A search for an experiment takes any of its words
 
 A session searches before it starts an experiment, in its own words and not in the record's. Asking for every word would answer that an idea was never tried because one word differed, and that answer costs a repeated experiment. A weak match costs a line at the end of the list.
@@ -115,6 +119,10 @@ A trial points at sessions and evidence that exist only on the machine that ran 
 ### A trial is one attempt, and only the work can fail it
 
 A second attempt starts from what the first left and what ended it, so it is no longer the arm on the case. So a unit handed back ends its trial, and a usage limit is not waited out. A session that was lost, silent or stopped by a limit says nothing about the arm, and counting it as a fail would charge the arm for the machine's bad day; giving up, by the worker or by running out of rounds, is the arm's own doing. What an experiment would refuse at the end is refused before the first session, because by then the sessions are spent.
+
+### A trial's name is where it is kept
+
+A trial's sessions are the dear part, and its own factory loses none when the runner dies. So experiment, case, arm and repeat name one directory, and a runner that finds a unit there works it on instead of paying again. The unit is noted only once added, before any lane runs, so a directory without the note cost no session and is made afresh. One with the note but no readable state did cost sessions: starting over in silence would hide that, and a fail would charge the arm for the loss, so it gives no verdict. Trials outside any experiment count repeats too, since otherwise trying again could not be told from going on.
 
 ### An experiment's trials run in rounds, in an order drawn from its id
 

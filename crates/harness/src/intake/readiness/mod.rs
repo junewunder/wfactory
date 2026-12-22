@@ -16,11 +16,13 @@ use super::Assignment;
 
 pub use general::GENERAL;
 pub use house::HOUSE;
+pub use markdown::on_one_line;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Question {
     pub key: &'static str,
     pub asks: &'static str,
+    pub ready: Answer,
     pub read: fn(&Assignment) -> Reading,
 }
 
@@ -47,12 +49,20 @@ pub struct Reading {
 pub struct Answered {
     pub key: &'static str,
     pub asks: &'static str,
+    pub ready: Answer,
     pub reading: Reading,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Review {
     pub answered: Vec<Answered>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Standing {
+    FallsShort,
+    Unsettled,
+    Ready,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +78,7 @@ pub fn review(record: &Assignment, sets: &[&[Question]]) -> Result<Review, KeyAs
         .map(|question| Answered {
             key: question.key,
             asks: question.asks,
+            ready: question.ready,
             reading: (question.read)(record),
         })
         .collect();
@@ -90,7 +101,25 @@ pub fn log(record: &Assignment, sets: &[&[Question]]) {
     }
 }
 
+impl Answered {
+    fn standing(&self) -> Standing {
+        match self.reading.answer {
+            Answer::Unknown => Standing::Unsettled,
+            answer if answer == self.ready => Standing::Ready,
+            _ => Standing::FallsShort,
+        }
+    }
+}
+
 impl Review {
+    pub fn standing(&self) -> Standing {
+        self.answered
+            .iter()
+            .map(Answered::standing)
+            .min()
+            .unwrap_or(Standing::Ready)
+    }
+
     pub fn count(&self, answer: Answer) -> usize {
         self.with(answer).count()
     }
@@ -99,6 +128,16 @@ impl Review {
         self.answered
             .iter()
             .filter(move |answered| answered.reading.answer == answer)
+    }
+}
+
+impl Answer {
+    pub fn word(self) -> &'static str {
+        match self {
+            Answer::Yes => "yes",
+            Answer::No => "no",
+            Answer::Unknown => "unknown",
+        }
     }
 }
 

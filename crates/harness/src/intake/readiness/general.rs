@@ -10,26 +10,31 @@ pub const GENERAL: &[Question] = &[
     Question {
         key: "acceptance",
         asks: "Does the body have an acceptance section with an item someone can observe?",
+        ready: Answer::Yes,
         read: acceptance,
     },
     Question {
         key: "place",
         asks: "Does the body name where, as a path or symbol in code formatting?",
+        ready: Answer::Yes,
         read: place,
     },
     Question {
         key: "prerequisites",
         asks: "Is every prerequisite stated in the body or a comment also a native blocker?",
+        ready: Answer::Yes,
         read: prerequisites,
     },
     Question {
         key: "one-change",
         asks: "Is it one change?",
+        ready: Answer::Yes,
         read: one_change,
     },
     Question {
         key: "unanswered-choice",
         asks: "Does the issue mark a choice for the owner that nobody has answered?",
+        ready: Answer::No,
         read: unanswered_choice,
     },
 ];

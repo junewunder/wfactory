@@ -473,6 +473,33 @@ fn a_renamed_experiment_is_found_by_its_first_name_and_that_name_is_not_given_ag
 }
 
 #[test]
+fn a_plan_of_an_experiment_started_without_arms_or_cases_does_not_say_to_edit_it_in_place() {
+    let arms = [
+        "--baseline-arm",
+        "plain",
+        "--changed-arm",
+        "reminded",
+        "--repeats",
+        "2",
+    ];
+    for (design, says) in [(&[][..], "names no arms"), (&arms, "names no cases")] {
+        let checkout = Checkout::new();
+        let at = &checkout.main;
+        checkout.says(at, &NEW);
+        checkout.says(at, &[&START[..], design].concat());
+        let refused = checkout.refuses(&["experiment", "plan", "E-001"]);
+        for part in [
+            says,
+            "cannot be corrected in place",
+            "close it with experiment close",
+            "relation = \"replaces\"",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    }
+}
+
+#[test]
 fn a_plan_lists_the_trials_in_one_order_and_marks_those_that_have_a_record() {
     let checkout = Checkout::new();
     let at = &checkout.main;
@@ -646,9 +673,9 @@ fn every_outcome_closes_an_open_or_running_experiment_the_same_way() {
             let checkout = Checkout::new();
             let at = &checkout.main;
             checkout.says(at, &NEW);
-            let path = at.join("experiments/E-001.toml");
-            let text = std::fs::read_to_string(&path).unwrap();
-            std::fs::write(&path, text.replace("\"open\"", &format!("\"{from}\""))).unwrap();
+            if from == "running" {
+                checkout.says(at, &START);
+            }
 
             let closed = checkout.runs(at, &closing_as(&outcome));
             let said = String::from_utf8(closed.stdout).unwrap();
@@ -660,8 +687,14 @@ fn every_outcome_closes_an_open_or_running_experiment_the_same_way() {
             assert_eq!(shown["outcome"], outcome.as_str());
             shown["outcome"] = Value::Null;
             let logged = checkout.json(at, &["log", "--name", "transition"]);
-            let [transition] = logged.as_array().unwrap().as_slice() else {
-                panic!("one transition is logged: {logged}");
+            let closes: Vec<&Value> = logged
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|logged| logged["fields"]["event"] == "close")
+                .collect();
+            let [transition] = closes.as_slice() else {
+                panic!("one close is logged: {logged}");
             };
             endings.push((
                 closed.status.code(),

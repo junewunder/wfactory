@@ -21,13 +21,13 @@ use wf::{ExitCodeFn, Factory, Hand};
 
 pub use check::{Candidate, Checked, check};
 pub use given::{Field, GIVEN_FILE, Given};
-pub use known::refuse_unknown;
+pub use known::{known_title, refuse_held_out};
 pub use materialize::{
     ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize, materialize_at,
 };
 pub use show::{Shown, show};
 pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
-pub use trial::{Trial, TrialEnded};
+pub use trial::{Begun, Resumed, Trial, TrialEnded, begun};
 pub use validate::{Expected, Run, Standing, VALIDITY_FILE, Validity, validate};
 
 struct Verb {
