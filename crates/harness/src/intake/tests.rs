@@ -1,5 +1,6 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
+use tracing_subscriber::layer::SubscriberExt;
 use wf::{Gh, IssueRef, Trusted, Value, json};
 
 use super::Assignment;
@@ -138,7 +139,25 @@ fn the_claimed_issue_is_gathered_with_who_wrote_each_comment_and_when() {
         number: 42,
     };
 
-    let gathered = crate::assignment(&gh, dir.path(), &at, &RedBase::Strict).unwrap();
+    let log = dir.path().join("log.db");
+    let (layer, guard) =
+        logdb::open(&log, "intake".into(), |error| panic!("cannot log: {error}")).unwrap();
+    let gathered =
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            crate::assignment(&gh, dir.path(), &at, &RedBase::Strict).unwrap()
+        });
+    drop(guard);
+    let reviewed = logdb::Reader::open(&log, None)
+        .unwrap()
+        .events(&logdb::Filter {
+            name: Some("readiness.reviewed".into()),
+            limit: 10,
+            ..logdb::Filter::default()
+        })
+        .unwrap();
+    assert_eq!(reviewed.len(), 1, "a gather logs one readiness review");
+    let counts = ["yes", "no", "unknown"].map(|answer| reviewed[0].fields[answer].as_u64());
+    assert_eq!(counts, [Some(1), Some(3), Some(0)]);
 
     let read = Assignment::from_gathered(&gathered).unwrap();
     let comments: Vec<_> = read
