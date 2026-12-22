@@ -164,8 +164,8 @@ impl Queue {
         if !self.held_back.is_empty() {
             parts.push(counted(
                 self.held_back.len(),
-                "listed issue held back by its blockers",
-                "listed issues held back by their blockers",
+                "listed issue held back",
+                "listed issues held back",
             ));
         }
         if self.queued.stale > 0 {
