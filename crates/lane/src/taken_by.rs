@@ -8,7 +8,7 @@ use store::Store;
 use tracker::{Unit, UnitId};
 
 use crate::gather::read_first_section;
-use crate::session::{Ask, SaidRecord, SessionRecord};
+use crate::session::{Ask, Conversation, SaidRecord, SessionRecord};
 use crate::submit::Submitted;
 use crate::tools::{JOB_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, START_JOB_TOOL};
 use crate::workspace::{REBASE_STEP, Rebase, Workspace};
@@ -192,7 +192,7 @@ pub fn prompt_for_owners_session(asked: &str, ask: &Ask, tree: &Path, checkout: 
     let jobs = match ask.may_start.as_slice() {
         [] => String::new(),
         runs => format!(
-            "A long job is started with the `{START_JOB_TOOL}` tool and followed with the `{JOB_TOOL}` tool, never by polling with sleep. Jobs: {}.\n",
+            "A long job is started with the `{START_JOB_TOOL}` tool and followed with the `{JOB_TOOL}` tool, never by polling with sleep. When nothing is left to do until one ends, `submit` `waits` with its id as `job`, and in `report` what you will do with its result: the job runs on, the unit waits for it, and this session holds no unit. Once the job has ended, call `{TAKE_TOOL}` with the unit again to go on in the same work tree with how it ended, unless a lane took it first. Jobs: {}.\n",
             runs.iter()
                 .map(|run| format!("`{}` (limit {:#})", run.name, run.time_limit))
                 .collect::<Vec<_>>()
@@ -267,6 +267,15 @@ impl Cx<'_> {
             },
             Submitted::Cant => SaidRecord::Cant { why: report },
             Submitted::HandsBack => SaidRecord::HandsBack { why: report },
+            Submitted::Waits => match submission.job {
+                Some(job) => SaidRecord::Waits {
+                    started: self.started_by_session(in_flight.effect, job, &ask.may_start)?,
+                    report,
+                },
+                None => SaidRecord::Lost {
+                    how: format!("the owner's session submitted waits naming no job: {report}"),
+                },
+            },
             other => SaidRecord::Lost {
                 how: format!(
                     "the owner's session submitted {}, which it is not offered: {report}",
@@ -288,7 +297,9 @@ impl Cx<'_> {
             "session.ended"
         );
         Ok(SessionRecord {
-            owner: None,
+            owner: Some(Box::new(Conversation::of_an_owners_session(
+                &workspace.path,
+            ))),
             said,
             job: None,
             kept: None,

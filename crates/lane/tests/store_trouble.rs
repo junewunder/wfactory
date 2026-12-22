@@ -128,7 +128,7 @@ fn a_programs_note_cannot_diagnose_a_store_lock() {
 }
 
 #[test]
-fn the_last_attempts_network_failure_is_why_the_unit_is_stuck() {
+fn the_last_attempts_full_disk_is_why_the_unit_is_stuck() {
     let harness = Harness::new();
     let unit = add(&harness);
     let mut store = harness.store();
@@ -141,16 +141,16 @@ fn the_last_attempts_network_failure_is_why_the_unit_is_stuck() {
                 args: "fetch".into(),
                 dir: ".".into(),
                 code: "128".into(),
-                stderr: "fatal: Could not resolve host: example.invalid".into(),
+                stderr: "fatal: write error: No space left on device".into(),
             }
             .into(),
         ))
     });
     lane::work(&mut setup, &programs, Mode::Once).unwrap();
     let transitions = Tracker::new(&mut store).show(unit).unwrap().1;
-    assert_eq!(transitions.last().unwrap().cause, tracker::Cause::Network);
+    assert_eq!(transitions.last().unwrap().cause, tracker::Cause::Disk);
     let stuck = tracker::stuck_units(store.sql().unwrap()).unwrap();
-    assert_eq!(stuck[0].cause, tracker::Cause::Network);
+    assert_eq!(stuck[0].cause, tracker::Cause::Disk);
 }
 
 fn causes_of(harness: &Harness, unit: UnitId) -> Vec<tracker::Cause> {

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use wf::{
     Ask, Check, Cx, Gathered, Gh, IssueRef, MergeMethod, Merges, Outcome, PullRequest, Resolver,
-    ReviewAsk, RunCheck, SignedDuration, Stop, ToolError, Unit, UnitId, Verdict,
+    ReviewAsk, RunCheck, SignedDuration, Stop, Unit, UnitId,
 };
 
 use crate::arm::{self, Session, Task};
@@ -84,15 +84,9 @@ pub fn maintain_with(
     });
     let pr = passed.pull_request(cx.unit(), &unit.title, &at.repo, fix)?;
     let status = post_status(&at.repo, passed.gate_result());
-    match cx.check(&workspace, passed.candidate(), &[Check::Run(status)])? {
-        Verdict::Pass(_) => cx.land_by_pull_request(&workspace, passed.checked().clone(), &pr),
-        Verdict::Fail(failure) => Ok(Outcome::HandedBack {
-            why: format!(
-                "Could not publish the gate result: {}\n{}",
-                failure.why, failure.output_tail
-            ),
-        }),
-        Verdict::NoVerdict { why, .. } => Ok(Outcome::HandedBack { why }),
+    match cx.check_reviewed(&workspace, passed.candidate(), &[Check::Run(status)])? {
+        None => cx.land_by_pull_request(&workspace, passed.checked().clone(), &pr),
+        Some(ended) => Ok(ended),
     }
 }
 
@@ -145,7 +139,7 @@ fn read_parent(gh: &Gh, root: &Path, parent: &LinkedIssue) -> Result<ParentAnswe
         &["issue", "view", &parent.url, "--json", PARENT_FIELDS],
     ) {
         Ok(answer) => Ok(ParentAnswer::Answered(answer)),
-        Err(refused @ ToolError::RateLimited { .. }) => Err(refused.to_string()),
+        Err(refused) if refused.says_nothing_about_the_work() => Err(refused.to_string()),
         Err(error) => Ok(ParentAnswer::Unread {
             why: error.to_string(),
         }),

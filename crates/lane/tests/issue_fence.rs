@@ -1809,6 +1809,10 @@ fn a_remote_that_refuses_every_push_of_the_claim_is_named_in_the_error() {
         refused.contains("if the remote refuses pushes, fix that"),
         "{refused}"
     );
+    assert!(
+        refused.contains("remote: refused"),
+        "keep git's own words: {refused}"
+    );
 }
 
 #[test]

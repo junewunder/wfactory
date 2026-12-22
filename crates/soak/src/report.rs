@@ -163,7 +163,7 @@ impl fmt::Display for Report {
         if self.breaches.is_empty() {
             writeln!(
                 f,
-                "every unit had one holder at a time, and every state change is in the log"
+                "every unit had one holder at a time, every state change is in the log, and only checked work landed"
             )?;
         } else {
             writeln!(f, "{} breaches of what wf promises", self.breaches.len())?;
@@ -219,7 +219,7 @@ mod tests {
              Write b (unit 4): stuck, attempts 3: no route to host\n  \
              Write b (unit 5): waiting, attempts 1: status gives no reason\n  \
              Write c (unit 2): queued, attempts 0: waits on unit 4 (stuck), q:key (open)\n\
-             every unit had one holder at a time, and every state change is in the log\n"
+             every unit had one holder at a time, every state change is in the log, and only checked work landed\n"
         );
         assert_eq!(report.unexplained(), 1);
         assert!(!report.passes());
