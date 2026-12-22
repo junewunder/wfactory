@@ -64,7 +64,7 @@ SQLite's own busy handler backs off to sleeping 100 ms between tries, so when ma
 
 ### An attempt the store ended is not counted
 
-A release whose error is the store's lock (busy or locked) says nothing about the work, so, like a hand-back for another build's journal, it does not count toward a unit's attempts. A full disk or a missing file still counts, so a fault that lasts makes the unit stuck rather than loop.
+A release whose error is the store's lock (busy or locked) says nothing about the work, so, like a hand-back for another build's journal, it does not count toward a unit's attempts. A full disk or a missing file still counts, so a fault that lasts makes the unit stuck rather than loop. A unit requeued with its attempts used up has none to spare, so an attempt that is not counted returns it to the queue whatever the earlier count. Otherwise a second short outage would undo a requeue made because of the first.
 
 ### A unit's sessions have a ceiling of their own
 
