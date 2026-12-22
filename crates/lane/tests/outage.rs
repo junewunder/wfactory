@@ -2,7 +2,10 @@
 
 mod support;
 
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
@@ -12,7 +15,8 @@ use lane::{
 use machines::unit::State;
 use os::Observed;
 use support::{
-    Harness, SessionPlan, ask, claimed_at, ended_by_the_limit, exited, outcome_of, usage_path,
+    Harness, SessionPlan, ask, claimed_at, ended_by_the_limit, exited, outcome_of, quiet_crashes,
+    starts_of, usage_path,
 };
 use tracker::{Cause, Tracker, Unit, UnitId};
 
@@ -340,4 +344,135 @@ fn a_lander_session_the_provider_could_not_serve_is_put_back_with_nothing_counte
     assert_eq!(moves.last().unwrap().cause, Cause::ProviderUnreachable);
     let candidate = tracker.candidates(unit).unwrap().pop().unwrap();
     assert_eq!((candidate.put_backs, candidate.refusal), (0, None));
+}
+
+const RECONNECTING: &str = r#"{"type":"error","message":"Reconnecting... waiting for network (Connection failed: error sending request)"}"#;
+const TURN_STARTED: &str = r#"{"type":"turn.started"}"#;
+const SAID_SOMETHING: &str =
+    r#"{"type":"item.completed","item":{"id":"2","type":"agent_message","text":"back at it"}}"#;
+const PRINTED_THE_SAME_WORDS: &str = r#"{"type":"item.completed","item":{"id":"1","type":"command_execution","command":"cat log","aggregated_output":"{\"type\":\"error\",\"message\":\"Reconnecting... waiting for network\"}\nReconnecting... waiting for network"}}"#;
+const ENDED_AS_UNREACHABLE: &str = "it did nothing but reconnect to its provider for 5m";
+
+fn running() -> Observed {
+    Observed::Running {
+        pid: 4,
+        memory_in_use: None,
+    }
+}
+
+fn codex_that_prints(at_minute: fn(i64) -> Option<&'static str>, ends_at: i64) -> Arc<Harness> {
+    let harness = Arc::new(Harness::new());
+    harness.plan(SessionPlan {
+        output: Some(format!("{TURN_STARTED}\n")),
+        ..SessionPlan::ends(vec![running()])
+    });
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    let hooked = Arc::downgrade(&harness);
+    let start = harness.clock.now();
+    let printed_to = std::sync::atomic::AtomicI64::new(0);
+    harness.clock.on_sleep(move |now| {
+        let Some(harness) = hooked.upgrade() else {
+            return;
+        };
+        let Some(session) = starts_of(&harness, "codex").pop() else {
+            return;
+        };
+        let minute = now.duration_since(start).as_mins();
+        let from = printed_to.swap(minute, std::sync::atomic::Ordering::SeqCst);
+        let mut output = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&session.output)
+            .unwrap();
+        for line in (from + 1..=minute).filter_map(at_minute) {
+            writeln!(output, "{line}").unwrap();
+        }
+        if minute >= ends_at {
+            harness.os.set(&session.name, exited(1));
+        }
+    });
+    harness
+}
+
+fn codex_outage(harness: &Harness) -> Option<lane::Outage> {
+    lane::read_usage(&Plan::Codex.file(&usage_path(harness))).outage
+}
+
+fn stop_notes(harness: &Harness) -> Vec<String> {
+    harness
+        .sql()
+        .prepare("SELECT note FROM transition WHERE machine = 'job' AND event = 'stop'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn a_codex_session_that_only_reconnects_for_five_minutes_is_ended_as_an_outage() {
+    let harness = codex_that_prints(|_| Some(RECONNECTING), 60);
+    let unit = add(&harness, "greet");
+    let start = harness.clock.now();
+    let codex = Codex::new("test");
+    let settled = work(&harness, &codex, Mode::Once);
+    let ran = harness.clock.now().duration_since(start).as_mins();
+    assert!((5..=7).contains(&ran), "ended after {ran} minutes");
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::CalledOff { why }) if why.starts_with(lane::PROVIDER_OUTAGE_ENDED)),
+        "{settled:?}"
+    );
+    assert_eq!(stop_notes(&harness), [ENDED_AS_UNREACHABLE]);
+    assert_eq!(counted(&harness, unit, 1), 0);
+    let outage = codex_outage(&harness).unwrap();
+    assert!(outage.why.contains("waiting for network"), "{outage:?}");
+    assert_eq!(lane::read_usage(&usage_path(&harness)).outage, None);
+    assert!(work(&harness, &codex, Mode::Once).is_empty());
+}
+
+#[test]
+fn a_codex_session_that_carries_on_or_only_printed_the_words_is_left_alone() {
+    let carries_on: fn(i64) -> Option<&'static str> = |minute| {
+        Some(match minute % 5 {
+            0 => SAID_SOMETHING,
+            _ => RECONNECTING,
+        })
+    };
+    let thinks_between_two_drops: fn(i64) -> Option<&'static str> =
+        |minute| matches!(minute, 1 | 2 | 8 | 9).then_some(RECONNECTING);
+    let printed_by_a_command: fn(i64) -> Option<&'static str> = |_| Some(PRINTED_THE_SAME_WORDS);
+    for (prints, why) in [
+        (carries_on, "it said something every five minutes"),
+        (
+            thinks_between_two_drops,
+            "it got through and thought for six minutes",
+        ),
+        (printed_by_a_command, "only its command printed the words"),
+    ] {
+        let harness = codex_that_prints(prints, 9);
+        let unit = add(&harness, "greet");
+        work(&harness, &Codex::new("test"), Mode::Once);
+        assert_eq!(stop_notes(&harness), Vec::<String>::new(), "{why}");
+        assert_eq!(codex_outage(&harness), None, "{why}");
+        assert_eq!(counted(&harness, unit, 1), 1, "{why}");
+    }
+}
+
+#[test]
+fn a_lane_that_dies_after_ending_a_reconnecting_session_still_counts_it_as_an_outage() {
+    quiet_crashes();
+    let harness = codex_that_prints(|_| Some(RECONNECTING), 60);
+    let unit = add(&harness, "greet");
+    let codex = Codex::new("test");
+    harness
+        .os
+        .on_stop(|_| std::panic::panic_any(support::CRASH));
+    assert!(catch_unwind(AssertUnwindSafe(|| work(&harness, &codex, Mode::Once))).is_err());
+    assert_eq!(stop_notes(&harness), [ENDED_AS_UNREACHABLE]);
+    let session = starts_of(&harness, "codex").pop().unwrap();
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    harness.os.set(&session.name, Observed::Absent);
+    work(&harness, &codex, Mode::Once);
+    assert_eq!(counted(&harness, unit, 1), 0);
+    assert!(codex_outage(&harness).is_some());
+    assert_eq!(starts_of(&harness, "codex").len(), 1);
 }

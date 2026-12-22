@@ -454,6 +454,17 @@ impl<'a> Jobs<'a> {
         self.stop_noting(id, actor, note, json!({ PAST_ITS_LIMIT: time_limit }), now)
     }
 
+    pub fn stop_unreachable(
+        &mut self,
+        id: JobId,
+        actor: &str,
+        note: &str,
+        words: &str,
+        now: Timestamp,
+    ) -> Result<Job, Error> {
+        self.stop_noting(id, actor, note, json!({ PROVIDER_UNREACHABLE: words }), now)
+    }
+
     fn stop_noting(
         &mut self,
         id: JobId,
@@ -967,9 +978,14 @@ fn by_tag(conn: &Connection, tag: &str) -> Result<Option<Job>, Error> {
 }
 
 pub const PAST_ITS_LIMIT: &str = "past_its_limit";
+pub const PROVIDER_UNREACHABLE: &str = "provider_unreachable";
 
-pub fn stopped_past_limit(conn: &Connection, id: JobId) -> Result<Option<SignedDuration>, Error> {
-    let limit: Option<String> = conn
+pub fn stopped_unreachable(conn: &Connection, id: JobId) -> Result<Option<String>, Error> {
+    stop_detail(conn, id, PROVIDER_UNREACHABLE)
+}
+
+fn stop_detail(conn: &Connection, id: JobId, key: &str) -> Result<Option<String>, Error> {
+    Ok(conn
         .query_row(
             "SELECT json_extract(detail, '$.' || ?3) FROM transition
              WHERE machine = ?1 AND subject = ?2 AND event IN (?4, ?5)
@@ -978,14 +994,17 @@ pub fn stopped_past_limit(conn: &Connection, id: JobId) -> Result<Option<SignedD
             params![
                 State::NAME,
                 id.0,
-                PAST_ITS_LIMIT,
+                key,
                 Event::Stop.to_string(),
                 Event::PastItsLimit.to_string()
             ],
             |row| row.get(0),
         )
-        .optional()?;
-    limit
+        .optional()?)
+}
+
+pub fn stopped_past_limit(conn: &Connection, id: JobId) -> Result<Option<SignedDuration>, Error> {
+    stop_detail(conn, id, PAST_ITS_LIMIT)?
         .map(|text| {
             text.parse().map_err(|_| Error::Corrupt {
                 id,

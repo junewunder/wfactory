@@ -527,6 +527,12 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderLink {
+    Reconnecting(String),
+    Working,
+}
+
 pub trait Worker {
     fn accepts_legacy_step(&self, command: Option<&[String]>, finished: bool) -> bool {
         finished && !command.is_some_and(crate::claude::legacy_claude_command)
@@ -554,6 +560,9 @@ pub trait Worker {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
     fn hear(&self, _line: &str, _open_calls: &mut BTreeSet<String>) {}
+    fn provider_link(&self, _line: &str) -> Option<ProviderLink> {
+        None
+    }
     fn rate_limits(&self, _line: &str) -> RateLimits {
         RateLimits::default()
     }
@@ -985,6 +994,7 @@ impl<'a> Cx<'a> {
         let mut transcript = worker.read(&waited.job.spec.output);
         transcript.worker = ask.choice.name.clone();
         transcript.provider = worker.provider().to_owned();
+        transcript.outage_ended = transcript.outage_ended.or(waited.unreachable.clone());
         let session = pinned.unwrap_or_else(|| {
             if let Some(earlier) = ask.continues
                 && worker.provider() == "claude"
