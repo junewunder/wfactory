@@ -440,6 +440,10 @@ A sign-in that had ended made 60 units stuck in 82 seconds. The same refusal can
 
 A step that runs gh as a job can post a comment. Repeating it inside the step would give one journal entry two jobs, so a refusal hands the attempt back and the next attempt waits before it starts the job. A gather can return any error the factory can print. To keep that freedom, wf keeps the refusals its own calls returned on that thread during the gather and passes one up only if the error includes it. A file about rate limits can still fail to read for a real reason.
 
+### A change to what judges the work is told, not refused
+
+The gate runs in the candidate's own tree, so work can pass a gate it weakened. The files that hold the gate change for good reasons too often to refuse. So the reviewer and the pull request are told and decide. The list starts where the branch meets the one it lands on: an attempt commits each round, and a comparison with the last commit would lose what an earlier round changed. The list is journaled as a value and then gathered as a file, because the pull request shows every round and the file holds only the last. The cost: a fix made after the pull request opened is not on the list, which names the commit it covers.
+
 ### The overseer sits outside the factories it watches
 
 A run can need attention precisely because no lane is making progress. Putting supervision in a lane would leave it waiting on the same capacity, and a decision about a shared machine can depend on several factories. The owner can delegate recovery without delegating a larger scope of work. Being away changes when to hear about a decision. It gives no reason to widen those permissions.
