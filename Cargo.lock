@@ -208,6 +208,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
+name = "cost"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "jiff",
+ "jobs",
+ "lane",
+ "logdb",
+ "os",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "store",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "tracker",
+ "uuid",
+ "wf",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1446,6 +1468,7 @@ name = "wfactory"
 version = "0.1.0"
 dependencies = [
  "cases",
+ "cost",
  "experiments",
  "follow-ups",
  "goals",

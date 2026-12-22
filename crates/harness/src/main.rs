@@ -109,6 +109,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = goal_commands::register(factory);
     factory = mining::register(factory, &owner_job_names());
     factory = experiment::register(factory);
+    factory = cost::register(factory);
     factory
 }
 
