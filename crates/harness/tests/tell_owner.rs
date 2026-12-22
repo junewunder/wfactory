@@ -1,48 +1,29 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use support::git;
 use wf::{Ask, SignedDuration, Value, json};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let ran = Command::new("git")
-        .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(ran.status.success(), "git {args:?}: {ran:?}");
-    String::from_utf8(ran.stdout).unwrap()
-}
-
-fn factory(state_dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wfactory"));
+fn factory(state_dir: &Path, trial: &str) -> Command {
+    let mut command = support::wfactory();
     command
         .current_dir(state_dir)
-        .env("WF_STATE_DIR", state_dir);
-    for name in [
-        "WF_UNIT",
-        "WF_ATTEMPT",
-        "WF_EFFECT",
-        "WFACTORY_CODEX_MODEL",
-        "WFACTORY_CODEX_SHARE",
-        "WFACTORY_CODEX_REVIEWS",
-        "WFACTORY_RED_BASE",
-    ] {
-        command.env_remove(name);
-    }
+        .env("WF_STATE_DIR", state_dir)
+        .env("WFACTORY_TRIAL", trial);
     command
 }
 
-fn open_a_session(state_dir: &Path) {
+fn open_a_session(state_dir: &Path, trial: &str) {
     for args in [
         &["tracker", "add", "say hello"][..],
         &["tracker", "claim", "--holder", "lane"],
     ] {
-        let ran = factory(state_dir).args(args).output().unwrap();
+        let ran = factory(state_dir, trial).args(args).output().unwrap();
         assert!(ran.status.success(), "{ran:?}");
     }
     let ask = Ask {
@@ -67,8 +48,8 @@ fn open_a_session(state_dir: &Path) {
         .unwrap();
 }
 
-fn tells(state_dir: &Path, told: &[Value]) -> Vec<(bool, String)> {
-    let mut server = factory(state_dir)
+fn tells(state_dir: &Path, trial: &str, told: &[Value]) -> Vec<(bool, String)> {
+    let mut server = factory(state_dir, trial)
         .arg("mcp")
         .envs([("WF_UNIT", "1"), ("WF_ATTEMPT", "1"), ("WF_EFFECT", "1")])
         .stdin(Stdio::piped())
@@ -105,6 +86,15 @@ fn tells(state_dir: &Path, told: &[Value]) -> Vec<(bool, String)> {
 
 #[test]
 fn a_session_tells_the_owner_through_its_server_and_git_status_stays_clean() {
+    tells_the_owner("off");
+}
+
+#[test]
+fn a_trial_session_is_offered_the_same_tool() {
+    tells_the_owner("on");
+}
+
+fn tells_the_owner(trial: &str) {
     let dir = tempfile::tempdir().unwrap();
     let (root, state_dir) = (dir.path().join("root"), dir.path().join("state"));
     std::fs::create_dir_all(&root).unwrap();
@@ -122,10 +112,11 @@ fn a_session_tells_the_owner_through_its_server_and_git_status_stays_clean() {
             work_tree.to_str().unwrap(),
         ],
     );
-    open_a_session(&state_dir);
+    open_a_session(&state_dir, trial);
 
     let answers = tells(
         &state_dir,
+        trial,
         &[
             json!({"try": "greet", "shows": "It greets.", "scope": "narrower", "left_out_or_added": "the shout"}),
             json!({"try": "greet", "shows": "It greets.", "scope": "narrower"}),

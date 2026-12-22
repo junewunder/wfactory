@@ -3,7 +3,10 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::claude::{BASH_COMMAND_CHARS, LIMIT_WORDS_CHARS, TOOL_INPUT_CHARS};
-use crate::{PermissionMode, Plan, SessionEnv, SessionStart, ToolCall, Transcript, Worker};
+use crate::usage::{RateLimits, Window, WindowName, used_percent};
+use crate::{
+    PermissionMode, Plan, SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice,
+};
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -22,6 +25,16 @@ impl Codex {
             sessions: home.map(|h| h.join("sessions")),
         }
     }
+
+    fn model_for<'a>(&'a self, choice: &'a WorkerChoice) -> &'a str {
+        choice.model.as_deref().unwrap_or(&self.model)
+    }
+
+    fn mode_for(&self, choice: &WorkerChoice) -> PermissionMode {
+        choice
+            .permission_mode
+            .unwrap_or(PermissionMode::AcceptEdits)
+    }
 }
 
 fn history(root: &Path, id: &str, depth: u8) -> Option<PathBuf> {
@@ -38,6 +51,48 @@ fn history(root: &Path, id: &str, depth: u8) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn window_of(value: &Value) -> Option<(WindowName, Window)> {
+    let name = WindowName::lasting(value["window_minutes"].as_u64()?)?;
+    let window = Window {
+        used_percent: used_percent(value["used_percent"].as_f64()? / 100.0)?,
+        resets_at: jiff::Timestamp::from_second(value["resets_at"].as_i64()?).ok()?,
+        refused: false,
+    };
+    Some((name, window))
+}
+
+fn rate_limits_of(token_count: &Value) -> RateLimits {
+    let mut limits = RateLimits::default();
+    for place in ["primary", "secondary"] {
+        if let Some((name, window)) = window_of(&token_count["rate_limits"][place]) {
+            limits.set(name, window);
+        }
+    }
+    limits
+}
+
+fn last_turns_rate_limits(history: &Path) -> RateLimits {
+    let mut limits = RateLimits::default();
+    let Ok(file) = std::fs::File::open(history) else {
+        return limits;
+    };
+    for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+        let Ok(event) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if event["type"] != "event_msg" {
+            continue;
+        }
+        let payload = &event["payload"];
+        match payload["type"].as_str() {
+            Some("task_started") => limits = RateLimits::default(),
+            Some("token_count") => limits = rate_limits_of(payload),
+            _ => {}
+        }
+    }
+    limits
 }
 
 const SERVER_ENV: [&str; 6] = [
@@ -97,6 +152,12 @@ impl Worker for Codex {
     fn provider(&self) -> &str {
         "codex"
     }
+    fn asked_model<'a>(&'a self, choice: &'a WorkerChoice) -> Option<&'a str> {
+        Some(self.model_for(choice))
+    }
+    fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
+        Some(self.mode_for(choice))
+    }
     fn plan(&self) -> Option<Plan> {
         Some(Plan::Codex)
     }
@@ -125,7 +186,7 @@ impl Worker for Codex {
     }
 
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
-        let sandbox = if env.choice.permission_mode == Some(PermissionMode::ReadOnly) {
+        let sandbox = if self.mode_for(&env.choice) == PermissionMode::ReadOnly {
             "read-only"
         } else {
             "workspace-write"
@@ -153,7 +214,7 @@ impl Worker for Codex {
             "--sandbox",
             sandbox,
             "--model",
-            env.choice.model.as_deref().unwrap_or(&self.model),
+            self.model_for(&env.choice),
             "--cd",
         ]
         .map(String::from)
@@ -257,6 +318,14 @@ impl Worker for Codex {
                 _ => {}
             }
         }
+        if let Some(history) = transcript
+            .native_id
+            .as_deref()
+            .zip(self.sessions.as_deref())
+            .and_then(|(id, root)| history(root, id, 3))
+        {
+            transcript.rate_limits = last_turns_rate_limits(&history);
+        }
         transcript
     }
 
@@ -315,7 +384,6 @@ fn tool(item: &Value) -> Option<ToolCall> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::WorkerChoice;
 
     #[test]
     fn only_the_required_factory_server_is_approved_and_the_prompt_is_data() {
@@ -437,6 +505,89 @@ mod tests {
         Ok(())
     }
 
+    fn limits_after(history: &str) -> std::io::Result<RateLimits> {
+        let id = "00000000-0000-7000-8000-000000000001";
+        let home = tempfile::tempdir()?;
+        let day = home.path().join("2026/01/01");
+        std::fs::create_dir_all(&day)?;
+        std::fs::write(day.join(format!("rollout-{id}.jsonl")), history)?;
+        let output = home.path().join("output");
+        let started = serde_json::json!({"type": "thread.started", "thread_id": id});
+        std::fs::write(&output, started.to_string())?;
+        let worker = Codex {
+            model: "test".into(),
+            sessions: Some(home.path().to_owned()),
+        };
+        Ok(worker.read(&output).rate_limits)
+    }
+
+    fn token_count(rate_limits: Value) -> String {
+        serde_json::json!({
+            "type": "event_msg",
+            "payload": {"type": "token_count", "info": null, "rate_limits": rate_limits},
+        })
+        .to_string()
+    }
+
+    const TURN_STARTED: &str = r#"{"type":"event_msg","payload":{"type":"task_started"}}"#;
+
+    #[test]
+    fn a_window_is_named_by_its_length_wherever_the_history_puts_it() -> std::io::Result<()> {
+        let lasting = |minutes: u64, used: f64| serde_json::json!({"used_percent": used, "window_minutes": minutes, "resets_at": 1_800_000_000});
+        let used = |primary: Value, secondary: Value| {
+            let event =
+                token_count(serde_json::json!({"primary": primary, "secondary": secondary}));
+            limits_after(&event).map(|limits| {
+                [limits.five_hour, limits.seven_day].map(|window| window.map(|w| w.used_percent))
+            })
+        };
+        assert_eq!(used(lasting(10_080, 7.0), Value::Null)?, [None, Some(7)]);
+        assert_eq!(
+            used(lasting(10_080, 7.0), lasting(300, 92.5))?,
+            [Some(93), Some(7)]
+        );
+        assert_eq!(
+            used(lasting(300, 92.5), lasting(10_080, 7.0))?,
+            [Some(93), Some(7)]
+        );
+        assert_eq!(used(lasting(60, 50.0), Value::Null)?, [None, None]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_last_reading_of_the_last_turn_counts_and_a_history_without_one_is_none()
+    -> std::io::Result<()> {
+        let week = |used: u32| {
+            token_count(serde_json::json!({
+                "primary": {"used_percent": used, "window_minutes": 10_080, "resets_at": 1_800_000_000},
+                "secondary": null,
+            }))
+        };
+        let (older, newer) = (week(40), week(41));
+        let absent = token_count(Value::Null);
+        for (history, used, why) in [
+            (
+                format!("{TURN_STARTED}\n{older}\n{newer}\nnot json\n{{\"type\":"),
+                Some(41),
+                "unreadable lines are passed over",
+            ),
+            (
+                format!("{TURN_STARTED}\n{older}\n{TURN_STARTED}\n"),
+                None,
+                "a resumed session refused at once has no reading of its own, and the earlier turn's is old",
+            ),
+            (absent, None, "an event without limits is no reading"),
+            (String::new(), None, "an empty history is no reading"),
+        ] {
+            assert_eq!(
+                limits_after(&history)?.seven_day.map(|w| w.used_percent),
+                used,
+                "{why}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn codex_events_count_tools_once_and_only_terminal_plan_errors_pause() -> std::io::Result<()> {
         let worker = Codex::new("test");
@@ -468,6 +619,10 @@ mod tests {
             ),
             (Some(50), Some(100), Some(12)),
             "Codex counts cached input inside input_tokens, so it is taken out"
+        );
+        assert_eq!(
+            result.reported_model, None,
+            "Codex reports no model, and the asked one in its place would hide a moved alias"
         );
         assert!(result.limit_ended.is_none() && result.cost_micro_usd.is_none());
         let mut open = BTreeSet::new();

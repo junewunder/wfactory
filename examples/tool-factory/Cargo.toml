@@ -12,6 +12,7 @@ wf.workspace = true
 
 [dev-dependencies]
 jiff.workspace = true
+os.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

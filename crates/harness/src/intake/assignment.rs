@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::red_base::RedBase;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use wf::{NOT_THE_FACTORYS_WORDS, Timestamp, Trusted};
+use wf::{IssueRef, NOT_THE_FACTORYS_WORDS, Timestamp, Trusted};
 
 pub const RAW_FIELDS: &str =
     "id,number,title,body,state,url,labels,comments,parent,subIssues,blockedBy,blocking";
@@ -167,6 +167,29 @@ impl Assignment {
             .map_err(|error| error.to_string())
             .and_then(|text| Assignment::from_gathered(&text))
             .map_err(|error| format!("cannot read the issue in {}: {error}", path.display()))
+    }
+
+    pub fn issue_ref(&self) -> Result<IssueRef, String> {
+        let number = self.number;
+        self.url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split_once('/'))
+            .and_then(|(_, path)| path.strip_suffix(&format!("/issues/{number}")))
+            .filter(|repo| {
+                repo.split_once('/').is_some_and(|(owner, name)| {
+                    !owner.is_empty() && !name.is_empty() && !name.contains('/')
+                })
+            })
+            .map(|repo| IssueRef {
+                repo: repo.to_owned(),
+                number,
+            })
+            .ok_or_else(|| {
+                format!(
+                    "the url of issue {number} is {:?}: write it as https://github.com/OWNER/REPO/issues/{number}",
+                    self.url
+                )
+            })
     }
 
     pub fn to_json(&self) -> Result<String, String> {

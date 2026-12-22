@@ -348,6 +348,7 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
         name: "review.ended",
         provider = transcript.map(|t| t.provider.as_str()),
         worker = transcript.map(|t| t.worker.as_deref().unwrap_or("default")),
+        reported_model = transcript.and_then(|t| t.reported_model.as_deref()),
         unit = ended.unit.0,
         attempt = ended.attempt,
         effect = ended.effect,

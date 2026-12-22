@@ -1,0 +1,112 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use serde_json::{Value, json};
+use support::{EDITED, GATE_FINDING, World, answers, git, succeeds, told};
+
+fn worked(world: &World) -> Value {
+    worked_on(world, &json!({"assignment": world.freezes_an_issue()}))
+}
+
+fn worked_on(world: &World, payload: &Value) -> Value {
+    succeeds(world.trial(&[
+        "tracker",
+        "add",
+        "Say hello",
+        "--kind",
+        "trial",
+        "--payload",
+        &payload.to_string(),
+    ]));
+    succeeds(world.trial(&["lane", "--name", "t", "--until-empty"]));
+    answers(world.trial(&["--json", "tracker", "show", "1"]))
+}
+
+fn handed_in(world: &World, unit: &Value) -> String {
+    let shown = unit.to_string();
+    let (_, rest) = shown
+        .split_once("finished: handed in ")
+        .unwrap_or_else(|| panic!("no note names a commit: {unit:#}"));
+    let commit: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
+    git(&world.repo(), &["show", &format!("{commit}:{EDITED}")])
+}
+
+#[test]
+fn a_trial_unit_ends_done_naming_the_commit_handed_in_and_nothing_is_published() {
+    let world = World::new();
+    let before = world.origin_refs();
+    let unit = worked(&world);
+    assert!(unit.to_string().contains(r#""state":"done""#), "{unit:#}");
+    assert_eq!(handed_in(&world, &unit), "hello");
+    let prompts = world.prompts();
+    let roles: Vec<&str> = prompts.iter().map(|(role, _)| role.as_str()).collect();
+    assert_eq!(roles, ["work", "review"]);
+    for (role, prompt) in &prompts {
+        assert!(
+            prompt.contains("github:o/r#42") && prompt.contains("issue.json"),
+            "{role}: {prompt}"
+        );
+    }
+    assert_eq!(world.cargo_calls(), ["xtask check"]);
+    assert_eq!(world.gh_calls(), [""; 0]);
+    assert_eq!(world.origin_refs(), before);
+}
+
+#[test]
+fn a_commit_the_gate_fails_goes_back_to_a_session_that_reads_the_findings() {
+    let world = World::new();
+    world.gate_needs_lines(2);
+    let unit = worked(&world);
+    assert_eq!(handed_in(&world, &unit), "hello\nhello");
+    let prompts = world.prompts();
+    let hears: Vec<(&str, bool)> = prompts
+        .iter()
+        .map(|(role, prompt)| (role.as_str(), prompt.contains(GATE_FINDING)))
+        .collect();
+    assert_eq!(hears, [("work", false), ("work", true), ("review", false)]);
+    assert_eq!(world.cargo_calls().len(), 2);
+    assert_eq!(world.gh_calls(), [""; 0]);
+}
+
+#[test]
+fn a_trial_unit_may_name_its_arm_and_an_unknown_one_starts_no_session() {
+    let naming = |arm: &str| {
+        let world = World::new();
+        let payload = json!({"assignment": world.freezes_an_issue(), "arm": arm});
+        let unit = worked_on(&world, &payload);
+        (unit.to_string(), world.prompts().len())
+    };
+    let (ended, sessions) = naming("current");
+    assert!(ended.contains("finished: handed in "), "{ended}");
+    assert_eq!(sessions, 2);
+    let (ended, sessions) = naming("curent");
+    assert!(ended.contains("Its arms: current"), "{ended}");
+    assert_eq!(sessions, 0);
+}
+
+#[test]
+fn github_read_refuses_in_a_trial_without_running_gh() {
+    let world = World::new();
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "github_read", "arguments": {"kind": "issue", "number": 42}},
+    });
+    let output = told(world.trial(&["mcp"]), &call);
+    let answer: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+    assert_eq!(answer["result"]["isError"], true, "{answer:#}");
+    assert_eq!(world.gh_calls(), [""; 0]);
+    told(world.usual(&["mcp"]), &call);
+    assert_eq!(world.gh_calls().len(), 1, "the usual factory asks gh");
+}
+
+#[test]
+fn only_a_trial_takes_the_worker_the_variable_names() {
+    let world = World::new();
+    let provider = |command| answers(command)["provider"].clone();
+    assert_eq!(provider(world.usual(&["--json", "usage"])), "claude");
+    assert_eq!(provider(world.trial(&["--json", "usage"])), Value::Null);
+}

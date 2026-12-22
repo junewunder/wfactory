@@ -1,0 +1,189 @@
+use std::io::ErrorKind;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use wf::anyhow::{self, Context};
+use wf::{Gh, Timestamp, Trusted};
+
+pub const LISTING_FILE: &str = "goals.json";
+const FIELDS: &str = "id,number,title,body,state,url,parent";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listing {
+    pub read_at: Timestamp,
+    pub repo: String,
+    pub limit: usize,
+    pub issues: Vec<Listed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub number: u64,
+    pub url: String,
+    pub state: String,
+    pub title: Option<String>,
+    pub reason: Option<String>,
+    pub parent: Option<Parent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parent {
+    pub number: u64,
+    pub url: String,
+    pub title: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawIssue {
+    id: String,
+    number: u64,
+    title: String,
+    body: String,
+    state: String,
+    url: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    parent: Option<RawParent>,
+}
+
+#[derive(Deserialize)]
+struct RawParent {
+    id: String,
+    number: u64,
+    title: String,
+    url: String,
+}
+
+impl Listing {
+    pub fn ask(
+        gh: &Gh,
+        root: &Path,
+        repo: &str,
+        limit: usize,
+        now: Timestamp,
+    ) -> anyhow::Result<Listing> {
+        let answer = gh.run(
+            root,
+            &[
+                "issue",
+                "list",
+                "--repo",
+                repo,
+                "--state",
+                "all",
+                "--limit",
+                &limit.to_string(),
+                "--json",
+                FIELDS,
+            ],
+        )?;
+        let mut json = serde_json::Deserializer::from_str(&answer);
+        let raw: Vec<RawIssue> = serde_path_to_error::deserialize(&mut json)
+            .context("gh's answer is not a list of issues")?;
+        let ids: Vec<&str> = raw
+            .iter()
+            .flat_map(|issue| [Some(&issue.id), issue.parent.as_ref().map(|it| &it.id)])
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let trusted = gh.trusted(root, &ids)?;
+        Ok(Listing {
+            read_at: now,
+            repo: repo.to_owned(),
+            limit,
+            issues: raw
+                .into_iter()
+                .map(|issue| issue.trusted_words(&trusted))
+                .collect(),
+        })
+    }
+
+    pub fn complete(&self) -> bool {
+        self.issues.len() < self.limit
+    }
+
+    pub fn keep(&self, state_dir: &Path) -> anyhow::Result<()> {
+        let path = state_dir.join(LISTING_FILE);
+        let partial = path.with_extension(format!("{}.partial", std::process::id()));
+        std::fs::write(&partial, serde_json::to_string(self)?)
+            .and_then(|()| std::fs::rename(&partial, &path))
+            .with_context(|| format!("cannot keep the issue list in {}", path.display()))?;
+        tracing::info!(
+            name: "goals.refreshed",
+            repo = self.repo,
+            issues = self.issues.len(),
+            complete = self.complete(),
+            "goals.refreshed"
+        );
+        Ok(())
+    }
+
+    pub fn kept(state_dir: &Path) -> anyhow::Result<Option<Listing>> {
+        let path = state_dir.join(LISTING_FILE);
+        let text = match std::fs::read(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            read => read.with_context(|| format!("cannot read {}", path.display()))?,
+        };
+        serde_json::from_slice(&text).map(Some).with_context(|| {
+            format!(
+                "cannot read the issue list in {}: run goals refresh to write it again",
+                path.display()
+            )
+        })
+    }
+}
+
+impl RawIssue {
+    fn trusted_words(self, trusted: &Trusted) -> Listed {
+        let own = trusted.text(&self.id);
+        Listed {
+            number: self.number,
+            url: self.url,
+            state: self.state.to_ascii_lowercase(),
+            title: own.then_some(self.title),
+            reason: own.then(|| first_paragraph(&self.body)).flatten(),
+            parent: self.parent.map(|parent| Parent {
+                number: parent.number,
+                url: parent.url,
+                title: trusted.text(&parent.id).then_some(parent.title),
+            }),
+        }
+    }
+}
+
+fn is_heading(line: &str) -> bool {
+    let text = line.trim_start_matches('#');
+    (1..=6).contains(&(line.len() - text.len())) && (text.is_empty() || text.starts_with(' '))
+}
+
+fn first_paragraph(body: &str) -> Option<String> {
+    let apart = |line: &&str| line.is_empty() || is_heading(line);
+    let lines: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .skip_while(apart)
+        .take_while(|line| !apart(line))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_paragraph;
+
+    #[test]
+    fn the_reason_is_the_first_paragraph_without_headings_or_line_breaks() {
+        for (body, reason) in [
+            ("One line.\n\nMore.", Some("One line.")),
+            ("Wrapped\r\nline.\r\n\r\nMore.", Some("Wrapped line.")),
+            (
+                "\n## Why\n\nIt breaks.\n## What\nFix it.",
+                Some("It breaks."),
+            ),
+            ("#12 broke it.", Some("#12 broke it.")),
+            ("## Only a heading\n", None),
+            ("", None),
+        ] {
+            assert_eq!(first_paragraph(body).as_deref(), reason, "{body:?}");
+        }
+    }
+}
