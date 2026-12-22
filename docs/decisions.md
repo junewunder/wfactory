@@ -130,7 +130,11 @@ The lander still protects the branch. A later pass clears the warning even on a 
 
 ### This factory's gate runs its tests last, and all of them
 
-`WFACTORY_RED_BASE=compare` passes a change whose failing tests all fail at its merge base too. That is only honest if one failure hides no other. So everything but the tests runs first and stops the gate there: a lint, Clippy or a build error has no name and stays strict. Then every test runs, even after one fails, and a crashed test binary counts as a failure of its own. Lints get no names because they are quick to fix. The cost: a red gate takes longer, and tests of one name in two crates cannot be told apart. Sessions keep the plain check, so changing the mode starts no attempt over.
+`WFACTORY_RED_BASE=compare` passes a change whose failing tests all fail at its merge base too. That is only honest if one failure hides no other. So everything but the tests runs first and stops the gate there: a lint, Clippy or a build error has no name and stays strict. Then every test runs, even after one fails, and a crashed test binary counts as a failure of its own. Lints get no names because they are quick to fix. The cost: a red gate takes longer, and tests of one name in two crates cannot be told apart. Sessions keep the plain check, so changing the mode starts no session over.
+
+### A status that may stand on a red commit says so
+
+With `WFACTORY_RED_BASE=compare` the gate can pass a commit that `cargo xtask check` fails, and its status must not call that commit passed. The first head's status goes by its own result. The later heads of a pull request are gated by a list fixed before they exist, so with `compare` their status always says they may be red. The cost: change the mode while a pull request has such a head and its unit stops as diverged, for the owner to requeue.
 
 ### An issue's writer is picked once, and a review never waits for a plan
 

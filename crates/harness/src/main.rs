@@ -135,14 +135,20 @@ const QUEUE: IssueQueue = IssueQueue {
     prerequisites: None,
 };
 
-fn post_status(repo: &str) -> RunCheck {
-    let script = r#"set -e
+const GATE_PASSED: &str = "cargo xtask check passed";
+const NO_NEW_FAILURES: &str =
+    "cargo xtask check passed, or every test it fails also fails at the merge base";
+
+fn post_status(repo: &str, description: &str) -> RunCheck {
+    let script = format!(
+        r#"set -e
 head=$(git rev-parse HEAD)
 git push -q origin "$head:refs/wf-checked/$head"
-gh api --silent -X POST "repos/$1/statuses/$head" -f state=success -f context=wfactory/xtask -f 'description=cargo xtask check passed'"#;
+gh api --silent -X POST "repos/$1/statuses/$head" -f state=success -f context=wfactory/xtask -f 'description={description}'"#
+    );
     RunCheck {
         name: "post-checks-status".into(),
-        command: ["sh", "-c", script, "post-checks-status", repo]
+        command: ["sh", "-c", &script, "post-checks-status", repo]
             .map(String::from)
             .into(),
         time_limit: SignedDuration::from_mins(3),
@@ -169,6 +175,10 @@ fn pull_request(
     repo: &str,
     red_base: &RedBase,
 ) -> Result<PullRequest, Stop> {
+    let description = match red_base {
+        RedBase::Strict => GATE_PASSED,
+        RedBase::Compare(_) => NO_NEW_FAILURES,
+    };
     Ok(PullRequest {
         title,
         body: report,
@@ -178,7 +188,10 @@ fn pull_request(
             "Address the PR feedback and failing checks. Preserve the separate machine commit.",
             issue,
         ),
-        gate: vec![Check::Run(gate(red_base)), Check::Run(post_status(repo))],
+        gate: vec![
+            Check::Run(gate(red_base)),
+            Check::Run(post_status(repo, description)),
+        ],
         rounds: 3,
         base_moved: wf::BaseMoved::Rechecks { times: 5 },
         conflict_rounds: wf::CONFLICT_ROUNDS,
@@ -303,7 +316,13 @@ fn maintain_with(
             red_base,
         )?;
         pr.fix.worker = attempt.writer();
-        match cx.check(&workspace, &candidate, &[Check::Run(post_status(&at.repo))])? {
+        let description = if checked.red_at_base().is_empty() {
+            GATE_PASSED
+        } else {
+            NO_NEW_FAILURES
+        };
+        let status = post_status(&at.repo, description);
+        match cx.check(&workspace, &candidate, &[Check::Run(status)])? {
             Verdict::Pass(_) => return cx.land_by_pull_request(&workspace, checked, &pr),
             Verdict::Fail(failure) => {
                 return Ok(Outcome::HandedBack {
@@ -484,15 +503,21 @@ mod tests {
         git(&["init", "-q", "--bare", "remote"])?;
         git(&["remote", "add", "origin", "./remote"])?;
         std::os::unix::fs::symlink("/bin/echo", root.join("gh"))?;
-        let status = post_status("fork/repo");
-        let publish = || {
+        let publish = |description: &str| {
+            let status = post_status("fork/repo", description);
             Command::new(&status.command[0])
                 .args(&status.command[1..])
                 .current_dir(root)
                 .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
                 .output()
         };
-        for message in ["candidate", "fix"] {
+        for (description, says) in [
+            (GATE_PASSED, "cargo xtask check passed"),
+            (
+                NO_NEW_FAILURES,
+                "cargo xtask check passed, or every test it fails also fails at the merge base",
+            ),
+        ] {
             git(&[
                 "-c",
                 "user.name=wf",
@@ -501,10 +526,10 @@ mod tests {
                 "commit",
                 "--allow-empty",
                 "-m",
-                message,
+                description,
             ])?;
             let head = git(&["rev-parse", "HEAD"])?;
-            let posted = publish()?;
+            let posted = publish(description)?;
             assert!(posted.status.success(), "{posted:?}");
             assert_eq!(
                 git(&[
@@ -518,13 +543,13 @@ mod tests {
             assert_eq!(
                 String::from_utf8(posted.stdout)?.trim(),
                 format!(
-                    "api --silent -X POST repos/fork/repo/statuses/{head} -f state=success -f context=wfactory/xtask -f description=cargo xtask check passed"
+                    "api --silent -X POST repos/fork/repo/statuses/{head} -f state=success -f context=wfactory/xtask -f description={says}"
                 ),
                 "Report the gate on the checked head in the issue's repository"
             );
         }
         git(&["remote", "set-url", "origin", "./missing"])?;
-        let failed = publish()?;
+        let failed = publish(GATE_PASSED)?;
         assert!(
             !failed.status.success() && failed.stdout.is_empty(),
             "Stop before posting success if the push failed"
@@ -553,9 +578,9 @@ mod tests {
             comparing.gate,
             [
                 Check::Run(gate(&compare)),
-                Check::Run(post_status(&at.repo))
+                Check::Run(post_status(&at.repo, NO_NEW_FAILURES))
             ],
-            "Compare the gate alone: post_status run at the base would post success on a red commit"
+            "Compare the gate alone, since post_status run at the base would post success there, and let the status say the head may be red"
         );
         assert_eq!(
             comparing.fix, pr.fix,
@@ -589,7 +614,10 @@ mod tests {
         assert_eq!(check().command, ["cargo", "xtask", "check"]);
         assert_eq!(
             pr.gate,
-            [Check::Run(check()), Check::Run(post_status(&at.repo))],
+            [
+                Check::Run(check()),
+                Check::Run(post_status(&at.repo, GATE_PASSED))
+            ],
             "Run xtask before reporting success on each repaired head"
         );
         assert_eq!(pr.fix.may_run, [check()]);

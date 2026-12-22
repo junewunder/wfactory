@@ -36,6 +36,12 @@ fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     crate::maintain_with(cx, unit, &gh, share.as_ref(), &red_base)
 }
 
+const STATUSES: [&str; 2] = [crate::GATE_PASSED, crate::NO_NEW_FAILURES];
+
+fn posts(description: &str) -> String {
+    crate::post_status("o/r", description).command.join(" ")
+}
+
 fn codex_writes(percent: u8) -> Option<CodexShare> {
     Some(CodexShare {
         model: String::from("test-model"),
@@ -117,10 +123,9 @@ impl Factory {
             )
             .unwrap();
         harness.check_ends(GATE, vec![exited(0)]);
-        harness.check_ends(
-            &crate::post_status(&at.repo).command.join(" "),
-            vec![exited(0)],
-        );
+        for description in STATUSES {
+            harness.check_ends(&posts(description), vec![exited(0)]);
+        }
         let usage = root.join("usage.json");
         Factory {
             gh_state,
@@ -261,7 +266,7 @@ fn with_reviews_off_claude_reviews_whoever_wrote() {
 #[test]
 fn an_attempt_keeps_the_reviewer_it_began_with_when_reviews_are_turned_off_under_it() {
     let factory = Factory::new(&[], codex_writes(0));
-    let status = crate::post_status("o/r").command.join(" ");
+    let status = posts(crate::GATE_PASSED);
     factory.harness.check_does(&status, |_| {
         GIVEN.with_borrow_mut(|given| given.as_mut().unwrap().1 = codex_never_reviews(0));
         vec![exited(0)]
@@ -418,7 +423,10 @@ fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_say
 
 const FAILING: &str = "failing.txt";
 
-fn sessions_to_land_over_a_base_failing_a(red_base: RedBase, planned: Vec<SessionPlan>) -> usize {
+fn sessions_to_land_over_a_base_failing_a(
+    red_base: RedBase,
+    planned: Vec<SessionPlan>,
+) -> (usize, Vec<&'static str>) {
     RED_BASE.set(red_base);
     let factory = Factory::new(&[], None);
     factory.harness.check_does(GATE, |spec| {
@@ -439,7 +447,17 @@ fn sessions_to_land_over_a_base_failing_a(red_base: RedBase, planned: Vec<Sessio
         matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
         "{settled:?}"
     );
-    factory.asked().len()
+    let starts = factory.harness.os.starts();
+    let posted = starts
+        .iter()
+        .filter_map(|spec| {
+            let command = spec.command.join(" ");
+            STATUSES
+                .into_iter()
+                .find(|description| command == posts(description))
+        })
+        .collect();
+    (factory.asked().len(), posted)
 }
 
 #[test]
@@ -447,7 +465,16 @@ fn only_a_factory_started_to_compare_spends_no_repair_on_a_test_the_base_fails_t
     let compare = || RedBase::read(Some("compare")).unwrap();
     assert_eq!(
         sessions_to_land_over_a_base_failing_a(compare(), vec![wrote(), passes()]),
-        2
+        (2, vec![crate::NO_NEW_FAILURES]),
+        "the status of a red commit must not say the check passed"
+    );
+    assert_eq!(
+        sessions_to_land_over_a_base_failing_a(
+            compare(),
+            vec![SessionPlan::writes(FAILING, ""), passes()]
+        ),
+        (2, vec![crate::GATE_PASSED]),
+        "a green commit gets the strict status in both modes, so changing the mode keeps its journaled step"
     );
     let mends_the_base = SessionPlan::writes(FAILING, "");
     assert_eq!(
@@ -455,7 +482,7 @@ fn only_a_factory_started_to_compare_spends_no_repair_on_a_test_the_base_fails_t
             RedBase::Strict,
             vec![wrote(), mends_the_base, passes()]
         ),
-        3
+        (3, vec![crate::GATE_PASSED])
     );
     let breaks_b = SessionPlan::writes(FAILING, "a\nb\n");
     let mends_b = SessionPlan {
@@ -464,7 +491,7 @@ fn only_a_factory_started_to_compare_spends_no_repair_on_a_test_the_base_fails_t
     };
     assert_eq!(
         sessions_to_land_over_a_base_failing_a(compare(), vec![breaks_b, mends_b, passes()]),
-        3,
+        (3, vec![crate::NO_NEW_FAILURES]),
         "a failure the unit adds is still sent back"
     );
 }
