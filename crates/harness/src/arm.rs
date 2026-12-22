@@ -5,6 +5,7 @@ use wf::{
     WorkerChoice, json,
 };
 
+use crate::guide::{CalledFor, Guides, Moment};
 use crate::{PREVIOUS, cargo_jobs, check, rules, worker};
 
 pub const CURRENT: &str = "current";
@@ -20,6 +21,8 @@ pub struct Arm {
     pub jobs: Vec<Run>,
     pub first_inputs: FirstInputs,
     pub wording: Wording,
+    #[serde(skip_serializing_if = "Guides::offer_nothing")]
+    pub guides: Guides,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -70,6 +73,7 @@ pub struct Session<'a> {
     pub issue: Gathered,
     pub corrections: Option<Gathered>,
     pub previous: Option<Gathered>,
+    pub guides_called_for: &'a [CalledFor],
 }
 
 pub fn arms() -> Vec<Arm> {
@@ -96,6 +100,7 @@ fn current() -> Arm {
             gate_failed: "The gate failed at {check} ({why}). Fix the failure and rerun the gate. Output ends with\n{output}",
             review_found: "Address these review findings and rerun the gate:\n{findings}",
         },
+        guides: Guides::all_at(Moment::Never),
     }
 }
 
@@ -159,6 +164,7 @@ impl Arm {
             issue: gathered_issue,
             corrections,
             previous,
+            guides_called_for,
         } = session;
         let (words, wanted) = match task {
             Task::Work { issue, feedback } => (
@@ -170,11 +176,13 @@ impl Arm {
             ),
             Task::Fix => (self.wording.fix.to_owned(), &self.first_inputs.fix),
         };
+        let offers = self.guides.offered(guides_called_for);
+        let rules = std::iter::once(self.rules)
+            .chain(offers.iter().map(|offer| offer.text.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let ask = Ask {
-            prompt: fill(
-                self.wording.prompt,
-                &[("rules", self.rules), ("task", &words)],
-            ),
+            prompt: fill(self.wording.prompt, &[("rules", &rules), ("task", &words)]),
             time_limit: self.time_limit,
             memory_max: None,
             memory_needed: None,
@@ -209,6 +217,7 @@ impl Arm {
             jobs = names(ask.may_start.iter().map(|job| job.name.as_str())),
             first_inputs = names(ask.read_first.iter().map(Gathered::name)),
             first_inputs_bytes = ask.read_first.iter().map(Gathered::bytes).sum::<usize>(),
+            guides = names(offers.iter().map(|offer| offer.name)),
             rules_bytes = self.rules.len(),
             rules_sha256 = sha256(self.rules),
             prompt_bytes = ask.prompt.len(),

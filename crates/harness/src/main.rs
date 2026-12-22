@@ -4,6 +4,7 @@ mod corrections;
 mod experiment;
 mod flaky_tests;
 mod goal_commands;
+mod guide;
 mod intake;
 mod judge_changes;
 mod lists;
@@ -35,6 +36,7 @@ use wf::{
 };
 
 use crate::arm::{Arm, Session, Task};
+use crate::guide::CalledFor;
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
     readiness,
@@ -463,6 +465,7 @@ struct Passed {
     reviewer: ReviewAsk,
     attempt: Attempt,
     red_base: RedBase,
+    guides_called_for: Vec<CalledFor>,
 }
 
 enum Rounds {
@@ -485,6 +488,17 @@ fn maintain_with(
             });
         }
     };
+    maintain_under(cx, unit, &arm, gh, share, red_base)
+}
+
+fn maintain_under(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    arm: &Arm,
+    gh: &Gh,
+    share: Option<&CodexShare>,
+    red_base: &RedBase,
+) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let at: IssueRef = unit.payload()?;
     let issue = cx.gather(&workspace, ASSIGNMENT, |tree| {
@@ -501,7 +515,8 @@ fn maintain_with(
         reviewer,
         attempt,
         red_base,
-    } = match rounds(cx, &arm, &workspace, &at, &given, share)? {
+        guides_called_for,
+    } = match rounds(cx, arm, &workspace, &at, &given, share)? {
         Rounds::Passed(passed) => *passed,
         Rounds::Ended(outcome) => return Ok(outcome),
     };
@@ -513,6 +528,7 @@ fn maintain_with(
         issue: given.issue,
         corrections: given.corrections,
         previous: None,
+        guides_called_for: &guides_called_for,
     });
     let pr = pull_request(
         Reported {
@@ -582,6 +598,7 @@ fn rounds(
     share: Option<&CodexShare>,
 ) -> Result<Rounds, Stop> {
     let Given { issue, corrections } = given;
+    let guides_called_for = arm.guides.gather_called_for(cx, workspace, issue)?;
     let red_base = began_with(workspace, issue)?;
     let mut previous = match cx.previous_attempt()? {
         Some(previous) => Some(cx.gather(workspace, PREVIOUS, |_| {
@@ -608,6 +625,7 @@ fn rounds(
             issue: issue.clone(),
             corrections: corrections.clone(),
             previous: previous.take(),
+            guides_called_for: &guides_called_for,
         });
         let (candidate, report) = match work_of(cx.session_until_settled(workspace, &ask, 2)?) {
             Ok(work) => work,
@@ -663,6 +681,7 @@ fn rounds(
             reviewer,
             attempt,
             red_base,
+            guides_called_for,
         })));
     }
     Ok(Rounds::Ended(gives_up(cx, ended(feedback))))
@@ -895,6 +914,7 @@ mod tests {
                 issue: issue.clone(),
                 corrections: None,
                 previous: None,
+                guides_called_for: &[],
             })
         };
         let observed = Observed::begin(&check(), Path::new("/made/up/tree"));
