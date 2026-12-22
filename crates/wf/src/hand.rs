@@ -13,6 +13,7 @@ pub struct Hand<'a> {
     pub(crate) state_dir: &'a Path,
     pub(crate) clock: &'a dyn Fn() -> Timestamp,
     pub(crate) root: Option<PathBuf>,
+    pub(crate) gh: lane::Gh,
     pub(crate) out: Output,
 }
 

@@ -2,14 +2,22 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use jiff::SignedDuration;
 use machines::unit::State;
 use rusqlite::Connection;
 use serde::Deserialize;
 use store::Store;
 use tracker::{Outside, Tracker, Unit, Wait};
 
-use crate::issues::issue_of_key;
-use crate::{FRESH_ISSUES_ENV, ISSUE_LIST_LIMIT, Issue, Issues, Take, TakeFailed, Took};
+use crate::issues::{issue_key, issue_of_key};
+use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WRITTEN_FIELDS, WordsFrom};
+use crate::{FRESH_ISSUES_ENV, ISSUE_LIST_LIMIT, Issue, Issues, Listing, Take, TakeFailed, Took};
+
+pub const TITLE_LEFT_OUT: &str =
+    "title left out: another account wrote the issue or edited it last";
+pub const TITLE_UNKNOWN: &str =
+    "title left out: wf could not tell who wrote the issue, and its log says why";
+const ASKED_AT_ONCE: usize = 100;
 
 pub fn issue_order(priority: i64, number: u64) -> (Reverse<i64>, u64) {
     (Reverse(priority), number)
@@ -79,6 +87,21 @@ pub struct IssueListing {
     pub factory_holds: BTreeMap<u64, String>,
 }
 
+impl IssueListing {
+    fn extend(&mut self, more: Self) {
+        let Self {
+            open,
+            graph,
+            holds,
+            factory_holds,
+        } = more;
+        self.open.extend(open);
+        self.graph.extend(graph);
+        self.holds.extend(holds);
+        self.factory_holds.extend(factory_holds);
+    }
+}
+
 #[derive(Deserialize)]
 struct Blocker {
     number: u64,
@@ -107,14 +130,17 @@ struct Record {
     issue: Issue,
     #[serde(rename = "blockedBy")]
     links: Links,
+    #[serde(skip)]
+    trusted: bool,
 }
 
-fn parse(raw: &str, numbers: &[u64]) -> Result<Vec<Record>, TakeFailed> {
+fn parse(raw: &str, numbers: &[u64], from: WordsFrom) -> Result<Vec<Record>, TakeFailed> {
     let mut data: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("GitHub dependencies: {e}"))?;
     if !data["errors"].is_null() {
         return Err(format!("GitHub dependencies: {}", data["errors"]).into());
     }
+    let judge = from.judge(&data["data"]["viewer"])?;
     numbers
         .iter()
         .map(|&n| {
@@ -123,14 +149,56 @@ fn parse(raw: &str, numbers: &[u64]) -> Result<Vec<Record>, TakeFailed> {
                 return Err(format!("cannot verify labels for #{n}").into());
             }
             value["labels"] = value["labels"]["nodes"].take();
-            let record: Record =
+            let trusted = judge.trusts(&value)?;
+            let mut record: Record =
                 serde_json::from_value(value).map_err(|e| format!("cannot read #{n}: {e}"))?;
             if record.issue.number != n || record.links.nodes.len() != record.links.count {
                 return Err(format!("incomplete blocker list for #{n}").into());
             }
+            record.trusted = trusted;
             Ok(record)
         })
         .collect()
+}
+
+fn records(issues: &Issues, batch: &[u64], fresh: bool) -> Result<Vec<Record>, TakeFailed> {
+    let (owner, name) = issues
+        .repo()
+        .split_once('/')
+        .ok_or_else(|| "expected owner/repo".to_owned())?;
+    let fields: String = batch.iter().map(|n| format!(
+        "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {WRITTEN_FIELDS} \
+        blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}}}} "
+    )).collect();
+    let query = format!(
+        "query=query($owner:String!,$name:String!){{{VIEWER_FIELD} repository(owner:$owner,name:$name){{{fields}}}}}"
+    );
+    let owner = format!("owner={owner}");
+    let name = format!("name={name}");
+    let mut args = vec!["api", "graphql", "-f", &query, "-f", &owner, "-f", &name];
+    if !fresh && std::env::var_os(FRESH_ISSUES_ENV).is_none() {
+        args.extend(["--cache", "30s"]);
+    }
+    let raw = issues
+        .gh
+        .impatient()
+        .run(&issues.dir, &args)
+        .map_err(crate::Error::from)?;
+    parse(&raw, batch, issues.gh.words_from)
+}
+
+fn trusted_among(issues: &Issues, listed: &[Issue]) -> Result<BTreeSet<u64>, TakeFailed> {
+    let mut numbers: Vec<_> = listed.iter().map(|issue| issue.number).collect();
+    numbers.sort_unstable();
+    let mut trusted = BTreeSet::new();
+    for batch in numbers.chunks(ASKED_AT_ONCE) {
+        let read = records(issues, batch, false)?.into_iter();
+        trusted.extend(
+            read.filter(|record| record.trusted)
+                .map(|record| record.issue.number),
+        );
+    }
+    Ok(trusted)
 }
 
 impl IssueQueue {
@@ -144,7 +212,7 @@ impl IssueQueue {
 
     pub fn listing(&self, issues: &Issues, store: &Store) -> Result<IssueListing, TakeFailed> {
         let mut listing = self.read(issues, &self.numbers(issues)?, false)?;
-        listing.factory_holds = self.held_by_factory(issues, store, &listing.open)?;
+        self.add_factory_holds(issues, store, &mut listing)?;
         Ok(listing)
     }
 
@@ -174,11 +242,36 @@ impl IssueQueue {
                 .collect();
             self.read_each_it_can(issues, &past_the_limit, &mut listing)?;
         }
-        listing.factory_holds = self.held_by_factory(issues, store, &listing.open)?;
+        self.add_factory_holds(issues, store, &mut listing)?;
         listing.open.sort_by_key(|issue| {
             let priority = priorities.get(&issue.number).copied().unwrap_or_default();
             issue_order(priority, issue.number)
         });
+        Ok(listing)
+    }
+
+    pub fn listed_to_show(
+        &self,
+        issues: &Issues,
+        kept: SignedDuration,
+    ) -> Result<Listing, crate::Error> {
+        let mut listing = issues.listed_within(&self.search(), kept)?;
+        if issues.gh.words_from == WordsFrom::Everyone {
+            return Ok(listing);
+        }
+        let (trusted, left_out) = match trusted_among(issues, &listing.issues) {
+            Ok(trusted) => (trusted, TITLE_LEFT_OUT),
+            Err(error) => {
+                tracing::warn!(name: "issues.writers_unknown", repo = issues.repo(), why = %error, "issues.writers_unknown");
+                (BTreeSet::new(), TITLE_UNKNOWN)
+            }
+        };
+        for issue in &mut listing.issues {
+            if !trusted.contains(&issue.number) {
+                issue.title = left_out.to_owned();
+                issue.body.clear();
+            }
+        }
         Ok(listing)
     }
 
@@ -189,11 +282,7 @@ impl IssueQueue {
         listing: &mut IssueListing,
     ) -> Result<(), TakeFailed> {
         match (self.read(issues, numbers, false), numbers) {
-            (Ok(more), _) => {
-                listing.open.extend(more.open);
-                listing.graph.extend(more.graph);
-                listing.holds.extend(more.holds);
-            }
+            (Ok(more), _) => listing.extend(more),
             (Err(TakeFailed::Tracker(why)), [number]) => tracing::warn!(
                 name: "issue.prioritized_unread",
                 issue = number,
@@ -206,6 +295,18 @@ impl IssueQueue {
                 }
             }
             (Err(error), _) => return Err(error),
+        }
+        Ok(())
+    }
+
+    fn add_factory_holds(
+        &self,
+        issues: &Issues,
+        store: &Store,
+        listing: &mut IssueListing,
+    ) -> Result<(), TakeFailed> {
+        for (number, why) in self.held_by_factory(issues, store, &listing.open)? {
+            listing.factory_holds.entry(number).or_insert(why);
         }
         Ok(())
     }
@@ -256,30 +357,13 @@ impl IssueQueue {
             holds: BTreeMap::new(),
             factory_holds: BTreeMap::new(),
         };
-        let (owner, name) = issues
-            .repo()
-            .split_once('/')
-            .ok_or_else(|| "expected owner/repo".to_owned())?;
-        for batch in numbers.chunks(100) {
-            let fields: String = batch.iter().map(|n| format!(
-                "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} \
-                blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}}}} "
-            )).collect();
-            let query = format!(
-                "query=query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{fields}}}}}"
-            );
-            let owner = format!("owner={owner}");
-            let name = format!("name={name}");
-            let mut args = vec!["api", "graphql", "-f", &query, "-f", &owner, "-f", &name];
-            if !fresh && std::env::var_os(FRESH_ISSUES_ENV).is_none() {
-                args.extend(["--cache", "30s"]);
-            }
-            let raw = issues
-                .gh
-                .impatient()
-                .run(&issues.dir, &args)
-                .map_err(crate::Error::from)?;
-            for Record { issue, links } in parse(&raw, batch)? {
+        for batch in numbers.chunks(ASKED_AT_ONCE) {
+            for record in records(issues, batch, fresh)? {
+                let Record {
+                    issue,
+                    links,
+                    trusted,
+                } = record;
                 let n = issue.number;
                 if !self.admits(&issue) {
                     if fresh {
@@ -288,6 +372,15 @@ impl IssueQueue {
                         );
                     }
                     continue;
+                }
+                if !trusted {
+                    if fresh {
+                        let key = issue_key(issues.repo(), n);
+                        return Err(crate::Error::IssueByOthers { key }.into());
+                    }
+                    listing
+                        .factory_holds
+                        .insert(n, NOT_THE_FACTORYS_WORDS.to_owned());
                 }
                 let needs = listing.graph.entry(n).or_default();
                 let mut extra = self

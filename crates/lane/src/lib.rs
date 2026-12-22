@@ -57,6 +57,7 @@ mod tools;
 mod usage;
 mod wait;
 mod wait_on;
+mod words;
 mod work;
 mod workspace;
 
@@ -101,8 +102,8 @@ pub use crate::entries::{
 };
 pub use crate::error::Error;
 pub use crate::fence::{
-    CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, Drafts, FENCE_ROUNDS, Held, Looked, YOUNG_CLAIM,
-    age_in_words, closes_line, held_elsewhere,
+    CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Held, Looked,
+    YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
 };
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
@@ -115,7 +116,8 @@ pub use crate::github::{
 };
 pub use crate::hand_off::HandedOff;
 pub use crate::issue_queue::{
-    HoldsFn, IssueListing, IssueQueue, ListedIssues, in_lane_order, issue_order,
+    HoldsFn, IssueListing, IssueQueue, ListedIssues, TITLE_LEFT_OUT, TITLE_UNKNOWN, in_lane_order,
+    issue_order,
 };
 pub use crate::issues::{
     Assignee, BRANCH_HELD_ELSEWHERE_EVENT, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX,
@@ -200,6 +202,9 @@ pub use crate::usage::{
     take_limit_hit, take_reading, usage_file, used_percent,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
+pub use crate::words::{
+    GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, Trusted, WordsFrom, github_read,
+};
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, Watched,
@@ -587,6 +592,10 @@ impl<'a> Cx<'a> {
     pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {
         tracker::answers(self.store.sql()?, self.unit.id)
             .map_err(|error| Stop::Broken(Error::Tracker(error)))
+    }
+
+    pub fn gh(&self) -> &Gh {
+        &self.settings.gh
     }
 
     fn git(&self) -> git::Git<'_> {
