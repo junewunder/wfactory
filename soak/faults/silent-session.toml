@@ -1,0 +1,16 @@
+fault = "A session stops writing with no tool call open"
+promises = ["a-crash-loses-nothing"]
+recovers = "alone"
+why = "The lane stops the session after its silence limit and commits its work to the unit's branch. The program decides what follows. A worker that does not report its tool calls is stopped only at its time limit."
+
+[[tests]]
+file = "crates/lane/tests/time.rs"
+function = "a_session_silent_for_30_minutes_with_no_call_open_is_stopped_as_silent_and_its_work_kept"
+
+[[tests]]
+file = "crates/lane/tests/time.rs"
+function = "a_worker_that_cannot_tell_its_tool_calls_is_never_stopped_as_silent"
+
+[[tests]]
+file = "crates/lane/tests/session.rs"
+function = "a_session_past_its_time_limit_is_stopped_once_and_lost"

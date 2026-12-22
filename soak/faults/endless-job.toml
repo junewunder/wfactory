@@ -1,0 +1,17 @@
+fault = "A job never ends"
+promises = ["jobs-wait-for-room", "a-crash-loses-nothing"]
+recovers = "alone"
+why = "The job is stopped at its time limit, by systemd or by a lane, and reads as timed out even after a crash."
+not_shown = "That a job waiting for room starts once the endless one is stopped."
+
+[[tests]]
+file = "crates/os/tests/systemd.rs"
+function = "a_job_past_its_time_limit_is_stopped_by_systemd_and_reads_as_timed_out"
+
+[[tests]]
+file = "crates/lane/tests/start.rs"
+function = "a_started_job_past_its_limit_with_no_lane_watching_is_stopped_by_tidy_and_reads_as_timed_out"
+
+[[tests]]
+file = "crates/lane/tests/timed_out.rs"
+function = "a_run_stopped_past_its_limit_reads_as_timed_out_after_a_crash_before_its_step_ended"

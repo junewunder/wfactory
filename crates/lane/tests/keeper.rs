@@ -9,7 +9,7 @@ use jiff::SignedDuration;
 use jobs::Request;
 use lane::{Clock, Cx, Keeper, Kept, Member, Mode, Outcome, Programs, Stop};
 use machines::unit::State;
-use os::{How, Observed};
+use os::{AnotherLooksFirst, How, Observed, Os};
 use support::{Harness, SessionPlan, ask, ended, exited, outcome_of};
 use tracker::{Run, RunId, Runs, StopTime, Tracker, Unit, Up};
 
@@ -91,11 +91,19 @@ fn members_run(harness: &Harness) {
 }
 
 fn keep_once(harness: &Harness, on_down: &mut dyn FnMut() -> Result<(), String>) -> Kept {
+    keep_once_through(harness, &*harness.os, on_down)
+}
+
+fn keep_once_through(
+    harness: &Harness,
+    os: &dyn Os,
+    on_down: &mut dyn FnMut() -> Result<(), String>,
+) -> Kept {
     let mut store = harness.store();
     let launch = launch_for(harness);
     Keeper::new(
         &mut store,
-        &*harness.os,
+        os,
         &*harness.clock,
         &launch,
         support::first_build(),
@@ -1361,4 +1369,83 @@ fn a_run_stops_the_gate_its_stack_lander_left_when_no_other_takes_over_and_only_
         machines::job::State::Running,
         "one started by hand is not the run's to stop"
     );
+}
+
+fn records_first(harness: &Harness, os: &os::Scripted, name: &os::JobName, other_stops_it: bool) {
+    let mut store = harness.store();
+    let mut jobs = jobs::Jobs::new(&mut store, os);
+    let job = jobs.by_name(name).unwrap().unwrap();
+    assert_eq!(job.state, machines::job::State::Running);
+    let now = harness.clock.now();
+    if other_stops_it {
+        jobs.stop(job.id, "owner", "", now).unwrap();
+    } else {
+        os.set(name, exited(0));
+        jobs.observe(job.id, now).unwrap();
+    }
+}
+
+#[test]
+fn a_member_another_process_saw_end_or_stopped_first_is_no_error_for_the_keeper_stopping_it() {
+    for (other_stops_it, recorded) in [
+        (false, machines::job::State::Exited),
+        (true, machines::job::State::Stopping),
+    ] {
+        let harness = Harness::new();
+        let run = a_run_with_a_stack_lander(&harness);
+        keep_once(&harness, &mut || Ok(()));
+        Runs::new(&mut harness.store())
+            .down(true, harness.clock.now())
+            .unwrap();
+        let member = member_jobs(&harness, STACK).pop().unwrap().name;
+        let os = AnotherLooksFirst::after(&harness.os, |os| {
+            records_first(&harness, os, &member, other_stops_it);
+        })
+        .once(|looked_at| *looked_at == member);
+        assert_eq!(
+            keep_once_through(&harness, &os, &mut || Ok(())),
+            Kept::Keeping(run.id)
+        );
+        assert!(os.has_acted());
+        assert_eq!(latest_state(&harness, STACK), recorded);
+    }
+}
+
+#[test]
+fn a_stack_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_keeper_stopping_it() {
+    for (other_stops_it, recorded) in [
+        (false, machines::job::State::Exited),
+        (true, machines::job::State::Stopping),
+    ] {
+        let harness = Arc::new(Harness::new());
+        let run = a_run_with_a_stack_lander(&harness);
+        let tag = lane::stack_gate_tag(run.id);
+        let [first, second] =
+            ["first:", "second:"].map(|gate| a_stack_gate_runs(&harness, &format!("{tag}{gate}")));
+        let name_of = |id| {
+            jobs::load_job(harness.store().sql().unwrap(), id)
+                .unwrap()
+                .name
+        };
+        let (first_name, second_name) = (name_of(first), name_of(second));
+        kill(&harness, STACK);
+        open_run(
+            &harness,
+            Up {
+                stack_lander: Some(false),
+                ..Up::default()
+            },
+        );
+        let hooked = Arc::downgrade(&harness);
+        harness.os.on_stop(move |stopped| {
+            if *stopped == first_name {
+                let harness = hooked.upgrade().unwrap();
+                records_first(&harness, &harness.os, &second_name, other_stops_it);
+            }
+            Some(Observed::Absent)
+        });
+        assert_eq!(keep_once(&harness, &mut || Ok(())), Kept::Keeping(run.id));
+        assert_eq!(job_state(&harness, first), machines::job::State::Stopping);
+        assert_eq!(job_state(&harness, second), recorded);
+    }
 }
