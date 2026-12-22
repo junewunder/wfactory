@@ -64,7 +64,7 @@
         "lander"
       ],
       "until": "2027-01-15T08:10:00Z",
-      "says": "lane-1, lander pause for usage until 2027-01-15T08:10:00Z: 5% of the 5-hour window is left, under the 8% the lanes keep"
+      "says": "lane-1, lander pause until 2027-01-15T08:10:00Z: 5% of the 5-hour window is left, under the 8% the lanes keep"
     },
     {
       "tier": "wake",

@@ -773,7 +773,7 @@ impl Render for Status {
         }
         for (until, why, lanes) in pauses {
             text.push_str(&format!(
-                "  {} {} nothing until {} for usage: {why}\n",
+                "  {} {} nothing until {}: {why}\n",
                 lanes.join(", "),
                 if lanes.len() == 1 { "claims" } else { "claim" },
                 clock_time(until)

@@ -799,7 +799,7 @@ fn usage_pauses(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<
 
 fn paused_in_words(lanes: &[String], until: Timestamp, why: &str) -> String {
     format!(
-        "{} {} for usage until {until}: {why}",
+        "{} {} until {until}: {why}",
         lanes.join(", "),
         if lanes.len() == 1 { "pauses" } else { "pause" }
     )

@@ -425,13 +425,19 @@ impl Cx<'_> {
         at: Timestamp,
         now: Timestamp,
     ) {
-        let Some(path) = plan
+        self.keep_in_usage_file(plan, |path| take_reading(path, limits, at, now));
+    }
+
+    pub(crate) fn keep_in_usage_file(
+        &self,
+        plan: Option<crate::Plan>,
+        keep: impl FnOnce(&Path) -> Result<(), Error>,
+    ) {
+        if let Some(path) = plan
             .zip(self.settings.usage_file.as_ref())
             .map(|(p, f)| p.file(f))
-        else {
-            return;
-        };
-        if let Err(error) = take_reading(&path, limits, at, now) {
+            && let Err(error) = keep(&path)
+        {
             tracing::warn!(name: "usage.not_kept", path = %path.display(), why = %error, "usage.not_kept");
         }
     }

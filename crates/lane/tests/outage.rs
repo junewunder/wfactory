@@ -1,0 +1,324 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::path::Path;
+
+use jiff::{SignedDuration, Timestamp};
+use lane::{
+    ClaudeCode, Clock, Codex, Cx, Mode, Outcome, Plan, Programs, ReviewAsk, Reviewed, Said,
+    SessionEnv, SessionRan, Stop, Transcript, Worker,
+};
+use machines::unit::State;
+use os::Observed;
+use support::{
+    Harness, SessionPlan, ask, claimed_at, ended_by_the_limit, exited, outcome_of, usage_path,
+};
+use tracker::{Cause, Tracker, Unit, UnitId};
+
+const OVERLOADED: &str = r#"{"type":"system","subtype":"init","session_id":"s"}
+{"type":"result","subtype":"success","is_error":true,"api_error_status":529,"duration_ms":380,"num_turns":1,"result":"API Error: Repeated 529 Overloaded errors","session_id":"s"}
+"#;
+const ITS_OWN_ERROR: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"curl localhost:1"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"API Error: Overloaded, connection refused","is_error":true}]}}
+{"type":"result","subtype":"error_during_execution","is_error":true,"result":"the build failed"}
+"#;
+const CODEX_AT_CAPACITY: &str = r#"{"type":"turn.started"}
+{"type":"turn.failed","error":{"message":"Selected model is at capacity. Please try a different model."}}
+"#;
+
+fn add(harness: &Harness, title: &str) -> UnitId {
+    Tracker::new(&mut harness.store())
+        .add(title, "Say hello.", "unit", harness.clock.now())
+        .unwrap()
+}
+
+fn one_session(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    Ok(match cx.session(&workspace, &ask(&unit.body))? {
+        Said::Done { report, .. } => Outcome::Finished { note: report },
+        Said::Lost { how } => Outcome::HandedBack { why: how },
+        other => unreachable!("{other:?}"),
+    })
+}
+
+fn work(harness: &Harness, worker: &dyn Worker, mode: Mode) -> Vec<lane::Settled> {
+    work_with(harness, worker, mode, one_session)
+}
+
+fn work_with(
+    harness: &Harness,
+    worker: &dyn Worker,
+    mode: Mode,
+    program: lane::Program,
+) -> Vec<lane::Settled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, worker);
+    setup.settings.usage_file = Some(usage_path(harness));
+    setup.settings.tools_command = Some(vec!["wf".into(), "mcp".into()]);
+    let programs = Programs::new().with("unit", program);
+    lane::work(&mut setup, &programs, mode).unwrap()
+}
+
+fn work_until_done(harness: &Harness, unit: UnitId) {
+    for _ in 0..1000 {
+        work(harness, &harness.worker, Mode::UntilEmpty);
+        let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+        if found.state == State::Done {
+            return;
+        }
+    }
+    panic!("unit {unit} was never done");
+}
+
+fn counted(harness: &Harness, unit: UnitId, attempts: u32) -> u32 {
+    tracker::counted_attempts(harness.store().sql().unwrap(), unit, attempts).unwrap()
+}
+
+fn assert_waited(claimed: &[Timestamp], minutes: &[i64]) {
+    assert_eq!(claimed.len(), minutes.len() + 1, "{claimed:?}");
+    for (pair, minutes) in claimed.windows(2).zip(minutes) {
+        let waited = pair[1].duration_since(pair[0]);
+        let least = SignedDuration::from_mins(*minutes);
+        assert!(
+            waited >= least && waited < least + SignedDuration::from_secs(50),
+            "waited {waited} where {minutes} minutes were due: {claimed:?}"
+        );
+    }
+}
+
+#[test]
+fn an_overloaded_provider_costs_no_attempt_and_each_outage_in_a_row_doubles_the_wait() {
+    let harness = Harness::new();
+    let unit = add(&harness, "greet");
+    for _ in 0..6 {
+        harness.plan(ended_by_the_limit("half a draft", OVERLOADED));
+    }
+    harness.plan(SessionPlan::done("hello, world"));
+    work_until_done(&harness, unit);
+    assert_waited(&claimed_at(&harness, unit), &[1, 2, 4, 8, 16, 30]);
+    assert_eq!(counted(&harness, unit, 7), 1, "only the served session");
+    let why: String = harness
+        .sql()
+        .query_row(
+            "SELECT why FROM lane_wait WHERE waits_on = 'usage' ORDER BY started_at LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        why.starts_with("claude: ") && why.contains("Repeated 529 Overloaded"),
+        "status shows the provider and the reason from here: {why}"
+    );
+
+    let next = add(&harness, "greet again");
+    harness.plan(ended_by_the_limit("half a draft", OVERLOADED));
+    harness.plan(SessionPlan::done("hello again"));
+    work_until_done(&harness, next);
+    assert_waited(&claimed_at(&harness, next), &[1]);
+}
+
+#[test]
+fn a_session_that_printed_a_provider_failure_and_ended_in_its_own_error_costs_its_attempt() {
+    let harness = Harness::new();
+    let unit = add(&harness, "greet");
+    harness.plan(ended_by_the_limit("half a draft", ITS_OWN_ERROR));
+    work(&harness, &harness.worker, Mode::Once);
+    assert_eq!(counted(&harness, unit, 1), 1);
+    let usage = lane::read_usage(&usage_path(&harness));
+    assert_eq!(usage.outage, None);
+    assert_eq!(usage.pause(harness.clock.now(), 8), None);
+}
+
+#[test]
+fn an_outage_of_one_provider_leaves_a_lane_on_the_other_claiming() {
+    let harness = Harness::new();
+    let codex = Codex::new("test");
+    let first = add(&harness, "first");
+    harness.plan(ended_by_the_limit("half a draft", OVERLOADED));
+    let settled = work(&harness, &harness.worker, Mode::Once);
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::CalledOff { why }) if why.starts_with(lane::PROVIDER_OUTAGE_ENDED)),
+        "{settled:?}"
+    );
+    assert!(work(&harness, &harness.worker, Mode::Once).is_empty());
+    harness.plan(SessionPlan::done("hello, world"));
+    assert_eq!(work(&harness, &codex, Mode::Once).len(), 1);
+    let (found, _) = Tracker::new(&mut harness.store()).show(first).unwrap();
+    assert_eq!(found.state, State::Done);
+    let claude = lane::read_usage(&usage_path(&harness));
+    assert_eq!(
+        claude.outage.unwrap().in_a_row,
+        1,
+        "a session Codex served says nothing about Claude"
+    );
+}
+
+#[test]
+fn a_codex_turn_failed_at_capacity_costs_no_attempt_and_pauses_only_codex() {
+    let harness = Harness::new();
+    let codex = Codex::new("test");
+    let unit = add(&harness, "greet");
+    harness.plan(ended_by_the_limit("half a draft", CODEX_AT_CAPACITY));
+    work(&harness, &codex, Mode::Once);
+    assert_eq!(counted(&harness, unit, 1), 0);
+    let file = usage_path(&harness);
+    assert_eq!(lane::read_usage(&file).outage, None);
+    let kept = lane::read_usage(&Plan::Codex.file(&file)).outage.unwrap();
+    assert_eq!(kept.until, kept.at + SignedDuration::from_mins(1));
+    assert!(work(&harness, &codex, Mode::Once).is_empty());
+}
+
+struct AnotherLaneFailedMeanwhile<'a> {
+    inner: &'a ClaudeCode,
+    harness: &'a Harness,
+    ago: SignedDuration,
+}
+
+impl Worker for AnotherLaneFailedMeanwhile<'_> {
+    fn plan(&self) -> Option<Plan> {
+        self.inner.plan()
+    }
+
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+        self.inner.command(prompt, env)
+    }
+
+    fn read(&self, output: &Path) -> Transcript {
+        let now = self.harness.clock.now();
+        let failed = now - self.ago;
+        let ran = SessionRan {
+            launched_at: failed,
+            ended_at: failed,
+        };
+        lane::take_outage(&usage_path(self.harness), "another lane's", ran, now).unwrap();
+        self.inner.read(output)
+    }
+}
+
+#[test]
+fn sessions_of_several_lanes_that_fail_in_one_outage_wait_as_one() {
+    for (failed_before, waits_from_its_own_end) in [(1, false), (59, false), (70, true)] {
+        let harness = Harness::new();
+        add(&harness, "greet");
+        let mut plan = ended_by_the_limit("half a draft", OVERLOADED);
+        plan.then = vec![
+            Observed::Running {
+                pid: 1,
+                memory_in_use: None
+            };
+            100
+        ];
+        plan.then.push(exited(1));
+        harness.plan(plan);
+        let worker = AnotherLaneFailedMeanwhile {
+            inner: &harness.worker,
+            harness: &harness,
+            ago: SignedDuration::from_secs(failed_before),
+        };
+        assert_eq!(work(&harness, &worker, Mode::Once).len(), 1);
+        let outage = lane::read_usage(&usage_path(&harness)).outage.unwrap();
+        assert_eq!(outage.in_a_row, 1, "{failed_before} s before: {outage:?}");
+        assert_eq!(outage.until, outage.at + SignedDuration::from_mins(1));
+        assert_eq!(
+            outage.why.contains("Overloaded"),
+            waits_from_its_own_end,
+            "{failed_before} s before: {outage:?}"
+        );
+    }
+}
+
+fn session_then_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let candidate = match outcome_of(cx.session(&workspace, &ask(&unit.body))?) {
+        Ok(outcome) => return Ok(outcome),
+        Err(Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    let review = ReviewAsk {
+        prompt: String::from("Review the greeting change against its unit."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    };
+    Ok(match cx.review(&workspace, &candidate, &review)? {
+        Reviewed::Pass { report } => Outcome::Finished { note: report },
+        Reviewed::Fix { findings } => Outcome::Cant { why: findings },
+        Reviewed::NoVerdict { why } => Outcome::Cant { why },
+    })
+}
+
+#[test]
+fn a_reviewer_the_provider_could_not_serve_costs_no_attempt_and_pauses_the_lane() {
+    let harness = Harness::new();
+    let unit = add(&harness, "greet");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(ended_by_the_limit("", OVERLOADED));
+    let settled = work_with(&harness, &harness.worker, Mode::Once, session_then_review);
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::CalledOff { why }) if why.starts_with(lane::PROVIDER_OUTAGE_ENDED)),
+        "{settled:?}"
+    );
+    let (found, moves) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!((found.state, found.attempt), (State::Queued, 1));
+    assert_eq!(moves.last().unwrap().cause, Cause::ProviderUnreachable);
+    assert_eq!(counted(&harness, unit, 1), 0);
+    assert!(work(&harness, &harness.worker, Mode::Once).is_empty());
+}
+
+fn looks_before_it_lands(
+    desk: &mut lane::Desk<'_, '_>,
+    entries: &[lane::Entry],
+) -> Vec<lane::Landing> {
+    entries
+        .iter()
+        .map(|entry| {
+            desk.land(entry, |cx| {
+                let workspace = cx.workspace_to_land()?;
+                let said = cx.session(&workspace, &ask("Look the work over."))?;
+                Ok(Err(lane::Refusal::Conflict {
+                    onto: format!("{said:?}"),
+                }))
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_lander_session_the_provider_could_not_serve_is_put_back_with_nothing_counted() {
+    let harness = Harness::new();
+    let unit = add(&harness, "greet");
+    harness.check_ends("suite", vec![exited(0)]);
+    harness.plan(SessionPlan::done("hello, world"));
+    work_with(
+        &harness,
+        &harness.worker,
+        Mode::Once,
+        support::fix_and_hand_off,
+    );
+    harness.plan(ended_by_the_limit("half a look", OVERLOADED));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    setup.settings.usage_file = Some(usage_path(&harness));
+    let mut land = || {
+        lane::land_queue(
+            &mut setup,
+            looks_before_it_lands,
+            &lane::LanderOf::Branch,
+            Mode::Once,
+        )
+        .unwrap()
+    };
+    let settled = land();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(settled[0].outcome_name(), "put_back", "{settled:?}");
+    assert!(land().is_empty(), "the lander takes nothing while it waits");
+    let mut store = harness.store();
+    let tracker = Tracker::new(&mut store);
+    let (kept, moves) = tracker.show(unit).unwrap();
+    assert_eq!((kept.state, kept.refusals), (State::ReadyToLand, 0));
+    assert_eq!(moves.last().unwrap().cause, Cause::ProviderUnreachable);
+    let candidate = tracker.candidates(unit).unwrap().pop().unwrap();
+    assert_eq!((candidate.put_backs, candidate.refusal), (0, None));
+}

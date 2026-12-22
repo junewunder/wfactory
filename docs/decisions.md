@@ -318,6 +318,10 @@ A conflict goes to a session only for the files the factory's resolvers did not 
 
 GitHub refused calls with most of the hourly budget left. Each refusal ended an attempt, and units went stuck, one with its pull request merged. A refusal says nothing about the work, so every gh call wf makes goes through one function that knows a refusal by its words and records it in a file the machine's factories share. No call is made until the wait ends: a minute, doubling to 8, or a spent hourly limit's reset. A take, a probe and a draft's closing skip theirs. A unit's program waits in place up to 15 minutes, and an attempt the limit still ended is not counted. The cost: a limit that never clears shows only in status.
 
+### A provider that cannot serve pauses its lanes
+
+Chosen by the owner over requeueing the units. An overloaded provider ends a session in seconds, so fifteen minutes of outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from the list costs an attempt, which is cheaper than pausing every lane for a broken build. Only a session launched after the wait doubles the next one, so lanes that fail together count once. An older session that fails later starts the same wait again, and one that ended well before the wait was over does not end the row.
+
 ### A refused gh job hands the attempt back
 
 A step that runs gh as a job can post a comment. Repeating it inside the step would give one journal entry two jobs, so a refusal hands the attempt back and the next attempt waits before it starts the job. A gather can return any error the factory can print. To keep that freedom, wf keeps the refusals its own calls returned on that thread during the gather and passes one up only if the error includes it. A file about rate limits can still fail to read for a real reason.

@@ -22,6 +22,28 @@ pub const LIMIT_PHRASES: [&str; 5] = [
     "rate_limit",
     "hit your limit",
 ];
+pub const OUTAGE_OPENINGS: [&str; 20] = [
+    "overloaded",
+    "repeated 529",
+    "server error mid-response",
+    "unable to connect to api",
+    "connection refused — ",
+    "can't reach the api server — ",
+    "no internet route — ",
+    "couldn't connect through your proxy (",
+    "connection dropped (",
+    "connection lost before a response was produced",
+    "connection lost mid-response",
+    "connection closed mid-response",
+    "socket is closed",
+    "request timed out",
+    "no response from api",
+    "stream idle timeout",
+    "the response stalled before a response was produced",
+    "the response stopped arriving",
+    "response stalled mid-stream",
+    "part of the response never arrived",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -323,6 +345,38 @@ pub fn limit_ended_by(value: &Value) -> Option<String> {
     }
 }
 
+fn is_server_error(status: u64) -> bool {
+    (500..600).contains(&status)
+}
+
+fn names_an_outage(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    let after_api_error = lower.strip_prefix("api error: ");
+    let status = after_api_error
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|word| word.parse::<u64>().ok());
+    let said = after_api_error.unwrap_or(&lower);
+    status.is_some_and(is_server_error)
+        || OUTAGE_OPENINGS
+            .iter()
+            .any(|opening| said.starts_with(opening))
+}
+
+pub fn outage_ended_by(value: &Value) -> Option<String> {
+    if value["type"] != "result" || value["is_error"] != true || limit_ended_by(value).is_some() {
+        return None;
+    }
+    let text = value["result"].as_str().unwrap_or_default();
+    let status = value["api_error_status"]
+        .as_u64()
+        .filter(|status| is_server_error(*status));
+    match status {
+        Some(status) if text.trim().is_empty() => Some(format!("API error {status}")),
+        Some(_) => Some(limit_words(text)),
+        None => names_an_outage(text).then(|| limit_words(text)),
+    }
+}
+
 pub fn mcp_config(tools_command: &[String]) -> Value {
     let command = tools_command.first().cloned().unwrap_or_default();
     let args = tools_command.get(1..).unwrap_or_default();
@@ -353,6 +407,9 @@ pub fn parse_stream_json(text: &str) -> Transcript {
             transcript.limit_ended = Some(words);
         } else if value["type"] == "assistant" {
             transcript.limit_ended = None;
+        }
+        if matches!(value["type"].as_str(), Some("assistant" | "result")) {
+            transcript.outage_ended = outage_ended_by(&value);
         }
         match value["type"].as_str() {
             Some("assistant") => {
@@ -797,5 +854,55 @@ mod tests {
 "#,
         );
         assert_eq!(about_limits.limit_ended, None);
+    }
+
+    fn outage_in(result: &serde_json::Value) -> Option<String> {
+        parse_stream_json(&result.to_string()).outage_ended
+    }
+
+    #[test]
+    fn a_result_that_opens_with_a_provider_failure_or_carries_its_status_is_an_outage() {
+        for text in [
+            "API Error: 500 Internal server error. This is a server-side issue.",
+            "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}",
+            "API Error: Repeated 529 Overloaded errors. The API is at capacity.",
+            "API Error: Overloaded",
+            "API Error: Connection lost mid-response. The response above may be incomplete.",
+            "Unable to connect to API (ECONNREFUSED)",
+            "Connection refused — a firewall or proxy may be blocking it (ConnectionRefused)",
+            "Can't reach the API server — check your internet or DNS (ENOTFOUND)",
+            "Request timed out. Check your internet connection and proxy settings",
+        ] {
+            let result = serde_json::json!({"type": "result", "is_error": true, "result": text});
+            assert_eq!(outage_in(&result).as_deref(), Some(text));
+        }
+        let by_status = serde_json::json!({
+            "type": "result", "is_error": true, "api_error_status": 503, "result": "",
+        });
+        assert_eq!(outage_in(&by_status).as_deref(), Some("API error 503"));
+    }
+
+    #[test]
+    fn an_error_of_the_sessions_own_a_limit_and_a_session_that_went_on_are_no_outage() {
+        for text in [
+            "API Error: 400 the prompt says 529 Overloaded",
+            "The build failed: connection refused",
+            "connection refused",
+            "API Error: 5290 is no status",
+            "You've hit your limit · resets 3pm",
+        ] {
+            let result = serde_json::json!({"type": "result", "is_error": true, "result": text});
+            assert_eq!(outage_in(&result), None, "{text}");
+        }
+        let fine = serde_json::json!({
+            "type": "result", "is_error": false, "result": "Overloaded functions are gone.",
+        });
+        assert_eq!(outage_in(&fine), None);
+        let went_on = parse_stream_json(
+            r#"{"type":"result","is_error":true,"result":"API Error: Overloaded"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Carrying on."}]}}
+"#,
+        );
+        assert_eq!(went_on.outage_ended, None);
     }
 }

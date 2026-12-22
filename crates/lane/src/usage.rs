@@ -2,7 +2,10 @@ use std::fmt::{self, Display};
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
+use machines::provider::{Event, State};
+use machines::{Illegal, Machine, step};
 use serde::{Deserialize, Serialize};
+use tracker::Cause;
 
 use crate::Error;
 
@@ -12,7 +15,54 @@ pub const DEFAULT_PAUSE_BELOW: u32 = 8;
 pub const USAGE_RECHECK: SignedDuration = SignedDuration::from_mins(1);
 pub const LIMIT_WAIT: SignedDuration = SignedDuration::from_mins(30);
 pub const READING_AHEAD: SignedDuration = SignedDuration::from_mins(5);
+pub const FIRST_OUTAGE_WAIT: SignedDuration = SignedDuration::from_mins(1);
+pub const LONGEST_OUTAGE_WAIT: SignedDuration = SignedDuration::from_mins(30);
 pub const USAGE_LIMIT_ENDED: &str = "the plan's usage limit ended its session";
+pub const PROVIDER_OUTAGE_ENDED: &str = "the provider could not serve its session";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unserved {
+    Limit(String),
+    Outage(String),
+}
+
+impl Unserved {
+    fn parts(&self) -> (&'static str, &str) {
+        match self {
+            Unserved::Limit(words) => (USAGE_LIMIT_ENDED, words),
+            Unserved::Outage(words) => (PROVIDER_OUTAGE_ENDED, words),
+        }
+    }
+
+    pub fn cause(&self) -> Cause {
+        match self {
+            Unserved::Limit(_) => Cause::ProviderLimit,
+            Unserved::Outage(_) => Cause::ProviderUnreachable,
+        }
+    }
+
+    pub fn while_it_landed(&self) -> String {
+        let (ended, words) = self.parts();
+        format!("{ended} while it landed, so nothing is counted: {words}")
+    }
+
+    pub(crate) fn read_back(why: &str) -> Option<Unserved> {
+        let words = |ended: &str| {
+            why.strip_prefix(ended)
+                .map(|words| words.trim_start_matches(": ").to_owned())
+        };
+        words(USAGE_LIMIT_ENDED)
+            .map(Unserved::Limit)
+            .or_else(|| words(PROVIDER_OUTAGE_ENDED).map(Unserved::Outage))
+    }
+}
+
+impl Display for Unserved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (ended, words) = self.parts();
+        write!(f, "{ended}: {words}")
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -103,6 +153,27 @@ pub struct LimitHit {
     pub why: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outage {
+    pub at: Timestamp,
+    pub until: Timestamp,
+    pub in_a_row: u32,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionRan {
+    pub launched_at: Timestamp,
+    pub ended_at: Timestamp,
+}
+
+fn outage_wait(in_a_row: u32) -> SignedDuration {
+    let doublings = in_a_row.saturating_sub(1).min(16);
+    FIRST_OUTAGE_WAIT
+        .saturating_mul(1i32 << doublings)
+        .min(LONGEST_OUTAGE_WAIT)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,6 +182,8 @@ pub struct Usage {
     pub seven_day: Option<Reading>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_hit: Option<LimitHit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outage: Option<Outage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,7 +237,74 @@ impl Usage {
             five_hour: self.five_hour.filter(|reading| !ahead(reading.read_at)),
             seven_day: self.seven_day.filter(|reading| !ahead(reading.read_at)),
             limit_hit: self.limit_hit.clone().filter(|hit| !ahead(hit.at)),
+            outage: self.outage.clone().filter(|outage| !ahead(outage.at)),
         }
+    }
+
+    pub fn provider(&self) -> State {
+        match self.outage {
+            Some(_) => State::Out,
+            None => State::INITIAL,
+        }
+    }
+
+    fn provider_moved(&mut self, event: Event, outage: Option<Outage>) -> Result<(), Illegal> {
+        let from = self.provider();
+        let to = step(from, event)?;
+        tracing::info!(
+            name: "provider.moved",
+            machine = State::NAME,
+            from = %from,
+            event = %event,
+            to = %to,
+            in_a_row = outage.as_ref().map(|outage| outage.in_a_row),
+            until = outage.as_ref().map(|outage| outage.until.to_string()),
+            why = outage.as_ref().map(|outage| outage.why.as_str()),
+            "provider.moved"
+        );
+        self.outage = match to {
+            State::Serving => None,
+            State::Out => outage,
+        };
+        Ok(())
+    }
+
+    pub fn failed_to_serve(
+        &mut self,
+        why: &str,
+        ran: SessionRan,
+        now: Timestamp,
+    ) -> Result<bool, Illegal> {
+        let before = self
+            .outage
+            .as_ref()
+            .filter(|outage| !ahead_of(outage.at, now));
+        let in_a_row = match before {
+            None => 1,
+            Some(outage) if ran.launched_at >= outage.until => outage.in_a_row.saturating_add(1),
+            Some(outage) if ran.ended_at >= outage.until => outage.in_a_row,
+            Some(_) => return Ok(false),
+        };
+        let at = ran.ended_at;
+        let outage = Outage {
+            at,
+            until: at.saturating_add(outage_wait(in_a_row)).unwrap_or(at),
+            in_a_row,
+            why: why.to_owned(),
+        };
+        self.provider_moved(Event::Failed, Some(outage))?;
+        Ok(true)
+    }
+
+    pub fn served(&mut self, since: Timestamp, now: Timestamp) -> Result<bool, Illegal> {
+        let waited_out = self
+            .outage
+            .as_ref()
+            .is_some_and(|outage| since >= outage.until || ahead_of(outage.at, now));
+        if waited_out {
+            self.provider_moved(Event::Served, None)?;
+        }
+        Ok(waited_out)
     }
 
     pub fn used(&self, name: WindowName, now: Timestamp) -> Option<u32> {
@@ -221,6 +361,16 @@ impl Usage {
                     ),
                 });
             }
+        }
+        if let Some(outage) = usage.outage.filter(|outage| outage.until > now) {
+            let sessions = match outage.in_a_row {
+                1 => String::from("a session"),
+                many => format!("sessions {many} times in a row"),
+            };
+            pauses.push(Pause {
+                until: outage.until,
+                why: format!("the provider could not serve {sessions} ({})", outage.why),
+            });
         }
         pauses.into_iter().max_by_key(|pause| pause.until)
     }
@@ -368,11 +518,31 @@ pub fn take_limit_hit(path: &Path, why: &str, at: Timestamp, now: Timestamp) -> 
     })
 }
 
+fn legal(changed: Result<bool, Illegal>) -> bool {
+    changed.unwrap_or_else(|illegal| {
+        tracing::warn!(name: "provider.illegal", why = %illegal, "provider.illegal");
+        false
+    })
+}
+
+pub fn take_outage(path: &Path, why: &str, ran: SessionRan, now: Timestamp) -> Result<(), Error> {
+    change_usage(path, |usage| legal(usage.failed_to_serve(why, ran, now)))
+}
+
+pub fn take_served(path: &Path, since: Timestamp, now: Timestamp) -> Result<(), Error> {
+    if read_usage(path).provider() == State::Serving {
+        return Ok(());
+    }
+    change_usage(path, |usage| legal(usage.served(since, now)))
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::{SignedDuration, Timestamp};
 
-    use super::{LIMIT_WAIT, LimitHit, RateLimits, Reading, Usage, Window, used_percent};
+    use super::{
+        LIMIT_WAIT, LimitHit, RateLimits, Reading, SessionRan, Usage, Window, used_percent,
+    };
 
     fn at(minutes: i64) -> Timestamp {
         Timestamp::from_second(1_800_000_000 + minutes * 60).unwrap()
@@ -480,6 +650,80 @@ mod tests {
             None,
             "a reading since says it is fine"
         );
+    }
+
+    fn failed_at_once(usage: &mut Usage, now: Timestamp) -> bool {
+        let ran = SessionRan {
+            launched_at: now,
+            ended_at: now,
+        };
+        usage.failed_to_serve("overloaded", ran, now).unwrap()
+    }
+
+    #[test]
+    fn each_outage_in_a_row_doubles_the_wait_up_to_thirty_minutes_until_a_session_is_served() {
+        let mut usage = Usage::default();
+        let mut now = at(0);
+        for minutes in [1, 2, 4, 8, 16, 30, 30] {
+            assert!(failed_at_once(&mut usage, now));
+            let pause = usage.pause(now, 8).unwrap();
+            assert_eq!(pause.until, now + SignedDuration::from_mins(minutes));
+            assert!(pause.why.contains("overloaded"), "{pause}");
+            now = pause.until;
+            assert_eq!(usage.pause(now, 8), None);
+        }
+        assert!(usage.served(now, now).unwrap());
+        assert_eq!(usage.outage, None);
+        assert!(failed_at_once(&mut usage, now));
+        assert_eq!(
+            usage.pause(now, 8).unwrap().until,
+            now + SignedDuration::from_mins(1)
+        );
+    }
+
+    #[test]
+    fn sessions_launched_before_the_wait_ended_are_the_same_outage_and_never_double_the_wait() {
+        let mut usage = Usage::default();
+        assert!(failed_at_once(&mut usage, at(10)));
+        let kept = usage.clone();
+        let another_ends = |usage: &mut Usage, ended_at: Timestamp| {
+            let ran = SessionRan {
+                launched_at: at(5),
+                ended_at,
+            };
+            usage
+                .failed_to_serve("another lane's", ran, ended_at)
+                .unwrap()
+        };
+        assert!(!another_ends(
+            &mut usage,
+            at(10) + SignedDuration::from_secs(30)
+        ));
+        assert_eq!(usage, kept);
+        assert!(another_ends(&mut usage, at(13)));
+        let outage = usage.outage.clone().unwrap();
+        assert_eq!((outage.in_a_row, outage.until), (1, at(14)));
+        assert!(failed_at_once(&mut usage, at(14)));
+        assert_eq!(usage.outage.unwrap().in_a_row, 2);
+    }
+
+    #[test]
+    fn a_session_known_served_only_before_the_wait_ended_does_not_end_the_outage() {
+        let mut usage = Usage::default();
+        assert!(failed_at_once(&mut usage, at(10)));
+        assert!(!usage.served(at(5), at(12)).unwrap());
+        assert!(usage.outage.is_some());
+        assert!(usage.served(at(12), at(12)).unwrap());
+        assert_eq!(usage.outage, None);
+    }
+
+    #[test]
+    fn an_outage_dated_well_ahead_of_now_is_as_none() {
+        let mut usage = Usage::default();
+        assert!(failed_at_once(&mut usage, at(600)));
+        assert_eq!(usage.pause(at(0), 8), None);
+        assert!(failed_at_once(&mut usage, at(1)));
+        assert_eq!(usage.outage.unwrap().in_a_row, 1);
     }
 
     #[test]
