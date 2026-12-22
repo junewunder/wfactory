@@ -10,6 +10,7 @@ mod observed;
 mod offered;
 mod overlap;
 mod passing_faults;
+mod propose;
 mod providers;
 mod red_base;
 mod red_tip;
@@ -121,6 +122,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
     factory = flaky_tests::register(factory);
     factory = overlap::register(factory);
+    factory = propose::register(factory);
     factory
 }
 
