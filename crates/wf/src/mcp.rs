@@ -1792,13 +1792,12 @@ mod tests {
         }
     }
 
-    fn lane_session(submitter: Submitter) -> Served {
+    fn lane_session(submitter: Submitter, may_start: Vec<Run>) -> Served {
         let limit = SignedDuration::from_mins(1);
-        let (may_run, may_start, read_first) = match submitter {
+        let (may_run, read_first) = match submitter {
             Submitter::Review => Default::default(),
             Submitter::Session => (
                 vec![gate()],
-                vec![job()],
                 vec![
                     serde_json::from_value(json!({"name": "assignment.json", "bytes": 2})).unwrap(),
                 ],
@@ -1897,8 +1896,15 @@ mod tests {
         let os = os::Scripted::new();
         let mut never_offered = HARNESS_TOOLS.to_vec();
         for (kind, session) in [
-            ("a lane's session", lane_session(Submitter::Session)),
-            ("a review", lane_session(Submitter::Review)),
+            (
+                "a lane's session with jobs",
+                lane_session(Submitter::Session, vec![job()]),
+            ),
+            (
+                "a lane's session with no jobs",
+                lane_session(Submitter::Session, Vec::new()),
+            ),
+            ("a review", lane_session(Submitter::Review, Vec::new())),
             ("an owner's session", owner_session(false)),
             ("an owner's session that can take", owner_session(true)),
         ] {
