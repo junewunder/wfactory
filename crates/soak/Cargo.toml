@@ -1,0 +1,21 @@
+[package]
+name = "soak"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+jiff.workspace = true
+jobs.workspace = true
+os.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+store.workspace = true
+tempfile.workspace = true
+test-services.workspace = true
+uuid.workspace = true

@@ -892,6 +892,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
+name = "soak"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "jobs",
+ "os",
+ "serde",
+ "serde_json",
+ "store",
+ "tempfile",
+ "test-services",
+ "uuid",
+]
+
+[[package]]
 name = "sqlite-wasm-rs"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1082,10 +1099,12 @@ dependencies = [
 name = "toy"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "os",
  "rusqlite",
  "serde",
  "serde_json",
+ "soak",
  "store",
  "tempfile",
  "test-services",
