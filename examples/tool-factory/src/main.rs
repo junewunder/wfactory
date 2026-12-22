@@ -14,7 +14,7 @@ pub const SAYS_DONE: &str = "says_done";
 pub const NOTES_ROUNDS: usize = 3;
 
 fn main() -> ExitCode {
-    Factory::new("tool-factory")
+    let factory = Factory::new("tool-factory")
         .built_from("examples/tool-factory/Cargo.toml", env!("CARGO_BIN_NAME"))
         .program("unit", works_nothing)
         .program(NOTES, write_notes)
@@ -50,8 +50,19 @@ fn main() -> ExitCode {
             job: String::from(COUNT_IN),
             description: String::from("a file in the work tree"),
             args: file_in,
-        })
-        .main()
+        });
+    if std::env::var_os("TOOL_NO_DESCRIPTION").is_some() {
+        factory
+            .tool(SessionTool {
+                name: String::from("undescribed"),
+                description: String::from(" "),
+                input_schema: json!({ "type": "object" }),
+                call: ToolFn::Anywhere(count_words),
+            })
+            .main()
+    } else {
+        factory.main()
+    }
 }
 
 fn file_in(root: &std::path::Path, target: &str) -> Result<Vec<String>, String> {

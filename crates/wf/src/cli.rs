@@ -106,8 +106,13 @@ pub enum FactoryCommand {
         about = "Change only the number of lanes in a running factory. Removed lanes finish their work. Supply the run id and current count from status"
     )]
     Resize {
+        #[arg(help = "The id of the open run, as status shows it")]
         run: i64,
+        #[arg(
+            help = "How many lanes the run has now, as status shows it: refused if that has changed"
+        )]
         from: u32,
+        #[arg(help = "How many lanes it is to have, at least 1")]
         to: u32,
         #[arg(long, default_value = "", help = "Why the number of lanes changes")]
         note: String,
@@ -1389,6 +1394,80 @@ mod tests {
             );
             commands.extend(command.get_subcommands().cloned());
         }
+    }
+
+    fn without_help(command: &clap::Command, path: &str) -> Vec<String> {
+        let blank = |text: Option<&clap::builder::StyledStr>| {
+            text.is_none_or(|text| text.to_string().trim().is_empty())
+        };
+        let arguments = command
+            .get_arguments()
+            .filter(|argument| !argument.is_hide_set() && blank(argument.get_help()))
+            .map(|argument| format!("{path}: the argument {} has no help", argument.get_id()));
+        let subcommands = command
+            .get_subcommands()
+            .filter(|sub| !sub.is_hide_set())
+            .flat_map(|sub| {
+                let path = format!("{path} {}", sub.get_name());
+                let mut found = without_help(sub, &path);
+                if blank(sub.get_about()) {
+                    found.push(format!("{path} has no about"));
+                }
+                found
+            });
+        arguments.chain(subcommands).collect()
+    }
+
+    #[test]
+    fn every_visible_command_has_an_about_and_every_visible_argument_a_help() {
+        use clap::CommandFactory;
+
+        for (name, command) in [
+            ("wf", super::Cli::command()),
+            ("<factory>", super::FactoryCli::command()),
+        ] {
+            let found = without_help(&command, name);
+            assert!(
+                found.is_empty(),
+                "Say in about when to use each command, and in help what each argument takes:\n{}",
+                found.join("\n")
+            );
+        }
+    }
+
+    #[test]
+    fn the_help_walk_names_what_is_visible_at_any_depth_and_skips_what_is_hidden() {
+        use clap::{Arg, Command};
+
+        let fixture = |argument: Arg| {
+            Command::new("f")
+                .subcommand(Command::new("keep").hide(true).arg(Arg::new("unseen")))
+                .subcommand(
+                    Command::new("tally")
+                        .about("Use it to count units")
+                        .subcommand(
+                            Command::new("list")
+                                .about("Use it to list the counts")
+                                .arg(Arg::new("effect").hide(true))
+                                .arg(argument),
+                        ),
+                )
+        };
+        let kind = Arg::new("kind").long("kind");
+        assert!(without_help(&fixture(kind.clone().help("Only this kind")), "f").is_empty());
+        assert_eq!(
+            without_help(&fixture(kind), "f"),
+            ["f tally list: the argument kind has no help"]
+        );
+        let undescribed = Command::new("f").subcommand(
+            Command::new("tally")
+                .about("Use it to count units")
+                .subcommand(Command::new("list")),
+        );
+        assert_eq!(
+            without_help(&undescribed, "f"),
+            ["f tally list has no about"]
+        );
     }
 
     #[test]

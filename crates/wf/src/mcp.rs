@@ -95,7 +95,7 @@ pub struct ToolScope<'a> {
     pub workspace: &'a Path,
 }
 
-pub fn check_tool_names(tools: &[SessionTool]) -> Result<(), String> {
+pub fn check_tools(tools: &[SessionTool]) -> Result<(), String> {
     for (n, tool) in tools.iter().enumerate() {
         let plain = !tool.name.is_empty()
             && tool.name.len() <= MAX_TOOL_NAME
@@ -118,6 +118,12 @@ pub fn check_tool_names(tools: &[SessionTool]) -> Result<(), String> {
         if tools[..n].iter().any(|earlier| earlier.name == tool.name) {
             return Err(format!(
                 "two factory tools are named {:?}: rename one",
+                tool.name
+            ));
+        }
+        if tool.description.trim().is_empty() {
+            return Err(format!(
+                "the factory tool {:?} has no description: say in it when to use the tool, which is all a session has to find it by",
                 tool.name
             ));
         }
@@ -1595,14 +1601,24 @@ fn error_reply(id: Value, error: RpcError) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
 
-    use std::path::Path;
+    use jiff::{SignedDuration, Timestamp};
+    use lane::{
+        Ask, Gh, HARNESS_TOOLS, OwnerScope, Repo, Run, RunCheck, SessionScope, Submitter,
+        Unanswered,
+    };
+    use serde_json::{Value, json};
+    use tracker::{Unit, UnitId};
 
     use super::{
-        MAX_TOOL_NAME, OwnerRules, SessionTool, ToolFn, ToolScope, check_tool_names,
-        owner_instructions, some_variables_missing,
+        MAX_TOOL_NAME, OwnerRules, OwnerSession, Served, Server, SessionTool, ToolFn, ToolScope,
+        check_tools, owner_instructions, some_variables_missing,
     };
+    use crate::owner_take::Taking;
 
     fn nothing(_: &ToolScope<'_>, _: &Value) -> Result<String, String> {
         Ok(String::new())
@@ -1611,7 +1627,7 @@ mod tests {
     fn named(name: &str) -> SessionTool {
         SessionTool {
             name: name.to_owned(),
-            description: String::new(),
+            description: String::from("Use it in a test"),
             input_schema: json!({"type": "object"}),
             call: ToolFn::OnUnit(nothing),
         }
@@ -1620,13 +1636,176 @@ mod tests {
     #[test]
     fn a_factory_tool_needs_a_plain_name_of_its_own() {
         assert_eq!(MAX_TOOL_NAME, 55);
-        assert!(check_tool_names(&[named("written_functions"), named("lookup")]).is_ok());
-        let refused = |tools: &[SessionTool]| check_tool_names(tools).unwrap_err();
+        assert!(check_tools(&[named("written_functions"), named("lookup")]).is_ok());
+        let refused = |tools: &[SessionTool]| check_tools(tools).unwrap_err();
         assert!(refused(&[named("submit")]).contains("name of a harness tool"));
         assert!(refused(&[named("a"), named("a")]).contains("two factory tools"));
         for bad in ["", "has space", "dash-ed", &"x".repeat(56)] {
             assert!(refused(&[named(bad)]).contains("ASCII letters"), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_factory_tool_with_a_blank_description_is_refused_by_name() {
+        for blank in ["", " \n\t"] {
+            let undescribed = SessionTool {
+                description: blank.to_owned(),
+                ..named("lookup")
+            };
+            let refused = check_tools(&[named("count"), undescribed]).unwrap_err();
+            assert!(
+                refused.contains("\"lookup\"") && refused.contains("when to use"),
+                "{refused}"
+            );
+        }
+    }
+
+    fn lane_session(submitter: Submitter) -> Served {
+        let limit = SignedDuration::from_mins(1);
+        let (may_run, may_start, read_first) = match submitter {
+            Submitter::Review => Default::default(),
+            Submitter::Session => (
+                vec![RunCheck {
+                    name: String::from("gate"),
+                    command: vec![String::from("true")],
+                    time_limit: limit,
+                    memory_max: None,
+                    memory_needed: None,
+                    slots: Vec::new(),
+                    keyed: None,
+                    red_at_base: None,
+                }],
+                vec![job()],
+                vec![
+                    serde_json::from_value(json!({"name": "assignment.json", "bytes": 2})).unwrap(),
+                ],
+            ),
+        };
+        Served::Lane(Box::new(SessionScope {
+            submitter,
+            unit: Unit {
+                id: UnitId(1),
+                title: String::from("a unit"),
+                body: String::new(),
+                kind: String::from("unit"),
+                state: machines::unit::State::Claimed,
+                attempt: 1,
+                holder: None,
+                lease_until: None,
+                created_at: Timestamp::UNIX_EPOCH,
+                refusals: 0,
+                candidate: None,
+                starts_from: None,
+                payload: Value::Null,
+                key: None,
+                labels: Vec::new(),
+                priority: 0,
+            },
+            attempt: 1,
+            effect: 1,
+            ask: Ask {
+                prompt: String::new(),
+                time_limit: limit,
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                may_run,
+                may_start,
+                read_first,
+                worker: None,
+                continues: None,
+                silent_after: None,
+            },
+            workspace: PathBuf::from("/work"),
+        }))
+    }
+
+    fn owner_session(takes: bool) -> Served {
+        Served::Owner(Box::new(OwnerSession {
+            scope: OwnerScope::new(PathBuf::from("/repo"), vec![job()], None),
+            instructions: String::new(),
+            taking: takes.then(|| Taking {
+                holder: None,
+                lease: SignedDuration::from_mins(1),
+                max_attempts: 1,
+                handover: Arc::default(),
+                program: None,
+                no_program: None,
+                kinds: Vec::new(),
+                repo: Repo::new("/repo"),
+                git_limit: Duration::from_secs(1),
+                gh: Gh::default(),
+            }),
+            started: Vec::new(),
+            session_lock: None,
+        }))
+    }
+
+    fn job() -> Run {
+        Run {
+            name: String::from("build"),
+            command: vec![String::from("true")],
+            time_limit: SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_harness_tool_is_described_in_each_kind_of_session_that_offers_it() {
+        let state = tempfile::tempdir().unwrap();
+        let os = os::Scripted::new();
+        let mut never_offered = HARNESS_TOOLS.to_vec();
+        for (kind, session) in [
+            ("a lane's session", lane_session(Submitter::Session)),
+            ("a review", lane_session(Submitter::Review)),
+            ("an owner's session", owner_session(false)),
+            ("an owner's session that can take", owner_session(true)),
+        ] {
+            let server = Server {
+                gh: Gh::default(),
+                factory: "f",
+                session,
+                state_dir: state.path().to_path_buf(),
+                store: crate::commands::open_store(state.path(), Timestamp::UNIX_EPOCH).unwrap(),
+                os: &os,
+                clock: &crate::SystemClock,
+                tools: &[],
+                job_targets: &[],
+                passed_env: BTreeMap::new(),
+                memory_reserve: 0,
+                machine_file: None,
+                stop_timeout: Duration::from_secs(1),
+                poll: SignedDuration::from_secs(1),
+                room_poll: SignedDuration::from_secs(1),
+                max_attempts: 1,
+                unanswered: Unanswered::new(),
+                prepare: None,
+            };
+            let listed = server.tool_list();
+            for name in HARNESS_TOOLS {
+                let tool = listed.iter().find(|tool| tool["name"] == name);
+                assert_eq!(
+                    tool.is_some(),
+                    server.offers(name),
+                    "{kind} must list {name} exactly when it answers it"
+                );
+                if let Some(tool) = tool {
+                    never_offered.retain(|left| *left != name);
+                    assert!(
+                        tool["description"]
+                            .as_str()
+                            .is_some_and(|text| !text.trim().is_empty()),
+                        "{name} has no description in {kind}: say when to use it"
+                    );
+                }
+            }
+        }
+        assert!(
+            never_offered.is_empty(),
+            "no session here offers {never_offered:?}: add the kind that does"
+        );
     }
 
     #[test]

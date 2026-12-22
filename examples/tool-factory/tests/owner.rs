@@ -36,7 +36,12 @@ impl Checkout {
     }
 
     fn factory(&self, args: &[&str]) -> Output {
-        Command::new(FACTORY)
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(FACTORY);
+        command
             .args(args)
             .current_dir(&self.root)
             .env_remove("WF_STATE_DIR")
@@ -45,8 +50,8 @@ impl Checkout {
             .env_remove("WF_EFFECT")
             .env_remove("T3CODE_THREAD_ID")
             .env_remove("CLAUDE_CODE_SESSION_ID")
-            .output()
-            .unwrap()
+            .env_remove("TOOL_NO_DESCRIPTION");
+        command
     }
 
     fn jobs(&self) -> Vec<Value> {
@@ -219,6 +224,25 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(100));
     }
     panic!("{what} did not happen within 30s");
+}
+
+#[test]
+fn a_tool_with_a_blank_description_is_refused_by_name_when_mcp_or_a_lane_starts() {
+    let checkout = Checkout::new();
+    for args in [&["mcp"][..], &["lane", "--name", "a", "--until-empty"]] {
+        let refused = checkout
+            .command(args)
+            .env("TOOL_NO_DESCRIPTION", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!refused.status.success(), "{args:?}: {refused:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("\"undescribed\" has no description"),
+            "{args:?}: {stderr}"
+        );
+    }
 }
 
 #[test]
