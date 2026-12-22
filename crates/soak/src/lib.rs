@@ -16,6 +16,7 @@ use clap::builder::PossibleValuesParser;
 use jiff::SignedDuration;
 
 pub use report::{Ended, Report};
+pub use rig::scripted_worker;
 pub use solutions::functions;
 
 use rig::Rig;

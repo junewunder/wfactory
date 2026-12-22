@@ -237,6 +237,15 @@ impl Factory {
         self
     }
 
+    fn checked_queue_cap(&self) -> Result<(), String> {
+        match self.queue_cap {
+            0 => Err(String::from(
+                "the factory sets queue_cap(0), so no lane could ever claim a unit: set a cap of at least one, such as .queue_cap(1), or drop queue_cap for the default",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn checked_scopes(&self) -> Result<Option<lane::Scopes>, String> {
         match (self.scopes.is_empty(), self.scope_of) {
             (true, None) => Ok(None),
@@ -597,6 +606,10 @@ impl Factory {
     }
 
     pub fn main(mut self) -> ExitCode {
+        if let Err(refused) = self.checked_queue_cap() {
+            output::error(&anyhow::anyhow!(refused));
+            return ExitCode::FAILURE;
+        }
         lane::share_github_file(lane::github_file());
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
@@ -788,6 +801,16 @@ impl Factory {
                     Ok(ExitCode::SUCCESS)
                 })
             }
+            FactoryCommand::Attend { name } => {
+                crate::run(&cli.global, "attend", |state_dir, clock, out| {
+                    std::fs::create_dir_all(state_dir)?;
+                    let now = clock();
+                    let mut store = open_store(state_dir, now)?;
+                    let attends = tracker::Attendance::new(&mut store).attend(name, now)?;
+                    out.show(&crate::status::AttendsShown(attends))?;
+                    Ok(ExitCode::SUCCESS)
+                })
+            }
             FactoryCommand::News(args) => {
                 crate::run(&cli.global, "news", |state_dir, clock, out| {
                     std::fs::create_dir_all(state_dir)?;
@@ -800,15 +823,25 @@ impl Factory {
                             None => tracker::Cursor::START,
                         },
                     };
-                    let shown = match args.wait {
-                        Some(wait) => crate::status::wait_for_news(
+                    let shown = match (args.wait, &args.attended_by) {
+                        (Some(wait), Some(name)) => crate::status::wait_for_news_as(
+                            &mut store,
+                            name,
+                            after,
+                            wait,
+                            &SystemClock,
+                            &self.news_tiers,
+                        )?,
+                        (Some(wait), None) => crate::status::wait_for_news(
                             &store,
                             after,
                             wait,
                             &SystemClock,
                             &self.news_tiers,
                         )?,
-                        None => crate::status::read_news(&store, after, now, &self.news_tiers)?,
+                        (None, _) => {
+                            crate::status::read_news(&store, after, now, &self.news_tiers)?
+                        }
                     };
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
@@ -2164,6 +2197,24 @@ mod tests {
             assert!(why.contains("is less than 100ms"), "{why}");
         }
         assert_eq!(refused(crate::cli::MIN_ROOM_POLL), None);
+    }
+
+    #[test]
+    fn a_factory_with_a_queue_cap_of_nothing_is_refused_when_it_starts() {
+        let refused = Factory::new("f")
+            .queue_cap(0)
+            .checked_queue_cap()
+            .unwrap_err();
+        assert!(
+            refused.contains("queue_cap(0)") && refused.contains("a cap of at least one"),
+            "{refused}"
+        );
+        assert_eq!(
+            format!("{:?}", Factory::new("f").queue_cap(0).main()),
+            format!("{:?}", std::process::ExitCode::FAILURE)
+        );
+        assert_eq!(Factory::new("f").queue_cap(1).checked_queue_cap(), Ok(()));
+        assert_eq!(Factory::new("f").checked_queue_cap(), Ok(()));
     }
 
     #[test]

@@ -3056,6 +3056,216 @@ fn finished_work_is_late_while_github_cannot_be_asked() {
     assert_eq!(not_landing(&mut store, 10 + LATE).unwrap().since, at(10));
 }
 
+fn attend(store: &mut Store, name: &str, second: i64) -> tracker::Attends {
+    tracker::Attendance::new(store)
+        .attend(name, at(second))
+        .unwrap()
+}
+
+fn waits_as(store: &mut Store, name: &str, clock: &VirtualClock) -> super::NewsShown {
+    let after = Cursor::now(store.sql().unwrap(), Cursor::START, clock.now()).unwrap();
+    super::wait_for_news_as(store, name, after, WAIT, clock, &BTreeMap::new()).unwrap()
+}
+
+fn attended_at(store: &mut Store, second: i64) -> (serde_json::Value, String) {
+    let shown = status(
+        store,
+        &os::Scripted::new(),
+        at(second),
+        None,
+        &NO_SCOPES,
+        None,
+    )
+    .unwrap();
+    let text = crate::output::Render::human(&shown);
+    (
+        serde_json::to_value(&shown).unwrap()["attended"].take(),
+        text,
+    )
+}
+
+fn local_minute(second: i64) -> String {
+    at(second)
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime("%H:%M")
+        .to_string()
+}
+
+#[test]
+fn a_run_is_attended_until_five_minutes_after_its_overseers_wait_ended() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    holds_a_claim(&mut store, 1);
+    assert_eq!(attend(&mut store, "a", 2).before, None);
+    let (json, text) = attended_at(&mut store, 3);
+    assert_eq!(json["waiting_until"], json!(null));
+    assert!(text.contains("  attended by a since "), "{text}");
+
+    let clock = VirtualClock::new(at(10));
+    let shown = waits_as(&mut store, "a", &clock);
+    assert!(!shown.woke && shown.superseded_by.is_none());
+    assert_eq!(clock.now(), at(310));
+
+    for second in [20, 310, 609] {
+        let (json, text) = attended_at(&mut store, second);
+        assert_eq!(
+            json,
+            json!({
+                "by": "a",
+                "attended_at": at(2),
+                "waiting_until": at(310),
+                "unattended_since": null,
+            })
+        );
+        let says = format!(
+            "  attended by a, waiting for news until {}\n",
+            local_minute(310)
+        );
+        assert!(text.contains(&says), "{text}");
+    }
+    let (json, text) = attended_at(&mut store, 610);
+    assert_eq!(json["unattended_since"], json!(at(310)));
+    let says = format!("  unattended since {}; a was", local_minute(310));
+    assert!(text.contains(&says), "{text}");
+}
+
+#[test]
+fn an_overseer_who_attends_and_never_waits_leaves_the_run_unattended() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    attend(&mut store, "a", 2);
+    assert_eq!(
+        attended_at(&mut store, 301).0["unattended_since"],
+        json!(null)
+    );
+    assert_eq!(
+        attended_at(&mut store, 302).0["unattended_since"],
+        json!(at(2))
+    );
+}
+
+#[test]
+fn a_wait_by_a_replaced_overseer_ends_at_once_and_leaves_the_new_one_in_place() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    attend(&mut store, "a", 1);
+    let replaced = attend(&mut store, "b", 2);
+    assert_eq!(replaced.before.unwrap().by, "a");
+    ask(&mut store, "which", "Which way?", 3);
+    assert!(
+        read_news(&store, Cursor::START, at(10), &BTreeMap::new())
+            .unwrap()
+            .woke
+    );
+
+    let clock = VirtualClock::new(at(10));
+    let shown = super::wait_for_news_as(
+        &mut store,
+        "a",
+        Cursor::START,
+        WAIT,
+        &clock,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(clock.now(), at(10));
+    assert_eq!(
+        serde_json::to_value(&shown).unwrap(),
+        json!({
+            "after": Cursor::START,
+            "cursor": Cursor::START,
+            "woke": false,
+            "items": [],
+            "superseded_by": "b",
+        })
+    );
+    let (json, _) = attended_at(&mut store, 11);
+    assert_eq!(
+        (&json["by"], &json["waiting_until"]),
+        (&json!("b"), &json!(null)),
+        "only attend names an overseer: a wait by another name must leave the record alone"
+    );
+}
+
+#[test]
+fn a_wait_under_way_ends_at_the_next_look_once_another_attends() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    holds_a_claim(&mut store, 1);
+    attend(&mut store, "a", 2);
+    let clock = VirtualClock::new(at(10));
+    let path = db.path.clone();
+    clock.on_sleep(move |_| {
+        attend(&mut open(&path), "b", 11);
+    });
+    let shown = waits_as(&mut store, "a", &clock);
+    assert_eq!(shown.superseded_by.as_deref(), Some("b"));
+    assert_eq!(clock.now().duration_since(at(10)), NEWS_POLL);
+}
+
+#[test]
+fn a_new_run_has_no_overseer_until_one_attends() {
+    let db = Db::new();
+    let mut store = db.store();
+    let none = tracker::Attendance::new(&mut store)
+        .attend("a", at(0))
+        .unwrap_err();
+    assert!(matches!(none, tracker::Error::NoOpenRun), "{none}");
+    let first = up(&mut store, 0);
+    attend(&mut store, "a", 1);
+    assert!(Runs::new(&mut store).close(&first, || at(2)).unwrap());
+    let (json, text) = attended_at(&mut store, 3);
+    assert_eq!(json, json!(null));
+    assert!(!text.contains("attended"), "{text}");
+
+    let second = up(&mut store, 4);
+    assert_ne!(first.id, second.id);
+    let (json, text) = attended_at(&mut store, 5);
+    assert_eq!(json, json!(null));
+    assert!(
+        text.contains("  no overseer has attended this run\n"),
+        "{text}"
+    );
+    let refused = tracker::Attendance::new(&mut store)
+        .wait("a", at(60), at(6))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("run `attend a` first"), "{refused}");
+    assert_eq!(attended_at(&mut store, 7).0, json!(null));
+
+    assert_eq!(attend(&mut store, "b", 8).before, None);
+    assert_eq!(attended_at(&mut store, 9).0["by"], json!("b"));
+}
+
+#[test]
+fn attending_and_waiting_do_not_tell_again_that_all_waits_on_the_owner() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    stick(&mut store, "fix the parser", 1);
+    let clock = VirtualClock::new(at(10));
+    let told = read_news(&store, Cursor::START, clock.now(), &BTreeMap::new()).unwrap();
+    assert!(
+        told.items
+            .iter()
+            .any(|told| told.item.kind == NewsKind::AllWaitOnTheOwner)
+    );
+    attend(&mut store, "a", 11);
+    let shown =
+        super::wait_for_news_as(&mut store, "a", told.cursor, WAIT, &clock, &BTreeMap::new())
+            .unwrap();
+    assert!(
+        shown.items.is_empty(),
+        "an overseer's own wait would wake it forever: {:?}",
+        shown.items
+    );
+    assert_eq!(clock.now().duration_since(at(10)), WAIT);
+}
+
 const GATE: &str = "cargo xtask check";
 const LAUNCHED: i64 = 10_000;
 

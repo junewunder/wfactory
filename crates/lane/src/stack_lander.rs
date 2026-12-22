@@ -607,7 +607,7 @@ fn numbers(on: &[Finished]) -> Vec<u64> {
     on.iter().map(Finished::number).collect()
 }
 
-fn fence_around(text: &str) -> String {
+pub fn fence_around(text: &str) -> String {
     let longest = text
         .split(|character| character != '`')
         .map(str::len)
