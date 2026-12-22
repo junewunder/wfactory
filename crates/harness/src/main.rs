@@ -163,6 +163,10 @@ fn cargo_jobs() -> Vec<Run> {
             "test -p lane --test script_landing -- --ignored fifty_independent_changes",
         ),
         (
+            "land_ten",
+            "test -p lane --test script_landing -- --ignored a_chain_of_ten_changes",
+        ),
+        (
             "land_thirty",
             "test -p lane --test script_landing -- --ignored --nocapture thirty_changes_to_the_same_three_files",
         ),

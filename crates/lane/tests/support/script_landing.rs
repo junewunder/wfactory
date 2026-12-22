@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
@@ -14,10 +14,10 @@ use os::{JobSpec, Observed};
 use serde_json::Value;
 use store::Store;
 use synthetic::{CHECK, Change, ChangeId, Edit, Kind, Meeting, Repository, Script};
-use tracker::{Cause, Tracker, Unit, UnitId};
+use tracker::{Cause, On, Tracker, Unit, UnitId};
 
 use crate::support::fake_gh::FakeGh;
-use crate::support::{self, Harness, SessionPlan, exited, git};
+use crate::support::{self, Harness, SessionPlan, exited, git, prompt_of};
 
 const KIND: &str = "change";
 const POLL: SignedDuration = SignedDuration::from_millis(5);
@@ -69,6 +69,13 @@ pub struct Rounds {
     pub rechecks: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRan {
+    pub head: String,
+    pub passed: bool,
+    pub default_branch_after: String,
+}
+
 pub struct Landing {
     pub harness: Harness,
     pub gh: FakeGh,
@@ -76,9 +83,19 @@ pub struct Landing {
     pub repository: Repository,
     pub ended: BTreeMap<ChangeId, Ended>,
     pub asked: Vec<String>,
+    pub checks: Vec<CheckRan>,
 }
 
-pub fn works_its_change(script: &Script, change: &Change, tree: &Path) -> SessionPlan {
+pub fn works_its_change(script: &Script, change: &Change, spec: &JobSpec) -> SessionPlan {
+    let tree = spec.dir.as_path();
+    let prompt = prompt_of(spec);
+    if let Some((_, needed)) = prompt.split_once(lane::FIX_HEADING)
+        && !merge_under_way(tree)
+        && change.is_held_by(tree).unwrap()
+    {
+        let why = format!("the script has no fix for {}: {}", change.id, needed.trim());
+        return SessionPlan::says(Submitted::Cant, &why);
+    }
     let worked = match &change.kind {
         _ if !merge_under_way(tree) => change.apply(tree),
         Kind::SameFile {
@@ -100,7 +117,8 @@ pub fn works_its_change(script: &Script, change: &Change, tree: &Path) -> Sessio
     }
 }
 
-pub fn keeps_only_its_own_side(_: &Script, change: &Change, tree: &Path) -> SessionPlan {
+pub fn keeps_only_its_own_side(_: &Script, change: &Change, spec: &JobSpec) -> SessionPlan {
+    let tree = spec.dir.as_path();
     if merge_under_way(tree) {
         keeps_side_of_conflicts("--ours", tree);
     } else {
@@ -153,13 +171,22 @@ fn lands<const RECHECKS: u32, const CONFLICT_ROUNDS: u32>(
     }
 }
 
-fn runs_for_real(spec: &JobSpec) -> Vec<Observed> {
+fn tip_of_the_default_branch(origin: &Path) -> String {
+    git(origin, &["rev-parse", synthetic::BRANCH])
+}
+
+fn runs_for_real(spec: &JobSpec, origin: &Path, checks: &Mutex<Vec<CheckRan>>) -> Vec<Observed> {
     let ran = Command::new(&spec.command[0])
         .args(&spec.command[1..])
         .current_dir(&spec.dir)
         .output()
         .unwrap();
     std::fs::write(&spec.output, [ran.stdout, ran.stderr].concat()).unwrap();
+    checks.lock().unwrap().push(CheckRan {
+        head: git(&spec.dir, &["rev-parse", "HEAD"]),
+        passed: ran.status.success(),
+        default_branch_after: tip_of_the_default_branch(origin),
+    });
     vec![exited(ran.status.code().unwrap())]
 }
 
@@ -170,16 +197,41 @@ pub fn land(script: Script, lanes: usize) -> Landing {
 pub fn land_with(
     script: Script,
     lanes: usize,
-    session: impl Fn(&Script, &Change, &Path) -> SessionPlan + Send + Sync + 'static,
+    session: impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static,
 ) -> Landing {
     land_as(LANDS_HOWEVER_OFTEN_THE_BASE_MOVES, script, lanes, session)
+}
+
+pub fn land_meeting(
+    script: Script,
+    lanes: usize,
+    arrange_outside_pushes: impl FnOnce(&FakeGh),
+    session: impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static,
+) -> Landing {
+    land_through(
+        LANDS_HOWEVER_OFTEN_THE_BASE_MOVES,
+        script,
+        lanes,
+        arrange_outside_pushes,
+        session,
+    )
 }
 
 pub fn land_as(
     program: Program,
     script: Script,
     lanes: usize,
-    session: impl Fn(&Script, &Change, &Path) -> SessionPlan + Send + Sync + 'static,
+    session: impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static,
+) -> Landing {
+    land_through(program, script, lanes, |_| (), session)
+}
+
+fn land_through(
+    program: Program,
+    script: Script,
+    lanes: usize,
+    arrange_outside_pushes: impl FnOnce(&FakeGh),
+    session: impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static,
 ) -> Landing {
     let dir = tempfile::tempdir().unwrap();
     let repository = script.create_repository_in(dir.path()).unwrap();
@@ -187,24 +239,20 @@ pub fn land_as(
         Harness::with_repositories(dir, repository.remote.clone(), repository.clone.clone());
     let gh = FakeGh::new(&harness);
     std::fs::write(gh.state.join("checks"), PASSED).unwrap();
-    harness.check_does(&CHECK.join(" "), runs_for_real);
+    arrange_outside_pushes(&gh);
+    let checks = Arc::new(Mutex::new(Vec::new()));
+    let (origin, checked) = (harness.origin.clone(), checks.clone());
+    harness.check_does(&CHECK.join(" "), move |spec| {
+        runs_for_real(spec, &origin, &checked)
+    });
 
     let script = Arc::new(script);
-    let units: BTreeMap<UnitId, ChangeId> = script
-        .changes()
-        .iter()
-        .map(|change| {
-            let unit = Tracker::new(&mut harness.store())
-                .add(&change.title, change.id.as_str(), KIND, harness.clock.now())
-                .unwrap();
-            (unit, change.id.clone())
-        })
-        .collect();
+    let units = queue(&harness, &script);
     let change_of = units.clone();
     let scripted = script.clone();
     harness.sessions_know_their_unit(move |unit, spec| {
         let change = scripted.change(&change_of[&unit]).unwrap();
-        session(&scripted, change, &spec.dir)
+        session(&scripted, change, spec)
     });
 
     let clock = SharedByLanes {
@@ -229,7 +277,10 @@ pub fn land_as(
                 unit: id,
                 state: unit.state,
                 attempt: unit.attempt,
-                note: history.last().unwrap().note.clone(),
+                note: history
+                    .last()
+                    .map(|last| last.note.clone())
+                    .unwrap_or_default(),
                 cause: stuck
                     .iter()
                     .find(|stuck| stuck.unit == id)
@@ -239,6 +290,7 @@ pub fn land_as(
         })
         .collect();
     let asked = gh.calls();
+    let checks = checks.lock().unwrap().clone();
     Landing {
         harness,
         gh,
@@ -246,7 +298,28 @@ pub fn land_as(
         repository,
         ended,
         asked,
+        checks,
     }
+}
+
+fn queue(harness: &Harness, script: &Script) -> BTreeMap<UnitId, ChangeId> {
+    let mut store = harness.store();
+    let mut tracker = Tracker::new(&mut store);
+    let now = harness.clock.now();
+    let mut unit_of: BTreeMap<&ChangeId, UnitId> = BTreeMap::new();
+    for change in script.changes() {
+        let unit = tracker
+            .add(&change.title, change.id.as_str(), KIND, now)
+            .unwrap();
+        if let Kind::Chained { after: Some(after) } = &change.kind {
+            tracker.need(unit, &On::Unit(unit_of[after]), now).unwrap();
+        }
+        unit_of.insert(&change.id, unit);
+    }
+    unit_of
+        .into_iter()
+        .map(|(change, unit)| (unit, change.clone()))
+        .collect()
 }
 
 fn works_until_empty(
