@@ -67,6 +67,7 @@ pub use tracker::{
     LabelFilter, LatestCheck, NewUnit, On, Outside, Parent, PayloadMisfit, QuestionId,
     QuestionOption, QuestionRef, Reply, Tracker, Transition, Unit, UnitId,
 };
+pub use tracker::{EndedAttempt, Tried};
 pub use tracker::{NewsKind, Tier};
 pub use tracker::{ProbeFn, Probing};
 
