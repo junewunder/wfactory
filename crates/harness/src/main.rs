@@ -27,6 +27,7 @@ use wf::{
 use crate::arm::{Arm, Session, Task};
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
+    readiness,
 };
 use crate::observed::Observed;
 use crate::providers::{Attempt, CodexShare};
@@ -168,7 +169,7 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
     )
     .map_err(|error| error.to_string())
     .and_then(|answer| {
-        Assignment {
+        let gathered = Assignment {
             red_base: red_base.clone(),
             ..Assignment::from_raw(
                 &answer,
@@ -184,8 +185,9 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
                     .map_err(|error| error.to_string())
                 },
             )?
-        }
-        .to_json()
+        };
+        readiness::log(&gathered);
+        gathered.to_json()
     })
     .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
 }
