@@ -1797,16 +1797,7 @@ mod tests {
         let (may_run, may_start, read_first) = match submitter {
             Submitter::Review => Default::default(),
             Submitter::Session => (
-                vec![RunCheck {
-                    name: String::from("gate"),
-                    command: vec![String::from("true")],
-                    time_limit: limit,
-                    memory_max: None,
-                    memory_needed: None,
-                    slots: Vec::new(),
-                    keyed: None,
-                    red_at_base: None,
-                }],
+                vec![gate()],
                 vec![job()],
                 vec![
                     serde_json::from_value(json!({"name": "assignment.json", "bytes": 2})).unwrap(),
@@ -1854,7 +1845,8 @@ mod tests {
 
     fn owner_session(takes: bool) -> Served {
         Served::Owner(Box::new(OwnerSession {
-            scope: OwnerScope::new(PathBuf::from("/repo"), vec![job()], None),
+            scope: OwnerScope::new(PathBuf::from("/repo"), vec![job()], None)
+                .with_checks(vec![gate()]),
             instructions: String::new(),
             taking: takes.then(|| Taking {
                 holder: None,
@@ -1867,10 +1859,25 @@ mod tests {
                 repo: Repo::new("/repo"),
                 git_limit: Duration::from_secs(1),
                 gh: Gh::default(),
+                held_while_paused: None,
             }),
             started: Vec::new(),
+            checks: lane::OwnerChecks::new(),
             session_lock: None,
         }))
+    }
+
+    fn gate() -> RunCheck {
+        RunCheck {
+            name: String::from("gate"),
+            command: vec![String::from("true")],
+            time_limit: SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            keyed: None,
+            red_at_base: None,
+        }
     }
 
     fn job() -> Run {
