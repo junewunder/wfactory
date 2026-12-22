@@ -1039,6 +1039,130 @@ fn a_lane_run_until_empty_keeps_polling_a_factory_merged_pull_request() {
     assert_eq!(unit(&harness, id).state, State::Done);
 }
 
+fn handed_to_the_lander(harness: &Harness) -> UnitId {
+    let mut store = harness.store();
+    let id = Tracker::new(&mut store)
+        .add("land it", "x", "elsewhere", harness.clock.now())
+        .unwrap();
+    let claim = Tracker::new(&mut store)
+        .claim("other", support::TTL, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.unit.id, id);
+    Tracker::new(&mut store)
+        .hand_off(
+            id,
+            claim.attempt,
+            &tracker::HandOff {
+                commit: support::remote_head(harness),
+                base: support::remote_head(harness),
+                checked: serde_json::json!({}),
+                checks: serde_json::json!([]),
+                scope: None,
+            },
+            harness.clock.now(),
+        )
+        .unwrap();
+    id
+}
+
+fn waits_at_a_cap_of(harness: &Harness, cap: u32) -> tracker::Wait {
+    Tracker::new(&mut harness.store())
+        .with_queue_cap(cap)
+        .claim("lane", support::TTL, harness.clock.now())
+        .unwrap()
+        .unwrap_err()
+}
+
+fn suspends_one(lane: &Lane<'_>, id: UnitId) {
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(&settled[..], [Settled { unit, ended: Err(Stop::Suspended { .. }), .. }] if *unit == id),
+        "{settled:?}"
+    );
+}
+
+#[test]
+fn a_cap_held_by_the_lander_and_a_pull_request_names_how_many_of_each() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    std::fs::write(gh.state.join("checks"), RUNNING_TEST).unwrap();
+    let first = add(&harness, "factory");
+    harness.plan(SessionPlan::done("hello, world"));
+    suspends_one(&lane, first);
+    handed_to_the_lander(&harness);
+    handed_to_the_lander(&harness);
+    add(&harness, "factory");
+    let said = waits_at_a_cap_of(&harness, 3).to_string();
+    assert!(
+        said.contains("1 open pull request and 2 candidates for the lander"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_long_run_of_factory_merges_holds_the_cap_only_with_pull_requests_that_can_still_merge() {
+    const CAP: u32 = 3;
+    const UNITS: usize = 9;
+    const REFUSED: usize = 4;
+    let harness = Harness::new();
+    let mut gh = FakeGh::new(&harness);
+    std::fs::write(gh.state.join("checks"), RUNNING_TEST).unwrap();
+    let units: Vec<UnitId> = (0..UNITS).map(|_| add(&harness, "factory")).collect();
+    for n in 0..UNITS {
+        harness.plan(support::fixes_and_writes(&format!("part-{n}.txt")));
+    }
+    let open = CAP as usize;
+    for id in &units[..open] {
+        let mut lane = Lane::new(&harness, &gh);
+        lane.queue_cap = Some(CAP);
+        suspends_one(&lane, *id);
+    }
+    for next in open..UNITS {
+        let wait = waits_at_a_cap_of(&harness, CAP);
+        assert_eq!(
+            wait,
+            tracker::Wait::QueueFull {
+                held_by: tracker::QueueHeld {
+                    open_pull_requests: CAP,
+                    lander_candidates: 0
+                }
+            }
+        );
+        let said = wait.to_string();
+        assert!(
+            said.contains("3 open pull requests") && !said.contains("lander"),
+            "{said}"
+        );
+        let turn = next - open;
+        let green = units[turn];
+        let number = u32::try_from(turn + 1).unwrap();
+        gh.branch = harness.store_branch(green.0);
+        gh.checks_on_head(number, PASSED_TEST);
+        let refusal = gh.state.join("refuse_merge");
+        if turn == REFUSED {
+            std::fs::write(&refusal, "a review is required").unwrap();
+        }
+        let mut lane = Lane::new(&harness, &gh);
+        lane.queue_cap = Some(CAP);
+        harness.clock.advance(EVERY);
+        lane.ask_github();
+        let settled = lane.work(Mode::Once);
+        assert_eq!(settled.len(), 1, "{settled:?}");
+        assert_eq!(settled[0].unit, green, "{settled:?}");
+        if turn == REFUSED {
+            assert_eq!(unit(&harness, green).state, State::Stuck, "{settled:?}");
+            assert_eq!(gh.state_of(number), "OPEN");
+            std::fs::remove_file(&refusal).unwrap();
+        } else {
+            assert_eq!(unit(&harness, green).state, State::Done, "{settled:?}");
+            assert_eq!(gh.state_of(number), "MERGED");
+        }
+        suspends_one(&lane, units[next]);
+    }
+}
+
 #[test]
 fn no_unit_is_claimed_while_the_cap_is_held_by_the_landers_queue_and_open_pull_requests() {
     let harness = Harness::new();
@@ -1048,39 +1172,23 @@ fn no_unit_is_claimed_while_the_cap_is_held_by_the_landers_queue_and_open_pull_r
     let first = add(&harness, "owner");
     harness.plan(SessionPlan::done("hello, world"));
     lane.work(Mode::Once);
-    let mut store = harness.store();
-    let second = Tracker::new(&mut store)
-        .add("land it", "x", "elsewhere", harness.clock.now())
-        .unwrap();
-    let claim = Tracker::new(&mut store)
-        .claim("other", support::TTL, harness.clock.now())
-        .unwrap()
-        .unwrap();
-    assert_eq!(claim.unit.id, second);
-    let commit = support::remote_head(&harness);
-    Tracker::new(&mut store)
-        .hand_off(
-            second,
-            claim.attempt,
-            &tracker::HandOff {
-                commit,
-                base: support::remote_head(&harness),
-                checked: serde_json::json!({}),
-                checks: serde_json::json!([]),
-                scope: None,
-            },
-            harness.clock.now(),
-        )
-        .unwrap();
+    let second = handed_to_the_lander(&harness);
     let third = add(&harness, "owner");
-    drop(store);
     let mut store = harness.store();
     let wait = Tracker::new(&mut store)
         .with_queue_cap(2)
         .claim("lane", support::TTL, harness.clock.now())
         .unwrap()
         .unwrap_err();
-    assert_eq!(wait, tracker::Wait::QueueFull);
+    assert_eq!(
+        wait,
+        tracker::Wait::QueueFull {
+            held_by: tracker::QueueHeld {
+                open_pull_requests: 1,
+                lander_candidates: 1
+            }
+        }
+    );
     Tracker::new(&mut store)
         .park(second, "out of the way", harness.clock.now())
         .unwrap();
@@ -1090,7 +1198,7 @@ fn no_unit_is_claimed_while_the_cap_is_held_by_the_landers_queue_and_open_pull_r
         .unwrap()
         .unwrap_err();
     assert!(
-        matches!(&wait, tracker::Wait::QueueFullOnTheOwner { on_the_owner } if on_the_owner[0].contains(&format!("unit {first}"))),
+        matches!(&wait, tracker::Wait::QueueFullOnTheOwner { on_the_owner, .. } if on_the_owner[0].contains(&format!("unit {first}"))),
         "{wait:?}"
     );
     drop(store);

@@ -6,7 +6,9 @@ use jiff::{SignedDuration, Timestamp};
 use machines::unit::{Event, State};
 use serde_json::json;
 use store::Store;
-use tracker::{CandidateId, Claim, Error, HandOff, LanderTakes, Tracker, Unit, UnitId, Wait};
+use tracker::{
+    CandidateId, Claim, Error, HandOff, LanderTakes, QueueHeld, Tracker, Unit, UnitId, Wait,
+};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
@@ -342,7 +344,12 @@ fn claim_waits_once_ten_units_wait_to_land_and_resumes_when_one_lands() {
     tracker.add("next", "", "unit", at(20)).unwrap();
     assert_eq!(
         tracker.claim("lane", TTL, at(21)).unwrap(),
-        Err(Wait::QueueFull)
+        Err(Wait::QueueFull {
+            held_by: QueueHeld {
+                open_pull_requests: 0,
+                lander_candidates: 10
+            }
+        })
     );
     let (id, candidate) = handed_off[0];
     tracker
@@ -351,7 +358,12 @@ fn claim_waits_once_ten_units_wait_to_land_and_resumes_when_one_lands() {
         .unwrap();
     assert_eq!(
         tracker.claim("lane", TTL, at(22)).unwrap(),
-        Err(Wait::QueueFull)
+        Err(Wait::QueueFull {
+            held_by: QueueHeld {
+                open_pull_requests: 0,
+                lander_candidates: 10
+            }
+        })
     );
     tracker.land(id, candidate, "c", at(23)).unwrap();
     assert!(tracker.claim("lane", TTL, at(24)).unwrap().is_ok());
@@ -367,7 +379,12 @@ fn the_queue_cap_is_configurable_and_an_empty_queue_still_says_empty() {
     tracker.add("b", "", "unit", at(2)).unwrap();
     assert_eq!(
         tracker.claim("lane", TTL, at(3)).unwrap(),
-        Err(Wait::QueueFull)
+        Err(Wait::QueueFull {
+            held_by: QueueHeld {
+                open_pull_requests: 0,
+                lander_candidates: 1
+            }
+        })
     );
 }
 
