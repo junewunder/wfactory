@@ -104,6 +104,8 @@ pub struct LaneLine {
     pub since: Option<Timestamp>,
     pub left_down: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub idle: Option<String>,
 }
 
@@ -514,6 +516,9 @@ impl Render for Status {
             }
             if let Some(why) = &line.left_down {
                 text.push_str(&format!(", left down: {why}"));
+            }
+            if let Some(at) = line.next_try {
+                text.push_str(&format!(", next try at {}", clock_time(at)));
             }
             if let Some(why) = &line.idle {
                 text.push_str(&format!(", idle: {why}"));
@@ -1181,6 +1186,7 @@ fn running(
             left_down: seat
                 .and_then(|seat| run.left_down.get(&seat))
                 .map(|down| down.why.clone()),
+            next_try: seat.and_then(|seat| run.next_try(seat, now)),
             idle: None,
         })
     };

@@ -505,3 +505,69 @@ fn resize_never_reopens_or_overwrites_a_changed_run() {
     assert!(runs.resize(tracker::RunId(33), 1, 3, at(1)).is_err());
     assert_eq!(runs.get(run.id).unwrap(), changed);
 }
+
+#[test]
+fn a_seat_waits_twice_as_long_each_time_and_ten_minutes_again_once_it_outlives_a_try_or_up_runs() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let lanes = Up {
+        lanes: Some(1),
+        ..Up::default()
+    };
+    let id = runs.up(&lanes, at(0)).unwrap().run.id;
+    let mut minute = 0;
+    let mut left_down_for = |runs: &mut Runs<'_>| {
+        minute += 1;
+        runs.leave_down(id, 1, "died twice", || at(minute)).unwrap();
+        let next = runs.get(id).unwrap().next_try(1, at(minute)).unwrap();
+        next.duration_since(at(minute)).as_mins()
+    };
+    let mut try_again = |runs: &mut Runs<'_>| {
+        assert!(runs.try_again(id, 1, at(500)).unwrap());
+        let run = runs.get(id).unwrap();
+        assert!(run.left_down.is_empty() && run.retrying.contains_key(&1));
+    };
+    for minutes in [10, 20, 40, 80, 120, 120] {
+        assert_eq!(left_down_for(&mut runs), minutes);
+        try_again(&mut runs);
+    }
+    assert!(runs.outlived_its_retry(id, 1, at(520)).unwrap());
+    assert_eq!(left_down_for(&mut runs), 10);
+    try_again(&mut runs);
+    runs.up(&Up::default(), at(530)).unwrap();
+    assert!(
+        !runs.outlived_its_retry(id, 1, at(531)).unwrap(),
+        "up came first"
+    );
+    assert_eq!(left_down_for(&mut runs), 10);
+    runs.up(&Up::default(), at(540)).unwrap();
+    assert!(!runs.try_again(id, 1, at(541)).unwrap(), "up came first");
+    assert!(runs.get(id).unwrap().retrying.is_empty());
+}
+
+#[test]
+fn a_seat_left_down_until_up_is_never_tried_again_and_no_try_is_told_past_the_stop_time() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let stops = Up {
+        lanes: Some(2),
+        until: StopTime::At(at(12)),
+        ..Up::default()
+    };
+    let id = runs.up(&stops, at(0)).unwrap().run.id;
+    runs.leave_down_until_up(id, 1, "its file is unread", || at(1))
+        .unwrap();
+    runs.leave_down(id, 2, "died twice", || at(1)).unwrap();
+    let run = runs.get(id).unwrap();
+    assert_eq!(run.next_try(1, at(2)), None);
+    assert!(!runs.try_again(id, 1, at(500)).unwrap());
+    assert_eq!(run.next_try(2, at(2)), Some(at(11)));
+    assert_eq!(run.next_try(2, at(12)), None);
+    runs.up(&Up::default(), at(3)).unwrap();
+    runs.leave_down(id, 2, "died twice", || at(3)).unwrap();
+    assert_eq!(
+        runs.get(id).unwrap().next_try(2, at(4)),
+        None,
+        "the run stops a minute before its pause ends"
+    );
+}

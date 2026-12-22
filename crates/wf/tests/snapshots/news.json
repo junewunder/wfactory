@@ -1,6 +1,6 @@
 {
   "after": "0.0.0",
-  "cursor": "10.1.1800000195000",
+  "cursor": "11.1.1800000195000",
   "woke": true,
   "items": [
     {
@@ -49,17 +49,17 @@
     },
     {
       "tier": "wake",
-      "kind": "all_wait_on_the_owner",
-      "at": "2027-01-15T08:00:05Z",
-      "says": "every unit left waits on the owner: 3 units move only once the owner acts"
-    },
-    {
-      "tier": "wake",
       "kind": "lane_left_down",
       "at": "2027-01-15T08:00:06Z",
       "run": 1,
       "lane": "lane-1",
       "says": "lane-1 is left down: it died twice in ten minutes"
+    },
+    {
+      "tier": "wake",
+      "kind": "all_wait_on_the_owner",
+      "at": "2027-01-15T08:00:06Z",
+      "says": "every unit left waits on the owner: 3 units move only once the owner acts"
     },
     {
       "tier": "summary",
