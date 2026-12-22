@@ -148,9 +148,9 @@ An owner may want none of Codex's plan spent. Unsetting its model would do that,
 
 An alias such as `opus` lets the provider change the model between two sessions of one unit, with no commit to show for it. A quality or usage change then has no cause anyone can find. So the harness names a full model id, and a new model comes in by a pull request. The cost: a better model waits until someone writes it down. wf's own default stays an alias, since a factory that names no worker has asked for no particular model.
 
-### This factory's sessions may run only the shell commands their rules order
+### This factory's sessions get the whole shell
 
-A session under Claude Code is refused any shell command that changes something and is not allowed by name. The rules ordered `cargo fmt` and nothing allowed it, so most sessions were refused it, some after they had already started the gate. The list now holds what the rules order, and a test keeps the two the same. The whole shell would also let edit scripts through, but issue text is untrusted, a session holds the owner's signed-in `gh` and `git`, and a denied prefix does not stop a script. The list is no sandbox: a session can already run code through its checks. Widening it to the whole shell is the owner's decision.
+Chosen by the owner. In a live run about 30% of shell calls were refused, edit scripts among them, and the gate then ran on files without the edit. A list of prefixes still refused heredocs. What wf does itself is denied in its usual spellings: pushes, `gh pr` and `gh issue` writes, and whole-suite runs, which wf makes wait for room. That guards against a slip and is no boundary: another spelling, `gh api` or a script gets around it with the owner's sign-in. What protects the default branch is wf's lander, which pushes only a commit its own gate passed, and against other pushes only a branch rule on GitHub, which wf does not set. Reviewers stay read-only.
 
 ### A test job takes a target, not one job per test file
 
