@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod crash_points;
 pub mod fake_gh;
 mod seeded;
 
@@ -907,6 +908,7 @@ impl Clock for PanicAt {
 }
 
 pub fn quiet_crashes() {
+    keep_every_callsite_interesting();
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let loud = std::panic::take_hook();
