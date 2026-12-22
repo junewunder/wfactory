@@ -86,13 +86,13 @@ impl StateLog {
             let Some(key) = wf::report::session_of(&fields) else {
                 continue;
             };
-            let reviewer_never_ran = step == Step::Review && key.job.is_none();
+            let reviewer_never_ran = step == Step::Review && key.job().is_none();
             if reviewer_never_ran {
                 continue;
             }
             let effect = fields["effect"].as_i64();
-            let names_its_session = key.job.is_some() || effect.is_some();
-            let told_apart_by = (step, key, effect.filter(|_| key.job.is_none()));
+            let names_its_session = key.job().is_some() || effect.is_some();
+            let told_apart_by = (step, key, effect.filter(|_| key.job().is_none()));
             if names_its_session && !seen.insert(told_apart_by) {
                 continue;
             }
@@ -157,7 +157,7 @@ impl StateLog {
 
 impl Steps {
     fn that_ran(&self, key: SessionKey, step: Step, effect: Option<i64>) -> Option<&StepRow> {
-        let by_job = key.job.and_then(|job| self.effect_by_job.get(&job));
+        let by_job = key.job().and_then(|job| self.effect_by_job.get(&job));
         let by_effect = || {
             let row = self.by_effect.get(&effect?)?;
             row.job.is_none().then_some(row)
@@ -165,7 +165,9 @@ impl Steps {
         by_job
             .and_then(|effect| self.by_effect.get(effect))
             .or_else(by_effect)
-            .filter(|row| (row.unit, row.attempt, row.step) == (key.unit, key.attempt, step))
+            .filter(|row| {
+                (Some(row.unit), Some(row.attempt), row.step) == (key.unit(), key.attempt(), step)
+            })
     }
 }
 
