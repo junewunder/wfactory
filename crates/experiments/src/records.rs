@@ -7,8 +7,9 @@ use machines::Machine;
 use machines::experiment::{Event, State};
 
 use crate::design::{lacks, listed};
+use crate::record::folded;
 use crate::rules::Tree;
-use crate::{Design, Goal, Id, Lack, Problem, Problems, Record};
+use crate::{Design, Found, Goal, Id, Lack, Problem, Problems, Record};
 
 pub const DIRECTORY: &str = "experiments";
 const EXTENSION: &str = "toml";
@@ -19,6 +20,18 @@ pub enum Error {
     Blank(&'static str),
     #[error("the name {0:?} spans lines: give it on one line")]
     NameSpansLines(String),
+    #[error(
+        "{holder} {} the name {name:?}: choose a name no experiment has used. If this follows from {holder}, relate to it instead: give the record a [parent] with id = \"{id}\" and the relation extends, reproduces, contradicts or replaces",
+        if *former { "once had" } else { "has" }
+    )]
+    NameTaken {
+        name: String,
+        holder: String,
+        id: Id,
+        former: bool,
+    },
+    #[error("{0} already has that name: give experiment rename a different one")]
+    SameName(String),
     #[error("there is no experiment {id}: {} does not exist, and experiment list shows the ones there are", path.display())]
     Missing { id: Id, path: PathBuf },
     #[error(transparent)]
@@ -49,15 +62,8 @@ pub struct New {
 
 impl New {
     fn check(&self) -> Result<(), Error> {
-        for (field, text) in [("name", &self.name), ("question", &self.question)] {
-            if text.trim().is_empty() {
-                return Err(Error::Blank(field));
-            }
-        }
-        if self.name.contains(['\n', '\r']) {
-            return Err(Error::NameSpansLines(self.name.clone()));
-        }
-        Ok(())
+        check_name(&self.name)?;
+        refuse_blank("question", &self.question)
     }
 
     fn record(&self, id: Id) -> Record {
@@ -110,6 +116,7 @@ impl Records {
                 .last_key_value()
                 .map_or(Id::FIRST, |(last, _)| last.next());
             let record = new.record(id);
+            refuse_taken(&records, &record)?;
             self.check_with(records, &record)?;
             let path = self.path(id);
             match self.written(&record)?.persist_noclobber(&path) {
@@ -131,6 +138,28 @@ impl Records {
         self.load()?.remove(&id).ok_or_else(|| self.missing(id))
     }
 
+    pub fn find(&self, words: &str) -> Result<Vec<Found>, Error> {
+        refuse_blank("search", words)?;
+        Ok(crate::find::find(self.all()?, words))
+    }
+
+    pub fn rename(&self, id: Id, name: &str) -> Result<Record, Error> {
+        check_name(name)?;
+        let records = self.load()?;
+        let kept = records.get(&id).ok_or_else(|| self.missing(id))?;
+        let mut record = kept.clone();
+        let from = std::mem::replace(&mut record.name, name.trim().to_owned());
+        if from == record.name {
+            return Err(Error::SameName(record.title()));
+        }
+        record.former_names.push(from.clone());
+        refuse_taken(&records, &record)?;
+        self.check_with(records, &record)?;
+        self.replace(&record)?;
+        tracing::info!(name: "experiment.renamed", id = %id, from, to = record.name, "experiment.renamed");
+        Ok(record)
+    }
+
     pub fn start(&self, id: Id, design: Design) -> Result<Record, Error> {
         let mut record = self.read(id)?;
         after(&record, Event::Start)?;
@@ -150,10 +179,7 @@ impl Records {
         }
         record.status = to;
         self.check_with(records, &record)?;
-        let path = self.path(id);
-        self.written(&record)?
-            .persist(&path)
-            .map_err(|failed| io("write", &path, failed.error))?;
+        self.replace(&record)?;
         tracing::info!(
             name: "transition",
             machine = State::NAME,
@@ -164,6 +190,14 @@ impl Records {
             "transition"
         );
         Ok(record)
+    }
+
+    fn replace(&self, record: &Record) -> Result<(), Error> {
+        let path = self.path(record.id);
+        self.written(record)?
+            .persist(&path)
+            .map_err(|failed| io("write", &path, failed.error))?;
+        Ok(())
     }
 
     fn missing(&self, id: Id) -> Error {
@@ -283,6 +317,38 @@ impl Records {
             Ok(file)
         };
         write().map_err(|why| io("write in", &self.directory, why))
+    }
+}
+
+fn refuse_blank(field: &'static str, text: &str) -> Result<(), Error> {
+    if text.trim().is_empty() {
+        return Err(Error::Blank(field));
+    }
+    Ok(())
+}
+
+fn check_name(name: &str) -> Result<(), Error> {
+    refuse_blank("name", name)?;
+    if name.contains(['\n', '\r']) {
+        return Err(Error::NameSpansLines(name.to_owned()));
+    }
+    Ok(())
+}
+
+fn refuse_taken(records: &BTreeMap<Id, Record>, wanting: &Record) -> Result<(), Error> {
+    let wanted = folded(&wanting.name);
+    let holder = records
+        .values()
+        .filter(|record| record.id != wanting.id)
+        .find(|record| record.names().any(|name| folded(name) == wanted));
+    match holder {
+        None => Ok(()),
+        Some(holder) => Err(Error::NameTaken {
+            name: wanting.name.clone(),
+            holder: holder.title(),
+            id: holder.id,
+            former: folded(&holder.name) != wanted,
+        }),
     }
 }
 

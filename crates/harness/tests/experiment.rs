@@ -420,3 +420,54 @@ fn a_trial_is_kept_beside_the_shared_state_and_leaves_the_checkout_clean() {
         "{status:?}"
     );
 }
+
+#[test]
+fn a_renamed_experiment_is_found_by_its_first_name_and_that_name_is_not_given_again() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    checkout.says(at, &["experiment", "rename", "E-001", "Made-up nudge"]);
+    assert_eq!(
+        checkout.says(at, &["experiment", "rename", "E-001", "Issue wording test"]),
+        "Issue wording test (E-001)  open  goal #12\n"
+    );
+    let path = at.join("experiments/E-001.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let shown = checkout.json(at, &["experiment", "show", "E-001"]);
+    assert_eq!(
+        shown["former_names"],
+        json!(["Made-up reminder", "Made-up nudge"])
+    );
+    let find = ["experiment", "find", "made-up", "REMINDER"];
+    assert_eq!(
+        checkout.says(at, &find),
+        "Issue wording test (E-001)  open  formerly: Made-up reminder\n"
+    );
+    let found = checkout.json(at, &find);
+    assert_eq!(
+        found[0]["matched"],
+        json!({"in": "former_names", "text": "Made-up reminder"})
+    );
+    let refused = checkout.refuses(&NEW);
+    assert!(
+        refused.contains("Issue wording test (E-001) once had the name"),
+        "{refused}"
+    );
+
+    let closed = text.replace("\"open\"", "\"closed\"");
+    std::fs::write(&path, format!("{closed}{CONCLUSION}")).unwrap();
+    assert_eq!(
+        checkout.says(at, &["experiment", "find", "wording"]),
+        "Issue wording test (E-001)  closed  refuted  name: Issue wording test\n"
+    );
+    assert_eq!(
+        checkout.says(at, &["experiment", "find", "does"]),
+        "Issue wording test (E-001)  closed  refuted  question: Does a made-up reminder help?\n"
+    );
+    let nothing = ["experiment", "find", "unheard-of"];
+    let says = checkout.says(at, &nothing);
+    assert!(says.contains("no experiment matches"), "{says}");
+    assert_eq!(checkout.json(at, &nothing), json!([]));
+    let renames = checkout.json(at, &["log", "--name", "experiment.renamed"]);
+    assert_eq!(renames.as_array().unwrap().len(), 2);
+}

@@ -1,5 +1,7 @@
+mod find;
 mod list;
 mod new;
+mod rename;
 mod show;
 mod start;
 mod trial;
@@ -15,6 +17,8 @@ const NAME: &str = "experiment";
 enum Experiment {
     New(new::New),
     List(list::List),
+    Find(find::Find),
+    Rename(rename::Rename),
     Show(show::Show),
     Start(start::Start),
     #[command(subcommand)]
@@ -38,6 +42,8 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
     match Experiment::from_arg_matches(matches)? {
         Experiment::New(new) => new.run(hand),
         Experiment::List(list) => list.run(hand),
+        Experiment::Find(find) => find.run(hand),
+        Experiment::Rename(rename) => rename.run(hand),
         Experiment::Show(show) => show.run(hand),
         Experiment::Start(start) => start.run(hand),
         Experiment::Trial(trial) => trial.run(hand),
