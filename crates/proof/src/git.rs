@@ -26,6 +26,7 @@ const PLAIN: [&str; 8] = [
     "submodule.recurse=false",
 ];
 
+const REGULAR_FILE: &str = "100";
 const NOT_REACHED_BY_THE_TERMINALS_SIGNALS: i32 = 0;
 
 pub fn bytes(dir: &Path, args: &[&str], paths: &[OsString]) -> anyhow::Result<Vec<u8>> {
@@ -79,6 +80,79 @@ pub fn fields(answer: &[u8]) -> impl Iterator<Item = &OsStr> {
         .split(|byte| *byte == 0)
         .filter(|field| !field.is_empty())
         .map(OsStr::from_bytes)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    OnlyInBase,
+    OnlyInCandidate,
+    InBoth,
+}
+
+pub struct Side {
+    pub mode: String,
+    object: String,
+}
+
+pub struct Change {
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub base: Side,
+    pub candidate: Side,
+}
+
+impl Side {
+    pub fn text(&self, dir: &Path) -> anyhow::Result<Option<String>> {
+        if !self.mode.starts_with(REGULAR_FILE) {
+            return Ok(None);
+        }
+        let content = bytes(dir, &["cat-file", "blob", &self.object], &[])?;
+        String::from_utf8(content)
+            .map(Some)
+            .context("it is not UTF-8")
+    }
+}
+
+pub fn changes(dir: &Path, base: &str, paths: &[OsString]) -> anyhow::Result<Vec<Change>> {
+    let answer = bytes(
+        dir,
+        &[
+            "diff-index",
+            "--cached",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "--no-relative",
+            "--ignore-submodules=none",
+            "-z",
+            base,
+        ],
+        paths,
+    )?;
+    let mut changes = Vec::new();
+    let mut fields = fields(&answer);
+    while let (Some(how), Some(path)) = (fields.next(), fields.next()) {
+        let how = how.to_string_lossy();
+        let parts: Vec<&str> = how.trim_start_matches(':').split(' ').collect();
+        let [base_mode, mode, base_object, object, kind] = parts[..] else {
+            bail!("cannot read git's change {how:?}");
+        };
+        let side = |mode: &str, object: &str| Side {
+            mode: mode.to_owned(),
+            object: object.to_owned(),
+        };
+        changes.push(Change {
+            path: PathBuf::from(path),
+            kind: match kind {
+                "D" => Kind::OnlyInBase,
+                "A" => Kind::OnlyInCandidate,
+                _ => Kind::InBoth,
+            },
+            base: side(base_mode, base_object),
+            candidate: side(mode, object),
+        });
+    }
+    Ok(changes)
 }
 
 pub fn commit(dir: &Path, revision: &str) -> anyhow::Result<String> {
