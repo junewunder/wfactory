@@ -305,14 +305,13 @@ impl InFlight {
 pub const LOOKS_FOR_QUIET_EVERY: SignedDuration = SignedDuration::from_secs(30);
 
 pub fn when_quiet(
+    (mut seen, mut looked_at): (InFlight, Timestamp),
     look: &dyn Fn() -> anyhow::Result<InFlight>,
     build: &os::Build,
     give_up_at: Timestamp,
     clock: &dyn lane::Clock,
 ) -> anyhow::Result<(InFlight, tracker::Waited)> {
     let mut waited = tracker::Waited::default();
-    let mut looked_at = clock.now();
-    let mut seen = look()?;
     let mut said = String::new();
     loop {
         waited.saw(seen.run.as_ref(), looked_at);

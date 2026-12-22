@@ -693,3 +693,181 @@ fn requests_count_names_across_sessions_and_keep_waits_distinct_from_job_starts(
         [("start_job tests".into(), 2, 2)]
     );
 }
+
+struct Transcripts {
+    temp: tempfile::TempDir,
+}
+
+struct Line {
+    cwd: &'static str,
+    at: String,
+    sidechain: bool,
+    call: (&'static str, Value),
+}
+
+fn line(cwd: &'static str, call: (&'static str, Value)) -> Line {
+    Line {
+        cwd,
+        at: String::from("2026-01-02T03:04:05.678Z"),
+        sidechain: false,
+        call,
+    }
+}
+
+impl Transcripts {
+    fn new() -> Transcripts {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join("transcripts")).unwrap();
+        std::fs::create_dir_all(temp.path().join("repo")).unwrap();
+        let made = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(temp.path().join("repo"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        Transcripts { temp }
+    }
+
+    fn session(self, file: &str, lines: &[Line]) -> Transcripts {
+        let path = self.temp.path().join("transcripts").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text: String = lines
+            .iter()
+            .map(|line| {
+                let (tool, input) = &line.call;
+                let written = json!({
+                    "type": "assistant", "sessionId": "same-in-every-file",
+                    "cwd": line.cwd, "timestamp": line.at, "isSidechain": line.sidechain,
+                    "message": {"role": "assistant", "content": [
+                        {"type": "text", "text": "next"},
+                        {"type": "tool_use", "id": "toolu", "name": tool, "input": input},
+                    ]},
+                });
+                format!("{written}\n")
+            })
+            .collect();
+        std::fs::write(path, text).unwrap();
+        self
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+            .args(args)
+            .args(["report", "tools", "--transcripts", "../transcripts"])
+            .current_dir(self.temp.path().join("repo"))
+            .env_remove("WF_STATE_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            !self.temp.path().join("repo/.wf").exists(),
+            "Read transcripts without making a state directory"
+        );
+        output
+    }
+
+    fn report(&self) -> Value {
+        let output = self.run(&["--json"]);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+}
+
+#[test]
+fn transcripts_rank_by_file_with_no_state_directory_before_or_after() {
+    let twice = || [0, 1].map(|_| line("/w/a", bash("git status")));
+    let transcripts = Transcripts::new()
+        .session("one.jsonl", &twice())
+        .session("two.jsonl", &twice())
+        .session("three.jsonl", &twice())
+        .session(
+            "looping.jsonl",
+            &(0..30)
+                .map(|_| line("/w/a", bash("just check")))
+                .collect::<Vec<_>>(),
+        );
+    let report = transcripts.report();
+    let listed = kind(&report, "transcript");
+    assert_eq!(listed["sessions"], 4, "no two files are one session");
+    assert_eq!(
+        shapes(&listed["commands"]),
+        [
+            (String::from("git status"), 3, 6),
+            (String::from("just check"), 1, 30),
+        ]
+    );
+    let text = transcripts.run(&[]);
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        text.starts_with("kind transcript: 4 sessions, 36 tool calls"),
+        "{text}"
+    );
+}
+
+#[test]
+fn transcript_reads_and_edits_are_relative_to_the_directory_on_each_calls_line() {
+    let report = Transcripts::new()
+        .session(
+            "one.jsonl",
+            &[
+                line("/w/a", file("Read", "/w/a/src/lib.rs")),
+                line("/w/b", file("Read", "/w/b/src/lib.rs")),
+                line("/w/b", bash("echo x > /w/b/new.rs")),
+            ],
+        )
+        .session("two.jsonl", &[line("/w/c", bash("cat src/lib.rs"))])
+        .report();
+    let listed = kind(&report, "transcript");
+    assert_eq!(
+        shapes(&listed["reads"]),
+        [(String::from("src/lib.rs"), 2, 3)]
+    );
+    assert_eq!(listed["before_first_edit"]["sessions_without_an_edit"], 1);
+}
+
+#[test]
+fn a_subagents_transcript_is_a_session_of_its_own_listed_apart() {
+    let subagent = Line {
+        sidechain: true,
+        ..line("/w/a", bash("git status"))
+    };
+    let report = Transcripts::new()
+        .session("one.jsonl", &[line("/w/a", bash("git status"))])
+        .session("one/subagents/agent-1.jsonl", &[subagent])
+        .report();
+    assert_eq!(kind(&report, "transcript")["sessions"], 1);
+    assert_eq!(kind(&report, "subagent")["sessions"], 1);
+}
+
+#[test]
+fn since_reads_the_time_on_a_transcripts_line() {
+    let recent = Line {
+        at: jiff::Timestamp::MAX.to_string(),
+        ..line("/w/a", bash("just check"))
+    };
+    let transcripts =
+        Transcripts::new().session("one.jsonl", &[line("/w/a", bash("git status")), recent]);
+    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+        .args([
+            "--json",
+            "report",
+            "tools",
+            "--since",
+            "1h",
+            "--transcripts",
+        ])
+        .arg(transcripts.temp.path().join("transcripts"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(kind(&report, "transcript")["calls"], 1);
+}
+
+#[test]
+fn a_folder_with_no_transcript_is_refused_with_where_to_find_one() {
+    let output = Transcripts::new().run(&[]);
+    assert!(!output.status.success());
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("~/.claude/projects"), "{said}");
+}

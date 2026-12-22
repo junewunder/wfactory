@@ -693,7 +693,7 @@ impl Factory {
         };
         let ran = match &cli.command {
             FactoryCommand::Wf(command) => {
-                crate::run(&cli.global, command.name(), |state_dir, clock, out| {
+                crate::run_command(&cli.global, command, |state_dir, clock, out| {
                     let tracked = format!("{}/{}", self.remote, self.branch);
                     let drafts = crate::logging::main_checkout()
                         .ok()
@@ -795,6 +795,11 @@ impl Factory {
                         },
                         os::Build::running().ok().as_ref(),
                     )?;
+                    shown.disk_usage = Some(if args.disk {
+                        crate::disk_usage::DiskUsage::measured_now(&mut store, now)?
+                    } else {
+                        crate::disk_usage::DiskUsage::last(state_dir, now)
+                    });
                     shown.waits.keys =
                         crate::status::keys_written(&mut store, &os, state_dir, now)?;
                     shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
@@ -1709,33 +1714,48 @@ impl Factory {
             .transpose()
             .map_err(anyhow::Error::msg)?
             .unwrap_or_default();
+        let only = crate::up::only(&args.only).map_err(anyhow::Error::msg)?;
+        let mut kinds = Vec::new();
+        for (name, lanes) in &args.kind {
+            let kind = self.kind_named(Some(name))?;
+            kinds.extend((0..*lanes).map(|_| kind.name().to_owned()));
+        }
+        let by_kind = !args.kind.is_empty();
         let build = os::Build::running()?;
         let look = || self.in_flight(&state_dir, root, &build, args.dry_run);
-        let looked = match args.when_quiet {
-            None => look().map(|in_flight| (in_flight, None)),
+        let looked_at = clock.now();
+        let first = match look() {
+            Ok(first) => {
+                let names_lanes = by_kind || args.lanes.is_some();
+                if first.run.is_none() && !names_lanes && !args.dry_run {
+                    return Err(tracker::Error::FirstUpNeedsLanes.into());
+                }
+                first
+            }
+            Err(error) if args.hand_back => {
+                tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
+                crate::up::InFlight {
+                    run: None,
+                    units: Vec::new(),
+                }
+            }
+            Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
+        };
+        let (in_flight, waited) = match args.when_quiet {
+            None => (first, None),
             Some(limit) => {
                 let limit_ends = asked_at.saturating_add(limit)?;
                 let give_up_at = match until {
                     tracker::StopTime::At(stop) => limit_ends.min(stop),
                     tracker::StopTime::Clear | tracker::StopTime::Keep => limit_ends,
                 };
-                crate::up::when_quiet(&look, &build, give_up_at, clock)
-                    .map(|(in_flight, waited)| (in_flight, Some(waited)))
+                let (in_flight, waited) =
+                    crate::up::when_quiet((first, looked_at), &look, &build, give_up_at, clock)
+                        .context(crate::up::PREVIEW_FAILED)?;
+                (in_flight, Some(waited))
             }
         };
         let now = clock.now();
-        let (in_flight, waited) = match looked {
-            Ok(looked) => looked,
-            Err(error) if args.hand_back => {
-                tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
-                let unknown = crate::up::InFlight {
-                    run: None,
-                    units: Vec::new(),
-                };
-                (unknown, None)
-            }
-            Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
-        };
         if args.dry_run {
             return Ok(Upped::Previewed(in_flight.line(build, lingering, now)));
         }
@@ -1748,18 +1768,11 @@ impl Factory {
         if let Some(until) = waited.and_then(|_| until.passed(now)) {
             return Err(tracker::Error::StopTimePassedInTheWait(until).into());
         }
-        let mut store = open_store(&state_dir, now)?;
+        let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
+        let mut store = crate::commands::open_store_to_move_the_run(&state_dir, now)?;
         if store.migrated_on_open() {
             crate::up::warn_about_older_wf();
         }
-        let only = crate::up::only(&args.only).map_err(anyhow::Error::msg)?;
-        let mut kinds = Vec::new();
-        for (name, lanes) in &args.kind {
-            let kind = self.kind_named(Some(name))?;
-            kinds.extend((0..*lanes).map(|_| kind.name().to_owned()));
-        }
-        let by_kind = !args.kind.is_empty();
-        let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
         let up = tracker::Up {
             lanes: if by_kind {
                 Some(u32::try_from(kinds.len())?)
@@ -2441,7 +2454,7 @@ mod tests {
     }
 
     #[test]
-    fn up_when_quiet_looks_again_after_a_look_that_failed_but_not_after_the_first() {
+    fn up_when_quiet_looks_again_after_a_look_that_failed() {
         let at = jiff::Timestamp::UNIX_EPOCH;
         let looks = std::cell::Cell::new(0);
         let build = os::Build::of(b"next");
@@ -2464,11 +2477,58 @@ mod tests {
             }
         };
         let give_up_at = at + jiff::SignedDuration::from_hours(1);
-        let (quiet, _) = crate::up::when_quiet(&look, &build, give_up_at, &clock).unwrap();
+        let first = (look().unwrap(), at);
+        let (quiet, _) = crate::up::when_quiet(first, &look, &build, give_up_at, &clock).unwrap();
         assert!(quiet.units.is_empty());
         assert_eq!(looks.get(), 3);
-        looks.set(1);
-        assert!(crate::up::when_quiet(&look, &build, give_up_at, &clock).is_err());
+    }
+
+    #[test]
+    fn up_when_quiet_does_not_wait_when_its_first_look_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir
+            .path()
+            .join("state")
+            .join(crate::commands::DATABASE_FILE);
+        std::fs::create_dir_all(live.parent().unwrap()).unwrap();
+        std::fs::write(&live, "no database").unwrap();
+        let words = ["--lanes", "1", "--when-quiet", "8h"];
+        let refused = up_said(&Scripted::new(), dir.path(), &words).unwrap_err();
+        assert!(refused.contains(crate::up::PREVIEW_FAILED), "{refused}");
+    }
+
+    #[test]
+    fn up_when_quiet_refuses_what_it_can_tell_is_wrong_before_it_waits_or_opens_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        holds_up_a_move(dir.path());
+        let factory = Factory::new("f").program("unit", works_in_a_tree);
+        for (words, why) in [
+            (
+                &["--kind", "isues=2"][..],
+                "names no kind of lane \"isues\"",
+            ),
+            (
+                &["--lanes", "1", "--only", "all", "--only", "bug"],
+                "so give it alone",
+            ),
+            (&[], "no run is open, so up needs --lanes"),
+        ] {
+            let words = [&["--when-quiet", "8h"], words].concat();
+            let refused = up_sleeping(&factory, &Scripted::new(), dir.path(), &words, &|_| {
+                panic!("{words:?}: up waited before it refused")
+            })
+            .unwrap_err();
+            assert!(refused.contains(why), "{words:?}: {refused}");
+            let fresh = tempfile::tempdir().unwrap();
+            let refused = up_said(&Scripted::new(), fresh.path(), &words).unwrap_err();
+            assert!(refused.contains(why), "{words:?}: {refused}");
+            let live = fresh
+                .path()
+                .join("state")
+                .join(crate::commands::DATABASE_FILE);
+            assert!(!live.exists(), "{words:?}: a refused up opened the store");
+        }
+        assert_eq!(open_run(dir.path()), None);
     }
 
     fn lands_stacks() -> Factory {

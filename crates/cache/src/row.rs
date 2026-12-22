@@ -200,12 +200,15 @@ pub fn entry_of(conn: &Connection, key: &str) -> Result<Option<EntryRow>, Error>
 }
 
 pub fn last_claimed_at(conn: &Connection, key: &str) -> Result<Option<Timestamp>, Error> {
-    let at: Option<i64> = conn.query_row(
-        "SELECT max(transition.at) FROM transition JOIN cache_entry ON cache_entry.id = transition.subject
-         WHERE transition.machine = ?1 AND transition.event = ?2 AND cache_entry.key = ?3",
-        params![State::NAME, Event::Claim.to_string(), key],
-        |row| row.get(0),
-    )?;
+    let at: Option<i64> = conn
+        .query_row(
+            "SELECT transition.at FROM transition JOIN cache_entry ON cache_entry.id = transition.subject
+             WHERE transition.machine = ?1 AND transition.event = ?2 AND cache_entry.key = ?3
+             ORDER BY transition.id DESC LIMIT 1",
+            params![State::NAME, Event::Claim.to_string(), key],
+            |row| row.get(0),
+        )
+        .optional()?;
     at.map(|at| {
         Timestamp::from_millisecond(at).map_err(|_| {
             Error::Store(store::Error::Corrupt {

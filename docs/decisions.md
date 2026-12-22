@@ -32,6 +32,14 @@ A record that named only a file would stay green after its test was renamed or d
 
 A case replays a past assignment, and the commit that landed is its answer. A work tree of the factory's repository, or a clone that borrows its objects, can read that commit by its id, so a case gets a repository holding only the base and its history. A case the journal cannot give whole is refused, never filled from the unit's body or GitHub: today's discussion may tell how the work went.
 
+### Opening a case says what for, and the opening is what is logged
+
+A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.
+
+### A sealed check runs in a throwaway checkout, over the candidate's files
+
+A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
@@ -57,6 +65,10 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 ### An experiment is a tracked file, not a row in the store
 
 What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber.
+
+### A trial record stays in the state directory
+
+A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
 
 ### Logging is `tracing`, stored in SQLite
 
@@ -220,11 +232,15 @@ In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,3
 
 ### A followed job keeps the most memory it used each minute
 
-The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing. Admission is unchanged until a replayed fan-out calls for a change.
+The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing.
 
 ### A running job holds what its command's earlier runs used from its minute on
 
 A landing check peaked at 2.8 GiB building, then tested at about 100 MiB for 40 minutes. Held at its command's earlier peak, three such checks held 10.8 GiB while using 0.3 GiB, and builds waited beside 17 GiB available. So past the settle time a job is held at the most its command's last five followed runs used from the same minute on, or at its use now if more. A past peak, its own or theirs, is dropped once that phase is over, unless it outgrew every earlier run. With no run followed from launch to end, it holds its own peak. Given up: a run peaking later than any earlier one, beyond the margin, finds the reserve.
+
+### Settled jobs held at their own peak hold back only the two largest returns to it
+
+A fan-out whose commands differ has no earlier runs to learn from, so 13 jobs each held the gap to a past peak and five commands waited up to 67 minutes beside 16 GiB available. Two factories' kept minutes were replayed with every settled job held at its own peak. Of 643 minutes in which such groups were over 2 GiB below their peaks, the margin alone fell short in 39, the margin with the largest gap in one, with the two largest in none. Given up: three jobs returning at once, by more than that, find the reserve. No fan-out of more than four first runs was followed, so commands that repeat stand in for them.
 
 ### A unit whose last attempt left a job running waits for it, never handed back or escalated
 
@@ -277,6 +293,10 @@ The older wf build refuses the store a newer one migrated. A wf build without on
 ### A store migration is numbered by its place in one list
 
 Two units once took the same schema version, because each wrote the next number in its own SQL. A new migration holds no number, so when two branches each add one, whichever lands second keeps both entries and changes nothing in its own. Its version is final only once it lands. A store migrated by a wf build from an unlanded branch may therefore count another migration under the same number, and the landed build would skip one of them. Never run such a build on a store that is to be kept.
+
+### Opening the store never migrates it under a run on another wf build
+
+A session trying its own branch's build once could end the run, and if that branch had not landed, no build on the default branch could open the store again. So the refusal is what `Store::open` does, and a factory's own code that opens the store gets it too. `up` asks for the other way by name, and only after it has checked its arguments, because an `up` that migrated and then failed would strand the run as well. A run that names no wf build counts as another's: only an older build could have opened it on an older store.
 
 ### wf's messages call the binary a wf build, and a kept build is the only build they name
 

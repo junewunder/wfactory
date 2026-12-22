@@ -130,16 +130,22 @@ name = "cases"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clap",
  "jiff",
+ "jobs",
  "lane",
+ "logdb",
  "os",
+ "proof",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "store",
  "tempfile",
  "toml",
  "tracing",
+ "tracing-subscriber",
  "tracker",
  "uuid",
  "wf",
@@ -278,14 +284,17 @@ dependencies = [
 name = "experiments"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "machines",
  "serde",
+ "serde_json",
  "strum",
  "tempfile",
  "thiserror",
  "toml",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -325,6 +334,7 @@ dependencies = [
  "anyhow",
  "clap",
  "jiff",
+ "lane",
  "serde",
  "serde_json",
  "tempfile",
@@ -394,12 +404,15 @@ dependencies = [
 name = "goals"
 version = "0.1.0"
 dependencies = [
+ "machines",
  "os",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_path_to_error",
  "store",
  "tempfile",
+ "thiserror",
  "tracing",
  "tracker",
  "uuid",
@@ -563,6 +576,7 @@ dependencies = [
  "sha2",
  "store",
  "strum",
+ "synthetic",
  "tempfile",
  "thiserror",
  "tracing",
@@ -643,13 +657,16 @@ dependencies = [
  "jobs",
  "lane",
  "logdb",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
+ "store",
  "tempfile",
  "tracing",
  "tracing-subscriber",
  "tracker",
+ "uuid",
  "wf",
 ]
 
@@ -749,6 +766,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "os",
  "rustix",
  "signal-hook",
  "tempfile",

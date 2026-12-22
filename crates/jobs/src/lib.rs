@@ -31,8 +31,8 @@ pub use crate::machine::{
 };
 pub use crate::types::{
     Basis, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE, EARLIER_RUNS,
-    Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise, Request, Room,
-    Slot, StoredSpec, bytes_in_words, env_sha256, margin_for,
+    Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise, RETURNS_HELD,
+    Request, Room, Slot, StoredSpec, bytes_in_words, env_sha256, margin_for,
 };
 pub use crate::wait::{
     CALLER_STOPPED_ASKING, DEFAULT_ROOM_POLL, FOUND_ROOM_EVENT, LAUNCHED_EVENT,
@@ -146,7 +146,8 @@ impl<'a> Jobs<'a> {
             promised,
             slots,
             unseen,
-        })
+        }
+        .holding_only_the_largest_returns())
     }
 
     pub fn launch(&mut self, request: &Request, actor: &str, now: Timestamp) -> Result<Job, Error> {

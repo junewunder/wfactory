@@ -40,7 +40,7 @@ regex = { version = "1.13.1", default-features = false, features = ["std", "perf
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rustix = { version = "1.1.6", features = ["fs"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.157", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }
 serde_path_to_error = "0.1.20"
 sha2 = "0.10.9"
 signal-hook = "0.3.18"
@@ -49,6 +49,7 @@ store = { path = "crates/store" }
 strum = { version = "0.28.0", features = ["derive"] }
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing"] }
 tempfile = "3.27.0"
+synthetic = { path = "crates/synthetic" }
 test-services = { path = "crates/test-services" }
 thiserror = "2.0.21"
 tracker = { path = "crates/tracker" }

@@ -28,7 +28,7 @@ Each wake item is one *incident*. Get the evidence, act, then verify the effect 
   - Lanes waiting on prerequisites in progress, or on work held by another machine, are fine: leave them.
   - Lanes idle while approved work sits untaken, or stale rows padding the count, are a fault. Find why: a missing label, a prerequisite that never resolves, a closed issue still queued.
   - Lanes are for queued issues, not idle cores. Add lanes only while takeable work waits unclaimed, and remove them when a machine runs out (`resize RUN FROM TO`).
-- **Resources.** A low disk and a lane waiting long for room wake you as standing faults. A job's memory claim comes from a measured peak, not a guess. Low disk is yours to fix: delete build directories no running job uses.
+- **Resources.** A low disk and a lane waiting long for room wake you as standing faults. A job's memory claim comes from a measured peak, not a guess. Low disk is yours to fix: `status --disk` measures what takes the space. Delete build directories no running job uses.
 - **The run ended.** Go to step 5.
 
 ## Authority
