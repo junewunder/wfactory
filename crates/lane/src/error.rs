@@ -250,6 +250,8 @@ pub enum Error {
     LanderTaken { branch: String },
     #[error("a lander for scope {scope} on branch {branch} is already running here")]
     ScopeLanderTaken { branch: String, scope: String },
+    #[error("a stack lander for branch {branch} is already running here")]
+    StackLanderTaken { branch: String },
     #[error("a lane named {holder} is already running here")]
     NameTaken { holder: String },
     #[error(

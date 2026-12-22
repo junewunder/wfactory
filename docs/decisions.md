@@ -266,6 +266,12 @@ The branch is shared with the owner, who may push to it. A rebase needs a force 
 
 The markers show the other side's lines but not their purpose, and a wrong guess removes landed work. So the session is told which commits there changed each file. The list is bounded over all files too, because a worker takes its prompt as one argument and Linux limits an argument's length.
 
+### Finished pull requests land as one stack
+
+A unit that merges its own pull request must be gated again after every other landing, so ten finished ones cost up to fifty-five gates. One stack costs one. Halving finds a bad one, also when it fails only beside another. The lander keeps no record: GitHub and git say what is finished and what landed. Only a gated commit is pushed, never by force, so a second or restarted lander does no harm.
+
+A failure goes back as a comment and a commit status, because the unit may live on another machine. The status names the comment, so only someone who can write to the repository can wake a session. Nothing goes back while the branch fails by itself.
+
 ### A factory's resolver is not taken at its word
 
 A conflict goes to a session only for the files the factory's resolvers did not settle first. A resolver is a function because a factory is Rust already and can run a command from it. wf takes from a resolver only what it staged for the files it was handed, without markers: its word alone could push a half-made merge.

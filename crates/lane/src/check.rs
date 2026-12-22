@@ -1003,7 +1003,7 @@ fn failures_in(names: &FailureNames, path: &Path) -> Result<Vec<String>, Error> 
     }
 }
 
-pub(crate) fn output_tail(path: &Path) -> Result<String, Error> {
+pub fn output_tail(path: &Path) -> Result<String, Error> {
     let io = |source| Error::Io {
         what: "read",
         path: path.to_path_buf(),
