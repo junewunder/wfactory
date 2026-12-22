@@ -8,7 +8,7 @@ use serde_json::json;
 use store::Store;
 use tracker::{
     BranchTurns, BuildWait, Cursor, HandOff, LaneWaits, NewQuestion, NewUnit, NewsKind, On, Only,
-    QuestionRef, RoomWait, Runs, StopTime, Tier, Tracker, TurnAsked, UnitId, Up, WaitInput,
+    QuestionRef, RoomWait, Runs, Tier, Tracker, TurnAsked, UnitId, Up, WaitInput,
 };
 use uuid::Uuid;
 
@@ -91,10 +91,7 @@ fn up(store: &mut Store, second: i64) -> tracker::Run {
         .up(
             &Up {
                 lanes: Some(1),
-                until: StopTime::Keep,
-                only: Only::Keep,
-                kinds: None,
-                grace: None,
+                ..Up::default()
             },
             at(second),
         )
@@ -525,6 +522,50 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
     assert_eq!(json["turns"][0]["lander"], "lander.zelda");
     assert_eq!(json["turns"][0]["holds"], true);
     assert_eq!(json["turns"][1]["holds"], false);
+}
+
+#[test]
+fn status_shows_the_stack_lander_a_run_keeps_or_still_has_and_never_as_a_lane() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let run = up(&mut store, 0);
+    let show = |store: &mut Store| status(store, &os, at(6), None, &NO_SCOPES, None).unwrap();
+    assert_eq!(show(&mut store).stack_lander.map(|line| line.lane), None);
+    let keeps = |store: &mut Store, stack_lander| {
+        let up = Up {
+            stack_lander: Some(stack_lander),
+            ..Up::default()
+        };
+        Runs::new(store).up(&up, at(1)).unwrap();
+    };
+    keeps(&mut store, true);
+    Runs::new(&mut store)
+        .leave_down(run.id, tracker::STACK_LANDER_SEAT, "it died twice", || {
+            at(3)
+        })
+        .unwrap();
+    let mut shown = show(&mut store);
+    shown.no_stack_lander = true;
+    let text = crate::output::Render::human(&shown);
+    for line in [
+        ", keeping the stack lander\n",
+        "  this run keeps no stack lander: ",
+        &format!(
+            "  stack-lander: down, left down: it died twice, next try at {}\n",
+            super::clock_time(at(3) + tracker::FIRST_PAUSE)
+        ),
+    ] {
+        assert!(text.contains(line), "{line:?} in\n{text}");
+    }
+    start_member(&mut store, &os, run.id, (tracker::STACK_LANDER_SEAT, 1), 4);
+    keeps(&mut store, false);
+    let shown = show(&mut store);
+    assert!(
+        shown.stack_lander.is_some_and(|line| line.running),
+        "it is shown until the gate it runs is through"
+    );
+    assert_eq!(shown.lanes.len(), 1);
 }
 
 #[test]

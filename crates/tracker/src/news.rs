@@ -266,6 +266,8 @@ fn time(table: &'static str, column: &'static str, ms: i64) -> Result<Timestamp,
 fn seat_name(seat: u32, scope: Option<&str>) -> String {
     if seat == LANDER_SEAT || scope.is_some() {
         crate::lander_holder(scope)
+    } else if seat == crate::STACK_LANDER_SEAT {
+        String::from(crate::STACK_LANDER_ACTOR)
     } else {
         format!("{LANE_HOLDER_PREFIX}{seat}")
     }

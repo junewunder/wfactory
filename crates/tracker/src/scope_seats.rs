@@ -7,6 +7,7 @@ use crate::news::LANDER_SEAT;
 pub const SHARED_SCOPE: &str = "shared";
 
 pub const SCOPE_SEATS_FROM: u32 = 1_000_000;
+pub const STACK_LANDER_SEAT: u32 = SCOPE_SEATS_FROM - 1;
 
 pub fn lander_holder(scope: Option<&str>) -> String {
     match scope {

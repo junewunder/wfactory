@@ -82,7 +82,9 @@ pub use crate::runs::{
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
 };
-pub use crate::scope_seats::{SCOPE_SEATS_FROM, SHARED_SCOPE, ScopeSeats, lander_holder};
+pub use crate::scope_seats::{
+    SCOPE_SEATS_FROM, SHARED_SCOPE, STACK_LANDER_SEAT, ScopeSeats, lander_holder,
+};
 pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Retrying};
 pub use crate::take_unit::NotTaken;
 pub use crate::types::{
@@ -104,6 +106,7 @@ pub const DEFAULT_MAX_PUT_BACKS: u32 = 3;
 pub const DEFAULT_QUEUE_CAP: u32 = 10;
 pub const TRACKER_ACTOR: &str = "tracker";
 pub const LANDER_ACTOR: &str = "lander";
+pub const STACK_LANDER_ACTOR: &str = "stack-lander";
 pub const KEEPER_ACTOR: &str = "keeper";
 pub const OWNER_ACTOR: &str = "owner";
 pub const FACTORY_ACTOR: &str = "factory";

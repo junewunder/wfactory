@@ -43,6 +43,7 @@ pub struct Run {
     pub lanes: u32,
     pub only: Vec<String>,
     pub kinds: Vec<String>,
+    pub stack_lander: bool,
     pub until: Option<Timestamp>,
     #[serde(with = "grace_ms")]
     pub grace: SignedDuration,
@@ -162,6 +163,7 @@ pub struct Up {
     pub only: Only,
     pub kinds: Option<Vec<String>>,
     pub grace: Option<SignedDuration>,
+    pub stack_lander: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +173,7 @@ struct Settings {
     until: Option<Timestamp>,
     grace: SignedDuration,
     kinds: Vec<String>,
+    stack_lander: bool,
 }
 
 impl Up {
@@ -201,12 +204,16 @@ impl Up {
             (None, Some(run)) => run.kinds.clone(),
             (None, None) => Vec::new(),
         };
+        let stack_lander = self
+            .stack_lander
+            .unwrap_or_else(|| open.is_some_and(|run| run.stack_lander));
         Ok(Settings {
             lanes,
             only,
             until,
             grace,
             kinds,
+            stack_lander,
         })
     }
 }
@@ -278,16 +285,24 @@ impl<'store> Runs<'store> {
         let (id, new) = match found {
             None => {
                 change.sql().execute(
-                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms, lane_kinds)
-                     VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![now.as_millisecond(), settings.lanes, only, until, grace, kinds],
+                    "INSERT INTO run (started_at, upped_at, lanes, only_labels, until, grace_ms, lane_kinds, stack_lander)
+                     VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        now.as_millisecond(),
+                        settings.lanes,
+                        only,
+                        until,
+                        grace,
+                        kinds,
+                        settings.stack_lander
+                    ],
                 )?;
                 (RunId(change.sql().last_insert_rowid()), true)
             }
             Some(run) => {
                 change.sql().execute(
                     "UPDATE run SET upped_at = max(?2, started_at), lanes = ?3, only_labels = ?4,
-                       until = ?5, grace_ms = ?6, lane_kinds = ?7 WHERE id = ?1",
+                       until = ?5, grace_ms = ?6, lane_kinds = ?7, stack_lander = ?8 WHERE id = ?1",
                     params![
                         run.id.0,
                         now.as_millisecond(),
@@ -295,7 +310,8 @@ impl<'store> Runs<'store> {
                         only,
                         until,
                         grace,
-                        kinds
+                        kinds,
+                        settings.stack_lander
                     ],
                 )?;
                 crate::seats::up_brings_back(&mut change, run.id, now)?;
@@ -314,6 +330,7 @@ impl<'store> Runs<'store> {
                 grace_ms = grace_millis(run.grace),
                 only = ?run.only,
                 kinds = ?run.kinds,
+                stack_lander = run.stack_lander,
                 "run.opened"
             );
         } else {
@@ -325,6 +342,7 @@ impl<'store> Runs<'store> {
                 grace_ms = grace_millis(run.grace),
                 only = ?run.only,
                 kinds = ?run.kinds,
+                stack_lander = run.stack_lander,
                 undid_down,
                 "run.changed"
             );
@@ -614,7 +632,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema";
+const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander";
 
 fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
@@ -657,6 +675,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let build: Option<String> = row.get(9)?;
     let build_at: Option<i64> = row.get(10)?;
     let build_schema: Option<i64> = row.get(11)?;
+    let stack_lander: bool = row.get(12)?;
     Ok((|| {
         Ok(Run {
             id,
@@ -673,6 +692,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                 column: "lane_kinds",
                 value: kinds.clone(),
             })?,
+            stack_lander,
             until: until
                 .map(|until| corrupt_time(id, "until", until))
                 .transpose()?,
