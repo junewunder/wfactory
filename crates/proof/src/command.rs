@@ -40,6 +40,11 @@ impl HeldSignals {
     }
 }
 
+pub struct Ran {
+    pub status: ExitStatus,
+    pub timed_out: bool,
+}
+
 pub fn status_of(
     dir: &Path,
     command: &[OsString],
@@ -48,47 +53,76 @@ pub fn status_of(
     let Some((program, args)) = command.split_first() else {
         bail!("there is no command to run: give one after --");
     };
+    let mut asked = Command::new(program);
+    asked.args(args).current_dir(dir);
+    let status = run_to_its_end(asked, None, signals)?.status;
+    match status.code().map(u8::try_from) {
+        Some(Ok(code)) => Ok(code),
+        _ => bail!(
+            "{} ended with {status}, which is no exit status to pass on",
+            program.display()
+        ),
+    }
+}
+
+pub fn run_to_its_end(
+    mut asked: Command,
+    limit: Option<Duration>,
+    signals: &mut HeldSignals,
+) -> anyhow::Result<Ran> {
+    let program = asked.get_program().to_owned();
     let shown = program.display();
     if let Some(signal) = signals.arrived().first() {
         bail!("{signal:?} arrived before {shown} was started");
     }
-    let mut asked = Command::new(program);
     for variable in POINTS_GIT_ELSEWHERE {
         asked.env_remove(variable);
     }
     let mut child = asked
-        .args(args)
-        .current_dir(dir)
         .stdin(Stdio::null())
         .process_group(A_GROUP_OF_ITS_OWN)
         .spawn()
         .with_context(|| format!("cannot start {shown}"))?;
     let group = Pid::from_child(&child);
     let mut interrupted = None;
-    let waited = wait(&mut child, group, signals, &mut interrupted);
+    let waited = wait(&mut child, group, limit, signals, &mut interrupted);
     let ended = end_group(&mut child, group);
-    let status = waited.with_context(|| format!("cannot wait for {shown}"))?;
+    let ran = waited.with_context(|| format!("cannot wait for {shown}"))?;
+    let status = ran.status;
     ended.with_context(|| {
         format!("{shown} ended with {status}, but processes it started could not be ended")
     })?;
     if let Some(signal) = interrupted.or_else(|| signals.arrived().pop()) {
         bail!("{signal:?} interrupted {shown}, which ended with {status}");
     }
-    match status.code().map(u8::try_from) {
-        Some(Ok(code)) => Ok(code),
-        _ => bail!("{shown} ended with {status}, which is no exit status to pass on"),
-    }
+    Ok(ran)
 }
 
 fn wait(
     child: &mut Child,
     group: Pid,
+    limit: Option<Duration>,
     signals: &mut HeldSignals,
     interrupted: &mut Option<Signal>,
-) -> std::io::Result<ExitStatus> {
+) -> std::io::Result<Ran> {
+    let began = os::call_began();
     loop {
-        if let Some(status) = child.wait_timeout(LOOKS_FOR_SIGNALS_EVERY)? {
-            return Ok(status);
+        let left = limit.map(|limit| limit.saturating_sub(began.elapsed()));
+        let look_after = left.map_or(LOOKS_FOR_SIGNALS_EVERY, |left| {
+            left.min(LOOKS_FOR_SIGNALS_EVERY)
+        });
+        if let Some(status) = child.wait_timeout(look_after)? {
+            return Ok(Ran {
+                status,
+                timed_out: false,
+            });
+        }
+        if left.is_some_and(|left| left.is_zero()) {
+            let _ = kill_process_group(group, Signal::KILL);
+            return Ok(Ran {
+                status: child.wait()?,
+                timed_out: true,
+            });
         }
         for signal in signals.arrived() {
             let _ = kill_process_group(group, signal);

@@ -4,7 +4,8 @@ use std::path::Path;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{
     FOUND_ROOM_EVENT, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MARGIN_FLOOR, Promise,
-    REFUSED_EVENT, Room, Slot, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, bytes_in_words,
+    REFUSED_EVENT, RETURNS_HELD, Room, Slot, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT,
+    bytes_in_words,
 };
 use os::{Cores, JobName, Memory};
 use serde::Serialize;
@@ -300,6 +301,17 @@ fn left_in_words(left: Option<u64>, margin: u64) -> String {
     }
 }
 
+fn why_counted(promise: &Promise) -> String {
+    let basis = &promise.expected.basis;
+    if promise.return_not_held == 0 {
+        return basis.to_string();
+    }
+    format!(
+        "{basis}; the {} it is below that is not held, as only the {RETURNS_HELD} settled jobs furthest below their own peaks have that held",
+        bytes_in_words(promise.return_not_held)
+    )
+}
+
 fn memory_in_words(memory: &Memory) -> String {
     match memory {
         Memory::Known { bytes } => bytes_in_words(*bytes),
@@ -381,7 +393,7 @@ impl Render for RoomShown {
                         .map_or_else(|| String::from("-"), bytes_in_words),
                     bytes_in_words(promise.expected.size),
                     bytes_in_words(promise.held_back),
-                    promise.expected.basis.to_string(),
+                    why_counted(promise),
                 ]);
             }
             lines.push(table(&rows));
@@ -626,6 +638,50 @@ COMMAND            DIR      TAG       REFUSALS  LAST     WHY
 SLOT   CAPACITY           TAKEN BY
 heavy  2                  wf-1-4
 gpu    unset, admits all  -"#
+        );
+    }
+
+    #[test]
+    fn a_job_whose_return_to_its_peak_is_not_held_says_how_much_and_why() {
+        let launched = Timestamp::from_second(1_800_000_000).unwrap();
+        let service = |id: i64| Promised {
+            name: JobName::new(format!("wf-1-{id}")).unwrap(),
+            memory_needed: Some(GIB),
+            slots: Vec::new(),
+            held: Memory::Known { bytes: GIB },
+            peak: Some(3 * GIB),
+            earlier_peak: None,
+            earlier_curve: None,
+            launched_at: Some(launched),
+        };
+        let now = launched + SignedDuration::from_mins(5);
+        let room = Room {
+            disk: os::Disk {
+                free: 90 * GIB,
+                total: 900 * GIB,
+            }
+            .into(),
+            available: Memory::Known { bytes: 16 * GIB },
+            reserve: 3 * GIB,
+            promised: (1..=3)
+                .map(|id| Promise::of(&service(id), GIB, now, DEFAULT_MEMORY_SETTLE))
+                .collect(),
+            slots: Vec::new(),
+            unseen: None,
+        }
+        .holding_only_the_largest_returns();
+        let cores = Cores::Known {
+            count: 24,
+            load_one_minute: 10.5,
+        };
+        let shown = RoomShown::new(room, cores, Ok(Queue::default()), now).human();
+        assert!(
+            shown.contains("held back for running jobs that named a need: 4.0 GiB"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("0 MiB      it has peaked at 3.0 GiB; the 2.0 GiB it is below that is not held, as only the 2 settled jobs furthest below their own peaks have that held"),
+            "{shown}"
         );
     }
 

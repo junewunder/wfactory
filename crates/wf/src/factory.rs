@@ -795,6 +795,11 @@ impl Factory {
                         },
                         os::Build::running().ok().as_ref(),
                     )?;
+                    shown.disk_usage = Some(if args.disk {
+                        crate::disk_usage::DiskUsage::measured_now(&mut store, now)?
+                    } else {
+                        crate::disk_usage::DiskUsage::last(state_dir, now)
+                    });
                     shown.waits.keys =
                         crate::status::keys_written(&mut store, &os, state_dir, now)?;
                     shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());

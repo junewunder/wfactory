@@ -1,20 +1,63 @@
-use wf::clap::{ArgMatches, Command};
+use std::num::NonZeroU64;
+
+use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, SignedDuration, anyhow, json};
 
-use goals::{Goals, Listing, Work};
+use goals::{Goals, Listing, Remark, Seen, Work};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(30);
 const MOST_ISSUES: usize = 5000;
 const NEVER_READ: &str = "the issue list was never read: run goals refresh";
 
+#[derive(Subcommand)]
+enum GoalCommand {
+    #[command(about = "Read the repo's issues from GitHub and keep the list, as the schedule does")]
+    Refresh,
+    #[command(
+        about = "Print each goal, the owner's view of it and its issues, from the list the last refresh kept"
+    )]
+    List,
+    #[command(
+        about = "Record that the owner has seen these goals as they stand, which closes their open corrections"
+    )]
+    Seen {
+        #[arg(
+            required = true,
+            value_name = "GOAL",
+            help = "The goals' issue numbers"
+        )]
+        goals: Vec<NonZeroU64>,
+    },
+    #[command(
+        about = "Record what the owner says was misunderstood about a goal, open until the goal is next seen"
+    )]
+    Correct(Correct),
+}
+
+#[derive(Args)]
+struct Correct {
+    #[arg(help = "The goal's issue number")]
+    goal: NonZeroU64,
+    #[arg(long, value_name = "TEXT", help = "What was misunderstood")]
+    misunderstood: String,
+    #[arg(long, value_name = "TEXT", help = "What the owner wanted instead")]
+    wanted: Option<String>,
+    #[arg(
+        long,
+        value_name = "NUMBER",
+        help = "The number of an issue to name with the correction"
+    )]
+    issue: Option<NonZeroU64>,
+}
+
 pub fn register(factory: Factory) -> Factory {
     factory
         .command(
-            Command::new("goals")
-                .about("Show which request each issue belongs to, with its units, pull requests and landed commits")
-                .subcommand_required(true)
-                .subcommand(Command::new("refresh").about("Read the repo's issues from GitHub and keep the list, as the schedule does"))
-                .subcommand(Command::new("list").about("Print each goal and its issues, from the list the last refresh kept")),
+            GoalCommand::augment_subcommands(
+                Command::new("goals")
+                    .about("Show which request each issue belongs to, with its units, pull requests and landed commits, and record what the owner makes of it"),
+            )
+            .subcommand_required(true),
             run,
         )
         .every("goals", EVERY, |hand| {
@@ -23,8 +66,8 @@ pub fn register(factory: Factory) -> Factory {
 }
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
-    match matches.subcommand_name() {
-        Some("refresh") => {
+    match GoalCommand::from_arg_matches(matches)? {
+        GoalCommand::Refresh => {
             let listing = refresh(hand)?;
             let read = listing.issues.len();
             let cut = if listing.complete() {
@@ -37,11 +80,52 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
                 &json!({"repo": listing.repo, "issues": read, "complete": listing.complete()}),
             )
         }
-        _ => list(hand),
+        GoalCommand::List => list(hand),
+        GoalCommand::Seen { goals } => seen(hand, &goals),
+        GoalCommand::Correct(correct) => correct.run(hand),
+    }
+}
+
+fn kept(hand: &Hand<'_>) -> anyhow::Result<Listing> {
+    Listing::kept(hand.state_dir())?.ok_or_else(|| anyhow::anyhow!(NEVER_READ))
+}
+
+fn seen(hand: &Hand<'_>, goals: &[NonZeroU64]) -> anyhow::Result<()> {
+    let numbers = goals.iter().map(|goal| goal.get()).collect();
+    let seen = goals::see(hand.state_dir(), &kept(hand)?, &numbers, hand.now())?;
+    let lines: Vec<String> = seen.iter().map(Seen::words).collect();
+    hand.show(&lines.join("\n"), &serde_json::to_value(&seen)?)
+}
+
+impl Correct {
+    fn run(self, hand: &Hand<'_>) -> anyhow::Result<()> {
+        let goal = self.goal.get();
+        let remark = Remark {
+            misunderstood: self.misunderstood,
+            wanted: self.wanted,
+            issue: self.issue.map(NonZeroU64::get),
+        };
+        let correction = goals::correct(hand.state_dir(), &kept(hand)?, goal, remark, hand.now())?;
+        hand.show(
+            &format!(
+                "Goal #{goal} is corrected: {}\nThe correction is open until goals seen {goal}",
+                correction.words()
+            ),
+            &json!({"goal": goal, "correction": correction}),
+        )
     }
 }
 
 fn refresh(hand: &Hand<'_>) -> anyhow::Result<Listing> {
+    match Listing::kept(hand.state_dir()) {
+        Ok(Some(before)) => goals::record_changes(hand.state_dir(), &before, hand.now())?,
+        Ok(None) => {}
+        Err(error) => tracing::warn!(
+            name: "goals.list_unread",
+            error = format!("{error:#}"),
+            "goals.list_unread"
+        ),
+    }
     let root = hand.root()?;
     let repo = (crate::QUEUE.repository)(root).map_err(anyhow::Error::msg)?;
     let listing = Listing::ask(&crate::github(), root, &repo, MOST_ISSUES, hand.now())?;
@@ -50,9 +134,6 @@ fn refresh(hand: &Hand<'_>) -> anyhow::Result<Listing> {
 }
 
 fn list(hand: &Hand<'_>) -> anyhow::Result<()> {
-    let Some(listing) = Listing::kept(hand.state_dir())? else {
-        anyhow::bail!(NEVER_READ);
-    };
-    let goals = Goals::of(&listing, &Work::read(hand.state_dir())?);
+    let goals = Goals::of(&kept(hand)?, &Work::read(hand.state_dir())?);
     hand.show(&goals.human(), &serde_json::to_value(&goals)?)
 }
