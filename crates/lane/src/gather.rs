@@ -110,7 +110,8 @@ pub(crate) fn tool_failure(error: impl Fn() -> ToolError) -> ToolError {
             let failure = error();
             match &failure {
                 ToolError::RateLimited { .. } => errors.insert(0, failure),
-                ToolError::Failed { stderr, .. } if crate::error::network_failure(stderr) => {
+                failed if failed.unanswered().is_some() => errors.push(failure),
+                ToolError::Failed { stderr, .. } if crate::outage::unreached(stderr) => {
                     errors.push(failure)
                 }
                 _ => {}
@@ -141,7 +142,7 @@ impl Cx<'_> {
                 Err(why) => {
                     let why = why.to_string();
                     let cause = match failures.in_error(&why) {
-                        Some(refusal @ ToolError::RateLimited { .. }) => {
+                        Some(refusal) if refusal.says_nothing_about_the_work() => {
                             return Err(Error::from(refusal).into());
                         }
                         Some(_) => Cause::Network,

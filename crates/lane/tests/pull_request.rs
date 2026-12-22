@@ -17,6 +17,7 @@ use lane::{
     Stop, Submitted, ToGate, WordsFrom,
 };
 use machines::unit::State;
+use os::Observed;
 use store::Store;
 use support::crash_points::{Swept, at_no_point_and_then_every_point};
 use support::fake_gh::FakeGh;
@@ -1701,6 +1702,31 @@ fn a_merge_github_refuses_leaves_the_unit_stuck_with_githubs_reason() {
 }
 
 #[test]
+fn a_merge_that_met_a_server_error_is_asked_again_and_lands_with_no_new_session() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    let refusal = gh.state.join("refuse_merge");
+    std::fs::write(&refusal, "HTTP 502: Bad Gateway").unwrap();
+    let calls = gh.state.join("calls");
+    harness.clock.on_sleep(move |_| {
+        if std::fs::read_to_string(&calls)
+            .unwrap()
+            .contains("pr merge")
+        {
+            let _ = std::fs::remove_file(&refusal);
+        }
+    });
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert!(gh.called("pr merge") >= 2, "{:?}", gh.calls());
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+}
+
+#[test]
 fn a_merge_github_refuses_because_the_base_moved_into_a_conflict_lands_after_one_sync() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
@@ -2539,7 +2565,13 @@ fn a_factory_merged_pull_request_no_check_reported_on_says_so_beside_its_wait() 
 
 #[test]
 fn a_refused_log_or_inline_comment_read_releases_the_attempt_before_a_fix_session() {
-    for read in ["log", "inline"] {
+    let outage = "HTTP 502: Bad Gateway (https://api.github.com/repos/o/r)";
+    for (read, said) in [
+        ("log", RATE_LIMITED),
+        ("inline", RATE_LIMITED),
+        ("log", outage),
+        ("inline", outage),
+    ] {
         let harness = Harness::new();
         let mut gh = FakeGh::new(&harness);
         gh.patience = Duration::ZERO;
@@ -2555,7 +2587,7 @@ fn a_refused_log_or_inline_comment_read_releases_the_attempt_before_a_fix_sessio
                 serde_json::json!([{"author":{"login":"reviewer"},"body":"add notes","state":"CHANGES_REQUESTED","commit":{"oid":gh.head_of(1)}}]).to_string(),
             ).unwrap();
         }
-        std::fs::write(gh.state.join(format!("refuse-{read}")), RATE_LIMITED).unwrap();
+        std::fs::write(gh.state.join(format!("refuse-{read}")), said).unwrap();
         harness.plan(SessionPlan::writes("notes.txt", "fixed"));
         harness.clock.advance(EVERY);
         let settled = lane.work(Mode::Once);
@@ -2565,14 +2597,17 @@ fn a_refused_log_or_inline_comment_read_releases_the_attempt_before_a_fix_sessio
             "do not spend a fix round without the {read}: {settled:?}"
         );
         assert!(
-            matches!(&settled[0].ended, Err(Stop::Broken(error)) if error.is_githubs_rate_limit()),
+            matches!(&settled[0].ended, Err(Stop::Broken(error)) if error.is_githubs_rate_limit() == (said == RATE_LIMITED) && error.says_nothing_about_the_work()),
             "{settled:?}"
         );
         assert_eq!(
             tracker::counted_attempts(harness.store().sql().unwrap(), id, 1).unwrap(),
             0
         );
-        assert_eq!(gh.called("api rate_limit"), 1);
+        assert_eq!(
+            gh.called("api rate_limit"),
+            usize::from(said == RATE_LIMITED)
+        );
     }
 }
 
@@ -3381,15 +3416,32 @@ fn a_status_posted_after_the_review_never_says_a_refused_fix_passed() {
 }
 
 const POST_FAULT: &str = "could not reach the status host";
+const NEVER_ENDS: Observed = Observed::Running {
+    pid: 7,
+    memory_in_use: None,
+};
 
 fn posting_fails_the_first(harness: &Harness, failures: u32) -> Arc<AtomicU32> {
+    posting_says(harness, failures, POST_FAULT)
+}
+
+fn posting_says(harness: &Harness, failures: u32, said: &'static str) -> Arc<AtomicU32> {
+    posting_ends(harness, failures, said, support::exited(1))
+}
+
+fn posting_ends(
+    harness: &Harness,
+    failures: u32,
+    said: &'static str,
+    ended: Observed,
+) -> Arc<AtomicU32> {
     let posts = Arc::new(AtomicU32::new(0));
     let counted = posts.clone();
     harness.check_does(POSTS_STATUS, move |spec| {
         let before = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if before < failures {
-            std::fs::write(&spec.output, POST_FAULT).unwrap();
-            vec![support::exited(1)]
+            std::fs::write(&spec.output, said).unwrap();
+            vec![ended.clone()]
         } else {
             vec![support::exited(0)]
         }
@@ -3459,6 +3511,46 @@ fn a_status_that_keeps_failing_to_post_hands_the_unit_back_with_its_output_and_k
         "",
         "the reviewed fix {fix} stays in the unit's work for the next attempt"
     );
+}
+
+#[test]
+fn a_status_github_leaves_unanswered_every_time_ends_the_attempt_without_counting_it() {
+    for (said, ended) in [
+        ("gh: Bad Gateway (HTTP 502)", support::exited(1)),
+        ("", NEVER_ENDS),
+    ] {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        harness.os.on_stop(|_| Some(Observed::Absent));
+        let posts = posting_ends(&harness, u32::MAX, said, ended);
+        let lane = Lane {
+            owner_program: posts_after_the_review,
+            ..Lane::new(&harness, &gh)
+        };
+        let id = add(&harness, "owner");
+        opened_with_failing_checks(&harness, &gh, &lane);
+        harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+        harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+        lane.ask_github();
+        let (settled, log) = support::captured(|| lane.work(Mode::Once));
+        assert!(
+            matches!(&settled[0].ended, Err(Stop::Broken(error)) if error.unanswered().is_some()),
+            "{settled:?}"
+        );
+        assert_eq!(
+            posts.load(std::sync::atomic::Ordering::SeqCst),
+            lane::AFTER_REVIEW_TRIES
+        );
+        let found = unit(&harness, id);
+        assert_eq!(found.state, State::Queued);
+        let (_, transitions) = Tracker::new(&mut harness.store()).show(id).unwrap();
+        assert_eq!(transitions.last().unwrap().cause, Cause::Network);
+        assert_eq!(
+            tracker::counted_attempts(harness.store().sql().unwrap(), id, found.attempt).unwrap(),
+            0
+        );
+        assert_eq!(log.named("github.unanswered").len(), 1, "a wait begins");
+    }
 }
 
 #[test]

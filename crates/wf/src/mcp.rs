@@ -525,7 +525,7 @@ impl Server<'_> {
             past_answers_tool(),
             named_job_tool(
                 format!(
-                    "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, and this session's own when the session ends.{own_jobs}"
+                    "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, unless submit says waits on it, and this session's own when the session ends.{own_jobs}"
                 ),
                 json!({ "type": "string", "description": "Which job to start" }),
                 self.job_targets,

@@ -2288,6 +2288,54 @@ fn only_held_and_waiting_units_leave_idle_lanes_without_a_fault() {
 }
 
 #[test]
+fn status_says_until_when_the_lanes_wait_out_an_outage_and_calls_a_long_one_a_fault() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("github.json");
+    let db = Db::new();
+    let mut store = db.store();
+    let mut calls = lane::GithubCalls::default();
+    let mut fails = |second| {
+        calls
+            .refused(
+                &lane::Backoff::default(),
+                "HTTP 502: Bad Gateway",
+                at(second),
+                || None,
+            )
+            .unwrap();
+        std::fs::write(
+            lane::outage_file(&file),
+            serde_json::to_string(&calls).unwrap(),
+        )
+        .unwrap();
+    };
+    fails(0);
+    fails(60);
+    let mut shown = running_lanes(&mut store, 90);
+    shown.with_github(Some(&file));
+    assert!(shown.github.is_none());
+    let outage = shown.github_outage.as_ref().unwrap();
+    assert_eq!((outage.until, outage.refusals), (at(180), 2));
+    let text = crate::output::Render::human(&shown);
+    let said = text.lines().next().unwrap();
+    assert!(
+        said.starts_with("GitHub could not be reached or answered with a server error at ")
+            && said.contains("(HTTP 502: Bad Gateway)")
+            && said.contains("no lander of wf's own queue lands until ")
+            && said.contains("2 failures in a row"),
+        "{text}"
+    );
+    assert!(shown.faults.is_empty());
+    for second in (180..=3600).step_by(480) {
+        fails(second);
+    }
+    let mut later = running_lanes(&mut store, 3600);
+    later.with_github(Some(&file));
+    assert_eq!(later.faults[0].key, "github_outage");
+    assert_eq!(later.faults[0].since, at(0));
+}
+
+#[test]
 fn room_and_github_faults_start_at_the_first_wait_and_refusal() {
     let db = Db::new();
     let mut store = db.store();

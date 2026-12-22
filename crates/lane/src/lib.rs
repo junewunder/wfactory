@@ -35,9 +35,11 @@ mod lander;
 mod lander_of;
 mod measure;
 mod missing_program;
+mod name_pattern;
 mod observe;
 mod old_spelling;
 mod on_no_branch;
+mod outage;
 mod owner;
 mod owner_check;
 mod preview;
@@ -122,7 +124,8 @@ pub use crate::gather::{
 pub use crate::git::{GIT_PROTOCOLS_ENV, ToolError};
 pub use crate::github::{
     Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
-    Refused, github_file, read_github, refused_for_rate_limit, share_github_file,
+    REFUSALS_FORGOTTEN_AFTER, Refused, github_file, read_github, refused_for_rate_limit,
+    share_github_file,
 };
 pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_off::HandedOff;
@@ -154,8 +157,10 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
+pub use crate::name_pattern::{BadNamePattern, NamePattern};
 pub use crate::observe::OBSERVE_STEP;
 pub use crate::on_no_branch::sessions_work_on_no_branch;
+pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
 pub use crate::preview::{

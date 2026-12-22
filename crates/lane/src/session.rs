@@ -97,6 +97,19 @@ pub(crate) struct Conversation {
     workspace: PathBuf,
 }
 
+pub(crate) const OWNERS_SESSION: &str = "the owner's session";
+
+impl Conversation {
+    pub(crate) fn of_an_owners_session(workspace: &Path) -> Conversation {
+        Conversation {
+            name: None,
+            provider: String::from(OWNERS_SESSION),
+            native: None,
+            workspace: workspace.to_owned(),
+        }
+    }
+}
+
 impl SessionRef {
     pub fn id(&self) -> &str {
         &self.id
@@ -772,7 +785,7 @@ impl<'a> Cx<'a> {
             self.resolve(&choice)?
         };
         let mut selected = self.selected(ask.clone(), worker)?;
-        if self.taken_by.is_some() {
+        if self.taken_by.is_some() || self.next_session_was_an_owners()? {
             selected.provider = None;
         }
         let begun = self.begun_under_another_input(SESSION_STEP, &selected, |begun| {
@@ -1221,6 +1234,9 @@ impl<'a> Cx<'a> {
             return fresh;
         };
         let native = match &earlier.owner {
+            Some(owner) if owner.provider == OWNERS_SESSION => {
+                Err("the owner's session had that conversation, not a lane's")
+            }
             Some(owner)
                 if owner.name != ask.choice.name || owner.provider != ask.worker.provider() =>
             {
@@ -1316,7 +1332,7 @@ impl<'a> Cx<'a> {
         .transpose()
     }
 
-    fn started_by_session(
+    pub(crate) fn started_by_session(
         &self,
         effect: i64,
         job: JobId,

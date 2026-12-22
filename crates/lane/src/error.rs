@@ -3,27 +3,6 @@ use std::path::PathBuf;
 use crate::git::ToolError;
 use tracker::Cause;
 
-pub(crate) fn network_failure(stderr: &str) -> bool {
-    let words = stderr.to_ascii_lowercase();
-    [
-        "could not resolve host",
-        "could not resolve hostname",
-        "temporary failure in name resolution",
-        "no such host",
-        "failed to connect to",
-        "error connecting to",
-        "connection timed out",
-        "connection refused",
-        "connection reset",
-        "network is unreachable",
-        "no route to host",
-        "i/o timeout",
-        "tls handshake timeout",
-    ]
-    .iter()
-    .any(|phrase| words.contains(phrase))
-}
-
 impl crate::Stop {
     pub(crate) fn cause(&self) -> Cause {
         match self {
@@ -220,9 +199,17 @@ pub enum Error {
     )]
     WorkUnderTheOldSpelling { checkout: PathBuf, commands: String },
     #[error(
-        "the issue's branch {branch} moved {rounds} times while its claim was pushed, or the push kept failing (see fence.push_refused in the log): if the remote refuses pushes, fix that; otherwise the next take tries again"
+        "the issue's branch {branch} moved {rounds} times while its claim was pushed, or the push kept failing: if the remote refuses pushes, fix that; otherwise the next take tries again. The last push said: {why}"
     )]
-    FenceKeptMoving { branch: String, rounds: u32 },
+    FenceKeptMoving {
+        branch: String,
+        rounds: u32,
+        why: String,
+    },
+    #[error(
+        "{asked} got no answer from GitHub ({why}): nothing is wrong with the work, so the attempt does not count and the lanes wait before they claim again"
+    )]
+    Unanswered { asked: String, why: String },
     #[error("{why}")]
     FenceLost { why: String },
     #[error("{why}")]
@@ -345,7 +332,17 @@ impl Error {
     }
 
     pub fn says_nothing_about_the_work(&self) -> bool {
-        self.is_the_stores_own_trouble() || self.is_githubs_rate_limit()
+        self.is_the_stores_own_trouble()
+            || self.is_githubs_rate_limit()
+            || self.unanswered().is_some()
+    }
+
+    pub fn unanswered(&self) -> Option<String> {
+        match self {
+            Error::Tool(error) => error.unanswered(),
+            Error::Unanswered { why, .. } => Some(why.clone()),
+            _ => None,
+        }
     }
 
     pub fn is_the_stores_own_trouble(&self) -> bool {
@@ -359,6 +356,9 @@ impl Error {
         }
         if self.is_githubs_rate_limit() {
             return Cause::GithubRateLimit;
+        }
+        if self.unanswered().is_some() {
+            return Cause::Network;
         }
         if self.sqlite_code() == Some(rusqlite::ErrorCode::DiskFull) {
             return Cause::Disk;
@@ -375,7 +375,7 @@ impl Error {
             {
                 Cause::Disk
             }
-            Self::Tool(ToolError::Failed { stderr, .. }) if network_failure(stderr) => {
+            Self::Tool(ToolError::Failed { stderr, .. }) if crate::outage::unreached(stderr) => {
                 Cause::Network
             }
             Self::Tool(ToolError::Failed { stderr, .. })

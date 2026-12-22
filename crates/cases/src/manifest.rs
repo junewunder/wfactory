@@ -7,6 +7,7 @@ use jiff::SignedDuration;
 use serde::Deserialize;
 
 use crate::materialize::CASES_DIR;
+use crate::named_results::NamedResults;
 use crate::split::{Split, Use};
 
 #[derive(Debug, Deserialize)]
@@ -29,6 +30,7 @@ pub(crate) struct SealedCheck {
     pub(crate) time_limit: SignedDuration,
     pub(crate) files: Vec<String>,
     pub(crate) revision: Option<String>,
+    pub(crate) results: Option<NamedResults>,
 }
 
 impl Manifest {

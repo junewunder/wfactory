@@ -50,6 +50,33 @@ impl ToolError {
         matches!(self, ToolError::Failed { stderr, .. } if held_by_another_git(stderr))
     }
 
+    pub fn unanswered(&self) -> Option<String> {
+        match self {
+            ToolError::Failed {
+                program,
+                args,
+                stderr,
+                ..
+            } if program != "git" || crate::outage::asks_a_remote(args) => {
+                crate::outage::unanswered_in(stderr)
+            }
+            ToolError::TimedOut {
+                program,
+                args,
+                limit,
+                ..
+            } if program != "git" || crate::outage::asks_a_remote(args) => Some(format!(
+                "{program} {} gave no answer within {limit:?}",
+                crate::outage::verb_of(args)
+            )),
+            _ => None,
+        }
+    }
+
+    pub fn says_nothing_about_the_work(&self) -> bool {
+        matches!(self, ToolError::RateLimited { .. }) || self.unanswered().is_some()
+    }
+
     pub(crate) fn hiding(mut self, name: &str, shown: &str) -> ToolError {
         match &mut self {
             ToolError::Spawn { args, .. }
@@ -384,11 +411,13 @@ fn ran_bytes(
     }
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
-    let timed_out = || ToolError::TimedOut {
-        program: name.clone(),
-        args: shown.clone(),
-        dir: dir.to_path_buf(),
-        limit,
+    let timed_out = || {
+        crate::gather::tool_failure(|| ToolError::TimedOut {
+            program: name.clone(),
+            args: shown.clone(),
+            dir: dir.to_path_buf(),
+            limit,
+        })
     };
     let status = match child.wait_timeout(limit) {
         Ok(Some(status)) => status,
@@ -425,7 +454,33 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::held_by_another_git;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use super::{ToolError, held_by_another_git};
+
+    #[test]
+    fn a_call_past_its_limit_is_unanswered_only_when_it_asks_a_remote() {
+        let past_its_limit = |program: &str, args: &str| {
+            ToolError::TimedOut {
+                program: program.to_owned(),
+                args: args.to_owned(),
+                dir: PathBuf::from("/r"),
+                limit: Duration::from_secs(120),
+            }
+            .unanswered()
+        };
+        assert_eq!(
+            past_its_limit("git", "-c user.name=wf push -q origin a:b").as_deref(),
+            Some("git push gave no answer within 120s")
+        );
+        assert_eq!(
+            past_its_limit("gh", "pr create --body long").as_deref(),
+            Some("gh pr gave no answer within 120s")
+        );
+        assert_eq!(past_its_limit("git", "status --porcelain"), None);
+        assert_eq!(past_its_limit("git", "ls-remote --get-url origin"), None);
+    }
 
     #[test]
     fn a_lock_held_by_another_git_is_told_apart_from_a_real_failure() {

@@ -23,7 +23,9 @@ pub const TAKE_A_UNIT_FIRST: &str =
 pub const HANDED_BACK_BY_THE_OWNERS_SESSION: &str =
     "the owner's session handed it back, which says nothing about the work";
 pub const NOT_OFFERED_TO_THE_OWNER: &str = "is not offered to an owner's session: ask the owner in the thread, and to walk away from the unit, submit hands_back";
-pub const WAITS_ENDS_NO_OWNERS_SESSION: &str = "waits is not offered to an owner's session: a unit's job is stopped when you submit. Keep this session open, follow the job with the `job` tool until it ends, then submit done";
+pub const WAITS_REFUSED: &str =
+    "waits is refused, so nothing was submitted and the unit is still this session's";
+pub const WAITS_NEEDS_THE_LOCK: &str = "waits is refused: only the server that holds this session's lock can let its unit wait on a job, and this one does not hold it";
 
 pub struct Taking {
     pub holder: Option<String>,
@@ -162,18 +164,22 @@ pub fn take_tool() -> Value {
 pub fn owners_submit_tool() -> Value {
     json!({
         "name": lane::SUBMIT_TOOL,
-        "description": "Answer what the program of the unit this session took asks: done once the work is committed, cant, or hands_back. It waits up to wait_seconds while the program checks the work, then answers with what the program says next: another prompt, how the unit ended, or that the program is still running. Do not change the tree until it answers.",
+        "description": "Answer what the program of the unit this session took asks: done once the work is committed, cant, hands_back, or waits on a job this session started for the unit. It waits up to wait_seconds while the program checks the work, then answers with what the program says next: another prompt, how the unit ended, or that the program is still running. Do not change the tree until it answers.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "outcome": {
                     "type": "string",
-                    "enum": ["done", "cant", "hands_back"],
-                    "description": "done: the work is done and committed; the head of the tree is judged. cant: it cannot be done, and the unit goes to the owner as stuck. hands_back: give the unit back to the lanes, not counted as an attempt."
+                    "enum": ["done", "cant", "hands_back", "waits"],
+                    "description": "done: the work is done and committed; the head of the tree is judged. cant: it cannot be done, and the unit goes to the owner as stuck. hands_back: give the unit back to the lanes, not counted as an attempt. waits: nothing is left to do until the job named by job ends; the job runs on, the unit waits for it and this session holds no unit. Take the unit again once the job has ended."
                 },
                 "report": {
                     "type": "string",
-                    "description": "What you did, why it cannot be done, or why you hand it back"
+                    "description": "What you did, why it cannot be done, why you hand it back, or what you will do with the job's result"
+                },
+                "job": {
+                    "type": "integer",
+                    "description": "For waits only: the id of the job this session started for the unit"
                 },
                 "wait_seconds": {
                     "type": "integer",
@@ -375,6 +381,13 @@ impl Server<'_> {
                         "mcp.owner_took"
                     );
                     if let Some(taking) = self.taking() {
+                        taking.handover.wait_while(
+                            |handing| {
+                                matches!(handing, Handing::Running { unit, attempt }
+                                    if (*unit, *attempt) == (claim.unit.id, claim.attempt))
+                            },
+                            std_duration(wait),
+                        );
                         taking.handover.set(Handing::Running {
                             unit: claim.unit.id,
                             attempt: claim.attempt,
@@ -543,7 +556,7 @@ impl Server<'_> {
 
     pub(crate) fn owners_submit(&mut self, arguments: Value) -> Answer {
         let shape = format!(
-            "submit takes outcome, one of done, cant or hands_back; report, the text for that outcome; and wait_seconds, from 0 to {}",
+            "submit takes outcome, one of done, cant, hands_back or waits; report, the text for that outcome; for waits only, job, the id of a job this session started for the unit; and wait_seconds, from 0 to {}",
             MAX_CHECK_WAIT.as_secs()
         );
         let args: OwnersSubmitArgs = match serde_json::from_value(arguments) {
@@ -579,12 +592,20 @@ impl Server<'_> {
             Ok(None) => return Answer::refused(format!("submit {}", self.no_unit_words())),
             Err(text) => return Answer::refused(text),
         };
+        if outcome == Submitted::Waits
+            && let Some(why) = self.session_lock_not_held()
+        {
+            return Answer::refused(format!("{WAITS_NEEDS_THE_LOCK}: {why}"));
+        }
         let scope = match self.owners_unit_scope() {
             Ok(scope) => scope,
             Err(text) => return Answer::refused(text),
         };
         if outcome == Submitted::Waits {
-            return Answer::refused(self.why_no_waits(&scope, args.job.as_ref()));
+            return match self.submit_owners_waits(&scope, args.job.as_ref(), &args.report) {
+                Ok(()) => Answer::ok(self.progress(&claim, wait, Some(scope.effect))),
+                Err(text) => Answer::refused(text),
+            };
         }
         if outcome == Submitted::Done {
             match tree_changes(&scope.workspace) {
@@ -623,33 +644,74 @@ impl Server<'_> {
         Answer::ok(self.progress(&claim, wait, Some(scope.effect)))
     }
 
+    fn session_lock_not_held(&self) -> Option<String> {
+        let Served::Owner(owner) = &self.session else {
+            return None;
+        };
+        match &owner.session_lock {
+            Some(Ok(_)) => None,
+            Some(Err(why)) => Some(why.clone()),
+            None => Some(String::from(NO_SESSION_ID)),
+        }
+    }
+
+    fn submit_owners_waits(
+        &mut self,
+        scope: &SessionScope,
+        named: Option<&Value>,
+        report: &str,
+    ) -> Result<(), String> {
+        if scope.ask.may_start.is_empty() {
+            return Err(format!(
+                "{WAITS_REFUSED}: its prompt offers no jobs, so there is none to wait on. Finish the work, then submit done"
+            ));
+        }
+        let Some(job) = named.and_then(job_named) else {
+            return Err(self.why_no_waits(scope, named));
+        };
+        let now = self.clock.now();
+        match lane::submit_waits(
+            &mut self.store,
+            scope.unit.id,
+            scope.attempt,
+            scope.effect,
+            job,
+            report,
+            now,
+        ) {
+            Ok(()) => Ok(()),
+            Err(lane::Error::NotStartedBySession { .. }) => Err(self.why_no_waits(scope, named)),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     fn why_no_waits(&mut self, scope: &SessionScope, named: Option<&Value>) -> String {
+        let here = format!("for unit {} at attempt {}", scope.unit.id, scope.attempt);
         if let Some(job) = named.and_then(job_named) {
             let mut unanswered = std::mem::take(&mut self.unanswered);
             let now =
                 scope.how_a_job_of_any_prompt_stands(&mut self.runner(), job, &mut unanswered);
             self.unanswered = unanswered;
+            let earlier = format!(
+                "{WAITS_REFUSED}: job {job} was started at an earlier prompt of the unit, and waits takes one started since the last prompt"
+            );
             match now {
-                Ok(now) => {
-                    return format!("{WAITS_ENDS_NO_OWNERS_SESSION}. Now {now}");
-                }
+                Ok(now) => return format!("{earlier}. Now {now}"),
                 Err(lane::Error::NotStartedBySession { .. }) => {}
                 Err(error) => {
-                    return format!(
-                        "{WAITS_ENDS_NO_OWNERS_SESSION}. How job {job} stands could not be read: {error}"
-                    );
+                    return format!("{earlier}. How it stands could not be read: {error}");
                 }
             }
         }
-        let here = format!("for unit {} at attempt {}", scope.unit.id, scope.attempt);
-        let not_its_own = named.map_or_else(String::new, |named| {
-            format!(" Job {named} is not one this session started {here}.")
-        });
+        let why = match named {
+            Some(named) => format!("job {named} is not one this session started {here}"),
+            None => String::from("it names no job: give the id of one as job"),
+        };
         let started = match scope.jobs_of_every_prompt(&self.store) {
             Ok(started) => format!("The jobs this session started {here}: {started}."),
             Err(error) => format!("The jobs this session started could not be read: {error}"),
         };
-        format!("{WAITS_ENDS_NO_OWNERS_SESSION}.{not_its_own} {started}")
+        format!("{WAITS_REFUSED}: {why}. {started}")
     }
 }
 

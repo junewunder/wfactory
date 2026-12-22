@@ -109,7 +109,7 @@ impl fmt::Display for Report {
         if self.breaches.is_empty() {
             writeln!(
                 f,
-                "every unit had one holder at a time, and every state change is in the log"
+                "every unit had one holder at a time, every state change is in the log, and only checked work landed"
             )?;
         } else {
             writeln!(f, "{} breaches of what wf promises", self.breaches.len())?;
@@ -183,7 +183,7 @@ mod tests {
              neither done nor explained:\n  \
              Write d (unit 2): queued, attempts 0: lane-1 sat idle\n  \
              e: no unit carries it\n\
-             every unit had one holder at a time, and every state change is in the log\n"
+             every unit had one holder at a time, every state change is in the log, and only checked work landed\n"
         );
         assert_eq!(report.exit(), ExitCode::FAILURE);
     }
@@ -230,7 +230,7 @@ mod tests {
              Write a (unit 1): done, attempts 1\n\
              needs a person:\n  \
              Write b (unit 2): stuck, attempts 3: no route to host\n\
-             every unit had one holder at a time, and every state change is in the log\n"
+             every unit had one holder at a time, every state change is in the log, and only checked work landed\n"
         );
         assert_eq!(report.exit(), ExitCode::SUCCESS);
     }
