@@ -111,4 +111,6 @@ By design, not a shortfall: an owner's session has no `ask_owner` (the owner is 
 2. Register `python3 ~/.local/share/wf-t3/bridge.py ROOT FACTORY-BINARY` as a stdio MCP server for the project.
 3. To oversee other machines' factories too, list them under `roots` in `config.json` with `bridge.py remote HOST DIR PROGRAM` as their command.
 
+Every wait leaves one line in a record of what the overseer was shown and when. `bridge.py wakes ROOT FACTORY` prints it, and `bridge.py --help` names its fields.
+
 `python3 tools/wf-t3/test_bridge.py` runs it against fake factories; `cargo xtask check` runs it too.
