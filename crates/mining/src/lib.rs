@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod assignment;
 mod calls;
 mod command;
 mod detectors;
@@ -8,10 +9,11 @@ mod judged;
 mod offers;
 mod owners;
 
+pub use crate::assignment::ASSIGNMENT_FILES;
 pub use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
 pub use crate::command::register;
-pub use crate::detectors::{DETECTORS, Detector};
-pub use crate::friction::{Example, Friction, FrictionList, Kind, MAX_EXAMPLES, friction};
+pub use crate::detectors::{ASSIGNMENT_REREAD, DETECTORS, Detector, Finds};
+pub use crate::friction::{Detour, Example, Friction, FrictionList, Kind, MAX_EXAMPLES, friction};
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
 pub use crate::owners::{OwnerJobUse, OwnerSessions, OwnerToolUse};

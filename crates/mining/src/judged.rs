@@ -4,8 +4,8 @@ use serde::Serialize;
 use wf::report::Step;
 
 use crate::calls::{Call, Calls, Session, SessionCalls};
-use crate::detectors::Detector;
-use crate::friction::Kind;
+use crate::detectors::{Detector, Finds};
+use crate::friction::{Detour, Kind};
 
 const MAX_NAMED: usize = 5;
 
@@ -60,6 +60,7 @@ pub struct UnjudgedSession {
 pub(crate) struct Findings<'a> {
     pub kind: Kind,
     pub by_shape: BTreeMap<String, Vec<&'a Call>>,
+    pub detour: Option<Detour>,
     unreadable: BTreeMap<Session, Reason>,
     cut: BTreeSet<Session>,
     matched: BTreeSet<Session>,
@@ -90,27 +91,54 @@ impl<'a> Findings<'a> {
         let mut found = Findings {
             kind: detector.kind,
             by_shape: BTreeMap::new(),
+            detour: None,
             unreadable: BTreeMap::new(),
             cut: BTreeSet::new(),
             matched: BTreeSet::new(),
         };
+        let mut taken = Vec::new();
         for session in &calls.sessions {
             if let Some(reason) = unreadable(detector, session, calls) {
                 found.unreadable.insert(session.session, reason);
                 continue;
             }
-            for call in &session.calls {
-                if (detector.reads_tool)(&call.logged.tool) && call.logged.input_reached_limit() {
-                    found.cut.insert(session.session);
+            let looked_at: Vec<&Call> = match detector.finds {
+                Finds::InEachCall(_) => session.calls.iter().collect(),
+                Finds::BeforeFirstEdit { .. } => calls.before_first_edit(session),
+            };
+            if looked_at.iter().any(|call| {
+                (detector.reads_tool)(&call.logged.tool) && call.logged.input_reached_limit()
+            }) {
+                found.cut.insert(session.session);
+            }
+            match detector.finds {
+                Finds::InEachCall(shapes_of) => {
+                    for call in looked_at {
+                        let shapes: BTreeSet<String> = shapes_of(calls, call).into_iter().collect();
+                        for shape in shapes {
+                            found.matched.insert(session.session);
+                            found.by_shape.entry(shape).or_default().push(call);
+                        }
+                    }
                 }
-                let shapes: BTreeSet<String> =
-                    (detector.shapes_of)(calls, call).into_iter().collect();
-                for shape in shapes {
-                    found.matched.insert(session.session);
-                    found.by_shape.entry(shape).or_default().push(call);
+                Finds::BeforeFirstEdit {
+                    detour,
+                    calls: calls_of,
+                } => {
+                    let behind = calls_of(calls, &looked_at);
+                    if !behind.is_empty() {
+                        taken.push((behind.len(), looked_at.len()));
+                        found.matched.insert(session.session);
+                        found
+                            .by_shape
+                            .entry(detour.to_owned())
+                            .or_default()
+                            .extend(behind);
+                    }
                 }
             }
         }
+        found.detour = Detour::of(&taken);
         found
     }
 
