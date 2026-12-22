@@ -4747,3 +4747,164 @@ fn a_fix_that_failed_the_gate_in_the_last_round_is_kept_by_the_commands_when_the
 {
     keeps_a_fix_never_pushed_when_the_branch_moves_back((GREETING, "hello, wrld"), false, false);
 }
+
+fn moves_back_in_the_session(harness: &Harness) -> Vec<String> {
+    let origin = harness.origin.to_str().unwrap();
+    ["--git-dir", origin, "update-ref"]
+        .into_iter()
+        .chain(["refs/heads/main", "main~1"])
+        .map(str::to_owned)
+        .collect()
+}
+
+fn with_one_conflict_round(cx: &mut Cx<'_>, unit: &Unit, rounds: u32) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                rounds,
+                conflict_rounds: 1,
+                review: Some(fix_review()),
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+#[test]
+fn a_refused_conflict_resolution_is_kept_by_the_commands_when_the_branch_moves_back() {
+    let programs: [lane::Program; 2] = [
+        |cx, unit| with_one_conflict_round(cx, unit, 0),
+        |cx, unit| with_one_conflict_round(cx, unit, 1),
+    ];
+    for (corrections, owner_program) in programs.into_iter().enumerate() {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let lane = Lane {
+            owner_program,
+            ..Lane::new(&harness, &gh)
+        };
+        let id = add(&harness, "owner");
+        std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+        harness.plan(SessionPlan::done("hello, world"));
+        lane.work(Mode::Once);
+        let opened = gh.head();
+        support::push_elsewhere(&harness.origin, GREETING, "hi");
+        let dropped = support::remote_head(&harness);
+        let moves_back = vec![moves_back_in_the_session(&harness)];
+        let notes = (String::from("notes.txt"), String::from("both sides"));
+        let mut resolves = SessionPlan {
+            writes: vec![notes],
+            ..SessionPlan::done("hello, world")
+        };
+        if corrections == 0 {
+            resolves.git_first = moves_back;
+            harness.plan(resolves);
+        } else {
+            harness.plan(resolves);
+            harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+            harness.plan(SessionPlan {
+                git_first: moves_back,
+                ..SessionPlan::writes("notes.txt", "corrected")
+            });
+        }
+        harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+        harness.clock.advance(EVERY);
+        lane.work(Mode::Once);
+        assert_eq!(gh.head(), opened);
+        let why = support::stuck_for(&harness, id, &dropped);
+        let merge = &reviewed_commits(&harness)[0];
+        let carried = format!("what was written in {merge} is carried over");
+        assert!(why.contains(&carried), "{why}");
+        support::owner_runs_and_requeues(&harness, id, &why, support::KEEPS_ITS_OWN);
+        let written = ["both sides", "corrected"][corrections];
+        let notes = format!("{}:notes.txt", harness.store_branch(1));
+        assert_eq!(support::git(&harness.root, &["show", &notes]), written);
+        harness.plan(SessionPlan::says(Submitted::Done, "already right"));
+        lane.work(Mode::UntilEmpty);
+        assert_eq!(unit(&harness, id).state, State::Done);
+        assert_eq!(support::remote_file(&harness, "notes.txt"), written);
+        assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+        let landed = support::git(&harness.origin, &["log", "--format=%H", "main"]);
+        assert!(!landed.contains(&dropped), "{landed}");
+    }
+}
+
+#[test]
+fn a_refused_merge_that_could_bring_the_dropped_commit_back_is_named_as_lost_before_the_commands() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: with_one_reviewed_round,
+        ..Lane::new(&harness, &gh)
+    };
+    let dropped = support::lands_what_will_be_dropped(&harness);
+    let id = add(&harness, "owner");
+    opened_with_failing_checks(&harness, &gh, &lane);
+    let git = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+    harness.plan(SessionPlan {
+        git_first: vec![
+            git(&["switch", "-q", "--detach", &format!("{dropped}~1")]),
+            git(&["commit", "-q", "--allow-empty", "-m", "beside the dropped"]),
+            git(&["switch", "-q", "--detach", "-"]),
+            git(&["merge", "-q", "--no-ff", "--no-commit", "HEAD@{1}"]),
+            moves_back_in_the_session(&harness),
+        ],
+        ..SessionPlan::writes("notes.txt", "written in the merge")
+    });
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    lane.work(Mode::Once);
+    let why = support::stuck_for(&harness, id, &dropped);
+    let merge = &reviewed_commits(&harness)[0];
+    let lost = format!("These commands lose what was written in the merges {merge}");
+    let (before, _) = why.split_once(support::KEEPS_ITS_OWN).unwrap();
+    assert!(before.contains(&lost), "{why}");
+    let show = before.lines().find(|line| line.contains("--remerge-diff"));
+    let shown = std::process::Command::new("sh")
+        .args(["-ec", show.unwrap()])
+        .output()
+        .unwrap();
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    assert!(shown.contains("+written in the merge"), "{shown}");
+    support::owner_runs_and_requeues(&harness, id, &why, support::KEEPS_ITS_OWN);
+    let branch = harness.store_branch(1);
+    let kept = support::git(&harness.root, &["ls-tree", "--name-only", &branch]);
+    assert!(!kept.contains(support::DROPPED), "{kept}");
+}
+
+#[test]
+fn a_dropped_commit_pushed_to_the_branch_is_seen_in_a_checkout_that_fetches_only_the_default_branch()
+ {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: factory_merges,
+        ..Lane::new(&harness, &gh)
+    };
+    let only_main = "+refs/heads/main:refs/remotes/origin/main";
+    let config = ["config", "--replace-all", "remote.origin.fetch", only_main];
+    support::git(&harness.root, &config);
+    let dropped = support::lands_what_will_be_dropped(&harness);
+    support::git(&harness.root, &["fetch", "-q", "origin"]);
+    let id = add(&harness, "owner");
+    let bad = harness.dir.path().join("bad");
+    let origin = harness.origin.to_str().unwrap();
+    support::git(harness.dir.path(), &["clone", "-q", origin, "bad"]);
+    support::moves_the_branch_back(&harness.origin);
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, id).state, State::Waiting);
+    support::git(&bad, &["fetch", "-q", "origin", &gh.branch]);
+    support::git(&bad, &["merge", "-q", "--no-edit", "FETCH_HEAD"]);
+    let to_the_branch = format!("HEAD:refs/heads/{}", gh.branch);
+    support::git(&bad, &["push", "-q", "origin", &to_the_branch]);
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    for _ in ["the head moved", "its checks passed"] {
+        harness.clock.advance(EVERY);
+        lane.work(Mode::Once);
+    }
+    support::stuck_for(&harness, id, &dropped);
+    assert_eq!(gh.state_of(1), "OPEN");
+}
