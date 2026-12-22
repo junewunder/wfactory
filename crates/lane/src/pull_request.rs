@@ -858,7 +858,7 @@ impl Cx<'_> {
                 fixes += 1;
             }
             let synced = match &refused {
-                Some(refused) => Synced::at(refused.tree_at.clone()),
+                Some(refused) => Synced::at(refused.commit.clone()),
                 None => {
                     let synced: Synced = self.step(
                         PULL_REQUEST_SYNC_STEP,
@@ -935,8 +935,7 @@ impl Cx<'_> {
             let checked = match self.gate_fix(workspace, &candidate, &pull_request.gate)? {
                 Ok(checked) => checked,
                 Err(Gated::Fails(mut found)) => {
-                    if let Some(refused) = &mut refused {
-                        refused.tree_at = candidate.commit().to_owned();
+                    if let Some(refused) = &refused {
                         found = format!("{found}\n\n{}", refused.findings());
                     }
                     findings = Some(found);
@@ -969,7 +968,7 @@ impl Cx<'_> {
                     Reviewed::Pass { .. } => {}
                     Reviewed::Fix { findings: asked } => {
                         let fix = RefusedFix {
-                            tree_at: candidate.commit().to_owned(),
+                            commit: candidate.commit().to_owned(),
                             asked,
                         };
                         findings = Some(fix.findings());
@@ -1666,7 +1665,7 @@ enum Fix {
 }
 
 struct RefusedFix {
-    tree_at: String,
+    commit: String,
     asked: String,
 }
 
