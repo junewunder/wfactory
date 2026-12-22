@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, Jobs, NoRoom};
 use machines::Machine;
-use machines::job::State;
+use machines::job::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
 use store::Store;
 use tracker::UnitId;
@@ -11,6 +11,7 @@ use tracker::UnitId;
 use crate::check::output_tail;
 use crate::clock::Stopwatch;
 use crate::command::{HowItRan, Ran, Run};
+use crate::session::shell_join;
 use crate::tools::{
     Budget, CheckRunner, SESSION_ACTOR, SessionScope, Unanswered, ended_job, past_its_limit,
 };
@@ -201,7 +202,10 @@ pub(crate) fn started_by_session(
     attempt: u32,
     effect: i64,
 ) -> Result<Vec<JobId>, Error> {
-    let prefix = SessionJobTag::of_session(unit, attempt, effect);
+    started_with(sql, &SessionJobTag::of_session(unit, attempt, effect))
+}
+
+fn started_with(sql: &Connection, prefix: &str) -> Result<Vec<JobId>, Error> {
     let tagged: Vec<(i64, String)> = sql
         .prepare("SELECT id, tag FROM job WHERE substr(tag, 1, length(?1)) = ?1 ORDER BY id")?
         .query_map(params![prefix], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -235,6 +239,54 @@ pub(crate) fn kept_by_waits_anywhere(sql: &Connection) -> Result<BTreeSet<JobId>
 struct MayStartLimits {
     #[serde(default)]
     may_start: Vec<crate::start::LimitOf>,
+}
+
+#[derive(serde::Deserialize)]
+struct MayStart {
+    #[serde(default)]
+    may_start: Vec<Run>,
+}
+
+fn run_as_recorded(sql: &Connection, job: &Job) -> Result<Run, Error> {
+    let tag = job.tag.as_deref().and_then(SessionJobTag::parse);
+    let input: Option<String> = match &tag {
+        Some(tag) => sql
+            .query_row(
+                "SELECT input FROM effect WHERE id = ?1 AND kind = 'session'",
+                params![tag.effect],
+                |row| row.get(0),
+            )
+            .optional()?,
+        None => None,
+    };
+    let offered = input
+        .and_then(|input| serde_json::from_str::<MayStart>(&input).ok())
+        .zip(tag)
+        .and_then(|(asked, tag)| asked.may_start.into_iter().nth(tag.offered));
+    Ok(match offered {
+        Some(run) => run.as_started(&job.spec.command),
+        None => Run {
+            name: shell_join(&job.spec.command),
+            command: job.spec.command.clone(),
+            time_limit: job.spec.time_limit.unwrap_or(SignedDuration::MAX),
+            memory_max: job.spec.memory_max,
+            memory_needed: job.spec.memory_needed,
+            slots: job.spec.slots.clone(),
+        },
+    })
+}
+
+fn why_stopped(store: &Store, job: &Job) -> Result<Option<String>, Error> {
+    if !matches!(job.state, State::Stopping | State::Stopped)
+        || jobs::stopped_past_limit(store.sql()?, job.id)?.is_some()
+    {
+        return Ok(None);
+    }
+    Ok(store
+        .transitions(State::NAME, job.id.0)?
+        .into_iter()
+        .find(|transition| transition.event == Event::Stop.to_string())
+        .map(|transition| transition.note))
 }
 
 pub(crate) fn may_start_limits_of(
@@ -315,13 +367,48 @@ impl SessionScope {
             .collect()
     }
 
-    pub fn jobs_started(&self, store: &Store) -> Result<String, Error> {
-        Ok(job_list(&started_by_session(
+    fn started_at_this_attempt(&self, store: &Store) -> Result<Vec<JobId>, Error> {
+        started_with(
             store.sql()?,
-            self.unit.id,
-            self.attempt,
-            self.effect,
-        )?))
+            &SessionJobTag::of_attempt(self.unit.id, self.attempt),
+        )
+    }
+
+    pub fn jobs_of_every_prompt(&self, store: &Store) -> Result<String, Error> {
+        Ok(job_list(&self.started_at_this_attempt(store)?))
+    }
+
+    pub fn how_a_job_of_any_prompt_stands(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        id: JobId,
+        unanswered: &mut Unanswered,
+    ) -> Result<String, Error> {
+        let started = self.started_at_this_attempt(runner.store)?;
+        if !started.contains(&id) {
+            return Err(Error::NotStartedBySession {
+                job: id.0,
+                started: job_list(&started),
+            });
+        }
+        let found = jobs::load_job(runner.store.sql()?, id)?;
+        let run = run_as_recorded(runner.store.sql()?, &found)?;
+        let now = follow_job(
+            runner,
+            &run,
+            id,
+            Budget::start(runner.clock, SignedDuration::ZERO),
+            unanswered,
+        )?;
+        let job = jobs::load_job(runner.store.sql()?, id)?;
+        Ok(match why_stopped(runner.store, &job)? {
+            Some(why) => format!(
+                "the job {} (job {id}) was stopped: {why}. Its output is in {}. If its result is still needed, start it again with `start_job`",
+                run.name,
+                job.spec.output.display()
+            ),
+            None => now.in_taken_unit_words(),
+        })
     }
 
     pub fn start_job(

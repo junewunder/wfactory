@@ -587,19 +587,12 @@ impl Server<'_> {
     fn why_no_waits(&mut self, scope: &SessionScope, named: Option<&Value>) -> String {
         if let Some(job) = named.and_then(job_named) {
             let mut unanswered = std::mem::take(&mut self.unanswered);
-            let now = scope.job(
-                &mut self.runner(),
-                job,
-                SignedDuration::ZERO,
-                &mut unanswered,
-            );
+            let now =
+                scope.how_a_job_of_any_prompt_stands(&mut self.runner(), job, &mut unanswered);
             self.unanswered = unanswered;
             match now {
                 Ok(now) => {
-                    return format!(
-                        "{WAITS_ENDS_NO_OWNERS_SESSION}. Now {}",
-                        now.in_taken_unit_words()
-                    );
+                    return format!("{WAITS_ENDS_NO_OWNERS_SESSION}. Now {now}");
                 }
                 Err(lane::Error::NotStartedBySession { .. }) => {}
                 Err(error) => {
@@ -609,14 +602,12 @@ impl Server<'_> {
                 }
             }
         }
+        let here = format!("for unit {} at attempt {}", scope.unit.id, scope.attempt);
         let not_its_own = named.map_or_else(String::new, |named| {
-            format!(" Job {named} is not one of this unit's.")
+            format!(" Job {named} is not one this session started {here}.")
         });
-        let started = match scope.jobs_started(&self.store) {
-            Ok(started) => format!(
-                "The jobs this session started for unit {}: {started}.",
-                scope.unit.id
-            ),
+        let started = match scope.jobs_of_every_prompt(&self.store) {
+            Ok(started) => format!("The jobs this session started {here}: {started}."),
             Err(error) => format!("The jobs this session started could not be read: {error}"),
         };
         format!("{WAITS_ENDS_NO_OWNERS_SESSION}.{not_its_own} {started}")

@@ -167,8 +167,12 @@ impl SessionJobTag {
         })
     }
 
+    pub fn of_attempt(unit: UnitId, attempt: u32) -> String {
+        format!("t{unit}.a{attempt}.e")
+    }
+
     pub fn of_session(unit: UnitId, attempt: u32, effect: i64) -> String {
-        format!("t{unit}.a{attempt}.e{effect}.j")
+        format!("{}{effect}.j", SessionJobTag::of_attempt(unit, attempt))
     }
 
     pub fn of_offered(unit: UnitId, attempt: u32, effect: i64, offered: usize) -> String {
