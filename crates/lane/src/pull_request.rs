@@ -1772,7 +1772,7 @@ impl Cx<'_> {
         let gh = &self.settings.gh;
         let number = open.number.to_string();
         let closes = closes_line(&fence.repo, fence.issue);
-        let body = if pull_request.body.contains(&closes) {
+        let body = if pull_request.body.trim_end().ends_with(&closes) {
             pull_request.body.clone()
         } else {
             format!("{}\n\n{closes}", pull_request.body)

@@ -1,0 +1,250 @@
+use std::path::Path;
+
+use wf::{Reviewed, RunCheck, Verdict, fence_around};
+
+pub const HEADING: &str = "## What the harness observed";
+pub const FROM: &str = "The harness wrote this section from what it ran and read itself, up to the opening of this pull request. It covers no commit pushed after that.";
+const MOST_CHARS: usize = 8_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Judgement {
+    Pass,
+    Fail,
+    NoVerdict,
+}
+
+impl Judgement {
+    fn in_words(self) -> &'static str {
+        match self {
+            Judgement::Pass => "passed",
+            Judgement::Fail => "failed",
+            Judgement::NoVerdict => "no verdict",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observation {
+    pub name: String,
+    pub commit: String,
+    pub judgement: Judgement,
+    pub detail: String,
+}
+
+impl Observation {
+    fn to_markdown(&self) -> String {
+        let line = format!(
+            "**{}** on `{}`: {}",
+            self.name,
+            self.commit,
+            self.judgement.in_words()
+        );
+        if self.detail.trim().is_empty() {
+            return line;
+        }
+        let shown = start_of(self.detail.trim(), MOST_CHARS);
+        let fence = fence_around(&shown);
+        format!("{line}\n\n{fence}text\n{shown}\n{fence}")
+    }
+}
+
+fn start_of(text: &str, most: usize) -> String {
+    let count = text.chars().count();
+    if count <= most {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(most).collect();
+    format!("{kept}…\n({} more characters left out)", count - most)
+}
+
+#[derive(Debug, Clone)]
+pub struct Observed {
+    command: String,
+    hidden: Vec<(String, &'static str)>,
+    gate_passed: Option<String>,
+    rounds: Vec<Vec<Observation>>,
+}
+
+impl Observed {
+    pub fn begin(gate: &RunCheck, tree: &Path) -> Observed {
+        Observed::hiding(gate, tree, std::env::home_dir().as_deref())
+    }
+
+    fn hiding(gate: &RunCheck, tree: &Path, home: Option<&Path>) -> Observed {
+        let hidden = [(Some(tree), "."), (home, "~")]
+            .into_iter()
+            .filter_map(|(path, shown)| Some((path?.to_string_lossy().into_owned(), shown)))
+            .filter(|(path, _)| path.len() > 1)
+            .collect();
+        Observed {
+            command: gate.command.join(" "),
+            hidden,
+            gate_passed: None,
+            rounds: Vec::new(),
+        }
+    }
+
+    pub fn begin_round(&mut self) {
+        self.rounds.push(Vec::new());
+    }
+
+    pub fn note(&mut self, observation: Observation) {
+        let detail = self
+            .hidden
+            .iter()
+            .fold(observation.detail, |detail, (path, shown)| {
+                detail.replace(path, shown)
+            });
+        let observation = Observation {
+            detail,
+            ..observation
+        };
+        match self.rounds.last_mut() {
+            Some(round) => round.push(observation),
+            None => self.rounds.push(vec![observation]),
+        }
+    }
+
+    pub fn gate(&mut self, commit: &str, verdict: &Verdict) {
+        let (judgement, detail) = match verdict {
+            Verdict::Pass(checked) => (
+                Judgement::Pass,
+                checked
+                    .red_at_base()
+                    .iter()
+                    .map(wf::RedAtBase::describe)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            Verdict::Fail(findings) => (
+                Judgement::Fail,
+                format!("{}\n{}", findings.why, findings.output_tail),
+            ),
+            Verdict::NoVerdict { why, .. } => (Judgement::NoVerdict, why.clone()),
+        };
+        if let Verdict::Pass(checked) = verdict {
+            let command = &self.command;
+            self.gate_passed = Some(if checked.red_at_base().is_empty() {
+                format!("`{command}` passed on `{commit}`.")
+            } else {
+                format!(
+                    "`{command}` fails on `{commit}`. The gate passed that commit because the base fails too, as the last round says."
+                )
+            });
+        }
+        self.note(Observation {
+            name: format!("The gate, `{}`,", self.command),
+            commit: commit.to_owned(),
+            judgement,
+            detail,
+        });
+    }
+
+    pub fn review(&mut self, commit: &str, reviewed: &Reviewed) {
+        let (judgement, detail) = match reviewed {
+            Reviewed::Pass { report } => (Judgement::Pass, report),
+            Reviewed::Fix { findings } => (Judgement::Fail, findings),
+            Reviewed::NoVerdict { why } => (Judgement::NoVerdict, why),
+        };
+        self.note(Observation {
+            name: String::from("The review"),
+            commit: commit.to_owned(),
+            judgement,
+            detail: detail.clone(),
+        });
+    }
+
+    pub fn below(&self, said: &str) -> String {
+        let gate = self
+            .gate_passed
+            .clone()
+            .unwrap_or_else(|| format!("`{}` has passed on no commit.", self.command));
+        let mut parts = vec![said.to_owned(), HEADING.to_owned(), gate, FROM.to_owned()];
+        for (index, round) in self.rounds.iter().enumerate() {
+            parts.push(format!("### Round {}", index + 1));
+            parts.extend(round.iter().map(Observation::to_markdown));
+        }
+        parts.join("\n\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wf::Findings;
+
+    use super::*;
+
+    fn observed() -> Observed {
+        Observed::hiding(
+            &crate::check(),
+            Path::new("/made/up/tree"),
+            Some(Path::new("/made/up")),
+        )
+    }
+
+    #[test]
+    fn an_observation_with_no_verdict_is_printed_as_no_verdict() {
+        let mut observed = observed();
+        observed.begin_round();
+        observed.gate(
+            "c1",
+            &Verdict::NoVerdict {
+                check: String::from("xtask_check"),
+                why: String::from("could not run: exit 75"),
+            },
+        );
+        observed.review(
+            "c1",
+            &Reviewed::NoVerdict {
+                why: String::from("the reviewer fell silent"),
+            },
+        );
+        let body = observed.below("I did it.");
+        for line in [
+            "`cargo xtask check` has passed on no commit.",
+            "**The gate, `cargo xtask check`,** on `c1`: no verdict\n\n```text\ncould not run: exit 75\n```",
+            "**The review** on `c1`: no verdict\n\n```text\nthe reviewer fell silent\n```",
+        ] {
+            assert!(body.contains(line), "{line} is missing from:\n{body}");
+        }
+        assert!(!body.contains(": passed"), "{body}");
+    }
+
+    #[test]
+    fn a_gate_failure_shows_its_reason_and_the_end_of_its_output_without_the_machines_paths() {
+        let mut observed = observed();
+        observed.begin_round();
+        observed.gate(
+            "c1",
+            &Verdict::Fail(Findings {
+                check: String::from("xtask_check"),
+                exit: Some(1),
+                why: String::from("exit 1"),
+                output_tail: String::from(
+                    "at /made/up/tree/src/lib.rs\nin /made/up/.cargo\nError: no\n",
+                ),
+            }),
+        );
+        let body = observed.below("I did it.");
+        assert!(
+            body.ends_with(
+                "`c1`: failed\n\n```text\nexit 1\nat ./src/lib.rs\nin ~/.cargo\nError: no\n```"
+            ),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn a_long_detail_says_how_much_of_it_was_left_out() {
+        let mut observed = observed();
+        observed.review(
+            "c1",
+            &Reviewed::Fix {
+                findings: "é".repeat(MOST_CHARS + 5),
+            },
+        );
+        let body = observed.below("I did it.");
+        assert!(body.contains("(5 more characters left out)"), "{body}");
+        assert_eq!(body.matches('é').count(), MOST_CHARS);
+    }
+}

@@ -1,6 +1,7 @@
 mod intake;
 mod lists;
 mod lock;
+mod observed;
 mod passing_faults;
 mod providers;
 mod red_base;
@@ -17,6 +18,7 @@ use wf::{
 };
 
 use crate::intake::{Assignment, RAW_FIELDS};
+use crate::observed::Observed;
 use crate::providers::{Attempt, CodexShare};
 use crate::red_base::RedBase;
 
@@ -201,6 +203,7 @@ fn review(at: &IssueRef, issue: &Gathered) -> ReviewAsk {
 fn pull_request(
     title: String,
     report: String,
+    observed: &Observed,
     issue: &Gathered,
     repo: &str,
     red_base: &RedBase,
@@ -212,7 +215,7 @@ fn pull_request(
     };
     Ok(PullRequest {
         title,
-        body: report,
+        body: observed.below(&report),
         merges: Merges::StackLander,
         method: MergeMethod::Merge,
         fix: ask(
@@ -331,6 +334,7 @@ fn maintain_with(
         Some(_) => started_before(cx.attempt()),
         None => String::new(),
     };
+    let mut observed = Observed::begin(&gate(red_base), &workspace.path);
     for _ in 0..3 {
         let mut ask = Ask {
             worker: attempt.writer(),
@@ -359,7 +363,10 @@ fn maintain_with(
             }
             Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
         };
-        let checked = match cx.check(&workspace, &candidate, &[Check::Run(gate(red_base))])? {
+        let verdict = cx.check(&workspace, &candidate, &[Check::Run(gate(red_base))])?;
+        observed.begin_round();
+        observed.gate(candidate.commit(), &verdict);
+        let checked = match verdict {
             Verdict::Pass(checked) => checked,
             Verdict::Fail(findings) => {
                 feedback = format!(
@@ -374,7 +381,9 @@ fn maintain_with(
             worker: attempt.next_reviewer(cx, &workspace)?,
             ..review(&at, &issue)
         };
-        match cx.review(&workspace, &candidate, &reviewer)? {
+        let reviewed = cx.review(&workspace, &candidate, &reviewer)?;
+        observed.review(candidate.commit(), &reviewed);
+        match reviewed {
             Reviewed::Pass { .. } => {}
             Reviewed::Fix { findings } => {
                 feedback = format!("Address these review findings and rerun the gate:\n{findings}");
@@ -385,6 +394,7 @@ fn maintain_with(
         let mut pr = pull_request(
             unit.title.clone(),
             attempt.body(report),
+            &observed,
             &issue,
             &at.repo,
             red_base,
@@ -575,6 +585,7 @@ mod tests {
             pull_request(
                 "change".into(),
                 "report".into(),
+                &Observed::begin(&check(), Path::new("/made/up/tree")),
                 &issue,
                 &at.repo,
                 red_base,
