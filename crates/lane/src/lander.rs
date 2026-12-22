@@ -5,6 +5,7 @@ use crate::check::{Check, Checked};
 use crate::git::Git;
 use crate::land::{Landed, Refusal};
 use crate::lander_of::LanderOf;
+use crate::preview::{Fate, fate_of_end, fate_reached};
 use crate::review::Reviewed;
 use crate::scope::{SHARED_SCOPE, Scopes};
 use crate::session::{Candidate, SaidRecord};
@@ -38,7 +39,7 @@ impl Entry {
         Candidate::of(self.commit.clone())
     }
 
-    fn of(taken: Taken, scopes: Option<&Scopes>) -> Result<Entry, Error> {
+    pub(crate) fn of(taken: Taken, scopes: Option<&Scopes>) -> Result<Entry, Error> {
         let candidate = taken.candidate;
         let corrupt = |column: &'static str, value: String| Error::CorruptCandidate {
             candidate: candidate.id.0,
@@ -85,6 +86,34 @@ pub type Lander = fn(&mut Desk<'_, '_>, &[Entry]) -> Vec<Landing>;
 pub struct Desk<'s, 'a> {
     setup: &'s mut Setup<'a>,
     lander: &'s LanderOf,
+    preview: Option<Previewing>,
+}
+
+#[derive(Default)]
+struct Previewing {
+    fate: Option<Fate>,
+}
+
+impl Previewing {
+    fn saw(&mut self, fate: Fate) {
+        if !self.fate.as_ref().is_some_and(Fate::is_settled) {
+            self.fate = Some(fate);
+        }
+    }
+}
+
+impl<'s, 'a> Desk<'s, 'a> {
+    pub(crate) fn previewing(setup: &'s mut Setup<'a>, lander: &'s LanderOf) -> Desk<'s, 'a> {
+        Desk {
+            setup,
+            lander,
+            preview: Some(Previewing::default()),
+        }
+    }
+
+    pub(crate) fn into_fate(self) -> Option<Fate> {
+        self.preview.and_then(|preview| preview.fate)
+    }
 }
 
 impl Desk<'_, '_> {
@@ -101,8 +130,15 @@ impl Desk<'_, '_> {
             scope = entry.scope
         );
         let _entered = span.enter();
-        let mut cx = Cx::landing(self.setup, entry, self.lander);
+        let mut cx = match self.preview {
+            None => Cx::landing(self.setup, entry, self.lander),
+            Some(_) => Cx::previewing_a_landing(self.setup, entry, self.lander),
+        };
         let ended = work(&mut cx);
+        if let Some(preview) = &mut self.preview {
+            let stopped = ended.as_ref().err();
+            preview.saw(fate_reached(&cx, stopped).unwrap_or_else(|| fate_of_end(stopped)));
+        }
         match (cx.handed_back.take(), cx.sessions_used_up) {
             (Some(back), _) => Err(back.stop()),
             (None, Some(used_up)) => Err(Stop::SessionsUsedUp(used_up)),
@@ -377,7 +413,11 @@ fn land_batch(
             }
         };
         let landings = lander(
-            &mut Desk { setup, lander: of },
+            &mut Desk {
+                setup,
+                lander: of,
+                preview: None,
+            },
             std::slice::from_ref(&entry),
         );
         for landing in landings.into_iter().take(1) {
@@ -545,7 +585,7 @@ fn settle_after_stopping(
     settled
 }
 
-fn unserved_in_landing(
+pub(crate) fn unserved_in_landing(
     conn: &rusqlite::Connection,
     unit: UnitId,
     attempt: u32,

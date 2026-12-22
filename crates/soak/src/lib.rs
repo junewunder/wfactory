@@ -1,6 +1,10 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod fault;
+mod injector;
 mod landed;
+mod plan;
+mod random;
 mod report;
 mod rig;
 mod solutions;
@@ -11,23 +15,26 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use clap::Parser;
 use clap::builder::PossibleValuesParser;
 use jiff::SignedDuration;
 
 pub use landed::{Remote, unchecked_landings};
+pub use plan::Plan;
 pub use report::{Ended, Report};
 pub use rig::scripted_worker;
 pub use solutions::functions;
 
+use fault::{FAULTS, Fault};
+use injector::Injector;
 use rig::Rig;
 
 #[derive(Debug, Parser)]
 #[command(
     bin_name = "cargo xtask soak",
     about = "Run the toy factory with scripted workers for a bounded time and report what became of every unit",
-    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Lists every unit by title then id with its state, its attempts and, when it is not done, the reason status gives. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Exits non-zero when a unit is neither done nor explained, or when there is such a breach."
+    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Lists every unit by title then id with its state, its attempts and, when it is not done, the reason status gives. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. With --faults, prints the fault plan first and each fault as it is injected and undone. Ends with the command that runs the same plan again. Exits non-zero when a unit is neither done nor explained, or when there is such a breach."
 )]
 pub struct Options {
     #[arg(
@@ -56,6 +63,20 @@ pub struct Options {
     pub held: Vec<String>,
     #[arg(
         long,
+        default_value_t = 0,
+        help = "Draw the fault plan from this number: the same seed, faults and units give the same plan"
+    )]
+    pub seed: u64,
+    #[arg(
+        long,
+        value_name = "NAME,NAME",
+        value_delimiter = ',',
+        value_parser = PossibleValuesParser::new(fault::names()),
+        help = "Inject these faults, one at a time, each once a unit the seed picks has a step open; name one twice to inject it twice"
+    )]
+    pub faults: Vec<String>,
+    #[arg(
+        long,
         help = "Seed the toy in this directory and leave it there, instead of in a temporary one removed at the end"
     )]
     pub dir: Option<PathBuf>,
@@ -69,6 +90,42 @@ impl Options {
                 self.functions.is_empty() || self.functions.iter().any(|chosen| chosen == name)
             })
             .collect()
+    }
+
+    pub fn plan(&self) -> anyhow::Result<Plan> {
+        let faults: Vec<&'static Fault> = self
+            .faults
+            .iter()
+            .filter_map(|named| FAULTS.iter().find(|fault| fault.name == named))
+            .collect();
+        let not_held: Vec<i64> = (1..)
+            .zip(self.chosen())
+            .filter(|(_, function)| !self.held.iter().any(|held| held == function))
+            .map(|(unit, _)| unit)
+            .collect();
+        ensure!(
+            faults.is_empty() || !not_held.is_empty(),
+            "--faults has no unit to strike, as --hold holds the worker of every one: hold fewer, or add --function"
+        );
+        Plan::draw(self.seed, &faults, &not_held)
+    }
+
+    pub fn rerun(&self) -> anyhow::Result<String> {
+        let length = format!("{:#}", SignedDuration::try_from(self.bound)?).replace(' ', "");
+        let mut command = format!(
+            "cargo xtask soak --for {length} --lanes {} --seed {}",
+            self.lanes, self.seed
+        );
+        for function in &self.functions {
+            command.push_str(&format!(" --function {function}"));
+        }
+        for held in &self.held {
+            command.push_str(&format!(" --hold {held}"));
+        }
+        if !self.faults.is_empty() {
+            command.push_str(&format!(" --faults {}", self.faults.join(",")));
+        }
+        Ok(command)
     }
 }
 
@@ -108,17 +165,29 @@ pub fn run(
             "--hold {held} holds no worker, as no unit is filed for {held}: add --function {held}"
         );
     }
+    let plan = options.plan()?;
+    let rerun = options.rerun()?;
+    write!(out, "{plan}")?;
     let report = match &options.dir {
         Some(dir) => {
             std::fs::create_dir_all(dir)?;
-            soak(programs, options, &chosen, &dir.canonicalize()?, clock)?
+            soak(
+                programs,
+                options,
+                &chosen,
+                &plan,
+                &dir.canonicalize()?,
+                clock,
+                out,
+            )?
         }
         None => {
             let dir = tempfile::tempdir()?;
-            soak(programs, options, &chosen, dir.path(), clock)?
+            soak(programs, options, &chosen, &plan, dir.path(), clock, out)?
         }
     };
     write!(out, "{report}")?;
+    writeln!(out, "run this plan again: {rerun}")?;
     Ok(if report.holds() {
         ExitCode::SUCCESS
     } else {
@@ -130,12 +199,25 @@ fn soak(
     programs: &Programs,
     options: &Options,
     chosen: &[&str],
+    plan: &Plan,
     dir: &Path,
     clock: &dyn Fn() -> Instant,
+    out: &mut dyn Write,
 ) -> anyhow::Result<Report> {
     let rig = Rig::seed(programs, dir, chosen, &options.held, clock)?;
+    let function_of = |unit| {
+        (1..)
+            .zip(chosen)
+            .find_map(|(id, function)| (id == unit).then_some(*function))
+    };
+    let mut injector = Injector::new(plan, dir, function_of, rig.read_store()?)?;
     rig.up(options.lanes)?;
-    let ended = rig.until_drained(options.bound)?;
+    let ended = rig.until_drained(options.bound, |now| injector.look(now, out));
+    let undone = injector
+        .end(out)
+        .context("the last faults could not be ended");
+    let ended = ended?;
+    undone?;
     rig.down()?;
     rig.report(ended)
 }
@@ -160,6 +242,73 @@ mod tests {
         for args in [["--for", "0s"], ["--for", "-5s"], ["--function", "made_up"]] {
             assert!(parsed(&args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn the_rerun_command_parses_back_to_the_same_run_and_plan() {
+        for args in [
+            vec![],
+            vec![
+                "--for",
+                "90s",
+                "--seed",
+                "18446744073709551615",
+                "--faults",
+                "stalled-worker",
+            ],
+            vec![
+                "--for",
+                "1500ms",
+                "--lanes",
+                "2",
+                "--function",
+                "clamp",
+                "--function",
+                "roman",
+                "--function",
+                "chunks",
+                "--hold",
+                "clamp",
+                "--seed",
+                "9",
+                "--faults",
+                "stalled-worker,stalled-worker",
+                "--dir",
+                "/tmp/left-out",
+            ],
+        ] {
+            let options = parsed(&args).unwrap();
+            let command = options.rerun().unwrap();
+            let again = command.strip_prefix("cargo xtask ").unwrap();
+            let mut again = Options::try_parse_from(again.split(' ')).unwrap();
+            assert_eq!(
+                again.plan().unwrap().to_string(),
+                options.plan().unwrap().to_string()
+            );
+            again.dir.clone_from(&options.dir);
+            assert_eq!(format!("{again:?}"), format!("{options:?}"), "{command}");
+        }
+    }
+
+    #[test]
+    fn faults_spare_the_held_units_and_are_refused_when_every_unit_is_held() {
+        let two = [
+            "--function",
+            "clamp",
+            "--function",
+            "roman",
+            "--hold",
+            "clamp",
+        ];
+        for seed in 0..20 {
+            let seed = seed.to_string();
+            let args = [&two[..], &["--faults", "stalled-worker", "--seed", &seed]].concat();
+            let plan = parsed(&args).unwrap().plan().unwrap();
+            assert_eq!(plan.faults[0].trigger.unit, 2);
+        }
+        let all = [&two[..], &["--hold", "roman", "--faults", "stalled-worker"]].concat();
+        let refused = parsed(&all).unwrap().plan().unwrap_err().to_string();
+        assert!(refused.contains("no unit to strike"), "{refused}");
     }
 
     #[test]

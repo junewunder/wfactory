@@ -11,7 +11,7 @@ pub struct Usage {
     pub output_tokens: Option<u64>,
 }
 
-fn sum_of_known(left: Option<u64>, right: Option<u64>) -> Option<u64> {
+pub(crate) fn sum_of_known(left: Option<u64>, right: Option<u64>) -> Option<u64> {
     match (left, right) {
         (Some(left), Some(right)) => Some(left.saturating_add(right)),
         (known, None) | (None, known) => known,
@@ -32,11 +32,17 @@ impl AddAssign for Usage {
 impl Usage {
     pub(crate) fn in_words(&self, tokens: Option<u64>) -> String {
         match tokens {
-            Some(tokens) if self.usage_unknown > 0 => format!("at least {}", grouped(tokens)),
-            Some(tokens) => grouped(tokens),
             None if self.sessions == 0 => String::from("0"),
-            None => String::from("unknown"),
+            tokens => tokens_in_words(tokens, self.usage_unknown),
         }
+    }
+}
+
+pub(crate) fn tokens_in_words(tokens: Option<u64>, usage_unknown: u64) -> String {
+    match tokens {
+        Some(tokens) if usage_unknown > 0 => format!("at least {}", grouped(tokens)),
+        Some(tokens) => grouped(tokens),
+        None => String::from("unknown"),
     }
 }
 

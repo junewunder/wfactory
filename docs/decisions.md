@@ -26,7 +26,15 @@ Chosen by the owner. A factory is a small Rust program that names its kinds of u
 
 ### A fault record names a test function, and a promise has a short name in code
 
-A record that named only a file would stay green after its test was renamed or deleted, and the ledger would go on calling the fault shown. An ignored test is refused for the same reason: the gate never runs it. The promises are prose that gets reworded, so records use short names, each tied to the opening words of its promise in `docs/harness.md`. A promise added there without a name fails the gate, or it would be missing from the ledger and not read as never exercised. Nobody can check yet that a named rig fault exists; the rig has to bring that check.
+A record that named only a file would stay green after its test was renamed or deleted, and the ledger would go on calling the fault shown. An ignored test is refused for the same reason: the gate never runs it. The promises are prose that gets reworded, so records use short names, each tied to the opening words of its promise in `docs/harness.md`. A promise added there without a name fails the gate, or it would be missing from the ledger and not read as never exercised. The soak crate's tests hold the rig's faults and the records to each other, so xtask does not have to build the rig.
+
+### A soak's fault plan is drawn from the seed alone, by a generator kept here
+
+The plan is what a rerun can repeat, so it must not change with a dependency: a crate may give other numbers for a seed after an update, and a command printed last month would then draw another plan. SplitMix64 is a few lines and its numbers are published. A trigger is a unit and a journaled step it has open, never a time, because the kernel orders the processes and a time would strike elsewhere on each run.
+
+### A soak's faults keep the plan's order, one at a time
+
+Otherwise a rerun could inject them in another order. The units they strike rise along the plan, since lanes take units about in that order and a fault waiting on a late unit would let the earlier ones pass. A fault can still miss its moment, and the run then says it was never injected. A scripted worker waits until the rig has looked at the store twice since the worker started: without that, a worker that takes milliseconds could finish between two looks.
 
 ### A soak proves a landing from its own attempt's checks after the last rebase
 
@@ -60,7 +68,7 @@ SQLite's own busy handler backs off to sleeping 100 ms between tries, so when ma
 
 ### An attempt the store ended is not counted
 
-A release whose error is the store's lock (busy or locked) says nothing about the work, so, like a hand-back for another build's journal, it does not count toward a unit's attempts. A full disk or a missing file still counts, so a fault that lasts makes the unit stuck rather than loop.
+A release whose error is the store's lock (busy or locked) says nothing about the work, so, like a hand-back for another build's journal, it does not count toward a unit's attempts. A full disk or a missing file still counts, so a fault that lasts makes the unit stuck rather than loop. A unit requeued with its attempts used up has none to spare, so an attempt that is not counted returns it to the queue whatever the earlier count. Otherwise a second short outage would undo a requeue made because of the first.
 
 ### A unit's sessions have a ceiling of their own
 
@@ -73,6 +81,10 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 ### An experiment is a tracked file, not a row in the store
 
 What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber. A gap in the ids is refused because a deleted experiment looks like one nobody tried; one given up is closed as abandoned instead.
+
+### An experiment that found nothing closes like any other
+
+A negative or abandoned experiment teaches as much as one that worked, and is the one most likely to be run again by someone who never heard of it. So all four outcomes ask for the same words and end the same way, with no exit status or log line that marks one as a failure. What stays uncertain and what comes next are asked for even when the answer is nothing, because a blank cannot be told from a question nobody considered.
 
 ### A trial record stays in the state directory
 
@@ -322,6 +334,14 @@ Since steps named the binary that began them and lanes began keeping builds, "bu
 
 Whether a unit in flight is handed back depends on what the new build's program asks at each step, so only running it can tell, and a second copy of the rule would drift. So `up` runs each claimed or waiting unit's program through the steps a lane replays, on a copy of the state, with an OS that starts nothing, and stops at the first step that would do work; code between steps that would change a tree, the cache or the branch ends it there. An owner's session keeps its own build, so its units are left out. A hand-back loses a session's work, so `up` moves nothing while one would happen unless told `--hand-back`.
 
+### `up --when-quiet` takes a length, and a unit waiting for the owner blocks it
+
+Chosen by the overseer on 2026-12-22, acting for the owner, who has not ruled on it. Lanes may never all be quiet at once, so the wait needs a limit, and naming it each time leaves wf no limit to pick. A unit that waits for the owner's answer may outlast any limit, but moving past it would lose its session's work without `--hand-back`, so it is waited for and named. An `up` typed after `down` takes the down back, but one typed before a stop and still waiting was never meant to, so a run that stops during the wait stays stopped.
+
+### A landing that a move puts back is listed, and blocks only when it loses work or gets stuck
+
+`up` replays a landing through the factory's lander, as it does a unit's program. Put back, the landing runs its checks again, which costs time but no work of a session or review, so waiting for it would hold the lanes for little. A factory's own lander may run a session or a review, and then the move would lose that work as a hand-back does. A landing that diverges is put back counted, and at its last put-back it goes stuck and needs the owner, so that one blocks too.
+
 ### `up` refuses to change an open run's settings unless told which
 
 Settings come from the shell that runs `up`, so one that lacks them would change the run without anyone meaning to, and units in flight would diverge. Keeping the old value in silence would hide a change someone did mean. So `up` refuses and names each, and `--change-setting` takes names, so agreeing to one change agrees to no other. A variable the run never had cannot be lost by the wrong shell, so it needs no name; it is still previewed, because it can make a unit diverge too.
@@ -359,6 +379,10 @@ Closing a proposal is the owner's no, so a search of open issues alone would ask
 ### A reading is graded against everything its reader was given
 
 A trial graded readings against the issue's text alone, and marked readers wrong for knowing the ground rules and the state of a blocker. A choice in a body the factory wrote is still the owner's to make, and a later comment can replace an earlier one. So a grader's reference holds everything in the assignment but GitHub's internal ids, with whose words each text is and when each comment was written, plus the rules and the task, each labelled with its source and quoted so that issue text cannot pass for a label. A reader answers in JSON, because code can then name a missing part, where a grader would have to guess whether prose left it out.
+
+### A trial's git is limited by its environment, not its repository's settings
+
+A worker in a trial can clone or start another repository, where settings of the first do not hold. A limit in the environment reaches every git its lane and its jobs start, so wf passes git's own list of allowed transports through to jobs when a factory runs under one. It holds against a mistake, not against a worker that sets out to get around it: the sign-in it needs for its model stays in its home directory, and the network stays open.
 
 ### Lanes share the search for issues and check each claim afresh
 
@@ -427,6 +451,10 @@ A sign-in that had ended made 60 units stuck in 82 seconds. The same refusal can
 ### A refused gh job hands the attempt back
 
 A step that runs gh as a job can post a comment. Repeating it inside the step would give one journal entry two jobs, so a refusal hands the attempt back and the next attempt waits before it starts the job. A gather can return any error the factory can print. To keep that freedom, wf keeps the refusals its own calls returned on that thread during the gather and passes one up only if the error includes it. A file about rate limits can still fail to read for a real reason.
+
+### A change to what judges the work is told, not refused
+
+The gate runs in the candidate's own tree, so work can pass a gate it weakened. The files that hold the gate change for good reasons too often to refuse. So the reviewer and the pull request are told and decide. The list starts where the branch meets the one it lands on: an attempt commits each round, and a comparison with the last commit would lose what an earlier round changed. The list is journaled as a value and then gathered as a file, because the pull request shows every round and the file holds only the last. The cost: a fix made after the pull request opened is not on the list, which names the commit it covers.
 
 ### The overseer sits outside the factories it watches
 

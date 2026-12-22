@@ -142,6 +142,7 @@ struct LandingWalk {
     unit: UnitId,
     attempt: u32,
     candidate: Option<CandidateId>,
+    previewing: bool,
 }
 
 impl LandingWalk {
@@ -151,16 +152,18 @@ impl LandingWalk {
 
     fn on(&mut self, event: Event) -> Result<(), Error> {
         let to = machines::step(self.state, event).map_err(Error::LandingIllegal)?;
-        tracing::info!(
-            name: "landing.moved",
-            unit = self.unit.0,
-            attempt = self.attempt,
-            candidate = self.candidate.map(|candidate| candidate.0),
-            from = %self.state,
-            event = %event,
-            to = %to,
-            "landing.moved"
-        );
+        if !self.previewing {
+            tracing::info!(
+                name: "landing.moved",
+                unit = self.unit.0,
+                attempt = self.attempt,
+                candidate = self.candidate.map(|candidate| candidate.0),
+                from = %self.state,
+                event = %event,
+                to = %to,
+                "landing.moved"
+            );
+        }
         self.state = to;
         Ok(())
     }
@@ -219,6 +222,9 @@ impl Cx<'_> {
             self.give_back_the_branch(turn);
         }
         let ended = walked?;
+        if self.previewing {
+            return Ok(ended);
+        }
         let (commit, refusal) = match &ended {
             Ok(landed) => (Some(landed.commit.as_str()), None),
             Err(refusal) => (None, Some(refusal.name())),
@@ -252,6 +258,7 @@ impl Cx<'_> {
                 crate::Fence::Candidate(candidate) => Some(candidate),
                 crate::Fence::Claim => None,
             },
+            previewing: self.previewing,
         };
         loop {
             let (event, ended) =
@@ -297,6 +304,9 @@ impl Cx<'_> {
     }
 
     fn wait_for_the_branch(&mut self, turn: &mut Option<TurnId>) -> Result<(), Stop> {
+        if self.previewing {
+            return Ok(());
+        }
         let (Some(lander), crate::Fence::Candidate(candidate)) = (self.lander.clone(), self.fence)
         else {
             return Ok(());
@@ -395,7 +405,7 @@ impl Cx<'_> {
         let nothing_left_to_check =
             rounds.checks_passed_at.is_some() || nothing_to_check_in_a_scope;
         let event = after_rebase(touched, nothing_left_to_check);
-        if event == Event::RebasedAroundWhatItsChecksRead {
+        if event == Event::RebasedAroundWhatItsChecksRead && !self.previewing {
             tracing::info!(
                 name: "land.checks_kept",
                 unit = self.unit.id.0,

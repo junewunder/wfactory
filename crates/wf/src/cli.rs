@@ -216,7 +216,7 @@ pub struct UpArgs {
     pub grace: Option<SignedDuration>,
     #[arg(
         long,
-        help = "Change nothing: list the settings that would change, then each unit in flight and what this wf build does with it once the lanes move onto it, whether it carries on, keeps its session, or is handed back to start over"
+        help = "Change nothing: list the settings that would change, then each unit in flight, landings included, and what this wf build does with it once the lanes and landers move onto it, whether it carries on, keeps its session, or is handed back to start over"
     )]
     pub dry_run: bool,
     #[arg(
@@ -225,6 +225,14 @@ pub struct UpArgs {
         help = "Go on even when this wf build or a changed setting hands units in flight back to start over or makes them diverge and go stuck, losing their sessions' work; without it, up stops and lists them"
     )]
     pub hand_back: bool,
+    #[arg(
+        long,
+        value_name = "LENGTH",
+        value_parser = crate::up::parse_when_quiet,
+        conflicts_with_all = ["dry_run", "hand_back"],
+        help = "Wait up to this long, such as 2h, until this wf build and any changed setting hand no unit in flight back and make none diverge, then move the lanes onto it; when the time or --until runs out first, up moves nothing and lists the units still in the way. A run that stops claiming during the wait, at its stop time or by down, stays stopped, and up moves nothing. A unit that waits for your answer is waited for too"
+    )]
+    pub when_quiet: Option<SignedDuration>,
     #[arg(
         long,
         value_name = "NAME",
@@ -1359,6 +1367,28 @@ mod tests {
         assert!(
             FactoryCli::try_parse_from(["toy", "lane", "--name", "n", "--only", "all"]).is_err()
         );
+    }
+
+    #[test]
+    fn up_waits_for_quiet_only_with_a_length_and_never_beside_dry_run_or_hand_back() {
+        use clap::Parser;
+
+        use super::{FactoryCli, FactoryCommand};
+        let parsed = |words: &[&str]| {
+            FactoryCli::try_parse_from(["toy", "up", "--when-quiet"].iter().chain(words))
+        };
+        let FactoryCommand::Up(up) = parsed(&["2h"]).unwrap().command else {
+            panic!("up parses as up");
+        };
+        assert_eq!(up.when_quiet, Some(SignedDuration::from_hours(2)));
+        for refused in [
+            &[][..],
+            &["0s"],
+            &["2h", "--dry-run"],
+            &["2h", "--hand-back"],
+        ] {
+            assert!(parsed(refused).is_err(), "{refused:?}");
+        }
     }
 
     #[test]

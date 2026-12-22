@@ -6,7 +6,8 @@ use anyhow::Context;
 use jiff::civil::{DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use lane::{Fate, Keeper, Kept, Preview};
+use lane::{Fate, Keeper, Kept, Preview, PutBack};
+use machines::unit::State;
 use os::{Installed, JobName, Lingering, Os, Service};
 use serde::Serialize;
 use store::Store;
@@ -108,6 +109,15 @@ pub fn parse_grace(text: &str) -> Result<SignedDuration, String> {
         Ok(grace) if grace >= SignedDuration::ZERO => Ok(grace),
         _ => Err(format!(
             "{text:?} is not a grace period: give a length such as 20m, or 0s for none"
+        )),
+    }
+}
+
+pub fn parse_when_quiet(text: &str) -> Result<SignedDuration, String> {
+    match SignedDuration::from_str(text) {
+        Ok(limit) if limit > SignedDuration::ZERO => Ok(limit),
+        _ => Err(format!(
+            "{text:?} is not a time to wait: give how long up may wait for a quiet moment, such as 2h"
         )),
     }
 }
@@ -429,21 +439,21 @@ impl InFlight {
     pub fn hands_back(&self) -> usize {
         self.units
             .iter()
-            .filter(|unit| unit.fate.hands_back())
+            .filter(|unit| unit.holds_up_a_move() && unit.fate.hands_back())
             .count()
     }
 
     pub fn diverges(&self) -> usize {
         self.units
             .iter()
-            .filter(|unit| unit.fate.diverges())
+            .filter(|unit| unit.holds_up_a_move() && unit.fate.diverges())
             .count()
     }
 
     pub fn holds_up(&self) -> usize {
         self.units
             .iter()
-            .filter(|unit| unit.fate.holds_up_a_move())
+            .filter(|unit| unit.holds_up_a_move())
             .count()
     }
 
@@ -474,19 +484,87 @@ impl InFlight {
     }
 }
 
+pub const LOOKS_FOR_QUIET_EVERY: SignedDuration = SignedDuration::from_secs(30);
+
+pub fn when_quiet(
+    (mut seen, mut looked_at): (InFlight, Timestamp),
+    look: &dyn Fn() -> anyhow::Result<InFlight>,
+    give_up_at: Timestamp,
+    clock: &dyn lane::Clock,
+) -> anyhow::Result<(InFlight, tracker::Waited)> {
+    let mut waited = tracker::Waited::default();
+    let mut said = String::new();
+    loop {
+        waited.saw(seen.run.as_ref(), looked_at);
+        let now = clock.now();
+        let left = give_up_at.duration_since(now);
+        if waited.stopped(seen.run.as_ref(), now).is_some()
+            || seen.holds_up() == 0
+            || left <= SignedDuration::ZERO
+        {
+            return Ok((seen, waited));
+        }
+        let in_the_way = seen
+            .units
+            .iter()
+            .filter(|unit| unit.holds_up_a_move())
+            .map(in_the_way)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if in_the_way != said {
+            tracing::info!(
+                name: "up.waiting",
+                in_the_way,
+                give_up_at = %give_up_at,
+                "up waits until {give_up_at} for {in_the_way}"
+            );
+            said = in_the_way;
+        }
+        clock.sleep(left.min(LOOKS_FOR_QUIET_EVERY));
+        let looking_at = clock.now();
+        match look() {
+            Ok(looked) => (seen, looked_at) = (looked, looking_at),
+            Err(error) if clock.now() < give_up_at => {
+                tracing::warn!(name: "up.look_failed", why = %format!("{error:#}"), "up.look_failed");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn in_the_way(unit: &Preview) -> String {
+    let owner = if unit.waits_on_owner {
+        ", which goes on only once the owner acts"
+    } else {
+        ""
+    };
+    format!("unit {} {:?}{owner}", unit.unit, unit.title)
+}
+
 pub enum Upped {
     Opened(Box<UpLine>),
     Previewed(InFlightLine),
     HeldUp(InFlightLine),
 }
 
-pub fn hand_back_refused(held_up: usize) -> String {
+pub fn hand_back_refused(held_up: usize, waited: bool) -> String {
+    let (moved, wait) = if waited {
+        (
+            "up gave up waiting for a quiet moment and changed nothing",
+            "wait longer with --when-quiet",
+        )
+    } else {
+        (
+            "up changed nothing",
+            "have up wait for them with --when-quiet 2h",
+        )
+    };
     let units = match held_up {
         1 => String::from("1 unit in flight"),
         n => format!("{n} units in flight"),
     };
     format!(
-        "up changed nothing: on this wf build with these settings {units} would be handed back and start over, or diverge and go stuck, losing its session's work, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to go on anyway, or wait until up --dry-run shows none"
+        "{moved}: on this wf build with these settings {units} would be handed back and start over, losing the work of its session or review, or diverge and go stuck, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to go on anyway, or {wait}"
     )
 }
 
@@ -650,6 +728,53 @@ fn in_flight_lines(units: &[Preview], now: Timestamp) -> String {
         .collect()
 }
 
+fn landing_fate(unit: &Preview) -> Option<String> {
+    let recalled = match unit.state {
+        State::Landing => false,
+        State::Recalling => true,
+        _ => return None,
+    };
+    let costs = match (recalled, unit.session_begun) {
+        (true, _) => "and parks, since it was recalled",
+        (false, true) => {
+            "and lands again from the start, losing the work of the session or review its landing began"
+        }
+        (false, false) => {
+            "and lands again from the start: its landing checks run again and no session's or review's work is lost"
+        }
+    };
+    let put_back = match unit.put_back {
+        None => String::from(costs),
+        Some(PutBack::Uncounted) => format!("uncounted, {costs}"),
+        Some(PutBack::Counted) => format!("counted as a put-back, {costs}"),
+        Some(PutBack::GetsStuck) => String::from(
+            "counted as the last put-back it may have, and goes stuck instead of landing again",
+        ),
+    };
+    match &unit.fate {
+        Fate::HandedBack { step, why } => Some(format!(
+            "its landing ends at step {step}, {put_back}: {why}"
+        )),
+        Fate::Diverges { step, why } => Some(format!(
+            "its landing diverges at step {step}, {put_back}: {why}"
+        )),
+        Fate::CannotTell { step, step_kind } => {
+            let ends = match unit.put_back {
+                Some(PutBack::Counted | PutBack::GetsStuck) => "diverges there or later",
+                Some(PutBack::Uncounted) | None => "ends there",
+            };
+            Some(format!(
+                "cannot be told: its lander does {step_kind} before step {step}, which the journal holds, and a preview does not. If its landing {ends}, it ends {put_back}"
+            ))
+        }
+        Fate::Stops { why } => Some(format!("stops when its lander replays: {why}")),
+        Fate::CarriesOn { step: None, .. } => Some(String::from(
+            "carries on: its lander has no step left to run",
+        )),
+        Fate::CarriesOn { .. } | Fate::KeepsItsSession { .. } => None,
+    }
+}
+
 fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
     let session = || match unit.session_since {
         Some(since) => format!(
@@ -658,7 +783,7 @@ fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
         ),
         None => String::from("no session of it is running"),
     };
-    let fate = match &unit.fate {
+    let fate = landing_fate(unit).unwrap_or_else(|| match &unit.fate {
         Fate::CarriesOn {
             step: Some(step),
             step_kind: Some(kind),
@@ -690,9 +815,14 @@ fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
             "cannot be told: its program does {step_kind} before step {step}, which the journal holds, and a preview does not, so it may be handed back"
         ),
         Fate::Stops { why } => format!("stops when its program replays: {why}"),
+    });
+    let owner = if unit.waits_on_owner && unit.holds_up_a_move() {
+        "; it goes on only once the owner acts"
+    } else {
+        ""
     };
     format!(
-        "  unit {} {:?} (attempt {}, {}): {fate}",
+        "  unit {} {:?} (attempt {}, {}): {fate}{owner}",
         unit.unit, unit.title, unit.attempt, unit.state
     )
 }
@@ -904,7 +1034,8 @@ mod tests {
     use os::{Call, Installed, Scripted};
     use tracker::{RunId, Runs, Up};
 
-    use lane::{Fate, Preview};
+    use lane::{Fate, Preview, PutBack};
+    use machines::unit::State;
 
     use super::{
         InFlight, KeeperService, KeeperStarted, Kept, hand_back_refused, keeper_cannot_open,
@@ -987,6 +1118,9 @@ mod tests {
             attempt: 2,
             holder: Some(String::from("lane-1")),
             session_since: Some(jiff::Timestamp::from_second(1_800_000_000).unwrap()),
+            session_begun: true,
+            waits_on_owner: false,
+            put_back: None,
             fate,
         }
     }
@@ -1024,10 +1158,111 @@ mod tests {
             "{text}"
         );
         assert!(
-            hand_back_refused(1).contains("--hand-back"),
+            hand_back_refused(1, false).contains("--hand-back"),
             "{}",
-            hand_back_refused(1)
+            hand_back_refused(1, false)
         );
+    }
+
+    #[test]
+    fn up_says_what_a_landing_put_back_costs_and_is_held_up_only_by_one_that_loses_work_or_gets_stuck()
+     {
+        let landing = |state, session_begun, put_back, fate| Preview {
+            state,
+            session_begun,
+            put_back,
+            session_since: None,
+            holder: None,
+            ..in_flight(fate)
+        };
+        let back = || Fate::HandedBack {
+            step: 7,
+            why: String::from("the check's command changed"),
+        };
+        let diverges = || Fate::Diverges {
+            step: 7,
+            why: String::from("the check's command changed"),
+        };
+        let cannot_tell = || Fate::CannotTell {
+            step: 7,
+            step_kind: String::from("cache"),
+        };
+        let uncounted = Some(PutBack::Uncounted);
+        let counted = Some(PutBack::Counted);
+        let gets_stuck = Some(PutBack::GetsStuck);
+        let flight = InFlight {
+            run: None,
+            settings: Vec::new(),
+            units: vec![
+                landing(State::Landing, false, uncounted, back()),
+                landing(State::Recalling, true, None, back()),
+                landing(
+                    State::Landing,
+                    false,
+                    None,
+                    Fate::CarriesOn {
+                        step: Some(8),
+                        step_kind: Some(String::from("check")),
+                        begun: true,
+                    },
+                ),
+                landing(State::Landing, true, uncounted, back()),
+                landing(State::Landing, false, counted, diverges()),
+                landing(State::Landing, true, counted, diverges()),
+                landing(State::Landing, false, gets_stuck, diverges()),
+                landing(State::Landing, false, uncounted, cannot_tell()),
+                landing(State::Landing, false, counted, cannot_tell()),
+                landing(State::Landing, false, gets_stuck, cannot_tell()),
+                landing(State::Recalling, true, None, cannot_tell()),
+            ],
+        };
+        assert_eq!(
+            (flight.hands_back(), flight.diverges(), flight.holds_up()),
+            (1, 2, 4)
+        );
+        let text = flight
+            .line(
+                os::Build::of(b"next"),
+                os::Lingering::On,
+                Vec::new(),
+                jiff::Timestamp::UNIX_EPOCH,
+            )
+            .human();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1..],
+            [
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing ends at step 7, uncounted, and lands again from the start: its landing checks run again and no session's or review's work is lost: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, recalling): its landing ends at step 7, and parks, since it was recalled: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): carries on with step 8 (check), already begun"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing ends at step 7, uncounted, and lands again from the start, losing the work of the session or review its landing began: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing diverges at step 7, counted as a put-back, and lands again from the start: its landing checks run again and no session's or review's work is lost: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing diverges at step 7, counted as a put-back, and lands again from the start, losing the work of the session or review its landing began: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing diverges at step 7, counted as the last put-back it may have, and goes stuck instead of landing again: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): cannot be told: its lander does cache before step 7, which the journal holds, and a preview does not. If its landing ends there, it ends uncounted, and lands again from the start: its landing checks run again and no session's or review's work is lost"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): cannot be told: its lander does cache before step 7, which the journal holds, and a preview does not. If its landing diverges there or later, it ends counted as a put-back, and lands again from the start: its landing checks run again and no session's or review's work is lost"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): cannot be told: its lander does cache before step 7, which the journal holds, and a preview does not. If its landing diverges there or later, it ends counted as the last put-back it may have, and goes stuck instead of landing again"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, recalling): cannot be told: its lander does cache before step 7, which the journal holds, and a preview does not. If its landing ends there, it ends and parks, since it was recalled"#,
+            ],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_unit_in_the_way_that_only_the_owner_moves_is_named_as_such() {
+        let unit = Preview {
+            waits_on_owner: true,
+            ..in_flight(Fate::HandedBack {
+                step: 3,
+                why: String::from("the check changed"),
+            })
+        };
+        let line = super::in_flight_line(&unit, jiff::Timestamp::UNIX_EPOCH);
+        assert!(
+            line.ends_with("; it goes on only once the owner acts"),
+            "{line}"
+        );
+        assert!(super::in_the_way(&unit).contains("only once the owner acts"));
     }
 
     #[test]

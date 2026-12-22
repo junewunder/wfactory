@@ -93,8 +93,9 @@ pub use crate::questions::{
 pub use crate::requeues::Requeued;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, RunSpan, Runs,
-    StopTime, StopsClaiming, Up, counted_attempts, handed_back_by, lane_claims_since, lane_holder,
-    lane_of_holder, median_finished_attempt, not_counted, queued_kinds, sessions_since_requeue,
+    StopTime, StopsClaiming, Up, Waited, counted_attempts, handed_back_by, lane_claims_since,
+    lane_holder, lane_of_holder, median_finished_attempt, not_counted, queued_kinds,
+    sessions_since_requeue,
 };
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
@@ -290,8 +291,7 @@ impl<'store> Tracker<'store> {
             if runs::mark_not_counted(change.sql(), id, attempt, LANE_GONE, None, now)? {
                 gone_attempts.push((id, attempt));
             }
-            let counted = counted_attempts(change.sql(), id, attempt)?;
-            let event = match after_handback(counted, max_attempts) {
+            let event = match event_after_attempt(change.sql(), id, attempt, max_attempts)? {
                 Event::Escalate => Event::Escalate,
                 _ => Event::Expire,
             };
@@ -465,12 +465,7 @@ impl<'store> Tracker<'store> {
         self.hand_back(
             id,
             attempt,
-            |conn, unit| {
-                Ok(after_handback(
-                    counted_attempts(conn, unit.id, unit.attempt)?,
-                    max_attempts,
-                ))
-            },
+            |conn, unit| event_after_attempt(conn, unit.id, unit.attempt, max_attempts),
             reason,
             cause,
             now,
@@ -813,14 +808,12 @@ impl<'store> Tracker<'store> {
             change.commit()?;
             return Ok(stopped);
         }
-        let put_backs = load_candidate(change.sql(), candidate)?
-            .put_backs
-            .saturating_add(1);
+        let landing = load_candidate(change.sql(), candidate)?;
         change.sql().execute(
             "UPDATE candidate SET put_backs = ?1 WHERE id = ?2",
-            params![put_backs, candidate.0],
+            params![landing.put_backs_with_one_more(), candidate.0],
         )?;
-        let event = if put_backs >= max_put_backs {
+        let event = if landing.sticks_at_one_more_put_back(max_put_backs) {
             change.sql().execute(
                 "UPDATE candidate SET refusal = ?1 WHERE id = ?2",
                 params![why.to_string(), candidate.0],
@@ -1359,6 +1352,21 @@ pub fn parked_after_lapses(lapsed: &[LapsedLease]) -> String {
 
 pub fn recalled_while_settling(ended: &str) -> String {
     format!("recalled before the landing settled, which then ended: {ended}")
+}
+
+fn event_after_attempt(
+    conn: &Connection,
+    id: UnitId,
+    attempt: u32,
+    max_attempts: u32,
+) -> Result<Event, Error> {
+    if not_counted(conn, id, attempt)?.is_some() {
+        return Ok(Event::Release);
+    }
+    Ok(after_handback(
+        counted_attempts(conn, id, attempt)?,
+        max_attempts,
+    ))
 }
 
 fn stop_if_recalled(

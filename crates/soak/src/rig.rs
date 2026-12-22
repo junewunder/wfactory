@@ -4,6 +4,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
+use rusqlite::Connection;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use test_services::{OwnedServices, own_services};
 
@@ -64,8 +65,17 @@ impl<'a> Rig<'a> {
         Ok(())
     }
 
-    pub fn until_drained(&self, bound: Duration) -> anyhow::Result<Ended> {
+    pub fn read_store(&self) -> anyhow::Result<Connection> {
+        Ok(self.toy.store()?.read_only()?)
+    }
+
+    pub fn until_drained(
+        &self,
+        bound: Duration,
+        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Ended> {
         let drained = until(self.clock, bound, || {
+            at_each_look((self.clock)())?;
             Ok(self.toy.units()?.iter().all(Unit::runs_no_further))
         })?;
         Ok(if drained {
@@ -166,16 +176,49 @@ fn worker(root: &Path) -> PathBuf {
     root.join("worker.sh")
 }
 
-pub fn scripted_worker(root: &Path, held: &[String]) -> anyhow::Result<PathBuf> {
+pub fn held(root: &Path, function: &str) -> PathBuf {
+    root.join("held").join(function)
+}
+
+pub struct Looks {
+    counted: u64,
+    file: PathBuf,
+    next: PathBuf,
+}
+
+impl Looks {
+    pub fn of(root: &Path) -> Looks {
+        Looks {
+            counted: 0,
+            file: root.join("looks"),
+            next: root.join("looks.next"),
+        }
+    }
+
+    pub fn count(&self, looks: u64) -> anyhow::Result<()> {
+        std::fs::write(&self.next, looks.to_string())?;
+        Ok(std::fs::rename(&self.next, &self.file)?)
+    }
+
+    pub fn one_more(&mut self) -> anyhow::Result<()> {
+        self.counted += 1;
+        self.count(self.counted)
+    }
+
+    pub fn end(&self) -> anyhow::Result<()> {
+        Ok(std::fs::remove_file(&self.file)?)
+    }
+}
+
+pub fn scripted_worker(root: &Path, to_hold: &[String]) -> anyhow::Result<PathBuf> {
     let solutions = root.join("solutions");
-    let holds = root.join("held");
     std::fs::create_dir_all(&solutions)?;
-    std::fs::create_dir_all(&holds)?;
+    std::fs::create_dir_all(root.join("held"))?;
     for (function, code) in SOLUTIONS {
         std::fs::write(solutions.join(format!("{function}.py")), code)?;
     }
-    for function in held {
-        std::fs::write(holds.join(function), "")?;
+    for function in to_hold {
+        std::fs::write(held(root, function), "")?;
     }
     let worker = worker(root);
     os::write_program(
@@ -184,7 +227,17 @@ pub fn scripted_worker(root: &Path, held: &[String]) -> anyhow::Result<PathBuf> 
 set -eu
 root=$(dirname "$0")
 name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
-while [ -e "$root/held/$name" ]; do sleep 0.2; done
+looks() { cat "$root/looks" 2>/dev/null || echo 0; }
+until_seen_at_work() {
+  local first
+  first=$(looks)
+  while [ -e "$root/looks" ] && [ "$(looks)" -lt $((first + 2)) ]; do sleep 0.05; done
+}
+until_seen_at_work
+while [ -e "$root/held/$name" ]; do
+  sleep 0.2
+  [ -e "$root/held/$name" ] || until_seen_at_work
+done
 cp "$root/solutions/$name.py" "src/toy/$name.py"
 eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
 "#,
@@ -209,7 +262,7 @@ pub(crate) fn said_by(command: &mut Command) -> anyhow::Result<Vec<u8>> {
 fn until(
     clock: &dyn Fn() -> Instant,
     bound: Duration,
-    done: impl Fn() -> anyhow::Result<bool>,
+    mut done: impl FnMut() -> anyhow::Result<bool>,
 ) -> anyhow::Result<bool> {
     let started = clock();
     loop {

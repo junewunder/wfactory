@@ -19,6 +19,7 @@ struct Title<'a> {
 #[derive(Debug)]
 pub struct Section<'a> {
     pub title: &'a str,
+    pub text: String,
     pub items: Vec<&'a str>,
 }
 
@@ -214,6 +215,16 @@ pub fn with_code_masked(text: &str) -> String {
     masked
 }
 
+pub fn phrase_starts(text: &str, phrase: &str) -> Vec<usize> {
+    text.match_indices(phrase)
+        .map(|(at, _)| at)
+        .filter(|at| {
+            !text[..*at].ends_with(char::is_alphanumeric)
+                && !text[at + phrase.len()..].starts_with(char::is_alphanumeric)
+        })
+        .collect()
+}
+
 pub fn on_one_line(text: &str) -> String {
     text.replace('\n', " ")
 }
@@ -295,9 +306,12 @@ pub fn sections<'a>(text: &'a str, titles: &[&str]) -> Vec<Section<'a>> {
                 inside = Some(title.level);
                 sections.push(Section {
                     title: line.trim(),
+                    text: String::new(),
                     items: Vec::new(),
                 });
-            } else if inside.is_some_and(|level| title.level <= level) {
+                continue;
+            }
+            if inside.is_some_and(|level| title.level <= level) {
                 inside = None;
             }
         } else if inside.is_some()
@@ -306,6 +320,12 @@ pub fn sections<'a>(text: &'a str, titles: &[&str]) -> Vec<Section<'a>> {
             section
                 .items
                 .extend(item(line).filter(|words| !words.is_empty()));
+        }
+        if inside.is_some()
+            && let Some(section) = sections.last_mut()
+        {
+            section.text.push_str(line);
+            section.text.push('\n');
         }
     }
     sections
