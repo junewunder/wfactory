@@ -2,11 +2,13 @@ mod git;
 mod journal;
 mod manifest;
 mod materialize;
+mod split;
 
 use wf::clap::{ArgMatches, Command};
 use wf::{CommandFn, Factory, Hand};
 
 pub use materialize::{ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize};
+pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
 
 struct Verb {
     command: fn() -> Command,

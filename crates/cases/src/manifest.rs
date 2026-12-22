@@ -1,31 +1,19 @@
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::{Context, ensure};
 use serde::Deserialize;
 
 use crate::materialize::CASES_DIR;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum Split {
-    Development,
-    HeldOut,
-}
-
-impl Split {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Split::Development => "development",
-            Split::HeldOut => "held-out",
-        }
-    }
-}
+use crate::split::{Split, Use};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
     pub(crate) title: String,
     pub(crate) unit: String,
+    pub(crate) goal: String,
     pub(crate) attempt: u32,
     pub(crate) base: String,
     pub(crate) landed: String,
@@ -33,7 +21,47 @@ pub(crate) struct Manifest {
 }
 
 impl Manifest {
-    pub(crate) fn read(root: &Path, id: &str) -> anyhow::Result<Manifest> {
+    pub(crate) fn open(root: &Path, id: &str, purpose: Use) -> anyhow::Result<Manifest> {
+        let manifest = Manifest::read(root, id)?;
+        ensure!(
+            purpose.may_open(manifest.split),
+            "{} ({id}) is held out, so development use may not open it: choose a development case, or pass --use evaluation if this run judges finished work",
+            manifest.title
+        );
+        tracing::info!(
+            name: "case.opened",
+            case = id,
+            title = manifest.title,
+            goal = manifest.goal,
+            split = manifest.split.name(),
+            "use" = purpose.name(),
+            "case.opened"
+        );
+        Ok(manifest)
+    }
+
+    pub(crate) fn read_all(root: &Path) -> anyhow::Result<BTreeMap<String, Manifest>> {
+        let dir = root.join(CASES_DIR);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot list {}", dir.display()));
+            }
+        };
+        let mut manifests = BTreeMap::new();
+        for entry in entries {
+            let name = entry
+                .with_context(|| format!("cannot list {}", dir.display()))?
+                .file_name();
+            if let Some(id) = name.to_string_lossy().strip_suffix(".toml") {
+                manifests.insert(id.to_owned(), Manifest::read(root, id)?);
+            }
+        }
+        Ok(manifests)
+    }
+
+    fn read(root: &Path, id: &str) -> anyhow::Result<Manifest> {
         ensure!(
             is_case_id(id),
             "{id:?} is not a case id: use lowercase letters, digits and dashes, starting with a letter or digit"
@@ -41,8 +69,15 @@ impl Manifest {
         let path = root.join(CASES_DIR).join(format!("{id}.toml"));
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("cannot read the case {id} at {}", path.display()))?;
-        toml::from_str(&text)
-            .with_context(|| format!("{} does not describe a case", path.display()))
+        let manifest: Manifest = toml::from_str(&text)
+            .with_context(|| format!("{} does not describe a case", path.display()))?;
+        ensure!(
+            !manifest.goal.is_empty() && !manifest.goal.contains(char::is_whitespace),
+            "{} ({id}) has the goal {:?}: write the key of its issue's parent, or its unit's own key when the issue has no parent",
+            manifest.title,
+            manifest.goal
+        );
+        Ok(manifest)
     }
 
     pub(crate) fn refuse_short_revisions(&self) -> anyhow::Result<()> {
