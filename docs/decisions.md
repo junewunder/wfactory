@@ -26,7 +26,15 @@ Chosen by the owner. A factory is a small Rust program that names its kinds of u
 
 ### A fault record names a test function, and a promise has a short name in code
 
-A record that named only a file would stay green after its test was renamed or deleted, and the ledger would go on calling the fault shown. An ignored test is refused for the same reason: the gate never runs it. The promises are prose that gets reworded, so records use short names, each tied to the opening words of its promise in `docs/harness.md`. A promise added there without a name fails the gate, or it would be missing from the ledger and not read as never exercised. Nobody can check yet that a named rig fault exists; the rig has to bring that check.
+A record that named only a file would stay green after its test was renamed or deleted, and the ledger would go on calling the fault shown. An ignored test is refused for the same reason: the gate never runs it. The promises are prose that gets reworded, so records use short names, each tied to the opening words of its promise in `docs/harness.md`. A promise added there without a name fails the gate, or it would be missing from the ledger and not read as never exercised. The soak crate's tests hold the rig's faults and the records to each other, so xtask does not have to build the rig.
+
+### A soak's fault plan is drawn from the seed alone, by a generator kept here
+
+The plan is what a rerun can repeat, so it must not change with a dependency: a crate may give other numbers for a seed after an update, and a command printed last month would then draw another plan. SplitMix64 is a few lines and its numbers are published. A trigger is a unit and a journaled step it has open, never a time, because the kernel orders the processes and a time would strike elsewhere on each run.
+
+### A soak's faults keep the plan's order, one at a time
+
+Otherwise a rerun could inject them in another order. The units they strike rise along the plan, since lanes take units about in that order and a fault waiting on a late unit would let the earlier ones pass. A fault can still miss its moment, and the run then says it was never injected. A scripted worker waits until the rig has looked at the store twice since the worker started: without that, a worker that takes milliseconds could finish between two looks.
 
 ### A case's repository is fetched, never linked
 
