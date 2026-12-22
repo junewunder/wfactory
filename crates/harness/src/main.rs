@@ -73,6 +73,7 @@ fn main() -> ExitCode {
 
 fn parts(mut factory: Factory) -> Factory {
     factory = focused_jobs(factory);
+    factory = cases::register(factory);
     factory
 }
 
