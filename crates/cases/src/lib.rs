@@ -1,5 +1,6 @@
 mod asked;
 mod check;
+mod cut;
 mod evidence;
 mod git;
 mod given;
@@ -23,6 +24,7 @@ use wf::{ExitCodeFn, Factory, Hand};
 
 pub use asked::{Asked, RecordedAnswer, Reply};
 pub use check::{Candidate, Checked, check};
+pub use cut::{Cut, CutCase, cut};
 pub use evidence::keep_only_evidence;
 pub use given::{Field, GIVEN_FILE, Given};
 pub use known::{known_title, recorded_answer, refuse_held_out};
@@ -39,6 +41,10 @@ struct Verb {
 }
 
 const VERBS: &[Verb] = &[
+    Verb {
+        command: cut::command,
+        run: cut::run,
+    },
     Verb {
         command: materialize::command,
         run: materialize::run,

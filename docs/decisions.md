@@ -56,6 +56,12 @@ Read through today's types and defaults, a job list nobody journaled looks like 
 
 A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.
 
+### A case is cut from the landing, never from the candidate
+
+A squash merge or a rebase makes a new commit, so the commit a session handed in is not what reached the branch, and a unit still waiting has one too. A file naming it would call unlanded work the answer. So the landed revision comes only from a recorded landing. A landing before the attempt a case replays does not count: that attempt's base may hold it.
+
+When the parent's text came from an account the factory does not read, the journal says there is a parent but not which. Falling back to the issue's own key could put siblings on both sides of the split, so the cut asks for the goal instead.
+
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.
