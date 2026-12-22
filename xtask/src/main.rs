@@ -6,6 +6,7 @@ mod machine_diagrams;
 mod machine_list;
 mod migration_lint;
 mod program_lint;
+mod test_run;
 #[cfg(test)]
 mod workspace_members;
 
@@ -33,7 +34,7 @@ const STEPS: &[Step] = &[
         check_bridge(root, &mut Command::new("python3"))
     }),
     Step::builds("cargo clippy", check_clippy),
-    Step::builds("cargo test", check_tests),
+    Step::builds("tests", test_run::run),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,17 +206,16 @@ fn check_clippy(root: &Path) -> anyhow::Result<()> {
     )
 }
 
-fn check_tests(root: &Path) -> anyhow::Result<()> {
-    run_cargo(root, &["test", "--workspace"], "cargo test failed")
+const CARGO_REMEDY: &str = "install cargo or set CARGO to its executable";
+
+fn cargo(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command.args(args).current_dir(root);
+    command
 }
 
 fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
-    let status = start(
-        Command::new(cargo).args(args).current_dir(root),
-        "install cargo or set CARGO to its executable",
-    )?
-    .wait()?;
+    let status = start(&mut cargo(root, args), CARGO_REMEDY)?.wait()?;
     if !status.success() {
         bail!("{failure}");
     }
