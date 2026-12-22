@@ -74,7 +74,7 @@ impl GateJobs<'_> {
     }
 
     pub fn gate(&mut self, asked: &ToGate<'_>) -> anyhow::Result<Gated> {
-        let interrupted = |signal| Gated::NoVerdict {
+        let interrupted = |signal| Gated::Stopped {
             why: interrupted_by(signal),
         };
         if self.told_to_stop_within(SignedDuration::ZERO)?
@@ -155,14 +155,17 @@ pub fn land(
     out: Output,
 ) -> anyhow::Result<ExitCode> {
     gate.stop_what_an_earlier_lander_left()?;
+    let mut said = StackRound::default();
     loop {
         let round = lander.round(&mut |asked: &ToGate<'_>| gate.gate(asked));
         let again = match round {
             Ok(round) => {
-                if !round.did_nothing() {
+                if !round.did_nothing() && round != said {
                     out.show(&round)?;
                 }
-                round.look_again_now()
+                let again = round.look_again_now();
+                said = round;
+                again
             }
             Err(error) if args.once => return Err(error),
             Err(error) => {
@@ -220,6 +223,11 @@ impl Render for StackRound {
             said.push(format!(
                 "the branch fails the gate by itself, so {} were not sent back: land a pull request that mends it, or start this again if the gate failed for a passing reason",
                 named(&self.fail_with_the_branch)
+            ));
+        }
+        for (number, why) in &self.without_a_verdict {
+            said.push(format!(
+                "set #{number} apart, which got no verdict from the gate alone ({why}): it is tried again when its head changes, or once nothing else is finished and the branch has moved"
             ));
         }
         for (number, files) in &self.conflicts {

@@ -23,6 +23,7 @@ pub enum Gated {
     Passed,
     Failed { why: String, output: String },
     NoVerdict { why: String },
+    Stopped { why: String },
 }
 
 pub struct ToGate<'a> {
@@ -43,6 +44,7 @@ pub struct StackRound {
     pub sent_back: Vec<u64>,
     pub conflicts: BTreeMap<u64, Vec<String>>,
     pub fail_with_the_branch: Vec<u64>,
+    pub without_a_verdict: BTreeMap<u64, String>,
     pub started_over: bool,
     pub no_verdict: Option<String>,
 }
@@ -77,6 +79,10 @@ impl Finished {
         &self.viewed.head_ref_oid
     }
 
+    fn key(&self) -> (u64, String) {
+        (self.number(), self.head().to_owned())
+    }
+
     fn is_finished(&self, gate_status: &str) -> bool {
         let checks = &self.viewed.status_check_rollup;
         !self.is_draft
@@ -100,11 +106,11 @@ struct Stack {
     files: String,
 }
 
-struct Red {
-    pull_request: Finished,
-    base: String,
-    why: String,
-    output: String,
+enum Base {
+    Passes,
+    Fails,
+    Moved,
+    NoVerdict { why: String },
 }
 
 pub struct StackLander {
@@ -115,8 +121,10 @@ pub struct StackLander {
     gate_status: String,
     most: usize,
     home: Option<PathBuf>,
-    verdicts: BTreeMap<String, Gated>,
+    passed: BTreeSet<String>,
+    failed: BTreeMap<String, Gated>,
     sent_back: BTreeSet<(u64, String)>,
+    set_apart: BTreeMap<(u64, String), String>,
 }
 
 impl StackLander {
@@ -129,8 +137,10 @@ impl StackLander {
             gate_status: gate_status.to_owned(),
             most: DEFAULT_MOST_STACKED,
             home: None,
-            verdicts: BTreeMap::new(),
+            passed: BTreeSet::new(),
+            failed: BTreeMap::new(),
             sent_back: BTreeSet::new(),
+            set_apart: BTreeMap::new(),
         }
     }
 
@@ -151,66 +161,106 @@ impl StackLander {
         let span = tracing::info_span!("stack_lander.round", branch = self.repo.branch);
         let _entered = span.enter();
         let mut round = StackRound::default();
-        let mut red = Vec::new();
-        let mut branch_passes = false;
-        let mut to_try = vec![self.finished()?];
+        let mut to_try = vec![self.next_to_try()?];
         while let Some(asked) = to_try.pop() {
             let Some(mut stack) = self.stacked(&asked, &mut round)? else {
                 continue;
             };
-            match self.gated(&stack, gate)? {
-                Gated::Passed => {
-                    branch_passes = true;
-                    if !self.still_finished(&stack)? || !self.pushed(&stack.commit)? {
-                        tracing::info!(name: "stack_lander.started_over", commit = stack.commit, base = stack.base, "stack_lander.started_over");
-                        round.started_over = true;
-                        break;
+            let gated = self.gated(&stack, gate)?;
+            if gated == Gated::Passed {
+                if !self.still_finished(&stack)? || !self.pushed(&stack.commit)? {
+                    tracing::info!(name: "stack_lander.started_over", commit = stack.commit, base = stack.base, "stack_lander.started_over");
+                    round.started_over = true;
+                    break;
+                }
+                let landed = StackLanded {
+                    pull_requests: numbers(&stack.on),
+                    commit: stack.commit,
+                };
+                tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, "stack_lander.landed");
+                round.landed.push(landed);
+                continue;
+            }
+            if let Gated::Stopped { why } = gated {
+                round.no_verdict = Some(why);
+                break;
+            }
+            if stack.on.len() > 1 {
+                let second = stack.on.split_off(stack.on.len() / 2);
+                to_try.push(second);
+                to_try.push(stack.on);
+                continue;
+            }
+            let base = self.passes_alone(&stack.base, gate)?;
+            for one in &stack.on {
+                match (&base, &gated) {
+                    (Base::Passes, Gated::Failed { why, output }) => {
+                        self.send_back(one, &stack.base, why, output)?;
+                        round.sent_back.push(one.number());
                     }
-                    let landed = StackLanded {
-                        pull_requests: numbers(&stack.on),
-                        commit: stack.commit,
-                    };
-                    tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, "stack_lander.landed");
-                    round.landed.push(landed);
+                    (Base::Fails, Gated::Failed { .. }) => {
+                        tracing::warn!(name: "stack_lander.fails_with_the_branch", pull_request = one.number(), base = stack.base, "stack_lander.fails_with_the_branch");
+                        round.fail_with_the_branch.push(one.number());
+                    }
+                    (Base::Passes | Base::Fails, Gated::NoVerdict { why }) => {
+                        tracing::warn!(name: "stack_lander.set_apart", pull_request = one.number(), head = one.head(), base = stack.base, why, "stack_lander.set_apart");
+                        self.set_apart.insert(one.key(), stack.base.clone());
+                        round.without_a_verdict.insert(one.number(), why.clone());
+                    }
+                    _ => {}
                 }
-                Gated::Failed { why, output } if stack.on.len() == 1 => {
-                    red.extend(stack.on.pop().map(|pull_request| Red {
-                        pull_request,
-                        base: stack.base,
-                        why,
-                        output,
-                    }));
+            }
+            match base {
+                Base::Passes => {
+                    let rest: Vec<Finished> = to_try.drain(..).rev().flatten().collect();
+                    to_try.push(rest);
                 }
-                Gated::Failed { .. } => {
-                    let second = stack.on.split_off(stack.on.len() / 2);
-                    to_try.push(second);
-                    to_try.push(stack.on);
+                Base::Fails => {}
+                Base::Moved => {
+                    round.started_over = true;
+                    break;
                 }
-                Gated::NoVerdict { why } => {
+                Base::NoVerdict { why } => {
                     round.no_verdict = Some(why);
                     break;
                 }
             }
         }
-        if !red.is_empty() && !branch_passes && round.no_verdict.is_none() {
-            let alone = self.branch_alone()?;
-            match self.gated(&alone, gate)? {
-                Gated::Passed => branch_passes = true,
-                Gated::Failed { .. } => {
-                    round.fail_with_the_branch =
-                        red.iter().map(|red| red.pull_request.number()).collect();
-                    tracing::warn!(name: "stack_lander.branch_fails", commit = alone.commit, pull_requests = ?round.fail_with_the_branch, "stack_lander.branch_fails");
-                }
-                Gated::NoVerdict { why } => round.no_verdict = Some(why),
-            }
-        }
-        if branch_passes {
-            for red in &red {
-                self.send_back(red)?;
-                round.sent_back.push(red.pull_request.number());
-            }
-        }
         Ok(round)
+    }
+
+    fn passes_alone<E: From<Error>>(
+        &mut self,
+        base: &str,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Base, E> {
+        if self.passed.contains(base) {
+            return Ok(Base::Passes);
+        }
+        let alone = self.branch_alone()?;
+        if alone.base != base {
+            return Ok(Base::Moved);
+        }
+        Ok(match self.gated(&alone, gate)? {
+            Gated::Passed => Base::Passes,
+            Gated::Failed { .. } => Base::Fails,
+            Gated::NoVerdict { why } | Gated::Stopped { why } => Base::NoVerdict { why },
+        })
+    }
+
+    fn next_to_try(&self) -> Result<Vec<Finished>, Error> {
+        let (apart, others): (Vec<_>, Vec<_>) = self
+            .finished()?
+            .into_iter()
+            .partition(|one| self.set_apart.contains_key(&one.key()));
+        if !others.is_empty() || apart.is_empty() {
+            return Ok(others);
+        }
+        let (_, tip) = self.at_the_branch()?;
+        Ok(apart
+            .into_iter()
+            .filter(|one| self.set_apart.get(&one.key()) != Some(&tip))
+            .collect())
     }
 
     fn finished(&self) -> Result<Vec<Finished>, Error> {
@@ -234,10 +284,7 @@ impl StackLander {
                 why: error.to_string(),
             })?;
         open.retain(|one| {
-            one.is_finished(&self.gate_status)
-                && !self
-                    .sent_back
-                    .contains(&(one.number(), one.head().to_owned()))
+            one.is_finished(&self.gate_status) && !self.sent_back.contains(&one.key())
         });
         open.sort_by_key(Finished::number);
         Ok(open)
@@ -380,8 +427,8 @@ impl StackLander {
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Gated, E> {
         let pull_requests = numbers(&stack.on);
-        if let Some(known) = self.verdicts.get(&stack.files) {
-            tracing::info!(name: "stack_lander.gated_before", pull_requests = ?pull_requests, commit = stack.commit, files = stack.files, "stack_lander.gated_before");
+        if let Some(known) = self.failed.get(&stack.files) {
+            tracing::info!(name: "stack_lander.failed_before", pull_requests = ?pull_requests, commit = stack.commit, files = stack.files, "stack_lander.failed_before");
             return Ok(known.clone());
         }
         let span = tracing::info_span!("stack_lander.gate", pull_requests = ?pull_requests, commit = stack.commit, base = stack.base);
@@ -397,10 +444,17 @@ impl StackLander {
             Gated::Passed => ("passed", ""),
             Gated::Failed { why, .. } => ("failed", why.as_str()),
             Gated::NoVerdict { why } => ("no_verdict", why.as_str()),
+            Gated::Stopped { why } => ("stopped", why.as_str()),
         };
         tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, verdict, why, "stack_lander.gated");
-        if !matches!(gated, Gated::NoVerdict { .. }) {
-            self.verdicts.insert(stack.files.clone(), gated.clone());
+        match &gated {
+            Gated::Passed => {
+                self.passed.insert(stack.commit.clone());
+            }
+            Gated::Failed { .. } => {
+                self.failed.insert(stack.files.clone(), gated.clone());
+            }
+            Gated::NoVerdict { .. } | Gated::Stopped { .. } => {}
         }
         Ok(gated)
     }
@@ -419,16 +473,19 @@ impl StackLander {
         Err(crate::git::failed(&tree, &args, &ran).into())
     }
 
-    fn send_back(&mut self, red: &Red) -> Result<(), Error> {
-        let one = &red.pull_request;
-        let output = tail(&self.without_paths(&red.output), LOG_TAIL_CHARS);
+    fn send_back(
+        &mut self,
+        one: &Finished,
+        base: &str,
+        why: &str,
+        output: &str,
+    ) -> Result<(), Error> {
+        let output = tail(&self.without_paths(output), LOG_TAIL_CHARS);
         let fence = fence_around(&output);
         let body = format!(
-            "body=The stack lander merged {} onto {} at {}, and the gate failed there ({}), so this pull request did not land. The gate's output ends:\n\n{fence}text\n{}\n{fence}",
+            "body=The stack lander merged {} onto {} at {base}, and the gate failed there ({why}), so this pull request did not land. The gate's output ends:\n\n{fence}text\n{}\n{fence}",
             one.head(),
             self.repo.branch,
-            red.base,
-            red.why,
             output.trim_end()
         );
         let root = &self.repo.root;
@@ -462,8 +519,8 @@ impl StackLander {
                 &format!("target_url={link}"),
             ],
         )?;
-        tracing::info!(name: "stack_lander.sent_back", pull_request = one.number(), head = one.head(), base = red.base, comment = link, "stack_lander.sent_back");
-        self.sent_back.insert((one.number(), one.head().to_owned()));
+        tracing::info!(name: "stack_lander.sent_back", pull_request = one.number(), head = one.head(), base, comment = link, "stack_lander.sent_back");
+        self.sent_back.insert(one.key());
         Ok(())
     }
 

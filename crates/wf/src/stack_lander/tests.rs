@@ -216,7 +216,7 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
     for _ in 0..2 {
         assert_eq!(
             jobs.gate(&asked).unwrap(),
-            Gated::NoVerdict {
+            Gated::Stopped {
                 why: crate::job::interrupted_by(TERM)
             }
         );

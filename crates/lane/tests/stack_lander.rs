@@ -196,7 +196,7 @@ fn eight_finished_pull_requests_land_in_one_push_after_one_gate() {
 
 #[test]
 fn one_bad_pull_request_among_eight_goes_back_with_the_output_and_the_seven_land_in_seven_gates() {
-    for bad in [1, 4, 8] {
+    for bad in 1..=8 {
         let stacks = Stacks::new();
         stacks.finishes_eight(Some(bad));
         let mut lander = stacks.lander();
@@ -371,9 +371,91 @@ fn a_gate_without_a_verdict_lands_nothing_and_sends_nothing_back() {
         })
         .unwrap();
     assert_eq!(round.no_verdict.as_deref(), Some("killed for memory"));
+    assert!(round.without_a_verdict.is_empty(), "{round:?}");
     assert!(!round.look_again_now());
     assert_eq!(stacks.tip(), before);
     assert_eq!(stacks.failures_posted(), 0);
+}
+
+#[test]
+fn what_failed_on_a_broken_branch_is_not_sent_back_when_another_mends_it_in_the_same_round() {
+    let stacks = Stacks::new();
+    stacks
+        .fails
+        .set(|tree| !tree.join("mends.txt").exists() || holds_bad(tree));
+    stacks.finishes("one.txt");
+    stacks.finishes("two.txt");
+    stacks.finishes("mends.txt");
+    stacks.finishes(BAD);
+    let mut lander = stacks.lander();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.sent_back, [4], "{round:?}");
+    assert_eq!(round.fail_with_the_branch, [1, 2], "{round:?}");
+    assert_eq!(stacks.failures_posted(), 1);
+    stacks.assert_merged(3);
+    assert!(round.look_again_now());
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed[0].pull_requests, [1, 2], "{round:?}");
+    stacks.assert_left(4);
+}
+
+#[test]
+fn a_move_that_leaves_the_stacks_files_the_same_is_gated_again_before_the_push() {
+    let stacks = Stacks::new();
+    stacks.finishes("one.txt");
+    let mut lander = stacks.lander();
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            support::git(&stacks.writer, &["checkout", "-q", "main"]);
+            support::git(
+                &stacks.writer,
+                &["commit", "-q", "--allow-empty", "-m", "moves no file"],
+            );
+            support::git(&stacks.writer, &["push", "-q", "origin", "main"]);
+            Ok::<_, lane::Error>(stacks.gate(asked))
+        })
+        .unwrap();
+    assert!(round.started_over, "{round:?}");
+    stacks.round_of(&mut lander);
+    stacks.assert_merged(1);
+    assert_eq!(stacks.gates(), 2);
+    assert_eq!(stacks.gated.borrow().last(), Some(&stacks.tip()));
+}
+
+#[test]
+fn one_the_gate_gives_no_verdict_on_is_set_apart_and_the_rest_land() {
+    for heavy in [1, 5, 8] {
+        let stacks = Stacks::new();
+        stacks.finishes_eight(Some(heavy));
+        let gate = |asked: &ToGate<'_>| {
+            Ok::<_, lane::Error>(match stacks.gate(asked) {
+                Gated::Failed { .. } => Gated::NoVerdict {
+                    why: String::from("killed for memory"),
+                },
+                other => other,
+            })
+        };
+        let mut lander = stacks.lander();
+        let round = lander.round(&mut { gate }).unwrap();
+        assert_eq!(
+            round.without_a_verdict[&u64::from(heavy)],
+            "killed for memory"
+        );
+        assert_eq!(round.no_verdict, None);
+        for number in (1..=8).filter(|number| *number != heavy) {
+            stacks.assert_merged(number);
+        }
+        stacks.assert_left(heavy);
+        assert_eq!(stacks.failures_posted(), 0);
+        lander.round(&mut { gate }).unwrap();
+        let gates = stacks.gates();
+        assert!(lander.round(&mut { gate }).unwrap().did_nothing());
+        assert_eq!(stacks.gates(), gates, "it is not gated again as it was");
+        stacks.finishes("nine.txt");
+        let round = lander.round(&mut { gate }).unwrap();
+        assert_eq!(round.landed[0].pull_requests, [9], "{round:?}");
+        assert_eq!(stacks.gates(), gates + 1);
+    }
 }
 
 #[test]
