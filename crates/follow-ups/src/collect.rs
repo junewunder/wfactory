@@ -8,8 +8,6 @@ use serde::Serialize;
 use crate::kept::Kept;
 use crate::transcript;
 
-const EXTENSION: &str = "jsonl";
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Collected {
     pub transcripts: usize,
@@ -36,12 +34,7 @@ impl Collected {
 }
 
 pub fn collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected> {
-    let files = transcript_files(transcripts)?;
-    anyhow::ensure!(
-        !files.is_empty(),
-        "no .{EXTENSION} transcript is under {}: name a folder under ~/.claude/projects",
-        transcripts.display()
-    );
+    let files = lane::transcript_files(transcripts)?;
     let mut kept = Kept::open(state_dir)?;
     let mut added = 0;
     let mut unreadable_lines = 0;
@@ -73,24 +66,4 @@ pub fn collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected
         "follow_ups.collected"
     );
     Ok(collected)
-}
-
-fn transcript_files(top: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    let mut found = Vec::new();
-    let mut folders = vec![top.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        let cannot_list = || format!("cannot list the transcripts in {}", folder.display());
-        for entry in std::fs::read_dir(&folder).with_context(cannot_list)? {
-            let entry = entry.with_context(cannot_list)?;
-            let path = entry.path();
-            let kind = entry.file_type().with_context(cannot_list)?;
-            if kind.is_dir() {
-                folders.push(path);
-            } else if kind.is_file() && path.extension().is_some_and(|found| found == EXTENSION) {
-                found.push(path);
-            }
-        }
-    }
-    found.sort();
-    Ok(found)
 }

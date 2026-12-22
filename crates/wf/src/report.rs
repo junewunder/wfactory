@@ -13,14 +13,45 @@ pub const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
 pub const READ_TOOL: &str = "Read";
 pub const BASH_TOOL: &str = "Bash";
 pub const UNKNOWN_KIND: &str = "unknown";
+pub const TRANSCRIPT_KIND: &str = "transcript";
+pub const SUBAGENT_KIND: &str = "subagent";
 const EXAMPLE_CHARS: usize = 400;
 const SHOWN_CHARS: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SessionKey {
-    pub unit: i64,
-    pub attempt: i64,
-    pub job: Option<i64>,
+pub enum SessionKey {
+    OfUnit {
+        unit: i64,
+        attempt: i64,
+        job: Option<i64>,
+    },
+    OfTranscript {
+        file: usize,
+        by_subagent: bool,
+    },
+}
+
+impl SessionKey {
+    pub fn unit(self) -> Option<i64> {
+        match self {
+            SessionKey::OfUnit { unit, .. } => Some(unit),
+            SessionKey::OfTranscript { .. } => None,
+        }
+    }
+
+    pub fn attempt(self) -> Option<i64> {
+        match self {
+            SessionKey::OfUnit { attempt, .. } => Some(attempt),
+            SessionKey::OfTranscript { .. } => None,
+        }
+    }
+
+    pub fn job(self) -> Option<i64> {
+        match self {
+            SessionKey::OfUnit { job, .. } => job,
+            SessionKey::OfTranscript { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,6 +90,7 @@ pub struct LoggedCall {
     pub n: i64,
     pub tool: String,
     pub input: String,
+    pub cwd: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -68,6 +100,34 @@ pub struct Sources {
     pub kinds: HashMap<i64, String>,
     pub workspaces: HashMap<SessionKey, PathBuf>,
     pub submit_commands: HashMap<SessionKey, String>,
+}
+
+impl Sources {
+    fn kind_of(&self, session: SessionKey) -> &str {
+        match session {
+            SessionKey::OfUnit { unit, .. } => {
+                self.kinds.get(&unit).map_or(UNKNOWN_KIND, String::as_str)
+            }
+            SessionKey::OfTranscript {
+                by_subagent: false, ..
+            } => TRANSCRIPT_KIND,
+            SessionKey::OfTranscript {
+                by_subagent: true, ..
+            } => SUBAGENT_KIND,
+        }
+    }
+}
+
+impl LoggedCall {
+    pub fn directory<'a>(
+        &'a self,
+        workspaces: &'a HashMap<SessionKey, PathBuf>,
+    ) -> Option<&'a Path> {
+        self.cwd
+            .as_ref()
+            .or_else(|| workspaces.get(&self.session))
+            .map(PathBuf::as_path)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -236,11 +296,7 @@ pub fn tools_report(sources: &Sources, kind: Option<&str>, top: usize) -> ToolsR
     }
     let mut by_kind: BTreeMap<(String, Step), Vec<SessionCalls<'_>>> = BTreeMap::new();
     for (session, calls) in sessions {
-        let session_kind = sources
-            .kinds
-            .get(&session.key.unit)
-            .cloned()
-            .unwrap_or_else(|| String::from(UNKNOWN_KIND));
+        let session_kind = sources.kind_of(session.key).to_owned();
         if kind.is_some_and(|wanted| wanted != session_kind) {
             continue;
         }
@@ -278,7 +334,6 @@ fn kind_report(
     let mut reads = Tallies::default();
     let submit_tool = lane::served_name(lane::SUBMIT_TOOL);
     for (session, session_calls) in sessions {
-        let workspace = sources.workspaces.get(&session.key).map(PathBuf::as_path);
         let submit = sources
             .submit_commands
             .get(&session.key)
@@ -299,7 +354,8 @@ fn kind_report(
             .collect();
         let first_edit = work.iter().position(|call| {
             EDIT_TOOLS.contains(&call.tool.as_str())
-                || (call.tool == BASH_TOOL && shell::writes_file(&call.input, workspace))
+                || (call.tool == BASH_TOOL
+                    && shell::writes_file(&call.input, call.directory(&sources.workspaces)))
         });
         if first_edit.is_none() {
             without_edit += 1;
@@ -312,6 +368,7 @@ fn kind_report(
             before as f64 / work.len() as f64
         });
         for call in session_calls {
+            let workspace = call.directory(&sources.workspaces);
             *tools.entry(call.tool.as_str()).or_default() += 1;
             if call.tool == check_tool || call.tool == job_tool {
                 let (tool, field) = if call.tool == check_tool {
@@ -440,7 +497,7 @@ fn text(fields: &Value, name: &str) -> String {
 const LOGGED_BEFORE_THE_UNIT_RENAME: &str = "task";
 
 fn session_of(fields: &Value) -> Option<SessionKey> {
-    Some(SessionKey {
+    Some(SessionKey::OfUnit {
         unit: integer(fields, "unit").or_else(|| integer(fields, LOGGED_BEFORE_THE_UNIT_RENAME))?,
         attempt: integer(fields, "attempt")?,
         job: integer(fields, "job"),
@@ -475,6 +532,7 @@ pub fn load(
                         n: integer(&row.fields, "n")?,
                         tool: text(&row.fields, "tool"),
                         input: text(&row.fields, "input"),
+                        cwd: None,
                     })
                 }),
         );
@@ -497,12 +555,15 @@ pub fn load(
         }
     }
     for call in &calls {
-        let Ok(attempt) = u32::try_from(call.session.attempt) else {
+        let SessionKey::OfUnit { unit, attempt, .. } = call.session else {
             continue;
         };
-        workspaces.entry(call.session).or_insert_with(|| {
-            lane::work_tree(state_dir, tracker::UnitId(call.session.unit), attempt)
-        });
+        let Ok(attempt) = u32::try_from(attempt) else {
+            continue;
+        };
+        workspaces
+            .entry(call.session)
+            .or_insert_with(|| lane::work_tree(state_dir, tracker::UnitId(unit), attempt));
     }
     let kinds = if state_attached {
         reader
@@ -520,6 +581,43 @@ pub fn load(
         kinds,
         workspaces,
         submit_commands,
+    })
+}
+
+pub fn load_transcripts(transcripts: &Path, since_micros: Option<i64>) -> std::io::Result<Sources> {
+    let mut calls = Vec::new();
+    for (file, path) in lane::transcript_files(transcripts)?.iter().enumerate() {
+        let bytes = std::fs::read(path).map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!("cannot read the transcript {}: {error}", path.display()),
+            )
+        })?;
+        let kept = lane::parse_kept_transcript(&String::from_utf8_lossy(&bytes));
+        let session = SessionKey::OfTranscript {
+            file,
+            by_subagent: kept.by_subagent,
+        };
+        calls.extend(
+            (1..)
+                .zip(kept.calls)
+                .filter(|(_, kept)| {
+                    since_micros
+                        .is_none_or(|since| kept.at.is_some_and(|at| at.as_microsecond() >= since))
+                })
+                .map(|(n, kept)| LoggedCall {
+                    session,
+                    step: Step::Session,
+                    n,
+                    tool: kept.call.name,
+                    input: kept.call.input,
+                    cwd: kept.cwd,
+                }),
+        );
+    }
+    Ok(Sources {
+        calls,
+        ..Sources::default()
     })
 }
 
@@ -684,8 +782,8 @@ mod tests {
         let logged = serde_json::json!({"task": 3, "attempt": 1, "job": 7});
         let session = super::session_of(&logged).unwrap();
         assert_eq!(
-            (session.unit, session.attempt, session.job),
-            (3, 1, Some(7))
+            (session.unit(), session.attempt(), session.job()),
+            (Some(3), Some(1), Some(7))
         );
     }
 }

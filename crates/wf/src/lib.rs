@@ -32,7 +32,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use crate::cli::{Cli, Global};
+use crate::cli::{Cli, Command, Global, ReportCommand};
 use crate::output::Output;
 
 pub use crate::checks::ChecksAt;
@@ -85,9 +85,9 @@ pub fn plain_main() -> ExitCode {
         Ok(acting) => acting,
         Err(refused) => return exit_code(Err(refused)),
     };
-    exit_code(run(
+    exit_code(run_command(
         &cli.global,
-        cli.command.name(),
+        &cli.command,
         |state_dir, clock, out| {
             commands::execute(
                 &cli.command,
@@ -130,6 +130,21 @@ fn exit_code_or(result: anyhow::Result<ExitCode>, on_error: ExitCode) -> ExitCod
             on_error
         }
     }
+}
+
+fn run_command(
+    global: &Global,
+    command: &Command,
+    execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
+) -> anyhow::Result<ExitCode> {
+    if let Command::Report(ReportCommand::Tools(asked)) = command
+        && let Some(transcripts) = &asked.transcripts
+    {
+        let report = commands::tools_in_transcripts(transcripts, asked, now())?;
+        Output { json: global.json }.show(&report)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    run(global, command.name(), execute)
 }
 
 fn run(

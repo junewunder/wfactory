@@ -325,6 +325,7 @@ dependencies = [
  "anyhow",
  "clap",
  "jiff",
+ "lane",
  "serde",
  "serde_json",
  "tempfile",
