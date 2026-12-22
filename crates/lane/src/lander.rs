@@ -260,6 +260,10 @@ pub fn land_queue(
                 }
             }
             record_pause(setup, None);
+            if let Some(wait) = crate::outage::wait(setup, now) {
+                setup.clock.sleep(wait);
+                continue;
+            }
             let tip = if Tracker::new(setup.store)
                 .broken_bases_waiting(&takes)?
                 .is_empty()
@@ -413,6 +417,7 @@ fn land_batch(
                 continue;
             }
         };
+        let began = setup.clock.now();
         let landings = lander(
             &mut Desk {
                 setup,
@@ -422,6 +427,9 @@ fn land_batch(
             std::slice::from_ref(&entry),
         );
         for landing in landings.into_iter().take(1) {
+            if let Err(Stop::Broken(error)) = &landing {
+                crate::outage::began_if_unanswered(setup, error, began);
+            }
             let ended = settle(
                 setup,
                 entry.unit.id,

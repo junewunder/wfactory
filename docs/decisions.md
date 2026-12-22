@@ -448,6 +448,10 @@ A conflict goes to a session only for the files the factory's resolvers did not 
 
 GitHub refused calls with most of the hourly budget left. Each refusal ended an attempt, and units went stuck, one with its pull request merged. A refusal says nothing about the work, so every gh call wf makes goes through one function that knows a refusal by its words and records it in a file the machine's factories share. No call is made until the wait ends: a minute, doubling to 8, or a spent hourly limit's reset. A take, a probe and a draft's closing skip theirs. A unit's program waits in place up to 15 minutes, and an attempt the limit still ended is not counted. The cost: a limit that never clears shows only in status.
 
+### An outage of GitHub stops claims, not calls
+
+GitHub can answer listings while it fails every push, so a lane that never waited spent the queue. Only an attempt that began after the wait and got through ends it. Work in flight goes on: it may need only what answers. An attempt can outlast a wait, so failures count in a row by when their attempts began. Ten minutes without an attempt end it too, or an idle factory would report one forever. A dropped connection looks slow, so a call past its time limit counts too, unless it watches a run. A remote's hook may print anything, so only git's own reason is read. A local `pre-push` hook's words look like git's and can pass for one.
+
 ### A provider that cannot serve pauses its lanes
 
 Chosen by the owner over requeueing the units: at seconds a session, a short outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from it costs an attempt, cheaper than pausing every lane. Codex without a network never fails, so five minutes of only its reconnect events count too. It tries about once a minute, so a two-minute gap means it got through. Only a session launched after the last failure's wait doubles the next, so lanes that fail together count once. An older one repeats the same wait.
