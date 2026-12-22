@@ -59,6 +59,17 @@ pub fn materialize(
     id: &str,
     purpose: Use,
 ) -> anyhow::Result<Materialized> {
+    let at = state_dir.join(CASES_DIR).join(id);
+    materialize_at(root, state_dir, &at, id, purpose)
+}
+
+pub fn materialize_at(
+    root: &Path,
+    state_dir: &Path,
+    at: &Path,
+    id: &str,
+    purpose: Use,
+) -> anyhow::Result<Materialized> {
     let manifest = Manifest::open(root, id, purpose)?;
     let span = tracing::info_span!(
         "case",
@@ -67,7 +78,7 @@ pub fn materialize(
         attempt = manifest.attempt
     );
     let _entered = span.enter();
-    let made = write_whole(root, state_dir, id, &manifest)
+    let made = write_whole(root, state_dir, at, &manifest)
         .with_context(|| format!("cannot materialize {} ({id})", manifest.title))?;
     tracing::info!(
         name: "case.materialized",
@@ -83,13 +94,14 @@ pub fn materialize(
 fn write_whole(
     root: &Path,
     state_dir: &Path,
-    id: &str,
+    at: &Path,
     manifest: &Manifest,
 ) -> anyhow::Result<Materialized> {
     manifest.refuse_short_revisions()?;
-    let cases = state_dir.join(CASES_DIR);
-    let at = cases.join(id);
-    let only_validated = validate::is_all_there_is_in(&at)?;
+    let parent = at
+        .parent()
+        .with_context(|| format!("{} is no place for a case", at.display()))?;
+    let only_validated = validate::is_all_there_is_in(at)?;
     ensure!(
         only_validated || at.symlink_metadata().is_err(),
         "{} already exists: remove it to materialize the case again",
@@ -108,7 +120,7 @@ fn write_whole(
         .prefix(".case-")
         .tempdir_in(state_dir)
         .with_context(|| format!("cannot write in {}", state_dir.display()))?;
-    let whole = scratch.path().join(id);
+    let whole = scratch.path().join("case");
     let given = whole.join(ASSIGNMENT_DIR);
     std::fs::create_dir_all(&given)
         .with_context(|| format!("cannot create {}", given.display()))?;
@@ -125,17 +137,17 @@ fn write_whole(
         "its landed revision {} is in the history of its base, so a repository at the base gives the answer away: correct the revisions in its file",
         manifest.landed
     );
-    std::fs::create_dir_all(&cases)
-        .with_context(|| format!("cannot create {}", cases.display()))?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("cannot create {}", parent.display()))?;
     if only_validated {
         let validity = at.join(VALIDITY_FILE);
         std::fs::copy(&validity, whole.join(VALIDITY_FILE))
             .and_then(|_| std::fs::remove_file(&validity))
             .with_context(|| format!("cannot move {} into the case", validity.display()))?;
     }
-    std::fs::rename(&whole, &at).with_context(|| format!("cannot move it to {}", at.display()))?;
+    std::fs::rename(&whole, at).with_context(|| format!("cannot move it to {}", at.display()))?;
     Ok(Materialized {
-        at,
+        at: at.to_path_buf(),
         title: manifest.title.clone(),
         split: manifest.split.name(),
         files: assignment.files.into_keys().collect(),

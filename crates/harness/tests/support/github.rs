@@ -131,7 +131,7 @@ exit 1"#,
         }
     }
 
-    fn runs(&self, args: &[&str]) -> Command {
+    pub fn runs(&self, args: &[&str]) -> Command {
         let mut command = self.world.usual(args);
         command
             .env("XDG_CONFIG_HOME", self.world.at("config"))

@@ -102,6 +102,10 @@ A negative or abandoned experiment teaches as much as one that worked, and is th
 
 A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
 
+### A trial is one attempt, and only the work can fail it
+
+A second attempt starts from what the first left and what ended it, so it is no longer the arm on the case. So a unit handed back ends its trial, and a usage limit is not waited out. A session that was lost, silent or stopped by a limit says nothing about the arm, and counting it as a fail would charge the arm for the machine's bad day; giving up, by the worker or by running out of rounds, is the arm's own doing. What an experiment would refuse at the end is refused before the first session, because by then the sessions are spent.
+
 ### An experiment's trials run in rounds, in an order drawn from its id
 
 Usage windows and the machine's load drift during a run, so the two arms of a case run back to back and a coin per pair says which goes first. Every case runs once before any is repeated, so an experiment its stop rule ends early has still tried its cases about equally often. Each draw is a hash of the seed, the repeat and the case, not a step of a generator: a program that replays gets the same order from any build, and raising the repeats or adding a case leaves the other pairs in the order they had.
@@ -429,6 +433,10 @@ The markers show the other side's lines but not their purpose, and a wrong guess
 ### A fix is reviewed before it is pushed, and a refused one stays in the tree
 
 The owner chose a review of every fix. After the push would be too late: GitHub's checks could pass there and what the reviewer refused would land. A commit status posted before the review would call a refused commit passed, so such a check has a place of its own after it. The next session corrects the refused fix instead of starting from the pushed head, since the findings are about that fix and a conflict would otherwise be resolved again. The cost: the refused commit stays in the branch's history, as a refused first candidate does. The reviewer is chosen once per landing, so a fix's review can wait for a held plan.
+
+### A later review starts from git's own merge of the reviewed commit
+
+A diff between the two reviewed commits shows everything the base branch brought in. `git show --remerge-diff` avoids that but covers one merge commit: a fix committed after it, or commits someone else pushed that merged cleanly, would go unseen. So git merges the reviewed commit with the base again, conflict markers and all, and the diff runs from that tree to the new commit. The one diff holds every fix and resolution since, and nothing the base did alone. A resolution that keeps what git left, such as a file the base deleted, has no lines in it, so git's conflict notices are shown too.
 
 ### Finished pull requests land as one stack
 
