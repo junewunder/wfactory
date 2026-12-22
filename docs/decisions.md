@@ -561,3 +561,7 @@ A client waits about 30 seconds for its MCP server, and building the factory aft
 ### News up to a time reads the same queries over the store as it stood
 
 `news --upto` lays views under the names of the tables, each with what was there at that time as far as the store can tell. The queries of `news` then run unchanged. Passing the time into each query instead would give two sets of conditions to keep alike, and a query added later would read the present unnoticed. A need and a draft pull request that failed to close keep no time, and a probe keeps only its latest check. The first two are read as they are now, less what cannot have been there yet, and an earlier check is lost, so the reading names what may be wrong.
+
+### Attention is counted over accepted issues, those corrected first among them
+
+Most corrections come after an issue lands. If an issue corrected before the owner saw it again did not count as accepted, its correction would count nowhere and the cost would look lower than it was. So an accepted issue is one whose goal the owner has seen since it landed, and whether it was corrected first is the other measure's question.

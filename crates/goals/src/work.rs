@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use lane::issue_of_key;
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use store::Store;
-use wf::{Tracker, UnitId, anyhow, issue_key};
+use tracker::{PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP};
+use wf::{IssueRef, Merges, Tracker, UnitId, anyhow, issue_key};
 
 use crate::owner_view::OwnerViews;
 
@@ -32,6 +35,34 @@ pub struct PullRequest {
 
 pub(crate) fn opened(state_dir: &Path) -> Result<Store, store::Error> {
     Store::open(&state_dir.join(DATABASE_FILE), uuid::Uuid::nil())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MergedBy {
+    NoPullRequest,
+    NotRecorded,
+    Recorded(Merges),
+}
+
+pub(crate) fn merged_by(conn: &Connection, unit: UnitId) -> Result<MergedBy, store::Error> {
+    let landed: Option<Option<String>> = conn
+        .query_row(
+            "SELECT (SELECT json_extract(opened.input, '$.merges') FROM effect AS opened
+                     WHERE opened.unit = landed.unit AND opened.attempt = landed.attempt AND opened.kind = ?2
+                     ORDER BY opened.id DESC LIMIT 1)
+             FROM effect AS landed
+             WHERE landed.unit = ?1 AND landed.kind = ?3 AND landed.result IS NOT NULL
+             ORDER BY landed.id DESC LIMIT 1",
+            params![unit.0, PULL_REQUEST_STEP, PULL_REQUEST_LANDED_STEP],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(match landed {
+        None => MergedBy::NoPullRequest,
+        Some(merges) => merges
+            .and_then(|merges| serde_json::from_value(merges.into()).ok())
+            .map_or(MergedBy::NotRecorded, MergedBy::Recorded),
+    })
 }
 
 impl Work {
@@ -65,6 +96,12 @@ impl Work {
             });
         }
         Ok(work)
+    }
+
+    pub(crate) fn by_issue(&self) -> impl Iterator<Item = (IssueRef, &[UnitWork])> {
+        self.by_key
+            .iter()
+            .filter_map(|(key, units)| Some((issue_of_key(key)?, units.as_slice())))
     }
 
     pub fn on(&self, repo: &str, issue: u64) -> &[UnitWork] {
