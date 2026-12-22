@@ -247,6 +247,8 @@ pub enum Error {
         "the log of job {job} is left out: another account started its run or its code came from a fork, so its output may hold their words"
     )]
     LogLeftOut { job: String },
+    #[error("{why}")]
+    BringsBack { why: String },
     #[error(
         "the pull request's branch {branch} moved {rounds} times while it was pushed: whoever else pushes to it, let them finish first"
     )]
@@ -363,6 +365,9 @@ impl Error {
         }
         match self {
             Self::StepFromAnotherBuild { .. } => Cause::AnotherBuild,
+            Self::BringsBack { .. } => {
+                Cause::Named(String::from("would bring back a dropped commit"))
+            }
             Self::Jobs(jobs::Error::NoRoom(room)) if room.room.disk.refuses() => Cause::Disk,
             Self::Io { source, .. } | Self::Tool(ToolError::Spawn { source, .. })
                 if matches!(

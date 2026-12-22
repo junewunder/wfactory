@@ -89,14 +89,18 @@ impl Cx<'_> {
         self.refuse_in_a_landing(WORKSPACE_STEP)?;
         self.refuse_mixed_trees(WORKSPACE_STEP, TIP_STEP)?;
         let repo = self.repo;
-        let from_candidate =
-            tracker::previous_candidate(self.store.sql()?, self.unit.id, self.attempt)
-                .map_err(Error::from)?
-                .map(|candidate| FromCandidate {
-                    id: candidate.id.0,
-                    attempt: candidate.attempt,
-                    commit: candidate.commit,
-                });
+        let previous = tracker::previous_candidate(self.store.sql()?, self.unit.id, self.attempt)
+            .map_err(Error::from)?;
+        let owner_may_have_cleaned = previous
+            .as_ref()
+            .and_then(|candidate| candidate.refusal.clone())
+            .and_then(|refusal| serde_json::from_value(refusal).ok())
+            .is_some_and(|refusal| matches!(refusal, Refusal::BringsBack { .. }));
+        let from_candidate = previous.map(|candidate| FromCandidate {
+            id: candidate.id.0,
+            attempt: candidate.attempt,
+            commit: candidate.commit,
+        });
         let start = from_candidate
             .as_ref()
             .map(|candidate| candidate.commit.clone());
@@ -108,8 +112,9 @@ impl Cx<'_> {
             starts_from: starts_from.as_deref(),
         };
         let recorded = self.step(WORKSPACE_STEP, &input, |cx, in_flight| {
-            let workspace =
-                cx.make_workspace(in_flight.resuming, start.as_deref(), starts_from.as_deref())?;
+            let kept = owner_may_have_cleaned && cx.has_its_branch()?;
+            let start = start.as_deref().filter(|_| !kept);
+            let workspace = cx.make_workspace(in_flight.resuming, start, starts_from.as_deref())?;
             cx.prepare(&workspace)?;
             Ok(workspace)
         })?;
@@ -164,6 +169,7 @@ impl Cx<'_> {
             let onto = git
                 .run(path, &["rev-parse", "--verify", &upstream])
                 .map_err(Error::from)?;
+            cx.refuse_to_bring_back(path, &from)?;
             Ok(RebaseStart { from, onto })
         })?;
         self.step(REBASE_STEP, &start, |cx, in_flight| {
@@ -415,6 +421,12 @@ impl Cx<'_> {
             "workspace.work_kept"
         );
         Ok(commit)
+    }
+
+    fn has_its_branch(&self) -> Result<bool, Error> {
+        let branch = format!("refs/heads/{}", unit_branch(self.store, self.unit.id)?);
+        let args = ["rev-parse", "--verify", "--quiet", &branch];
+        Ok(self.git().ran(&self.repo.root, &args)?.code == Some(0))
     }
 
     fn make_workspace(

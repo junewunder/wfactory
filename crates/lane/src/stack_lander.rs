@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::brings_back::{Lost, lost_in};
 use crate::git::{AUTHOR, Git};
 use crate::pull_request::{
     LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
@@ -131,6 +132,8 @@ pub struct StackLander {
     failed: BTreeMap<String, Failures>,
     sent_back: BTreeSet<(u64, String)>,
     set_apart: BTreeMap<(u64, String), String>,
+    told_of_lost: BTreeSet<(u64, String)>,
+    not_fetchable: BTreeSet<String>,
 }
 
 impl StackLander {
@@ -147,6 +150,8 @@ impl StackLander {
             failed: BTreeMap::new(),
             sent_back: BTreeSet::new(),
             set_apart: BTreeMap::new(),
+            told_of_lost: BTreeSet::new(),
+            not_fetchable: BTreeSet::new(),
         }
     }
 
@@ -404,11 +409,63 @@ impl StackLander {
         })
     }
 
-    fn stacked(&self, asked: &[Finished], round: &mut StackRound) -> Result<Option<Stack>, Error> {
+    fn moved_back_from(&mut self, tree: &Path) -> Result<Vec<String>, Error> {
+        let asked = format!(
+            "repos/{{owner}}/{{repo}}/activity?ref=refs/heads/{}&activity_type=force_push&per_page=100",
+            self.repo.branch
+        );
+        let shown = self.gh.run(
+            &self.repo.root,
+            &["api", &asked, "--paginate", "--jq", ".[].before"],
+        )?;
+        let tips: Vec<String> = shown.lines().map(str::to_owned).collect();
+        for tip in &tips {
+            let commit = format!("{tip}^{{commit}}");
+            if self.not_fetchable.contains(tip)
+                || self.git.ran(tree, &["cat-file", "-e", &commit])?.code == Some(0)
+            {
+                continue;
+            }
+            let fetched = self
+                .git
+                .ran(tree, &["fetch", "-q", &self.repo.remote, tip])?;
+            if fetched.code != Some(0) {
+                tracing::warn!(name: "stack_lander.dropped_tip_not_fetched", tip, why = fetched.stderr.trim(), "stack_lander.dropped_tip_not_fetched");
+                self.not_fetchable.insert(tip.clone());
+            }
+        }
+        Ok(tips)
+    }
+
+    fn tell_of_lost(&mut self, one: &Finished, lost: &Lost) -> Result<bool, Error> {
+        tracing::warn!(name: "stack_lander.would_bring_back", pull_request = one.number(), head = one.head(), commits = lost.named, "stack_lander.would_bring_back");
+        if self.told_of_lost.contains(&one.key()) {
+            return Ok(false);
+        }
+        let fence = fence_around(&lost.named);
+        let onto = &self.repo.branch;
+        let remote = &self.repo.remote;
+        let head = one.head();
+        let body = format!(
+            "body={onto} was moved back, and {head} still holds commits it dropped, so landing this pull request would bring them back. It did not land. The commits:\n\n{fence}text\n{}\n{fence}\n\nThe unit that opened it stops too, and its reason gives the commands that keep only its own work. To land the dropped commits with this pull request after all, run this in a checkout:\n\n```sh\ngit push {remote} {} &&\ngh api 'repos/{{owner}}/{{repo}}/statuses/{head}' --silent -f state=success -f context={STACK_LANDER_STATUS}\n```",
+            lost.named, lost.let_through
+        );
+        let says = format!("Holds commits {onto} dropped when it was moved back");
+        self.comment_and_fail(one, &body, &says)?;
+        self.told_of_lost.insert(one.key());
+        Ok(true)
+    }
+
+    fn stacked(
+        &mut self,
+        asked: &[Finished],
+        round: &mut StackRound,
+    ) -> Result<Option<Stack>, Error> {
         if asked.is_empty() {
             return Ok(None);
         }
         let (tree, base) = self.at_the_branch()?;
+        let moved_back_from = self.moved_back_from(&tree)?;
         let mut on: Vec<Finished> = Vec::new();
         for one in asked {
             if on.len() == self.most {
@@ -420,6 +477,20 @@ impl StackLander {
                 .ran(&tree, &["rev-parse", "--verify", "--quiet", &commit])?;
             if known.code != Some(0) || is_ancestor(&self.git, &tree, one.head(), "HEAD")? {
                 tracing::info!(name: "stack_lander.passed_over", pull_request = one.number(), head = one.head(), fetched = known.code == Some(0), "stack_lander.passed_over");
+                continue;
+            }
+            let lost = lost_in(
+                &self.git,
+                &tree,
+                &self.repo,
+                &one.head_ref_name,
+                one.head(),
+                moved_back_from.clone(),
+            )?;
+            if let Some(lost) = lost {
+                if self.tell_of_lost(one, &lost)? {
+                    round.sent_back.push(one.number());
+                }
                 continue;
             }
             match self.merged_onto(&tree, one)? {
@@ -550,11 +621,19 @@ impl StackLander {
             self.repo.branch,
             output.trim_end()
         );
+        let says = format!("The gate failed with this merged onto {}", self.repo.branch);
+        let link = self.comment_and_fail(one, &body, &says)?;
+        tracing::info!(name: "stack_lander.sent_back", pull_request = one.number(), head = one.head(), base, comment = link, "stack_lander.sent_back");
+        self.sent_back.insert(one.key());
+        Ok(())
+    }
+
+    fn comment_and_fail(&self, one: &Finished, body: &str, says: &str) -> Result<String, Error> {
         let root = &self.repo.root;
         let comments = format!("repos/{{owner}}/{{repo}}/issues/{}/comments", one.number());
         let link = self
             .gh
-            .run(root, &["api", &comments, "-f", &body, "--jq", ".html_url"])?;
+            .run(root, &["api", &comments, "-f", body, "--jq", ".html_url"])?;
         if comment_of_link(&link).is_none() {
             return Err(Error::GhAnswer {
                 asked: format!("api {comments}"),
@@ -573,17 +652,12 @@ impl StackLander {
                 "-f",
                 &format!("context={STACK_LANDER_STATUS}"),
                 "-f",
-                &format!(
-                    "description=The gate failed with this merged onto {}",
-                    self.repo.branch
-                ),
+                &format!("description={says}"),
                 "-f",
                 &format!("target_url={link}"),
             ],
         )?;
-        tracing::info!(name: "stack_lander.sent_back", pull_request = one.number(), head = one.head(), base, comment = link, "stack_lander.sent_back");
-        self.sent_back.insert(one.key());
-        Ok(())
+        Ok(link)
     }
 
     fn without_paths(&self, output: &str) -> String {

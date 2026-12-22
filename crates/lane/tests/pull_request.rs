@@ -254,7 +254,7 @@ impl<'h> Lane<'h> {
         Lane {
             harness,
             gh,
-            probes: lane::pull_request_probes(&gh.gh(), &harness.root, EVERY),
+            probes: lane::pull_request_probes(&gh.gh(), &Repo::new(&harness.root), EVERY),
             queue_cap: None,
             usage_file: None,
             build: support::first_build(),
@@ -1445,7 +1445,7 @@ fn killed_between_any_two_steps_the_lane_replays_to_one_pull_request_and_one_mer
 
 #[test]
 fn the_pull_request_probes_are_registered_under_their_names() {
-    let names: Vec<String> = lane::pull_request_probes(&Gh::default(), Path::new("."), EVERY)
+    let names: Vec<String> = lane::pull_request_probes(&Gh::default(), &Repo::new("."), EVERY)
         .into_iter()
         .map(|probe| probe.name)
         .collect();
@@ -4536,4 +4536,37 @@ fn a_unit_told_of_a_conflict_before_its_pull_request_was_merged_starts_no_sessio
     stack_lander_round(&harness, &gh);
     let settled = lane.work(Mode::Once);
     landed_with_no_more_work(&harness, &gh, &settled, &gated);
+}
+
+#[test]
+fn a_unit_waiting_on_its_pull_request_stops_when_the_branch_moves_back_and_lands_once_cleaned() {
+    for (kind, stack_lander) in [("owner", false), ("factory", false), ("owner", true)] {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let mut lane = Lane::new(&harness, &gh);
+        if stack_lander {
+            stacks(&harness, &gh);
+            lane.owner_program = stacked;
+        }
+        let dropped = support::lands_what_will_be_dropped(&harness);
+        let id = add(&harness, kind);
+        harness.plan(SessionPlan::done("hello, world"));
+        lane.work(Mode::Once);
+        assert_eq!(unit(&harness, id).state, State::Waiting, "{kind}");
+        support::moves_the_branch_back(&harness.origin);
+        harness.clock.advance(EVERY);
+        lane.work(Mode::Once);
+        let why = support::stuck_for(&harness, id, &dropped);
+        assert_eq!(gh.state_of(1), "OPEN");
+        support::owner_runs_and_requeues(&harness, id, &why, support::KEEPS_ITS_OWN);
+        harness.plan(SessionPlan::says(Submitted::Done, "already right"));
+        lane.work(Mode::Once);
+        assert_eq!(unit(&harness, id).state, State::Waiting, "{kind}");
+        gh.owner_merges(1, "--merge");
+        harness.clock.advance(EVERY);
+        lane.work(Mode::Once);
+        assert_eq!(unit(&harness, id).state, State::Done, "{kind}");
+        assert!(!support::remote_holds(&harness, support::DROPPED));
+        assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    }
 }

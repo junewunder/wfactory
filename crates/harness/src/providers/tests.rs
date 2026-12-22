@@ -169,7 +169,7 @@ impl Factory {
 
     fn work(&self) -> Vec<Settled> {
         let harness = &self.harness;
-        let probes = lane::pull_request_probes(&self.gh, &harness.root, EVERY);
+        let probes = lane::pull_request_probes(&self.gh, &lane::Repo::new(&harness.root), EVERY);
         let clock = harness.clock.clone();
         let polls = Cell::new(0);
         let run_probes = |store: &mut store::Store| {

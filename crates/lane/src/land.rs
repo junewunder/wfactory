@@ -40,6 +40,7 @@ pub enum Refusal {
     KeptMoving { rounds: u32 },
     Broken { why: String },
     BranchBroken { base: String, findings: Findings },
+    BringsBack { why: String },
 }
 
 impl Refusal {
@@ -61,6 +62,7 @@ impl Refusal {
             Refusal::KeptMoving { rounds } => {
                 format!("the branch moved {rounds} times while it landed")
             }
+            Refusal::BringsBack { why } => why.clone(),
             Refusal::Broken { why } => format!("the lander could not finish: {why}"),
             Refusal::BranchBroken { base, findings } => format!(
                 "the landing check {} fails at the branch's tip {base} too, so the branch is broken, not the work",
@@ -77,6 +79,7 @@ impl Refusal {
             Refusal::KeptMoving { .. } => "kept_moving",
             Refusal::Broken { .. } => "broken",
             Refusal::BranchBroken { .. } => "branch_broken",
+            Refusal::BringsBack { .. } => "brings_back",
         }
     }
 }
@@ -180,7 +183,9 @@ fn event_of_refusal(refusal: &Refusal) -> Event {
         Refusal::Failed(_) => Event::Failed,
         Refusal::BranchBroken { .. } => Event::FailsAtTheTipToo,
         Refusal::KeptMoving { .. } => Event::KeptMoving,
-        Refusal::NoVerdict { .. } | Refusal::Broken { .. } => Event::NoVerdict,
+        Refusal::NoVerdict { .. } | Refusal::Broken { .. } | Refusal::BringsBack { .. } => {
+            Event::NoVerdict
+        }
     }
 }
 
@@ -525,6 +530,7 @@ impl Cx<'_> {
         git.run(path, &["fetch", "-q", &self.repo.remote])?;
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         let onto = git.run(path, &["rev-parse", &upstream])?;
+        self.refuse_to_bring_back(path, from)?;
         let head = match tracker::fence_of(self.store.sql()?, self.unit.id)? {
             Some(fence) => {
                 let key = crate::fence::fence_key(&fence);
@@ -609,6 +615,7 @@ impl Cx<'_> {
             Some(1) => {}
             _ => return Err(failed(path, &contains, &ran).into()),
         }
+        self.refuse_to_bring_back(path, commit)?;
         let refspec = format!("{commit}:refs/heads/{}", self.repo.branch);
         let mut push = vec!["push", "-q"];
         let fence = tracker::fence_of(self.store.sql()?, self.unit.id)?;

@@ -165,7 +165,7 @@ impl Stacks {
             .calls()
             .iter()
             .filter(|call| {
-                call.contains("/statuses/")
+                call.starts_with("api repos/{owner}/{repo}/statuses/")
                     && call.contains(&format!("context={STACK_LANDER_STATUS}"))
             })
             .count()
@@ -654,4 +654,31 @@ fn a_review_by_an_account_the_factory_does_not_read_keeps_no_pull_request_from_l
         .unwrap();
         assert_eq!(!stacks.round().landed.is_empty(), lands, "{words_from:?}");
     }
+}
+
+#[test]
+fn a_pull_request_that_holds_a_dropped_commit_is_told_so_once_and_lands_when_let_through() {
+    let stacks = Stacks::new();
+    let dropped = stacks.pushes("main", "origin/main", "dropped.txt", "a bad landing");
+    let number = stacks.finishes("one.txt");
+    support::moves_the_branch_back(&stacks.harness.origin);
+    std::fs::write(stacks.gh.state.join("moved_back_from"), &dropped).unwrap();
+    let before = stacks.tip();
+    let mut lander = stacks.lander();
+    assert_eq!(stacks.round_of(&mut lander).sent_back, [u64::from(number)]);
+    assert!(stacks.round_of(&mut lander).did_nothing());
+    assert!(stacks.round().did_nothing());
+    assert_eq!((stacks.gates(), stacks.failures_posted()), (0, 1));
+    assert_eq!(stacks.tip(), before);
+    let comments = stacks.comments();
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0].contains(&dropped), "{}", comments[0]);
+    let (_, push) = comments[0].split_once("```sh\ngit ").unwrap();
+    let push = push.split(" &&").next().unwrap();
+    let args: Vec<&str> = push.split(' ').collect();
+    support::git(&stacks.writer, &args);
+    let head = support::git(&stacks.writer, &["rev-parse", "wf/one.txt"]);
+    stacks.gh.status(&head, STACK_LANDER_STATUS, "success");
+    stacks.round_of(&mut lander);
+    stacks.assert_merged(number);
 }

@@ -340,6 +340,10 @@ A unit that merges its own pull request must be gated again after every other la
 
 A failure goes back as a comment and a commit status, because the unit may live on another machine. The status names the comment, so only someone who can write to the repository can wake a session. Nothing goes back while the branch fails by itself.
 
+### A commit taken off the branch is stopped, not removed
+
+Chosen by the owner. Leaving dropped commits out by itself took 1,300 lines and kept losing work. The owner moves a branch back rarely and on purpose, so wf stops and says what to run. A stack lander may never have fetched the dropped tip, so it asks GitHub's record of force pushes; a base carried in the pull request would miss a commit merged in later. The owner's leave is a ref on the remote, which every machine can read. Its name holds the branch and the tip, so it covers nothing dropped later. A claim is known by who took it as well, because removing the commits below a claim rewrites it.
+
 ### The stack lander asks twice before it believes a lone failure
 
 About one gate in fourteen of a live run failed on a flaky test. A lone pull request that flakes would spend a fix session on good work, or never land the change that mends a broken branch, so its first failure is not believed. The second gate costs one gate for each that is really broken. On a broken branch it waits for the next round, since one that mends the branch may land first. A failure of the branch by itself holds for one round only: kept longer, one flake would stop a running lander. While the branch is really broken and finished work waits, that costs one gate a round.
