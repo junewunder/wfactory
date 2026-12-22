@@ -139,9 +139,9 @@ fn run_command(
     execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
 ) -> anyhow::Result<ExitCode> {
     if let Command::Report(ReportCommand::Tools(asked)) = command
-        && let Some(transcripts) = &asked.transcripts
+        && asked.of_transcripts()
     {
-        let report = commands::tools_in_transcripts(transcripts, asked, now())?;
+        let report = commands::tools_in_transcripts(global.state_dir.as_deref(), asked, now())?;
         Output { json: global.json }.show(&report)?;
         return Ok(ExitCode::SUCCESS);
     }

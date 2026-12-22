@@ -96,9 +96,10 @@ pub fn execute(
                 }
             }
         }
-        Command::Report(ReportCommand::Tools(asked)) => out.show(&match &asked.transcripts {
-            Some(transcripts) => tools_in_transcripts(transcripts, asked, now)?,
-            None => tools_in_log(state_dir, asked, now)?,
+        Command::Report(ReportCommand::Tools(asked)) => out.show(&if asked.of_transcripts() {
+            tools_in_transcripts(Some(state_dir), asked, now)?
+        } else {
+            tools_in_log(state_dir, asked, now)?
         }),
         Command::Report(ReportCommand::Decisions(asked)) => {
             let mut store = open_store(state_dir, now)?;
@@ -147,17 +148,40 @@ pub fn execute(
 }
 
 pub fn tools_in_transcripts(
-    transcripts: &Path,
+    state_dir: Option<&Path>,
     asked: &ToolsAsked,
     now: Timestamp,
 ) -> anyhow::Result<crate::report::ToolsReport> {
     let since_micros = since_micros(now, asked.since)?;
-    let sources = crate::report::load_transcripts(transcripts, since_micros)?;
-    Ok(crate::report::tools_report(
-        &sources,
-        asked.kind.as_deref(),
-        asked.top,
-    ))
+    let mut folders = asked.transcripts.clone();
+    let checkout = asked
+        .checkout
+        .as_deref()
+        .map(|checkout| {
+            let projects = lane::default_projects_dir().with_context(|| {
+                format!(
+                    "cannot find Claude Code's projects directory, since neither {} nor HOME is set: set one, or give only --transcripts DIR in place of --checkout",
+                    lane::CONFIG_DIR_VAR
+                )
+            })?;
+            let found = crate::report::checkout::folders_of(checkout, state_dir, &projects)?;
+            if asked.transcripts.is_empty() {
+                found.refuse_none_read(checkout, &projects)?;
+            }
+            anyhow::Ok(found)
+        })
+        .transpose()?;
+    folders.extend(
+        checkout
+            .iter()
+            .flat_map(|found| &found.read)
+            .map(|read| PathBuf::from(&read.folder)),
+    );
+    let sources = crate::report::load_transcripts(&folders, since_micros)?;
+    Ok(crate::report::ToolsReport {
+        checkout,
+        ..crate::report::tools_report(&sources, asked.kind.as_deref(), asked.top)
+    })
 }
 
 fn tools_in_log(

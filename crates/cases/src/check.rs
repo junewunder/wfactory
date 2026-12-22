@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -5,7 +6,6 @@ use std::process::{ExitCode, ExitStatus};
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
-use jobs::Ended;
 use proof::HeldSignals;
 use wf::clap::{Arg, ArgMatches, Command, value_parser};
 use wf::{Hand, Judged, json};
@@ -32,6 +32,11 @@ pub struct Candidate<'a> {
 pub struct Checked {
     pub title: String,
     pub judged: Judged,
+}
+
+pub(crate) struct Ended {
+    pub(crate) judged: Judged,
+    pub(crate) output: Option<File>,
 }
 
 struct Sealed<'a> {
@@ -146,7 +151,20 @@ fn run_sealed(
     let check = manifest
         .sealed_check
         .as_ref()
-        .context("the case has no sealed check: add a table sealed_check to its file")?;
+        .context("the case has no sealed check: derive one with case seal, or add a table sealed_check to its file")?;
+    if let Some(results) = &check.results {
+        results.refuse_no_names()?;
+    }
+    carry_out(root, &manifest.landed, check, candidate, signals).map(|ended| ended.judged)
+}
+
+pub(crate) fn carry_out(
+    root: &Path,
+    landed: &str,
+    check: &SealedCheck,
+    candidate: &Candidate<'_>,
+    signals: &mut HeldSignals,
+) -> anyhow::Result<Ended> {
     ensure!(
         !check.files.is_empty(),
         "its sealed_check names no files, so the candidate would be judged by its own: name the files it is judged by"
@@ -155,10 +173,7 @@ fn run_sealed(
         .ok()
         .filter(|limit| !limit.is_zero())
         .context("its sealed_check has a time_limit that is not above zero")?;
-    if let Some(results) = &check.results {
-        results.refuse_no_names()?;
-    }
-    let sealed = sealed_files(root, manifest, check)?;
+    let sealed = sealed_files(root, landed, check)?;
     let repo = candidate
         .repo
         .canonicalize()
@@ -170,7 +185,7 @@ fn run_sealed(
         .tempdir_in(&outside)
         .with_context(|| format!("cannot write in {}", outside.display()))?;
     let tree = scratch.path().join(REPO);
-    let judged = git::make_repository_of_its_own(&repo, &tree, &commit)
+    let ended = git::make_repository_of_its_own(&repo, &tree, &commit)
         .and_then(|()| {
             sealed.iter().try_for_each(|sealed| {
                 write_over(&tree, sealed)
@@ -178,21 +193,21 @@ fn run_sealed(
             })
         })
         .and_then(|()| ran_in(&tree, check, limit, signals))
-        .and_then(|judged| {
+        .and_then(|ended| {
             refuse_changed(&tree, &sealed)?;
-            Ok(judged)
+            Ok(ended)
         });
     remove(scratch.path())
         .with_context(|| format!("cannot remove {}: remove it", scratch.path().display()))?;
-    judged
+    ended
 }
 
 fn sealed_files<'a>(
     root: &Path,
-    manifest: &Manifest,
+    landed: &str,
     check: &'a SealedCheck,
 ) -> anyhow::Result<Vec<Sealed<'a>>> {
-    let revision = check.revision.as_ref().unwrap_or(&manifest.landed);
+    let revision = check.revision.as_deref().unwrap_or(landed);
     git::refuse_missing(root, "sealed files' revision", revision)?;
     check
         .files
@@ -312,7 +327,7 @@ fn ran_in(
     check: &SealedCheck,
     limit: Duration,
     signals: &mut HeldSignals,
-) -> anyhow::Result<Judged> {
+) -> anyhow::Result<Ended> {
     let Some((program, args)) = check.command.split_first() else {
         bail!("its sealed_check has an empty command");
     };
@@ -322,37 +337,39 @@ fn ran_in(
     };
     let mut asked = std::process::Command::new(program);
     asked.args(args).current_dir(tree);
-    let (ran, output) = match &check.results {
+    let (ran, mut output) = match &check.results {
         None => {
             asked.stdout(std::io::stderr());
             (proof::run_to_its_end(asked, Some(limit), signals)?, None)
         }
-        Some(results) => {
+        Some(_) => {
             let (ran, output) = relay::keeping_output(asked, |asked| {
                 proof::run_to_its_end(asked, Some(limit), signals)
             })?;
-            (ran, Some((results, output)))
+            (ran, Some(output))
         }
     };
     let ended = match ran.timed_out {
-        true => Ended::Stopped,
+        true => jobs::Ended::Stopped,
         false => ended_with(ran.status)?,
     };
-    match (
+    let judged = match (
         lane::verdict_of(&ended, ran.timed_out, check.time_limit),
-        output,
+        &check.results,
+        &mut output,
     ) {
-        (Judged::Pass, Some((results, mut output))) => results.judge_exit_0(&mut output),
-        (judged, _) => Ok(judged),
-    }
+        (Judged::Pass, Some(results), Some(output)) => results.judge_exit_0(output)?,
+        (judged, _, _) => judged,
+    };
+    Ok(Ended { judged, output })
 }
 
-fn ended_with(status: ExitStatus) -> anyhow::Result<Ended> {
+fn ended_with(status: ExitStatus) -> anyhow::Result<jobs::Ended> {
     use std::os::unix::process::ExitStatusExt;
 
     match (status.code(), status.signal()) {
-        (Some(code), _) => Ok(Ended::Exited { code }),
-        (None, Some(signal)) => Ok(Ended::Signaled { signal }),
+        (Some(code), _) => Ok(jobs::Ended::Exited { code }),
+        (None, Some(signal)) => Ok(jobs::Ended::Signaled { signal }),
         (None, None) => bail!("the command ended with {status}, which says nothing"),
     }
 }

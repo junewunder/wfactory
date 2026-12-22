@@ -7,7 +7,9 @@ use crate::arm;
 use crate::intake::Assignment;
 use crate::red_base::RedBase;
 use crate::rules;
-use crate::{MAX_SESSIONS, Rounds, check, github, offered_to_sessions, rounds, settings, worker};
+use crate::{
+    Given, MAX_SESSIONS, Rounds, check, github, offered_to_sessions, rounds, settings, worker,
+};
 
 pub const TRIAL: &str = "WFACTORY_TRIAL";
 pub const TRIAL_WORKER: &str = "WFACTORY_TRIAL_WORKER";
@@ -116,8 +118,12 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             why,
             cause: Cause::Unclassified,
         })?;
+    let given = Given {
+        issue,
+        corrections: None,
+    };
     Ok(
-        match rounds(cx, &arm, &workspace, &at, &issue, share.as_ref())? {
+        match rounds(cx, &arm, &workspace, &at, &given, share.as_ref())? {
             Rounds::Passed(passed) => Outcome::Finished {
                 note: format!("handed in {}", passed.candidate.commit()),
             },
