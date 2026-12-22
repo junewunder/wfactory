@@ -1826,6 +1826,7 @@ if [[ $name = codex ]]; then
   dir=$CODEX_HOME/sessions/2000/01/01
   mkdir -p "$dir"
   echo "{\"type\":\"session_meta\",\"payload\":{\"id\":\"$id\",\"cwd\":\"$PWD\"}}" > "$dir/rollout-$id.jsonl"
+  echo '{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":92.5,"window_minutes":10080,"resets_at":4102462800},"secondary":null}}}' >> "$dir/rollout-$id.jsonl"
   echo "{\"type\":\"thread.started\",\"thread_id\":\"$id\"}"
   echo '{"type":"item.completed","item":{"id":"one","type":"file_change","changes":[]}}'
 fi
@@ -1895,6 +1896,15 @@ fi
             4
         );
         assert_eq!(toy.units()[0]["state"], "ready_to_land", "{output:?}");
+        let usage = toy
+            .toy(&["usage"])
+            .env_remove("TOY_WORKER")
+            .env("TOY_CODEX_MODEL", "test-model")
+            .output()
+            .unwrap();
+        let usage = String::from_utf8(usage.stdout).unwrap();
+        let (_, codex) = usage.split_once("codex\n").unwrap();
+        assert!(codex.starts_with("week: 93% used"), "{usage}");
         let state = rusqlite::Connection::open(toy.repo.join(".wf/state.db")).unwrap();
         let commits: Vec<String> = state
             .prepare(

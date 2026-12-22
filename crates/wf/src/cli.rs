@@ -269,8 +269,8 @@ pub struct LaneArgs {
     pub once: bool,
     #[arg(long, help = "Work until nothing is queued, then stop")]
     pub until_empty: bool,
-    #[arg(long, default_value = "5s", value_parser = parse_duration, help = "How long to wait before looking again when nothing is queued, such as 5s or 1m. Lanes share a GitHub issue listing for one minute per gh program, repo and search. Set WF_FRESH_ISSUES to ask afresh each time. A take by key always asks afresh")]
-    pub idle: SignedDuration,
+    #[arg(long, value_parser = parse_duration, help = "How long to wait before looking again when nothing is queued, such as 5s or 1m [default: 5s, unless the factory sets another]. Lanes share a GitHub issue listing for one minute per gh program, repo and search. Set WF_FRESH_ISSUES to ask afresh each time. A take by key always asks afresh")]
+    pub idle: Option<SignedDuration>,
     #[arg(
         long,
         value_name = "LABEL",
@@ -316,8 +316,8 @@ pub struct LanderArgs {
         help = "Work until no unit is queued, being worked or waiting to land, then stop"
     )]
     pub until_empty: bool,
-    #[arg(long, default_value = "5s", value_parser = parse_duration, help = "How long to wait before looking again when nothing waits to land, such as 5s or 1m")]
-    pub idle: SignedDuration,
+    #[arg(long, value_parser = parse_duration, help = "How long to wait before looking again when nothing waits to land, such as 5s or 1m [default: 5s, unless the factory sets another]")]
+    pub idle: Option<SignedDuration>,
     #[arg(
         long,
         help = "The scope this lander lands, in a factory with scopes, which needs one lander per scope; a factory without scopes refuses it"
@@ -1329,7 +1329,7 @@ mod tests {
         };
         assert_eq!(
             (args.name.as_str(), args.once, args.until_empty, args.idle),
-            ("n", false, true, SignedDuration::from_secs(5))
+            ("n", false, true, None)
         );
         let listed = FactoryCli::try_parse_from(["toy", "tracker", "list"]).unwrap();
         assert!(matches!(

@@ -1,4 +1,5 @@
 mod arm;
+mod goal_commands;
 mod intake;
 mod lists;
 mod lock;
@@ -6,21 +7,23 @@ mod passing_faults;
 mod providers;
 mod red_base;
 mod test_target;
+mod trial;
 mod worker;
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use wf::{
-    Ask, Cause, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges,
-    Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop,
-    Unit, Verdict, WordsFrom, Workspace,
+    Ask, Candidate, Cause, Check, Checked, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef,
+    MergeMethod, Merges, Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said,
+    SignedDuration, Stop, Unit, Verdict, WordsFrom, Workspace,
 };
 
-use crate::arm::{Session, Task};
+use crate::arm::{Arm, Session, Task};
 use crate::intake::{Assignment, RAW_FIELDS};
 use crate::providers::{Attempt, CodexShare};
 use crate::red_base::RedBase;
+use crate::trial::Trial;
 
 const READY: &str = "wf-ready";
 const WORDS_FROM: WordsFrom = WordsFrom::SignedInAccount;
@@ -29,6 +32,7 @@ const PREVIOUS: &str = "previous.json";
 const ASSIGNMENT: &str = "assignment.json";
 const GATE_STATUS: &str = "wfactory/xtask";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
+const MAX_SESSIONS: u32 = 40;
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
 const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with cargo xtask machines and commit the Machine and diagram on their own before the implementation. To run one test file, call start_job with test and a target such as -p lane --test check_runs. For a build or Clippy of the workspace, call it with build or clippy. Pass the returned id to job. Let wf wait for room. A target with no job, such as one test by name with cargo test -p PACKAGE NAME, may run in the shell. Format Rust changes with cargo fmt --all before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Never run it or the whole test suite in the shell, where wf cannot make it wait for room. Leave pushes, issue and PR updates and merging to wf.";
 
@@ -37,19 +41,35 @@ fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
 }
 
 fn main() -> ExitCode {
-    let (share, red_base) = match settings() {
-        Ok(settings) => settings,
+    match factory_asked_for() {
+        Ok(factory) => factory.main(),
         Err(why) => {
             eprintln!("error: {why}");
-            return ExitCode::FAILURE;
+            ExitCode::FAILURE
         }
+    }
+}
+
+fn factory_asked_for() -> Result<Factory, String> {
+    let (share, red_base) = settings()?;
+    let factory = match Trial::from_env()? {
+        Some(trial) => trial.factory(),
+        None => usual_factory(),
     };
-    let mut factory = Factory::new("wfactory")
+    let factory = match share {
+        Some(share) => share.register(factory),
+        None => factory,
+    };
+    Ok(red_base.register(factory))
+}
+
+fn usual_factory() -> Factory {
+    let factory = Factory::new("wfactory")
         .gh(github())
         .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
         .requires("claude")
         .worker(worker::claude())
-        .max_sessions(40)
+        .max_sessions(MAX_SESSIONS)
         .ground_rules(RULES)
         .owner_job(Run::from(&check()))
         .issue_lane("issues", QUEUE)
@@ -67,15 +87,13 @@ fn main() -> ExitCode {
         .program(KIND, maintain)
         .pull_requests(SignedDuration::from_mins(2))
         .stack_lander(stack_gate(), GATE_STATUS);
-    if let Some(share) = share {
-        factory = share.register(factory);
-    }
-    parts(red_base.register(factory)).main()
+    parts(factory)
 }
 
 fn parts(mut factory: Factory) -> Factory {
     factory = focused_jobs(factory);
     factory = cases::register(factory);
+    factory = goal_commands::register(factory);
     factory
 }
 
@@ -277,10 +295,24 @@ fn began_with(workspace: &Workspace, issue: &Gathered) -> Result<RedBase, Stop> 
     Assignment::read(&workspace.path.join(issue.relative_path()))
         .map(|gathered| gathered.red_base)
         .map_err(|why| Stop::GatherFailed {
-            name: ASSIGNMENT.into(),
+            name: issue.name().to_owned(),
             why,
             cause: Cause::Unclassified,
         })
+}
+
+struct Passed {
+    candidate: Candidate,
+    checked: Checked,
+    report: String,
+    reviewer: ReviewAsk,
+    attempt: Attempt,
+    red_base: RedBase,
+}
+
+enum Rounds {
+    Passed(Box<Passed>),
+    Ended(Outcome),
 }
 
 fn maintain_with(
@@ -303,14 +335,67 @@ fn maintain_with(
     let issue = cx.gather(&workspace, ASSIGNMENT, |tree| {
         assignment(gh, &tree.path, &at, red_base)
     })?;
-    let red_base = &began_with(&workspace, &issue)?;
+    let Passed {
+        candidate,
+        checked,
+        report,
+        reviewer,
+        attempt,
+        red_base,
+    } = match rounds(cx, &arm, &workspace, &at, &issue, share)? {
+        Rounds::Passed(passed) => *passed,
+        Rounds::Ended(outcome) => return Ok(outcome),
+    };
+    let fix = arm.ask(Session {
+        unit: cx.unit(),
+        attempt: cx.attempt(),
+        task: Task::Fix,
+        picked_worker: attempt.writer(),
+        issue,
+        previous: None,
+    });
+    let pr = pull_request(
+        unit.title.clone(),
+        attempt.body(report),
+        &at.repo,
+        &red_base,
+        fix,
+        reviewer,
+    )?;
+    let description = if checked.red_at_base().is_empty() {
+        GATE_PASSED
+    } else {
+        NO_NEW_FAILURES
+    };
+    let status = post_status(&at.repo, description);
+    match cx.check(&workspace, &candidate, &[Check::Run(status)])? {
+        Verdict::Pass(_) => cx.land_by_pull_request(&workspace, checked, &pr),
+        Verdict::Fail(failure) => Ok(Outcome::HandedBack {
+            why: format!(
+                "Could not publish the gate result: {}\n{}",
+                failure.why, failure.output_tail
+            ),
+        }),
+        Verdict::NoVerdict { why, .. } => Ok(Outcome::HandedBack { why }),
+    }
+}
+
+fn rounds(
+    cx: &mut Cx<'_>,
+    arm: &Arm,
+    workspace: &Workspace,
+    at: &IssueRef,
+    issue: &Gathered,
+    share: Option<&CodexShare>,
+) -> Result<Rounds, Stop> {
+    let red_base = began_with(workspace, issue)?;
     let mut previous = match cx.previous_attempt()? {
-        Some(previous) => Some(cx.gather(&workspace, PREVIOUS, |_| {
+        Some(previous) => Some(cx.gather(workspace, PREVIOUS, |_| {
             serde_json::to_string_pretty(&previous)
         })?),
         None => None,
     };
-    let mut attempt = Attempt::begin(cx, &workspace, &issue, &at.key(), share)?;
+    let mut attempt = Attempt::begin(cx, workspace, issue, &at.key(), share)?;
     let mut feedback = match &previous {
         Some(_) => arm.wording.started_before(cx.attempt()),
         None => String::new(),
@@ -324,27 +409,26 @@ fn maintain_with(
                 feedback: &feedback,
             },
             picked_worker: attempt.writer(),
-            gathered: std::iter::once(issue.clone())
-                .chain(previous.take())
-                .collect(),
+            issue: issue.clone(),
+            previous: previous.take(),
         });
-        let (candidate, report) = match cx.session_until_settled(&workspace, &ask, 2)? {
+        let (candidate, report) = match cx.session_until_settled(workspace, &ask, 2)? {
             Said::Done {
                 candidate, report, ..
             } => (candidate, report),
-            Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
-            Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
+            Said::Cant { why, .. } => return Ok(Rounds::Ended(Outcome::Cant { why })),
+            Said::Needs { question, .. } => return Ok(Rounds::Ended(Outcome::Needs { question })),
             Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
-                return Ok(Outcome::HandedBack { why });
+                return Ok(Rounds::Ended(Outcome::HandedBack { why }));
             }
             Said::Silent => {
-                return Ok(Outcome::HandedBack {
+                return Ok(Rounds::Ended(Outcome::HandedBack {
                     why: String::from("the session ended without submitting"),
-                });
+                }));
             }
-            Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
+            Said::Lost { how } => return Ok(Rounds::Ended(Outcome::HandedBack { why: how })),
         };
-        let checked = match cx.check(&workspace, &candidate, &[Check::Run(gate(red_base))])? {
+        let checked = match cx.check(workspace, &candidate, &[Check::Run(gate(&red_base))])? {
             Verdict::Pass(checked) => checked,
             Verdict::Fail(findings) => {
                 feedback =
@@ -352,55 +436,32 @@ fn maintain_with(
                         .gate_failed(&findings.check, &findings.why, &findings.output_tail);
                 continue;
             }
-            Verdict::NoVerdict { why, .. } => return Ok(Outcome::HandedBack { why }),
+            Verdict::NoVerdict { why, .. } => {
+                return Ok(Rounds::Ended(Outcome::HandedBack { why }));
+            }
         };
         let reviewer = ReviewAsk {
-            worker: attempt.next_reviewer(cx, &workspace)?,
-            ..review(&at, &issue)
+            worker: attempt.next_reviewer(cx, workspace)?,
+            ..review(at, issue)
         };
-        match cx.review(&workspace, &candidate, &reviewer)? {
+        match cx.review(workspace, &candidate, &reviewer)? {
             Reviewed::Pass { .. } => {}
             Reviewed::Fix { findings } => {
                 feedback = arm.wording.review_found(&findings);
                 continue;
             }
-            Reviewed::NoVerdict { why } => return Ok(Outcome::HandedBack { why }),
+            Reviewed::NoVerdict { why } => return Ok(Rounds::Ended(Outcome::HandedBack { why })),
         }
-        let fix = arm.ask(Session {
-            unit: cx.unit(),
-            attempt: cx.attempt(),
-            task: Task::Fix,
-            picked_worker: attempt.writer(),
-            gathered: vec![issue.clone()],
-        });
-        let pr = pull_request(
-            unit.title.clone(),
-            attempt.body(report),
-            &at.repo,
-            red_base,
-            fix,
+        return Ok(Rounds::Passed(Box::new(Passed {
+            candidate,
+            checked,
+            report,
             reviewer,
-        )?;
-        let description = if checked.red_at_base().is_empty() {
-            GATE_PASSED
-        } else {
-            NO_NEW_FAILURES
-        };
-        let status = post_status(&at.repo, description);
-        match cx.check(&workspace, &candidate, &[Check::Run(status)])? {
-            Verdict::Pass(_) => return cx.land_by_pull_request(&workspace, checked, &pr),
-            Verdict::Fail(failure) => {
-                return Ok(Outcome::HandedBack {
-                    why: format!(
-                        "Could not publish the gate result: {}\n{}",
-                        failure.why, failure.output_tail
-                    ),
-                });
-            }
-            Verdict::NoVerdict { why, .. } => return Ok(Outcome::HandedBack { why }),
-        }
+            attempt,
+            red_base,
+        })));
     }
-    Ok(Outcome::Cant { why: feedback })
+    Ok(Rounds::Ended(Outcome::Cant { why: feedback }))
 }
 
 #[cfg(test)]
@@ -572,7 +633,8 @@ mod tests {
                 attempt: 1,
                 task,
                 picked_worker: None,
-                gathered: vec![issue.clone()],
+                issue: issue.clone(),
+                previous: None,
             })
         };
         let opened = |red_base: &RedBase| {
