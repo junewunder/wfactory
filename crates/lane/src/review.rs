@@ -361,6 +361,7 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
         input_tokens = transcript.and_then(|t| t.input_tokens),
         cached_input_tokens = transcript.and_then(|t| t.cached_input_tokens),
         output_tokens = transcript.and_then(|t| t.output_tokens),
+        tokens_are_partial = transcript.and_then(|t| t.tokens_are_partial.then_some(true)),
         turns = transcript.and_then(|transcript| transcript.turns),
         duration_ms = transcript.and_then(|transcript| transcript.duration_ms),
         tool_calls = transcript.map(|transcript| transcript.tools.len()),

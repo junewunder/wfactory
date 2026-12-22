@@ -533,6 +533,7 @@ fn a_reviewers_tool_calls_are_logged_like_a_sessions_under_the_review_step() {
 }
 
 const TOKEN_FIELDS: [&str; 3] = ["input_tokens", "cached_input_tokens", "output_tokens"];
+const PARTIAL_MARK: &str = "tokens_are_partial";
 
 fn output_with_usage(input: u64, written: u64, cached: u64, output: u64) -> Option<String> {
     Some(format!(
@@ -581,6 +582,7 @@ fn a_session_and_its_review_log_their_tokens_with_the_effect_that_ran_them() {
         let ended = capture.named(event);
         assert_eq!(ended.len(), 1, "{event}");
         assert_eq!(TOKEN_FIELDS.map(|name| ended[0][name].as_str()), tokens);
+        assert!(!ended[0].contains_key(PARTIAL_MARK), "{:?}", ended[0]);
         assert_eq!(ended[0]["unit"], "1");
         assert_eq!(ended[0]["attempt"], "1");
         assert_eq!(ended[0]["effect"], effect.to_string(), "{event}");
@@ -588,12 +590,50 @@ fn a_session_and_its_review_log_their_tokens_with_the_effect_that_ran_them() {
 }
 
 #[test]
-fn a_session_stopped_before_its_result_line_logs_no_token_fields() {
+fn a_session_and_a_review_without_a_result_line_log_their_messages_tokens_as_partial() {
+    let cut_off = r#"{"type":"assistant","message":{"id":"msg_0","content":[],"usage":{"input_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4,"output_tokens":1}}}
+{"type":"assistant","message":{"id":"msg_0","content":[],"usage":{"input_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4,"output_tokens":6}}}
+{"type":"assistant","message":{"id":"msg_1","content":[],"usage":{"input_tokens":1,"cache_creation_input_tokens":1,"cache_read_input_tokens":7,"output_tokens":2}}}
+"#;
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan {
+        output: Some(String::from(cut_off)),
+        ..SessionPlan::done("hello, world")
+    });
+    harness.plan(SessionPlan {
+        output: Some(String::from(cut_off)),
+        ..SessionPlan::says(Submitted::Pass, "right")
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let (_, capture) = captured(|| {
+        let workspace = cx.workspace().unwrap();
+        let Said::Done { candidate, .. } = cx.session(&workspace, &ask("fix it")).unwrap() else {
+            panic!("not done");
+        };
+        cx.review(&workspace, &candidate, &review_ask()).unwrap()
+    });
+    for event in ["session.ended", "review.ended"] {
+        let ended = capture.named(event);
+        assert_eq!(ended.len(), 1, "{event}");
+        assert_eq!(
+            TOKEN_FIELDS.map(|name| ended[0][name].as_str()),
+            ["7", "11", "8"],
+            "{event}"
+        );
+        assert_eq!(ended[0][PARTIAL_MARK], "true", "{event}");
+    }
+}
+
+#[test]
+fn a_session_that_reports_no_usage_logs_no_token_fields() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan {
         output: Some(String::from(
-            r#"{"type":"assistant","message":{"content":[],"usage":{"input_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4,"output_tokens":1}}}
+            r#"{"type":"assistant","message":{"id":"msg_0","content":[]}}
 "#,
         )),
         ..SessionPlan::ends(vec![support::exited(1)])
@@ -607,7 +647,7 @@ fn a_session_stopped_before_its_result_line_logs_no_token_fields() {
     });
     let ended = capture.named("session.ended");
     assert_eq!(ended.len(), 1);
-    for name in TOKEN_FIELDS {
+    for name in TOKEN_FIELDS.into_iter().chain([PARTIAL_MARK]) {
         assert!(!ended[0].contains_key(name), "{name}: {:?}", ended[0]);
     }
 }
