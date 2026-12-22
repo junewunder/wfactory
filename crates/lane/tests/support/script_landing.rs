@@ -1,8 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+<<<<<<< HEAD
 use std::process::{Command, Output};
 use std::sync::Arc;
 use std::time::Duration;
+=======
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+>>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
@@ -15,10 +20,10 @@ use os::{JobSpec, Observed};
 use serde_json::Value;
 use store::Store;
 use synthetic::{CHECK, Change, ChangeId, Edit, Kind, Meeting, Repository, Script};
-use tracker::{Cause, Tracker, Unit, UnitId};
+use tracker::{Cause, On, Tracker, Unit, UnitId};
 
 use crate::support::fake_gh::FakeGh;
-use crate::support::{self, Harness, SessionPlan, exited, git};
+use crate::support::{self, Harness, SessionPlan, exited, git, prompt_of};
 
 const KIND: &str = "change";
 const POLL: SignedDuration = SignedDuration::from_millis(5);
@@ -77,6 +82,7 @@ pub struct Rounds {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+<<<<<<< HEAD
 pub struct StackGate {
     pub pull_requests: Vec<u64>,
     pub passed: bool,
@@ -93,6 +99,12 @@ pub struct Race {
     pub lanes: usize,
     pub lands_stacks: bool,
     pub shown_together: Vec<Vec<ChangeId>>,
+=======
+pub struct CheckRan {
+    pub head: String,
+    pub passed: bool,
+    pub default_branch_after: String,
+>>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
 }
 
 pub struct Landing {
@@ -102,10 +114,23 @@ pub struct Landing {
     pub repository: Repository,
     pub ended: BTreeMap<ChangeId, Ended>,
     pub asked: Vec<String>,
+<<<<<<< HEAD
     pub stacks: Stacks,
+=======
+    pub checks: Vec<CheckRan>,
+>>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
 }
 
-pub fn works_its_change(script: &Script, change: &Change, tree: &Path) -> SessionPlan {
+pub fn works_its_change(script: &Script, change: &Change, spec: &JobSpec) -> SessionPlan {
+    let tree = spec.dir.as_path();
+    let prompt = prompt_of(spec);
+    if let Some((_, needed)) = prompt.split_once(lane::FIX_HEADING)
+        && !merge_under_way(tree)
+        && change.is_held_by(tree).unwrap()
+    {
+        let why = format!("the script has no fix for {}: {}", change.id, needed.trim());
+        return SessionPlan::says(Submitted::Cant, &why);
+    }
     let worked = match &change.kind {
         _ if !merge_under_way(tree) => change.apply(tree),
         Kind::SameFile {
@@ -127,6 +152,7 @@ pub fn works_its_change(script: &Script, change: &Change, tree: &Path) -> Sessio
     }
 }
 
+<<<<<<< HEAD
 pub fn repairs_what_is_sent_back(
     without_a_repair: Vec<ChangeId>,
 ) -> impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static {
@@ -153,6 +179,10 @@ pub fn repairs_what_is_sent_back(
 }
 
 pub fn keeps_only_its_own_side(_: &Script, change: &Change, tree: &Path) -> SessionPlan {
+=======
+pub fn keeps_only_its_own_side(_: &Script, change: &Change, spec: &JobSpec) -> SessionPlan {
+    let tree = spec.dir.as_path();
+>>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
     if merge_under_way(tree) {
         keeps_side_of_conflicts("--ours", tree);
     } else {
@@ -232,10 +262,21 @@ fn lands_with(
     }
 }
 
+<<<<<<< HEAD
 fn runs_the_check_in(tree: &Path) -> Output {
     Command::new(CHECK[0])
         .args(&CHECK[1..])
         .current_dir(tree)
+=======
+fn tip_of_the_default_branch(origin: &Path) -> String {
+    git(origin, &["rev-parse", synthetic::BRANCH])
+}
+
+fn runs_for_real(spec: &JobSpec, origin: &Path, checks: &Mutex<Vec<CheckRan>>) -> Vec<Observed> {
+    let ran = Command::new(&spec.command[0])
+        .args(&spec.command[1..])
+        .current_dir(&spec.dir)
+>>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
         .output()
         .unwrap()
 }
@@ -243,6 +284,11 @@ fn runs_the_check_in(tree: &Path) -> Output {
 fn runs_for_real(spec: &JobSpec) -> Vec<Observed> {
     let ran = runs_the_check_in(&spec.dir);
     std::fs::write(&spec.output, [ran.stdout, ran.stderr].concat()).unwrap();
+    checks.lock().unwrap().push(CheckRan {
+        head: git(&spec.dir, &["rev-parse", "HEAD"]),
+        passed: ran.status.success(),
+        default_branch_after: tip_of_the_default_branch(origin),
+    });
     vec![exited(ran.status.code().unwrap())]
 }
 
@@ -253,16 +299,41 @@ pub fn land(script: Script, lanes: usize) -> Landing {
 pub fn land_with(
     script: Script,
     lanes: usize,
-    session: impl Fn(&Script, &Change, &Path) -> SessionPlan + Send + Sync + 'static,
+    session: impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static,
 ) -> Landing {
     land_as(LANDS_HOWEVER_OFTEN_THE_BASE_MOVES, script, lanes, session)
+}
+
+pub fn land_meeting(
+    script: Script,
+    lanes: usize,
+    arrange_outside_pushes: impl FnOnce(&FakeGh),
+    session: impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static,
+) -> Landing {
+    land_through(
+        LANDS_HOWEVER_OFTEN_THE_BASE_MOVES,
+        script,
+        lanes,
+        arrange_outside_pushes,
+        session,
+    )
 }
 
 pub fn land_as(
     program: Program,
     script: Script,
     lanes: usize,
-    session: impl Fn(&Script, &Change, &Path) -> SessionPlan + Send + Sync + 'static,
+    session: impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static,
+) -> Landing {
+    land_through(program, script, lanes, |_| (), session)
+}
+
+fn land_through(
+    program: Program,
+    script: Script,
+    lanes: usize,
+    arrange_outside_pushes: impl FnOnce(&FakeGh),
+    session: impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static,
 ) -> Landing {
     land_in(
         script,
@@ -312,6 +383,7 @@ pub fn land_in(
         Harness::with_repositories(dir, repository.remote.clone(), repository.clone.clone());
     let gh = FakeGh::new(&harness);
     std::fs::write(gh.state.join("checks"), PASSED).unwrap();
+<<<<<<< HEAD
     if race.shown_together.is_empty() {
         harness.check_does(&CHECK.join(" "), runs_for_real);
     } else {
@@ -338,6 +410,17 @@ pub fn land_in(
             .collect();
         gh.holds_until_all_are_green(&format!("together-{at}"), &branches);
     }
+=======
+    arrange_outside_pushes(&gh);
+    let checks = Arc::new(Mutex::new(Vec::new()));
+    let (origin, checked) = (harness.origin.clone(), checks.clone());
+    harness.check_does(&CHECK.join(" "), move |spec| {
+        runs_for_real(spec, &origin, &checked)
+    });
+
+    let script = Arc::new(script);
+    let units = queue(&harness, &script);
+>>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
     let change_of = units.clone();
     let scripted = script.clone();
     harness.sessions_know_their_unit(move |unit, spec| {
@@ -376,7 +459,10 @@ pub fn land_in(
                 unit: id,
                 state: unit.state,
                 attempt: unit.attempt,
-                note: history.last().unwrap().note.clone(),
+                note: history
+                    .last()
+                    .map(|last| last.note.clone())
+                    .unwrap_or_default(),
                 cause: stuck
                     .iter()
                     .find(|stuck| stuck.unit == id)
@@ -386,6 +472,7 @@ pub fn land_in(
         })
         .collect();
     let asked = gh.calls();
+    let checks = checks.lock().unwrap().clone();
     Landing {
         harness,
         gh,
@@ -393,6 +480,7 @@ pub fn land_in(
         repository,
         ended,
         asked,
+<<<<<<< HEAD
         stacks,
     }
 }
@@ -430,6 +518,30 @@ fn lands_stacks_while(harness: &Harness, gh: &FakeGh, lanes_work: impl Fn() -> b
         }
     }
     stacks
+=======
+        checks,
+    }
+}
+
+fn queue(harness: &Harness, script: &Script) -> BTreeMap<UnitId, ChangeId> {
+    let mut store = harness.store();
+    let mut tracker = Tracker::new(&mut store);
+    let now = harness.clock.now();
+    let mut unit_of: BTreeMap<&ChangeId, UnitId> = BTreeMap::new();
+    for change in script.changes() {
+        let unit = tracker
+            .add(&change.title, change.id.as_str(), KIND, now)
+            .unwrap();
+        if let Kind::Chained { after: Some(after) } = &change.kind {
+            tracker.need(unit, &On::Unit(unit_of[after]), now).unwrap();
+        }
+        unit_of.insert(&change.id, unit);
+    }
+    unit_of
+        .into_iter()
+        .map(|(change, unit)| (unit, change.clone()))
+        .collect()
+>>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
 }
 
 fn works_until_empty(

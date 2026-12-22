@@ -352,6 +352,7 @@ unknown, counted as neither yes nor no: 2
 const POLITE: Question = Question {
     key: "polite",
     asks: "Does the body say please?",
+    ready: Answer::Yes,
     read: |record| Reading {
         answer: if record.body.contains("please") {
             Answer::Yes

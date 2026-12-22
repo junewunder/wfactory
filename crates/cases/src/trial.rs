@@ -1,26 +1,33 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
-use serde::Deserialize;
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use tracker::Waiting;
 use wf::{UnitState, json};
 
 use crate::git;
+use crate::journal::DATABASE;
 use crate::materialize::REPO_DIR;
 
 const ORIGIN_DIR: &str = "origin.git";
 const STATE_DIR: &str = "state";
 const PROGRAMS_DIR: &str = "bin";
 const ASSIGNMENT: &str = "assignment.json";
+const BEGUN_FILE: &str = "begun.json";
+const GH: &str = "gh";
 
 const TRIAL_FACTORY: (&str, &str) = ("WFACTORY_TRIAL", "on");
 const KIND: &str = "trial";
 const HANDED_IN: &str = "finished: handed in ";
 const LANE: &str = "trial";
+const LEFT_LANE_POLL: Duration = Duration::from_millis(200);
 
 const ONLY_LOCAL_PATHS: &str = "file";
 const REFUSING_GH: &str = "#!/bin/sh
@@ -46,6 +53,19 @@ pub struct TrialEnded {
     pub handed_in: Option<String>,
     pub repo: PathBuf,
     pub state_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Begun {
+    unit: i64,
+    pub started: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resumed {
+    Ended(TrialEnded),
+    CannotResume { why: String, state_dir: PathBuf },
 }
 
 #[derive(Deserialize)]
@@ -79,32 +99,91 @@ struct ShownTransition {
 struct World {
     repo: PathBuf,
     state_dir: PathBuf,
-    assignment: PathBuf,
-    title: String,
+    programs: PathBuf,
     env: BTreeMap<OsString, OsString>,
 }
 
+struct Stands {
+    state: UnitState,
+    note: String,
+    a_lane_moves_it_on: bool,
+}
+
+pub fn begun(world: &Path) -> anyhow::Result<Option<Begun>> {
+    let path = world.join(BEGUN_FILE);
+    let text = match std::fs::read(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+    };
+    serde_json::from_slice(&text)
+        .map(Some)
+        .with_context(|| format!("{} does not say which unit the trial works", path.display()))
+}
+
+impl Begun {
+    fn write(&self, world: &Path) -> anyhow::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(world)?;
+        file.write_all(&serde_json::to_vec(self)?)?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(world.join(BEGUN_FILE))?;
+        Ok(())
+    }
+}
+
 impl Trial<'_> {
-    pub fn run(&self) -> anyhow::Result<TrialEnded> {
+    pub fn run(&self, started: Timestamp) -> anyhow::Result<TrialEnded> {
         let base = git::commit_named(self.repository, self.base)?;
         let span = tracing::info_span!("trial", base, world = %self.world.display());
         let _entered = span.enter();
-        let world = self
-            .make_world(&base)
+        let (world, begun) = self
+            .make_world(&base, started)
             .with_context(|| format!("cannot make a trial's world in {}", self.world.display()))?;
-        tracing::info!(name: "trial.world_made", base, "trial.world_made");
-        let ended = self.work(&world)?;
-        tracing::info!(
-            name: "trial.ended",
-            state = %ended.state,
-            handed_in = ended.handed_in,
-            note = ended.note,
-            "trial.ended"
-        );
-        Ok(ended)
+        tracing::info!(name: "trial.world_made", base, unit = begun.unit, "trial.world_made");
+        self.work(&world, begun.unit)
     }
 
-    fn make_world(&self, base: &str) -> anyhow::Result<World> {
+    pub fn resume(&self, begun: &Begun) -> anyhow::Result<Resumed> {
+        let span = tracing::info_span!("trial", world = %self.world.display());
+        let _entered = span.enter();
+        let world = self.world_at(&self.world.canonicalize()?)?;
+        wait_out_a_lane_left_running(&world.state_dir)?;
+        if let Err(error) = self.refuse_a_broken(&world, begun.unit) {
+            let why = format!("its world cannot be resumed: {error:#}");
+            tracing::warn!(name: "trial.cannot_resume", unit = begun.unit, why, "trial.cannot_resume");
+            return Ok(Resumed::CannotResume {
+                why,
+                state_dir: world.state_dir,
+            });
+        }
+        tracing::info!(name: "trial.resumed", unit = begun.unit, "trial.resumed");
+        self.work(&world, begun.unit).map(Resumed::Ended)
+    }
+
+    fn world_at(&self, at: &Path) -> anyhow::Result<World> {
+        let state_dir = at.join(STATE_DIR);
+        let programs = at.join(PROGRAMS_DIR);
+        Ok(World {
+            env: env_within(&self.caller_env, &programs, &state_dir)?,
+            repo: at.join(REPO_DIR),
+            state_dir,
+            programs,
+        })
+    }
+
+    fn refuse_a_broken(&self, world: &World, unit: i64) -> anyhow::Result<()> {
+        for (what, path) in [
+            ("state file", world.state_dir.join(DATABASE)),
+            ("repository", world.repo.clone()),
+            ("program that refuses gh", world.programs.join(GH)),
+        ] {
+            ensure!(path.exists(), "its {what} {} is missing", path.display());
+        }
+        git::commit_named(&world.repo, "HEAD")?;
+        self.stands(world, unit).map(drop)
+    }
+
+    fn make_world(&self, base: &str, started: Timestamp) -> anyhow::Result<(World, Begun)> {
         let given = std::fs::read(self.assignment)
             .with_context(|| format!("cannot read {}", self.assignment.display()))?;
         let Titled { title } = serde_json::from_slice(&given).with_context(|| {
@@ -119,28 +198,16 @@ impl Trial<'_> {
             "it holds files already: give each trial an empty directory"
         );
         let at = self.world.canonicalize()?;
-        let repo = at.join(REPO_DIR);
-        git::make_repository_of_its_own(self.repository, &repo, base)?;
-        git::publish_to_an_origin_of_its_own(&repo, &at.join(ORIGIN_DIR))?;
-        let state_dir = at.join(STATE_DIR);
-        std::fs::create_dir(&state_dir)?;
+        let world = self.world_at(&at)?;
+        git::make_repository_of_its_own(self.repository, &world.repo, base)?;
+        git::publish_to_an_origin_of_its_own(&world.repo, &at.join(ORIGIN_DIR))?;
+        std::fs::create_dir(&world.state_dir)?;
         let assignment = at.join(ASSIGNMENT);
         std::fs::write(&assignment, given)?;
-        let programs = at.join(PROGRAMS_DIR);
-        os::write_program(programs.join("gh"), REFUSING_GH)?;
-        Ok(World {
-            env: env_within(&self.caller_env, &programs, &state_dir)?,
-            repo,
-            state_dir,
-            assignment,
-            title,
-        })
-    }
-
-    fn work(&self, world: &World) -> anyhow::Result<TrialEnded> {
-        let payload = json!({"assignment": world.assignment, "arm": self.arm}).to_string();
+        os::write_program(world.programs.join(GH), REFUSING_GH)?;
+        let payload = json!({"assignment": assignment, "arm": self.arm}).to_string();
         let Added { id } = self.answer(
-            world,
+            &world,
             &[
                 "tracker",
                 "add",
@@ -149,35 +216,59 @@ impl Trial<'_> {
                 "--payload",
                 &payload,
                 "--",
-                &world.title,
+                &title,
             ],
         )?;
-        let id = id.to_string();
-        loop {
-            self.said(world, &["lane", "--name", LANE, "--once"])?;
-            let shown: Shown = self.answer(world, &["tracker", "show", &id])?;
-            let state: UnitState = shown
-                .unit
-                .state
-                .parse()
-                .with_context(|| format!("no unit state is called {:?}", shown.unit.state))?;
-            if a_lane_moves_it_on(state, shown.unit.attempt, shown.waiting.as_ref()) {
-                tracing::info!(name: "trial.lane_again", state = %state, "trial.lane_again");
-                continue;
-            }
-            let note = shown
+        let begun = Begun { unit: id, started };
+        begun.write(&at)?;
+        Ok((world, begun))
+    }
+
+    fn stands(&self, world: &World, unit: i64) -> anyhow::Result<Stands> {
+        let shown: Shown = self.answer(world, &["tracker", "show", &unit.to_string()])?;
+        let state: UnitState = shown
+            .unit
+            .state
+            .parse()
+            .with_context(|| format!("no unit state is called {:?}", shown.unit.state))?;
+        Ok(Stands {
+            state,
+            note: shown
                 .transitions
                 .last()
                 .map(|last| last.note.clone())
-                .unwrap_or_default();
-            return Ok(TrialEnded {
-                handed_in: handed_in(state, &note, &world.repo)?,
+                .unwrap_or_default(),
+            a_lane_moves_it_on: a_lane_moves_it_on(
                 state,
-                note,
-                repo: world.repo.clone(),
-                state_dir: world.state_dir.clone(),
-            });
+                shown.unit.attempt,
+                shown.waiting.as_ref(),
+            ),
+        })
+    }
+
+    fn work(&self, world: &World, unit: i64) -> anyhow::Result<TrialEnded> {
+        let mut stands = self.stands(world, unit)?;
+        while stands.a_lane_moves_it_on {
+            tracing::info!(name: "trial.lane", state = %stands.state, "trial.lane");
+            self.said(world, &["lane", "--name", LANE, "--once"])?;
+            stands = self.stands(world, unit)?;
         }
+        let Stands { state, note, .. } = stands;
+        let ended = TrialEnded {
+            handed_in: handed_in(state, &note, &world.repo)?,
+            state,
+            note,
+            repo: world.repo.clone(),
+            state_dir: world.state_dir.clone(),
+        };
+        tracing::info!(
+            name: "trial.ended",
+            state = %ended.state,
+            handed_in = ended.handed_in,
+            note = ended.note,
+            "trial.ended"
+        );
+        Ok(ended)
     }
 
     fn answer<T: DeserializeOwned>(&self, world: &World, args: &[&str]) -> anyhow::Result<T> {
@@ -211,6 +302,18 @@ impl Trial<'_> {
         }
         Ok(output)
     }
+}
+
+fn wait_out_a_lane_left_running(state_dir: &Path) -> anyhow::Result<()> {
+    let mut told = false;
+    while !lane::holder_gone(state_dir, LANE)? {
+        if !told {
+            tracing::info!(name: "trial.waits_for_its_lane", "trial.waits_for_its_lane");
+            told = true;
+        }
+        std::thread::sleep(LEFT_LANE_POLL);
+    }
+    Ok(())
 }
 
 fn a_lane_moves_it_on(state: UnitState, attempt: u32, waiting: Option<&Waiting>) -> bool {

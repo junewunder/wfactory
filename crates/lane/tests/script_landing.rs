@@ -6,19 +6,20 @@ mod support;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
 use std::sync::mpsc::channel;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use driver::{
     GATE, LANDS_BY_STACKS, LANDS_WITHIN_BOUNDS, Landing, MERGES_AS_CHECKED, Race,
-    STOPS_AT_THE_FIRST_CONFLICT, keeps_only_its_own_side, land, land_as, land_in, land_with,
-    pairs_of, repairs_what_is_sent_back, works_its_change,
+    STOPS_AT_THE_FIRST_CONFLICT, keeps_only_its_own_side, land, land_as, land_in, land_meeting,
+    land_with, pairs_of, repairs_what_is_sent_back, works_its_change,
 };
 use lane::Program;
 use machines::unit::State;
+use os::JobSpec;
 use support::SessionPlan;
+use support::fake_gh::FakeGh;
 use synthetic::{Change, ChangeId, Edit, Plan, Script};
 use tracker::Cause;
 
@@ -79,7 +80,7 @@ fn sessions_that_take_changes_in_queue_order_are_caught_merging_another_units_ch
     let queue = Mutex::new(VecDeque::from(script.changes().to_vec()));
     let (took, other_took) = channel();
     let other_took = Mutex::new(other_took);
-    let landing = land_with(script, 2, move |script, own, tree| {
+    let landing = land_with(script, 2, move |script, own, spec| {
         let next = || queue.lock().unwrap().pop_front().unwrap();
         let taken = if own.id == first {
             other_took
@@ -93,10 +94,123 @@ fn sessions_that_take_changes_in_queue_order_are_caught_merging_another_units_ch
             took.send(()).unwrap();
             taken
         };
-        works_its_change(script, &taken, tree)
+        works_its_change(script, &taken, spec)
     });
     landing.assert_every_change_landed_once();
     assert_eq!(landing.merged_as_another_change(), ids);
+}
+
+fn chain_of(links: usize) -> Script {
+    Script::generate(&Plan {
+        seed: 441,
+        chain_lengths: vec![links],
+        ..Plan::default()
+    })
+}
+
+fn assert_landed_in_chain_order(landing: &Landing) {
+    landing.assert_every_change_landed_once();
+    landing.assert_the_check_passes_at_every_commit();
+    let in_chain_order: Vec<String> = landing
+        .script
+        .changes()
+        .iter()
+        .map(|link| landing.merge_commit_of(&link.id))
+        .collect();
+    assert_eq!(
+        landing.commits_on_the_default_branch().split_off(1),
+        in_chain_order
+    );
+}
+
+#[test]
+fn a_chain_of_four_changes_on_four_lanes_lands_in_chain_order() {
+    assert_landed_in_chain_order(&land(chain_of(4), 4));
+}
+
+#[test]
+#[ignore = "takes over ten seconds: start the job land_ten"]
+fn a_chain_of_ten_changes_on_four_lanes_lands_in_chain_order() {
+    assert_landed_in_chain_order(&land(chain_of(10), 4));
+}
+
+const REVERTED: &str = "reverted";
+
+fn reverts_the_tip_before_the_pull_request_after(gh: &FakeGh, opened: usize) {
+    gh.hook_before(
+        "pr-create",
+        &format!(
+            r#"set -e
+gated=$(git rev-parse HEAD)
+cd "$FAKE_GH_STATE"
+if [ "$(find pr -mindepth 1 -maxdepth 1 -type d | wc -l)" -ne {opened} ]; then
+    mv "$0" "${{0%.ran}}"
+    exit 0
+fi
+git clone -q "$FAKE_GH_ORIGIN" reverter
+git -C reverter -c user.name=test -c user.email=test@localhost -c commit.gpgsign=false revert --no-edit -m 1 HEAD
+git -C reverter push -q origin HEAD:main
+echo "$gated $(git -C reverter rev-parse HEAD)" > {REVERTED}"#
+        ),
+    );
+}
+
+#[test]
+fn a_link_reverted_after_the_next_ones_gate_passed_leaves_that_one_stuck_and_the_rest_unclaimed() {
+    let landing = land_meeting(
+        chain_of(10),
+        4,
+        |gh| reverts_the_tip_before_the_pull_request_after(gh, 3),
+        works_its_change,
+    );
+    let links = landing.script.changes();
+    let (third, fourth) = (&links[2], &links[3]);
+    let reverted = std::fs::read_to_string(landing.gh.state.join(REVERTED)).unwrap();
+    let (gated, revert) = reverted.trim().split_once(' ').unwrap();
+    let third_merged = landing.merge_commit_of(&third.id);
+
+    assert!(
+        landing
+            .checks
+            .iter()
+            .any(|ran| ran.head == gated && ran.passed && ran.default_branch_after == third_merged),
+        "no gate of {} passed on {gated} before the revert {revert}: {:?}",
+        fourth.id,
+        landing.checks
+    );
+    assert!(
+        landing
+            .checks
+            .iter()
+            .any(|ran| ran.head != gated && !ran.passed && ran.default_branch_after == revert),
+        "no gate failed after the revert {revert}: {:?}",
+        landing.checks
+    );
+
+    let stuck = &landing.ended[&fourth.id];
+    assert_eq!(stuck.state, State::Stuck, "{stuck:?}");
+    let missing = format!("needs a missing change: {} ({})", third.title, third.id);
+    assert!(stuck.note.contains("fails the check check "), "{stuck:?}");
+    assert!(stuck.note.contains(&missing), "{stuck:?}");
+    assert_eq!(landing.pull_requests_of(&fourth.id), [4]);
+    assert_eq!(landing.times_asked_to_merge(&fourth.id), 0);
+
+    for later in &links[4..] {
+        let ended = &landing.ended[&later.id];
+        assert_eq!(ended.state, State::Queued, "{}: {ended:?}", later.id);
+        assert_eq!(support::claimed_at(&landing.harness, ended.unit), []);
+    }
+
+    let mut on_the_default_branch: Vec<String> = links[..3]
+        .iter()
+        .map(|link| landing.merge_commit_of(&link.id))
+        .collect();
+    on_the_default_branch.push(revert.to_owned());
+    assert_eq!(
+        landing.commits_on_the_default_branch().split_off(1),
+        on_the_default_branch
+    );
+    landing.assert_the_check_passes_at_every_commit();
 }
 
 fn crowded(crowds: &[usize]) -> Script {
@@ -109,11 +223,11 @@ fn crowded(crowds: &[usize]) -> Script {
 
 fn once_every_lane_has_a_session_open(
     lanes: usize,
-    session: impl Fn(&Script, &Change, &Path) -> SessionPlan + Send + Sync + 'static,
-) -> impl Fn(&Script, &Change, &Path) -> SessionPlan + Send + Sync + 'static {
+    session: impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static,
+) -> impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static {
     let opened = Mutex::new(0);
     let another = Condvar::new();
-    move |script, change, tree| {
+    move |script, change, spec| {
         let mut count = opened.lock().unwrap();
         *count += 1;
         another.notify_all();
@@ -125,7 +239,7 @@ fn once_every_lane_has_a_session_open(
             "{lanes} lanes never had a session open each"
         );
         drop(count);
-        session(script, change, tree)
+        session(script, change, spec)
     }
 }
 
@@ -143,7 +257,7 @@ fn land_crowded(
     program: Program,
     crowds: &[usize],
     lanes: usize,
-    session: impl Fn(&Script, &Change, &Path) -> SessionPlan + Send + Sync + 'static,
+    session: impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static,
 ) -> Landing {
     let script = crowded(crowds);
     assert!(

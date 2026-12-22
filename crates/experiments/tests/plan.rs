@@ -144,5 +144,54 @@ fn a_record_that_cannot_be_compared_case_by_case_is_refused_naming_the_fix() {
         for part in ["Made-up reminder (E-001)", says, "in its record"] {
             assert!(refused.contains(part), "{part}: {refused}");
         }
+        assert!(!refused.contains("Reopen it"), "{refused}");
+    }
+}
+
+#[test]
+fn a_started_record_that_cannot_be_compared_is_refused_with_both_ways_to_change_its_design() {
+    type Break = fn(&mut Record);
+    let breaks: [(Break, &str); 6] = [
+        (|record| record.arms = None, "names no arms, and it is"),
+        (
+            |record| record.arms.as_mut().unwrap().changed = String::from(" "),
+            "the arm changed blank, and it is",
+        ),
+        (
+            |record| record.arms.as_mut().unwrap().changed = String::from("plain"),
+            "compares nothing, and it is",
+        ),
+        (|record| record.cases.clear(), "names no cases, and it is"),
+        (
+            |record| record.cases[1] = String::from(" "),
+            "a blank case, and it is",
+        ),
+        (
+            |record| record.cases.push(String::from("first")),
+            "\"first\" twice, and it is",
+        ),
+    ];
+    for (breaks, says) in breaks {
+        for status in ["running", "closed"] {
+            let mut broken = record(&CASES);
+            breaks(&mut broken);
+            let mut written = serde_json::to_value(&broken).unwrap();
+            written["status"] = status.into();
+            let broken: Record = serde_json::from_value(written).unwrap();
+            let refused = broken.plan(1).unwrap_err().to_string();
+            for part in [
+                &format!("{says} {status}, so its design cannot be corrected in place"),
+                "Reopen it:",
+                "run experiment start E-001",
+                "relation = \"replaces\"",
+            ] {
+                assert!(refused.contains(part), "{part}: {refused}");
+            }
+            assert_eq!(
+                refused.contains("close it with experiment close"),
+                status == "running",
+                "{refused}"
+            );
+        }
     }
 }
