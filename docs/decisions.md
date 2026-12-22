@@ -360,6 +360,10 @@ Anyone can comment on a public repo, and a session acts on what it reads. `Gh::w
 
 The factory posts under the owner's login, so neither the login nor the association tells a worker's suggestion from the owner's request. A gathered text is the factory's if it carries the factory's mark, and only then the owner's by association. Anyone can copy the mark, but that only gives up a claim to be the owner. The mark counts on a line of its own, so an owner who quotes it in a sentence keeps their voice.
 
+### A choice reserved for the owner is found by words, and never called settled
+
+Readers in a pilot always knew a choice was the owner's when asked, yet 10 of 18 asked only to plan made one. So code points at each such choice by a fixed table of phrases. That also flags "this was the owner's call", which the quoted passage lets a reader dismiss. A comment's block quotes are skipped, or an owner who quotes the choice to answer it would reserve it again. Whether a later comment answers it takes judgement, so the review says unknown. Given up: the record does not say when a text was edited, so an owner's comment from before an edit that added the choice counts as after it.
+
 ### A proposal is checked against every issue, closed ones too
 
 Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template differ in a word or two and must stay apart. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.

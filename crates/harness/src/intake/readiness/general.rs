@@ -1,7 +1,8 @@
-use super::markdown::{on_one_line, paragraphs, sections, with_code_masked, without_html_comments};
-use super::phrases::PHRASES;
+use super::markdown::{on_one_line, paragraphs, sections, without_html_comments};
+use super::phrases::{PHRASES, says_any};
 use super::places::place;
 use super::prerequisites::prerequisites;
+use super::reserved::unanswered_choice;
 use super::{Answer, Question, Quote, Reading};
 use crate::intake::Assignment;
 
@@ -25,6 +26,11 @@ pub const GENERAL: &[Question] = &[
         key: "one-change",
         asks: "Is it one change?",
         read: one_change,
+    },
+    Question {
+        key: "unanswered-choice",
+        asks: "Does the issue mark a choice for the owner that nobody has answered?",
+        read: unanswered_choice,
     },
 ];
 
@@ -72,16 +78,7 @@ fn one_change(record: &Assignment) -> Reading {
     let body = without_html_comments(&record.body);
     let tracking = std::iter::once(record.title.clone())
         .chain(paragraphs(&body).into_iter().map(|text| on_one_line(&text)))
-        .filter(|text| {
-            let lowercase = with_code_masked(text).to_ascii_lowercase();
-            PHRASES.tracking.iter().any(|phrase| {
-                lowercase.match_indices(phrase).any(|(at, _)| {
-                    let after = &lowercase[at + phrase.len()..];
-                    !lowercase[..at].ends_with(char::is_alphanumeric)
-                        && !after.starts_with(char::is_alphanumeric)
-                })
-            })
-        })
+        .filter(|text| says_any(text, PHRASES.tracking))
         .map(|text| quoted(record, text));
     let evidence: Vec<Quote> = open.chain(tracking).collect();
     Reading {

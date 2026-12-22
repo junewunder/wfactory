@@ -1,4 +1,8 @@
+mod passages;
+
 use std::ops::Range;
+
+pub use passages::{BlockQuotes, passages};
 
 const DEEPEST_HEADING: usize = 6;
 const BOLD_LINE: usize = DEEPEST_HEADING + 1;

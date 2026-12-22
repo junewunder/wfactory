@@ -425,8 +425,16 @@ fn an_empty_body_with_one_comment_is_accepted() {
     assert_eq!(read.comments[0].body, "Say goodbye instead.");
 }
 
+fn keep_every_callsite_interesting() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+    });
+}
+
 #[test]
 fn the_claimed_issue_is_gathered_with_who_wrote_each_comment_and_when() {
+    keep_every_callsite_interesting();
     let fake = FakeGh::new(&raw_answer(&["wf-ready"]));
     fake.holds("o/r/40", &parent_answer());
 
@@ -448,7 +456,7 @@ fn the_claimed_issue_is_gathered_with_who_wrote_each_comment_and_when() {
         .unwrap();
     assert_eq!(reviewed.len(), 1, "a gather logs one readiness review");
     let counts = ["yes", "no", "unknown"].map(|answer| reviewed[0].fields[answer].as_u64());
-    assert_eq!(counts, [Some(1), Some(3), Some(0)]);
+    assert_eq!(counts, [Some(1), Some(4), Some(0)]);
 
     let read = Assignment::from_gathered(&gathered).unwrap();
     assert_eq!(read.body_voice, Some(Voice::SomeoneElse));
