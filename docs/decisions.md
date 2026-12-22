@@ -382,7 +382,7 @@ GitHub refused calls with most of the hourly budget left. Each refusal ended an 
 
 ### A provider that cannot serve pauses its lanes
 
-Chosen by the owner over requeueing the units: at seconds a session, fifteen minutes of outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from the list costs an attempt, which is cheaper than pausing every lane for a broken build. Codex printing only reconnect lines is not covered. Only a session launched after the wait the last failure set doubles the next one, so lanes that fail together count once. An older one that fails later repeats the same wait without putting off that doubling.
+Chosen by the owner over requeueing the units: at seconds a session, a short outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from it costs an attempt, cheaper than pausing every lane. Codex without a network never fails, so five minutes of only its reconnect events count too. It tries about once a minute, so a two-minute gap means it got through. Only a session launched after the last failure's wait doubles the next, so lanes that fail together count once. An older one repeats the same wait.
 
 ### A refused gh job hands the attempt back
 

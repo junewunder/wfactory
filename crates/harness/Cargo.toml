@@ -17,19 +17,20 @@ logdb.workspace = true
 mining.workspace = true
 experiments.workspace = true
 cost.workspace = true
+proof.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true
 sha2.workspace = true
+store.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
 jobs.workspace = true
 os.workspace = true
 rusqlite.workspace = true
-store.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 tracker.workspace = true
-uuid.workspace = true
