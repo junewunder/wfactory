@@ -5,6 +5,7 @@ use jobs::{Job, JobId, Jobs, NoRoom, Request};
 use machines::Machine;
 use machines::job::State;
 
+use crate::check::RunCheck;
 use crate::command::Run;
 use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job};
@@ -98,6 +99,12 @@ pub struct OwnerScope {
     pub holder: Option<String>,
     pub checkout: PathBuf,
     pub may_start: Vec<Run>,
+    pub may_run: Vec<RunCheck>,
+}
+
+pub(crate) struct EarlierRuns {
+    pub(crate) live: Option<JobId>,
+    pub(crate) last_run: u32,
 }
 
 pub fn fresh_server_id() -> String {
@@ -111,7 +118,24 @@ impl OwnerScope {
             holder,
             checkout,
             may_start,
+            may_run: Vec::new(),
         }
+    }
+
+    pub fn with_checks(self, may_run: Vec<RunCheck>) -> OwnerScope {
+        OwnerScope { may_run, ..self }
+    }
+
+    fn offers(&self) -> Vec<Run> {
+        self.may_start
+            .iter()
+            .cloned()
+            .chain(self.may_run.iter().map(Run::from))
+            .collect()
+    }
+
+    pub(crate) fn offer_of_check(&self, index: usize) -> usize {
+        self.may_start.len() + index
     }
 
     pub fn job_names(&self) -> Vec<&str> {
@@ -124,8 +148,9 @@ impl OwnerScope {
 
     fn offer_of(&self, tag: &OwnerJobTag, job: &Job) -> Option<(usize, Run)> {
         let command = &job.spec.command;
+        let offers = self.offers();
         let at_its_offer = |fits: &dyn Fn(&Run) -> bool| {
-            self.may_start
+            offers
                 .get(tag.offered)
                 .is_some_and(fits)
                 .then_some(tag.offered)
@@ -135,10 +160,10 @@ impl OwnerScope {
             tag.offered
         } else {
             at_its_offer(&the_same)
-                .or_else(|| self.may_start.iter().position(the_same))
+                .or_else(|| offers.iter().position(the_same))
                 .or_else(|| at_its_offer(&|run| command.starts_with(&run.command)))?
         };
-        Some((offered, self.may_start.get(offered)?.as_started(command)))
+        Some((offered, offers.get(offered)?.as_started(command)))
     }
 
     pub fn start_job(
@@ -175,54 +200,84 @@ impl OwnerScope {
             job_name = run.name
         );
         let _entered = span.enter();
-        let mut last_run = 0;
+        let earlier = self.earlier_runs(runner, offered, &run)?;
+        if let Some(job) = earlier.live {
+            return Ok(JobStart::Started {
+                name: run.name,
+                job,
+                already_running: true,
+            });
+        }
+        let budget = Budget::start(runner.clock, wait_for_room);
+        Ok(
+            match self.begin(runner, offered, &run, earlier.last_run + 1, budget)? {
+                Ok(job) => JobStart::Started {
+                    name: run.name,
+                    job: job.id,
+                    already_running: false,
+                },
+                Err(no_room) => JobStart::WaitingForRoom {
+                    name: run.name,
+                    no_room,
+                },
+            },
+        )
+    }
+
+    pub(crate) fn earlier_runs(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        offered: usize,
+        run: &Run,
+    ) -> Result<EarlierRuns, Error> {
+        let mut earlier = EarlierRuns {
+            live: None,
+            last_run: 0,
+        };
         for (tag, job) in self.started(runner)? {
             if self.offer_of(&tag, &job).map(|(at, _)| at) != Some(offered) {
                 continue;
             }
             if tag.server == self.server {
-                last_run = last_run.max(tag.run);
+                earlier.last_run = earlier.last_run.max(tag.run);
             }
-            if job.spec.command != run.command {
+            if earlier.live.is_some() || job.spec.command != run.command {
                 continue;
             }
             let job = Jobs::new(runner.store, runner.os).observe(job.id, runner.clock.now())?;
             if OwnerScope::live(&job) {
-                return Ok(JobStart::Started {
-                    name: run.name.clone(),
-                    job: job.id,
-                    already_running: true,
-                });
+                earlier.live = Some(job.id);
             }
         }
+        Ok(earlier)
+    }
+
+    pub(crate) fn begin(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        offered: usize,
+        run: &Run,
+        nth: u32,
+        budget: Budget,
+    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let tag = OwnerJobTag {
             server: self.server.clone(),
             holder: self.holder.clone(),
             offered,
-            run: last_run + 1,
+            run: nth,
             limit_ms: i64::try_from(run.time_limit.as_millis()).unwrap_or(i64::MAX),
         };
-        let budget = Budget::start(runner.clock, wait_for_room);
-        Ok(match self.launch(runner, &run, tag.to_string(), budget)? {
-            Ok(job) => {
-                tracing::info!(
-                    name: "job.started_by_owner_session",
-                    owner_session = self.server,
-                    run = run.name,
-                    job = job.id.0,
-                    "job.started_by_owner_session"
-                );
-                JobStart::Started {
-                    name: run.name.clone(),
-                    job: job.id,
-                    already_running: false,
-                }
-            }
-            Err(no_room) => JobStart::WaitingForRoom {
-                name: run.name.clone(),
-                no_room,
-            },
-        })
+        let launched = self.launch(runner, run, tag.to_string(), budget)?;
+        if let Ok(job) = &launched {
+            tracing::info!(
+                name: "job.started_by_owner_session",
+                owner_session = self.server,
+                run = run.name,
+                job = job.id.0,
+                "job.started_by_owner_session"
+            );
+        }
+        Ok(launched)
     }
 
     fn launch(

@@ -29,6 +29,7 @@ goals = { path = "crates/goals" }
 jiff = { version = "1.1.0", features = ["serde"] }
 logdb = { path = "crates/logdb" }
 machines = { path = "crates/machines" }
+mining = { path = "crates/mining" }
 os = { path = "crates/os" }
 ra-ap-rustc_lexer = "0.189.0"
 regex = { version = "1.13.1", default-features = false, features = ["std", "perf", "unicode"] }

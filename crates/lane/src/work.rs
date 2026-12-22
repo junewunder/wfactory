@@ -6,6 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{JobId, Jobs};
 use machines::Machine;
 use machines::unit::{State, holds_a_candidate};
+use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
@@ -13,8 +14,9 @@ use crate::git::Git;
 use crate::issues::{Listed, PassedOver};
 use crate::keyed::KEYED_DIR;
 use crate::lander::delete_ref;
+use crate::review::REVIEW_STEP;
 use crate::run::{Settled, run};
-use crate::session::left_work_message;
+use crate::session::{SESSION_STEP, left_work_message};
 use crate::session_build::{SessionBuildTag, session_build_place_of};
 use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::{stop_started_jobs_past_their_limit, stopped_unless_moved_on};
@@ -194,6 +196,29 @@ impl std::fmt::Display for SessionJobTag {
     }
 }
 
+pub fn attempt_of_job(tag: &str) -> Option<(UnitId, u32)> {
+    StepTag::parse(tag)
+        .map(|step| (step.unit, step.attempt))
+        .or_else(|| CheckRunTag::parse(tag).map(|run| (run.unit, run.attempt)))
+        .or_else(|| SessionJobTag::parse(tag).map(|job| (job.unit, job.attempt)))
+        .or_else(|| SessionBuildTag::parse(tag).map(|built| (built.unit, built.attempt)))
+}
+
+pub fn ended_by_its_silence_limit(store: &Store, tag: &str) -> Result<bool, Error> {
+    let Some(step) = StepTag::parse(tag) else {
+        return Ok(false);
+    };
+    let kind: Option<String> = store
+        .sql()?
+        .query_row(
+            "SELECT kind FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq = ?3",
+            params![step.unit.0, step.attempt, step.seq],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(kind.is_some_and(|kind| matches!(kind.as_str(), SESSION_STEP | REVIEW_STEP)))
+}
+
 pub fn unit_of_ref(name: &str) -> Option<UnitId> {
     let digits = if let Some(rest) = name.strip_prefix(CANDIDATE_REFS) {
         rest.strip_prefix('t')?.split_once(".a")?.0
@@ -315,14 +340,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         .list(None)?
         .into_iter()
         .filter(|job| !job.state.is_final())
-        .filter_map(|job| {
-            let tag = job.tag.as_deref()?;
-            StepTag::parse(tag)
-                .map(|step| (step.unit, step.attempt))
-                .or_else(|| CheckRunTag::parse(tag).map(|run| (run.unit, run.attempt)))
-                .or_else(|| SessionJobTag::parse(tag).map(|job| (job.unit, job.attempt)))
-                .or_else(|| SessionBuildTag::parse(tag).map(|built| (built.unit, built.attempt)))
-        })
+        .filter_map(|job| attempt_of_job(job.tag.as_deref()?))
         .collect();
     let running_in_places: BTreeSet<String> = jobs
         .list(None)?

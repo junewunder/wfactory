@@ -1,11 +1,12 @@
 use std::path::Path;
 
 use wf::WordsFrom::{Everyone, Nobody, SignedInAccount, SignedInAccountAnd};
-use wf::{Gh, Stop, Value, WordsFrom, json};
+use wf::{Gh, IssueRef, Stop, Value, WordsFrom, json};
 
 use super::support::{self, SessionPlan};
-use super::{Factory, GIVEN, passes, raw_answer, wrote};
+use super::{Factory, GIVEN, parent_answer, passes, raw_answer, wrote};
 use crate::intake::Assignment;
+use crate::red_base::RedBase;
 
 const WRITERS: [&str; 5] = ["keeper", "partner", "stranger", "deleted", "rewritten"];
 const WAY_OUT: &str = "copy it into an issue of your own";
@@ -125,6 +126,13 @@ fn issue_everyone_wrote_on(gh_state: &Path, issue_by: &str) -> Value {
     issue
 }
 
+fn parent_written_by(gh_state: &Path, who: &str) {
+    let mut parent = parent_answer();
+    parent["body"] = json!(says(who, "parent issue"));
+    written_by(gh_state, "I_40", who);
+    write(&gh_state.join("issue_text-40"), &parent);
+}
+
 fn factory(from: WordsFrom, issue_by: &str) -> Factory {
     let mut factory = Factory::new(&[], None);
     factory.gh.words_from = from;
@@ -134,6 +142,7 @@ fn factory(from: WordsFrom, issue_by: &str) -> Factory {
         &gh_state.join("issue_text"),
         &issue_everyone_wrote_on(gh_state, issue_by),
     );
+    parent_written_by(gh_state, "keeper");
     let mut reviews = each_writer(gh_state, "PRR", |id, who| {
         json!({
             "id": id,
@@ -265,6 +274,29 @@ fn each_choice_opens_or_closes_every_route_by_which_github_text_reaches_a_sessio
                 !kept.contains(&format!("{who} in the")),
                 "{from:?}: {who}'s words reached the store, a prompt or a gathered file"
             );
+        }
+    }
+}
+
+#[test]
+fn a_parent_another_account_wrote_is_recorded_as_unread_without_its_words() {
+    for Choice { from, text, .. } in CHOICES {
+        let factory = factory(from, "keeper");
+        for parent_by in WRITERS {
+            parent_written_by(&factory.gh_state, parent_by);
+            let at = IssueRef {
+                repo: String::from("o/r"),
+                number: 42,
+            };
+            let root = &factory.harness.root;
+            let gathered = crate::assignment(&factory.gh, root, &at, &RedBase::Strict).unwrap();
+            let trusted = text.contains(&parent_by);
+            assert_eq!(
+                !heard_in(&gathered, "parent issue").is_empty(),
+                trusted,
+                "{from:?} {parent_by}: {gathered}"
+            );
+            assert_eq!(gathered.contains("parentUnread"), !trusted, "{gathered}");
         }
     }
 }

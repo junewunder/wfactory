@@ -1,4 +1,4 @@
-mod shell;
+pub mod shell;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -190,7 +190,7 @@ fn cut(text: &str, chars: usize) -> String {
     }
 }
 
-fn read_path(input: &str) -> Option<String> {
+pub fn read_path(input: &str) -> Option<String> {
     if let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(input) {
         return fields
             .get("file_path")
@@ -203,7 +203,7 @@ fn read_path(input: &str) -> Option<String> {
     Some(rest[..end].to_owned())
 }
 
-fn relative(path: &str, workspace: Option<&Path>) -> String {
+pub fn relative(path: &str, workspace: Option<&Path>) -> String {
     let stripped = workspace
         .and_then(|workspace| Path::new(path).strip_prefix(workspace).ok())
         .map(|inside| inside.display().to_string())
@@ -535,7 +535,7 @@ fn number(value: f64) -> String {
     }
 }
 
-fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
     cut(&text.replace('\n', " ⏎ "), SHOWN_CHARS)
 }
 
