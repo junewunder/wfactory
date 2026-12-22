@@ -4538,35 +4538,119 @@ fn a_unit_told_of_a_conflict_before_its_pull_request_was_merged_starts_no_sessio
     landed_with_no_more_work(&harness, &gh, &settled, &gated);
 }
 
+fn with_no_rounds(cx: &mut Cx<'_>, unit: &Unit, merges: Merges) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                rounds: 0,
+                conflict_rounds: 0,
+                ..pull_request(merges)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn stops_when_the_branch_moves_back_and_lands_once_cleaned(
+    program: lane::Program,
+    after_the_move: fn(&Harness, &FakeGh, &str),
+) {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: program,
+        ..Lane::new(&harness, &gh)
+    };
+    let dropped = support::lands_what_will_be_dropped(&harness);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, id).state, State::Waiting);
+    support::moves_the_branch_back(&harness.origin);
+    after_the_move(&harness, &gh, &dropped);
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let why = support::stuck_for(&harness, id, &dropped);
+    let cause = stuck_on(&harness, id);
+    assert!(
+        !matches!(cause, Cause::FixRounds | Cause::ConflictRounds),
+        "{cause:?}"
+    );
+    assert_eq!(gh.state_of(1), "OPEN");
+    support::owner_runs_and_requeues(&harness, id, &why, support::KEEPS_ITS_OWN);
+    let _ = std::fs::remove_file(gh.pr(1).join("mergeable"));
+    harness.plan(SessionPlan::says(Submitted::Done, "already right"));
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, id).state, State::Waiting);
+    gh.owner_merges(1, "--merge");
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, id).state, State::Done);
+    assert!(!support::remote_holds(&harness, support::DROPPED));
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+}
+
 #[test]
 fn a_unit_waiting_on_its_pull_request_stops_when_the_branch_moves_back_and_lands_once_cleaned() {
-    for (kind, stack_lander) in [("owner", false), ("factory", false), ("owner", true)] {
-        let harness = Harness::new();
-        let gh = FakeGh::new(&harness);
-        let mut lane = Lane::new(&harness, &gh);
-        if stack_lander {
-            stacks(&harness, &gh);
-            lane.owner_program = stacked;
-        }
-        let dropped = support::lands_what_will_be_dropped(&harness);
-        let id = add(&harness, kind);
-        harness.plan(SessionPlan::done("hello, world"));
-        lane.work(Mode::Once);
-        assert_eq!(unit(&harness, id).state, State::Waiting, "{kind}");
-        support::moves_the_branch_back(&harness.origin);
-        harness.clock.advance(EVERY);
-        lane.work(Mode::Once);
-        let why = support::stuck_for(&harness, id, &dropped);
-        assert_eq!(gh.state_of(1), "OPEN");
-        support::owner_runs_and_requeues(&harness, id, &why, support::KEEPS_ITS_OWN);
-        harness.plan(SessionPlan::says(Submitted::Done, "already right"));
-        lane.work(Mode::Once);
-        assert_eq!(unit(&harness, id).state, State::Waiting, "{kind}");
-        gh.owner_merges(1, "--merge");
-        harness.clock.advance(EVERY);
-        lane.work(Mode::Once);
-        assert_eq!(unit(&harness, id).state, State::Done, "{kind}");
-        assert!(!support::remote_holds(&harness, support::DROPPED));
-        assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    for program in [owner_merges, factory_merges, stacked] {
+        stops_when_the_branch_moves_back_and_lands_once_cleaned(program, |_, _, _| {});
     }
+}
+
+#[test]
+fn a_unit_with_no_rounds_left_still_names_the_dropped_commits_when_the_branch_moves_back() {
+    stops_when_the_branch_moves_back_and_lands_once_cleaned(
+        |cx, unit| with_no_rounds(cx, unit, Merges::Owner),
+        |_, _, _| {},
+    );
+    stops_when_the_branch_moves_back_and_lands_once_cleaned(
+        |cx, unit| with_no_rounds(cx, unit, Merges::Factory),
+        |_, gh, _| says_conflicting(gh, 1),
+    );
+    stops_when_the_branch_moves_back_and_lands_once_cleaned(
+        |cx, unit| with_no_rounds(cx, unit, Merges::StackLander),
+        |harness, gh, dropped| {
+            std::fs::write(gh.state.join("moved_back_from"), dropped).unwrap();
+            passes_the_gate(gh);
+            assert_eq!(stack_lander_round(harness, gh).sent_back, [1]);
+        },
+    );
+}
+
+#[test]
+fn a_unit_let_through_after_github_was_asked_is_handed_back_and_lands_without_a_fix_round() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    support::lands_what_will_be_dropped(&harness);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    support::moves_the_branch_back(&harness.origin);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let let_through = format!(
+        "{}:refs/wf/let-through/{}/{}",
+        gh.head(),
+        harness.store_branch(1),
+        support::remote_head(&harness)
+    );
+    support::git(&harness.root, &["push", "-q", "origin", &let_through]);
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::HandedBack { .. })),
+        "{settled:?}"
+    );
+    harness.plan(SessionPlan::says(Submitted::Done, "already right"));
+    harness.clock.advance(SignedDuration::from_hours(1));
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, id).state, State::Waiting);
+    gh.owner_merges(1, "--merge");
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, id).state, State::Done);
+    assert!(support::remote_holds(&harness, support::DROPPED));
 }

@@ -917,11 +917,21 @@ impl Cx<'_> {
             if let Some(commit) = self.merged_already(&opened, &head)? {
                 return self.landed(&opened, &commit, gated.as_deref());
             }
+            if matches!(said, Fix::Said(PrSaid::HoldsLostCommits)) {
+                self.refuse_if_the_pull_request_brings_back(workspace, &head)?;
+                return Ok(Outcome::HandedBack {
+                    why: format!(
+                        "pull request {} held commits {} dropped when wf looked, and no longer does or was let through since: the next attempt waits on it afresh",
+                        opened.url, self.repo.branch
+                    ),
+                });
+            }
             let conflicts_with_the_base = matches!(said, Fix::Said(PrSaid::Conflicts));
             let fails_on_the_base = matches!(&said, Fix::Said(said) if said.fails_on_the_base());
             let merge_base_branch = conflicts_with_the_base || fails_on_the_base;
             if conflicts_with_the_base {
                 if conflicts == pull_request.conflict_rounds {
+                    self.refuse_if_the_pull_request_brings_back(workspace, &head)?;
                     return Ok(self.give_up(
                         Cause::ConflictRounds,
                         format!(
@@ -933,6 +943,7 @@ impl Cx<'_> {
                 conflicts += 1;
             } else {
                 if fixes == pull_request.rounds {
+                    self.refuse_if_the_pull_request_brings_back(workspace, &head)?;
                     return Ok(self.give_up(
                         Cause::FixRounds,
                         format!(
@@ -967,9 +978,6 @@ impl Cx<'_> {
                     )?
                 }
             };
-            if matches!(said, Fix::Said(PrSaid::HoldsLostCommits)) {
-                continue;
-            }
             let found = match said {
                 Fix::Findings(found) => found,
                 Fix::Said(PrSaid::Conflicts) if synced.conflicted.is_empty() => {
@@ -1470,6 +1478,20 @@ impl Cx<'_> {
             branch,
             rounds: PUSH_ROUNDS,
         })
+    }
+
+    fn refuse_if_the_pull_request_brings_back(
+        &self,
+        workspace: &Workspace,
+        head: &str,
+    ) -> Result<(), Error> {
+        let git = self.git();
+        let path = &workspace.path;
+        let remote = self.repo.remote.as_str();
+        let branch = self.pull_request_branch()?;
+        let theirs = fetch_branch(&git, path, remote, &branch, &pr_ref(self.unit.id))?;
+        git.run(path, &["fetch", "-q", remote])?;
+        self.refuse_to_bring_back(path, theirs.as_deref().unwrap_or(head))
     }
 
     fn sync(&self, workspace: &Workspace, merge_base_branch: bool) -> Result<Synced, Error> {
