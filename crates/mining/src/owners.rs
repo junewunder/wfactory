@@ -95,6 +95,18 @@ fn asked(name: &Value, what: &Value, refused: &Value) -> anyhow::Result<Asked> {
     })
 }
 
+fn job_that_ran<'a>(run: &str, owner_jobs: &'a [String]) -> Option<&'a str> {
+    let ran = |job: &&str| {
+        run.strip_prefix(*job)
+            .is_some_and(|target| target.is_empty() || target.starts_with(' '))
+    };
+    owner_jobs
+        .iter()
+        .map(String::as_str)
+        .filter(ran)
+        .max_by_key(|job| job.len())
+}
+
 impl StateLog {
     pub fn owner_sessions(
         &self,
@@ -142,7 +154,11 @@ impl OwnerSessions {
                     Asked::Called { tool, refused } => {
                         tools.entry(tool).or_default().count(session, *refused);
                     }
-                    Asked::StartedJob(job) => jobs.entry(job).or_default().count(session, false),
+                    Asked::StartedJob(run) => {
+                        if let Some(job) = job_that_ran(run, owner_jobs) {
+                            jobs.entry(job).or_default().count(session, false);
+                        }
+                    }
                     Asked::Copied => calls_copied_to_units += 1,
                 }
             }

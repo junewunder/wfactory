@@ -627,7 +627,11 @@ impl Owner<'_> {
 
 impl Fixture {
     fn found_with_owner_jobs(&self, since_micros: Option<i64>) -> FrictionList {
-        let jobs = ["lane_lib", "clippy"].map(String::from);
+        self.found_offering(&["lane_lib", "clippy"], since_micros)
+    }
+
+    fn found_offering(&self, jobs: &[&str], since_micros: Option<i64>) -> FrictionList {
+        let jobs: Vec<_> = jobs.iter().copied().map(String::from).collect();
         let log = StateLog::open(self.state.path()).unwrap();
         friction(&log.calls(since_micros, &jobs).unwrap())
     }
@@ -671,6 +675,36 @@ fn an_owner_job_counts_the_owner_sessions_that_started_it_out_of_those_started()
             (lane::GITHUB_READ_TOOL, 1, 2, 1),
             (lane::START_JOB_TOOL, 1, 2, 0)
         ]
+    );
+}
+
+#[test]
+fn a_job_started_with_a_target_counts_under_the_longest_offered_name_it_starts_with() {
+    let owners = Fixture::with_units(&["one"])
+        .writes(|| {
+            let (targets, slow) = (Owner("a"), Owner("b"));
+            targets.started_job("lane_lib", 1);
+            targets.started_job("lane_lib -p mining --test friction", 2);
+            targets.started_job("lane_lib -p lane --lib", 3);
+            slow.started_job("lane_lib_slow", 4);
+            slow.started_job("lane_lib_slow -p lane --lib", 5);
+            slow.started_job("lane_lib all -p lane", 6);
+        })
+        .found_offering(&["lane_lib", "lane_lib_slow", "lane_lib all"], None)
+        .owner_sessions;
+    let jobs: Vec<_> = owners
+        .jobs
+        .iter()
+        .map(|job| (job.job.as_str(), job.sessions, job.starts))
+        .collect();
+    assert_eq!(
+        jobs,
+        [
+            ("lane_lib", 1, 3),
+            ("lane_lib_slow", 1, 2),
+            ("lane_lib all", 1, 1)
+        ],
+        "Match a logged run to the offered job it names: a target follows the name after a space"
     );
 }
 
