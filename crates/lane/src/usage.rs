@@ -279,10 +279,7 @@ impl Usage {
             why = outage.as_ref().map(|outage| outage.why.as_str()),
             "provider.moved"
         );
-        self.outage = match to {
-            State::Serving => None,
-            State::Out => outage,
-        };
+        self.outage = outage.filter(|_| to != State::Serving);
         Ok(())
     }
 
