@@ -185,6 +185,7 @@ fn write(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<CutCa
         goal,
         test_paths: None,
         sealed_check: None,
+        recorded_answer: None,
     };
     manifest.refuse_goal_that_is_no_key(asked.id)?;
     manifest.refuse_short_revisions()?;

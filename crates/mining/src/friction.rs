@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use wf::report::one_line;
+use wf::report::{nearest_rank, one_line};
 
 use crate::calls::{Call, Calls, Session};
 use crate::detectors::DETECTORS;
@@ -46,7 +46,37 @@ pub struct Example {
     pub input: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Detour {
+    pub median_calls: f64,
+    pub median_share_of_calls_before_first_edit: f64,
+}
+
+impl Detour {
+    pub(crate) fn of(calls_and_all_before_first_edit: &[(usize, usize)]) -> Option<Detour> {
+        let median = |value: fn(&(usize, usize)) -> f64| {
+            let mut values: Vec<f64> = calls_and_all_before_first_edit.iter().map(value).collect();
+            values.sort_by(f64::total_cmp);
+            nearest_rank(&values, 0.5)
+        };
+        (!calls_and_all_before_first_edit.is_empty()).then(|| Detour {
+            median_calls: median(|(calls, _)| *calls as f64),
+            median_share_of_calls_before_first_edit: median(|(calls, all)| {
+                *calls as f64 / *all as f64
+            }),
+        })
+    }
+
+    fn human(&self) -> String {
+        format!(
+            "median in a session that took it: {} calls, {:.0}% of its calls before the first edit",
+            self.median_calls,
+            self.median_share_of_calls_before_first_edit * 100.0
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Friction {
     pub title: String,
     pub name: String,
@@ -56,10 +86,12 @@ pub struct Friction {
     pub calls: usize,
     #[serde(flatten)]
     pub coverage: Coverage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detour: Option<Detour>,
     pub examples: Vec<Example>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FrictionList {
     #[serde(flatten)]
     pub coverage: Coverage,
@@ -80,7 +112,7 @@ pub fn friction(calls: &Calls) -> FrictionList {
             found
                 .by_shape
                 .iter()
-                .filter(|(_, behind)| behind.len() > 1)
+                .filter(|(_, behind)| found.detour.is_some() || behind.len() > 1)
                 .map(|(shape, behind)| {
                     let coverage = found.coverage(behind, examined);
                     Friction::new(
@@ -88,6 +120,7 @@ pub fn friction(calls: &Calls) -> FrictionList {
                         shape.clone(),
                         behind,
                         coverage,
+                        found.detour,
                         &calls.unit_titles,
                     )
                 })
@@ -143,6 +176,7 @@ impl Friction {
         shape: String,
         behind: &[&Call],
         coverage: Coverage,
+        detour: Option<Detour>,
         unit_titles: &HashMap<i64, String>,
     ) -> Friction {
         let sessions: BTreeSet<Session> = behind.iter().map(|call| call.session).collect();
@@ -158,6 +192,7 @@ impl Friction {
             units: units.len(),
             calls: behind.len(),
             coverage,
+            detour,
             examples: one_per_session_first(behind)
                 .into_iter()
                 .map(|call| Example {
@@ -185,8 +220,9 @@ impl Friction {
                 self.sessions, self.coverage.sessions_judged, self.units, self.calls
             ),
             self.coverage.human(),
-            String::from("examples:"),
         ];
+        lines.extend(self.detour.as_ref().map(Detour::human));
+        lines.push(String::from("examples:"));
         lines.extend(self.examples.iter().map(Example::human));
         lines.join("\n")
     }
@@ -221,6 +257,10 @@ impl FrictionList {
             (0, Some(_)) => String::from("no lane or reviewer sessions in this period"),
             _ => {
                 let mut sections = vec![self.coverage.human(), self.table()];
+                sections.extend(self.friction.iter().filter_map(|friction| {
+                    let detour = friction.detour?;
+                    Some(format!("{}, {}", friction.name, detour.human()))
+                }));
                 sections.extend(unjudged_in_words(&self.unjudged));
                 sections.join("\n")
             }

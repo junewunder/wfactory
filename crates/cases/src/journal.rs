@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 use anyhow::{Context, bail, ensure};
+use lane::{Submitted, Submitter};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tracker::PULL_REQUEST_LANDED_STEP;
+use tracker::{On, PULL_REQUEST_LANDED_STEP, QuestionRef};
 use wf::UnitId;
 
 use crate::given::{Began, Given};
@@ -206,13 +207,40 @@ fn given(state_dir: &Path, unit: UnitId, attempt: u32, steps: &[Step]) -> anyhow
     })
 }
 
-fn open(path: &Path) -> anyhow::Result<Connection> {
+pub(crate) fn open(path: &Path) -> anyhow::Result<Connection> {
     let open = || {
         let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_handler(Some(os::retry_while_busy))?;
         Ok::<_, rusqlite::Error>(conn)
     };
     open().with_context(|| format!("cannot read the journal at {}", path.display()))
+}
+
+pub(crate) fn asked_as_its_last_session_stopped(
+    conn: &Connection,
+    unit: UnitId,
+    attempt: u32,
+) -> anyhow::Result<Vec<On>> {
+    let last: Option<(i64, Option<String>)> = conn
+        .query_row(
+            "SELECT effect.id, submission.outcome FROM effect
+             LEFT JOIN submission ON submission.effect = effect.id
+             WHERE effect.unit = ?1 AND effect.attempt = ?2 AND effect.kind = ?3
+             ORDER BY effect.seq DESC LIMIT 1",
+            params![unit.0, attempt, Submitter::Session.kind()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((session, Some(outcome))) = last else {
+        return Ok(Vec::new());
+    };
+    if Submitted::from_stored(&outcome) != Some(Submitted::Needs) {
+        return Ok(Vec::new());
+    }
+    Ok(tracker::asked_in(conn, session)?
+        .into_iter()
+        .map(|id| On::Question(QuestionRef::Id(id)))
+        .collect())
 }
 
 fn units_with_the_attempt(conn: &Connection, key: &str, attempt: u32) -> anyhow::Result<Vec<i64>> {

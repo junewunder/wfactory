@@ -122,6 +122,10 @@ A trial points at sessions and evidence that exist only on the machine that ran 
 
 A second attempt starts from what the first left and what ended it, so it is no longer the arm on the case. So a unit handed back ends its trial, and a usage limit is not waited out. A session that was lost, silent or stopped by a limit says nothing about the arm, and counting it as a fail would charge the arm for the machine's bad day; giving up, by the worker or by running out of rounds, is the arm's own doing. What an experiment would refuse at the end is refused before the first session, because by then the sessions are spent.
 
+### A trial's worker is answered once, from the case
+
+The answer sits in the case's file because a worker that could read it would have no reason to ask. It is given once: after a second question the trial would measure how well one answer happens to fit whatever is asked. When the options lack the recorded one, nothing is chosen for the owner. A worker that got no answer did nothing wrong the check could judge, so there is no verdict; a unit that used up its waits gets none either. Work done after filing the question counts as changed, since `ask_owner` asks for it. The answer is noted before it is given, so a runner that dies in between neither repeats it nor loses what had changed.
+
 ### A trial's name is where it is kept
 
 A trial's sessions are the dear part, and its own factory loses none when the runner dies. So experiment, case, arm and repeat name one directory, and a runner that finds a unit there works it on instead of paying again. The unit is noted only once added, before any lane runs, so a directory without the note cost no session and is made afresh. One with the note but no readable state did cost sessions: starting over in silence would hide that, and a fail would charge the arm for the loss, so it gives no verdict. Trials outside any experiment count repeats too, since otherwise trying again could not be told from going on.
@@ -279,6 +283,10 @@ Chosen by the owner. In a live run about 30% of shell calls were refused, edit s
 ### A test job takes a target, not one job per test file
 
 Nine test files had a job of their own and over a hundred had none, so a session ran the whole gate to debug one test. A job for each would put every name in each session's prompt and in its journaled ask, so a new test file would hand back the units in flight, and a file the session had just written would still have no job. So one job takes a target, and the factory checks it against `cargo metadata` in the session's own work tree before anything starts. The check is a function of the factory, because wf knows nothing of Cargo. Only a whole target is taken: anything wider is the gate's work.
+
+### A guide is called for by the issue's own words, and left out of what is read first
+
+A guide's words are looked for in the title, the body and the discussion. The parent's text and the titles of linked issues describe other work, so a word there would offer the guide to sessions that have no use for it. The guide's file stays out of `read_first`, because `read_inputs` returns all of that at once, and then the log could not tell a session that chose to open the guide from one that did not. A guide an arm never offers is left out of the arm's fingerprint, so adding one does not start that arm's repeats over.
 
 ## Jobs, memory and systemd
 
@@ -559,3 +567,7 @@ A client waits about 30 seconds for its MCP server, and building the factory aft
 ### News up to a time reads the same queries over the store as it stood
 
 `news --upto` lays views under the names of the tables, each with what was there at that time as far as the store can tell. The queries of `news` then run unchanged. Passing the time into each query instead would give two sets of conditions to keep alike, and a query added later would read the present unnoticed. A need and a draft pull request that failed to close keep no time, and a probe keeps only its latest check. The first two are read as they are now, less what cannot have been there yet, and an earlier check is lost, so the reading names what may be wrong.
+
+### Attention is counted over accepted issues, those corrected first among them
+
+Most corrections come after an issue lands. If an issue corrected before the owner saw it again did not count as accepted, its correction would count nowhere and the cost would look lower than it was. So an accepted issue is one whose goal the owner has seen since it landed, and whether it was corrected first is the other measure's question.
