@@ -44,6 +44,7 @@ def shown(pr):
         "state": pr["state"],
         "isDraft": pr["draft"],
         "headRefName": pr["branch"],
+        "isCrossRepository": False,
         "headRefOid": branch_tip(pr["branch"]) or "",
         "createdAt": pr["created"],
         "mergeCommit": None,

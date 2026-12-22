@@ -136,6 +136,10 @@ An unrelated failure once bounced a unit three times. The owner merged by hand, 
 
 The lander still protects the branch. A later pass clears the warning even on a candidate because wf seldom checks the branch itself and usually sees the fix first on its candidate.
 
+### A test that passes when run again alone does not fail the gate
+
+Under load the failures kept moving to tests nobody had touched. Each sent good work back for a repair session, and a failed stack is halved and gated again. Fixing them one by one always runs behind. So the gate runs up to three failed tests once more, alone, and passes if they do. It prints each as `flaky test: NAME`, because the cost is that a rare real race passes too, and that line is its only trace. More than three failures, a crashed executable or a failed doc test point at the change, so those are judged by the first run.
+
 ### An issue's writer is picked once, and a review never waits for a plan
 
 A review by the model that wrote the change shares its blind spots. So `WFACTORY_CODEX_MODEL` adds Codex, `WFACTORY_CODEX_SHARE` says how many issues it writes, and the other provider reviews. The pick is journaled and kept for the attempt, because a writer that changed halfway would leave no provider that had not written part of the change to review it. An unlabelled issue moves off a held plan at the pick, while a label is the owner's word and waits. A second look can be weaker, but a finished change held for hours by a spent plan costs more, so the writer's provider reviews and the pull request says it did.
@@ -246,6 +250,10 @@ Since steps named the binary that began them and lanes began keeping builds, "bu
 
 Whether a unit in flight is handed back depends on what the new build's program asks at each step, so only running it can tell, and a second copy of the rule would drift. So `up` runs each claimed or waiting unit's program through the steps a lane replays, on a copy of the state, with an OS that starts nothing, and stops at the first step that would do work; code between steps that would change a tree, the cache or the branch ends it there. An owner's session keeps its own build, so its units are left out. A hand-back loses a session's work, so `up` moves nothing while one would happen unless told `--hand-back`.
 
+### The keeper tries a seat it left down again, after a growing pause
+
+Chosen by the owner on 2026-12-21. A seat that dies fast twice is left down so a broken build does not spin. But a fault from outside, such as a full disk or a stale lock, looks the same, and with nobody there every lane stayed down after it had passed. Trying again only for causes outside the factory would need a list that is never complete. A pause that doubles up to two hours bounds the spinning instead, at about a dozen tries a day, and there is no last try because the cause may outlast any count. A binary the keeper cannot read is not tried: only an install mends that.
+
 ### Nobody moves a long run onto a newer wf build while the owner is away
 
 Chosen by the owner on 2026-12-21. A factory that lands fixes to its own harness does not run them until `up` moves the run, and that move is the risky part: `up` from a new build can hand back every unit in flight, and a build with a store migration cannot be taken back. With nobody watching, a week of inactive fixes costs less than a run that moved itself onto a build that breaks it. So the run keeps its build and the owner moves it on return. Reopen once `up --when-quiet` is settled and a soak has shown that a bad build is survived.
@@ -259,6 +267,10 @@ Designed with the owner, after two machines worked one issue. The store's claim 
 ### A unit for an issue is named by its key, however it was added
 
 In a two-machine run, every issue a blocker graph imported got two drafts: its units were named by the store, so the create-only push never refused either machine, and the draft came 10–13 s after the claim. So the import names a unit by its key, as a plain take does. A generic key keeps the store's name, since only an outside key promises one branch across machines. An older queued unit never claimed has no live branch or saved work, so the next import renames it; a unit once claimed keeps its name, since its trees and saved work are on that branch, and the store refuses the rename.
+
+### Text on GitHub reaches a session only from the accounts the factory names
+
+Anyone can comment on a public repo, and a session acts on what it reads. `Gh::words_from` is the one value every route reads. The library's default is everyone: a factory that lands through other people's reviews would otherwise ignore them without a word. This factory names the signed-in account alone. wf compares the account GitHub reports as writer and as last editor, never an association or a display name. Reading nobody drops the discussion but keeps the signed-in account's own issues and wf's failure comments, which are the task and the gate's output. A label cannot make another account's issue safe, since its author can edit it afterwards, so it is held back until the owner copies it.
 
 ### Lanes share the search for issues and check each claim afresh
 

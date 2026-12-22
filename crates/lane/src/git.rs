@@ -49,6 +49,19 @@ impl ToolError {
     pub(crate) fn is_a_lock_another_git_holds(&self) -> bool {
         matches!(self, ToolError::Failed { stderr, .. } if held_by_another_git(stderr))
     }
+
+    pub(crate) fn hiding(mut self, name: &str, shown: &str) -> ToolError {
+        match &mut self {
+            ToolError::Spawn { args, .. }
+            | ToolError::TimedOut { args, .. }
+            | ToolError::RateLimited { args, .. } => *args = args.replace(name, shown),
+            ToolError::Failed { args, stderr, .. } => {
+                *args = args.replace(name, shown);
+                *stderr = stderr.replace(name, shown);
+            }
+        }
+        self
+    }
 }
 
 pub struct Ran {

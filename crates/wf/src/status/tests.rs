@@ -519,7 +519,10 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
     for line in [
         "and the lander of each scope with something to land (zelda, link) until down",
         "  lander: down\n",
-        "  lander.link: down, left down: it died twice\n",
+        &format!(
+            "  lander.link: down, left down: it died twice, next try at {}\n",
+            super::clock_time(at(3) + tracker::FIRST_PAUSE)
+        ),
         "  lander.zelda: down\n",
         "  lander.zelda holds main for unit 1 \"zelda\", beside other unit scopes, since",
         "  lander waits for main for unit 2 \"shared\", alone, since",
@@ -530,6 +533,54 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
     assert_eq!(json["turns"][0]["lander"], "lander.zelda");
     assert_eq!(json["turns"][0]["holds"], true);
     assert_eq!(json["turns"][1]["holds"], false);
+}
+
+#[test]
+fn status_gives_a_seats_next_try_and_none_when_the_run_stops_first_or_only_up_brings_it_back() {
+    let db = Db::new();
+    let mut store = db.store();
+    let run = up(&mut store, 0);
+    let mut runs = Runs::new(&mut store);
+    runs.leave_down(run.id, 1, "it died twice", || at(3))
+        .unwrap();
+    runs.leave_down_until_up(run.id, tracker::LANDER_SEAT, "its file is unread", || at(3))
+        .unwrap();
+    let next = at(3) + tracker::FIRST_PAUSE;
+    let show = |store: &mut Store, second| {
+        status(
+            store,
+            &os::Scripted::new(),
+            at(second),
+            None,
+            &NO_SCOPES,
+            None,
+        )
+        .unwrap()
+    };
+    let shown = show(&mut store, 6);
+    assert_eq!(
+        (
+            shown.lanes[0].next_try,
+            shown.lander.as_ref().unwrap().next_try
+        ),
+        (Some(next), None)
+    );
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains(&format!(
+            "  lane-1: down, left down: it died twice, next try at {}\n",
+            super::clock_time(next)
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("  lander: down, left down: its file is unread\n"),
+        "{text}"
+    );
+    let json = serde_json::to_value(&shown).unwrap();
+    assert_eq!(json["lanes"][0]["next_try"], next.to_string());
+    Runs::new(&mut store).down(false, at(7)).unwrap();
+    assert_eq!(show(&mut store, 8).lanes[0].next_try, None);
 }
 
 #[test]
@@ -1494,6 +1545,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
             step: None,
             since: None,
             left_down: None,
+            next_try: None,
             idle: None,
         },
         super::LaneLine {
@@ -1505,6 +1557,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
             step: None,
             since: None,
             left_down: None,
+            next_try: None,
             idle: None,
         },
     ];

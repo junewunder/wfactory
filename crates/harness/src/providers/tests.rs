@@ -2,6 +2,7 @@
 
 #[path = "../../../lane/tests/support/mod.rs"]
 mod support;
+mod words;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -283,8 +284,8 @@ fn a_requeued_issues_first_session_reads_the_last_findings_and_the_owners_note()
             .collect()
     };
     assert_eq!(named(1, crate::PREVIOUS).len(), 0);
-    assert_eq!(named(1, "issue.json").len(), 3);
-    assert_eq!(named(2, "issue.json").len(), 2);
+    assert_eq!(named(1, crate::ASSIGNMENT).len(), 3);
+    assert_eq!(named(2, crate::ASSIGNMENT).len(), 2);
     let [previous] = named(2, crate::PREVIOUS)[..] else {
         panic!("only the first session of attempt 2 reads it: {read:?}");
     };
