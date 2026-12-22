@@ -216,12 +216,11 @@ mod tests {
     }
 
     #[test]
-    fn an_executable_gets_its_own_package_and_nothing_of_xtasks() {
+    fn an_executable_runs_in_its_own_package_and_is_told_its_programs() {
         let programs = Programs::new().with(
             "asks",
-            "pwd\necho \"$CARGO_MANIFEST_DIR\"\necho \"$CARGO_BIN_EXE_tool $RUST_TEST_THREADS\"\nenv | grep -c '^CARGO_PKG_'\nexit 0\n",
+            "pwd\necho \"$CARGO_MANIFEST_DIR\"\necho \"$CARGO_BIN_EXE_tool $RUST_TEST_THREADS\"\n",
         );
-        assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
         let (_, said) = programs.judged(&TWO_AT_ONCE);
         let package = programs
             .root
@@ -232,7 +231,7 @@ mod tests {
             .display()
             .to_string();
         let answers: Vec<&str> = said.lines().skip(1).collect();
-        assert_eq!(answers, [&package, &package, "/t/tool 1", "0"]);
+        assert_eq!(answers, [&package, &package, "/t/tool 1"]);
     }
 
     #[test]

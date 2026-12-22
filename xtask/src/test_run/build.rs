@@ -28,8 +28,16 @@ impl Executable {
     }
 
     pub fn command(&self, threads: usize) -> Command {
+        self.command_from(std::env::vars_os().map(|(variable, _)| variable), threads)
+    }
+
+    fn command_from(
+        &self,
+        inherited: impl IntoIterator<Item = OsString>,
+        threads: usize,
+    ) -> Command {
         let mut command = Command::new(&self.path);
-        for (variable, _) in std::env::vars_os() {
+        for variable in inherited {
             if is_about_xtasks_own_package(&variable) {
                 command.env_remove(variable);
             }
@@ -189,6 +197,39 @@ mod tests {
             ]
         );
         assert_eq!(found[1].programs[0], ("tool".into(), "/t/tool-a".into()));
+    }
+
+    #[test]
+    fn a_test_never_reads_xtasks_package_as_its_own() {
+        let test =
+            &listed(&[artifact("a", "lib", "src/lib.rs", true, "/t/a-1".into())]).unwrap()[0];
+        let inherited = [
+            "PATH",
+            "CARGO",
+            "CARGO_PKG_NAME",
+            "OUT_DIR",
+            "CARGO_MANIFEST_DIR",
+        ];
+        let command = test.command_from(inherited.map(OsString::from), 3);
+        let told: Vec<(&str, Option<&str>)> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_str().unwrap(),
+                    value.and_then(|value| value.to_str()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("CARGO_MANIFEST_DIR", Some("/w/a")),
+                ("CARGO_MANIFEST_PATH", Some("/w/a/Cargo.toml")),
+                ("CARGO_PKG_NAME", None),
+                ("OUT_DIR", None),
+                ("RUST_TEST_THREADS", Some("3")),
+            ]
+        );
     }
 
     #[test]
