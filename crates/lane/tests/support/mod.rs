@@ -950,6 +950,12 @@ impl<W: Worker> Worker for PanicsOnce<W> {
     fn provider(&self) -> &str {
         self.inner.provider()
     }
+    fn asked_model<'a>(&'a self, choice: &'a lane::WorkerChoice) -> Option<&'a str> {
+        self.inner.asked_model(choice)
+    }
+    fn asked_permission_mode(&self, choice: &lane::WorkerChoice) -> Option<lane::PermissionMode> {
+        self.inner.asked_permission_mode(choice)
+    }
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
         if self.armed.swap(false, Ordering::SeqCst) {
             panic!("the lane died after the step was written and before its job started");
