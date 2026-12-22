@@ -532,6 +532,46 @@ fn a_second_break_after_a_mend_is_told_though_the_same_candidate_meets_it() {
 }
 
 #[test]
+fn a_put_back_whose_base_is_known_to_fail_from_the_same_files_elsewhere_is_a_break() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let (waiting, candidate) = handed(&mut tracker, "wait out the break", 0);
+    tracker
+        .take(at(1), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
+    ended_effect(
+        &mut store,
+        waiting,
+        1,
+        "rebase",
+        "{}",
+        &json!({ "rebase": "onto", "head": "h", "onto": "merge", "changed": true }).to_string(),
+        1,
+    );
+    ended_effect(
+        &mut store,
+        waiting,
+        1,
+        tracker::AT_BASE_STEP,
+        &json!({ "check": "tests", "command": ["tests"], "commit": "merge" }).to_string(),
+        &json!({ "at_base": "fail" }).to_string(),
+        1,
+    );
+    Tracker::new(&mut store)
+        .put_back_on_broken_base(waiting, candidate, "merge", "broken", at(1))
+        .unwrap();
+    assert_eq!(
+        breaks(&store, Cursor::START, 30),
+        [(NewsKind::BranchBroken, Some(String::from("merge")))]
+    );
+    let broken = tracker::broken_branch(store.sql().unwrap()).unwrap();
+    assert_eq!(broken[0].commit, "merge");
+    assert_eq!(broken[0].failing, ["tests"]);
+}
+
+#[test]
 fn an_ordinary_put_back_is_not_a_break_and_does_not_hide_a_later_one() {
     let db = Db::new();
     let mut store = db.store();

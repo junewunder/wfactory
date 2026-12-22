@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tracker::{CheckVerdict, Tracker};
+use tracker::{AT_BASE_STEP, CheckVerdict, CommitTree, Tracker};
 
 use crate::check::{Check, Findings, Judged, RunCheck};
 use crate::keyed::Keyed;
@@ -47,7 +47,8 @@ impl Cx<'_> {
             uses: run.keyed.as_ref().map_or_else(Vec::new, Keyed::used_names),
             commit: base,
         };
-        let known: AtBase = self.step("at_base", &input, |cx, _| Ok(cx.verdict_at(run, base)?))?;
+        let known: AtBase =
+            self.step(AT_BASE_STEP, &input, |cx, _| Ok(cx.verdict_at(run, base)?))?;
         let judged = match known {
             AtBase::Pass => Judged::Pass,
             AtBase::Fail => Judged::Fail {
@@ -90,7 +91,14 @@ impl Cx<'_> {
                     .key;
                 Tracker::new(&mut *self.store).verdict_under(&key)?
             }
-            None => Tracker::new(&mut *self.store).verdict_at(&run.name, &run.command, commit)?,
+            None => {
+                let tree = self.tree_of(commit)?;
+                let at = CommitTree {
+                    commit,
+                    tree: &tree,
+                };
+                Tracker::new(&mut *self.store).verdict_at(&run.name, &run.command, at)?
+            }
         };
         Ok(match verdict {
             Some(CheckVerdict::Pass) => AtBase::Pass,

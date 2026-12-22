@@ -61,9 +61,9 @@ pub use os::executable;
 pub use serde_json::{Value, json};
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
-    Answer, CandidateId, CheckVerdict, Child, Ensured, LabelFilter, LatestCheck, NewUnit, On,
-    Outside, Parent, PayloadMisfit, QuestionId, QuestionOption, QuestionRef, Reply, Tracker, Unit,
-    UnitId,
+    Answer, CandidateId, CheckVerdict, Child, CommitTree, Ensured, LabelFilter, LatestCheck,
+    NewUnit, On, Outside, Parent, PayloadMisfit, QuestionId, QuestionOption, QuestionRef, Reply,
+    Tracker, Unit, UnitId,
 };
 pub use tracker::{NewsKind, Tier};
 pub use tracker::{ProbeFn, Probing};
