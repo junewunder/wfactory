@@ -37,11 +37,12 @@ impl Kind {
         }
     }
 
-    fn fewest_calls(self) -> usize {
-        match self {
-            Kind::Detour => 1,
-            Kind::Command | Kind::InlineScript | Kind::Read | Kind::Request => 2,
-        }
+    fn fewest_calls(self, shape: &str) -> usize {
+        if self.is_sleep_poll(shape) { 1 } else { 2 }
+    }
+
+    fn is_sleep_poll(self, shape: &str) -> bool {
+        self == Kind::Detour && shape == sleep_poll::DETOUR
     }
 }
 
@@ -103,7 +104,7 @@ pub fn friction(calls: &Calls) -> FrictionList {
             found
                 .by_shape
                 .iter()
-                .filter(|(_, behind)| behind.len() >= found.kind.fewest_calls())
+                .filter(|(shape, behind)| behind.len() >= found.kind.fewest_calls(shape))
                 .map(|(shape, behind)| {
                     let coverage = found.coverage(behind, examined);
                     Friction::new(
@@ -144,9 +145,10 @@ fn name_of(kind: Kind, shape: &str) -> String {
 }
 
 fn title_of(kind: Kind, shape: String) -> String {
-    match kind {
-        Kind::Detour if shape == sleep_poll::NAME => String::from(sleep_poll::TITLE),
-        _ => shape,
+    if kind.is_sleep_poll(&shape) {
+        String::from(sleep_poll::TITLE)
+    } else {
+        shape
     }
 }
 
@@ -206,16 +208,17 @@ impl Friction {
             .collect();
         Friction {
             name: name_of(kind, &shape),
+            loops_by_session: if kind.is_sleep_poll(&shape) {
+                loops_by_session(behind, unit_titles)
+            } else {
+                Vec::new()
+            },
             title: title_of(kind, shape),
             kind,
             sessions: sessions.len(),
             units: units.len(),
             calls: behind.len(),
             coverage,
-            loops_by_session: match kind {
-                Kind::Detour => loops_by_session(behind, unit_titles),
-                Kind::Command | Kind::InlineScript | Kind::Read | Kind::Request => Vec::new(),
-            },
             examples: one_per_session_first(behind)
                 .into_iter()
                 .map(|call| Example {

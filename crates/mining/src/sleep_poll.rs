@@ -1,12 +1,13 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 use wf::report::READ_TOOL;
 use wf::report::shell::{Ran, everything_ran};
 
 use crate::calls::{Call, Calls};
+use crate::jobs_directory::{jobs_directory_of, resolved};
 
-pub(crate) const NAME: &str = "sleep-poll";
+pub(crate) const DETOUR: &str = "sleep-poll";
 pub(crate) const TITLE: &str = "sleep in the shell, then look at a job or check";
 
 const LOOKING_TOOLS: [&str; 2] = [lane::RUN_CHECK_TOOL, lane::JOB_TOOL];
@@ -83,28 +84,11 @@ fn is_job_output(calls: &Calls, call: &Call, path: &str) -> bool {
             .and_then(Path::file_name)
             .is_some_and(|directory| directory == lane::JOBS_DIR);
     let in_jobs_dir = || {
-        let full = match calls.directory_of(call) {
+        let full = match calls.directory(call) {
             Some(directory) => directory.join(path),
             None => path.to_path_buf(),
         };
-        calls
-            .jobs_dir
-            .as_ref()
-            .is_some_and(|jobs| without_dots(&full).starts_with(jobs))
+        resolved(&full).starts_with(jobs_directory_of(calls))
     };
     named_as_one || in_jobs_dir()
-}
-
-fn without_dots(path: &Path) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                plain.pop();
-            }
-            part => plain.push(part),
-        }
-    }
-    plain
 }

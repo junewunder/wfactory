@@ -36,6 +36,10 @@ The plan is what a rerun can repeat, so it must not change with a dependency: a 
 
 Otherwise a rerun could inject them in another order. The units they strike rise along the plan, since lanes take units about in that order and a fault waiting on a late unit would let the earlier ones pass. A fault can still miss its moment, and the run then says it was never injected. A scripted worker waits until the rig has looked at the store twice since the worker started: without that, a worker that takes milliseconds could finish between two looks.
 
+### A soak proves a landing from its own attempt's checks after the last rebase
+
+The branch can move until the last rebase, so an earlier pass may be on a commit that never landed. For a lander's candidate, each landing check it was handed off with must have passed there; with none, each gate check. A lane landing its own work leaves no list, so its checks after the rebase count, or the gate's when it ran none. The push step says where a landing begins, so a stray commit beneath it is not taken for the unit's. A push cut off before it was recorded is no breach while its attempt can still record it. A scope's checks are not in the store, so a soak refuses to judge its landings.
+
 ### A case's repository is fetched, never linked
 
 A case replays a past assignment, and the commit that landed is its answer. A work tree of the factory's repository, or a clone that borrows its objects, can read that commit by its id, so a case gets a repository holding only the base and its history. A case the journal cannot give whole is refused, never filled from the unit's body or GitHub: today's discussion may tell how the work went.
@@ -51,6 +55,10 @@ A harness tuned on the cases it is judged on looks better than it is. wf cannot 
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.
+
+### A sealed check does not trust exit 0 alone
+
+A runner that finds no tests exits 0, so a candidate that leaves the sealed test unbuilt would pass having tested nothing. A check can therefore name the results it must show. One that never appears gives no verdict rather than a fail, because nothing was learned about the work. The sealed files are compared after the command, not before it, because the candidate's code runs inside the check and can rewrite them. A candidate that puts a file back before the end, or prints a result it never earned, is not caught.
 
 ## Storage and logging
 
@@ -77,6 +85,10 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 ### An experiment is a tracked file, not a row in the store
 
 What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber. A gap in the ids is refused because a deleted experiment looks like one nobody tried; one given up is closed as abandoned instead.
+
+### A search for an experiment takes any of its words
+
+A session searches before it starts an experiment, in its own words and not in the record's. Asking for every word would answer that an idea was never tried because one word differed, and that answer costs a repeated experiment. A weak match costs a line at the end of the list.
 
 ### An experiment that found nothing closes like any other
 
@@ -448,6 +460,10 @@ A conflict goes to a session only for the files the factory's resolvers did not 
 
 GitHub refused calls with most of the hourly budget left. Each refusal ended an attempt, and units went stuck, one with its pull request merged. A refusal says nothing about the work, so every gh call wf makes goes through one function that knows a refusal by its words and records it in a file the machine's factories share. No call is made until the wait ends: a minute, doubling to 8, or a spent hourly limit's reset. A take, a probe and a draft's closing skip theirs. A unit's program waits in place up to 15 minutes, and an attempt the limit still ended is not counted. The cost: a limit that never clears shows only in status.
 
+### An outage of GitHub stops claims, not calls
+
+GitHub can answer listings while it fails every push, so a lane that never waited spent the queue. Only an attempt that began after the wait and got through ends it. Work in flight goes on: it may need only what answers. An attempt can outlast a wait, so failures count in a row by when their attempts began. Ten minutes without an attempt end it too, or an idle factory would report one forever. A dropped connection looks slow, so a call past its time limit counts too, unless it watches a run. A remote's hook may print anything, so only git's own reason is read. A local `pre-push` hook's words look like git's and can pass for one.
+
 ### A provider that cannot serve pauses its lanes
 
 Chosen by the owner over requeueing the units: at seconds a session, a short outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from it costs an attempt, cheaper than pausing every lane. Codex without a network never fails, so five minutes of only its reconnect events count too. It tries about once a minute, so a two-minute gap means it got through. Only a session launched after the last failure's wait doubles the next, so lanes that fail together count once. An older one repeats the same wait.
@@ -479,6 +495,10 @@ Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a mo
 ### The overseer is the last to attend, not the last to wait
 
 A replaced overseer's thread often still has a wait to run. If the latest waiter counted, that wait would take the run back and leave two threads acting on it. So only `attend` names an overseer, and a wait by anyone else ends at once, with its news unread, even when some is pending. A run is called unattended only five minutes after a wait's end, because an overseer that woke needs time to act before it waits again.
+
+### What only the owner may do is refused by its effect, and a grant lasts one run
+
+A guide stops no overseer that reasons its way past it, so a drop, a later stop time and other work in the run are refused to anyone acting for the owner by another name. An `up` is judged by the run it would leave, because a bare `up` after the stop time clears it, and an earlier `--until` takes nothing from the owner. A grant ends with its run, since the owner gave it knowing that run's work. The name comes from `--by`, so this holds an overseer that says who it is: it is a guard against drift, and no defence against one that leaves the name out.
 
 ### Units stuck for one machine-wide cause are one incident
 

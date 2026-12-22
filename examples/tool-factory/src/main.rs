@@ -11,6 +11,7 @@ pub const GROUND_RULES: &str = "Count with the factory's tools rather than by ha
 pub const COUNT_IN: &str = "count_in";
 pub const HAS_NOTES: &str = "has_notes";
 pub const NOTES: &str = "notes";
+pub const NOTES_WITHOUT_JOBS: &str = "notes-without-jobs";
 pub const SAYS_DONE: &str = "says_done";
 pub const HOLDS_TAKES_ENV: &str = "TOOL_FACTORY_HOLDS_TAKES";
 pub const NOTES_ROUNDS: usize = 3;
@@ -20,6 +21,7 @@ fn main() -> ExitCode {
         .built_from("examples/tool-factory/Cargo.toml", env!("CARGO_BIN_NAME"))
         .program("unit", works_nothing)
         .program(NOTES, write_notes)
+        .program(NOTES_WITHOUT_JOBS, write_notes)
         .ground_rules(GROUND_RULES)
         .holds_takes_while_paused(std::env::var_os(HOLDS_TAKES_ENV).is_some())
         .tool(SessionTool {
@@ -136,18 +138,14 @@ fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             memory_needed: None,
             slots: Vec::new(),
             may_run: vec![says_done()],
-            may_start: vec![Run {
-                name: String::from("count_note_lines"),
-                command: vec![
-                    String::from("sh"),
-                    String::from("-c"),
-                    String::from("wc -l < notes.txt"),
-                ],
-                time_limit: SignedDuration::from_mins(1),
-                memory_max: None,
-                memory_needed: None,
-                slots: Vec::new(),
-            }],
+            may_start: match unit.kind.as_str() {
+                NOTES_WITHOUT_JOBS => Vec::new(),
+                _ => vec![shell_run(
+                    "count_note_lines",
+                    "wc -l < notes.txt",
+                    SignedDuration::from_mins(1),
+                )],
+            },
             read_first: Vec::new(),
             worker: None,
             continues: None,

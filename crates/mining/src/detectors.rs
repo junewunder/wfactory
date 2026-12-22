@@ -4,6 +4,7 @@ use wf::report::{BASH_TOOL, READ_TOOL, Step, read_path};
 
 use crate::calls::{Call, Calls};
 use crate::friction::Kind;
+use crate::jobs_directory;
 use crate::sleep_poll;
 
 #[derive(Clone, Copy)]
@@ -52,12 +53,7 @@ pub const DETECTORS: &[Detector] = &[
         kind: Kind::Detour,
         reads_events: the_calls_of,
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
-        shapes_of: |calls, InOrder { call, next }| {
-            sleep_poll::is_loop(calls, call, next)
-                .then(|| String::from(sleep_poll::NAME))
-                .into_iter()
-                .collect()
-        },
+        shapes_of: detours,
     },
 ];
 
@@ -117,6 +113,16 @@ fn reads(calls: &Calls, InOrder { call, .. }: InOrder<'_>) -> Vec<String> {
         .flat_map(Simple::reads)
         .chain(by_tool)
         .map(|path| calls.in_work_tree(call, &path))
+        .collect()
+}
+
+fn detours(calls: &Calls, InOrder { call, next }: InOrder<'_>) -> Vec<String> {
+    let searches = jobs_directory::is_searched_by(calls, call).then_some(jobs_directory::DETOUR);
+    let polls = sleep_poll::is_loop(calls, call, next).then_some(sleep_poll::DETOUR);
+    searches
+        .into_iter()
+        .chain(polls)
+        .map(String::from)
         .collect()
 }
 

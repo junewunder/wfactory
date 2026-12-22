@@ -107,12 +107,15 @@ impl Cx<'_> {
     }
 
     fn observe_waited_jobs(&mut self, on: &[On], now: Timestamp) -> Result<(), Stop> {
-        let mut jobs = Jobs::new(self.store, self.os);
         for thing in on {
             if let On::Job(id) = thing {
-                let job = jobs.observe(*id, now).map_err(Error::from)?;
+                let job = Jobs::new(self.store, self.os)
+                    .observe(*id, now)
+                    .map_err(Error::from)?;
                 if let Some(gh) = self.started_gh.get(id) {
-                    gh.job_ended(&job)?;
+                    let past_its_limit =
+                        jobs::stopped_past_limit(self.store.sql()?, *id).map_err(Error::from)?;
+                    gh.job_ended(&job, past_its_limit)?;
                 }
             }
         }
