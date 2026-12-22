@@ -58,7 +58,7 @@ The harness serves sessions before it runs any. Steps 1 and 2 need no lanes and 
    - Rank each list by distinct sessions, then by calls: one looping session inflates a count, and a step shared by many sessions is worth examining.
 
    Read a sample of the surrounding calls. What was the agent trying to learn or arrange? How much of that work could the factory do before asking it?
-2. **Remove work from the session.** Leave exploration of the checkout to the agent. Repeated searches for different symbols are often useful work. Start with information missing from the checkout and decisions that depend on other sessions. Create the factory crate, run its `install` and `mcp --install`, and choose what the factory can do:
+2. **Remove work from the session.** Leave exploration of the checkout to the agent. Repeated searches for different symbols are often useful work. Start with information missing from the checkout and decisions that depend on other sessions. Create the factory crate from a copy of `examples/starter`, which serves one tool, one owner's job and one ground rule and has no program, replace those with the repo's own, run its `install` and `mcp --install`, and choose what the factory can do:
    - an assignment spread across a tracker and its discussion → gather it once per attempt with `cx.gather` and give it to the initial and repair sessions through `Ask::read_first`;
    - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit;
    - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`;
