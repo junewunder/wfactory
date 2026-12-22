@@ -3213,6 +3213,51 @@ fn an_unknown_signed_in_account_wakes_no_session_and_says_why() {
 }
 
 #[test]
+fn an_unlanded_pull_request_keeps_its_first_pass_through_a_fix_and_ends_at_the_answer_not_the_resume()
+ {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    let unlanded = || lane::unlanded(&harness.store(), harness.clock.now()).unwrap();
+    let id = add(&harness, "owner");
+    assert_eq!(unlanded(), []);
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = unlanded();
+    assert_eq!(opened.len(), 1);
+    assert_eq!((opened[0].unit, opened[0].pull_request), (id, 1));
+    harness.clock.advance(EVERY);
+    assert_eq!(unlanded(), opened, "nothing asked GitHub since");
+    lane.ask_github();
+    let asked = unlanded();
+    assert_eq!(asked[0].passed_at, opened[0].passed_at);
+    assert_eq!(asked[0].seen_unlanded_at, harness.clock.now());
+
+    passes_the_gate(&gh);
+    support::push_elsewhere(&harness.origin, EXPECTED, "hello");
+    assert_eq!(stack_lander_round(&harness, &gh).sent_back, [1]);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert_eq!(unlanded(), [], "it was sent back for a fix");
+    harness.plan(SessionPlan::writes(EXPECTED, "hello, world"));
+    lane.work(Mode::Once);
+    waits_for_the_stack_lander(&harness, &gh, id);
+    assert_eq!(unlanded()[0].passed_at, opened[0].passed_at);
+
+    passes_the_gate(&gh);
+    stack_lander_round(&harness, &gh);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert_eq!(unit(&harness, id).state, State::Waiting);
+    assert_eq!(unlanded(), [], "GitHub said it merged");
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
+}
+
+#[test]
 fn a_pull_request_that_conflicts_after_a_stack_landed_goes_to_its_session() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);

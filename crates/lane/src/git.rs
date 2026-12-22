@@ -298,7 +298,13 @@ pub const LOCK_TRIES: u32 = 8;
 pub const LOCK_PAUSE: Duration = Duration::from_millis(50);
 
 pub fn held_by_another_git(stderr: &str) -> bool {
-    stderr.contains(".lock': File exists") || stderr.contains("cannot lock ref")
+    stderr.contains(".lock': File exists")
+        || stderr.contains("cannot lock ref")
+        || pruned_while_being_added(stderr)
+}
+
+fn pruned_while_being_added(stderr: &str) -> bool {
+    stderr.contains("/locked' for writing: No such file or directory")
 }
 
 pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
@@ -427,6 +433,12 @@ mod tests {
         assert!(held_by_another_git(
             "error: cannot lock ref 'refs/remotes/origin/main': is at abc but expected def"
         ));
+        assert!(
+            held_by_another_git(
+                "fatal: could not open '.git/worktrees/unit-3-a1/locked' for writing: No such file or directory"
+            ),
+            "git's own upkeep, started by any fetch or commit in the checkout, prunes a work tree another git is halfway through adding"
+        );
         assert!(!held_by_another_git(
             "CONFLICT (content): Merge conflict in greeting.txt"
         ));

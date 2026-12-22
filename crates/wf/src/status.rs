@@ -25,7 +25,7 @@ mod queue;
 
 pub use faults::Fault;
 
-pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, held_in_log, queue};
+pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, RunsDry, held_in_log, queue};
 
 pub const NEWS_POLL: SignedDuration = SignedDuration::from_secs(2);
 
@@ -331,6 +331,8 @@ pub struct Status {
     pub lanes: Vec<LaneLine>,
     pub lander: Option<LaneLine>,
     pub scope_landers: Vec<LaneLine>,
+    pub stack_lander: Option<LaneLine>,
+    pub no_stack_lander: bool,
     pub may_sleep: Vec<MaySleep>,
     pub branch: String,
     pub turns: Vec<TurnLine>,
@@ -367,6 +369,35 @@ impl Status {
             .iter()
             .chain(&self.lander)
             .chain(&self.scope_landers)
+            .chain(&self.stack_lander)
+    }
+
+    fn work_for_lanes(&self) -> Option<WorkForLanes> {
+        let run = self.run.as_ref()?;
+        let lanes = self
+            .lanes
+            .iter()
+            .filter(|lane| lane.running)
+            .filter_map(|lane| tracker::lane_of_holder(&lane.lane))
+            .filter(|lane| run.stops_claiming(*lane, self.evidence.now).is_none())
+            .count();
+        let dry = self.queue.runs_dry.filter(|_| lanes > 0)?;
+        Some(WorkForLanes {
+            dry,
+            lanes,
+            labels: run.labels(),
+        })
+    }
+
+    fn runs_dry(&self, queue: &Queue, labels: &tracker::LabelFilter) -> Option<RunsDry> {
+        let now = self.evidence.now;
+        let run = self.run.as_ref()?;
+        let claims_no_more = run.ended_at.is_some() || run.past_until(now);
+        let takeable = queue.under(labels).total();
+        self.evidence
+            .lane_claims
+            .filter(|_| queue.lists_all_work && !claims_no_more)
+            .map(|claims| RunsDry::at_the_rate_of(claims, takeable, now))
     }
 
     pub fn with_queue(&mut self, mut queue: Queue) {
@@ -375,6 +406,7 @@ impl Status {
             .as_ref()
             .map(|run| tracker::LabelFilter::only(&run.only))
             .unwrap_or_default();
+        queue.runs_dry = self.runs_dry(&queue, &labels);
         let idle = queue.idle_because(&labels);
         queue.order_only(&labels);
         for lane in &mut self.lanes {
@@ -382,6 +414,46 @@ impl Status {
         }
         self.queue = queue;
         self.faults = faults::standing(self);
+    }
+}
+
+struct WorkForLanes {
+    dry: RunsDry,
+    lanes: usize,
+    labels: tracker::LabelFilter,
+}
+
+impl WorkForLanes {
+    fn units_and_issues(&self) -> String {
+        let work = match self.dry.takeable {
+            0 => String::from("no takeable unit or issue"),
+            1 => String::from("1 takeable unit or issue"),
+            n => format!("{n} takeable units and issues"),
+        };
+        if self.labels.is_everything() {
+            work
+        } else {
+            format!("{work} under the labels this run takes ({})", self.labels)
+        }
+    }
+
+    fn running_lanes(&self) -> String {
+        match self.lanes {
+            1 => String::from("1 running lane"),
+            n => format!("{n} running lanes"),
+        }
+    }
+
+    fn lasts(&self) -> String {
+        let rate = self.dry.claimed_an_hour;
+        match self.dry.at {
+            Some(at) if self.dry.takeable > 0 => format!(
+                "; at {rate:.1} claimed an hour the last goes at {}",
+                at.to_zoned_datetime(TimeZone::system())
+                    .strftime("%Y-%m-%d %H:%M")
+            ),
+            _ => String::new(),
+        }
     }
 }
 
@@ -563,6 +635,9 @@ impl Render for Status {
             )),
             None => text.push_str("no run is open\n"),
         }
+        if self.no_stack_lander {
+            text.push_str(&format!("  {}\n", crate::up::NO_STACK_LANDER));
+        }
         if let Some(warning) = self.lingering.as_ref().and_then(crate::up::logout_warning) {
             text.push_str(&format!("  {warning}\n"));
         }
@@ -613,6 +688,14 @@ impl Render for Status {
                 ));
             }
             text.push('\n');
+        }
+        if let Some(work) = self.work_for_lanes() {
+            text.push_str(&format!(
+                "work for the lanes: {} for {}{}\n",
+                work.units_and_issues(),
+                work.running_lanes(),
+                work.lasts()
+            ));
         }
         self.queue.human(&mut text);
         let waits = &self.waits;
@@ -1084,6 +1167,8 @@ pub fn status(
         lanes: running.lanes,
         lander: running.lander,
         scope_landers: running.scope_landers,
+        stack_lander: running.stack_lander,
+        no_stack_lander: false,
         may_sleep: Vec::new(),
         branch: landers.branch.to_owned(),
         turns,
@@ -1173,6 +1258,7 @@ struct Running {
     lanes: Vec<LaneLine>,
     lander: Option<LaneLine>,
     scope_landers: Vec<LaneLine>,
+    stack_lander: Option<LaneLine>,
 }
 
 fn running(
@@ -1206,7 +1292,7 @@ fn running(
         latest
             .keys()
             .copied()
-            .filter(|seat| *seat != tracker::LANDER_SEAT && *seat < tracker::SCOPE_SEATS_FROM),
+            .filter(|seat| *seat != tracker::LANDER_SEAT && *seat < tracker::STACK_LANDER_SEAT),
     );
     lanes.sort_unstable();
     lanes.dedup();
@@ -1257,7 +1343,19 @@ fn running(
             idle: None,
         })
     };
+    let shows_the_stack_lander = run.stack_lander
+        || latest
+            .get(&tracker::STACK_LANDER_SEAT)
+            .is_some_and(|job| !job.state.is_final());
     Ok(Running {
+        stack_lander: shows_the_stack_lander
+            .then(|| {
+                line(
+                    Member::StackLander.to_string(),
+                    Some(tracker::STACK_LANDER_SEAT),
+                )
+            })
+            .transpose()?,
         lanes: lanes
             .into_iter()
             .map(|lane| line(tracker::lane_holder(lane), Some(lane)))

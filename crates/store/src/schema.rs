@@ -1194,6 +1194,11 @@ const MIGRATIONS: &[Migration] = &[
         sql: VERSION_38,
         then: None,
     },
+    Migration {
+        name: "run_stack_lander",
+        sql: "ALTER TABLE run ADD COLUMN stack_lander INTEGER NOT NULL DEFAULT 0 CHECK (stack_lander IN (0, 1));",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -2800,6 +2805,28 @@ mod tests {
                 .contains("a scope keeps the seat it was given")
         );
         assert!(refused(&conn, "DELETE FROM scope_seat").contains("is never given back"));
+    }
+
+    #[test]
+    fn a_run_from_before_runs_kept_a_stack_lander_keeps_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = file_as_of(&path, "branch_renamed_until_claimed");
+        old.execute(
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (10, 10, 2, 0)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let kept: (i64, i64) = conn
+            .query_row("SELECT lanes, stack_lander FROM run", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(kept, (2, 0));
+        assert!(refused(&conn, "UPDATE run SET stack_lander = 2").contains("CHECK"));
+        conn.execute("UPDATE run SET stack_lander = 1", []).unwrap();
     }
 
     #[test]

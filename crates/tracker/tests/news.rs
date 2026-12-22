@@ -6,8 +6,8 @@ use serde_json::json;
 use store::Store;
 use tracker::{
     Above, BeforeAttempt, Blocker, Cause, Claim, Cursor, Error, HandOff, LanderTakes, NewQuestion,
-    NewUnit, NewsKind, OWNER_ACTOR, On, Only, QuestionRef, Runs, Stands, StopTime, StuckUnit, Tier,
-    Tracker, Tried, UnitId, Up, WaitGraph, WaitInput, WaitsBy, before_attempt, news, stuck_units,
+    NewUnit, NewsKind, OWNER_ACTOR, On, QuestionRef, Runs, Stands, StuckUnit, Tier, Tracker, Tried,
+    UnitId, Up, WaitGraph, WaitInput, WaitsBy, before_attempt, news, stuck_units,
 };
 use uuid::Uuid;
 
@@ -293,10 +293,7 @@ fn every_kind_of_news_is_read_from_the_state_in_its_tier() {
         .up(
             &Up {
                 lanes: Some(2),
-                until: StopTime::Keep,
-                only: Only::Keep,
-                kinds: None,
-                grace: None,
+                ..Up::default()
             },
             at(0),
         )
@@ -887,10 +884,7 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
         .up(
             &Up {
                 lanes: Some(2),
-                until: StopTime::Keep,
-                only: Only::Keep,
-                kinds: None,
-                grace: None,
+                ..Up::default()
             },
             at(0),
         )
@@ -1271,10 +1265,7 @@ fn a_left_down_lander_is_named_by_its_holder_so_a_scope_lander_by_its_scope() {
         .up(
             &Up {
                 lanes: Some(1),
-                until: StopTime::Keep,
-                only: Only::Keep,
-                kinds: None,
-                grace: None,
+                ..Up::default()
             },
             at(0),
         )
@@ -1283,7 +1274,12 @@ fn a_left_down_lander_is_named_by_its_holder_so_a_scope_lander_by_its_scope() {
     let zelda = tracker::ScopeSeats::new(&mut store)
         .seat_of("zelda")
         .unwrap();
-    for (seat, second) in [(1, 1), (tracker::LANDER_SEAT, 2), (zelda, 3)] {
+    for (seat, second) in [
+        (1, 1),
+        (tracker::LANDER_SEAT, 2),
+        (zelda, 3),
+        (tracker::STACK_LANDER_SEAT, 4),
+    ] {
         Runs::new(&mut store)
             .leave_down(run.id, seat, "it died twice", || at(second))
             .unwrap();
@@ -1310,6 +1306,10 @@ fn a_left_down_lander_is_named_by_its_holder_so_a_scope_lander_by_its_scope() {
             (
                 Some(String::from("lander.zelda")),
                 String::from("lander.zelda is left down: it died twice")
+            ),
+            (
+                Some(String::from("stack-lander")),
+                String::from("stack-lander is left down: it died twice")
             ),
         ]
     );
