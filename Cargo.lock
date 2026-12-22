@@ -643,13 +643,16 @@ dependencies = [
  "jobs",
  "lane",
  "logdb",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
+ "store",
  "tempfile",
  "tracing",
  "tracing-subscriber",
  "tracker",
+ "uuid",
  "wf",
 ]
 
