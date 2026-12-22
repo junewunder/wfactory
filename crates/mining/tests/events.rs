@@ -250,9 +250,12 @@ fn rows_in(state: &Path) -> Vec<Written> {
 
 fn mined(state: &Path) -> String {
     let log = StateLog::open(state).unwrap();
+    let calls = log.calls(None, &[]).unwrap();
     format!(
-        "{:#?}\n{:#?}",
-        log.calls(None, &[]).unwrap(),
+        "{:#?}\n{:#?}\n{:#?}\n{:#?}",
+        calls.sessions,
+        calls.workspaces,
+        mining::friction(&calls),
         log.logged_sessions(None).unwrap()
     )
 }

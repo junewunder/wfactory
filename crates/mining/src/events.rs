@@ -29,7 +29,15 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     },
     ReadEvent {
         name: "session.ended",
-        fields: &["unit", "attempt", "job", "effect", "workspace", "submit"],
+        fields: &[
+            "unit",
+            "attempt",
+            "job",
+            "effect",
+            "workspace",
+            "submit",
+            "tool_calls",
+        ],
         writer: Writer::LogSessionEnded,
         reader: SESSIONS,
     },
@@ -41,7 +49,15 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     },
     ReadEvent {
         name: "review.ended",
-        fields: &["unit", "attempt", "job", "effect", "workspace", "submit"],
+        fields: &[
+            "unit",
+            "attempt",
+            "job",
+            "effect",
+            "workspace",
+            "submit",
+            "tool_calls",
+        ],
         writer: Writer::LogReviewEnded,
         reader: SESSIONS,
     },
@@ -53,7 +69,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     },
     ReadEvent {
         name: "session.ended",
-        fields: &["unit", "attempt", "effect", "workspace"],
+        fields: &["unit", "attempt", "effect", "workspace", "tool_calls"],
         writer: TAKEN_BY,
         reader: SESSIONS,
     },
