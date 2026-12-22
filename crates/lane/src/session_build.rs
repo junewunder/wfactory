@@ -8,7 +8,9 @@ use machines::entry::State;
 use rusqlite::params;
 use tracker::UnitId;
 
-use crate::build::{Build, BuilderIs, Finishing, builder_of, finish_entry};
+use crate::build::{
+    Build, BuilderIs, Finishing, builder_of, finish_entry, launched_for_the_latest_claim,
+};
 use crate::check::{Judged, RunCheck, output_tail};
 use crate::clock::Stopwatch;
 use crate::command::Run;
@@ -202,9 +204,8 @@ impl SessionScope {
         Ok(key)
     }
 
-    fn own_job(&self, runner: &mut CheckRunner<'_>, key: &str) -> Result<Option<Job>, Error> {
-        let now = runner.clock.now();
-        let found = runner
+    fn newest_run(&self, runner: &mut CheckRunner<'_>, key: &str) -> Result<Option<Job>, Error> {
+        Ok(runner
             .jobs()
             .tagged_from(&SessionBuildTag::of_key(
                 self.unit.id,
@@ -212,7 +213,17 @@ impl SessionScope {
                 self.effect,
                 key,
             ))?
-            .pop();
+            .pop())
+    }
+
+    fn job_of_its_claim(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        key: &str,
+    ) -> Result<Option<Job>, Error> {
+        let now = runner.clock.now();
+        let newest = self.newest_run(runner, key)?;
+        let found = launched_for_the_latest_claim(runner.store, key, newest)?;
         Ok(found
             .map(|job| runner.jobs().observe(job.id, now))
             .transpose()?)
@@ -234,7 +245,7 @@ impl SessionScope {
             .into_iter()
             .filter(|key| Some(key.as_str()) != launching)
         {
-            let job = self.own_job(runner, &key)?;
+            let job = self.job_of_its_claim(runner, &key)?;
             if job.as_ref().is_some_and(|job| !job.state.is_final()) {
                 continue;
             }
@@ -294,7 +305,7 @@ impl SessionScope {
             match row.map(|row| (row.state, row.builder)) {
                 Some((State::Published, _)) => return Ok(Got::There),
                 Some((State::Building, Some(Builder::Step(builder)))) if builder == self.effect => {
-                    match self.own_job(runner, &key)? {
+                    match self.job_of_its_claim(runner, &key)? {
                         Some(job) => {
                             return self.follow_build(runner, building, build, &key, &job);
                         }
@@ -437,7 +448,7 @@ impl SessionScope {
             .iter()
             .map(|used| (used.name.as_str(), used.key.as_str()))
             .collect();
-        let run = self.own_job(runner, key)?.map_or(1, |job| {
+        let run = self.newest_run(runner, key)?.map_or(1, |job| {
             job.tag
                 .as_deref()
                 .and_then(SessionBuildTag::parse)

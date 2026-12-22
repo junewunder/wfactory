@@ -348,6 +348,15 @@ pub(crate) enum BuilderIs {
     Lost,
 }
 
+pub(crate) fn launched_for_the_latest_claim(
+    store: &Store,
+    key: &str,
+    newest: Option<Job>,
+) -> Result<Option<Job>, Error> {
+    let claimed_at = last_claimed_at(store.sql()?, key)?;
+    Ok(newest.filter(|job| claimed_at.is_none_or(|claimed| job.launched_at >= claimed)))
+}
+
 pub(crate) fn builder_of(
     store: &mut Store,
     os: &dyn Os,
@@ -388,11 +397,10 @@ pub(crate) fn builder_of(
     let unit = UnitId(unit);
     let session = Submitter::of_kind(&kind).is_some();
     let listed = if session {
-        let claimed_at = last_claimed_at(store.sql()?, key)?;
-        Jobs::new(store, os)
+        let newest = Jobs::new(store, os)
             .tagged_from(&SessionBuildTag::of_key(unit, attempt, builder, key))?
-            .pop()
-            .filter(|job| claimed_at.is_none_or(|claimed| job.launched_at >= claimed))
+            .pop();
+        launched_for_the_latest_claim(store, key, newest)?
     } else {
         Jobs::new(store, os).by_tag(&format!("t{unit}.a{attempt}.s{seq}"))?
     };
