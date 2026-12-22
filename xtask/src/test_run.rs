@@ -1,5 +1,6 @@
 mod build;
 mod pool;
+mod rerun;
 
 use std::path::Path;
 
@@ -23,9 +24,10 @@ fn run_in(root: &Path, shape: &Shape, say: &mut dyn FnMut(&str)) -> anyhow::Resu
         shape.at_once,
         shape.threads
     ));
-    let ran = pool::run_all(&executables, shape, say);
+    let mut ran = pool::run_all(&executables, shape, say);
     let (docs, output) = pool::output_of(&mut crate::cargo(root, &DOC_TESTS), root)?;
     say(&output);
+    rerun::forgive_what_passes_alone(&mut ran, docs.success(), say);
     judge(root, &ran, docs.success(), say)
 }
 
@@ -91,7 +93,23 @@ mod tests {
         threads: 1,
     };
 
-    const FAILS: &str = "echo 'running 1 test'\necho 'test NAME ... FAILED'\nprintf '\\nfailures:\\n\\n---- NAME stdout ----\\nNAME panicked\\n\\nfailures:\\n    NAME\\n\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\\n'\nexit 101\n";
+    fn failing(names: &[&str], alone: &str) -> String {
+        let [verdicts, outputs, list] =
+            ["test NAME ... FAILED", "---- NAME stdout ----", "    NAME"].map(|line| {
+                names
+                    .iter()
+                    .map(|name| line.replace("NAME", name) + "\n")
+                    .collect::<String>()
+            });
+        format!(
+            "echo started >> starts\n[ \"$1\" = --exact ] && {{ {alone}; }}\ncat <<'END'\n{verdicts}\nfailures:\n\n{outputs}\nfailures:\n{list}\ntest result: FAILED. 0 passed; {} failed; 0 ignored\nEND\nexit 101\n",
+            names.len()
+        )
+    }
+
+    const PASSES_ALONE: &str = "echo 'test result: ok. 1 passed; 0 failed'; exit 0";
+    const MATCHES_NOTHING_ALONE: &str = "echo 'test result: ok. 0 passed; 0 failed'; exit 0";
+    const FAILS_ALONE: &str = "true";
 
     struct Programs {
         root: tempfile::TempDir,
@@ -124,11 +142,27 @@ mod tests {
         }
 
         fn judged(&self, shape: &Shape) -> (anyhow::Result<()>, String) {
+            self.judged_beside_docs(shape, true)
+        }
+
+        fn judged_beside_docs(
+            &self,
+            shape: &Shape,
+            docs_passed: bool,
+        ) -> (anyhow::Result<()>, String) {
             let mut said = String::new();
             let mut say = |text: &str| said.push_str(text);
-            let ran = pool::run_all(&self.executables, shape, &mut say);
-            let judged = judge(self.root.path(), &ran, true, &mut say);
+            let mut ran = pool::run_all(&self.executables, shape, &mut say);
+            rerun::forgive_what_passes_alone(&mut ran, docs_passed, &mut say);
+            let judged = judge(self.root.path(), &ran, docs_passed, &mut say);
             (judged, said)
+        }
+
+        fn starts(&self, name: &str) -> usize {
+            std::fs::read_to_string(self.root.path().join(name).join("starts"))
+                .unwrap()
+                .lines()
+                .count()
         }
     }
 
@@ -136,9 +170,9 @@ mod tests {
     fn every_failing_executable_is_reported_by_one_run_with_its_output_last() {
         let programs = Programs::new()
             .with("passes", "echo 'test fine ... ok'\n")
-            .with("second", &FAILS.replace("NAME", "b"))
+            .with("second", &failing(&["b"], FAILS_ALONE))
             .with("killed", "echo 'about to end'\nkill -KILL $$\n")
-            .with("first", &FAILS.replace("NAME", "a"));
+            .with("first", &failing(&["a"], FAILS_ALONE));
         let (judged, said) = programs.judged(&TWO_AT_ONCE);
         let why = judged.unwrap_err().to_string();
         assert!(why.starts_with("3 failed:\n"), "{why}");
@@ -217,6 +251,72 @@ mod tests {
         );
     }
 
+    fn names_that_count_as_failed(said: &str) -> Vec<&str> {
+        said.lines()
+            .filter_map(|line| {
+                line.strip_suffix(" ... FAILED")
+                    .and_then(|line| line.strip_prefix("test "))
+                    .or_else(|| {
+                        line.strip_suffix(" stdout ----")
+                            .and_then(|line| line.strip_prefix("---- "))
+                    })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn up_to_three_tests_that_pass_alone_are_named_flaky_and_pass_the_gate() {
+        let programs = Programs::new()
+            .with("one", &failing(&["a", "b"], PASSES_ALONE))
+            .with("other", &failing(&["c"], PASSES_ALONE));
+        let (judged, said) = programs.judged(&TWO_AT_ONCE);
+        judged.unwrap();
+        for name in ["a", "b", "c"] {
+            assert!(said.contains(&format!("flaky test: {name}\n")), "{said}");
+        }
+        assert_eq!(names_that_count_as_failed(&said), Vec::<&str>::new());
+        assert!(!said.contains("test result: FAILED"), "{said}");
+    }
+
+    #[test]
+    fn a_test_that_fails_again_or_matches_nothing_alone_fails_the_gate_beside_a_flaky_one() {
+        for alone in [FAILS_ALONE, MATCHES_NOTHING_ALONE] {
+            let programs = Programs::new()
+                .with("flaky", &failing(&["a"], PASSES_ALONE))
+                .with("broken", &failing(&["b"], alone));
+            let (judged, said) = programs.judged(&TWO_AT_ONCE);
+            assert_eq!(
+                judged.unwrap_err().to_string(),
+                "1 failed:\nbroken/tests/broken.rs: b"
+            );
+            let failed = names_that_count_as_failed(&said);
+            assert!(
+                !failed.is_empty() && failed.iter().all(|name| *name == "b"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn four_failures_a_crash_or_a_failed_doc_test_start_no_rerun() {
+        let four = Programs::new()
+            .with("three", &failing(&["a", "b", "c"], PASSES_ALONE))
+            .with("one", &failing(&["d"], PASSES_ALONE));
+        let beside_a_crash = Programs::new()
+            .with("one", &failing(&["d"], PASSES_ALONE))
+            .with("killed", "kill -KILL $$\n");
+        let beside_a_doc_test = Programs::new().with("one", &failing(&["d"], PASSES_ALONE));
+        for (programs, docs_passed) in [
+            (four, true),
+            (beside_a_crash, true),
+            (beside_a_doc_test, false),
+        ] {
+            let (judged, said) = programs.judged_beside_docs(&TWO_AT_ONCE, docs_passed);
+            assert!(judged.is_err());
+            assert_eq!(programs.starts("one"), 1, "{said}");
+        }
+    }
+
     fn workspace() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         let manifest = |name: &str| {
@@ -241,7 +341,7 @@ mod tests {
             (
                 "one/tests/outside.rs",
                 String::from(
-                    "#[test]\nfn from_outside() { assert!(std::path::Path::new(\"tests/outside.rs\").exists()) }\n#[test]\n#[ignore]\nfn ignored() {}\n",
+                    "#[test]\nfn from_outside() { assert!(std::path::Path::new(\"tests/outside.rs\").exists()) }\n#[test]\n#[ignore]\nfn ignored() {}\n#[test]\nfn fails_once() { std::fs::File::open(\"ran\").map(drop).unwrap_or_else(|_| { std::fs::write(\"ran\", \"\").unwrap(); panic!() }) }\n",
                 ),
             ),
             ("two/Cargo.toml", manifest("two")),
@@ -258,15 +358,22 @@ mod tests {
     }
 
     #[test]
-    fn the_tests_run_are_those_cargo_test_runs() {
+    fn the_tests_run_are_those_cargo_test_runs_and_a_real_one_that_fails_once_is_flaky() {
         let root = workspace();
         let mut said = String::new();
         run_in(root.path(), &TWO_AT_ONCE, &mut |text| said.push_str(text)).unwrap();
+        let flaky: Vec<&str> = said
+            .lines()
+            .filter_map(|line| line.strip_prefix("flaky test: "))
+            .collect();
+        assert_eq!(flaky, ["fails_once"], "{said}");
+        assert_eq!(names_that_count_as_failed(&said), Vec::<&str>::new());
         let ran: BTreeSet<&str> = said
             .lines()
             .filter_map(|line| line.strip_prefix("test "))
             .filter_map(|line| line.split_once(" ... "))
             .map(|(name, _)| name.trim_end_matches(" - should panic"))
+            .chain(flaky)
             .collect();
         let listed = crate::cargo(root.path(), &["test", "--workspace", "--", "--list"])
             .output()
@@ -277,6 +384,6 @@ mod tests {
             .filter_map(|line| line.strip_suffix(": test"))
             .collect();
         assert_eq!(ran, listed, "{said}");
-        assert_eq!(listed.len(), 7);
+        assert_eq!(listed.len(), 8);
     }
 }

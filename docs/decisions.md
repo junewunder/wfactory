@@ -132,6 +132,10 @@ An unrelated failure once bounced a unit three times. The owner merged by hand, 
 
 The lander still protects the branch. A later pass clears the warning even on a candidate because wf seldom checks the branch itself and usually sees the fix first on its candidate.
 
+### A test that passes when run again alone does not fail the gate
+
+Under load the failures kept moving to tests nobody had touched. Each sent good work back for a repair session, and a failed stack is halved and gated again. Fixing them one by one always runs behind. So the gate runs up to three failed tests once more, alone, and passes if they do. It prints each as `flaky test: NAME`, because the cost is that a rare real race passes too, and that line is its only trace. More than three failures, a crashed executable or a failed doc test point at the change, so those are judged by the first run.
+
 ### An issue's writer is picked once, and a review never waits for a plan
 
 A review by the model that wrote the change shares its blind spots. So `WFACTORY_CODEX_MODEL` adds Codex, `WFACTORY_CODEX_SHARE` says how many issues it writes, and the other provider reviews. The pick is journaled and kept for the attempt, because a writer that changed halfway would leave no provider that had not written part of the change to review it. An unlabelled issue moves off a held plan at the pick, while a label is the owner's word and waits. A second look can be weaker, but a finished change held for hours by a spent plan costs more, so the writer's provider reviews and the pull request says it did.
