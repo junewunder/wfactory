@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use cases::{ASSIGNMENT_DIR, CASES_DIR, REPO_DIR, materialize};
+use cases::{ASSIGNMENT_DIR, CASES_DIR, Field, GIVEN_FILE, Given, REPO_DIR, given, materialize};
 use jiff::{SignedDuration, Timestamp};
-use lane::{ClaudeCode, Cx, Repo, Settings, Setup, VirtualClock};
+use lane::{Ask, ClaudeCode, Cx, Repo, Run, Settings, Setup, VirtualClock, WorkerChoice};
+use os::{End, How, Observed};
+use serde_json::{Value, json};
 use store::Store;
 use tracker::{Claim, NewUnit, Tracker};
 
@@ -17,6 +19,41 @@ const BODY: &str = "The unit's body is not what the worker was given.";
 const GREETING: &str = "greeting.txt";
 const ISSUE: &str = "{\"title\":\"Greet\",\r\n\"body\":\"h\u{e9}llo\\u0000\"}\t \n\n";
 const RULES: &str = "no newline at the end";
+
+const BUILD: &[u8] = b"the build under test";
+const DEFAULT_MODEL: &str = "the-model-of-the-day";
+const PROMPT: &str = "Greet the world.";
+const FEEDBACK: &str = "The review asks for a louder greeting.";
+
+fn ask(prompt: &str) -> Ask {
+    Ask {
+        prompt: prompt.to_owned(),
+        time_limit: SignedDuration::from_mins(10),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        may_run: Vec::new(),
+        may_start: Vec::new(),
+        read_first: Vec::new(),
+        worker: None,
+        continues: None,
+        silent_after: None,
+    }
+}
+
+fn unknown(field: &Field) -> &str {
+    match field {
+        Field::Unknown(why) => why,
+        Field::Known(value) => panic!("the journal does not hold {value}"),
+    }
+}
+
+fn known(field: &Field) -> &Value {
+    match field {
+        Field::Known(value) => value,
+        Field::Unknown(why) => panic!("{why}"),
+    }
+}
 
 fn ran(dir: &Path, args: &[&str]) -> Output {
     Command::new("git")
@@ -119,8 +156,21 @@ impl Fixture {
     }
 
     fn works(&self, claim: &Claim, gathers: &[(&str, &str)]) {
+        self.works_in_sessions(claim, gathers, &[]);
+    }
+
+    fn works_in_sessions(&self, claim: &Claim, gathers: &[(&str, &str)], asks: &[Ask]) {
         let (os, clock) = (os::Scripted::new(), VirtualClock::new(now()));
-        let worker = ClaudeCode::new("haiku");
+        os.on_start(|_| {
+            vec![Observed::Ended(End {
+                how: How::Exited { code: 0 },
+                ended_at: None,
+                memory_peak: None,
+                cpu_ns: None,
+                timed_out: false,
+            })]
+        });
+        let worker = ClaudeCode::new(DEFAULT_MODEL);
         let mut store = self.store();
         let mut setup = Setup {
             store: &mut store,
@@ -130,7 +180,7 @@ impl Fixture {
             named_workers: Default::default(),
             repo: Repo::new(&self.root),
             state_dir: self.state_dir.clone(),
-            settings: Settings::new("lane", Vec::new(), os::Build::of(b"the build under test")),
+            settings: Settings::new("lane", Vec::new(), os::Build::of(BUILD)),
             passed_env: BTreeMap::new(),
             prepare: None,
             watched: lane::Watched::default(),
@@ -141,9 +191,19 @@ impl Fixture {
         };
         let mut cx = Cx::new(&mut setup, claim);
         let workspace = cx.workspace().unwrap();
+        let mut read_first = Vec::new();
         for (name, content) in gathers {
-            cx.gather(&workspace, name, |_| Ok::<_, String>((*content).to_owned()))
+            let gathered = cx
+                .gather(&workspace, name, |_| Ok::<_, String>((*content).to_owned()))
                 .unwrap();
+            read_first.push(gathered);
+        }
+        for ask in asks {
+            let ask = Ask {
+                read_first: read_first.clone(),
+                ..ask.clone()
+            };
+            cx.session(&workspace, &ask).unwrap();
         }
     }
 
@@ -158,6 +218,11 @@ impl Fixture {
             "title = \"{TITLE}\"\nunit = \"{KEY}\"\nattempt = {attempt}\nbase = \"{base}\"\nlanded = \"{landed}\"\nsplit = \"development\"\n"
         );
         std::fs::write(self.root.join(CASES_DIR).join(format!("{ID}.toml")), text).unwrap();
+    }
+
+    fn given(&self) -> Given {
+        materialize(&self.root, &self.state_dir, ID).unwrap();
+        given(&self.state_dir, ID).unwrap()
     }
 
     fn case(&self) -> PathBuf {
@@ -410,4 +475,121 @@ fn a_key_used_again_is_told_apart_by_the_base() {
         std::fs::read_to_string(made.at.join(ASSIGNMENT_DIR).join("issue.json")).unwrap(),
         "asked again"
     );
+}
+
+#[test]
+fn what_the_first_session_was_given_is_recorded_and_nothing_of_a_later_one() {
+    let fixture = Fixture::new();
+    let sweep = Run {
+        name: String::from("sweep"),
+        command: vec![String::from("cargo"), String::from("test")],
+        time_limit: SignedDuration::from_mins(30),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+    };
+    let first = Ask {
+        may_start: vec![sweep.clone()],
+        worker: Some(WorkerChoice::model("the-model-asked-for")),
+        ..ask(PROMPT)
+    };
+    let later = Ask {
+        time_limit: SignedDuration::from_mins(3),
+        ..ask(FEEDBACK)
+    };
+    fixture.works_in_sessions(
+        &fixture.claims(None),
+        &[("issue.json", ISSUE)],
+        &[first, later],
+    );
+    fixture.describes(1, &fixture.base, &fixture.lands());
+    let given = fixture.given();
+    assert_eq!(known(&given.prompt), PROMPT);
+    let sent = known(&given.sent_prompt).as_str().unwrap();
+    assert!(
+        sent.starts_with(PROMPT) && sent.contains("--outcome done"),
+        "{sent}"
+    );
+    assert_eq!(
+        known(&given.read_first),
+        &json!([{"name": "issue.json", "bytes": ISSUE.len()}])
+    );
+    assert_eq!(known(&given.may_run), &json!([]));
+    assert_eq!(known(&given.may_start), &json!([sweep]));
+    assert_eq!(
+        known(&given.time_limit),
+        &json!(SignedDuration::from_mins(10))
+    );
+    assert_eq!(
+        known(&given.worker),
+        &json!({"model": "the-model-asked-for"})
+    );
+    assert_eq!(known(&given.wf_build), os::Build::of(BUILD).hex());
+    let written = std::fs::read_to_string(fixture.case().join(GIVEN_FILE)).unwrap();
+    assert!(!written.contains(FEEDBACK), "{written}");
+}
+
+#[test]
+fn what_the_journal_is_silent_on_is_unknown_and_never_a_default_of_today() {
+    let fixture = Fixture::new();
+    fixture.works_in_sessions(
+        &fixture.claims(None),
+        &[("issue.json", ISSUE)],
+        &[ask(PROMPT)],
+    );
+    fixture.describes(1, &fixture.base, &fixture.lands());
+    std::fs::remove_dir_all(fixture.state_dir.join(lane::PROMPTS_DIR)).unwrap();
+    let given = fixture.given();
+    assert_eq!(
+        known(&given.may_run),
+        &json!([]),
+        "written as an empty list"
+    );
+    assert!(unknown(&given.may_start).contains("holds no may_start"));
+    assert!(unknown(&given.worker).contains("holds no worker"));
+    assert!(unknown(&given.provider).contains("holds no provider"));
+    assert!(unknown(&given.ground_rules).contains("not journaled apart from the prompt"));
+    assert!(unknown(&given.sent_prompt).contains("no saved file"));
+    let written = std::fs::read_to_string(fixture.case().join(GIVEN_FILE)).unwrap();
+    assert!(!written.contains(DEFAULT_MODEL), "{written}");
+}
+
+#[test]
+fn a_session_step_that_lacks_even_the_usual_fields_is_not_read_through_the_types_of_today() {
+    let fixture = Fixture::new();
+    fixture.works(&fixture.claims(None), &[("issue.json", ISSUE)]);
+    fixture.describes(1, &fixture.base, &fixture.lands());
+    let none = fixture.given();
+    assert!(unknown(&none.prompt).contains("no session step"));
+    assert!(unknown(&none.may_run).contains("no session step"));
+    std::fs::remove_dir_all(fixture.case()).unwrap();
+    fixture.sql(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         VALUES (1, 1, 2, 'session', '{\"prompt\":\"Greet the world.\",\"worker\":{\"tone\":\"loud\"}}', 0)",
+    );
+    let prompts = fixture.state_dir.join(lane::PROMPTS_DIR);
+    std::fs::create_dir_all(&prompts).unwrap();
+    std::fs::write(prompts.join("t1.a1.s2.txt"), FEEDBACK).unwrap();
+    let given = fixture.given();
+    assert_eq!(known(&given.prompt), PROMPT);
+    assert_eq!(known(&given.worker), &json!({"tone": "loud"}));
+    for (field, why) in [
+        (&given.may_run, "holds no may_run"),
+        (&given.time_limit, "holds no time_limit"),
+        (&given.read_first, "holds no read_first"),
+        (&given.wf_build, "names no wf build"),
+        (&given.sent_prompt, "may belong to another session"),
+    ] {
+        assert!(unknown(field).contains(why), "{why}: {field:?}");
+    }
+}
+
+#[test]
+fn a_case_with_no_record_says_how_to_get_one() {
+    let fixture = Fixture::new();
+    let said = given(&fixture.state_dir, ID).unwrap_err().to_string();
+    assert!(said.contains("run case materialize"), "{said}");
+    std::fs::create_dir_all(fixture.case()).unwrap();
+    let said = given(&fixture.state_dir, ID).unwrap_err().to_string();
+    assert!(said.contains("remove it and run"), "{said}");
 }
