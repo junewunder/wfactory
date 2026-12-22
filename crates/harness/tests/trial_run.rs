@@ -27,6 +27,7 @@ if { grep -raqF "$answer" "$at" || git cat-file --batch-all-objects --batch | gr
 else
   echo hidden >> "$saw"
 fi
+wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
 asks() {
   eval "$WF_SUBMIT --outcome needs --report 'Greet whom?'"
   exit 0
@@ -34,9 +35,11 @@ asks() {
 calls() {
   printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":%s}}\n' "$1" "$2" | "$wf" mcp
 }
+files_a_question() {
+  calls ask_owner '{"question":"'"$1"'"}'
+}
 waits_on_jobs_first() {
   [ "$(wc -l < "$saw")" -le "$1" ] || return 0
-  wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
   job=$(calls start_job '{"name":"build"}' | sed -n 's/.* as job \([0-9]*\)\..*/\1/p')
   calls submit '{"outcome":"waits","job":'"$job"',"report":"built first"}'
   exit 0
@@ -633,4 +636,45 @@ fn a_question_asked_once_the_waits_are_used_up_is_recorded_as_unanswered() {
         let why = last.unwrap()["unanswered"].as_str().unwrap();
         assert!(why.contains("used up its waits"), "{why}");
     }
+}
+
+#[test]
+fn a_question_filed_by_a_worker_that_then_claims_done_unchanged_keeps_the_no_change_ending() {
+    let case = Case::new("development");
+    case.records_an_answer();
+    case.worker_asks(
+        r#"files_a_question 'Greet whom?' > "$saw.filed"; eval "$WF_SUBMIT --outcome done --report 'nothing to do'"; exit 0"#,
+        ":",
+    );
+    let trial = case.records(&[]);
+    let filed = std::fs::read_to_string(case.github.world.at("saw.filed")).unwrap();
+    assert!(filed.contains("Greet whom?"), "{filed}");
+    assert_eq!(sessions(&trial), 1, "{trial:#}");
+    assert_eq!(trial["ending"]["how"], "needs", "{trial:#}");
+    let why = trial["ending"]["why"].as_str().unwrap();
+    assert!(why.contains("no file changed"), "{why}");
+    assert_eq!(trial["verdict"]["is"], "no_verdict", "{trial:#}");
+    assert!(trial["facts"].get("questions").is_none(), "{trial:#}");
+    assert!(
+        !trial.to_string().contains("used up its waits"),
+        "{trial:#}"
+    );
+}
+
+#[test]
+fn a_question_an_earlier_session_left_open_is_not_what_the_last_one_asked() {
+    let case = Case::new("development");
+    case.records_an_answer();
+    case.worker_asks(
+        "[ -s \"$saw.filed\" ] || files_a_question 'Which greeting?' > \"$saw.filed\"; waits_on_jobs_first 2",
+        ":",
+    );
+    let trial = case.records(&[]);
+    let filed = std::fs::read_to_string(case.github.world.at("saw.filed")).unwrap();
+    assert!(filed.contains("Which greeting?"), "{filed}");
+    assert_eq!(sessions(&trial), 3, "{trial:#}");
+    assert_eq!(trial["ending"]["how"], "asked_unanswered", "{trial:#}");
+    let questions = trial["facts"]["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 1, "{trial:#}");
+    assert_eq!(questions[0]["question"], "Greet whom?");
 }

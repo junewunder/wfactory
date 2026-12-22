@@ -7,15 +7,14 @@ use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use jiff::Timestamp;
-use rusqlite::{Connection, OpenFlags};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tracker::{AskedBy, Cause, On, QuestionRef, Standing, UnitId, Waiting};
+use tracker::{Cause, On, QuestionRef, Standing, UnitId, Waiting};
 use wf::{UnitState, json};
 
 use crate::asked::{Answered, Asked, NO_LONGER_WAITING, Question, Recorded, RecordedAnswer, Reply};
 use crate::git;
-use crate::journal::DATABASE;
+use crate::journal::{self, DATABASE};
 use crate::materialize::REPO_DIR;
 
 const ORIGIN_DIR: &str = "origin.git";
@@ -116,12 +115,19 @@ struct World {
 
 impl World {
     fn changed_on_the_branch_of(&self, unit: UnitId, base: &str) -> anyhow::Result<Vec<String>> {
-        let state = Connection::open_with_flags(
-            self.state_dir.join(DATABASE),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
+        let state = journal::open(&self.state_dir.join(DATABASE))?;
         let branch = tracker::branch_of(&state, unit)?;
         git::changed_on_branch(&self.repo, base, &branch)
+    }
+
+    fn asked_as_its_last_session_stopped(
+        &self,
+        unit: UnitId,
+        attempt: u32,
+    ) -> anyhow::Result<Vec<On>> {
+        let state = journal::open(&self.state_dir.join(DATABASE))?;
+        journal::asked_as_its_last_session_stopped(&state, unit, attempt)
+            .context("cannot tell what the unit's last session asked")
     }
 }
 
@@ -380,23 +386,23 @@ impl Trial<'_> {
         unit: UnitId,
         stands: &Stands,
     ) -> anyhow::Result<Option<LeftToTheOwner>> {
-        let asker = AskedBy {
-            unit,
-            attempt: stands.attempt,
-        };
-        let (questions, still_waits) = match (stands.state, &stands.waiting, &stands.cause) {
-            (UnitState::Waiting, Some(waiting), _) => (self.waited_on(world, waiting)?, true),
-            (UnitState::Stuck, _, Some(Cause::NeedsOwner)) => {
-                (self.left_open_by(world, asker)?, false)
+        let (asked, still_waits) = match (stands.state, &stands.waiting, &stands.cause) {
+            (UnitState::Waiting, Some(waiting), _) => {
+                (questions_the_owner_left_open(waiting), true)
             }
+            (UnitState::Stuck, _, Some(Cause::NeedsOwner)) => (
+                world.asked_as_its_last_session_stopped(unit, stands.attempt)?,
+                false,
+            ),
             _ => return Ok(None),
         };
+        let questions = self.questions(world, &asked)?;
         if questions.is_empty() {
             return Ok(None);
         }
         let base = self.base()?;
         let changed_paths = if still_waits {
-            let tree = lane::work_tree(&world.state_dir, unit, asker.attempt);
+            let tree = lane::work_tree(&world.state_dir, unit, stands.attempt);
             git::changed_paths(&tree, &base)
         } else {
             world.changed_on_the_branch_of(unit, &base)
@@ -409,21 +415,15 @@ impl Trial<'_> {
         }))
     }
 
-    fn waited_on(&self, world: &World, waiting: &Waiting) -> anyhow::Result<Vec<Question>> {
-        questions_the_owner_left_open(waiting)
-            .into_iter()
+    fn questions(&self, world: &World, asked: &[On]) -> anyhow::Result<Vec<Question>> {
+        asked
+            .iter()
             .map(|on| {
                 let shown: ShownQuestion =
                     self.answer(world, &["tracker", "question", "show", &on.to_string()])?;
                 Ok(shown.question)
             })
             .collect()
-    }
-
-    fn left_open_by(&self, world: &World, asker: AskedBy) -> anyhow::Result<Vec<Question>> {
-        let mut questions: Vec<Question> = self.answer(world, &["tracker", "question", "list"])?;
-        questions.retain(|question| question.left_open_by(asker));
-        Ok(questions)
     }
 
     fn give(&self, world: &World, answered: &Answered) -> anyhow::Result<()> {
@@ -497,10 +497,10 @@ fn a_lane_moves_it_on(state: UnitState, attempt: u32, waiting: Option<&Waiting>)
     }
 }
 
-fn questions_the_owner_left_open(waiting: &Waiting) -> Vec<&On> {
+fn questions_the_owner_left_open(waiting: &Waiting) -> Vec<On> {
     let left: Vec<&Standing> = waiting.only_the_owner_moves().unwrap_or_default();
     left.into_iter()
-        .map(|standing| &standing.on)
+        .map(|standing| standing.on.clone())
         .filter(|on| matches!(on, On::Question(_)))
         .collect()
 }

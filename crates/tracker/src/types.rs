@@ -798,7 +798,7 @@ impl std::str::FromStr for QuestionOption {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct AskedBy {
     pub unit: UnitId,
     pub attempt: u32,
