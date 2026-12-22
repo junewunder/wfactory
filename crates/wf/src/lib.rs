@@ -16,6 +16,7 @@ mod output;
 mod owner_take;
 pub mod report;
 mod room;
+mod run_copy;
 mod run_image;
 mod schedule;
 mod stack_lander;
@@ -39,7 +40,8 @@ pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::logging::log_path;
 pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope};
-pub use crate::schedule::{CommandFn, EveryFn, PROBES_FUNCTION};
+pub use crate::run_copy::{Holds, RunCopy};
+pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, PROBES_FUNCTION};
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
 pub use anyhow;
 pub use cache::{
@@ -115,11 +117,15 @@ pub fn ensure_unit(state_dir: &Path, key: &str, new: &NewUnit<'_>) -> anyhow::Re
 }
 
 fn exit_code(result: anyhow::Result<ExitCode>) -> ExitCode {
+    exit_code_or(result, ExitCode::FAILURE)
+}
+
+fn exit_code_or(result: anyhow::Result<ExitCode>, on_error: ExitCode) -> ExitCode {
     match result {
         Ok(code) => code,
         Err(error) => {
             output::error(&error);
-            ExitCode::FAILURE
+            on_error
         }
     }
 }

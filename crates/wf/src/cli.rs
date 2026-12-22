@@ -18,6 +18,14 @@ fn version() -> String {
     )
 }
 
+pub fn revision_in(version_line: &str) -> Option<&str> {
+    let (before, _) = version_line.split_once(" (store schema ")?;
+    let revision = before.split_whitespace().next_back()?;
+    let full_id =
+        matches!(revision.len(), 40 | 64) && revision.bytes().all(|byte| byte.is_ascii_hexdigit());
+    full_id.then_some(revision)
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "wf",
