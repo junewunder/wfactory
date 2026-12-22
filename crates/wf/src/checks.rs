@@ -2,9 +2,10 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::Context;
+use jiff::Timestamp;
 use serde::Serialize;
 use store::Store;
-use tracker::{CommitTree, LatestCheck, Tracker};
+use tracker::{CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, Tracker};
 
 use crate::output::Render;
 
@@ -24,7 +25,8 @@ impl ChecksAt {
     }
 
     pub fn at_this_commit(&self, name: &str) -> Option<&LatestCheck> {
-        self.check(name).filter(|latest| latest.commits_back == 0)
+        self.check(name)
+            .filter(|latest| latest.verdict.is_some() && latest.commits_back == 0)
     }
 }
 
@@ -99,6 +101,34 @@ fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
 
+fn commits_before(back: u32) -> String {
+    match back {
+        1 => String::from("1 commit before"),
+        _ => format!("{back} commits before"),
+    }
+}
+
+fn ran_since(run: &NoVerdictRun, verdict_at: Timestamp) -> String {
+    let when = if run.at < verdict_at {
+        "an earlier"
+    } else {
+        "a later"
+    };
+    let ran_on = short(&run.commit);
+    let holds_at = short(&run.holds_at);
+    let before = commits_before(run.commits_back);
+    let place = match (run.commits_back, run.commit == run.holds_at) {
+        (0, true) => String::from("this commit"),
+        (0, false) => format!("{ran_on}, for these files,"),
+        (_, true) => format!("{ran_on}, {before},"),
+        (_, false) => format!("{ran_on}, for the files of {holds_at}, {before},"),
+    };
+    format!(
+        "; {when} run on {place} gave no verdict (unit {}, attempt {})",
+        run.unit, run.attempt
+    )
+}
+
 impl Render for ChecksAt {
     fn human(&self) -> String {
         let at = short(&self.commit);
@@ -113,22 +143,28 @@ impl Render for ChecksAt {
             let holds_at = short(&latest.holds_at);
             let ran_on = short(&latest.commit);
             let same_commit = latest.commit == latest.holds_at;
+            let before = commits_before(latest.commits_back);
+            let none_since = match latest.no_verdict_since {
+                Some(_) => "",
+                None => ", none since",
+            };
             let ran_on = match (latest.commits_back, same_commit) {
                 (0, true) => String::from("on this commit"),
                 (0, false) => format!("for these files, run on {ran_on}"),
-                (1, true) => format!("on {holds_at}, 1 commit before, none since"),
-                (back, true) => format!("on {holds_at}, {back} commits before, none since"),
-                (1, false) => format!(
-                    "for the files of {holds_at}, 1 commit before, none since, run on {ran_on}"
-                ),
-                (back, false) => format!(
-                    "for the files of {holds_at}, {back} commits before, none since, run on {ran_on}"
-                ),
+                (_, true) => format!("on {holds_at}, {before}{none_since}"),
+                (_, false) => {
+                    format!("for the files of {holds_at}, {before}{none_since}, run on {ran_on}")
+                }
             };
+            let since = latest
+                .no_verdict_since
+                .as_ref()
+                .map(|run| ran_since(run, latest.at))
+                .unwrap_or_default();
             text.push_str(&format!(
-                "  {}: {} {ran_on} (unit {}, attempt {})\n",
+                "  {}: {} {ran_on} (unit {}, attempt {}){since}\n",
                 latest.check,
-                latest.verdict.name(),
+                latest.verdict.map_or("no verdict", CheckVerdict::name),
                 latest.unit,
                 latest.attempt
             ));
@@ -165,23 +201,123 @@ mod tests {
             .to_owned()
     }
 
-    fn passed(store: &mut Store, commit: &str, tree: &str) {
+    fn ran(store: &mut Store, commit: &str, tree: &str, verdict: &str, ended_at: i64) {
         Tracker::new(store)
             .add("checked", "", "unit", Timestamp::UNIX_EPOCH)
             .unwrap();
         let input = serde_json::json!({ "name": "suite", "command": ["suite"], "commit": commit });
-        let result = serde_json::json!({ "check": "suite", "tree": tree, "verdict": "pass" });
+        let result = serde_json::json!({ "check": "suite", "tree": tree, "verdict": verdict });
         let sql = store.sql().unwrap();
         sql.execute(
-            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'check', ?1, 0)",
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+             VALUES (1, 1, (SELECT count(*) FROM effect), 'check', ?1, 0)",
             params![input.to_string()],
         )
         .unwrap();
         sql.execute(
-            "UPDATE effect SET result = ?1, ended_at = 5",
-            params![result.to_string()],
+            "UPDATE effect SET result = ?1, ended_at = ?2 WHERE id = ?3",
+            params![result.to_string(), ended_at, sql.last_insert_rowid()],
         )
         .unwrap();
+    }
+
+    fn four_commits(root: &Path) -> Vec<(String, String)> {
+        std::fs::create_dir(root).unwrap();
+        git(root, &["init", "-q", "-b", "main"]);
+        for made in ["one", "two", "three", "four"] {
+            std::fs::write(root.join("made.txt"), made).unwrap();
+            git(root, &["add", "made.txt"]);
+            git(root, &["commit", "-q", "-m", made]);
+        }
+        git(root, &["log", "--format=%H %T"])
+            .lines()
+            .map(|line| line.split_once(' ').unwrap())
+            .map(|(commit, tree)| (commit.to_owned(), tree.to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_later_run_with_no_verdict_is_said_beside_the_pass_before_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let commits = four_commits(&root);
+        let mut store = Store::open(&temp.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let (tip, tip_tree) = &commits[0];
+        let (second, second_tree) = &commits[1];
+        let (oldest, oldest_tree) = &commits[3];
+        ran(&mut store, oldest, oldest_tree, "pass", 5);
+        ran(&mut store, second, second_tree, "no_verdict", 6);
+        let line = |store: &mut Store| {
+            let at = checks_at(store, &root, "main").unwrap();
+            at.human().lines().last().unwrap().to_owned()
+        };
+        assert_eq!(
+            line(&mut store),
+            format!(
+                "  suite: pass on {}, 3 commits before (unit 1, attempt 1); a later run on {}, 1 commit before, gave no verdict (unit 1, attempt 1)",
+                short(oldest),
+                short(second)
+            )
+        );
+
+        ran(&mut store, tip, tip_tree, "no_verdict", 7);
+        assert_eq!(
+            line(&mut store),
+            format!(
+                "  suite: pass on {}, 3 commits before (unit 1, attempt 1); a later run on this commit gave no verdict (unit 1, attempt 1)",
+                short(oldest)
+            )
+        );
+        let at = checks_at(&mut store, &root, "main").unwrap();
+        assert!(at.at_this_commit("suite").is_none());
+        let json = serde_json::to_value(&at).unwrap();
+        let suite = &json["checks"][0];
+        assert_eq!(suite["verdict"], "pass");
+        assert_eq!(suite["commits_back"], 3);
+        assert_eq!(
+            suite["no_verdict_since"],
+            serde_json::json!({
+                "commit": tip,
+                "tree": tip_tree,
+                "holds_at": tip,
+                "commits_back": 0,
+                "unit": 1,
+                "attempt": 1,
+                "at": Timestamp::from_millisecond(7).unwrap(),
+            })
+        );
+
+        ran(&mut store, oldest, oldest_tree, "fail", 8);
+        assert_eq!(
+            line(&mut store),
+            format!(
+                "  suite: fail on {}, 3 commits before (unit 1, attempt 1); an earlier run on this commit gave no verdict (unit 1, attempt 1)",
+                short(oldest)
+            ),
+            "the tip's run is on a newer commit but ended before the fail"
+        );
+    }
+
+    #[test]
+    fn a_check_with_only_runs_without_a_verdict_is_listed_and_is_no_verdict_at_this_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let commits = four_commits(&root);
+        let mut store = Store::open(&temp.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let (tip, tip_tree) = &commits[0];
+        ran(&mut store, tip, tip_tree, "no_verdict", 5);
+        let at = checks_at(&mut store, &root, "main").unwrap();
+        assert!(at.check("suite").is_some());
+        assert!(at.at_this_commit("suite").is_none());
+        assert_eq!(
+            at.human().lines().last().unwrap(),
+            "  suite: no verdict on this commit (unit 1, attempt 1)"
+        );
+        let json = serde_json::to_value(&at).unwrap();
+        let suite = json["checks"][0].as_object().unwrap();
+        assert_eq!(suite["verdict"], serde_json::Value::Null);
+        assert_eq!(suite["commit"], tip.as_str());
+        assert_eq!(suite["no_verdict_since"], serde_json::Value::Null);
     }
 
     #[test]
@@ -201,11 +337,11 @@ mod tests {
         git(&root, &["merge", "-q", "--no-ff", "-m", "merge", "work"]);
         let merge = git(&root, &["rev-parse", "HEAD"]);
         let mut store = Store::open(&temp.path().join("state.db"), Uuid::from_u128(1)).unwrap();
-        passed(&mut store, &head, &tree);
+        ran(&mut store, &head, &tree, "pass", 5);
 
         let at = checks_at(&mut store, &root, "main").unwrap();
         let suite = at.at_this_commit("suite").unwrap();
-        assert_eq!(suite.verdict, CheckVerdict::Pass);
+        assert_eq!(suite.verdict, Some(CheckVerdict::Pass));
         assert_eq!((&suite.commit, &suite.holds_at), (&head, &merge));
         assert_eq!(
             at.human().lines().last().unwrap(),
