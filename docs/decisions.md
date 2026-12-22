@@ -294,9 +294,9 @@ Whether a unit in flight is handed back depends on what the new build's program 
 
 Chosen by the overseer on 2026-12-22, acting for the owner, who has not ruled on it. Lanes may never all be quiet at once, so the wait needs a limit, and naming it each time leaves wf no limit to pick. A unit that waits for the owner's answer may outlast any limit, but moving past it would lose its session's work without `--hand-back`, so it is waited for and named. An `up` typed after `down` takes the down back, but one typed before a stop and still waiting was never meant to, so a run that stops during the wait stays stopped.
 
-### A landing that a move puts back is listed, and blocks only when it began a session
+### A landing that a move puts back is listed, and blocks only when it began a session or review
 
-`up` replays a landing through the factory's lander, as it does a unit's program. Put back, the landing runs its checks again, which costs time but none of a session's work, so waiting for it would hold the lanes for little. A factory's own lander may run a session, and then the move would lose that work as a hand-back does.
+`up` replays a landing through the factory's lander, as it does a unit's program. Put back, the landing runs its checks again, which costs time but no work of a session or review, so waiting for it would hold the lanes for little. A factory's own lander may run a session or a review, and then the move would lose that work as a hand-back does.
 
 ### The keeper tries a seat it left down again, after a growing pause
 

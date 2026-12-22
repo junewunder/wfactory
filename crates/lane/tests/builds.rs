@@ -703,14 +703,23 @@ fn a_preview_says_a_landing_is_put_back_as_the_lander_then_does_and_it_holds_up_
 
 #[test]
 fn a_landing_put_back_after_its_lander_began_a_session_holds_up_a_move() {
+    a_landing_put_back_after_it_began_holds_up_a_move("session");
+}
+
+#[test]
+fn a_landing_put_back_after_its_lander_began_a_review_holds_up_a_move() {
+    a_landing_put_back_after_it_began_holds_up_a_move("review");
+}
+
+fn a_landing_put_back_after_it_began_holds_up_a_move(kind: &str) {
     let harness = Harness::new();
     let claim = hand_off_then_crash_while_landing(&harness);
     let seq = ask_otherwise_at_the_landing_workspace(&harness, &claim);
     harness
         .sql()
         .execute(
-            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (?1, ?2, ?3, 'session', '{}', 0, ?4)",
-            rusqlite::params![claim.unit.id.0, claim.attempt, seq + 1, first_build().hex()],
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build) VALUES (?1, ?2, ?3, ?4, '{}', 0, ?5)",
+            rusqlite::params![claim.unit.id.0, claim.attempt, seq + 1, kind, first_build().hex()],
         )
         .unwrap();
     let preview = preview_of_the_landing(&harness, next_build(), lane::serial);

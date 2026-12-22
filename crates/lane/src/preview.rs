@@ -11,6 +11,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use tracker::{Claim, LanderTakes, Taken, Tracker, Unit, UnitId};
 
+use crate::review::REVIEW_STEP;
+use crate::session::SESSION_STEP;
 use crate::{Cx, Desk, Entry, Error, Lander, LanderOf, Programs, Setup, Stop, held_by_a_session};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,8 +306,8 @@ fn session_since(setup: &Setup<'_>, claim: &Claim) -> Result<Option<Timestamp>, 
 
 fn session_begun(setup: &Setup<'_>, claim: &Claim, steps_from: u32) -> Result<bool, Error> {
     Ok(setup.store.sql()?.query_row(
-        "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq >= ?3 AND kind = 'session')",
-        params![claim.unit.id.0, claim.attempt, steps_from],
+        "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq >= ?3 AND kind IN (?4, ?5))",
+        params![claim.unit.id.0, claim.attempt, steps_from, SESSION_STEP, REVIEW_STEP],
         |row| row.get(0),
     )?)
 }

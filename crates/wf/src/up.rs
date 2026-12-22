@@ -384,7 +384,7 @@ pub fn hand_back_refused(held_up: usize, waited: bool) -> String {
         n => format!("{n} units in flight"),
     };
     format!(
-        "{moved}: on this wf build {units} would be handed back and start over, losing its session's work, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to move anyway, or {wait}"
+        "{moved}: on this wf build {units} would be handed back and start over, losing the work of its session or review, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to move anyway, or {wait}"
     )
 }
 
@@ -477,10 +477,10 @@ fn landing_fate(unit: &Preview) -> Option<String> {
     let costs = match (recalled, unit.session_begun) {
         (true, _) => "and parks, since it was recalled",
         (false, true) => {
-            "uncounted, and lands again from the start, losing the work of the session its landing began"
+            "uncounted, and lands again from the start, losing the work of the session or review its landing began"
         }
         (false, false) => {
-            "uncounted, and lands again from the start: its landing checks run again and no session's work is lost"
+            "uncounted, and lands again from the start: its landing checks run again and no session's or review's work is lost"
         }
     };
     match &unit.fate {
@@ -879,7 +879,8 @@ mod tests {
     }
 
     #[test]
-    fn up_says_what_a_landing_put_back_costs_and_is_held_up_only_by_one_that_began_a_session() {
+    fn up_says_what_a_landing_put_back_costs_and_is_held_up_only_by_one_that_began_a_session_or_review()
+     {
         let landing = |state, session_begun, fate| Preview {
             state,
             session_begun,
@@ -920,10 +921,10 @@ mod tests {
         assert_eq!(
             lines[1..],
             [
-                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing ends at step 7, uncounted, and lands again from the start: its landing checks run again and no session's work is lost: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing ends at step 7, uncounted, and lands again from the start: its landing checks run again and no session's or review's work is lost: the check's command changed"#,
                 r#"  unit 3 "fix the greeting" (attempt 2, recalling): its landing ends at step 7, and parks, since it was recalled: the check's command changed"#,
                 r#"  unit 3 "fix the greeting" (attempt 2, landing): carries on with step 8 (check), already begun"#,
-                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing ends at step 7, uncounted, and lands again from the start, losing the work of the session its landing began: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing ends at step 7, uncounted, and lands again from the start, losing the work of the session or review its landing began: the check's command changed"#,
             ],
             "{text}"
         );
