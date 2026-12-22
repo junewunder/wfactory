@@ -52,8 +52,9 @@ pub struct Parent {
     pub relation: Relation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum Relation {
     Extends,
     Reproduces,
@@ -108,6 +109,13 @@ impl Record {
 
     pub fn title(&self) -> String {
         format!("{} ({})", self.name, self.id)
+    }
+
+    pub(crate) fn replaces(&self) -> Option<Id> {
+        self.parent
+            .as_ref()
+            .filter(|parent| parent.relation == Relation::Replaces)
+            .map(|parent| parent.id)
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = &String> {

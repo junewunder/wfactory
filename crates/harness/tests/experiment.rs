@@ -492,7 +492,7 @@ fn a_plan_of_an_experiment_started_without_arms_or_cases_does_not_say_to_edit_it
             says,
             "cannot be corrected in place",
             "close it with experiment close",
-            "relation = \"replaces\"",
+            "experiment new with --replaces E-001",
         ] {
             assert!(refused.contains(part), "{part}: {refused}");
         }
@@ -713,4 +713,179 @@ fn every_outcome_closes_an_open_or_running_experiment_the_same_way() {
             assert_eq!(ending, first);
         }
     }
+}
+
+impl Checkout {
+    fn starts_another(&self, name: &str, link: &[&str]) {
+        let mut new = NEW;
+        new[3] = name;
+        self.says(&self.main, &[&new[..], link].concat());
+    }
+
+    fn files(&self) -> Vec<(PathBuf, String)> {
+        let mut files: Vec<(PathBuf, String)> = std::fs::read_dir(self.main.join("experiments"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (path.clone(), std::fs::read_to_string(path).unwrap()))
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn refuses_unwritten(&self, args: &[&str], says: &[&str]) {
+        let before = self.files();
+        let refused = self.refuses(args);
+        for part in says {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+        assert_eq!(self.files(), before);
+    }
+}
+
+#[test]
+fn show_prints_the_chain_from_the_first_ancestor_down_and_then_the_children() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.starts_another("One", &[]);
+    checkout.starts_another("Two", &["--extends", "E-001"]);
+    checkout.starts_another("Three", &["--contradicts", "E-002"]);
+    checkout.starts_another("Four", &["--reproduces", "E-001"]);
+    let question = "question: Does a made-up reminder help?\n";
+    assert_eq!(
+        checkout.says(at, &["experiment", "show", "E-003"]),
+        format!(
+            "Three (E-003)  open  goal #12\n{question}\
+             chain: One (E-001)\n\
+             chain: Two (E-002) extends One (E-001)\n\
+             chain: Three (E-003) contradicts Two (E-002)\n"
+        )
+    );
+    assert_eq!(
+        checkout.says(at, &["experiment", "show", "E-001"]),
+        format!(
+            "One (E-001)  open  goal #12\n{question}\
+             followed by: Two (E-002) extends One (E-001)\n\
+             followed by: Four (E-004) reproduces One (E-001)\n"
+        )
+    );
+    let middle = checkout.json(at, &["experiment", "show", "E-002"]);
+    assert_eq!(
+        middle["chain"],
+        json!([
+            {"id": "E-001", "title": "One (E-001)"},
+            {"id": "E-002", "title": "Two (E-002)", "parent": {"id": "E-001", "relation": "extends"}},
+        ])
+    );
+    assert_eq!(
+        middle["children"],
+        json!([
+            {"id": "E-003", "title": "Three (E-003)", "parent": {"id": "E-002", "relation": "contradicts"}},
+        ])
+    );
+}
+
+#[test]
+fn relate_changes_the_one_link_and_refuses_a_loop_naming_the_records_on_it() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.starts_another("One", &[]);
+    checkout.starts_another("Two", &["--extends", "E-001"]);
+    checkout.starts_another("Three", &[]);
+    assert_eq!(
+        checkout.says(
+            at,
+            &["experiment", "relate", "E-003", "--reproduces", "E-002"]
+        ),
+        "Three (E-003)  open  goal #12\n\
+         chain: One (E-001)\n\
+         chain: Two (E-002) extends One (E-001)\n\
+         chain: Three (E-003) reproduces Two (E-002)\n"
+    );
+    for (args, says) in [
+        (
+            &["E-001", "--extends", "E-003"][..],
+            "One (E-001) -> Three (E-003) -> Two (E-002) -> One (E-001)",
+        ),
+        (
+            &["E-002", "--extends", "E-003"],
+            "Two (E-002) -> Three (E-003) -> Two (E-002)",
+        ),
+        (
+            &["E-001", "--replaces", "E-001"],
+            "One (E-001) -> One (E-001)",
+        ),
+        (
+            &["E-003", "--reproduces", "E-002"],
+            "already reproduces E-002",
+        ),
+        (&["E-003", "--extends", "E-009"], "experiment list shows"),
+        (&["E-009", "--extends", "E-001"], "experiment list shows"),
+        (&["E-003"], "--extends"),
+        (
+            &["E-003", "--extends", "E-001", "--replaces", "E-002"],
+            "cannot be used with",
+        ),
+    ] {
+        checkout.refuses_unwritten(&[&["experiment", "relate"], args].concat(), &[says]);
+    }
+    checkout.says(at, &["experiment", "relate", "E-003", "--extends", "E-001"]);
+    let logged = checkout.json(at, &["log", "--name", "experiment.related"]);
+    assert_eq!(logged.as_array().unwrap().len(), 2, "{logged}");
+}
+
+#[test]
+fn only_a_closed_experiment_is_replaced_and_only_once() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.starts_another("One", &[]);
+    checkout.starts_another("Two", &[]);
+    let new = [
+        &["experiment", "new", "--name", "Three", "--question", "Why?"][..],
+        &["--goal", "#12", "--replaces", "E-001"],
+    ]
+    .concat();
+    let relate = ["experiment", "relate", "E-002", "--replaces", "E-001"];
+    for args in [&new[..], &relate] {
+        checkout.refuses_unwritten(args, &["One (E-001) is open", "experiment close E-001"]);
+    }
+    checkout.says(at, &CLOSE);
+    checkout.says(at, &new);
+    checkout.refuses_unwritten(&relate, &["Three (E-003) already replaces One (E-001)"]);
+    let again = [&new[..3], &["Four"], &new[4..]].concat();
+    checkout.refuses_unwritten(&again, &["Three (E-003) already replaces One (E-001)"]);
+}
+
+#[test]
+fn a_replaced_experiment_names_its_replacement_from_the_new_records_file_alone() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    checkout.says(at, &CLOSE);
+    let before = checkout.files();
+    std::fs::write(
+        at.join("experiments/E-002.toml"),
+        "id = \"E-002\"\nname = \"Made-up nudge\"\nstatus = \"open\"\ngoal = \"#12\"\n\
+         question = \"Does a nudge help?\"\n[parent]\nid = \"E-001\"\nrelation = \"replaces\"\n",
+    )
+    .unwrap();
+    let first_line =
+        "Made-up reminder (E-001)  closed as refuted  goal #12  replaced by Made-up nudge (E-002)";
+    for args in [
+        &["experiment", "show", "E-001"][..],
+        &["experiment", "list"],
+    ] {
+        let said = checkout.says(at, args);
+        assert_eq!(said.lines().next(), Some(first_line), "{said}");
+    }
+    let by = json!({"id": "E-002", "title": "Made-up nudge (E-002)"});
+    let shown = checkout.json(at, &["experiment", "show", "E-001"]);
+    assert_eq!(shown["replaced_by"], by);
+    let listed = checkout.json(at, &["experiment", "list"]);
+    assert_eq!(listed[0]["replaced_by"], by);
+
+    std::fs::remove_file(at.join("experiments/E-002.toml")).unwrap();
+    checkout.starts_another("Made-up nudge", &["--replaces", "E-001"]);
+    assert_eq!(checkout.files()[..1], before);
+    let said = checkout.says(at, &["experiment", "show", "E-001"]);
+    assert_eq!(said.lines().next(), Some(first_line), "{said}");
 }

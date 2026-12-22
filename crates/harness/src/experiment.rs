@@ -1,8 +1,10 @@
 mod close;
 mod find;
+mod link;
 mod list;
 mod new;
 mod plan;
+mod relate;
 mod rename;
 mod show;
 mod start;
@@ -21,6 +23,7 @@ enum Experiment {
     List(list::List),
     Find(find::Find),
     Rename(rename::Rename),
+    Relate(relate::Relate),
     Show(show::Show),
     Start(start::Start),
     Plan(plan::Plan),
@@ -48,6 +51,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         Experiment::List(list) => list.run(hand),
         Experiment::Find(find) => find.run(hand),
         Experiment::Rename(rename) => rename.run(hand),
+        Experiment::Relate(relate) => relate.run(hand),
         Experiment::Show(show) => show.run(hand),
         Experiment::Start(start) => start.run(hand),
         Experiment::Plan(plan) => plan.run(hand),
@@ -69,6 +73,13 @@ fn line(record: &Record) -> String {
     )
 }
 
+fn line_with(record: &Record, replacement: Option<&Record>) -> String {
+    match replacement {
+        None => line(record),
+        Some(by) => format!("{}  replaced by {}", line(record), by.title()),
+    }
+}
+
 fn status(record: &Record) -> String {
     match (record.status(), record.outcome) {
         (State::Closed, Some(outcome)) => format!("{} as {outcome}", State::Closed),
@@ -84,4 +95,16 @@ fn as_json(record: &Record) -> Result<Value> {
         shown.extend(fields);
     }
     Ok(shown)
+}
+
+fn as_json_with(record: &Record, replacement: Option<&Record>) -> Result<Value> {
+    let mut shown = as_json(record)?;
+    if let Some(by) = replacement {
+        shown["replaced_by"] = named(by);
+    }
+    Ok(shown)
+}
+
+fn named(record: &Record) -> Value {
+    json!({ "id": record.id(), "title": record.title() })
 }
