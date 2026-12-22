@@ -254,7 +254,7 @@ In a two-machine run, every issue a blocker graph imported got two drafts: its u
 
 ### Lanes share the search for issues and check each claim afresh
 
-Eight idle lanes could spend nineteen searches a minute asking the same question. Keeping one answer for a minute can delay a new issue, so a session asking for a particular issue skips it. A listing only suggests work. The lane still checks the issue before and after claiming it. Each search has its own lock because a refusal during a search needs the machine's GitHub lock. A draft's state takes one REST call from a separate budget. The full probe keeps its GraphQL call because checks, reviews and comments would take several REST calls.
+Eight idle lanes could spend nineteen searches a minute asking the same question. Keeping one answer for a minute can delay a new issue, so a session asking for a particular issue skips it. A listing only suggests work. The lane still checks the issue before and after claiming it. Each search has its own lock because a refusal during a search needs the machine's GitHub lock. A draft's state takes one REST call from a separate budget. The full probe keeps its GraphQL call because checks, reviews and comments would take several REST calls. A search stops at a hundred issues, so a lane also reads prioritized ones past that, or raising them would do nothing.
 
 ### Lanes share the wait for an issue held elsewhere
 

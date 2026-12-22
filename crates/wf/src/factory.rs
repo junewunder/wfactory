@@ -223,8 +223,19 @@ impl Factory {
         }
     }
 
+    fn issue_kinds(&self) -> Vec<String> {
+        self.kinds
+            .iter()
+            .filter_map(lane::LaneKind::issue_queue)
+            .map(|queue| queue.kind.to_owned())
+            .collect()
+    }
+
     fn queue_seen(&self, state_dir: &std::path::Path, now: Timestamp) -> crate::status::QueueSeen {
-        let mut seen = crate::status::QueueSeen::default();
+        let mut seen = crate::status::QueueSeen {
+            issue_kinds: self.issue_kinds(),
+            ..crate::status::QueueSeen::default()
+        };
         match crate::status::held_in_log(state_dir, now) {
             Ok(held) => seen.held = held,
             Err(why) => seen.unknown.push(why),
@@ -550,6 +561,7 @@ impl Factory {
                             branch: Some(&tracked),
                             probes: Some(&self.probe_names()),
                             drafts: drafts.as_ref(),
+                            issue_kinds: &self.issue_kinds(),
                         },
                         out,
                     )

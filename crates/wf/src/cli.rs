@@ -559,8 +559,8 @@ pub enum TrackerCommand {
         changes: Vec<LabelChange>,
     },
     #[command(
-        about = "Set a unit's priority: claiming takes the highest first, then the oldest",
-        after_help = "Every unit starts at 0. A negative priority waits behind the rest."
+        about = "Set a unit's priority on this machine: claiming takes the highest first, then the oldest, or the lowest number among the issues a GitHub issue lane lists",
+        after_help = "Every unit starts at 0, and a listed GitHub issue with no unit yet counts as 0. A negative priority waits behind the rest. A priority moves no unit past an unmet need, a hold or a claim on another machine. Each machine keeps its own store, so set the priority on every machine whose lanes should follow it."
     )]
     Prioritize {
         #[arg(help = "The unit's id")]
@@ -623,7 +623,9 @@ pub enum TrackerCommand {
         #[arg(long, help = "Why it is withdrawn")]
         note: String,
     },
-    #[command(about = "List units in queue order: highest priority first, then oldest")]
+    #[command(
+        about = "List units in queue order: highest priority first, then oldest, or by issue number among the units of a factory's GitHub issue lanes"
+    )]
     List {
         #[arg(long, value_parser = parse_state, help = "Only units in this state, such as queued or stuck")]
         state: Option<State>,
