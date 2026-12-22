@@ -14,6 +14,7 @@ mod children;
 mod error;
 mod fences;
 mod flaky_tests;
+mod grants;
 mod incidents;
 mod labels;
 mod lander_takes;
@@ -45,6 +46,7 @@ use serde_json::{Value, json};
 use store::{Change, Store};
 
 use crate::acting::{Stood, UnitStood, log_owner_action};
+use crate::grants::drop_grants_used;
 use crate::labels::set_labels;
 use crate::lander_takes::TAKES;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
@@ -70,6 +72,7 @@ pub use crate::children::{
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
 pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
+pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
@@ -991,12 +994,24 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
-        let actor = self.acting.name().to_owned();
+        let acting = self.acting.clone();
         let mut change = self.begin()?;
         let stood = UnitStood::read(change.sql(), id)?;
-        let unit = apply(&mut change, id, event, &actor, note, now, Keeps::Nothing)?;
+        let used = match action {
+            OwnerAction::Drop => drop_grants_used(change.sql(), &acting)?,
+            _ => Vec::new(),
+        };
+        let unit = apply(
+            &mut change,
+            id,
+            event,
+            acting.name(),
+            note,
+            now,
+            Keeps::Nothing,
+        )?;
         change.commit()?;
-        log_owner_action(&actor, action, note, &Stood::Unit(&stood));
+        log_owner_action(acting.name(), action, note, &used, &Stood::Unit(&stood));
         Ok(unit)
     }
 

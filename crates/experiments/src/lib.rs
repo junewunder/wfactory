@@ -2,6 +2,7 @@
 
 mod closing;
 mod design;
+mod find;
 mod goal;
 mod id;
 mod plan;
@@ -14,6 +15,7 @@ mod trials;
 
 pub use crate::closing::Closing;
 pub use crate::design::{Design, Lack};
+pub use crate::find::{Found, Matched};
 pub use crate::goal::{BadGoal, Goal};
 pub use crate::id::{BadId, Id};
 pub use crate::plan::{PlanError, PlannedTrial, Side};

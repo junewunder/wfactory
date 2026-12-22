@@ -809,7 +809,13 @@ impl Site<'_> {
         Ok(false)
     }
 
-    fn push(&self, claim: &str, branch: &str, lease_on: Option<&str>) -> Result<bool, Error> {
+    fn push(
+        &self,
+        claim: &str,
+        branch: &str,
+        lease_on: Option<&str>,
+        refused: &mut String,
+    ) -> Result<bool, Error> {
         let lease = format!(
             "--force-with-lease=refs/heads/{branch}:{}",
             lease_on.unwrap_or_default()
@@ -826,6 +832,12 @@ impl Site<'_> {
                 why = ran.stderr.trim(),
                 "fence.push_refused"
             );
+            let failed = crate::git::failed(self.dir(), &args, &ran);
+            if failed.unanswered().is_some() {
+                return Err(failed.into());
+            }
+            refused.clear();
+            refused.push_str(ran.stderr.trim());
         }
         Ok(ran.code == Some(0))
     }
@@ -838,9 +850,10 @@ impl Site<'_> {
         fence: &mut Fence,
     ) -> Result<Held, Error> {
         let branch = &fence.branch.clone();
+        let mut refused = String::new();
         for _ in 0..FENCE_ROUNDS {
             let Some(tip) = self.remote_tip(branch)? else {
-                if self.push(&fence.claim, branch, None)? {
+                if self.push(&fence.claim, branch, None, &mut refused)? {
                     self.fetch_tip(branch)?;
                     return Ok(Held::Held);
                 }
@@ -854,7 +867,7 @@ impl Site<'_> {
                 return Ok(Held::Held);
             }
             if is_ancestor(&self.git, self.dir(), &tip, &fence.claim)? {
-                if self.push(&fence.claim, branch, Some(&tip))? {
+                if self.push(&fence.claim, branch, Some(&tip), &mut refused)? {
                     self.fetch_tip(branch)?;
                     tracing::info!(
                         name: "fence.extended",
@@ -896,7 +909,7 @@ impl Site<'_> {
                 );
                 fence.claim = redated;
             }
-            if self.push(&fence.claim, branch, Some(&tip))? {
+            if self.push(&fence.claim, branch, Some(&tip), &mut refused)? {
                 self.fetch_tip(branch)?;
                 tracing::info!(
                     name: "fence.taken_over",
@@ -912,6 +925,7 @@ impl Site<'_> {
         Err(Error::FenceKeptMoving {
             branch: branch.clone(),
             rounds: FENCE_ROUNDS,
+            why: refused,
         })
     }
 

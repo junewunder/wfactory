@@ -5,6 +5,7 @@ mod command;
 mod detectors;
 mod events;
 mod friction;
+mod jobs_directory;
 mod judged;
 mod offers;
 mod owners;

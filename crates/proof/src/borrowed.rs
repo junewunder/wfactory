@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, bail};
 
-use crate::git;
+use crate::git::{self, Kind};
 
 const SUBMODULE: &str = "160000";
 
@@ -29,6 +29,7 @@ struct SavedIndex {
     permissions: std::fs::Permissions,
 }
 
+#[derive(Default)]
 struct Differences {
     only_in_base: Vec<PathBuf>,
     only_in_candidate: BTreeSet<PathBuf>,
@@ -53,12 +54,19 @@ impl Tree {
         })
     }
 
+    pub fn top(&self) -> &Path {
+        &self.top
+    }
+
     pub fn candidate(&self) -> &str {
         &self.candidate
     }
 
     pub fn borrows(self, dir: &Path, base: &str, paths: &[OsString]) -> anyhow::Result<Borrowed> {
-        let differences = Differences::between(dir, base, paths)?;
+        let differences = match paths {
+            [] => Differences::default(),
+            _ => Differences::between(dir, base, paths)?,
+        };
         let mut absent_before = BTreeSet::new();
         for path in &differences.only_in_base {
             absent_before.extend(self.room_for(path, &differences.only_in_candidate)?);
@@ -125,7 +133,28 @@ impl Borrowed {
         )
     }
 
-    pub fn put_back(&self) -> anyhow::Result<()> {
+    pub fn put_back_after<T>(
+        &self,
+        status: fn(&T) -> u8,
+        run: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let ran = run();
+        let put_back = self.put_back();
+        let how = match &ran {
+            Ok(ran) => format!("the command exited with {}", status(ran)),
+            Err(error) => format!("{error:#}"),
+        };
+        tracing::debug!(name: "proof.put_back", ran = how, put_back = put_back.is_ok(), "proof.put_back");
+        put_back.with_context(|| {
+            format!(
+                "could not put the tree back at the candidate {} (before that, {how})",
+                self.tree.candidate
+            )
+        })?;
+        ran
+    }
+
+    fn put_back(&self) -> anyhow::Result<()> {
         let Tree {
             top,
             candidate,
@@ -214,40 +243,20 @@ impl SavedIndex {
 
 impl Differences {
     fn between(dir: &Path, base: &str, paths: &[OsString]) -> anyhow::Result<Differences> {
-        let answer = git::bytes(
-            dir,
-            &[
-                "diff-index",
-                "--cached",
-                "--raw",
-                "--no-renames",
-                "--no-relative",
-                "--ignore-submodules=none",
-                "-z",
-                base,
-            ],
-            paths,
-        )?;
-        let mut differences = Differences {
-            only_in_base: Vec::new(),
-            only_in_candidate: BTreeSet::new(),
-        };
-        let mut fields = git::fields(&answer);
-        while let (Some(how), Some(path)) = (fields.next(), fields.next()) {
-            let how = how.to_string_lossy();
-            let path = PathBuf::from(path);
-            if how.split([':', ' ']).any(|part| part == SUBMODULE) {
+        let mut differences = Differences::default();
+        for change in git::changes(dir, base, paths)? {
+            if change.base.mode == SUBMODULE || change.candidate.mode == SUBMODULE {
                 bail!(
                     "{} is a submodule that differs from the base's, and its files cannot be written as they were: name paths without it",
-                    path.display()
+                    change.path.display()
                 );
             }
-            match how.chars().last() {
-                Some('D') => differences.only_in_base.push(path),
-                Some('A') => {
-                    differences.only_in_candidate.insert(path);
+            match change.kind {
+                Kind::OnlyInBase => differences.only_in_base.push(change.path),
+                Kind::OnlyInCandidate => {
+                    differences.only_in_candidate.insert(change.path);
                 }
-                _ => {}
+                Kind::InBoth => {}
             }
         }
         Ok(differences)

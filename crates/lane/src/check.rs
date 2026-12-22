@@ -231,6 +231,12 @@ impl Check {
             Check::MayChange(_) => MAY_CHANGE_CHECK,
         }
     }
+
+    pub(crate) fn ran_past_its_limit(&self, failed: &Findings) -> bool {
+        matches!(self, Check::Run(run) if run.name == failed.check
+            && failed.exit.is_none()
+            && failed.why.starts_with(&crate::tools::past_its_limit(run.time_limit)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

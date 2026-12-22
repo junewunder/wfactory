@@ -19,6 +19,9 @@ use crate::wait::run_ms;
 use crate::work::SessionJobTag;
 use crate::{Error, LANE_ACTOR};
 
+const WHEN_THE_UNIT_IS_SUBMITTED: &str =
+    "when you submit the unit, unless you submit waits with its id as job";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobStart {
     Started {
@@ -60,7 +63,7 @@ impl JobStart {
     }
 
     pub fn in_taken_unit_words(&self) -> String {
-        self.owner_words("when you submit the unit")
+        self.owner_words(WHEN_THE_UNIT_IS_SUBMITTED)
     }
 
     fn owner_words(&self, stop: &str) -> String {
@@ -140,7 +143,7 @@ impl JobNow {
     }
 
     pub fn in_taken_unit_words(&self) -> String {
-        self.owner_words("when you submit the unit")
+        self.owner_words(WHEN_THE_UNIT_IS_SUBMITTED)
     }
 
     fn owner_words(&self, stop: &str) -> String {

@@ -416,6 +416,7 @@ pub struct InFlight {
     pub run: Option<Run>,
     pub settings: Vec<SettingChange>,
     pub units: Vec<Preview>,
+    pub grants: Vec<tracker::Grant>,
 }
 
 impl InFlightLine {
@@ -1109,6 +1110,7 @@ mod tests {
         let line = InFlight {
             run: None,
             settings: Vec::new(),
+            grants: Vec::new(),
             units: vec![
                 in_flight(Fate::CarriesOn {
                     step: Some(4),
@@ -1171,6 +1173,7 @@ mod tests {
         let flight = InFlight {
             run: None,
             settings: Vec::new(),
+            grants: Vec::new(),
             units: vec![
                 landing(State::Landing, false, uncounted, back()),
                 landing(State::Recalling, true, None, back()),
@@ -1353,5 +1356,41 @@ pub struct Resized(pub Run);
 impl Render for Resized {
     fn human(&self) -> String {
         format!("run {} now requests {} lanes", self.0.id, self.0.lanes)
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+pub struct Granted(pub tracker::Grant);
+
+impl Render for Granted {
+    fn human(&self) -> String {
+        let tracker::Grant { run, action, .. } = &self.0;
+        format!(
+            "granted {action} in run {run}: whoever acts for the owner with --by may {} until the run ends",
+            action.allows()
+        )
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+pub struct GrantTable(pub Vec<tracker::Grant>);
+
+impl Render for GrantTable {
+    fn human(&self) -> String {
+        if self.0.is_empty() {
+            return String::from("no run holds a grant");
+        }
+        let mut rows = vec![["RUN", "ACTION", "GRANTED", "WHY"].map(String::from)];
+        rows.extend(self.0.iter().map(|grant| {
+            [
+                grant.run.to_string(),
+                grant.action.to_string(),
+                grant.at.to_string(),
+                grant.note.replace('\n', " ⏎ "),
+            ]
+        }));
+        crate::commands::table(&rows)
     }
 }

@@ -7,9 +7,11 @@ use os::Scripted;
 use serde_json::{Value, json};
 use strum::IntoEnumIterator;
 use tracing_subscriber::layer::SubscriberExt;
-use tracker::{HandOff, LanderTakes, NewQuestion, OwnerAction, Runs, Tracker, UnitId, Up};
+use tracker::{
+    Grantable, HandOff, LanderTakes, NewQuestion, OwnerAction, Runs, Tracker, UnitId, Up,
+};
 
-use super::{Factory, open_store, resize};
+use super::{Factory, grant, open_store, resize};
 use crate::cli::{FactoryCli, FactoryCommand};
 use crate::output::Output;
 
@@ -88,7 +90,12 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
         lanes: Some(2),
         ..Up::default()
     };
-    Runs::new(&mut store).up(&up, now()).unwrap();
+    let mut runs = Runs::new(&mut store);
+    let run = runs.up(&up, now()).unwrap().run.id;
+    if action == OwnerAction::Drop {
+        runs.grant(run, Grantable::Drop, "clear the pile", now())
+            .unwrap();
+    }
     let mut tracker = Tracker::new(&mut store);
     let id = tracker.add("say hello", "", "unit", now()).unwrap();
     let question = NewQuestion {
@@ -149,6 +156,7 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
         FactoryCommand::Resize { run, from, to, .. } => {
             resize(*run, (*from, *to), &acting, &state_dir, &now, out)?
         }
+        FactoryCommand::Grant(args) => grant(args, &acting, &state_dir, &now, out)?,
         FactoryCommand::Wf(command) => {
             let knows = crate::commands::FactoryKnows::default();
             crate::commands::execute(command, &state_dir, &now, 0, &knows, &acting, out)?
@@ -209,6 +217,9 @@ fn expected(action: OwnerAction, actor: &str, reason: &str) -> Value {
     fields.insert(String::from("actor"), json!(actor));
     fields.insert(String::from("action"), json!(action.to_string()));
     fields.insert(String::from("reason"), json!(reason));
+    if action == OwnerAction::Drop && actor != tracker::OWNER_ACTOR {
+        fields.insert(String::from("grant"), json!("drop"));
+    }
     expected
 }
 
@@ -305,4 +316,59 @@ fn a_command_that_records_no_actor_and_a_name_that_is_wfs_own_refuse_by() {
         let refused = refused(&["--by", name, "tracker", "park", "1", "--note", WHY]);
         assert!(refused.contains("cannot act for the owner"), "{refused}");
     }
+}
+
+#[test]
+fn an_ungranted_up_is_refused_before_anything_moves_and_a_granted_one_names_its_grants() {
+    let dir = prepared(OwnerAction::Up);
+    execute(dir.path(), &["up", "--until", "2027-02-01T00:00:00Z"]).unwrap();
+    let copies = dir.path().join("state/run");
+    std::fs::remove_dir_all(&copies).unwrap();
+    let before = everything(dir.path());
+    let up = |until: &'static str| {
+        let by = ["--by", OVERSEER, "up", "--note", WHY, "--until", until];
+        logged(dir.path(), &by)
+    };
+    for until in ["none", "2027-02-01T00:00:01Z"] {
+        let (ran, events) = up(until);
+        let refused = ran.unwrap_err().to_string();
+        assert!(refused.contains("`grant 1 later-stop --note"), "{refused}");
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(everything(dir.path()), before);
+        assert!(!copies.exists());
+    }
+    let (ran, events) = up("2027-01-31T00:00:00Z");
+    ran.unwrap();
+    assert_eq!(events[0].get("grant"), None);
+
+    execute(dir.path(), &["grant", "1", "later-stop", "--note", "go on"]).unwrap();
+    let (ran, events) = up("none");
+    ran.unwrap();
+    assert_eq!(events.last().unwrap()["grant"], "later-stop");
+}
+
+#[test]
+fn grant_is_refused_under_by_and_without_a_note_and_lists_alone() {
+    let dir = prepared(OwnerAction::Park);
+    let refused = |words: &[&str]| execute(dir.path(), words).unwrap_err().to_string();
+    let by = refused(&["--by", OVERSEER, "grant", "1", "drop", "--note", WHY]);
+    assert!(by.contains("only the owner grants"), "{by}");
+    for (words, names) in [
+        (&["grant"][..], "RUN"),
+        (&["grant", "1"], "ACTION"),
+        (&["grant", "1", "drop"], "--note"),
+        (&["grant", "1", "park", "--note", WHY], "later-stop"),
+        (&["grant", "1", "--list"], "--list"),
+    ] {
+        let refused = refused(words);
+        assert!(refused.contains(names), "{words:?}: {refused}");
+    }
+    let grants = || {
+        let mut store = open_store(&dir.path().join("state"), now()).unwrap();
+        Runs::new(&mut store).grants().unwrap().len()
+    };
+    assert_eq!(grants(), 0);
+    execute(dir.path(), &["grant", "1", "drop", "--note", WHY]).unwrap();
+    assert_eq!(grants(), 1);
+    execute(dir.path(), &["grant", "--list"]).unwrap();
 }
