@@ -71,7 +71,7 @@ fn every_rule_is_held_by_words_its_file_still_says_or_by_a_reason() {
 }
 
 #[test]
-fn the_list_is_the_text_every_session_was_given_before_it() {
+fn the_list_is_the_text_every_session_is_given() {
     assert_eq!(joined(LIST), GIVEN);
 }
 

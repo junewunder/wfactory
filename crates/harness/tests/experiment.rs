@@ -421,6 +421,123 @@ fn a_trial_is_kept_beside_the_shared_state_and_leaves_the_checkout_clean() {
     );
 }
 
+#[test]
+fn a_renamed_experiment_is_found_by_its_first_name_and_that_name_is_not_given_again() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    checkout.says(at, &["experiment", "rename", "E-001", "Made-up nudge"]);
+    assert_eq!(
+        checkout.says(at, &["experiment", "rename", "E-001", "Issue wording test"]),
+        "Issue wording test (E-001)  open  goal #12\n"
+    );
+    let path = at.join("experiments/E-001.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let shown = checkout.json(at, &["experiment", "show", "E-001"]);
+    assert_eq!(
+        shown["former_names"],
+        json!(["Made-up reminder", "Made-up nudge"])
+    );
+    let find = ["experiment", "find", "made-up", "REMINDER"];
+    assert_eq!(
+        checkout.says(at, &find),
+        "Issue wording test (E-001)  open  formerly: Made-up reminder\n"
+    );
+    let found = checkout.json(at, &find);
+    assert_eq!(
+        found[0]["matched"],
+        json!({"in": "former_names", "text": "Made-up reminder"})
+    );
+    let refused = checkout.refuses(&NEW);
+    assert!(
+        refused.contains("Issue wording test (E-001) once had the name"),
+        "{refused}"
+    );
+
+    let closed = text.replace("\"open\"", "\"closed\"");
+    std::fs::write(&path, format!("{closed}{CONCLUSION}")).unwrap();
+    assert_eq!(
+        checkout.says(at, &["experiment", "find", "wording"]),
+        "Issue wording test (E-001)  closed as refuted  name: Issue wording test\n"
+    );
+    assert_eq!(
+        checkout.says(at, &["experiment", "find", "does"]),
+        "Issue wording test (E-001)  closed as refuted  question: Does a made-up reminder help?\n"
+    );
+    let nothing = ["experiment", "find", "unheard-of"];
+    let says = checkout.says(at, &nothing);
+    assert!(says.contains("no experiment matches"), "{says}");
+    assert_eq!(checkout.json(at, &nothing), json!([]));
+    let renames = checkout.json(at, &["log", "--name", "experiment.renamed"]);
+    assert_eq!(renames.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_plan_lists_the_trials_in_one_order_and_marks_those_that_have_a_record() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    let plan = ["experiment", "plan", "E-001"];
+    let refused = checkout.refuses(&plan);
+    assert!(refused.contains("--baseline-arm"), "{refused}");
+    let design = [
+        &["--case", "first", "--case", "second"][..],
+        &["--baseline-arm", "plain", "--changed-arm", "reminded"],
+        &["--repeats", "2"],
+    ]
+    .concat();
+    checkout.says(at, &[&START[..], &design].concat());
+
+    let before = checkout.json(at, &plan);
+    let trials = before["trials"].as_array().unwrap();
+    assert_eq!(trials.len(), 8);
+    assert!(trials.iter().all(|trial| trial["recorded"] == json!([])));
+
+    let next = &trials[0];
+    for (fingerprint, verdict) in [("old-print", "fail"), ("new-print", "pass")] {
+        let added = checkout.adds_trial(
+            at,
+            &json!({
+                "experiment": "E-001",
+                "case": next["case"],
+                "arm": {"name": next["arm"], "fingerprint": fingerprint},
+                "repeat": next["repeat"],
+                "worker": {"name": "made-up-worker"},
+                "factory_build": "made-up-build",
+                "sessions": [],
+                "started": "2026-01-01T10:00:00Z",
+                "ended": "2026-01-01T10:30:00Z",
+                "ending": {"how": "finished"},
+                "verdict": {"is": verdict},
+                "evidence": "/made-up/evidence",
+            }),
+        );
+        assert!(added.status.success(), "{added:?}");
+    }
+
+    let mut marked = before.clone();
+    marked["trials"][0]["recorded"] = json!([
+        {"fingerprint": "old-print", "verdict": {"is": "fail"}},
+        {"fingerprint": "new-print", "verdict": {"is": "pass"}},
+    ]);
+    assert_eq!(checkout.json(at, &plan), marked);
+    let said = checkout.says(at, &plan);
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(
+        lines[0],
+        "Made-up reminder (E-001)  8 trials, 1 with a record"
+    );
+    assert!(
+        lines[1].starts_with("1. ")
+            && lines[1].ends_with("  recorded: fail [old-print]; pass [new-print]"),
+        "{said}"
+    );
+    assert!(
+        lines[2..].iter().all(|line| !line.contains("recorded")),
+        "{said}"
+    );
+}
+
 const CLOSE: [&str; 13] = [
     "experiment",
     "close",

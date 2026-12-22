@@ -107,6 +107,14 @@ impl Record {
     pub fn title(&self) -> String {
         format!("{} ({})", self.name, self.id)
     }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.name).chain(&self.former_names)
+    }
+}
+
+pub(crate) fn folded(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 mod status {

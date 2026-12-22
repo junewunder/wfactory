@@ -2,12 +2,9 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
-
 use crate::git;
 use crate::rust_tests::{ModuleBody, RustTests, may_hold_tests};
 
-const A_REGULAR_FILE: &str = "100";
 const CRATE_ROOTS: [&str; 2] = ["lib.rs", "main.rs"];
 const EVERY_TEST: &str = "every test";
 
@@ -32,8 +29,8 @@ struct Change {
 }
 
 impl OldTests {
-    pub fn between(top: &Path, base: &str, candidate: &str) -> anyhow::Result<OldTests> {
-        let changes = changes(top, base, candidate)?;
+    pub fn between(top: &Path, base: &str) -> anyhow::Result<OldTests> {
+        let changes = changes(top, base)?;
         let only_in_base: BTreeSet<&Path> = changes
             .iter()
             .filter(|change| change.candidate.is_none())
@@ -303,40 +300,13 @@ fn content(top: &Path, blob: Option<&str>) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn changes(top: &Path, base: &str, candidate: &str) -> anyhow::Result<Vec<Change>> {
-    let answer = git::bytes(
-        top,
-        &[
-            "diff-tree",
-            "-r",
-            "--raw",
-            "--no-abbrev",
-            "--no-renames",
-            "--no-relative",
-            "-z",
-            base,
-            candidate,
-        ],
-        &[],
-    )?;
-    let mut fields = git::fields(&answer);
-    let mut changes = Vec::new();
-    while let (Some(how), Some(path)) = (fields.next(), fields.next()) {
-        let how = how.to_string_lossy();
-        let mut parts = how.trim_start_matches(':').split(' ');
-        let mut part = || {
-            parts
-                .next()
-                .with_context(|| format!("cannot read git's {how:?}"))
-        };
-        let (old_mode, new_mode, old, new) = (part()?, part()?, part()?, part()?);
-        let there =
-            |mode: &str, blob: &str| mode.starts_with(A_REGULAR_FILE).then(|| blob.to_owned());
-        changes.push(Change {
-            path: PathBuf::from(path),
-            base: there(old_mode, old),
-            candidate: there(new_mode, new),
-        });
-    }
-    Ok(changes)
+fn changes(top: &Path, base: &str) -> anyhow::Result<Vec<Change>> {
+    Ok(git::changes(top, base, &[])?
+        .into_iter()
+        .map(|change| Change {
+            base: change.base.regular_file().map(str::to_owned),
+            candidate: change.candidate.regular_file().map(str::to_owned),
+            path: change.path,
+        })
+        .collect())
 }

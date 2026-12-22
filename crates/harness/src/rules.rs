@@ -87,7 +87,7 @@ const LIST: &[Rule] = &[
     },
     Rule {
         id: "check-at-every-commit",
-        sentence: "Run xtask_check at every commit with run_check inside a claim or start_job outside one.",
+        sentence: "Run xtask_check at every commit with run_check, inside a claim or outside one.",
         held_by: HeldBy::WfWords {
             file: "crates/lane/src/session.rs",
             phrase: "Before you submit, run the checks with the `run_check` tool",

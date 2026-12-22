@@ -27,7 +27,7 @@ use std::process::{Command, ExitCode};
 use wf::{
     Ask, Candidate, Cause, Check, Checked, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef,
     MergeMethod, Merges, Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said,
-    SignedDuration, Stop, ToolError, Unit, UnitId, Verdict, WordsFrom, Workspace,
+    SignedDuration, Stop, Unit, UnitId, Verdict, WordsFrom, Workspace,
 };
 
 use crate::arm::{Arm, Session, Task};
@@ -72,7 +72,7 @@ fn factory_asked_for() -> Result<Factory, String> {
     let (share, red_base) = settings()?;
     let factory = match Trial::from_env()? {
         Some(trial) => trial.factory(),
-        None => usual_factory(),
+        None => usual_factory()?,
     };
     let factory = match share {
         Some(share) => share.register(factory),
@@ -81,7 +81,7 @@ fn factory_asked_for() -> Result<Factory, String> {
     Ok(offered::register(red_base.register(factory)))
 }
 
-fn usual_factory() -> Factory {
+fn usual_factory() -> Result<Factory, String> {
     let factory = Factory::new("wfactory")
         .gh(github())
         .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
@@ -89,7 +89,7 @@ fn usual_factory() -> Factory {
         .worker(worker::claude())
         .max_sessions(MAX_SESSIONS)
         .ground_rules(rules::text())
-        .owner_job(Run::from(&check()))
+        .owner_check(check())
         .issue_lane("issues", QUEUE)
         .every("issue-needs", SignedDuration::from_mins(1), |hand| {
             hand.issue_needs(QUEUE)
@@ -109,8 +109,9 @@ fn usual_factory() -> Factory {
         )
         .program(KIND, maintain)
         .pull_requests(SignedDuration::from_mins(2))
-        .stack_lander(stack_gate(), GATE_STATUS);
-    parts(factory)
+        .stack_lander(stack_gate(), GATE_STATUS)
+        .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
+    Ok(parts(factory))
 }
 
 fn parts(mut factory: Factory) -> Factory {
@@ -142,9 +143,7 @@ fn offered_to_sessions(factory: Factory) -> Factory {
 }
 
 fn owner_job_names() -> Vec<String> {
-    std::iter::once(check().name)
-        .chain(cargo_jobs().into_iter().map(|job| job.name))
-        .collect()
+    cargo_jobs().into_iter().map(|job| job.name).collect()
 }
 
 fn cargo_jobs() -> Vec<Run> {
@@ -220,7 +219,7 @@ fn read_parent(gh: &Gh, root: &Path, parent: &LinkedIssue) -> Result<ParentAnswe
         &["issue", "view", &parent.url, "--json", PARENT_FIELDS],
     ) {
         Ok(answer) => Ok(ParentAnswer::Answered(answer)),
-        Err(refused @ ToolError::RateLimited { .. }) => Err(refused.to_string()),
+        Err(refused) if refused.says_nothing_about_the_work() => Err(refused.to_string()),
         Err(error) => Ok(ParentAnswer::Unread {
             why: error.to_string(),
         }),
@@ -500,15 +499,9 @@ fn maintain_with(
         NO_NEW_FAILURES
     };
     let status = post_status(&at.repo, description);
-    match cx.check(&workspace, &candidate, &[Check::Run(status)])? {
-        Verdict::Pass(_) => cx.land_by_pull_request(&workspace, checked, &pr),
-        Verdict::Fail(failure) => Ok(Outcome::HandedBack {
-            why: format!(
-                "Could not publish the gate result: {}\n{}",
-                failure.why, failure.output_tail
-            ),
-        }),
-        Verdict::NoVerdict { why, .. } => Ok(Outcome::HandedBack { why }),
+    match cx.check_reviewed(&workspace, &candidate, &[Check::Run(status)])? {
+        None => cx.land_by_pull_request(&workspace, checked, &pr),
+        Some(ended) => Ok(ended),
     }
 }
 
@@ -639,6 +632,14 @@ mod tests {
         ] {
             assert_eq!(github_repo(origin), None);
         }
+    }
+
+    #[test]
+    fn the_stack_lander_settles_conflicts_with_the_resolvers_a_lane_uses() -> wf::anyhow::Result<()>
+    {
+        let factory = usual_factory().map_err(wf::anyhow::Error::msg)?;
+        assert_eq!(factory.stack_lander_resolvers(), resolvers()?);
+        Ok(())
     }
 
     #[test]

@@ -24,6 +24,8 @@ pub enum TakeFailed {
     Tracker(String),
     #[error("{why}")]
     RateLimited { until: Timestamp, why: String },
+    #[error("{why}")]
+    Unanswered { said: String, why: String },
 }
 
 impl From<String> for TakeFailed {
@@ -34,6 +36,12 @@ impl From<String> for TakeFailed {
 
 impl From<crate::Error> for TakeFailed {
     fn from(error: crate::Error) -> TakeFailed {
+        if let Some(said) = error.unanswered() {
+            return TakeFailed::Unanswered {
+                said,
+                why: error.to_string(),
+            };
+        }
         match &error {
             crate::Error::Tool(crate::git::ToolError::RateLimited { until, .. }) => {
                 TakeFailed::RateLimited {

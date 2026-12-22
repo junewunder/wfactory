@@ -246,3 +246,47 @@ fn old_tests_are_reported_on_stdout_with_the_answer_as_the_status() {
         assert_eq!(git(&repo, &["status", "--porcelain"]), "");
     }
 }
+
+#[test]
+fn new_tests_are_listed_apart_from_the_commands_output_and_the_verdict_is_the_status() {
+    let candidate = Candidate::new();
+    let repo = candidate.repo();
+    std::fs::create_dir(repo.join("tests")).unwrap();
+    std::fs::write(repo.join("tests/it.rs"), "#[test]\nfn holds() {}\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "test"]);
+    let tied =
+        "grep -q candidate named && echo 'test holds ... ok' || echo 'test holds ... FAILED'";
+    for (base, script, status, said) in [
+        (
+            "base",
+            tied,
+            0,
+            "tests/it.rs: holds: fails without the change\n",
+        ),
+        (
+            "base",
+            "echo 'test holds ... ok'",
+            1,
+            "tests/it.rs: holds: passes either way\n",
+        ),
+        (
+            "base",
+            "exit 0",
+            NO_VERDICT,
+            "tests/it.rs: holds: could not tell (the command printed no result for it)\n",
+        ),
+        ("HEAD", tied, 1, "the candidate added no tests\n"),
+    ] {
+        let ran = wfactory()
+            .args(["proof", "new-tests", "--base", base, "--"])
+            .args(["sh", "-c", script])
+            .current_dir(&repo)
+            .env("WF_STATE_DIR", candidate.dir.path().join("state"))
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(status), "{ran:?}");
+        assert_eq!(String::from_utf8(ran.stdout).unwrap(), said);
+        assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    }
+}

@@ -9,6 +9,8 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use test_services::{OwnedServices, own_services};
 
 use crate::Programs;
+use crate::landed::{Remote, unchecked_landings};
+use crate::promises::breaches;
 use crate::report::{Ended, Report, Status, Unit};
 use crate::solutions::SOLUTIONS;
 
@@ -18,6 +20,7 @@ const CLOSES_WITHIN: Duration = Duration::from_secs(120);
 pub struct Rig<'a> {
     _services: OwnedServices,
     toy: Toy,
+    remote: Remote,
     clock: &'a dyn Fn() -> Instant,
 }
 
@@ -38,6 +41,7 @@ impl<'a> Rig<'a> {
     ) -> anyhow::Result<Rig<'a>> {
         let world = root.join("world");
         said_by(Command::new(&programs.toy_seed).arg(&world).args(functions))?;
+        let remote = Remote::just_seeded(&world.join("origin.git"))?;
         scripted_worker(root, held)?;
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .context("XDG_RUNTIME_DIR is not set: run this in a systemd user session")?;
@@ -51,6 +55,7 @@ impl<'a> Rig<'a> {
         Ok(Rig {
             _services: toy.own_its_services()?,
             toy,
+            remote,
             clock,
         })
     }
@@ -94,7 +99,13 @@ impl<'a> Rig<'a> {
     }
 
     pub fn report(&self, ended: Ended) -> anyhow::Result<Report> {
-        Ok(Report::new(ended, self.toy.units()?, self.toy.status()?))
+        let (units, status) = (self.toy.units()?, self.toy.status()?);
+        let mut breaches = breaches(&self.toy.state_dir())?;
+        breaches.extend(unchecked_landings(
+            &self.remote,
+            &self.toy.store()?.read_only()?,
+        )?);
+        Ok(Report::new(ended, units, status, breaches))
     }
 }
 
@@ -133,8 +144,12 @@ impl Toy {
         self.json(&["status"])
     }
 
+    fn state_dir(&self) -> PathBuf {
+        self.repo.join(".wf")
+    }
+
     fn store(&self) -> anyhow::Result<store::Store> {
-        let db = self.repo.join(".wf").join("state.db");
+        let db = self.state_dir().join("state.db");
         ensure!(db.is_file(), "the toy made no store at {}", db.display());
         Ok(store::Store::open(&db, uuid::Uuid::nil())?)
     }
@@ -235,7 +250,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
     Ok(worker)
 }
 
-fn said_by(command: &mut Command) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn said_by(command: &mut Command) -> anyhow::Result<Vec<u8>> {
     let output = command
         .output()
         .with_context(|| format!("cannot run {}", command.get_program().display()))?;

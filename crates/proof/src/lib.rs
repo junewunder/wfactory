@@ -4,16 +4,20 @@ mod base_tests;
 mod borrowed;
 mod command;
 mod git;
+mod new_tests;
 mod old_tests;
+mod result_lines;
 mod results;
+mod rust_source;
 mod rust_tests;
 mod with_base;
 
 use clap::{ArgMatches, Command};
 
 pub use base_tests::{BaseTests, Report, base_tests};
-pub use command::{HeldSignals, Ran, run_to_its_end};
+pub use command::{HeldSignals, Ran, Show, run_to_its_end};
 pub use git::POINTS_GIT_ELSEWHERE;
+pub use new_tests::{Added, NewTests, Reading, Why, new_tests, verdict};
 pub use with_base::{WithBase, with_base};
 
 struct Verb {
@@ -25,6 +29,10 @@ const VERBS: &[Verb] = &[
     Verb {
         command: with_base::command,
         run: with_base::run,
+    },
+    Verb {
+        command: new_tests::command,
+        run: new_tests::run,
     },
     Verb {
         command: base_tests::command,

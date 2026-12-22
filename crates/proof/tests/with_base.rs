@@ -12,7 +12,14 @@ use support::Fixture;
 const AFTER_THE_LATE_WRITE: Duration = Duration::from_millis(1500);
 const LISTS_FILES: &str = "for f in $(git ls-files); do echo \"$f=$(cat $f)\"; done > \"$OUT\"";
 
-impl Fixture {
+trait Runs {
+    fn runs_in(&self, dir: &Path, paths: &[&str], script: &str) -> anyhow::Result<u8>;
+    fn runs(&self, paths: &[&str], script: &str) -> anyhow::Result<u8>;
+    fn saw(&self) -> String;
+    fn refused(&self, paths: &[&str]) -> String;
+}
+
+impl Runs for Fixture {
     fn runs_in(&self, dir: &Path, paths: &[&str], script: &str) -> anyhow::Result<u8> {
         let out = self.dir.path().join("out");
         let script = format!("OUT='{}'\n{script}", out.display());

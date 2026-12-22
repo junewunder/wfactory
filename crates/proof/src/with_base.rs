@@ -5,7 +5,7 @@ use anyhow::Context;
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 
 use crate::borrowed::Tree;
-use crate::command::status_of;
+use crate::command::{HeldSignals, status_of};
 use crate::git;
 
 const BASE: &str = "base";
@@ -84,11 +84,12 @@ pub fn with_base(dir: &Path, asked: &WithBase<'_>) -> anyhow::Result<u8> {
     let span = tracing::info_span!("proof.with_base", base, candidate);
     let _entered = span.enter();
     let borrowed = tree.borrows(dir, &base, asked.paths)?;
-    borrowed.while_changed(
-        |signals| {
-            borrowed.write(dir, &base, asked.paths)?;
-            status_of(dir, asked.command, signals)
-        },
+    let mut signals = HeldSignals::hold()?;
+    borrowed.put_back_after(
         |status| format!("the command exited with {status}"),
+        || {
+            borrowed.write(dir, &base, asked.paths)?;
+            status_of(dir, asked.command, &mut signals)
+        },
     )
 }

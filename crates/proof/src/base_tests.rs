@@ -8,7 +8,7 @@ use anyhow::Context;
 use clap::{Arg, ArgMatches, Command, value_parser};
 
 use crate::borrowed::Tree;
-use crate::command::output_of;
+use crate::command::{HeldSignals, output_of};
 use crate::git;
 use crate::old_tests::{
     OldTest, OldTests, is_replaced_by_an_inline_module, is_test_file, name_in_its_crate,
@@ -113,7 +113,7 @@ pub fn base_tests(dir: &Path, asked: &BaseTests<'_>) -> anyhow::Result<Report> {
     let (top, candidate) = (tree.top().to_owned(), tree.candidate().to_owned());
     let span = tracing::info_span!("proof.base_tests", base, candidate);
     let _entered = span.enter();
-    let old = OldTests::between(&top, &base, &candidate)?;
+    let old = OldTests::between(&top, &base)?;
     let mut report = Report {
         base,
         candidate,
@@ -132,8 +132,10 @@ pub fn base_tests(dir: &Path, asked: &BaseTests<'_>) -> anyhow::Result<Report> {
         return Ok(report);
     }
     let borrowed = tree.borrows(&top, &report.base, &old.paths)?;
-    let (tests, ran, output) = borrowed.while_changed(
-        |signals| {
+    let mut signals = HeldSignals::hold()?;
+    let (tests, ran, output) = borrowed.put_back_after(
+        |(_, status, _)| format!("the command ended with {status}"),
+        || {
             borrowed.write(&top, &report.base, &old.paths)?;
             for (path, text) in &old.rewritten {
                 std::fs::write(top.join(path), text)
@@ -144,7 +146,7 @@ pub fn base_tests(dir: &Path, asked: &BaseTests<'_>) -> anyhow::Result<Report> {
                 .iter()
                 .map(|test| Placed::find(&top, test))
                 .collect::<anyhow::Result<Vec<_>>>()?;
-            let (status, output) = output_of(dir, asked.command, signals)?;
+            let (status, output) = output_of(dir, asked.command, &mut signals)?;
             let mut results = Results::read(&String::from_utf8_lossy(&output));
             results.errors = results
                 .errors
@@ -166,7 +168,6 @@ pub fn base_tests(dir: &Path, asked: &BaseTests<'_>) -> anyhow::Result<Report> {
                 .collect();
             Ok((tests, status.to_string(), output))
         },
-        |(_, status, _)| format!("the command ended with {status}"),
     )?;
     report.tests = tests;
     report.ran = Some(ran);

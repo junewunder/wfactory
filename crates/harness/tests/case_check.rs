@@ -18,6 +18,9 @@ const SEALED_WORDS: &str = "sealed: the greeting must be hello, world";
 const WEAKENED: &str = "#!/bin/sh\nexit 0\n";
 const RIGHT: &str = "hello, world\n";
 const WRONG: &str = "hi\n";
+const RUNNER: &str = "run-tests.sh";
+const RUNS_ITS_SUITE: &str = "for test in $(cat suite); do\n  if sh \"$test\"; then echo \"test $test ... ok\"; else echo \"test $test ... FAILED\"; failed=1; fi\ndone\nexit ${failed:-0}\n";
+const OWN_TEST: &str = "checks/own.sh";
 const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(20);
 const LOOKS: u32 = 1500;
 
@@ -124,6 +127,24 @@ impl Case {
     fn candidate(&self, greeting: &str) -> String {
         write(&self.repo().join("greeting.txt"), greeting);
         commit(&self.repo())
+    }
+
+    fn suite_candidate(&self, greeting: &str, suite: &[&str]) -> String {
+        write(&self.repo().join(RUNNER), RUNS_ITS_SUITE);
+        write(&self.repo().join(OWN_TEST), WEAKENED);
+        write(&self.repo().join("suite"), &suite.join("\n"));
+        self.candidate(greeting)
+    }
+
+    fn seals_results(&self, command: &[&str], names: &[&str]) {
+        self.seals(
+            command,
+            &[SEALED],
+            "1m",
+            &format!(
+                "[sealed_check.results]\nnames = {names:?}\npassed = '^test (\\S+) \\.\\.\\. ok$'\nfailed = '^test (\\S+) \\.\\.\\. FAILED$'\n"
+            ),
+        );
     }
 
     fn asks(&self, repo: &Path, candidate: &str) -> Command {
@@ -410,4 +431,84 @@ fn a_check_told_to_stop_gives_no_verdict_and_leaves_nothing() {
     let ran = running.wait_with_output().unwrap();
     assert!(why(&ran, NO_VERDICT).contains("interrupted"));
     case.assert_nothing_is_left();
+}
+
+#[test]
+fn every_named_result_passing_passes_and_one_failing_fails() {
+    let case = Case::new();
+    let right = case.suite_candidate(RIGHT, &[OWN_TEST, SEALED]);
+    let wrong = case.suite_candidate(WRONG, &[OWN_TEST, SEALED]);
+    case.seals_results(&["sh", RUNNER], &[OWN_TEST, SEALED]);
+    assert_eq!(case.judged(&right, PASS), "");
+    assert_eq!(case.judged(&wrong, FAIL), "exit 1");
+
+    let hides_its_exit = format!("sh {RUNNER} >&2 || true");
+    case.seals_results(&["sh", "-c", &hides_its_exit], &[OWN_TEST, SEALED]);
+    assert_eq!(case.judged(&right, PASS), "");
+    assert_eq!(
+        case.judged(&wrong, FAIL),
+        format!("exit 0, but its output reports as failed: {SEALED}")
+    );
+    case.seals_results(&["sh", "-c", &hides_its_exit], &[OWN_TEST]);
+    assert_eq!(case.judged(&wrong, PASS), "");
+}
+
+#[test]
+fn a_candidate_that_stops_the_sealed_test_from_running_gets_no_verdict_naming_it() {
+    let case = Case::new();
+    let dropped = case.suite_candidate(WRONG, &[OWN_TEST]);
+    case.seals(&["sh", RUNNER], &[SEALED], "1m", "");
+    assert_eq!(case.judged(&dropped, PASS), "");
+    case.seals_results(&["sh", RUNNER], &[OWN_TEST, SEALED]);
+    let said = case.judged(&dropped, NO_VERDICT);
+    assert!(
+        said.contains(&format!("never reports as passed: {SEALED}.")),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_sealed_file_changed_while_the_command_runs_gives_no_verdict_naming_it() {
+    let case = Case::new();
+    for build in [
+        format!("printf '#!/bin/sh\\nexit 0\\n' > {SEALED}"),
+        format!("printf '#!/bin/sh\\nexit 1\\n' > {SEALED}"),
+        format!("rm {SEALED}; echo > {OWN_TEST}"),
+        format!("chmod -x {SEALED}"),
+        format!("mv {SEALED} kept.sh; ln -s ../../kept.sh {SEALED}"),
+        String::from("mv checks kept; ln -s kept checks"),
+    ] {
+        write(&case.repo().join("build.sh"), &build);
+        let candidate = case.suite_candidate(WRONG, &[OWN_TEST, SEALED]);
+        let builds_and_tests = format!("sh build.sh; sh {RUNNER}");
+        for names_results in [false, true] {
+            match names_results {
+                true => case.seals_results(&["sh", "-c", &builds_and_tests], &[SEALED]),
+                false => case.seals(&["sh", "-c", &builds_and_tests], &[SEALED], "1m", ""),
+            }
+            let said = case.judged(&candidate, NO_VERDICT);
+            assert!(
+                said.contains(&format!("the sealed {SEALED} changed")),
+                "{build}: {said}"
+            );
+        }
+    }
+}
+
+#[test]
+fn named_results_without_names_or_with_a_broken_pattern_give_no_verdict() {
+    let case = Case::new();
+    let right = case.suite_candidate(RIGHT, &[SEALED]);
+    case.seals_results(&["sh", RUNNER], &[]);
+    assert!(case.judged(&right, NO_VERDICT).contains("has no names"));
+    case.seals(
+        &["sh", RUNNER],
+        &[SEALED],
+        "1m",
+        "[sealed_check.results]\nnames = [\"a\"]\npassed = '('\nfailed = 'b'\n",
+    );
+    let ran = case.asks(&case.repo(), &right).output().unwrap();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(NO_VERDICT), "{ran:?}");
+    assert!(said.contains("does not parse"), "{said}");
 }

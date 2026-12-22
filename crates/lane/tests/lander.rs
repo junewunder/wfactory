@@ -137,6 +137,40 @@ fn the_lander_lands_a_handed_off_candidate_and_clears_its_ref_branch_and_work_tr
 }
 
 #[test]
+fn a_landing_that_reaches_no_server_waits_longer_each_time_and_counts_as_no_put_back() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    let push_to = |root: &std::path::Path, url: &str| {
+        support::git(root, &["remote", "set-url", "--push", "origin", url]);
+    };
+    let nothing_listens = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    push_to(&harness.root, &format!("http://{nothing_listens}/o/r.git"));
+    let back_at = harness.clock.now() + jiff::SignedDuration::from_mins(3);
+    let (root, origin) = (harness.root.clone(), harness.origin.display().to_string());
+    harness.clock.on_sleep(move |now| {
+        if now >= back_at {
+            push_to(&root, &origin);
+        }
+    });
+    let settled = land_with(&harness, Mode::UntilEmpty, |settings| Settings {
+        max_put_backs: 1,
+        ..settings
+    });
+    let ends: Vec<&str> = settled.iter().map(LanderSettled::outcome_name).collect();
+    let (last, put_back) = ends.split_last().unwrap();
+    assert_eq!(*last, "landed", "{settled:?}");
+    assert!(
+        (2..=3).contains(&put_back.len()) && put_back.iter().all(|end| *end == "put_back"),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, id).state, State::Done);
+}
+
+#[test]
 fn a_landing_whose_settle_was_not_written_keeps_its_trees_and_refs_for_the_landing_that_resumes_it()
 {
     let harness = Harness::new();
