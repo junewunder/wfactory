@@ -32,7 +32,7 @@ pub enum Kind {
     Independent,
     SameFile { with: ChangeId, meeting: Meeting },
     Chained { after: Option<ChangeId> },
-    Breaks { with: ChangeId },
+    Breaks { with: ChangeId, repair: Edit },
     Crowd { with: Vec<ChangeId> },
 }
 
@@ -126,6 +126,15 @@ pub struct Change {
 impl Change {
     pub fn apply(&self, tree: &Path) -> Result<(), Error> {
         self.edits.iter().try_for_each(|edit| edit.apply(tree))
+    }
+
+    pub fn repair(&self, tree: &Path) -> Result<(), Error> {
+        match &self.kind {
+            Kind::Breaks { repair, .. } => repair.apply(tree),
+            _ => Err(Error::NoRepair {
+                change: self.id.clone(),
+            }),
+        }
     }
 
     pub fn is_held_by(&self, tree: &Path) -> Result<bool, Error> {

@@ -195,7 +195,7 @@ impl Writer {
         Change {
             id: id.clone(),
             kind: Kind::Independent,
-            edits: vec![page(id, &title, &format!("uses {term}"))],
+            edits: vec![page(id, &title, &uses(term))],
             title,
         }
     }
@@ -207,7 +207,7 @@ impl Writer {
         for (id, step) in ids.iter().zip(1..) {
             let title = format!("Add step {step} of {name}");
             let needs = before.as_ref().map_or_else(
-                || format!("uses {}", COMMON_TERMS[0]),
+                || uses(COMMON_TERMS[0]),
                 |(id, title)| format!("needs {id} {title}"),
             );
             changes.push(Change {
@@ -293,37 +293,54 @@ impl Writer {
         let old = self.names.next();
         let new = self.names.next();
         self.base.insert(terms_file(&old), define(&old) + "\n");
-        let kind = |with: &ChangeId| Kind::Breaks { with: with.clone() };
+        let renames_first = self.random.below(2) == 0;
+        let (renaming, using) = if renames_first {
+            (one, other)
+        } else {
+            (other, one)
+        };
+        let kind = |with: &ChangeId| Kind::Breaks {
+            with: with.clone(),
+            repair: Edit::ReplaceLine {
+                path: page_file(using),
+                old: uses(&old),
+                new: uses(&new),
+            },
+        };
         let use_title = format!("Add a page that uses {old}");
-        let rename = |id: &ChangeId, with: &ChangeId| Change {
-            id: id.clone(),
+        let rename = Change {
+            id: renaming.clone(),
             title: format!("Rename {old} to {new}"),
-            kind: kind(with),
+            kind: kind(using),
             edits: vec![Edit::ReplaceLine {
                 path: terms_file(&old),
                 old: define(&old),
                 new: define(&new),
             }],
         };
-        let uses = |id: &ChangeId, with: &ChangeId| Change {
-            id: id.clone(),
-            title: use_title.clone(),
-            kind: kind(with),
-            edits: vec![page(id, &use_title, &format!("uses {old}"))],
+        let use_old = Change {
+            id: using.clone(),
+            kind: kind(renaming),
+            edits: vec![page(using, &use_title, &uses(&old))],
+            title: use_title,
         };
-        if self.random.below(2) == 0 {
-            [rename(one, other), uses(other, one)]
+        if renames_first {
+            [rename, use_old]
         } else {
-            [uses(one, other), rename(other, one)]
+            [use_old, rename]
         }
     }
 }
 
 fn page(id: &ChangeId, title: &str, line: &str) -> Edit {
     Edit::Write {
-        path: format!("pages/{id}.page"),
+        path: page_file(id),
         text: format!("title {title}\n{line}\n"),
     }
+}
+
+fn page_file(id: &ChangeId) -> String {
+    format!("pages/{id}.page")
 }
 
 fn list_file(name: &str) -> String {
@@ -344,6 +361,10 @@ fn item(page: &str) -> String {
 
 fn define(term: &str) -> String {
     format!("define {term}")
+}
+
+fn uses(term: &str) -> String {
+    format!("uses {term}")
 }
 
 fn setting(key: usize, value: usize) -> String {

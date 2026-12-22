@@ -164,6 +164,10 @@ fn cargo_jobs() -> Vec<Run> {
             "land_thirty",
             "test -p lane --test script_landing -- --ignored --nocapture thirty_changes_to_the_same_three_files",
         ),
+        (
+            "land_pairs",
+            "test -p lane --test script_landing -- --ignored four_breaking_pairs",
+        ),
     ]
     .into_iter()
     .map(|(name, args)| Run {

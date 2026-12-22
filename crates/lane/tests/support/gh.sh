@@ -30,7 +30,22 @@ mergeable_of() {
     fi
 }
 or_empty() { if [ -f "$1" ]; then cat "$1"; else echo '[]'; fi; }
+is_held() {
+    for together in "$S"/held/*; do
+        [ -f "$together" ] || continue
+        grep -qxF "$(branch_of "$1")" "$together" || continue
+        green=0
+        for dir in "$S"/pr/*/; do
+            grep -qxFf "$together" "$dir/branch" || continue
+            if grep -qs '"state":"SUCCESS"' "$S/statuses/$(head_of "$(basename "$dir")")"/*; then green=$((green + 1)); fi
+        done
+        if [ "$green" -lt "$(wc -l < "$together")" ]; then return 0; fi
+        rm "$together"
+    done
+    return 1
+}
 checks_of() {
+    if is_held "$1"; then echo '[]'; return; fi
     if [ -f "$S/pr/$1/checks.$2" ]; then checks=$(cat "$S/pr/$1/checks.$2"); else checks=$(or_empty "$S/checks"); fi
     checks="${checks#[}"
     checks="${checks%]}"
@@ -86,6 +101,7 @@ list_open() {
         [ -d "$dir" ] || continue
         [ "$(cat "$dir/state")" = OPEN ] || continue
         n=$(basename "$dir")
+        if is_held "$n"; then continue; fi
         head=$(head_of "$n")
         out="${out:+$out,}{\"number\":$n,\"url\":\"$(url "$n")\",\"title\":\"$(cat "$dir/title")\",\"state\":\"OPEN\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"headRefName\":\"$(cat "$dir/branch")\",\"headRefOid\":\"$head\",\"mergeable\":\"$(mergeable_of "$n")\",\"statusCheckRollup\":$(checks_of "$n" "$head"),\"reviews\":$(or_empty "$dir/reviews")}"
     done
