@@ -26,12 +26,12 @@ mergeable_of() {
 }
 or_empty() { if [ -f "$1" ]; then cat "$1"; else echo '[]'; fi; }
 checks_of() {
-    if [ -f "$S/pr/$1/checks.$2" ]; then checks=$(<"$S/pr/$1/checks.$2"); else checks=$(or_empty "$S/checks"); fi
+    if [ -f "$S/pr/$1/checks.$2" ]; then checks=$(cat "$S/pr/$1/checks.$2"); else checks=$(or_empty "$S/checks"); fi
     checks="${checks#[}"
     checks="${checks%]}"
     for status in "$S/statuses/$2"/*; do
         [ -f "$status" ] || continue
-        checks="${checks:+$checks,}$(<"$status")"
+        checks="${checks:+$checks,}$(cat "$status")"
     done
     echo "[$checks]"
 }
@@ -39,7 +39,7 @@ notice_pushed_merges() {
     [ -f "$S/notices-pushed-merges" ] || return 0
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
-        [ "$(<"$dir/state")" = OPEN ] || continue
+        [ "$(cat "$dir/state")" = OPEN ] || continue
         head=$(head_of "$(basename "$dir")")
         [ -n "$head" ] || continue
         merge=$(git --git-dir="$O" rev-list --merges --parents refs/heads/main | awk -v head="$head" '$3 == head { print $1 }' | tail -n 1)
@@ -72,10 +72,10 @@ list_open() {
     out=""
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
-        [ "$(<"$dir/state")" = OPEN ] || continue
+        [ "$(cat "$dir/state")" = OPEN ] || continue
         n=$(basename "$dir")
         head=$(head_of "$n")
-        out="${out:+$out,}{\"number\":$n,\"url\":\"$(url "$n")\",\"title\":\"$(<"$dir/title")\",\"state\":\"OPEN\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"headRefName\":\"$(<"$dir/branch")\",\"headRefOid\":\"$head\",\"mergeable\":\"$(mergeable_of "$n")\",\"statusCheckRollup\":$(checks_of "$n" "$head"),\"reviews\":$(or_empty "$dir/reviews")}"
+        out="${out:+$out,}{\"number\":$n,\"url\":\"$(url "$n")\",\"title\":\"$(cat "$dir/title")\",\"state\":\"OPEN\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"headRefName\":\"$(cat "$dir/branch")\",\"headRefOid\":\"$head\",\"mergeable\":\"$(mergeable_of "$n")\",\"statusCheckRollup\":$(checks_of "$n" "$head"),\"reviews\":$(or_empty "$dir/reviews")}"
     done
     echo "[$out]"
 }
@@ -96,8 +96,8 @@ case "$command" in
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
         n=$(basename "$dir")
-        if [ "$(<"$dir/branch")" != "$branch" ]; then continue; fi
-        state=$(<"$dir/state")
+        if [ "$(cat "$dir/branch")" != "$branch" ]; then continue; fi
+        state=$(cat "$dir/state")
         wanted=$(flag --state "$@")
         if [ "${wanted:-open}" = open ] && [ "$state" != OPEN ]; then continue; fi
         if [ "$wanted" = closed ] && [ "$state" = OPEN ]; then continue; fi
@@ -114,7 +114,7 @@ case "$command" in
     }
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
-        if [ "$(<"$dir/branch")" = "$branch" ] && [ "$(<"$dir/state")" = OPEN ]; then
+        if [ "$(cat "$dir/branch")" = "$branch" ] && [ "$(cat "$dir/state")" = OPEN ]; then
             echo "a pull request for branch \"$branch\" already exists" >&2
             exit 1
         fi
@@ -158,7 +158,7 @@ case "$command" in
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
         n=$(basename "$dir")
-        [ "$(<"$dir/state")" = OPEN ] || continue
+        [ "$(cat "$dir/state")" = OPEN ] || continue
         if grep -qx "Closes $repo#$issue" "$dir/body" 2>/dev/null; then
             [ -n "$out" ] && out="$out,"
             out="$out{\"number\":$n,\"url\":\"$(url "$n")\"}"
@@ -174,13 +174,13 @@ case "$command" in
     d="$S/pr/$n"
     [ -d "$d" ] || { echo "no pull request $n" >&2; exit 1; }
     head=$(head_of "$n")
-    if [ -f "$d/stale_head" ]; then head=$(<"$d/stale_head"); rm "$d/stale_head"; fi
-    merged=$(<"$d/merge_commit")
+    if [ -f "$d/stale_head" ]; then head=$(cat "$d/stale_head"); rm "$d/stale_head"; fi
+    merged=$(cat "$d/merge_commit")
     if [ -n "$merged" ]; then merge_json="{\"oid\":\"$merged\"}"; else merge_json=null; fi
     printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s,"headRefName":"%s","createdAt":"%s","isDraft":%s}\n' \
-        "$n" "$(url "$n")" "$(<"$d/state")" "$merge_json" "$head" "$(mergeable_of "$n")" \
+        "$n" "$(url "$n")" "$(cat "$d/state")" "$merge_json" "$head" "$(mergeable_of "$n")" \
         "$(checks_of "$n" "$head")" "$(or_empty "$d/reviews")" "$(or_empty "$d/comments")" \
-        "$(<"$d/branch")" "$(cat "$d/created" 2>/dev/null || now_iso)" "$(draft_of "$n")"
+        "$(cat "$d/branch")" "$(cat "$d/created" 2>/dev/null || now_iso)" "$(draft_of "$n")"
     ;;
 "pr merge")
     n="$1"
@@ -195,10 +195,10 @@ case "$command" in
             *) shift ;;
         esac
     done
-    [ "$(<"$d/state")" = OPEN ] || { echo "pull request $n is not open" >&2; exit 1; }
+    [ "$(cat "$d/state")" = OPEN ] || { echo "pull request $n is not open" >&2; exit 1; }
     [ -f "$d/draft" ] && { echo "Pull request #$n is still a draft" >&2; exit 1; }
     head=$(head_of "$n")
-    if [ -f "$d/stale_head" ]; then head=$(<"$d/stale_head"); fi
+    if [ -f "$d/stale_head" ]; then head=$(cat "$d/stale_head"); fi
     if [ -n "$match" ] && [ "$match" != "$head" ]; then
         echo "the head of pull request $n moved" >&2
         exit 1
@@ -228,7 +228,7 @@ case "$command" in
         message="merge pull request $n"
     fi
     git --git-dir="$O" -c user.name=gh -c user.email=gh@test commit-tree "$tree" "${parents[@]}" -m "$message" > "$d/merge_commit"
-    git --git-dir="$O" update-ref refs/heads/main "$(<"$d/merge_commit")" "$main"
+    git --git-dir="$O" update-ref refs/heads/main "$(cat "$d/merge_commit")" "$main"
     echo MERGED > "$d/state"
     ;;
 "pr close")
@@ -262,7 +262,7 @@ case "$command" in
     ;;
 "api repos/{owner}/{repo}/pulls/"*)
     n=$(number_of "$command")
-    case "$(<"$S/pr/$n/state")" in
+    case "$(cat "$S/pr/$n/state")" in
         OPEN) echo '{"state":"open","merged":false}' ;;
         CLOSED) echo '{"state":"closed","merged":false}' ;;
         MERGED) echo '{"state":"closed","merged":true}' ;;
