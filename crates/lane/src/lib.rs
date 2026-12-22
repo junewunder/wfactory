@@ -151,7 +151,8 @@ pub use crate::observe::OBSERVE_STEP;
 pub use crate::owner::OwnerScope;
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
 pub use crate::preview::{
-    Fate, LANDING_PREVIEW_PANICKED, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview,
+    Fate, LANDING_PREVIEW_PANICKED, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, PutBack,
+    preview,
 };
 pub use crate::pull_request::{
     AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,

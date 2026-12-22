@@ -814,14 +814,12 @@ impl<'store> Tracker<'store> {
             change.commit()?;
             return Ok(stopped);
         }
-        let put_backs = load_candidate(change.sql(), candidate)?
-            .put_backs
-            .saturating_add(1);
+        let landing = load_candidate(change.sql(), candidate)?;
         change.sql().execute(
             "UPDATE candidate SET put_backs = ?1 WHERE id = ?2",
-            params![put_backs, candidate.0],
+            params![landing.put_backs_with_one_more(), candidate.0],
         )?;
-        let event = if put_backs >= max_put_backs {
+        let event = if landing.sticks_at_one_more_put_back(max_put_backs) {
             change.sql().execute(
                 "UPDATE candidate SET refusal = ?1 WHERE id = ?2",
                 params![why.to_string(), candidate.0],

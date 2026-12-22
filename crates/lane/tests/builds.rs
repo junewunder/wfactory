@@ -729,6 +729,109 @@ fn a_preview_on_the_build_that_began_a_landing_says_it_diverges_as_the_lander_th
     assert_eq!(put_backs, 1, "a landing that diverges is put back, counted");
 }
 
+fn leave_one_put_back(harness: &Harness) {
+    harness
+        .sql()
+        .execute(
+            "UPDATE candidate SET put_backs = ?1",
+            [tracker::DEFAULT_MAX_PUT_BACKS - 1],
+        )
+        .unwrap();
+}
+
+fn opens_the_cache_then_lands(
+    desk: &mut lane::Desk<'_, '_>,
+    entries: &[lane::Entry],
+) -> Vec<lane::Landing> {
+    entries
+        .iter()
+        .map(|entry| {
+            desk.land(entry, |cx| {
+                let _cache = cx.cache()?;
+                cx.workspace_to_land()?;
+                Ok(Err(lane::Refusal::Conflict {
+                    onto: String::from("a step that should have diverged"),
+                }))
+            })
+        })
+        .collect()
+}
+
+fn gets_stuck_on_the_build_that_began_it(harness: &Harness, claim: &Claim, lander: lane::Lander) {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let of = lane::LanderOf::Branch;
+    let settled = lane::land_queue(&mut setup, lander, &of, Mode::Once).unwrap();
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Diverged { .. })),
+        "{settled:?}"
+    );
+    drop(setup);
+    assert_eq!(harness.unit(claim).state, State::Stuck);
+}
+
+#[test]
+fn a_landing_that_diverges_at_its_last_put_back_holds_up_a_move_and_then_gets_stuck() {
+    let harness = Harness::new();
+    let claim = hand_off_then_crash_while_landing(&harness);
+    ask_otherwise_at_the_landing_workspace(&harness, &claim);
+    leave_one_put_back(&harness);
+    let elsewhere = preview_of_the_landing(&harness, next_build(), lane::serial);
+    assert_eq!(elsewhere.put_back, Some(lane::PutBack::Uncounted));
+    assert!(!elsewhere.holds_up_a_move());
+    let preview = preview_of_the_landing(&harness, first_build(), lane::serial);
+    assert!(preview.fate.diverges(), "{preview:?}");
+    assert!(!preview.session_begun);
+    assert_eq!(preview.put_back, Some(lane::PutBack::GetsStuck));
+    assert!(preview.holds_up_a_move());
+    gets_stuck_on_the_build_that_began_it(&harness, &claim, lane::serial);
+}
+
+#[test]
+fn a_landing_that_cannot_be_told_holds_up_a_move_when_its_put_back_would_be_counted_as_the_last() {
+    let harness = Harness::new();
+    let claim = hand_off_then_crash_while_landing(&harness);
+    ask_otherwise_at_the_landing_workspace(&harness, &claim);
+    let seen_on = |build| {
+        let preview = preview_of_the_landing(&harness, build, opens_the_cache_then_lands);
+        assert!(
+            matches!(preview.fate, lane::Fate::CannotTell { .. }),
+            "{preview:?}"
+        );
+        (preview.put_back, preview.holds_up_a_move())
+    };
+    assert_eq!(
+        seen_on(first_build()),
+        (Some(lane::PutBack::Counted), false)
+    );
+    leave_one_put_back(&harness);
+    assert_eq!(
+        seen_on(next_build()),
+        (Some(lane::PutBack::Uncounted), false)
+    );
+    assert_eq!(
+        seen_on(first_build()),
+        (Some(lane::PutBack::GetsStuck), true)
+    );
+    gets_stuck_on_the_build_that_began_it(&harness, &claim, opens_the_cache_then_lands);
+}
+
+#[test]
+fn a_recalled_landing_that_diverges_parks_and_holds_up_no_move_even_at_its_last_put_back() {
+    let harness = Harness::new();
+    let claim = hand_off_then_crash_while_landing(&harness);
+    ask_otherwise_at_the_landing_workspace(&harness, &claim);
+    leave_one_put_back(&harness);
+    harness
+        .sql()
+        .execute("UPDATE unit SET state = 'recalling'", [])
+        .unwrap();
+    let preview = preview_of_the_landing(&harness, first_build(), lane::serial);
+    assert!(preview.fate.diverges(), "{preview:?}");
+    assert_eq!(preview.put_back, None);
+    assert!(!preview.holds_up_a_move());
+}
+
 #[test]
 fn a_landing_put_back_after_its_lander_began_a_session_holds_up_a_move() {
     a_landing_put_back_after_it_began_holds_up_a_move("session");

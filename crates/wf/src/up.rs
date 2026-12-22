@@ -6,7 +6,7 @@ use anyhow::Context;
 use jiff::civil::{DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use lane::{Fate, Keeper, Kept, Preview};
+use lane::{Fate, Keeper, Kept, Preview, PutBack};
 use machines::unit::State;
 use os::{Installed, JobName, Lingering, Os, Service};
 use serde::Serialize;
@@ -553,7 +553,7 @@ pub fn hand_back_refused(held_up: usize, waited: bool) -> String {
         n => format!("{n} units in flight"),
     };
     format!(
-        "{moved}: on this wf build with these settings {units} would be handed back and start over, or diverge and go stuck, losing the work of its session or review, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to go on anyway, or {wait}"
+        "{moved}: on this wf build with these settings {units} would be handed back and start over, losing the work of its session or review, or diverge and go stuck, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to go on anyway, or {wait}"
     )
 }
 
@@ -671,19 +671,30 @@ fn landing_fate(unit: &Preview) -> Option<String> {
             "and lands again from the start: its landing checks run again and no session's or review's work is lost"
         }
     };
-    let counted = |words: &'static str| if recalled { "" } else { words };
-    let uncounted = counted("uncounted, ");
+    let put_back = match unit.put_back {
+        None => String::from(costs),
+        Some(PutBack::Uncounted) => format!("uncounted, {costs}"),
+        Some(PutBack::Counted) => format!("counted as a put-back, {costs}"),
+        Some(PutBack::GetsStuck) => String::from(
+            "counted as the last put-back it may have, and goes stuck instead of landing again",
+        ),
+    };
     match &unit.fate {
         Fate::HandedBack { step, why } => Some(format!(
-            "its landing ends at step {step}, {uncounted}{costs}: {why}"
+            "its landing ends at step {step}, {put_back}: {why}"
         )),
         Fate::Diverges { step, why } => Some(format!(
-            "its landing diverges at step {step}, {}{costs}: {why}",
-            counted("counted as a put-back, ")
+            "its landing diverges at step {step}, {put_back}: {why}"
         )),
-        Fate::CannotTell { step, step_kind } => Some(format!(
-            "cannot be told: its lander does {step_kind} before step {step}, which the journal holds, and a preview does not. If its landing ends there, it goes back {uncounted}{costs}"
-        )),
+        Fate::CannotTell { step, step_kind } => {
+            let ends = match unit.put_back {
+                Some(PutBack::Counted | PutBack::GetsStuck) => "diverges there or later",
+                Some(PutBack::Uncounted) | None => "ends there",
+            };
+            Some(format!(
+                "cannot be told: its lander does {step_kind} before step {step}, which the journal holds, and a preview does not. If its landing {ends}, it ends {put_back}"
+            ))
+        }
         Fate::Stops { why } => Some(format!("stops when its lander replays: {why}")),
         Fate::CarriesOn { step: None, .. } => Some(String::from(
             "carries on: its lander has no step left to run",
@@ -955,7 +966,7 @@ mod tests {
     use os::{Call, Installed, Scripted};
     use tracker::{RunId, Runs, Up};
 
-    use lane::{Fate, Preview};
+    use lane::{Fate, Preview, PutBack};
     use machines::unit::State;
 
     use super::{
@@ -1041,6 +1052,7 @@ mod tests {
             session_since: Some(jiff::Timestamp::from_second(1_800_000_000).unwrap()),
             session_begun: true,
             waits_on_owner: false,
+            put_back: None,
             fate,
         }
     }
@@ -1085,11 +1097,12 @@ mod tests {
     }
 
     #[test]
-    fn up_says_what_a_landing_put_back_costs_and_is_held_up_only_by_one_that_began_a_session_or_review()
+    fn up_says_what_a_landing_put_back_costs_and_is_held_up_only_by_one_that_loses_work_or_gets_stuck()
      {
-        let landing = |state, session_begun, fate| Preview {
+        let landing = |state, session_begun, put_back, fate| Preview {
             state,
             session_begun,
+            put_back,
             session_since: None,
             holder: None,
             ..in_flight(fate)
@@ -1102,29 +1115,42 @@ mod tests {
             step: 7,
             why: String::from("the check's command changed"),
         };
+        let cannot_tell = || Fate::CannotTell {
+            step: 7,
+            step_kind: String::from("cache"),
+        };
+        let uncounted = Some(PutBack::Uncounted);
+        let counted = Some(PutBack::Counted);
+        let gets_stuck = Some(PutBack::GetsStuck);
         let flight = InFlight {
             run: None,
             settings: Vec::new(),
             units: vec![
-                landing(State::Landing, false, back()),
-                landing(State::Recalling, true, back()),
+                landing(State::Landing, false, uncounted, back()),
+                landing(State::Recalling, true, None, back()),
                 landing(
                     State::Landing,
                     false,
+                    None,
                     Fate::CarriesOn {
                         step: Some(8),
                         step_kind: Some(String::from("check")),
                         begun: true,
                     },
                 ),
-                landing(State::Landing, true, back()),
-                landing(State::Landing, false, diverges()),
-                landing(State::Landing, true, diverges()),
+                landing(State::Landing, true, uncounted, back()),
+                landing(State::Landing, false, counted, diverges()),
+                landing(State::Landing, true, counted, diverges()),
+                landing(State::Landing, false, gets_stuck, diverges()),
+                landing(State::Landing, false, uncounted, cannot_tell()),
+                landing(State::Landing, false, counted, cannot_tell()),
+                landing(State::Landing, false, gets_stuck, cannot_tell()),
+                landing(State::Recalling, true, None, cannot_tell()),
             ],
         };
         assert_eq!(
             (flight.hands_back(), flight.diverges(), flight.holds_up()),
-            (1, 1, 2)
+            (1, 2, 4)
         );
         let text = flight
             .line(
@@ -1143,6 +1169,11 @@ mod tests {
                 r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing ends at step 7, uncounted, and lands again from the start, losing the work of the session or review its landing began: the check's command changed"#,
                 r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing diverges at step 7, counted as a put-back, and lands again from the start: its landing checks run again and no session's or review's work is lost: the check's command changed"#,
                 r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing diverges at step 7, counted as a put-back, and lands again from the start, losing the work of the session or review its landing began: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing diverges at step 7, counted as the last put-back it may have, and goes stuck instead of landing again: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): cannot be told: its lander does cache before step 7, which the journal holds, and a preview does not. If its landing ends there, it ends uncounted, and lands again from the start: its landing checks run again and no session's or review's work is lost"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): cannot be told: its lander does cache before step 7, which the journal holds, and a preview does not. If its landing diverges there or later, it ends counted as a put-back, and lands again from the start: its landing checks run again and no session's or review's work is lost"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): cannot be told: its lander does cache before step 7, which the journal holds, and a preview does not. If its landing diverges there or later, it ends counted as the last put-back it may have, and goes stuck instead of landing again"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, recalling): cannot be told: its lander does cache before step 7, which the journal holds, and a preview does not. If its landing ends there, it ends and parks, since it was recalled"#,
             ],
             "{text}"
         );

@@ -9,8 +9,9 @@ use os::{
 };
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
-use tracker::{Claim, LanderTakes, Taken, Tracker, Unit, UnitId};
+use tracker::{Candidate, Claim, LanderTakes, Taken, Tracker, Unit, UnitId};
 
+use crate::lander::unserved_in_landing;
 use crate::review::REVIEW_STEP;
 use crate::session::SESSION_STEP;
 use crate::{Cx, Desk, Entry, Error, Lander, LanderOf, Programs, Setup, Stop, held_by_a_session};
@@ -96,6 +97,14 @@ impl Fate {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PutBack {
+    Uncounted,
+    Counted,
+    GetsStuck,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Preview {
     pub unit: UnitId,
@@ -108,6 +117,7 @@ pub struct Preview {
     pub session_since: Option<Timestamp>,
     pub session_begun: bool,
     pub waits_on_owner: bool,
+    pub put_back: Option<PutBack>,
     #[serde(flatten)]
     pub fate: Fate,
 }
@@ -116,7 +126,7 @@ impl Preview {
     pub fn holds_up_a_move(&self) -> bool {
         self.fate.holds_up_a_move()
             && match self.state {
-                State::Landing => self.session_begun,
+                State::Landing => self.session_begun || self.put_back == Some(PutBack::GetsStuck),
                 State::Recalling => false,
                 _ => true,
             }
@@ -183,7 +193,7 @@ fn preview_one(setup: &mut Setup<'_>, programs: &Programs, unit: Unit) -> Result
             })
         }
     };
-    previewed(setup, claim, 0, fate)
+    previewed(setup, claim, 0, None, fate)
 }
 
 fn preview_landing(setup: &mut Setup<'_>, lander: Lander, taken: Taken) -> Result<Preview, Error> {
@@ -198,6 +208,7 @@ fn preview_landing(setup: &mut Setup<'_>, lander: Lander, taken: Taken) -> Resul
         unit: taken.unit.clone(),
         attempt: taken.candidate.attempt,
     };
+    let candidate = taken.candidate.clone();
     let steps_from = taken.candidate.steps_from.unwrap_or_default();
     let entry = Entry::of(taken, setup.scopes.as_ref()).and_then(|entry| {
         let of = LanderOf::chosen(setup.scopes.as_ref(), entry.scope.as_deref())?;
@@ -222,13 +233,60 @@ fn preview_landing(setup: &mut Setup<'_>, lander: Lander, taken: Taken) -> Resul
             }
         }
     };
-    previewed(setup, claim, steps_from, fate)
+    let put_back = put_back_of(setup, &claim, &candidate, &fate)?;
+    previewed(setup, claim, steps_from, put_back, fate)
+}
+
+fn put_back_of(
+    setup: &Setup<'_>,
+    claim: &Claim,
+    candidate: &Candidate,
+    fate: &Fate,
+) -> Result<Option<PutBack>, Error> {
+    if claim.unit.state != State::Landing {
+        return Ok(None);
+    }
+    let diverges = match fate {
+        Fate::HandedBack { .. } => false,
+        Fate::Diverges { .. } => true,
+        Fate::CannotTell { step, .. } => this_build_began_a_step_from(setup, claim, *step)?,
+        Fate::CarriesOn { .. } | Fate::KeepsItsSession { .. } | Fate::Stops { .. } => {
+            return Ok(None);
+        }
+    };
+    let unserved = unserved_in_landing(
+        setup.store.sql()?,
+        claim.unit.id,
+        claim.attempt,
+        candidate.id,
+    );
+    Ok(Some(if !diverges || unserved.is_some() {
+        PutBack::Uncounted
+    } else if candidate.sticks_at_one_more_put_back(setup.settings.max_put_backs) {
+        PutBack::GetsStuck
+    } else {
+        PutBack::Counted
+    }))
+}
+
+fn this_build_began_a_step_from(
+    setup: &Setup<'_>,
+    claim: &Claim,
+    step: u32,
+) -> Result<bool, Error> {
+    let build = setup.settings.build.build()?;
+    Ok(setup.store.sql()?.query_row(
+        "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq >= ?3 AND build = ?4)",
+        params![claim.unit.id.0, claim.attempt, step, build.hex()],
+        |row| row.get(0),
+    )?)
 }
 
 fn previewed(
     setup: &mut Setup<'_>,
     claim: Claim,
     steps_from: u32,
+    put_back: Option<PutBack>,
     fate: Fate,
 ) -> Result<Preview, Error> {
     let session_since = session_since(setup, &claim)?;
@@ -254,6 +312,7 @@ fn previewed(
         session_since,
         session_begun,
         waits_on_owner,
+        put_back,
         fate,
     })
 }

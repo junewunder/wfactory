@@ -585,7 +585,7 @@ fn settle_after_stopping(
     settled
 }
 
-fn unserved_in_landing(
+pub(crate) fn unserved_in_landing(
     conn: &rusqlite::Connection,
     unit: UnitId,
     attempt: u32,
