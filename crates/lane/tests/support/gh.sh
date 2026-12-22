@@ -9,6 +9,11 @@ fi
 exec 9>>"$S/lock"
 flock 9
 echo "$*" >> "$S/calls"
+if [ "$1" = api ] && [ "$2" = --silent ]; then
+    shift 2
+    if [ "$1" = -X ]; then shift 2; fi
+    set -- api "$@"
+fi
 command="$1 $2"
 shift 2
 
@@ -281,7 +286,7 @@ case "$command" in
     value_of body "$@" > "$S/comments/$comment"
     echo "$(url "$(number_of "$n")")#issuecomment-$comment"
     ;;
-"api repos/{owner}/{repo}/statuses/"*)
+"api repos/"*/*/statuses/*)
     at="$S/statuses/$(number_of "$command")"
     context=$(value_of context "$@")
     mkdir -p "$at"
