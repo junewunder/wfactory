@@ -18,6 +18,7 @@ use tracker::{Question, QuestionOption, Resolution, Tracker, Unit, UnitId};
 
 use crate::output::Render;
 use crate::owner_take::{Taking, owners_submit_tool, take_tool};
+use crate::tool_answer::Answer;
 
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const GITHUB_READ_RULE: &str = "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
@@ -214,27 +215,6 @@ struct PastAnswersArgs {
 }
 
 pub const PAST_ANSWERS_SHOWN: usize = 10;
-
-pub(crate) struct Answer {
-    text: String,
-    refused: bool,
-}
-
-impl Answer {
-    pub(crate) fn ok(text: String) -> Answer {
-        Answer {
-            text,
-            refused: false,
-        }
-    }
-
-    pub(crate) fn refused(text: String) -> Answer {
-        Answer {
-            text,
-            refused: true,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
@@ -812,7 +792,8 @@ impl Server<'_> {
             START_JOB_TOOL => self.start_job(arguments),
             JOB_TOOL => self.job(arguments),
             _ => self.factory_tool(&name, &arguments),
-        };
+        }
+        .within_limit();
         match &self.session {
             Served::Lane(scope) => tracing::info!(
                 name: "tool.called",
@@ -821,6 +802,8 @@ impl Server<'_> {
                 effect = scope.effect,
                 tool = name,
                 refused = answer.refused,
+                bytes = answer.text.len(),
+                left_out_bytes = answer.left_out_bytes,
                 "tool.called"
             ),
             Served::Owner(owner) => tracing::info!(
@@ -828,6 +811,8 @@ impl Server<'_> {
                 owner_session = owner.scope.server,
                 tool = name,
                 refused = answer.refused,
+                bytes = answer.text.len(),
+                left_out_bytes = answer.left_out_bytes,
                 "tool.called"
             ),
         }
@@ -1203,6 +1188,7 @@ impl Server<'_> {
             Served::Owner(owner) => &owner.scope.checkout,
         };
         match lane::github_read(&self.gh, dir, args.kind, args.number) {
+            Ok(log) if args.kind == GithubRead::Job => Answer::log(log),
             Ok(text) => Answer::ok(text),
             Err(error) => Answer::refused(error.to_string()),
         }
@@ -1310,20 +1296,20 @@ impl Server<'_> {
             Ok(scope) => scope,
             Err(text) => return Answer::refused(format!("read_inputs {text}")),
         };
-        let mut text = String::new();
+        let mut answer = Answer::ok(String::new());
         for gathered in &scope.ask.read_first {
             let relative = gathered.relative_path();
             let path = scope.workspace.join(&relative);
             match std::fs::read_to_string(&path) {
                 Ok(content) => {
-                    text.push_str(&format!("# {}\n\n{content}\n", relative.display()));
+                    answer.push_input(&relative.display().to_string(), &content, path);
                 }
                 Err(error) => {
                     return Answer::refused(format!("cannot read {}: {error}", path.display()));
                 }
             }
         }
-        Answer::ok(text)
+        answer
     }
 
     fn factory_tool(&mut self, name: &str, arguments: &Value) -> Answer {

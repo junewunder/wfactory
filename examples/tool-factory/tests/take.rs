@@ -333,6 +333,7 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
             "job",
             "count_lines",
             "count_words",
+            "show_file",
             "github_read"
         ]
     );
