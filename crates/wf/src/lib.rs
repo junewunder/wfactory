@@ -32,7 +32,8 @@ use crate::cli::{Cli, Global};
 use crate::output::Output;
 
 pub use crate::checks::ChecksAt;
-pub use crate::commands::PLAIN_WF_RUNS_NO_PROBES;
+pub use crate::cli::parse_report_window;
+pub use crate::commands::{PLAIN_WF_RUNS_NO_PROBES, table};
 pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope};

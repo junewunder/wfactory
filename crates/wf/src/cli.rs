@@ -1084,7 +1084,7 @@ pub fn parse_room_poll(text: &str) -> Result<SignedDuration, String> {
     Ok(poll)
 }
 
-fn parse_report_window(text: &str) -> Result<SignedDuration, String> {
+pub fn parse_report_window(text: &str) -> Result<SignedDuration, String> {
     if let Some(days) = text.strip_suffix('d')
         && let Ok(days) = days.parse::<u32>()
         && days > 0
