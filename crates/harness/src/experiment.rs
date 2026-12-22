@@ -1,6 +1,7 @@
 mod list;
 mod new;
 mod show;
+mod start;
 
 use experiments::{Record, Records};
 use wf::anyhow::Result;
@@ -14,6 +15,7 @@ enum Experiment {
     New(new::New),
     List(list::List),
     Show(show::Show),
+    Start(start::Start),
 }
 
 pub fn register(factory: Factory) -> Factory {
@@ -34,6 +36,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         Experiment::New(new) => new.run(hand),
         Experiment::List(list) => list.run(hand),
         Experiment::Show(show) => show.run(hand),
+        Experiment::Start(start) => start.run(hand),
     }
 }
 

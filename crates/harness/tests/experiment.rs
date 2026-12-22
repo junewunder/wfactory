@@ -186,3 +186,125 @@ fn a_record_with_an_unknown_key_is_refused_by_show_and_list_naming_the_file_and_
         }
     }
 }
+
+const START: [&str; 11] = [
+    "experiment",
+    "start",
+    "E-001",
+    "--baseline",
+    "no reminder",
+    "--change",
+    "one reminding sentence",
+    "--session-budget",
+    "12",
+    "--stop-rule",
+    "stop after two failures",
+];
+
+impl Checkout {
+    fn transitions(&self) -> Vec<String> {
+        self.json(&self.main, &["log", "--name", "transition"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| {
+                ["machine", "id", "from", "event", "to"]
+                    .map(|field| event["fields"][field].as_str().unwrap().to_owned())
+                    .join(" ")
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn a_start_with_fields_missing_names_each_flag_at_once_and_leaves_the_file_as_it_was() {
+    let checkout = Checkout::new();
+    checkout.says(&checkout.main, &NEW);
+    let path = checkout.main.join("experiments/E-001.toml");
+    let before = std::fs::read(&path).unwrap();
+    let refuses = |args: &[&str], named: &[&str]| {
+        let refused = checkout.refuses(args);
+        for flag in [
+            "--baseline",
+            "--change",
+            "--session-budget",
+            "--stop-rule",
+            "--case",
+            "--baseline-arm",
+            "--changed-arm",
+            "--repeats",
+        ] {
+            assert_eq!(
+                refused.contains(&format!("{flag} (")),
+                named.contains(&flag),
+                "{flag}: {refused}"
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    };
+    refuses(
+        &START[..3],
+        &["--baseline", "--change", "--session-budget", "--stop-rule"],
+    );
+    refuses(&START[..7], &["--session-budget", "--stop-rule"]);
+    refuses(
+        &[&START[..7], &["--session-budget", "0"]].concat(),
+        &["--session-budget", "--stop-rule"],
+    );
+    refuses(
+        &[&START[..], &["--changed-arm", "reminded"]].concat(),
+        &["--baseline-arm", "--repeats"],
+    );
+    assert_eq!(checkout.transitions(), Vec::<String>::new());
+}
+
+#[test]
+fn a_complete_start_is_logged_once_and_a_running_or_closed_record_is_not_started() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    let path = at.join("experiments/E-001.toml");
+    let open = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{open}stop_rule = \"the file's own\"\n")).unwrap();
+    let args = [
+        &START[..9],
+        &["--case", "first", "--case", "second"],
+        &["--baseline-arm", "plain", "--changed-arm", "reminded"],
+        &["--repeats", "3"],
+    ]
+    .concat();
+    assert_eq!(
+        checkout.says(at, &args),
+        "Made-up reminder (E-001)  running  goal #12\n"
+    );
+    let shown = checkout.json(at, &["experiment", "show", "E-001"]);
+    for (key, value) in [
+        ("status", serde_json::json!("running")),
+        ("baseline", serde_json::json!("no reminder")),
+        ("change", serde_json::json!("one reminding sentence")),
+        ("session_budget", serde_json::json!(12)),
+        ("stop_rule", serde_json::json!("the file's own")),
+        ("cases", serde_json::json!(["first", "second"])),
+    ] {
+        assert_eq!(shown[key], value, "{key}");
+    }
+    assert_eq!(shown["arms"]["baseline"], "plain");
+    assert_eq!(shown["arms"]["changed"], "reminded");
+    assert_eq!(shown["arms"]["repeats"], 3);
+
+    let running = std::fs::read_to_string(&path).unwrap();
+    let closed = running.replace("\"running\"", "\"closed\"");
+    for (state, text) in [("running", running), ("closed", closed)] {
+        std::fs::write(&path, &text).unwrap();
+        for args in [&START[..3], &START[..]] {
+            let refused = checkout.refuses(args);
+            let says = format!("E-001: experiment: cannot start while {state}");
+            assert!(refused.contains(&says), "{refused}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+    assert_eq!(
+        checkout.transitions(),
+        ["experiment E-001 open start running"]
+    );
+}
