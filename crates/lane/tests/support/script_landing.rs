@@ -5,14 +5,16 @@ use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    BaseMoved, Between, Clock, Cx, MergeMethod, Merges, Mode, Outcome, Programs, PullRequest, Stop,
+    BASE_SYNC_STEP, BaseMoved, Between, Clock, Cx, MergeMethod, Merges, Mode, Outcome,
+    PULL_REQUEST_PUSH_STEP, PULL_REQUEST_SYNC_STEP, Program, Programs, PullRequest, Stop,
     Submitted, VirtualClock,
 };
 use machines::unit::State;
 use os::{JobSpec, Observed};
+use serde_json::Value;
 use store::Store;
 use synthetic::{CHECK, Change, ChangeId, Edit, Kind, Meeting, Repository, Script};
-use tracker::{Tracker, Unit, UnitId};
+use tracker::{Cause, Tracker, Unit, UnitId};
 
 use crate::support::fake_gh::FakeGh;
 use crate::support::{self, Harness, SessionPlan, exited, git};
@@ -21,6 +23,11 @@ const KIND: &str = "change";
 const POLL: SignedDuration = SignedDuration::from_millis(5);
 const LONGEST_SLEEP: SignedDuration = SignedDuration::from_mins(15);
 const MORE_RECHECKS_THAN_ANY_SCRIPT_HAS_CHANGES: u32 = 1000;
+pub const LANDS_HOWEVER_OFTEN_THE_BASE_MOVES: Program =
+    lands::<MORE_RECHECKS_THAN_ANY_SCRIPT_HAS_CHANGES, { lane::CONFLICT_ROUNDS }>;
+pub const LANDS_WITHIN_BOUNDS: Program =
+    lands::<{ lane::CONFLICT_ROUNDS }, { lane::CONFLICT_ROUNDS }>;
+pub const STOPS_AT_THE_FIRST_CONFLICT: Program = lands::<{ lane::CONFLICT_ROUNDS }, 0>;
 const PASSED: &str =
     r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"}]"#;
 
@@ -53,6 +60,13 @@ pub struct Ended {
     pub state: State,
     pub attempt: u32,
     pub note: String,
+    pub cause: Option<Cause>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rounds {
+    pub conflicts: usize,
+    pub rechecks: usize,
 }
 
 pub struct Landing {
@@ -71,6 +85,10 @@ pub fn works_its_change(script: &Script, change: &Change, tree: &Path) -> Sessio
             with,
             meeting: Meeting::Conflicts,
         } => script.settle(tree, &change.id, with),
+        Kind::Crowd { .. } => {
+            keeps_side_of_conflicts("--theirs", tree);
+            change.apply(tree)
+        }
         kind => {
             let why = format!("the script settles no conflict of {}: {kind:?}", change.id);
             return SessionPlan::says(Submitted::Cant, &why);
@@ -79,6 +97,21 @@ pub fn works_its_change(script: &Script, change: &Change, tree: &Path) -> Sessio
     match worked {
         Ok(()) => SessionPlan::says(Submitted::Done, &change.title),
         Err(error) => SessionPlan::says(Submitted::Cant, &error.to_string()),
+    }
+}
+
+pub fn keeps_only_its_own_side(_: &Script, change: &Change, tree: &Path) -> SessionPlan {
+    if merge_under_way(tree) {
+        keeps_side_of_conflicts("--ours", tree);
+    } else {
+        change.apply(tree).unwrap();
+    }
+    SessionPlan::says(Submitted::Done, &change.title)
+}
+
+fn keeps_side_of_conflicts(side: &str, tree: &Path) {
+    for path in git(tree, &["diff", "--name-only", "--diff-filter=U"]).lines() {
+        git(tree, &["checkout", side, "--", path]);
     }
 }
 
@@ -92,7 +125,10 @@ fn merge_under_way(tree: &Path) -> bool {
         .success()
 }
 
-fn lands(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+fn lands<const RECHECKS: u32, const CONFLICT_ROUNDS: u32>(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+) -> Result<Outcome, Stop> {
     let gate = vec![support::check("check", &CHECK.join(" "))];
     match support::fix_and_gate_with(cx, unit, &gate)? {
         Ok((workspace, checked)) => cx.land_by_pull_request(
@@ -108,10 +144,8 @@ fn lands(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 gate,
                 after_review: Vec::new(),
                 rounds: 3,
-                base_moved: BaseMoved::Rechecks {
-                    times: MORE_RECHECKS_THAN_ANY_SCRIPT_HAS_CHANGES,
-                },
-                conflict_rounds: lane::CONFLICT_ROUNDS,
+                base_moved: BaseMoved::Rechecks { times: RECHECKS },
+                conflict_rounds: CONFLICT_ROUNDS,
                 resolvers: Vec::new(),
             },
         ),
@@ -134,6 +168,15 @@ pub fn land(script: Script, lanes: usize) -> Landing {
 }
 
 pub fn land_with(
+    script: Script,
+    lanes: usize,
+    session: impl Fn(&Script, &Change, &Path) -> SessionPlan + Send + Sync + 'static,
+) -> Landing {
+    land_as(LANDS_HOWEVER_OFTEN_THE_BASE_MOVES, script, lanes, session)
+}
+
+pub fn land_as(
+    program: Program,
     script: Script,
     lanes: usize,
     session: impl Fn(&Script, &Change, &Path) -> SessionPlan + Send + Sync + 'static,
@@ -170,11 +213,14 @@ pub fn land_with(
     std::thread::scope(|scope| {
         for lane in 1..=lanes {
             let (harness, gh, clock) = (&harness, &gh, &clock);
-            scope.spawn(move || works_until_empty(harness, gh, clock, &format!("lane-{lane}")));
+            scope.spawn(move || {
+                works_until_empty(program, harness, gh, clock, &format!("lane-{lane}"));
+            });
         }
     });
 
     let mut store = harness.store();
+    let stuck = tracker::stuck_units(store.sql().unwrap()).unwrap();
     let ended = units
         .into_iter()
         .map(|(id, change)| {
@@ -184,6 +230,10 @@ pub fn land_with(
                 state: unit.state,
                 attempt: unit.attempt,
                 note: history.last().unwrap().note.clone(),
+                cause: stuck
+                    .iter()
+                    .find(|stuck| stuck.unit == id)
+                    .map(|stuck| stuck.cause.clone()),
             };
             (change, ended)
         })
@@ -199,7 +249,13 @@ pub fn land_with(
     }
 }
 
-fn works_until_empty(harness: &Harness, gh: &FakeGh, clock: &SharedByLanes, holder: &str) {
+fn works_until_empty(
+    program: Program,
+    harness: &Harness,
+    gh: &FakeGh,
+    clock: &SharedByLanes,
+    holder: &str,
+) {
     let probes = lane::pull_request_probes(&gh.shared(), &lane::Repo::new(&harness.root), POLL);
     let run_probes =
         |store: &mut Store| -> Between { support::ask_probes(store, &probes, &|| clock.now()) };
@@ -212,10 +268,18 @@ fn works_until_empty(harness: &Harness, gh: &FakeGh, clock: &SharedByLanes, hold
     setup.between_polls = Some(&run_probes);
     lane::work(
         &mut setup,
-        &Programs::new().with(KIND, lands),
+        &Programs::new().with(KIND, program),
         Mode::UntilEmpty,
     )
     .unwrap();
+}
+
+fn says_why(cause: &Cause, note: &str) -> bool {
+    match cause {
+        Cause::ConflictRounds => note.contains("still conflicts with"),
+        Cause::BaseKeptMoving => note.contains("moved again before"),
+        _ => false,
+    }
 }
 
 type ChangedLines = BTreeMap<String, Vec<String>>;
@@ -312,6 +376,142 @@ impl Landing {
         let mut landed = self.commits_on_the_default_branch().split_off(1);
         landed.sort_unstable();
         assert_eq!(landed, merged, "one merge on the default branch per change");
+    }
+
+    pub fn in_state(&self, state: State) -> Vec<&Change> {
+        self.script
+            .changes()
+            .iter()
+            .filter(|change| self.ended[&change.id].state == state)
+            .collect()
+    }
+
+    pub fn rounds_of(&self, change: &ChangeId) -> Rounds {
+        let steps: Vec<(String, Value, Value)> = self
+            .harness
+            .sql()
+            .prepare("SELECT kind, input, result FROM effect WHERE unit = ?1 ORDER BY attempt, seq")
+            .unwrap()
+            .query_map([self.ended[change].unit.0], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .map(|row| {
+                let (kind, input, result): (String, String, Option<String>) = row.unwrap();
+                let read = |text: &str| serde_json::from_str(text).unwrap();
+                (
+                    kind,
+                    read(&input),
+                    result.as_deref().map_or(Value::Null, read),
+                )
+            })
+            .collect();
+        let conflicts = steps
+            .iter()
+            .filter(|(kind, input, _)| {
+                kind == PULL_REQUEST_SYNC_STEP && input["merge_base_branch"] == true
+            })
+            .count();
+        let rechecks = steps
+            .windows(2)
+            .filter(|pair| {
+                let [(kind, _, synced), (next, pushed, _)] = pair else {
+                    return false;
+                };
+                kind == BASE_SYNC_STEP
+                    && next == PULL_REQUEST_PUSH_STEP
+                    && pushed["head"] == synced["head"]
+            })
+            .count();
+        Rounds {
+            conflicts,
+            rechecks,
+        }
+    }
+
+    pub fn told_by_change(&self) -> String {
+        self.script
+            .changes()
+            .iter()
+            .map(|change| {
+                let ended = &self.ended[&change.id];
+                let Rounds {
+                    conflicts,
+                    rechecks,
+                } = self.rounds_of(&change.id);
+                let why = if ended.state == State::Done {
+                    String::new()
+                } else {
+                    format!(" because {}", ended.note)
+                };
+                format!(
+                    "{} ({}): {}, {conflicts} conflict rounds, {rechecks} rechecks{why}\n",
+                    change.title, change.id, ended.state
+                )
+            })
+            .collect()
+    }
+
+    fn lost_or_unexplained(&self) -> Vec<String> {
+        let around = tempfile::tempdir().unwrap();
+        let origin = self.harness.origin.to_str().unwrap();
+        git(around.path(), &["clone", "-q", origin, "ended"]);
+        let tree = around.path().join("ended");
+        let is_on = |change: &Change, branch: &str| {
+            let tip = format!("refs/remotes/origin/{branch}");
+            if git(&tree, &["for-each-ref", &tip]).is_empty() {
+                return false;
+            }
+            git(&tree, &["checkout", "-q", "--detach", &tip]);
+            change.is_held_by(&tree).unwrap()
+        };
+        self.script
+            .changes()
+            .iter()
+            .filter_map(|change| {
+                let ended = &self.ended[&change.id];
+                let wrong = match (ended.state, &ended.cause) {
+                    (State::Done, _) => (!is_on(change, synthetic::BRANCH)).then(|| {
+                        format!(
+                            "ended done, but {} lost its lines {:?}",
+                            synthetic::BRANCH,
+                            lines_changed_by(change)
+                        )
+                    }),
+                    (State::Stuck, Some(cause)) if says_why(cause, &ended.note) => {
+                        let branch = self.harness.store_branch(ended.unit.0);
+                        (!is_on(change, &branch)).then(|| {
+                            format!("ended stuck, but its branch {branch} does not hold it")
+                        })
+                    }
+                    _ => Some(format!(
+                        "ended neither done nor stuck at one of its bounds: {ended:?}"
+                    )),
+                };
+                wrong.map(|wrong| format!("{} ({}) {wrong}", change.title, change.id))
+            })
+            .collect()
+    }
+
+    pub fn assert_every_change_landed_or_stopped_with_its_reason(&self) {
+        let wrong = self.lost_or_unexplained();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        let done = self.in_state(State::Done);
+        assert_eq!(
+            done.len() + self.in_state(State::Stuck).len(),
+            self.script.changes().len()
+        );
+        let mut merged: Vec<String> = done
+            .iter()
+            .map(|change| self.merge_commit_of(&change.id))
+            .collect();
+        merged.sort_unstable();
+        let mut landed = self.commits_on_the_default_branch().split_off(1);
+        landed.sort_unstable();
+        assert_eq!(
+            landed, merged,
+            "one merge on the default branch per done change"
+        );
     }
 
     pub fn times_asked_to_merge(&self, change: &ChangeId) -> usize {

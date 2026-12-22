@@ -152,7 +152,11 @@ fn cargo_jobs() -> Vec<Run> {
         ("clippy", "clippy --workspace --all-targets -- -D warnings"),
         (
             "land_fifty",
-            "test -p lane --test script_landing -- --ignored",
+            "test -p lane --test script_landing -- --ignored fifty_independent_changes",
+        ),
+        (
+            "land_thirty",
+            "test -p lane --test script_landing -- --ignored --nocapture thirty_changes_to_the_same_three_files",
         ),
     ]
     .into_iter()
@@ -655,6 +659,26 @@ mod tests {
             "Require wf-ready before claiming public issues"
         );
         Ok(())
+    }
+
+    #[test]
+    fn each_job_that_lands_a_script_runs_one_ignored_test_that_names_the_job() {
+        let tests = include_str!("../../lane/tests/script_landing.rs");
+        for job in cargo_jobs() {
+            if !job.command.iter().any(|word| word == "--ignored") {
+                continue;
+            }
+            let filter = job.command.last().map(String::as_str).unwrap_or_default();
+            let named: Vec<&str> = tests
+                .split("#[test]")
+                .filter(|test| test.contains(&format!("fn {filter}")))
+                .collect();
+            assert!(
+                matches!(named[..], [test] if test.contains(&format!("start the job {}\"]", job.name))),
+                "End the command of {} with the start of the name of the one ignored test that says to start it, or the job passes having run nothing: {filter}",
+                job.name
+            );
+        }
     }
 
     #[test]
