@@ -42,6 +42,10 @@ A release whose error is the store's lock (busy or locked) says nothing about th
 
 An attempt that does not count can repeat forever: a limit misread from a session's output could run the same long session all week. Counting such attempts would make units stuck for faults that say nothing about their work. So a factory may bound a unit's sessions and reviews over every attempt, counted or not. A landing at the ceiling goes stuck too, since putting it back would only meet the ceiling again. Requeueing starts the count again, because the owner has then seen the unit and wants it tried further.
 
+### This factory requeues a passing fault itself, a bounded number of times
+
+Requeueing a unit after a network failure took a model's wake and no judgement. When a fault has passed is a guess that differs by repo, so the rule is this factory's and wf only records who requeued. The count is read from the unit's transitions, since each run of a scheduled function is a new process. It runs from the last requeue by anyone else, not over sticks in a row: a unit that gets further between two failures would otherwise loop all week. Each such requeue also starts the session ceiling's count again, which the bound of three keeps finite.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.

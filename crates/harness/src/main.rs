@@ -1,4 +1,5 @@
 mod lists;
+mod passing_faults;
 mod providers;
 mod worker;
 
@@ -36,6 +37,14 @@ fn main() -> ExitCode {
         .every("issue-needs", SignedDuration::from_mins(1), |hand| {
             hand.issue_needs(QUEUE)
         })
+        .every(
+            "requeue-passing-faults",
+            SignedDuration::from_mins(5),
+            |hand| {
+                let now = hand.now();
+                passing_faults::requeue(&mut hand.tracker(), now)
+            },
+        )
         .program(KIND, maintain)
         .pull_requests(SignedDuration::from_mins(2));
     if let Some(share) = share {

@@ -56,14 +56,14 @@ pub use lane::{
     Transcript, Verdict, Wait, WhenRedAtBase, Woke, Worker, WorkerChoice, Workspace,
     issue_in_output, issue_key, parse_issue,
 };
-pub use machines::unit::State as UnitState;
+pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
 pub use serde_json::{Value, json};
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
-    Answer, CandidateId, CheckVerdict, Child, Ensured, LabelFilter, LatestCheck, NewUnit, On,
-    Outside, Parent, PayloadMisfit, QuestionId, QuestionOption, QuestionRef, Reply, Tracker, Unit,
-    UnitId,
+    Answer, CandidateId, Cause, CheckVerdict, Child, Ensured, FACTORY_ACTOR, LabelFilter,
+    LatestCheck, NewUnit, On, Outside, Parent, PayloadMisfit, QuestionId, QuestionOption,
+    QuestionRef, Reply, Tracker, Transition, Unit, UnitId,
 };
 pub use tracker::{NewsKind, Tier};
 pub use tracker::{ProbeFn, Probing};
