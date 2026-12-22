@@ -69,6 +69,7 @@ impl Checkout {
             .env_remove("WFACTORY_CODEX_MODEL")
             .env_remove("WFACTORY_CODEX_SHARE")
             .env_remove("WFACTORY_CODEX_REVIEWS")
+            .env_remove("WFACTORY_RED_BASE")
             .env("PATH", self.at().join("bin"))
             .env("WF_USAGE_FILE", self.at().join("usage.json"))
             .env("WF_GITHUB_FILE", self.at().join("github.json"))
@@ -119,6 +120,20 @@ fn a_share_without_a_model_or_outside_a_percentage_is_refused_at_startup() {
     assert!(
         outside.contains("a whole number from 0 to 100"),
         "{outside}"
+    );
+}
+
+#[test]
+fn a_red_base_setting_that_is_neither_strict_nor_compare_is_refused_at_startup() {
+    let checkout = Checkout::new();
+    for known in ["strict", "compare"] {
+        let up = checkout.previews_up(&[("WFACTORY_RED_BASE", known)]);
+        assert!(up.status.success(), "{up:?}");
+    }
+    let other = refusal(&checkout.previews_up(&[("WFACTORY_RED_BASE", "lenient")]));
+    assert!(
+        other.contains("set it to strict") && other.contains("or compare"),
+        "{other}"
     );
 }
 

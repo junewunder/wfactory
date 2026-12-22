@@ -100,7 +100,16 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
         .context("xtask must sit one directory below the workspace root")
 }
 
+const EVERY_TEST: &[&str] = &["test", "--workspace", "--no-fail-fast"];
+
 fn check(root: &Path) -> anyhow::Result<()> {
+    check_all_but_tests(root)?;
+    run_cargo(root, EVERY_TEST, "cargo test failed")?;
+    println!("xtask check: all passed");
+    Ok(())
+}
+
+fn check_all_but_tests(root: &Path) -> anyhow::Result<()> {
     run_cargo(
         root,
         &["fmt", "--all", "--check"],
@@ -122,7 +131,6 @@ fn check(root: &Path) -> anyhow::Result<()> {
         ],
         "cargo clippy found warnings",
     )?;
-    run_cargo(root, &["test", "--workspace"], "cargo test failed")?;
     check_comments(root)?;
     check_branch_names(root)?;
     check_programs(root)?;
@@ -130,9 +138,7 @@ fn check(root: &Path) -> anyhow::Result<()> {
     check_docs(root)?;
     check_bridge(root, &mut Command::new("python3"))?;
     println!("xtask check: machines diagrams");
-    machine_diagrams::check(root)?;
-    println!("xtask check: all passed");
-    Ok(())
+    machine_diagrams::check(root)
 }
 
 fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
@@ -286,6 +292,14 @@ mod tests {
             "classify errors by type even when the diagnostic says cannot run"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_failing_test_hides_no_other() {
+        assert!(
+            EVERY_TEST.contains(&"--no-fail-fast"),
+            "Pass --no-fail-fast: a factory started with WFACTORY_RED_BASE=compare lands a change past the failures it can see, so a test the gate never reached could land broken"
+        );
     }
 
     #[test]

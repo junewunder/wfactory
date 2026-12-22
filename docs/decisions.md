@@ -128,6 +128,10 @@ An unrelated failure once bounced a unit three times. The owner merged by hand, 
 
 The lander still protects the branch. A later pass clears the warning even on a candidate because wf seldom checks the branch itself and usually sees the fix first on its candidate.
 
+### This factory's gate runs its tests last, and all of them
+
+`WFACTORY_RED_BASE=compare` passes a change whose failing tests all fail at its merge base too. That is only honest if one failure hides no other. So everything but the tests runs first and stops the gate there: a lint, Clippy or a build error has no name and stays strict. Then every test runs, even after one fails, and a crashed test binary counts as a failure of its own. Lints get no names because they are quick to fix. The cost: a red gate takes longer, and tests of one name in two crates cannot be told apart. Sessions keep the plain check, so changing the mode starts no attempt over.
+
 ### An issue's writer is picked once, and a review never waits for a plan
 
 A review by the model that wrote the change shares its blind spots. So `WFACTORY_CODEX_MODEL` adds Codex, `WFACTORY_CODEX_SHARE` says how many issues it writes, and the other provider reviews. The pick is journaled and kept for the attempt, because a writer that changed halfway would leave no provider that had not written part of the change to review it. An unlabelled issue moves off a held plan at the pick, while a label is the owner's word and waits. A second look can be weaker, but a finished change held for hours by a spent plan costs more, so the writer's provider reviews and the pull request says it did.

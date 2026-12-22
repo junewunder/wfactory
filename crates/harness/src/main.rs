@@ -1,5 +1,6 @@
 mod lists;
 mod providers;
+mod red_base;
 mod worker;
 
 use std::path::Path;
@@ -11,15 +12,20 @@ use wf::{
 };
 
 use crate::providers::{Attempt, CodexShare};
+use crate::red_base::RedBase;
 
 const READY: &str = "wf-ready";
 const KIND: &str = "issue";
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
 const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with cargo xtask machines and make a separate intermediate commit of the Machine and diagram before implementation. Use the shell to explore. For focused tests, builds and Clippy, pass the listed name to start_job and its returned id to job. Let wf wait for room. Format Rust changes with cargo fmt --all before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Leave pushes, PR updates and merging to wf.";
 
+fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
+    Ok((CodexShare::from_env()?, RedBase::from_env()?))
+}
+
 fn main() -> ExitCode {
-    let share = match CodexShare::from_env() {
-        Ok(share) => share,
+    let (share, red_base) = match settings() {
+        Ok(settings) => settings,
         Err(why) => {
             eprintln!("error: {why}");
             return ExitCode::FAILURE;
@@ -41,7 +47,7 @@ fn main() -> ExitCode {
     if let Some(share) = share {
         factory = share.register(factory);
     }
-    parts(factory).main()
+    parts(red_base.register(factory)).main()
 }
 
 fn parts(mut factory: Factory) -> Factory {
@@ -161,6 +167,7 @@ fn pull_request(
     report: String,
     issue: &Gathered,
     repo: &str,
+    red_base: &RedBase,
 ) -> Result<PullRequest, Stop> {
     Ok(PullRequest {
         title,
@@ -171,7 +178,7 @@ fn pull_request(
             "Address the PR feedback and failing checks. Preserve the separate machine commit.",
             issue,
         ),
-        gate: vec![Check::Run(check()), Check::Run(post_status(repo))],
+        gate: vec![Check::Run(gate(red_base)), Check::Run(post_status(repo))],
         rounds: 3,
         base_moved: wf::BaseMoved::Rechecks { times: 5 },
         conflict_rounds: wf::CONFLICT_ROUNDS,
@@ -210,9 +217,16 @@ fn check() -> RunCheck {
     }
 }
 
+fn gate(red_base: &RedBase) -> RunCheck {
+    RunCheck {
+        red_at_base: red_base.when_red(),
+        ..check()
+    }
+}
+
 fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    match CodexShare::from_env() {
-        Ok(share) => maintain_with(cx, unit, &Gh::default(), share.as_ref()),
+    match settings() {
+        Ok((share, red_base)) => maintain_with(cx, unit, &Gh::default(), share.as_ref(), &red_base),
         Err(why) => Ok(Outcome::HandedBack { why }),
     }
 }
@@ -222,6 +236,7 @@ fn maintain_with(
     unit: &Unit,
     gh: &Gh,
     share: Option<&CodexShare>,
+    red_base: &RedBase,
 ) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let at: IssueRef = unit.payload()?;
@@ -257,7 +272,7 @@ fn maintain_with(
             }
             Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
         };
-        let checked = match cx.check(&workspace, &candidate, &[Check::Run(check())])? {
+        let checked = match cx.check(&workspace, &candidate, &[Check::Run(gate(red_base))])? {
             Verdict::Pass(checked) => checked,
             Verdict::Fail(findings) => {
                 feedback = format!(
@@ -280,7 +295,13 @@ fn maintain_with(
             }
             Reviewed::NoVerdict { why } => return Ok(Outcome::HandedBack { why }),
         }
-        let mut pr = pull_request(unit.title.clone(), attempt.body(report), &issue, &at.repo)?;
+        let mut pr = pull_request(
+            unit.title.clone(),
+            attempt.body(report),
+            &issue,
+            &at.repo,
+            red_base,
+        )?;
         pr.fix.worker = attempt.writer();
         match cx.check(&workspace, &candidate, &[Check::Run(post_status(&at.repo))])? {
             Verdict::Pass(_) => return cx.land_by_pull_request(&workspace, checked, &pr),
@@ -518,7 +539,28 @@ mod tests {
             repo: "fork/repo".into(),
             number: 42,
         };
-        let pr = pull_request("change".into(), "report".into(), &issue, &at.repo)?;
+        let opened = |red_base: &RedBase| {
+            pull_request("change".into(), "report".into(), &issue, &at.repo, red_base)
+        };
+        let pr = opened(&RedBase::Strict)?;
+        let compare = RedBase::read(Some("compare")).map_err(wf::anyhow::Error::msg)?;
+        assert!(matches!(
+            gate(&compare).red_at_base,
+            Some(wf::WhenRedAtBase::NoNewFailures(_))
+        ));
+        let comparing = opened(&compare)?;
+        assert_eq!(
+            comparing.gate,
+            [
+                Check::Run(gate(&compare)),
+                Check::Run(post_status(&at.repo))
+            ],
+            "Compare the gate alone: post_status run at the base would post success on a red commit"
+        );
+        assert_eq!(
+            comparing.fix, pr.fix,
+            "Ask sessions the same in both modes, or changing the mode starts the attempts in flight over"
+        );
         let reviewer = review(&at, &issue);
         assert!(reviewer.prompt.contains(&at.key()));
         let initial = ask("issue", &issue);

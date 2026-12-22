@@ -14,6 +14,7 @@ use tracker::{NewUnit, Tracker, Unit};
 use wf::{Cx, Gh, IssueRef, Outcome, Stop, json};
 
 use super::{CodexShare, DEFAULT_SHARE, MODEL, Provider, SHARE};
+use crate::red_base::RedBase;
 use support::{Harness, SessionPlan, exited};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
@@ -26,11 +27,13 @@ const PASSED: &str =
 
 thread_local! {
     static GIVEN: RefCell<Option<(Gh, Option<CodexShare>)>> = const { RefCell::new(None) };
+    static RED_BASE: RefCell<RedBase> = const { RefCell::new(RedBase::Strict) };
 }
 
 fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let (gh, share) = GIVEN.with_borrow(|given| given.clone().unwrap());
-    crate::maintain_with(cx, unit, &gh, share.as_ref())
+    let red_base = RED_BASE.with_borrow(RedBase::clone);
+    crate::maintain_with(cx, unit, &gh, share.as_ref(), &red_base)
 }
 
 fn codex_writes(percent: u8) -> Option<CodexShare> {
@@ -411,6 +414,59 @@ fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_say
         );
         assert!(!body.contains("Review 2"), "{body}");
     }
+}
+
+const FAILING: &str = "failing.txt";
+
+fn sessions_to_land_over_a_base_failing_a(red_base: RedBase, planned: Vec<SessionPlan>) -> usize {
+    RED_BASE.set(red_base);
+    let factory = Factory::new(&[], None);
+    factory.harness.check_does(GATE, |spec| {
+        let failing = std::fs::read_to_string(spec.dir.join(FAILING)).unwrap_or_default();
+        let output: String = failing
+            .lines()
+            .map(|name| format!("test {name} ... FAILED\n"))
+            .collect();
+        std::fs::write(&spec.output, output).unwrap();
+        vec![exited(i32::from(!failing.is_empty()))]
+    });
+    support::push_elsewhere(&factory.harness.origin, FAILING, "a\n");
+    for session in planned {
+        factory.session(session);
+    }
+    let settled = factory.work();
+    assert!(
+        matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    factory.asked().len()
+}
+
+#[test]
+fn only_a_factory_started_to_compare_spends_no_repair_on_a_test_the_base_fails_too() {
+    let compare = || RedBase::read(Some("compare")).unwrap();
+    assert_eq!(
+        sessions_to_land_over_a_base_failing_a(compare(), vec![wrote(), passes()]),
+        2
+    );
+    let mends_the_base = SessionPlan::writes(FAILING, "");
+    assert_eq!(
+        sessions_to_land_over_a_base_failing_a(
+            RedBase::Strict,
+            vec![wrote(), mends_the_base, passes()]
+        ),
+        3
+    );
+    let breaks_b = SessionPlan::writes(FAILING, "a\nb\n");
+    let mends_b = SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes(FAILING, "a\n")
+    };
+    assert_eq!(
+        sessions_to_land_over_a_base_failing_a(compare(), vec![breaks_b, mends_b, passes()]),
+        3,
+        "a failure the unit adds is still sent back"
+    );
 }
 
 #[test]
