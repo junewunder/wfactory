@@ -97,9 +97,9 @@ fn each_part_of_a_reference_is_labelled_with_where_it_came_from() {
     for (source, text) in [
         ("The issue", "github:o/r#42, open, labels: wf-ready"),
         ("The issue's title", "Say hello"),
-        ("The issue's body", BODY),
+        ("The issue's body, by the owner", BODY),
         (
-            "A comment on the issue by the owner, https://github.test/o/r/issues/42#issuecomment-2",
+            "A comment on the issue by the owner (account keeper, association OWNER), written 2026-02-04T05:06:07Z, not edited since, https://github.test/o/r/issues/42#issuecomment-2",
             "Keep it to hello.",
         ),
         ("The issue's parent, with its state", PARENT),
@@ -124,6 +124,66 @@ fn each_part_of_a_reference_is_labelled_with_where_it_came_from() {
     ] {
         assert_eq!(text_of(&reference, source), text, "{source}");
     }
+}
+
+#[test]
+fn the_body_and_each_comment_are_labelled_with_whose_words_they_are() {
+    for (voice, who) in [
+        (json!("owner"), "the owner"),
+        (json!("factory"), "the factory"),
+        (json!("someoneElse"), "someone else"),
+        (Value::Null, "an unknown voice"),
+    ] {
+        let mut issue = issue();
+        issue["bodyVoice"] = voice.clone();
+        issue["comments"][0]["voice"] = voice;
+        let reference = reference(&issue);
+        assert_eq!(
+            text_of(&reference, &format!("The issue's body, by {who}")),
+            BODY
+        );
+        let comment = format!("## A comment on the issue by {who} (");
+        let rendered = reference.render();
+        assert!(rendered.contains(&comment), "{rendered}");
+    }
+}
+
+#[test]
+fn a_comment_is_labelled_with_when_it_was_written_and_whether_it_was_edited() {
+    let mut issue = issue();
+    let mut later = issue["comments"][0].clone();
+    later["createdAt"] = json!("2026-02-05T05:06:07Z");
+    later["edited"] = json!(true);
+    let mut unknown = later.clone();
+    for field in ["author", "association", "createdAt", "edited"] {
+        unknown[field] = Value::Null;
+    }
+    issue["comments"]
+        .as_array_mut()
+        .unwrap()
+        .extend([later, unknown]);
+    let rendered = reference(&issue).render();
+    let given = [
+        "written 2026-02-04T05:06:07Z, not edited since,",
+        "written 2026-02-05T05:06:07Z, edited since,",
+        "(account unknown, association unknown), written at an unknown time, not known to be edited or not,",
+    ];
+    assert_eq!(left_out_of(&rendered, &given), [""; 0], "{rendered}");
+}
+
+#[test]
+fn a_gate_that_compares_with_the_merge_base_is_in_the_reference_and_a_strict_one_is_not() {
+    let source = "What the gate asks when tests already fail at the merge base";
+    let mut issue = issue();
+    assert!(!reference(&issue).render().contains(source));
+    issue["redBase"] = json!({"compare": "^broke: (.+)$"});
+    let reference = reference(&issue);
+    let text = text_of(&reference, source);
+    let given = [
+        "every test it fails also fails at the merge base",
+        "^broke: (.+)$",
+    ];
+    assert_eq!(left_out_of(text, &given), [""; 0], "{text}");
 }
 
 #[test]

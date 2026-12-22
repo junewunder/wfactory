@@ -1,9 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::Assignment;
-use super::assignment::{Comment, LinkedIssue, Reason, parse};
+use super::assignment::{Comment, LinkedIssue, LinkedIssues, Reason, parse};
 use super::voice::Voice;
+use crate::NO_NEW_FAILURES;
 use crate::arm::{Arm, fill};
+use crate::red_base::RedBase;
 
 pub const ANSWER_FORMAT: &str = r#"Answer with one JSON object and nothing else. Give every key. `proof` and `scope.in` name at least one thing each. `scope.out` and `decisions` may be [], which says that nothing is ruled out and that no decision is open. `whose` is "owner" for a decision the owner must make and "worker" for one left to whoever does the work.
 {
@@ -148,6 +150,24 @@ pub struct Part {
 impl Reference {
     pub fn of(assignment: &Assignment, arm: &Arm) -> Result<Reference, String> {
         let at = assignment.issue_ref()?.key();
+        let Assignment {
+            number: _,
+            title,
+            body,
+            body_voice,
+            state,
+            url: _,
+            labels,
+            parent,
+            reason,
+            sub_issues,
+            blocked_by,
+            blocking,
+            comments,
+            comments_left_out,
+            linked_issues_left_out,
+            red_base,
+        } = assignment;
         let task = fill(arm.wording.work, &[("issue", &at), ("feedback", "")]);
         let frame = fill(arm.wording.prompt, &[("rules", ""), ("task", &task)]);
         let mut parts = vec![
@@ -155,39 +175,38 @@ impl Reference {
                 "The issue",
                 format!(
                     "{at}, {}, labels: {}",
-                    assignment.state.to_lowercase(),
-                    or_none(assignment.labels.join(", "))
+                    state.to_lowercase(),
+                    or_none(labels.join(", "))
                 ),
             ),
-            part("The issue's title", &assignment.title),
-            part("The issue's body", &assignment.body),
+            part("The issue's title", title),
+            part(format!("The issue's body, by {}", who(*body_voice)), body),
         ];
-        parts.extend(assignment.comments.iter().map(Part::of_comment));
-        parts.push(part(
-            "The issue's parent, with its state",
-            listed(&assignment.parent),
-        ));
-        parts.extend(assignment.reason.as_ref().map(Part::of_reason));
+        parts.extend(comments.iter().map(Part::of_comment));
+        parts.push(part("The issue's parent, with its state", listed(parent)));
+        parts.extend(reason.as_ref().map(Part::of_reason));
         parts.extend([
             part(
                 "The issue's blockers, each with its state",
-                listed(&assignment.blocked_by.nodes),
+                all_listed(blocked_by),
             ),
             part(
                 "The issues this one blocks, each with its state",
-                listed(&assignment.blocking.nodes),
+                all_listed(blocking),
             ),
             part(
                 "The issue's sub-issues, each with its state",
-                listed(&assignment.sub_issues.nodes),
+                all_listed(sub_issues),
             ),
             part(
                 "What was left out because another account wrote it",
                 format!(
-                    "{} comments and {} linked issues, any of which may be a blocker",
-                    assignment.comments_left_out, assignment.linked_issues_left_out
+                    "{comments_left_out} comments and {linked_issues_left_out} linked issues, any of which may be a blocker"
                 ),
             ),
+        ]);
+        parts.extend(Part::of_red_base(red_base));
+        parts.extend([
             part("The ground rules every session is given", arm.rules),
             part("The task every session is given", frame.trim()),
         ]);
@@ -205,16 +224,44 @@ impl Reference {
 
 impl Part {
     fn of_comment(comment: &Comment) -> Part {
-        let voice = match comment.voice {
-            Some(Voice::Owner) => "the owner",
-            Some(Voice::Factory) => "the factory",
-            Some(Voice::SomeoneElse) => "someone else",
-            None => "an unknown voice",
+        let Comment {
+            author,
+            association,
+            created_at,
+            edited,
+            body,
+            voice,
+            url,
+        } = comment;
+        let voice = who(*voice);
+        let author = author.as_deref().unwrap_or("unknown");
+        let association = association.as_deref().unwrap_or("unknown");
+        let written =
+            created_at.map_or_else(|| "at an unknown time".to_owned(), |at| at.to_string());
+        let edited = match edited {
+            Some(true) => "edited since",
+            Some(false) => "not edited since",
+            None => "not known to be edited or not",
         };
         part(
-            format!("A comment on the issue by {voice}, {}", comment.url),
-            &comment.body,
+            format!(
+                "A comment on the issue by {voice} (account {author}, association {association}), written {written}, {edited}, {url}"
+            ),
+            body,
         )
+    }
+
+    fn of_red_base(red_base: &RedBase) -> Option<Part> {
+        match red_base {
+            RedBase::Strict => None,
+            RedBase::Compare(names) => Some(part(
+                "What the gate asks when tests already fail at the merge base",
+                format!(
+                    "{NO_NEW_FAILURES}. A failed test is named by an output line that matches {}",
+                    names.pattern()
+                ),
+            )),
+        }
     }
 
     fn of_reason(reason: &Reason) -> Part {
@@ -237,17 +284,36 @@ fn part(source: impl Into<String>, text: impl Into<String>) -> Part {
     }
 }
 
+fn who(voice: Option<Voice>) -> &'static str {
+    match voice {
+        Some(Voice::Owner) => "the owner",
+        Some(Voice::Factory) => "the factory",
+        Some(Voice::SomeoneElse) => "someone else",
+        None => "an unknown voice",
+    }
+}
+
+fn all_listed(issues: &LinkedIssues) -> String {
+    let LinkedIssues {
+        nodes,
+        total_count: _,
+    } = issues;
+    listed(nodes)
+}
+
 fn listed<'a>(issues: impl IntoIterator<Item = &'a LinkedIssue>) -> String {
     or_none(
         issues
             .into_iter()
             .map(|issue| {
-                format!(
-                    "{}: {} ({})",
-                    issue.state.to_lowercase(),
-                    issue.title,
-                    issue.url
-                )
+                let LinkedIssue {
+                    id: _,
+                    number: _,
+                    state,
+                    title,
+                    url,
+                } = issue;
+                format!("{}: {title} ({url})", state.to_lowercase())
             })
             .collect::<Vec<String>>()
             .join("\n"),

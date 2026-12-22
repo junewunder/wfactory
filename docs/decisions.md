@@ -310,7 +310,7 @@ The factory posts under the owner's login, so neither the login nor the associat
 
 ### A reading is graded against everything its reader was given
 
-A trial graded readings against the issue's text alone, and marked readers wrong for knowing the ground rules and the state of a blocker. So a grader's reference holds the discussion, the parent's wording, the linked issues with their states, the rules and the task too, each labelled with its source and quoted so that text in an issue cannot pass for a label. A reader answers in JSON, because code can then name a missing part, where a grader would have to guess whether prose left it out.
+A trial graded readings against the issue's text alone, and marked readers wrong for knowing the ground rules and the state of a blocker. A choice in a body the factory wrote is still the owner's to make, and a later comment can replace an earlier one. So a grader's reference holds everything in the assignment but GitHub's internal ids, with whose words each text is and when each comment was written, plus the rules and the task, each labelled with its source and quoted so that issue text cannot pass for a label. A reader answers in JSON, because code can then name a missing part, where a grader would have to guess whether prose left it out.
 
 ### Lanes share the search for issues and check each claim afresh
 
