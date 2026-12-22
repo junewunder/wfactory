@@ -28,6 +28,10 @@ Chosen by the owner. A factory is a small Rust program that names its kinds of u
 
 A record that named only a file would stay green after its test was renamed or deleted, and the ledger would go on calling the fault shown. An ignored test is refused for the same reason: the gate never runs it. The promises are prose that gets reworded, so records use short names, each tied to the opening words of its promise in `docs/harness.md`. A promise added there without a name fails the gate, or it would be missing from the ledger and not read as never exercised. Nobody can check yet that a named rig fault exists; the rig has to bring that check.
 
+### A soak proves a landing from its own attempt's checks after the last rebase
+
+The branch can move until the last rebase, so an earlier pass may be on a commit that never landed. For a lander's candidate, each landing check it was handed off with must have passed there; with none, each gate check. A lane landing its own work leaves no list, so its checks after the rebase count, or the gate's when it ran none. The push step says where a landing begins, so a stray commit beneath it is not taken for the unit's. A push cut off before it was recorded is no breach while its attempt can still record it. A scope's checks are not in the store, so a soak refuses to judge its landings.
+
 ### A case's repository is fetched, never linked
 
 A case replays a past assignment, and the commit that landed is its answer. A work tree of the factory's repository, or a clone that borrows its objects, can read that commit by its id, so a case gets a repository holding only the base and its history. A case the journal cannot give whole is refused, never filled from the unit's body or GitHub: today's discussion may tell how the work went.

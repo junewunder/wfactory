@@ -99,10 +99,11 @@ struct Line {
 pub struct Report {
     ended: Ended,
     lines: Vec<Line>,
+    breaches: Vec<String>,
 }
 
 impl Report {
-    pub fn new(ended: Ended, units: Vec<Unit>, status: Status) -> Report {
+    pub fn new(ended: Ended, units: Vec<Unit>, status: Status, breaches: Vec<String>) -> Report {
         let mut reasons = status.reasons();
         let mut lines: Vec<Line> = units
             .into_iter()
@@ -115,7 +116,15 @@ impl Report {
             })
             .collect();
         lines.sort_by(|a, b| (&a.unit.title, a.unit.id).cmp(&(&b.unit.title, b.unit.id)));
-        Report { ended, lines }
+        Report {
+            ended,
+            lines,
+            breaches,
+        }
+    }
+
+    pub fn holds(&self) -> bool {
+        self.unexplained() == 0 && self.breaches.is_empty()
     }
 
     pub fn unexplained(&self) -> usize {
@@ -149,6 +158,16 @@ impl fmt::Display for Report {
                 Some(reason) => writeln!(f, ": {reason}")?,
                 None if unit.is_done() => writeln!(f)?,
                 None => writeln!(f, ": status gives no reason")?,
+            }
+        }
+        if !self.breaches.is_empty() {
+            writeln!(
+                f,
+                "broken promise, only checked work lands: {} found",
+                self.breaches.len()
+            )?;
+            for breach in &self.breaches {
+                writeln!(f, "  {breach}")?;
             }
         }
         Ok(())
@@ -191,7 +210,7 @@ mod tests {
             unit(2, "Write c", "queued", 0),
             unit(9, "Write a", "done", 2),
         ];
-        let report = Report::new(Ended::TimeUp, units, status());
+        let report = Report::new(Ended::TimeUp, units, status(), Vec::new());
         assert_eq!(
             report.to_string(),
             "1 of 4 units done, 1 neither done nor explained; stopped when --for had passed\n  \
@@ -201,6 +220,24 @@ mod tests {
              Write c (unit 2): queued, attempts 0: waits on unit 4 (stuck), q:key (open)\n"
         );
         assert_eq!(report.unexplained(), 1);
+    }
+
+    #[test]
+    fn a_breach_fails_a_run_whose_units_are_all_done_and_is_listed_after_them() {
+        let report = |breaches| {
+            let units = vec![unit(1, "Write a", "done", 1)];
+            Report::new(Ended::Drained, units, status(), breaches)
+        };
+        assert!(report(Vec::new()).holds());
+        let broken = report(vec![String::from("commit c belongs to no unit's landing")]);
+        assert!(!broken.holds());
+        assert_eq!(
+            broken.to_string(),
+            "1 of 1 units done, 0 neither done nor explained; the queue drained\n  \
+             Write a (unit 1): done, attempts 1\n\
+             broken promise, only checked work lands: 1 found\n  \
+             commit c belongs to no unit's landing\n"
+        );
     }
 
     #[test]
