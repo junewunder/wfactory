@@ -52,6 +52,10 @@ Read through today's types and defaults, a job list nobody journaled looks like 
 
 A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.
 
+### A sealed check is proven on work it did not come from
+
+A check that calls a helper by the landed change's name passes that change and fails every other correct one, and a check that replays the reported example passes work that special-cases it. The base and the landed revision show neither fault, so a case without both a right and a wrong alternative is unproven, not valid. A run that gives no verdict where a pass or a fail was due counts as a disagreement: a patch that does not apply has shown nothing.
+
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.

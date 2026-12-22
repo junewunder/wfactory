@@ -110,8 +110,8 @@ fn case_show_prints_the_record_of_a_materialized_case() {
 }
 
 #[test]
-fn a_case_is_neither_materialized_nor_shown_without_saying_what_for() {
-    for verb in ["materialize", "show"] {
+fn a_case_is_not_materialized_shown_or_validated_without_saying_what_for() {
+    for verb in ["materialize", "show", "validate"] {
         let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
             .args(["case", verb, "greet"])
             .output()

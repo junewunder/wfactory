@@ -7,7 +7,7 @@ use wf::{Hand, json};
 
 use crate::manifest::Manifest;
 use crate::split::Use;
-use crate::{GIVEN_FILE, git, journal};
+use crate::{GIVEN_FILE, VALIDITY_FILE, git, journal, validate};
 
 pub const CASES_DIR: &str = "cases";
 pub const ASSIGNMENT_DIR: &str = "assignment";
@@ -89,8 +89,9 @@ fn write_whole(
     manifest.refuse_short_revisions()?;
     let cases = state_dir.join(CASES_DIR);
     let at = cases.join(id);
+    let only_validated = validate::is_all_there_is_in(&at)?;
     ensure!(
-        at.symlink_metadata().is_err(),
+        only_validated || at.symlink_metadata().is_err(),
         "{} already exists: remove it to materialize the case again",
         at.display()
     );
@@ -126,6 +127,12 @@ fn write_whole(
     );
     std::fs::create_dir_all(&cases)
         .with_context(|| format!("cannot create {}", cases.display()))?;
+    if only_validated {
+        let validity = at.join(VALIDITY_FILE);
+        std::fs::copy(&validity, whole.join(VALIDITY_FILE))
+            .and_then(|_| std::fs::remove_file(&validity))
+            .with_context(|| format!("cannot move {} into the case", validity.display()))?;
+    }
     std::fs::rename(&whole, &at).with_context(|| format!("cannot move it to {}", at.display()))?;
     Ok(Materialized {
         at,

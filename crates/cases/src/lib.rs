@@ -9,6 +9,7 @@ mod relay;
 mod show;
 mod split;
 mod trial;
+mod validate;
 
 use std::process::ExitCode;
 
@@ -21,6 +22,7 @@ pub use materialize::{ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materia
 pub use show::{Shown, show};
 pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
 pub use trial::{Trial, TrialEnded};
+pub use validate::{Expected, Run, Standing, VALIDITY_FILE, Validity, validate};
 
 struct Verb {
     command: fn() -> Command,
@@ -39,6 +41,10 @@ const VERBS: &[Verb] = &[
     Verb {
         command: check::command,
         run: check::run,
+    },
+    Verb {
+        command: validate::command,
+        run: validate::run,
     },
 ];
 

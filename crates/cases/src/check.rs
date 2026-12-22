@@ -17,7 +17,7 @@ use crate::relay;
 use crate::split::Use;
 
 pub(crate) const NO_VERDICT: u8 = 75;
-const FAIL: u8 = 1;
+pub(crate) const FAIL: u8 = 1;
 const REPO: &str = "repo";
 const CANDIDATE: &str = "candidate";
 const OWNER_MAY_CHANGE: u32 = 0o700;
@@ -102,9 +102,29 @@ pub fn check(
     let manifest = Manifest::open(root, id, purpose)?;
     let span = tracing::info_span!("case", case = id, key = manifest.unit);
     let _entered = span.enter();
-    let judged = judge(root, &manifest, candidate).unwrap_or_else(|error| Judged::NoVerdict {
+    let judged = HeldSignals::hold()
+        .map(|mut signals| judge(root, id, &manifest, candidate, &mut signals))
+        .unwrap_or_else(no_verdict);
+    Ok(Checked {
+        title: manifest.title,
+        judged,
+    })
+}
+
+pub(crate) fn no_verdict(error: anyhow::Error) -> Judged {
+    Judged::NoVerdict {
         why: format!("{error:#}"),
-    });
+    }
+}
+
+pub(crate) fn judge(
+    root: &Path,
+    id: &str,
+    manifest: &Manifest,
+    candidate: &Candidate<'_>,
+    signals: &mut HeldSignals,
+) -> Judged {
+    let judged = run_sealed(root, manifest, candidate, signals).unwrap_or_else(no_verdict);
     tracing::info!(
         name: "case.checked",
         case = id,
@@ -113,13 +133,15 @@ pub fn check(
         judged = ?judged,
         "case.checked"
     );
-    Ok(Checked {
-        title: manifest.title,
-        judged,
-    })
+    judged
 }
 
-fn judge(root: &Path, manifest: &Manifest, candidate: &Candidate<'_>) -> anyhow::Result<Judged> {
+fn run_sealed(
+    root: &Path,
+    manifest: &Manifest,
+    candidate: &Candidate<'_>,
+    signals: &mut HeldSignals,
+) -> anyhow::Result<Judged> {
     manifest.refuse_short_revisions()?;
     let check = manifest
         .sealed_check
@@ -142,8 +164,7 @@ fn judge(root: &Path, manifest: &Manifest, candidate: &Candidate<'_>) -> anyhow:
         .canonicalize()
         .with_context(|| format!("cannot find the repository {}", candidate.repo.display()))?;
     let commit = git::commit_named(&repo, candidate.revision)?;
-    let outside = temporary_directory_outside([root, &repo])?;
-    let mut signals = HeldSignals::hold()?;
+    let outside = temporary_directory_outside(&[root, &repo])?;
     let scratch = tempfile::Builder::new()
         .prefix("case-check-")
         .tempdir_in(&outside)
@@ -156,7 +177,7 @@ fn judge(root: &Path, manifest: &Manifest, candidate: &Candidate<'_>) -> anyhow:
                     .with_context(|| format!("cannot write the sealed {}", sealed.path))
             })
         })
-        .and_then(|()| ran_in(&tree, check, limit, &mut signals))
+        .and_then(|()| ran_in(&tree, check, limit, signals))
         .and_then(|judged| {
             refuse_changed(&tree, &sealed)?;
             Ok(judged)
@@ -184,7 +205,7 @@ fn sealed_files<'a>(
         .collect()
 }
 
-fn temporary_directory_outside(repos: [&Path; 2]) -> anyhow::Result<PathBuf> {
+pub(crate) fn temporary_directory_outside(repos: &[&Path]) -> anyhow::Result<PathBuf> {
     let asked = std::env::temp_dir();
     let at = asked
         .canonicalize()
