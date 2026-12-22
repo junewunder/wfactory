@@ -1270,6 +1270,7 @@ pub struct OwnerRules<'a> {
     pub jobs: &'a [lane::Run],
     pub ground_rules: &'a [String],
     pub takes: Takes,
+    pub other_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1323,6 +1324,9 @@ pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
             rules.command
         ),
     ];
+    if let Some(other_code) = &rules.other_code {
+        lines.insert(1, other_code.clone());
+    }
     match rules.takes {
         Takes::NoPrograms => {}
         Takes::NoSessionId => lines.push(String::from(
@@ -1595,6 +1599,7 @@ mod tests {
             jobs: &[],
             ground_rules: &[],
             takes: super::Takes::NoPrograms,
+            other_code: None,
         });
         assert_eq!(
             said.lines().collect::<Vec<_>>(),
@@ -1608,6 +1613,20 @@ mod tests {
                 "The factory's own commands: run `plain --help`.",
             ]
         );
+    }
+
+    #[test]
+    fn an_owners_session_reads_second_that_its_server_is_of_other_code() {
+        let said = owner_instructions(&OwnerRules {
+            factory: "plain",
+            state_dir: Path::new("/repo/.wf"),
+            command: "plain",
+            jobs: &[],
+            ground_rules: &[],
+            takes: super::Takes::NoPrograms,
+            other_code: Some(String::from("This server is of other code.")),
+        });
+        assert_eq!(said.lines().nth(1), Some("This server is of other code."));
     }
 
     #[test]

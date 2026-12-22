@@ -1,17 +1,9 @@
 {
   "mcpServers": {
     "wf": {
-      "command": "cargo",
+      "command": "sh",
       "args": [
-        "run",
-        "-q",
-        "--release",
-        "--manifest-path",
-        "crates/harness/Cargo.toml",
-        "--bin",
-        "wfactory",
-        "--",
-        "mcp"
+        "crates/harness/mcp.sh"
       ]
     }
   }

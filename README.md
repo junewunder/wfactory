@@ -111,7 +111,7 @@ Then, once, from a checkout of the repo:
 
 ```bash
 cargo run --release --manifest-path harness/Cargo.toml -- install
-myfactory mcp --install   # writes the wf server into .mcp.json; commit it
+myfactory mcp --install   # writes .mcp.json and the launcher it starts; commit both
 ```
 
 `install` puts a shim at `~/.local/bin/myfactory` that builds and runs

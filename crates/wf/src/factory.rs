@@ -1235,10 +1235,20 @@ impl Factory {
             Some(top) => top,
             None => std::env::current_dir().context("cannot read the current directory")?,
         };
-        let command = std::env::args_os().next().map_or_else(
-            || self.name.clone(),
-            |argv0| argv0.to_string_lossy().into_owned(),
-        );
+        let install = self.install().ok();
+        let started_as = std::env::args_os().next().map(std::path::PathBuf::from);
+        let command = match (&started_as, &install) {
+            (Some(started_as), Some(install)) if crate::run_image::holds(state_dir, started_as) => {
+                install.cargo_run()
+            }
+            (Some(started_as), _) => started_as.to_string_lossy().into_owned(),
+            (None, _) => self.name.clone(),
+        };
+        let other_code = install
+            .zip(os::executable().ok())
+            .and_then(|(install, exe)| {
+                install.other_code_than(&checkout, store::WFACTORY_REV, &exe)
+            });
         let holder = lane::SessionIds::of(|name| std::env::var(name).ok()).holder();
         let session_lock = holder
             .as_deref()
@@ -1269,6 +1279,7 @@ impl Factory {
                 (true, None) => crate::mcp::Takes::NoSessionId,
                 (true, Some(_)) => crate::mcp::Takes::Units,
             },
+            other_code,
         });
         let taking = has_programs.then(|| crate::owner_take::Taking {
             holder,

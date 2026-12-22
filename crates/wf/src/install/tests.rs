@@ -168,7 +168,7 @@ fn mcp_install_writes_a_relative_entry_and_keeps_other_servers() {
             "other": 1,
             "mcpServers": {
                 "zed": {"command": "z"},
-                "wf": {"command": "cargo", "args": ["run", "-q", "--release", "--manifest-path", "harness/Cargo.toml", "--bin", "gbaa-factory", "--", "mcp"]}
+                "wf": {"command": "sh", "args": ["harness/mcp.sh"]}
             }
         })
     );
@@ -342,6 +342,253 @@ fn mcp_install_writes_through_a_linked_mcp_json() {
     assert!(
         std::fs::read_to_string(&kept)
             .unwrap()
-            .contains("gbaa-factory")
+            .contains("harness/mcp.sh")
     );
+}
+
+struct Launched {
+    dir: tempfile::TempDir,
+}
+
+const OPENS: &str = "[ \"$1\" = job ] && exit 0";
+const CANNOT_OPEN: &str = "[ \"$1\" = job ] && exit 1";
+
+impl Launched {
+    fn new() -> Launched {
+        let launched = Launched {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let main = launched.main();
+        std::fs::create_dir_all(&main).unwrap();
+        repo_with_manifest(&main);
+        gbaa().write_mcp_json(&main).unwrap();
+        launched.git(&["add", "."]);
+        launched.git(&["commit", "-q", "-m", "seed"]);
+        std::fs::create_dir_all(launched.dir.path().join("bin")).unwrap();
+        os::write_program(
+            launched.dir.path().join("bin/cargo"),
+            "#!/bin/sh\necho \"cargo $*\" >&2\n[ \"$1\" = build ] || { read -r line; echo \"cargo heard $line\"; }\n",
+        )
+        .unwrap();
+        launched
+    }
+
+    fn main(&self) -> std::path::PathBuf {
+        self.dir.path().join("a main")
+    }
+
+    fn git(&self, args: &[&str]) {
+        let ran = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(self.main())
+            .status()
+            .unwrap();
+        assert!(ran.success(), "git {args:?}");
+    }
+
+    fn built(&self, at: &str, probed: &str, minutes_ago: u64) {
+        let path = self.main().join(at);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        os::write_program(
+            &path,
+            format!("#!/bin/sh\n{probed}\nread -r line\ncase $0 in */.git/*) exit 1;; esac\necho \"{at} $* heard $line\"\n"),
+        )
+        .unwrap();
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000)
+            - std::time::Duration::from_secs(60 * minutes_ago);
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
+
+    fn starts(&self, checkout: &Path) -> (String, String) {
+        let entry = gbaa().mcp_entry();
+        let path = format!(
+            "{}:{}",
+            self.dir.path().join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let mut child = Command::new(entry["command"].as_str().unwrap())
+            .args(
+                entry["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|arg| arg.as_str().unwrap()),
+            )
+            .current_dir(checkout)
+            .env("PATH", path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"hello\n").unwrap();
+        let ran = child.wait_with_output().unwrap();
+        (
+            String::from_utf8(ran.stdout).unwrap(),
+            String::from_utf8(ran.stderr).unwrap(),
+        )
+    }
+}
+
+const RUNS_COPY: &str = ".wf/run/0a/gbaa-factory";
+const RELEASE: &str = "target/release/gbaa-factory";
+const CRATES_RELEASE: &str = "harness/target/release/gbaa-factory";
+
+#[test]
+fn the_launcher_starts_a_runs_copy_or_a_release_build_without_cargo() {
+    let launched = Launched::new();
+    let heard = |at: &str| (format!("{at} mcp heard hello\n"), String::new());
+    launched.built(RUNS_COPY, OPENS, 0);
+    assert_eq!(launched.starts(&launched.main()), heard(RUNS_COPY));
+    launched.built(RELEASE, OPENS, 2);
+    assert_eq!(launched.starts(&launched.main()), heard(RELEASE));
+    launched.built(CRATES_RELEASE, OPENS, 1);
+    assert_eq!(launched.starts(&launched.main()), heard(CRATES_RELEASE));
+}
+
+#[test]
+fn the_launcher_starts_a_worktrees_own_build_though_the_main_checkouts_files_are_newer() {
+    let launched = Launched::new();
+    launched.built(RELEASE, OPENS, 1);
+    launched.built(RUNS_COPY, OPENS, 0);
+    launched.git(&["worktree", "add", "-q", "../tree"]);
+    launched.built("../tree/target/release/gbaa-factory", OPENS, 9);
+    let (said, cargo) = launched.starts(&launched.dir.path().join("tree"));
+    assert_eq!(
+        said,
+        "../tree/target/release/gbaa-factory mcp heard hello\n"
+    );
+    assert_eq!(cargo, "");
+}
+
+#[test]
+fn the_launcher_passes_over_a_build_that_cannot_open_the_state() {
+    let launched = Launched::new();
+    launched.built(RELEASE, CANNOT_OPEN, 0);
+    launched.built(RUNS_COPY, OPENS, 1);
+    let (said, _) = launched.starts(&launched.main());
+    assert_eq!(said, format!("{RUNS_COPY} mcp heard hello\n"));
+}
+
+#[test]
+fn the_launcher_starts_the_main_checkouts_build_from_a_worktree_with_none() {
+    let launched = Launched::new();
+    launched.built(RELEASE, OPENS, 0);
+    launched.git(&["worktree", "add", "-q", "../tree"]);
+    let (said, cargo) = launched.starts(&launched.dir.path().join("tree"));
+    assert_eq!(said, format!("{RELEASE} mcp heard hello\n"));
+    assert_eq!(cargo, "");
+}
+
+#[test]
+fn the_launcher_builds_when_nothing_is_built_and_keeps_the_clients_input_for_the_server() {
+    let launched = Launched::new();
+    let (said, cargo) = launched.starts(&launched.main());
+    assert_eq!(said, "cargo heard hello\n");
+    assert_eq!(
+        cargo,
+        "cargo build -q --release --manifest-path harness/Cargo.toml --bin gbaa-factory\n\
+         cargo run -q --release --manifest-path harness/Cargo.toml --bin gbaa-factory -- mcp\n"
+    );
+}
+
+#[test]
+fn a_missing_or_changed_launcher_is_drift_that_mcp_install_mends() {
+    let dir = tempfile::tempdir().unwrap();
+    repo_with_manifest(dir.path());
+    gbaa().write_mcp_json(dir.path()).unwrap();
+    let launcher = dir.path().join("harness/mcp.sh");
+    let found = || gbaa().mcp_json_drift(dir.path()).map(|drift| drift.found);
+    assert_eq!(found(), None);
+    std::fs::remove_file(&launcher).unwrap();
+    assert_eq!(found(), Some(Found::OtherLauncher));
+    let mended = gbaa().write_mcp_json(dir.path()).unwrap();
+    assert_eq!(mended.done, Written::Updated);
+    assert_eq!(found(), None);
+    std::fs::write(&launcher, "echo mine\n").unwrap();
+    assert_eq!(found(), Some(Found::OtherLauncher));
+    let refused = gbaa().write_mcp_json(dir.path()).unwrap_err();
+    assert!(refused.to_string().contains("move it away"), "{refused}");
+}
+
+#[test]
+fn this_repos_own_mcp_json_and_launcher_are_the_ones_install_writes() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let own = Install::new("wfactory", "crates/harness/Cargo.toml", "wfactory").unwrap();
+    assert_eq!(
+        own.mcp_json_drift(&top).map(|drift| drift.line()),
+        None,
+        "run cargo run --bin wfactory -- mcp --install and commit what it writes"
+    );
+}
+
+#[test]
+fn a_server_says_when_its_commits_code_is_not_the_checkouts() {
+    let launched = Launched::new();
+    let main = launched.main();
+    let said = |revision: &str| gbaa().other_code_than(&main, revision, &main.join(RELEASE));
+    std::fs::write(main.join("notes.md"), "words\n").unwrap();
+    launched.git(&["add", "."]);
+    launched.git(&["commit", "-q", "-m", "words only"]);
+    assert_eq!(said("HEAD^"), None);
+    std::fs::write(main.join("harness/Cargo.toml"), "[package]\n").unwrap();
+    let differs = said("HEAD").unwrap();
+    assert!(differs.contains("differs from it"), "{differs}");
+    assert!(
+        differs.contains("cargo build --release --manifest-path harness/Cargo.toml"),
+        "{differs}"
+    );
+}
+
+#[test]
+fn a_server_of_another_repo_goes_by_where_and_when_it_was_built() {
+    let launched = Launched::new();
+    let main = launched.main();
+    let tree = launched.dir.path().join("tree");
+    let release = main.join(RELEASE);
+    let said =
+        |checkout: &Path, exe: &Path| gbaa().other_code_than(checkout, "a commit of wf's", exe);
+    let written = |file: &Path, minute: u64| {
+        std::fs::File::open(file)
+            .unwrap()
+            .set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000 + 60 * minute),
+            )
+            .unwrap();
+    };
+    let late = |said: Option<String>| {
+        said.unwrap()
+            .contains("written after this server was built")
+    };
+    launched.built(RELEASE, OPENS, 0);
+    written(&release, 1);
+    written(&main.join("harness/Cargo.toml"), 0);
+    launched.git(&["worktree", "add", "-q", "../tree"]);
+    assert_eq!(said(&main, &release), None);
+    assert_eq!(
+        said(&tree, &release),
+        None,
+        "a new worktree's files are newer than the build of the same code"
+    );
+
+    written(&main.join("harness/Cargo.toml"), 2);
+    assert!(late(said(&main, &release)));
+    assert!(late(said(&tree, &release)));
+    written(&main.join("harness/Cargo.toml"), 0);
+
+    std::fs::write(tree.join("harness/Cargo.toml"), "[package]\n").unwrap();
+    written(&tree.join("harness/Cargo.toml"), 0);
+    let elsewhere = said(&tree, &release).unwrap();
+    assert!(
+        elsewhere.contains("differs from the main checkout's"),
+        "{elsewhere}"
+    );
+    let own = "../tree/target/release/gbaa-factory";
+    launched.built(own, OPENS, 0);
+    assert_eq!(said(&tree, &tree.join(RELEASE)), None);
 }
