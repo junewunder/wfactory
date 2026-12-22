@@ -73,6 +73,7 @@ fn main() -> ExitCode {
 
 fn parts(mut factory: Factory) -> Factory {
     factory = focused_jobs(factory);
+    factory = mining::register(factory, &owner_job_names());
     factory
 }
 
@@ -81,6 +82,12 @@ fn focused_jobs(factory: Factory) -> Factory {
         .into_iter()
         .fold(factory, Factory::owner_job)
         .job_target(test_target::job_target())
+}
+
+fn owner_job_names() -> Vec<String> {
+    std::iter::once(check().name)
+        .chain(cargo_jobs().into_iter().map(|job| job.name))
+        .collect()
 }
 
 fn cargo_jobs() -> Vec<Run> {
