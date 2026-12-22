@@ -72,7 +72,7 @@ fn factory_asked_for() -> Result<Factory, String> {
     let (share, red_base) = settings()?;
     let factory = match Trial::from_env()? {
         Some(trial) => trial.factory(),
-        None => usual_factory(),
+        None => usual_factory()?,
     };
     let factory = match share {
         Some(share) => share.register(factory),
@@ -81,7 +81,7 @@ fn factory_asked_for() -> Result<Factory, String> {
     Ok(offered::register(red_base.register(factory)))
 }
 
-fn usual_factory() -> Factory {
+fn usual_factory() -> Result<Factory, String> {
     let factory = Factory::new("wfactory")
         .gh(github())
         .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
@@ -109,8 +109,9 @@ fn usual_factory() -> Factory {
         )
         .program(KIND, maintain)
         .pull_requests(SignedDuration::from_mins(2))
-        .stack_lander(stack_gate(), GATE_STATUS);
-    parts(factory)
+        .stack_lander(stack_gate(), GATE_STATUS)
+        .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
+    Ok(parts(factory))
 }
 
 fn parts(mut factory: Factory) -> Factory {
@@ -631,6 +632,14 @@ mod tests {
         ] {
             assert_eq!(github_repo(origin), None);
         }
+    }
+
+    #[test]
+    fn the_stack_lander_settles_conflicts_with_the_resolvers_a_lane_uses() -> wf::anyhow::Result<()>
+    {
+        let factory = usual_factory().map_err(wf::anyhow::Error::msg)?;
+        assert_eq!(factory.stack_lander_resolvers(), resolvers()?);
+        Ok(())
     }
 
     #[test]
