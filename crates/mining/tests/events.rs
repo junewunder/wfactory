@@ -4,13 +4,22 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use lane::{Reviewed, Reviewer, Said, ToolCall, Transcript};
-use mining::{READ_EVENTS, ReadEvent, StateLog, Writer};
+use mining::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, StateLog, Writer};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use tracing_subscriber::layer::SubscriberExt;
 use tracker::UnitId;
 
-const LOGGING_MACROS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "event"];
+const EVENT_MACROS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "event"];
+const SPAN_MACROS: [&str; 6] = [
+    "trace_span",
+    "debug_span",
+    "info_span",
+    "warn_span",
+    "error_span",
+    "span",
+];
 const DECLARED_IN: &str = "READ_EVENTS in crates/mining/src/events.rs";
+const SPANS_DECLARED_IN: &str = "READ_SPANS in crates/mining/src/events.rs";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Written {
@@ -62,20 +71,32 @@ fn without_tests(tokens: &[TokenTree]) -> Vec<TokenTree> {
 }
 
 fn written(tokens: &[TokenTree]) -> Vec<Written> {
+    calls_of(&EVENT_MACROS, event_in, tokens)
+}
+
+fn opened(tokens: &[TokenTree]) -> Vec<Written> {
+    calls_of(&SPAN_MACROS, span_in, tokens)
+}
+
+fn calls_of(
+    macros: &[&str],
+    read: fn(&[TokenTree]) -> Written,
+    tokens: &[TokenTree],
+) -> Vec<Written> {
     let mut found = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
         let TokenTree::Group(group) = token else {
             continue;
         };
         let inside: Vec<TokenTree> = group.stream().into_iter().collect();
-        let logs = at >= 2
+        let is_call = at >= 2
             && is_punct(tokens.get(at - 1), '!')
             && matches!(&tokens[at - 2], TokenTree::Ident(ident)
-                if LOGGING_MACROS.contains(&ident.to_string().as_str()));
-        if logs {
-            found.push(event_in(&inside));
+                if macros.contains(&ident.to_string().as_str()));
+        if is_call {
+            found.push(read(&inside));
         }
-        found.extend(written(&inside));
+        found.extend(calls_of(macros, read, &inside));
     }
     found
 }
@@ -109,6 +130,18 @@ fn event_in(arguments: &[TokenTree]) -> Written {
     event
 }
 
+fn span_in(arguments: &[TokenTree]) -> Written {
+    let mut arguments = arguments.split(|token| is_punct(Some(token), ','));
+    let name = arguments.find_map(|argument| match argument {
+        [name @ TokenTree::Literal(_)] => Some(literal_name(name)),
+        _ => None,
+    });
+    Written {
+        name: name.flatten(),
+        fields: arguments.filter_map(field_in).collect(),
+    }
+}
+
 fn literal_name(token: &TokenTree) -> Option<String> {
     let TokenTree::Literal(literal) = token else {
         return None;
@@ -132,30 +165,41 @@ fn field_in(argument: &[TokenTree]) -> Option<String> {
     (!field.is_empty()).then_some(field)
 }
 
-fn no_longer_written(event: &ReadEvent, by: &str, rows: &[Written]) -> Option<String> {
+fn lost(name: &str, fields: &[&str], rows: &[Written]) -> Option<String> {
     let missing = rows
         .iter()
-        .filter(|row| row.name.as_deref() == Some(event.name))
+        .filter(|row| row.name.as_deref() == Some(name))
         .map(|row| {
-            event
-                .fields
+            fields
                 .iter()
                 .copied()
                 .filter(|field| !row.fields.contains(*field))
                 .collect::<Vec<_>>()
         })
         .min_by_key(Vec::len);
-    let lost = match missing {
-        Some(fields) if fields.is_empty() => return None,
-        Some(fields) => format!("without its field {}", fields.join(", ")),
-        None => format!(
-            "nowhere, so its fields {} are lost (the log stores an event under its message, and under name: only when it has no message)",
-            event.fields.join(", ")
-        ),
-    };
+    match missing {
+        Some(fields) if fields.is_empty() => None,
+        Some(fields) => Some(format!("without its field {}", fields.join(", "))),
+        None => Some(format!(
+            "nowhere, so its fields {} are lost",
+            fields.join(", ")
+        )),
+    }
+}
+
+fn no_longer_written(event: &ReadEvent, by: &str, rows: &[Written]) -> Option<String> {
+    let lost = lost(event.name, event.fields, rows)?;
     Some(format!(
-        "{by} writes the event {} {lost}: mining would count zero without a word. Write it again, or update {} and then {DECLARED_IN}",
+        "{by} writes the event {} {lost}: mining would count zero without a word. The log stores an event under its message, and under name: only when it has no message. Write it again, or update {} and then {DECLARED_IN}",
         event.name, event.reader
+    ))
+}
+
+fn no_longer_opened(span: &ReadSpan, rows: &[Written]) -> Option<String> {
+    let lost = lost(span.name, span.fields, rows)?;
+    Some(format!(
+        "{} opens the span {} {lost}: mining would lose what ran inside it. Open it again, or update {} and then {SPANS_DECLARED_IN}",
+        span.opened_in, span.name, span.reader
     ))
 }
 
@@ -166,9 +210,17 @@ fn declared_in_source(path: &str) -> impl Iterator<Item = &'static ReadEvent> {
 }
 
 fn lost_from_source(path: &str, source: &str) -> Vec<String> {
-    let rows = written(&without_tests(&tokens(source)));
+    let source = without_tests(&tokens(source));
+    let events = written(&source);
+    let spans = opened(&source);
     declared_in_source(path)
-        .filter_map(|event| no_longer_written(event, path, &rows))
+        .filter_map(|event| no_longer_written(event, path, &events))
+        .chain(
+            READ_SPANS
+                .iter()
+                .filter(|span| span.opened_in == path)
+                .filter_map(|span| no_longer_opened(span, &spans)),
+        )
         .collect()
 }
 
@@ -190,11 +242,6 @@ fn undeclared(source: &str) -> Vec<String> {
 
 fn logged_by(writer: Writer) -> tempfile::TempDir {
     let state = tempfile::tempdir().unwrap();
-    store::Store::open(
-        &state.path().join(wf::DATABASE_FILE),
-        uuid::Uuid::from_u128(1),
-    )
-    .unwrap();
     let transcript = Transcript {
         tools: ["just check", "/opt/toy submit"]
             .map(|command| ToolCall {
@@ -328,6 +375,7 @@ fn what_mining_reads_is_still_written_in_private_code() {
             Writer::PrivateCodeIn(path) => Some(path),
             Writer::LogSessionEnded | Writer::LogReviewEnded => None,
         })
+        .chain(READ_SPANS.iter().map(|span| span.opened_in))
         .collect();
     let lost: Vec<String> = paths
         .into_iter()
@@ -340,6 +388,11 @@ fn what_mining_reads_is_still_written_in_private_code() {
 fn what_mining_finds_needs_no_event_or_field_that_is_not_declared() {
     for writer in [Writer::LogSessionEnded, Writer::LogReviewEnded] {
         let state = logged_by(writer);
+        store::Store::open(
+            &state.path().join(wf::DATABASE_FILE),
+            uuid::Uuid::from_u128(1),
+        )
+        .unwrap();
         let from_every_field = mined(state.path());
         keep_only_what_is_declared(state.path(), writer);
         assert_eq!(
@@ -378,6 +431,59 @@ fn a_renamed_event_or_a_dropped_field_names_the_event_the_field_and_the_reader()
         for named in ["check.tried", "verdict", "crates/mining/src/detectors.rs"] {
             assert!(lost[0].contains(named), "no {named} in: {}", lost[0]);
         }
+    }
+}
+
+#[test]
+fn a_renamed_span_or_its_dropped_field_names_the_span_the_field_and_the_reader() {
+    let path = "crates/wf/src/factory.rs";
+    let source = read(&root().join(path));
+    let span = r#"info_span!("owner_session", owner_session)"#;
+    assert!(source.contains(span), "{path} holds no {span}");
+    for (to, how) in [
+        (
+            r#"info_span!("owner_server", owner_session)"#,
+            "nowhere, so its fields owner_session",
+        ),
+        (
+            r#"info_span!("owner_session", server = owner_session)"#,
+            "without its field owner_session",
+        ),
+        (
+            r#"info_span!("owner_session")"#,
+            "without its field owner_session",
+        ),
+        (
+            r#"info!(owner_session, "owner_session")"#,
+            "nowhere, so its fields owner_session",
+        ),
+    ] {
+        let lost = lost_from_source(path, &source.replace(span, to));
+        assert_eq!(lost.len(), 1, "{to}: {lost:#?}");
+        for named in [
+            "the span owner_session",
+            how,
+            "StateLog::owner_sessions in crates/mining/src/owners.rs",
+        ] {
+            assert!(lost[0].contains(named), "no {named} in: {}", lost[0]);
+        }
+    }
+}
+
+#[test]
+fn a_span_is_read_under_its_first_literal_with_the_fields_after_it() {
+    for arguments in [
+        r#""a.b", unit = 1, %why"#,
+        r#"Level::INFO, "a.b", unit = 1, %why"#,
+        r#"target: "c.d", parent: &outer, "a.b", unit = 1, %why"#,
+    ] {
+        let span = span_in(&tokens(arguments));
+        assert_eq!(span.name.as_deref(), Some("a.b"), "{arguments}");
+        assert_eq!(
+            span.fields,
+            ["unit", "why"].map(String::from).into(),
+            "{arguments}"
+        );
     }
 }
 

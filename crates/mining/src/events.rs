@@ -13,6 +13,14 @@ pub struct ReadEvent {
     pub reader: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadSpan {
+    pub name: &'static str,
+    pub fields: &'static [&'static str],
+    pub opened_in: &'static str,
+    pub reader: &'static str,
+}
+
 const CALLS: &str = "StateLog::calls in crates/mining/src/calls.rs";
 const SESSIONS: &str = "StateLog::logged_sessions in crates/mining/src/offers.rs and StateLog::calls in crates/mining/src/calls.rs";
 const DETECTORS: &str = "any detector in crates/mining/src/detectors.rs that counts it";
@@ -21,6 +29,7 @@ const OWNER_SESSIONS: &str = "StateLog::owner_sessions in crates/mining/src/owne
 const TAKEN_BY: Writer = Writer::PrivateCodeIn("crates/lane/src/taken_by.rs");
 const CHECK_TOOLS: Writer = Writer::PrivateCodeIn("crates/lane/src/tools.rs");
 const HARNESS_TOOLS: Writer = Writer::PrivateCodeIn("crates/wf/src/mcp.rs");
+const FACTORY: &str = "crates/wf/src/factory.rs";
 
 pub const READ_EVENTS: &[ReadEvent] = &[
     ReadEvent {
@@ -108,7 +117,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     ReadEvent {
         name: "mcp.owner_session_started",
         fields: &["owner_session"],
-        writer: Writer::PrivateCodeIn("crates/wf/src/factory.rs"),
+        writer: Writer::PrivateCodeIn(FACTORY),
         reader: OWNER_SESSIONS,
     },
     ReadEvent {
@@ -124,3 +133,10 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         reader: OWNER_SESSIONS,
     },
 ];
+
+pub const READ_SPANS: &[ReadSpan] = &[ReadSpan {
+    name: "owner_session",
+    fields: &["owner_session"],
+    opened_in: FACTORY,
+    reader: OWNER_SESSIONS,
+}];

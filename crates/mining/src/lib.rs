@@ -13,7 +13,7 @@ mod owners;
 pub use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
 pub use crate::command::register;
 pub use crate::detectors::{DETECTORS, Detector};
-pub use crate::events::{READ_EVENTS, ReadEvent, Writer};
+pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
 pub use crate::friction::{Example, Friction, FrictionList, Kind, MAX_EXAMPLES, friction};
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
