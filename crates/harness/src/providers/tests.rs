@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod arms;
 #[path = "../../../lane/tests/support/mod.rs"]
 mod support;
 mod words;
@@ -68,6 +69,18 @@ struct Factory {
 
 impl Factory {
     fn new(labels: &[&str], share: Option<CodexShare>) -> Factory {
+        let at = IssueRef {
+            repo: String::from("o/r"),
+            number: 42,
+        };
+        Factory::with_payload(labels, share, &serde_json::to_value(&at).unwrap())
+    }
+
+    fn with_payload(
+        labels: &[&str],
+        share: Option<CodexShare>,
+        payload: &serde_json::Value,
+    ) -> Factory {
         let harness = Harness::new();
         let root = harness.dir.path();
         let gh_state = root.join("gh");
@@ -105,10 +118,6 @@ impl Factory {
             ..gh.clone()
         };
         GIVEN.set(Some((issue_gh, share)));
-        let at = IssueRef {
-            repo: String::from("o/r"),
-            number: 42,
-        };
         Tracker::new(&mut harness.store())
             .ensure(
                 "issue-42",
@@ -118,7 +127,7 @@ impl Factory {
                     kind: crate::KIND,
                     needs: &[],
                     starts_from: None,
-                    payload: Some(&serde_json::to_value(&at).unwrap()),
+                    payload: Some(payload),
                     labels: &[],
                     priority: 0,
                 },
