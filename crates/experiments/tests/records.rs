@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
 
 use experiments::{
-    Closing, Design, Event, Matched, New, Outcome, Record, Records, Relation, State,
+    Closing, Design, EarlierClosing, Event, Matched, New, Outcome, Record, Records, Relation, State,
 };
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
@@ -42,6 +42,13 @@ learned = ["it did not help", "it was read"]
 uncertain = "whether two help"
 next = "try two"
 design_fingerprint = "b0da94dc5ca6a847a79cdf807a3fecd9f01e9daa0a9eda1d574b0a264615609b"
+
+[[earlier_closings]]
+outcome = "supported"
+learned = ["it seemed to help"]
+uncertain = "whether it lasts"
+next = "wait"
+reopening_evidence = "it wore off"
 
 [parent]
 id = "E-002"
@@ -232,6 +239,7 @@ fn an_unknown_key_is_refused_wherever_it_stands_with_the_file_and_the_keys_there
         ("stop_rule", "stop_rul", "`stop_rule`"),
         ("relation", "relashun", "`relation`"),
         ("repeats", "repeat", "`repeats`"),
+        ("reopening_evidence", "evidence", "`reopening_evidence`"),
     ] {
         let checkout = Checkout::new();
         checkout.holds(
@@ -609,6 +617,7 @@ fn a_hand_edit_to_any_part_of_a_started_design_is_refused_with_both_ways_out() {
             for part in [
                 &format!("Made-up reminder (E-001) is {status}, but its design"),
                 "Reopen it:",
+                "experiment reopen E-001",
                 "experiment start E-001",
                 "start a new experiment that replaces it",
                 "relation = \"replaces\"",
@@ -687,13 +696,7 @@ fn an_open_record_is_free_to_edit_and_each_start_fingerprints_it_afresh() {
     assert_ne!(line(&again), line(&running));
 
     checkout.records.close(id, &closing()).unwrap();
-    let mut closed = checkout.records.read(id).unwrap();
-    closed.outcome = None;
-    closed.learned.clear();
-    closed.uncertain = None;
-    closed.next = None;
-    closed.session_budget = 14.try_into().ok();
-    checkout.records.transition(closed, Event::Reopen).unwrap();
+    checkout.records.reopen(id, "it wore off again").unwrap();
     assert_eq!(line(&std::fs::read_to_string(&path).unwrap()), None);
 
     let stale = edited(&again, "\"running\"", "\"open\"");
@@ -703,4 +706,62 @@ fn an_open_record_is_free_to_edit_and_each_start_fingerprints_it_afresh() {
     );
     checkout.records.close(id, &closing()).unwrap();
     assert_eq!(line(&std::fs::read_to_string(&path).unwrap()), None);
+}
+
+#[test]
+fn a_reopen_moves_the_closing_behind_the_earlier_ones_and_changes_nothing_else() {
+    let checkout = Checkout::new();
+    checkout.holds("E-002.toml", PARENT);
+    checkout.holds("E-001.toml", EVERY_KEY);
+    let id = "E-001".parse().unwrap();
+    let mut expected = checkout.records.read(id).unwrap();
+    let reopened = checkout.records.reopen(id, " two did help\n").unwrap();
+    assert_eq!(reopened.status(), State::Open);
+    assert_eq!(checkout.records.read(id).unwrap(), reopened);
+    expected.earlier_closings.push(EarlierClosing {
+        outcome: Outcome::Refuted,
+        learned: vec!["it did not help".into(), "it was read".into()],
+        uncertain: String::from("whether two help"),
+        next: String::from("try two"),
+        reopening_evidence: String::from("two did help"),
+    });
+    expected.outcome = None;
+    expected.learned.clear();
+    expected.uncertain = None;
+    expected.next = None;
+    let table = |record: &Record| {
+        let mut table = toml::Table::try_from(record).unwrap();
+        table.remove("status");
+        table.remove("design_fingerprint");
+        table
+    };
+    assert_eq!(table(&reopened), table(&expected));
+}
+
+#[test]
+fn no_transition_forgets_an_earlier_closing() {
+    let checkout = Checkout::new();
+    let id = checkout.creates("Made-up").id();
+    checkout.records.close(id, &closing()).unwrap();
+    let forgets = |record: Record, event: Event| {
+        let path = checkout.records.path(id);
+        let before = std::fs::read(&path).unwrap();
+        let refused = checkout
+            .records
+            .transition(record, event)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("Records::reopen"), "{refused}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    };
+    let mut cleared = checkout.records.read(id).unwrap();
+    cleared.outcome = None;
+    cleared.learned.clear();
+    cleared.uncertain = None;
+    cleared.next = None;
+    forgets(cleared, Event::Reopen);
+    let mut reopened = checkout.records.reopen(id, "two did help").unwrap();
+    reopened.earlier_closings.clear();
+    concludes(&mut reopened);
+    forgets(reopened, Event::Close);
 }

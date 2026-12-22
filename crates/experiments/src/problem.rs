@@ -11,7 +11,7 @@ pub(crate) fn ways_to_change_design(id: Id, status: State) -> String {
         ""
     };
     format!(
-        "Take one of two ways to change the design. Reopen it: {close_first}set its status to open, remove its outcome, learned, uncertain and next, change the design and run experiment start {id}. Or start a new experiment that replaces it: run experiment new, and give the new record a [parent] with id = \"{id}\" and relation = \"replaces\"."
+        "Take one of two ways to change the design. Reopen it: {close_first}run experiment reopen {id} with the --evidence that calls for it, change the design in its record and run experiment start {id}. Or start a new experiment that replaces it: run experiment new, and give the new record a [parent] with id = \"{id}\" and relation = \"replaces\"."
     )
 }
 
@@ -65,7 +65,15 @@ pub enum Problem {
         missing: Vec<&'static str>,
     },
     #[error(
-        "{} is {status} and already has its {}: only a closed record has these, so remove them or correct the status", path.display(), found.join(", ")
+        "{} has an earlier closing, number {nth} from the top, without its {}: write what it said and what evidence reopened it", path.display(), missing.join(", ")
+    )]
+    EarlierWithout {
+        path: PathBuf,
+        nth: usize,
+        missing: Vec<&'static str>,
+    },
+    #[error(
+        "{} is {status} and already has its {}: only a closed record has these. If it was closed, set its status back to closed and run experiment reopen, which keeps them as an earlier closing; if it never was, remove them", path.display(), found.join(", ")
     )]
     ConcludedEarly {
         path: PathBuf,

@@ -4,7 +4,7 @@ use machines::experiment::State;
 
 use crate::fingerprint;
 use crate::record::folded;
-use crate::{Id, Problem, Record, Records};
+use crate::{EarlierClosing, Id, Problem, Record, Records};
 
 pub struct Tree<'a> {
     pub at: &'a Records,
@@ -19,6 +19,7 @@ impl Tree<'_> {
         problems.extend(self.missing_parents());
         problems.extend(self.parent_loops());
         problems.extend(self.conclusions());
+        problems.extend(self.earlier_closings());
         problems.extend(self.changed_designs());
         problems
     }
@@ -124,6 +125,23 @@ impl Tree<'_> {
             .collect()
     }
 
+    fn earlier_closings(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for (&id, record) in self.records {
+            for (nth, earlier) in (1..).zip(&record.earlier_closings) {
+                let missing = blank_in(earlier);
+                if !missing.is_empty() {
+                    problems.push(Problem::EarlierWithout {
+                        path: self.at.path(id),
+                        nth,
+                        missing,
+                    });
+                }
+            }
+        }
+        problems
+    }
+
     fn changed_designs(&self) -> Vec<Problem> {
         self.records
             .iter()
@@ -157,6 +175,19 @@ fn unwritten(record: &Record) -> Vec<&'static str> {
         blank(&record.uncertain),
         blank(&record.next),
     ])
+}
+
+fn blank_in(earlier: &EarlierClosing) -> Vec<&'static str> {
+    let blank = |text: &String| text.trim().is_empty();
+    [
+        ("learned", earlier.learned.iter().all(blank)),
+        ("uncertain", blank(&earlier.uncertain)),
+        ("next", blank(&earlier.next)),
+        ("reopening_evidence", blank(&earlier.reopening_evidence)),
+    ]
+    .into_iter()
+    .filter_map(|(name, is)| is.then_some(name))
+    .collect()
 }
 
 fn present(record: &Record) -> Vec<&'static str> {

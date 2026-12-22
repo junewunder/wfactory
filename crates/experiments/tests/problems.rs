@@ -213,7 +213,8 @@ fn a_closed_record_needs_each_part_of_its_conclusion_and_no_other_record_has_one
                 "E-001",
                 &[
                     &format!("is {status} and already has its {key}:"),
-                    "remove them or correct the status",
+                    "run experiment reopen",
+                    "if it never was, remove them",
                 ],
             );
         }
@@ -227,6 +228,41 @@ fn a_closed_record_needs_each_part_of_its_conclusion_and_no_other_record_has_one
         "E-001",
         &["closed without its learned, uncertain, next:"],
     );
+}
+
+#[test]
+fn an_earlier_closing_is_kept_in_any_state_but_not_with_a_part_missing_or_blank() {
+    const EARLIER: &str = "[[earlier_closings]]\noutcome = \"supported\"\nlearned = [\"it helped\"]\nuncertain = \"when\"\nnext = \"wait\"\nreopening_evidence = \"it did not\"\n";
+    for (status, more) in [
+        ("open", ""),
+        ("running", FINGERPRINT),
+        ("closed", CONCLUSION),
+    ] {
+        let record = with_status("E-001", "One", status, &format!("{more}{EARLIER}{EARLIER}"));
+        assert_eq!(Tree::of(&[("E-001", record)]).problems(), [""; 0]);
+    }
+    for (key, text) in [
+        ("learned", "it helped"),
+        ("uncertain", "when"),
+        ("next", "wait"),
+        ("reopening_evidence", "it did not"),
+    ] {
+        let blank = EARLIER.replace(&format!("\"{text}\""), "\" \"");
+        refused(
+            &[("E-001", open("E-001", "One", &format!("{EARLIER}{blank}")))],
+            "E-001",
+            &[&format!("number 2 from the top, without its {key}:")],
+        );
+    }
+    for line in EARLIER.lines().skip(1) {
+        let key = line.split_once(" =").unwrap().0;
+        let without = EARLIER.replace(&format!("{line}\n"), "");
+        refused(
+            &[("E-001", open("E-001", "One", &without))],
+            "E-001",
+            &[&format!("missing field `{key}`")],
+        );
+    }
 }
 
 #[test]

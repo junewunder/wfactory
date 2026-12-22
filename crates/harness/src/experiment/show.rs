@@ -3,6 +3,7 @@ use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value};
 
+const EARLIER: &str = "earlier_closings";
 const IN_THE_FIRST_LINE: [&str; 5] = ["title", "id", "name", "status", "goal"];
 
 #[derive(Args)]
@@ -18,9 +19,12 @@ impl Show {
         let json = super::as_json(&record)?;
         let mut lines = vec![super::line(&record)];
         for (key, value) in json.as_object().into_iter().flatten() {
-            if !IN_THE_FIRST_LINE.contains(&key.as_str()) {
+            if key != EARLIER && !IN_THE_FIRST_LINE.contains(&key.as_str()) {
                 lines.extend(described(&key.replace('_', " "), value));
             }
+        }
+        for (nth, earlier) in (1..).zip(json[EARLIER].as_array().into_iter().flatten()) {
+            lines.extend(described(&format!("earlier closing {nth}"), earlier));
         }
         hand.show(&lines.join("\n"), &json)
     }

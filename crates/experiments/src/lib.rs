@@ -14,7 +14,7 @@ mod rules;
 mod trial;
 mod trials;
 
-pub use crate::closing::Closing;
+pub use crate::closing::{Closing, EarlierClosing};
 pub use crate::design::{Design, Lack};
 pub use crate::find::{Found, Matched};
 pub use crate::goal::{BadGoal, Goal};

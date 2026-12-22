@@ -4,6 +4,7 @@ mod list;
 mod new;
 mod plan;
 mod rename;
+mod reopen;
 mod show;
 mod start;
 mod trial;
@@ -25,6 +26,7 @@ enum Experiment {
     Start(start::Start),
     Plan(plan::Plan),
     Close(close::Close),
+    Reopen(reopen::Reopen),
     #[command(subcommand)]
     Trial(trial::Trial),
 }
@@ -52,6 +54,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         Experiment::Start(start) => start.run(hand),
         Experiment::Plan(plan) => plan.run(hand),
         Experiment::Close(close) => close.run(hand),
+        Experiment::Reopen(reopen) => reopen.run(hand),
         Experiment::Trial(trial) => trial.run(hand),
     }
 }

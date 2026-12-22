@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use machines::Machine;
 use machines::experiment::{Event, State};
 
-use crate::closing::refuse_unclosing;
+use crate::closing::{refuse_forgetting, refuse_unclosing, set_aside};
 use crate::design::{lacks, listed};
 use crate::fingerprint;
 use crate::record::folded;
@@ -24,6 +24,14 @@ pub enum Error {
         "cannot close {id}: missing or blank: {}: give each in words, also to say that nothing is uncertain or that nothing follows", flags.join(", ")
     )]
     Unsaid { id: Id, flags: Vec<&'static str> },
+    #[error(
+        "cannot reopen {0}: missing or blank: --evidence: say what new evidence puts its closing in doubt"
+    )]
+    NoEvidence(Id),
+    #[error(
+        "cannot {event} {id}: the record would lose or alter what an earlier closing said: keep its earlier_closings as they are, and reopen it with Records::reopen, which adds the current closing to them"
+    )]
+    Forgotten { id: Id, event: Event },
     #[error("{0:?} is no outcome: write one of {choices}", choices = Outcome::choices())]
     BadOutcome(String),
     #[error(
@@ -97,6 +105,7 @@ impl New {
             uncertain: None,
             next: None,
             design_fingerprint: None,
+            earlier_closings: Vec::new(),
             parent: None,
             arms: None,
         }
@@ -180,6 +189,16 @@ impl Records {
         self.transition(record, Event::Close)
     }
 
+    pub fn reopen(&self, id: Id, evidence: &str) -> Result<Record, Error> {
+        let mut record = self.read(id)?;
+        after(&record, Event::Reopen)?;
+        if evidence.trim().is_empty() {
+            return Err(Error::NoEvidence(id));
+        }
+        set_aside(&mut record, evidence);
+        self.transition(record, Event::Reopen)
+    }
+
     pub fn start(&self, id: Id, design: Design) -> Result<Record, Error> {
         let mut record = self.read(id)?;
         after(&record, Event::Start)?;
@@ -194,6 +213,7 @@ impl Records {
         let kept = records.get(&id).ok_or_else(|| self.missing(id))?;
         let from = kept.status;
         let to = after(kept, event)?;
+        refuse_forgetting(kept, &record, event)?;
         match event {
             Event::Start => refuse_undesigned(&record, lacks(&record))?,
             Event::Close => refuse_unclosing(&record)?,
