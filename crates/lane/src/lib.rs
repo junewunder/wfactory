@@ -35,8 +35,10 @@ mod lander;
 mod lander_of;
 mod measure;
 mod missing_program;
+mod name_pattern;
 mod observe;
 mod old_spelling;
+mod on_no_branch;
 mod outage;
 mod owner;
 mod owner_check;
@@ -45,6 +47,7 @@ mod pull_request;
 mod red_at_base;
 mod resolver;
 mod review;
+mod reviewed_before;
 mod run;
 mod scope;
 mod script;
@@ -155,7 +158,9 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
+pub use crate::name_pattern::{BadNamePattern, NamePattern};
 pub use crate::observe::OBSERVE_STEP;
+pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
@@ -179,6 +184,7 @@ pub use crate::review::{
     REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section, log_review_ended,
     review_prompt,
 };
+pub use crate::reviewed_before::SINCE_REVIEW_DIFF;
 pub use crate::run::{
     DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of, two_builds_at_work,
 };
@@ -700,6 +706,12 @@ pub fn work_tree(state_dir: &std::path::Path, unit: UnitId, attempt: u32) -> Pat
     state_dir
         .join(WORK_DIR)
         .join(format!("unit-{unit}-a{attempt}"))
+}
+
+pub fn state_dir_of(tree: &std::path::Path) -> Option<&std::path::Path> {
+    let (unit, attempt) = work_tree_of(tree.file_name()?.to_str()?)?;
+    let state_dir = tree.parent()?.parent()?;
+    (work_tree(state_dir, unit, attempt) == tree).then_some(state_dir)
 }
 
 fn fenced(

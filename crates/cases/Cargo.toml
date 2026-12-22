@@ -10,12 +10,14 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+globset.workspace = true
 jiff.workspace = true
 jobs.workspace = true
 lane.workspace = true
 os.workspace = true
 proof.workspace = true
 rusqlite.workspace = true
+rustix = { workspace = true, features = ["event", "pipe"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

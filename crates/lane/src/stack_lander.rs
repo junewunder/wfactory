@@ -6,12 +6,13 @@ use os::Disk;
 use serde::{Deserialize, Serialize};
 
 use crate::brings_back::{Lost, lost_in};
-use crate::git::{AUTHOR, Git};
+use crate::git::{AUTHOR, Git, ToolError};
 use crate::ignored_files::IgnoredFiles;
 use crate::pull_request::{
     LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
     push_refused_for_a_moved_branch, said_of_open, tail, unmerged,
 };
+use crate::resolver::{Merge, Resolver};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Error, Gh, Merges, Repo};
 
@@ -91,6 +92,10 @@ impl Finished {
         (self.number(), self.head().to_owned())
     }
 
+    fn already_merged_in_the_stack(&mut self) {
+        self.viewed.mergeable.clear();
+    }
+
     fn is_finished(&self, gate_status: &str) -> bool {
         let checks = &self.viewed.status_check_rollup;
         !self.is_draft
@@ -139,6 +144,7 @@ pub struct StackLander {
     read_disk: ReadDisk,
     unmeasured_since_a_gate: bool,
     home: Option<PathBuf>,
+    resolvers: Vec<Resolver>,
     passed: BTreeSet<String>,
     failed: BTreeMap<String, Failures>,
     sent_back: BTreeSet<(u64, String)>,
@@ -160,6 +166,7 @@ impl StackLander {
             read_disk: Box::new(Disk::read),
             unmeasured_since_a_gate: true,
             home: None,
+            resolvers: Vec::new(),
             passed: BTreeSet::new(),
             failed: BTreeMap::new(),
             sent_back: BTreeSet::new(),
@@ -190,6 +197,15 @@ impl StackLander {
     pub fn home(mut self, home: Option<PathBuf>) -> StackLander {
         self.home = home;
         self
+    }
+
+    pub fn resolve_with(mut self, resolvers: Vec<Resolver>) -> StackLander {
+        self.resolvers = resolvers;
+        self
+    }
+
+    pub fn resolvers(&self) -> &[Resolver] {
+        &self.resolvers
     }
 
     pub fn round<E: From<Error>>(
@@ -334,6 +350,16 @@ impl StackLander {
     }
 
     fn finished(&self) -> Result<Vec<Finished>, Error> {
+        let mut open = self.open()?;
+        open.retain(|one| self.may_land(one));
+        Ok(open)
+    }
+
+    fn may_land(&self, one: &Finished) -> bool {
+        one.is_finished(&self.gate_status) && !self.sent_back.contains(&one.key())
+    }
+
+    fn open(&self) -> Result<Vec<Finished>, Error> {
         let args = [
             "pr",
             "list",
@@ -361,15 +387,16 @@ impl StackLander {
                 .reviews
                 .retain(|review| trusted.comment(&review.id));
         }
-        open.retain(|one| {
-            one.is_finished(&self.gate_status) && !self.sent_back.contains(&one.key())
-        });
         open.sort_by_key(Finished::number);
         Ok(open)
     }
 
     fn still_finished(&self, stack: &Stack) -> Result<bool, Error> {
-        let now = self.finished()?;
+        let mut now = self.open()?;
+        for one in &mut now {
+            one.already_merged_in_the_stack();
+        }
+        now.retain(|one| self.may_land(one));
         Ok(stack.on.iter().all(|gated| {
             now.iter()
                 .any(|one| one.number() == gated.number() && one.head() == gated.head())
@@ -595,8 +622,48 @@ impl StackLander {
         if conflicted.is_empty() {
             return Err(crate::git::failed(tree, &args, &ran).into());
         }
+        let settled = self.settled(tree, one, &before, &conflicted);
         self.git.restore(tree, &before)?;
-        Ok(Some(conflicted))
+        let files = match settled {
+            Ok(Some(files)) => files,
+            Ok(None) => return Ok(Some(conflicted)),
+            Err(why) => {
+                tracing::warn!(name: "stack_lander.resolvers_failed", pull_request = one.number(), head = one.head(), why = %why, "stack_lander.resolvers_failed");
+                return Ok(Some(conflicted));
+            }
+        };
+        let mut args: Vec<&str> = AUTHOR.to_vec();
+        args.extend(["commit-tree", &files, "-p", &before, "-p", one.head()]);
+        args.extend(["-m", &message]);
+        let commit = self.git.run(tree, &args)?;
+        self.git.restore(tree, &commit)?;
+        Ok(None)
+    }
+
+    fn settled(
+        &self,
+        tree: &Path,
+        one: &Finished,
+        stacked: &str,
+        conflicted: &[String],
+    ) -> Result<Option<String>, ToolError> {
+        let settles = |file: &String| self.resolvers.iter().any(|by| by.settles(file));
+        if !conflicted.iter().all(settles) {
+            return Ok(None);
+        }
+        let merged_as_a_lane_does = Merge {
+            git: self.git,
+            path: tree,
+            head: one.head(),
+            base: stacked,
+        };
+        let left = merged_as_a_lane_does.settle_with(&self.resolvers, |ran| {
+            tracing::info!(name: "stack_lander.resolver_ran", pull_request = one.number(), head = one.head(), onto = stacked, resolver = ran.resolver, handed = ran.handed, settled = ran.settled, left = ran.left, "stack_lander.resolver_ran");
+        })?;
+        if !left.is_empty() {
+            return Ok(None);
+        }
+        self.git.run(tree, &["write-tree"]).map(Some)
     }
 
     fn gated<E: From<Error>>(

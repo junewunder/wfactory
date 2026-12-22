@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use machines::experiment::State;
 
-use crate::{Id, Record, Records, Trial, Verdict};
+use crate::{Id, Record, Records, Slot, Trial, Verdict};
 
 pub const TRIALS_DIRECTORY: &str = "trials";
 const OUTSIDE_ANY_EXPERIMENT: &str = "no-experiment";
@@ -40,11 +40,11 @@ pub enum TrialError {
     },
     #[error(
         "repeat {} of case {} under arm {} ({}) is already recorded for {title}: the next free repeat is {free}",
-        trial.repeat, trial.case, trial.arm.name, trial.arm.fingerprint
+        slot.repeat, slot.case, slot.arm.name, slot.arm.fingerprint
     )]
     AlreadyRecorded {
         title: String,
-        trial: Box<Trial>,
+        slot: Box<Slot>,
         free: u32,
     },
     #[error(transparent)]
@@ -88,7 +88,7 @@ impl Trials {
             .and_then(|opened| opened.lock().map(|()| opened))
             .map_err(|why| io("lock", &folder, why))?;
         if let Some(experiment) = experiment {
-            self.refuse_a_second(trial, &experiment)?;
+            self.refuse_a_second(&trial.slot(), &experiment)?;
         }
         let path = folder.join(format!("{}.{EXTENSION}", uuid::Uuid::now_v7()));
         write(trial, &folder, &path)?;
@@ -106,6 +106,12 @@ impl Trials {
         Ok(path)
     }
 
+    pub fn takes(&self, id: Id, slot: &Slot, records: &Records) -> Result<Record, TrialError> {
+        let experiment = running(records, id)?;
+        self.refuse_a_second(slot, &experiment)?;
+        Ok(experiment)
+    }
+
     pub fn of_experiment(&self, id: Id) -> Result<Vec<Trial>, TrialError> {
         read_all(&self.folder(Some(id)))
     }
@@ -119,14 +125,14 @@ impl Trials {
             .join(experiment.map_or_else(|| OUTSIDE_ANY_EXPERIMENT.to_owned(), |id| id.to_string()))
     }
 
-    fn refuse_a_second(&self, trial: &Trial, experiment: &Record) -> Result<(), TrialError> {
+    fn refuse_a_second(&self, slot: &Slot, experiment: &Record) -> Result<(), TrialError> {
         let taken: BTreeSet<u32> = self
             .of_experiment(experiment.id())?
             .into_iter()
-            .filter(|other| other.case == trial.case && other.arm == trial.arm)
+            .filter(|other| other.case == slot.case && other.arm == slot.arm)
             .map(|other| other.repeat.get())
             .collect();
-        let asked = trial.repeat.get();
+        let asked = slot.repeat.get();
         if !taken.contains(&asked) {
             return Ok(());
         }
@@ -136,7 +142,7 @@ impl Trials {
             .unwrap_or(asked);
         Err(TrialError::AlreadyRecorded {
             title: experiment.title(),
-            trial: Box::new(trial.clone()),
+            slot: Box::new(slot.clone()),
             free,
         })
     }

@@ -1512,6 +1512,15 @@ mod tests {
         assert_eq!(work_tree_of("unit-4-a2"), Some((UnitId(4), 2)));
         assert_eq!(work_tree_of("unit-4"), None);
         assert_eq!(work_tree_of("notes"), None);
+        let state_dir = std::path::Path::new("/made/up/state");
+        let tree = crate::work_tree(state_dir, UnitId(4), 2);
+        assert_eq!(crate::state_dir_of(&tree), Some(state_dir));
+        for other in [
+            state_dir.join(crate::WORK_DIR).join("notes"),
+            crate::landing_tree(state_dir, UnitId(4), 2),
+        ] {
+            assert_eq!(crate::state_dir_of(&other), None, "{}", other.display());
+        }
         assert_eq!(
             super::unit_of_ref("refs/wf/candidate/t12.a3"),
             Some(UnitId(12))

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+mod reserved;
+
 use std::collections::BTreeSet;
 
 use wf::{Value, json};
@@ -329,14 +331,15 @@ fn unknown_is_counted_and_rendered_apart_from_yes_and_no() {
     let record = issue("Change `hello`.\n\n## Done when\n\n- It greets.\n\nBlocked by #12.");
     let review = review(&record, &[GENERAL]).unwrap();
     let counts = [Answer::Yes, Answer::No, Answer::Unknown].map(|answer| review.count(answer));
-    assert_eq!(counts, [1, 1, 2]);
+    assert_eq!(counts, [1, 2, 2]);
     let expected = format!(
         r#"yes: 1
   acceptance: Does the body have an acceptance section with an item someone can observe?
     "It greets." in {ISSUE}
-no: 1
+no: 2
   prerequisites: Is every prerequisite stated in the body or a comment also a native blocker?
     "Blocked by #12" in {ISSUE}
+  unanswered-choice: Does the issue mark a choice for the owner that nobody has answered?
 unknown, counted as neither yes nor no: 2
   place: Does the body name where, as a path or symbol in code formatting?
     "hello" in {ISSUE}
@@ -554,6 +557,7 @@ fn names_of_this_repo_in(questions: &[Question]) -> Vec<String> {
         prerequisite,
         history,
         tracking,
+        reserved_for_the_owner,
         declares,
         before_declares,
     } = PHRASES;
@@ -562,6 +566,7 @@ fn names_of_this_repo_in(questions: &[Question]) -> Vec<String> {
         prerequisite,
         history,
         tracking,
+        reserved_for_the_owner,
         declares,
         before_declares,
     ]

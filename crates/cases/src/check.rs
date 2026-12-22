@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -5,7 +6,6 @@ use std::process::{ExitCode, ExitStatus};
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
-use jobs::Ended;
 use proof::HeldSignals;
 use wf::clap::{Arg, ArgMatches, Command, value_parser};
 use wf::{Hand, Judged, json};
@@ -13,6 +13,7 @@ use wf::{Hand, Judged, json};
 use crate::git::{self, FileAt};
 use crate::manifest::{Manifest, SealedCheck};
 use crate::materialize::{ID, id};
+use crate::relay;
 use crate::split::Use;
 
 pub(crate) const NO_VERDICT: u8 = 75;
@@ -20,6 +21,7 @@ const FAIL: u8 = 1;
 const REPO: &str = "repo";
 const CANDIDATE: &str = "candidate";
 const OWNER_MAY_CHANGE: u32 = 0o700;
+const OWNER_MAY_RUN: u32 = 0o100;
 
 pub struct Candidate<'a> {
     pub repo: &'a Path,
@@ -32,6 +34,11 @@ pub struct Checked {
     pub judged: Judged,
 }
 
+pub(crate) struct Ended {
+    pub(crate) judged: Judged,
+    pub(crate) output: Option<File>,
+}
+
 struct Sealed<'a> {
     path: &'a str,
     file: FileAt,
@@ -40,7 +47,7 @@ struct Sealed<'a> {
 pub(crate) fn command() -> Command {
     Command::new("check")
         .about("Run a case's sealed check on a candidate revision: exits 0 on a pass, 1 on a fail, 75 on no verdict")
-        .long_about("Check a candidate revision out into a fresh repository in the temporary directory, write the case's sealed files over it, run the sealed command there and remove it all. The command's output goes to stderr.\n\nExits 0 when the command exits 0, 1 when it exits otherwise or runs past its time limit, and 75 for no verdict: the candidate, a sealed file or the program is missing, the command was killed, or it exited 75, 126 or 127, which say it could not run.\n\nThe case's file holds the check as a table sealed_check with command (a list of words, run at the top of the candidate), time_limit (such as \"5m\"), files (paths from the top of the factory's repository) and, to read them from another commit than the landed one, revision (a full commit id). TMPDIR chooses the temporary directory, which must be outside both repositories.")
+        .long_about("Check a candidate revision out into a fresh repository in the temporary directory, write the case's sealed files over it, run the sealed command there and remove it all. The command's output goes to stderr.\n\nExits 0 when the command exits 0, 1 when it exits otherwise or runs past its time limit, and 75 for no verdict: the candidate, a sealed file or the program is missing, the command was killed, it exited 75, 126 or 127, which say it could not run, a sealed file was no longer as written when the command ended, or a result the check names was never reported.\n\nThe case's file holds the check as a table sealed_check with command (a list of words, run at the top of the candidate), time_limit (such as \"5m\"), files (paths from the top of the factory's repository) and, to read them from another commit than the landed one, revision (a full commit id). Exit 0 alone cannot tell that the sealed tests ran, so name the results a pass must show in a table sealed_check.results: names (a list), and passed and failed, each a regular expression matched against every line of the command's output, whose first group, or else whole match, is the name of a result that passed or failed. For cargo test, passed is '^test (\\S+) \\.\\.\\. ok$' and failed is '^test (\\S+) \\.\\.\\. FAILED$'. When the command exits 0, a named result reported as failed is a fail, and one never reported is no verdict. TMPDIR chooses the temporary directory, which must be outside both repositories.")
         .arg(id())
         .arg(Use::arg())
         .arg(
@@ -122,7 +129,21 @@ fn judge(root: &Path, manifest: &Manifest, candidate: &Candidate<'_>) -> anyhow:
     let check = manifest
         .sealed_check
         .as_ref()
-        .context("the case has no sealed check: add a table sealed_check to its file")?;
+        .context("the case has no sealed check: derive one with case seal, or add a table sealed_check to its file")?;
+    if let Some(results) = &check.results {
+        results.refuse_no_names()?;
+    }
+    let mut signals = HeldSignals::hold()?;
+    carry_out(root, &manifest.landed, check, candidate, &mut signals).map(|ended| ended.judged)
+}
+
+pub(crate) fn carry_out(
+    root: &Path,
+    landed: &str,
+    check: &SealedCheck,
+    candidate: &Candidate<'_>,
+    signals: &mut HeldSignals,
+) -> anyhow::Result<Ended> {
     ensure!(
         !check.files.is_empty(),
         "its sealed_check names no files, so the candidate would be judged by its own: name the files it is judged by"
@@ -131,38 +152,41 @@ fn judge(root: &Path, manifest: &Manifest, candidate: &Candidate<'_>) -> anyhow:
         .ok()
         .filter(|limit| !limit.is_zero())
         .context("its sealed_check has a time_limit that is not above zero")?;
-    let sealed = sealed_files(root, manifest, check)?;
+    let sealed = sealed_files(root, landed, check)?;
     let repo = candidate
         .repo
         .canonicalize()
         .with_context(|| format!("cannot find the repository {}", candidate.repo.display()))?;
     let commit = git::commit_named(&repo, candidate.revision)?;
     let outside = temporary_directory_outside([root, &repo])?;
-    let mut signals = HeldSignals::hold()?;
     let scratch = tempfile::Builder::new()
         .prefix("case-check-")
         .tempdir_in(&outside)
         .with_context(|| format!("cannot write in {}", outside.display()))?;
     let tree = scratch.path().join(REPO);
-    let judged = git::make_repository_of_its_own(&repo, &tree, &commit)
+    let ended = git::make_repository_of_its_own(&repo, &tree, &commit)
         .and_then(|()| {
             sealed.iter().try_for_each(|sealed| {
                 write_over(&tree, sealed)
                     .with_context(|| format!("cannot write the sealed {}", sealed.path))
             })
         })
-        .and_then(|()| ran_in(&tree, check, limit, &mut signals));
+        .and_then(|()| ran_in(&tree, check, limit, signals))
+        .and_then(|ended| {
+            refuse_changed(&tree, &sealed)?;
+            Ok(ended)
+        });
     remove(scratch.path())
         .with_context(|| format!("cannot remove {}: remove it", scratch.path().display()))?;
-    judged
+    ended
 }
 
 fn sealed_files<'a>(
     root: &Path,
-    manifest: &Manifest,
+    landed: &str,
     check: &'a SealedCheck,
 ) -> anyhow::Result<Vec<Sealed<'a>>> {
-    let revision = check.revision.as_ref().unwrap_or(&manifest.landed);
+    let revision = check.revision.as_deref().unwrap_or(landed);
     git::refuse_missing(root, "sealed files' revision", revision)?;
     check
         .files
@@ -219,6 +243,46 @@ fn write_over(tree: &Path, sealed: &Sealed<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn refuse_changed(tree: &Path, sealed: &[Sealed<'_>]) -> anyhow::Result<()> {
+    let mut changed = Vec::new();
+    for sealed in sealed {
+        let same = is_as_written(tree, sealed)
+            .with_context(|| format!("cannot read back the sealed {}", sealed.path))?;
+        if !same {
+            changed.push(sealed.path);
+        }
+    }
+    ensure!(
+        changed.is_empty(),
+        "the sealed {} changed while the command ran, so its answer may not be the sealed check's: see what in the candidate or the command writes there",
+        changed.join(", ")
+    );
+    Ok(())
+}
+
+fn is_as_written(tree: &Path, sealed: &Sealed<'_>) -> std::io::Result<bool> {
+    let mut directory = tree.to_path_buf();
+    for part in Path::new(sealed.path).parent().into_iter().flatten() {
+        directory.push(part);
+        if !is_a_directory_itself(&directory)? {
+            return Ok(false);
+        }
+    }
+    let path = tree.join(sealed.path);
+    let found = match path.symlink_metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        found => found?,
+    };
+    let FileAt {
+        content,
+        executable,
+    } = &sealed.file;
+    Ok(found.is_file()
+        && (found.permissions().mode() & OWNER_MAY_RUN != 0) == *executable
+        && usize::try_from(found.len()) == Ok(content.len())
+        && std::fs::read(&path)? == *content)
+}
+
 fn is_a_directory_itself(path: &Path) -> std::io::Result<bool> {
     match path.symlink_metadata() {
         Ok(found) => Ok(found.is_dir()),
@@ -242,7 +306,7 @@ fn ran_in(
     check: &SealedCheck,
     limit: Duration,
     signals: &mut HeldSignals,
-) -> anyhow::Result<Judged> {
+) -> anyhow::Result<Ended> {
     let Some((program, args)) = check.command.split_first() else {
         bail!("its sealed_check has an empty command");
     };
@@ -251,21 +315,40 @@ fn ran_in(
         false => PathBuf::from(program),
     };
     let mut asked = std::process::Command::new(program);
-    asked.args(args).current_dir(tree).stdout(std::io::stderr());
-    let ran = proof::run_to_its_end(asked, Some(limit), signals)?;
+    asked.args(args).current_dir(tree);
+    let (ran, mut output) = match &check.results {
+        None => {
+            asked.stdout(std::io::stderr());
+            (proof::run_to_its_end(asked, Some(limit), signals)?, None)
+        }
+        Some(_) => {
+            let (ran, output) = relay::keeping_output(asked, |asked| {
+                proof::run_to_its_end(asked, Some(limit), signals)
+            })?;
+            (ran, Some(output))
+        }
+    };
     let ended = match ran.timed_out {
-        true => Ended::Stopped,
+        true => jobs::Ended::Stopped,
         false => ended_with(ran.status)?,
     };
-    Ok(lane::verdict_of(&ended, ran.timed_out, check.time_limit))
+    let judged = match (
+        lane::verdict_of(&ended, ran.timed_out, check.time_limit),
+        &check.results,
+        &mut output,
+    ) {
+        (Judged::Pass, Some(results), Some(output)) => results.judge_exit_0(output)?,
+        (judged, _, _) => judged,
+    };
+    Ok(Ended { judged, output })
 }
 
-fn ended_with(status: ExitStatus) -> anyhow::Result<Ended> {
+fn ended_with(status: ExitStatus) -> anyhow::Result<jobs::Ended> {
     use std::os::unix::process::ExitStatusExt;
 
     match (status.code(), status.signal()) {
-        (Some(code), _) => Ok(Ended::Exited { code }),
-        (None, Some(signal)) => Ok(Ended::Signaled { signal }),
+        (Some(code), _) => Ok(jobs::Ended::Exited { code }),
+        (None, Some(signal)) => Ok(jobs::Ended::Signaled { signal }),
         (None, None) => bail!("the command ended with {status}, which says nothing"),
     }
 }
