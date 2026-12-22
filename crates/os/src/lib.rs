@@ -47,14 +47,17 @@ pub use crate::locks::{
 };
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
-pub use crate::program::{write_program, write_program_with_mode};
+pub use crate::program::{
+    FoundProgram, NO_EXECUTABLE_FOUND, NOT_EXECUTED_EXIT, find_program, missing_program,
+    write_program, write_program_with_mode,
+};
 pub use crate::promised::{
     ADMISSION_LOCK, ADMISSION_WAIT, Admission, Curve, Gate, JOB_PREFIX, LAUNCHED_AT_ENV,
     MEMORY_EARLIER_CURVE_ENV, MEMORY_EARLIER_PEAK_ENV, MEMORY_NEEDED_ENV, PROMISE_ENV,
     PROMISED_PROPERTIES, Promised, SLOTS_ENV, parse_promised, runtime_dir,
 };
 pub use crate::run::{call_began, version_of, version_on_path};
-pub use crate::scripted::{Call, NOT_SCRIPTED, OnStart, OnStop, Scripted};
+pub use crate::scripted::{Call, NOT_SCRIPTED, OnStart, OnStop, RefusesStart, Scripted};
 pub use crate::service::{
     InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS, Service,
     WAIT_FOR_OWNER_EXIT, systemd_unit_env, systemd_unit_text,

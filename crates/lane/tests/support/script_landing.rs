@@ -200,7 +200,7 @@ pub fn land_with(
 }
 
 fn works_until_empty(harness: &Harness, gh: &FakeGh, clock: &SharedByLanes, holder: &str) {
-    let probes = lane::pull_request_probes(&gh.shared(), &harness.root, POLL);
+    let probes = lane::pull_request_probes(&gh.shared(), &lane::Repo::new(&harness.root), POLL);
     let run_probes =
         |store: &mut Store| -> Between { support::ask_probes(store, &probes, &|| clock.now()) };
     let mut store = harness.store();

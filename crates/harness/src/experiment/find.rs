@@ -32,16 +32,12 @@ impl Find {
 
 fn line(found: &Found) -> String {
     let record = &found.record;
-    let outcome = record
-        .outcome
-        .map(|outcome| format!("  {outcome}"))
-        .unwrap_or_default();
     let (label, _) = labels(&found.matched);
     let text: Vec<&str> = found.matched.text().split_whitespace().collect();
     format!(
-        "{}  {}{outcome}  {label}: {}",
+        "{}  {}  {label}: {}",
         record.title(),
-        record.status(),
+        super::status(record),
         text.join(" ")
     )
 }

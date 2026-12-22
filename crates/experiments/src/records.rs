@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use machines::Machine;
 use machines::experiment::{Event, State};
 
+use crate::closing::refuse_unclosing;
 use crate::design::{lacks, listed};
 use crate::record::folded;
 use crate::rules::Tree;
-use crate::{Design, Found, Goal, Id, Lack, Problem, Problems, Record};
+use crate::{Closing, Design, Found, Goal, Id, Lack, Outcome, Problem, Problems, Record};
 
 pub const DIRECTORY: &str = "experiments";
 const EXTENSION: &str = "toml";
@@ -18,6 +19,16 @@ const EXTENSION: &str = "toml";
 pub enum Error {
     #[error("the {0} is blank: say it in words")]
     Blank(&'static str),
+    #[error(
+        "cannot close {id}: missing or blank: {}: give each in words, also to say that nothing is uncertain or that nothing follows", flags.join(", ")
+    )]
+    Unsaid { id: Id, flags: Vec<&'static str> },
+    #[error("{0:?} is no outcome: write one of {choices}", choices = Outcome::choices())]
+    BadOutcome(String),
+    #[error(
+        "the finding {0:?} spans lines: give each finding on one line, with a --learned of its own"
+    )]
+    FindingSpansLines(String),
     #[error("the name {0:?} spans lines: give it on one line")]
     NameSpansLines(String),
     #[error(
@@ -160,6 +171,13 @@ impl Records {
         Ok(record)
     }
 
+    pub fn close(&self, id: Id, closing: &Closing) -> Result<Record, Error> {
+        let mut record = self.read(id)?;
+        after(&record, Event::Close)?;
+        closing.fill(&mut record)?;
+        self.transition(record, Event::Close)
+    }
+
     pub fn start(&self, id: Id, design: Design) -> Result<Record, Error> {
         let mut record = self.read(id)?;
         after(&record, Event::Start)?;
@@ -174,8 +192,10 @@ impl Records {
         let kept = records.get(&id).ok_or_else(|| self.missing(id))?;
         let from = kept.status;
         let to = after(kept, event)?;
-        if event == Event::Start {
-            refuse_undesigned(&record, lacks(&record))?;
+        match event {
+            Event::Start => refuse_undesigned(&record, lacks(&record))?,
+            Event::Close => refuse_unclosing(&record)?,
+            Event::Reopen => {}
         }
         record.status = to;
         self.check_with(records, &record)?;

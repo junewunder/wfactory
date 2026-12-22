@@ -5,6 +5,7 @@ mod already_passed;
 mod ask_owner;
 mod base_commits;
 mod blame;
+mod brings_back;
 mod build;
 mod cache_entry;
 mod check;
@@ -33,6 +34,7 @@ mod land;
 mod lander;
 mod lander_of;
 mod measure;
+mod missing_program;
 mod observe;
 mod old_spelling;
 mod owner;
@@ -116,7 +118,7 @@ pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
 };
-pub use crate::git::ToolError;
+pub use crate::git::{GIT_PROTOCOLS_ENV, ToolError};
 pub use crate::github::{
     Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
     Refused, github_file, read_github, refused_for_rate_limit, share_github_file,
@@ -150,10 +152,14 @@ pub use crate::lander::{
 };
 pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
+pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::observe::OBSERVE_STEP;
 pub use crate::owner::OwnerScope;
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
-pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview};
+pub use crate::preview::{
+    Fate, LANDING_PREVIEW_PANICKED, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, PutBack,
+    preview,
+};
 pub use crate::pull_request::{
     AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,
     CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING, FailedCheck, Gh, MergeMethod, MergedFiles,
@@ -258,6 +264,25 @@ impl Repo {
             remote: String::from("origin"),
             branch: String::from("main"),
         }
+    }
+
+    pub fn own_changes_start(&self, base: &str, commit: &str) -> Result<String, ToolError> {
+        self.own_changes_start_with(&git::Git::limited_to(DEFAULT_GIT_LIMIT), base, commit)
+    }
+
+    pub(crate) fn own_changes_start_with(
+        &self,
+        git: &git::Git<'_>,
+        base: &str,
+        commit: &str,
+    ) -> Result<String, ToolError> {
+        let tracking = format!("refs/remotes/{}/{}", self.remote, self.branch);
+        let tip = git.ran(&self.root, &["rev-parse", "--verify", "--quiet", &tracking])?;
+        let upstream = match tip.code {
+            Some(0) => tip.stdout.trim(),
+            _ => base,
+        };
+        git.run(&self.root, &["merge-base", upstream, commit])
     }
 }
 
@@ -595,6 +620,14 @@ impl<'a> Cx<'a> {
         }
     }
 
+    fn previewing_a_landing(setup: &'a mut Setup<'_>, entry: &Entry, lander: &LanderOf) -> Cx<'a> {
+        Cx {
+            os: &crate::preview::RefusesEveryChange,
+            previewing: true,
+            ..Cx::landing(setup, entry, lander)
+        }
+    }
+
     fn recalling(&self) -> bool {
         let Fence::Candidate(candidate) = self.fence else {
             return false;
@@ -637,6 +670,10 @@ impl<'a> Cx<'a> {
 
     pub fn gh(&self) -> &Gh {
         &self.settings.gh
+    }
+
+    pub fn repo(&self) -> &Repo {
+        self.repo
     }
 
     fn git(&self) -> git::Git<'_> {
