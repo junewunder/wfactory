@@ -1348,7 +1348,7 @@ fn apply(
     };
     let to = machines::step(before.state, event).map_err(Error::Illegal)?;
     let cause = match &keeps {
-        Keeps::Cause(cause) => *cause,
+        Keeps::Cause(cause) => cause.clone(),
         _ => Cause::Unclassified,
     };
     let (holder, lease_until, candidate) = match (to, keeps) {
