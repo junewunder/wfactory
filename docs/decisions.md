@@ -378,7 +378,7 @@ The factory posts under the owner's login, so neither the login nor the associat
 
 ### A choice reserved for the owner is found by words, and never called settled
 
-Readers in a pilot always knew a choice was the owner's when asked, yet 10 of 18 asked only to plan made one. So code points at each such choice by a fixed table of phrases. That also flags "this was the owner's call", which the quoted passage lets a reader dismiss. A comment's block quotes are skipped, or an owner who quotes the choice to answer it would reserve it again. Whether a later comment answers it takes judgement, so the review says unknown. Given up: the record does not say when a text was edited, so an owner's comment from before an edit that added the choice counts as after it.
+Readers in a pilot always knew a choice was the owner's when asked, yet 10 of 18 asked only to plan made one. So code points at each such choice by a fixed table of phrases and quotes it, so a reader can dismiss it. An owner answers in the same words ("Owner's decision: hello"), so their comment after the first reservation is cited as speaking and reserves nothing. Whether a comment answers takes judgement, so the review says unknown. Given up: a new choice reserved in such a comment is only cited, and the record does not say when a text was edited, so an owner's comment from before an edit that added the choice counts as after it.
 
 ### A proposal is checked against every issue, closed ones too
 

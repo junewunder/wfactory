@@ -37,8 +37,7 @@ impl SinceThen<'_> {
             .enumerate()
             .filter(|(at, comment)| {
                 comment.voice == Some(Voice::Owner)
-                    && reserving
-                        .is_none_or(|reserving| is_written_after(&record.comments, *at, reserving))
+                    && is_written_after(&record.comments, *at, reserving)
             })
             .map(|(_, comment)| comment)
             .collect();
@@ -50,11 +49,56 @@ impl SinceThen<'_> {
     }
 }
 
-fn is_written_after(comments: &[Comment], at: usize, reserving: usize) -> bool {
-    match (comments[at].created_at, comments[reserving].created_at) {
-        (Some(this), Some(other)) if this != other => this > other,
-        _ => at > reserving,
+fn is_written_after(comments: &[Comment], at: usize, reserving: Option<usize>) -> bool {
+    reserving.is_none_or(|reserving| {
+        match (comments[at].created_at, comments[reserving].created_at) {
+            (Some(this), Some(other)) if this != other => this > other,
+            _ => at > reserving,
+        }
+    })
+}
+
+struct Reserving<'a> {
+    place: &'a str,
+    stands_in: StandsIn<'a>,
+    at: Option<usize>,
+    passages: Vec<ReservingPassage>,
+}
+
+struct ReservingPassage {
+    first_words: String,
+    text: String,
+}
+
+fn reserving_passages(text: &str, quotes: BlockQuotes) -> Vec<ReservingPassage> {
+    passages(&without_html_comments(text), quotes, |words| {
+        says_any(words, PHRASES.reserved_for_the_owner)
+    })
+    .into_iter()
+    .map(|passage| ReservingPassage {
+        first_words: first_words(&passage.opens),
+        text: passage.text.to_owned(),
+    })
+    .collect()
+}
+
+fn without_the_owners_replies<'a>(
+    record: &'a Assignment,
+    mut reserving: Vec<Reserving<'a>>,
+) -> Vec<Reserving<'a>> {
+    let first = reserving.iter().map(|it| it.at).reduce(|first, next| {
+        let next_is_older = first.is_some_and(|at| is_written_after(&record.comments, at, next));
+        if next_is_older { next } else { first }
+    });
+    if let Some(first) = first {
+        reserving.retain(|it| {
+            it.at.is_none_or(|at| {
+                record.comments[at].voice != Some(Voice::Owner)
+                    || !is_written_after(&record.comments, at, first)
+            })
+        });
     }
+    reserving
 }
 
 fn first_words(text: &str) -> String {
@@ -78,39 +122,39 @@ fn unused_key(wanted: String, used: &mut BTreeSet<String>) -> String {
 }
 
 pub fn reserved_decisions(record: &Assignment) -> Vec<ReservedDecision<'_>> {
-    let comments = record.comments.iter().enumerate().map(|(at, comment)| {
-        let id = comment
-            .url
-            .rsplit_once('#')
-            .map_or(comment.url.as_str(), |(_, id)| id);
-        (
-            id,
-            &comment.body,
-            BlockQuotes::Skipped,
-            StandsIn::Comment(comment),
-            Some(at),
-        )
-    });
-    let body = (
-        "body",
-        &record.body,
-        BlockQuotes::Read,
-        StandsIn::Body,
-        None,
-    );
+    let body = Reserving {
+        place: "body",
+        stands_in: StandsIn::Body,
+        at: None,
+        passages: reserving_passages(&record.body, BlockQuotes::Read),
+    };
+    let comments = record
+        .comments
+        .iter()
+        .enumerate()
+        .map(|(at, comment)| Reserving {
+            place: comment
+                .url
+                .rsplit_once('#')
+                .map_or(comment.url.as_str(), |(_, id)| id),
+            stands_in: StandsIn::Comment(comment),
+            at: Some(at),
+            passages: reserving_passages(&comment.body, BlockQuotes::Skipped),
+        });
+    let reserving = std::iter::once(body)
+        .chain(comments)
+        .filter(|it| !it.passages.is_empty())
+        .collect();
     let mut keys = BTreeSet::new();
     let mut decisions = Vec::new();
-    for (place, text, quotes, stands_in, at) in std::iter::once(body).chain(comments) {
-        let text = without_html_comments(text);
-        for passage in passages(&text, quotes, |words| {
-            says_any(words, PHRASES.reserved_for_the_owner)
-        }) {
-            let wanted = format!("{place}/{}", first_words(&passage.opens));
+    for from in without_the_owners_replies(record, reserving) {
+        for passage in from.passages {
+            let wanted = format!("{}/{}", from.place, passage.first_words);
             decisions.push(ReservedDecision {
                 key: unused_key(wanted, &mut keys),
-                passage: passage.text.to_owned(),
-                stands_in,
-                since_then: SinceThen::after(record, at),
+                passage: passage.text,
+                stands_in: from.stands_in,
+                since_then: SinceThen::after(record, from.at),
             });
         }
     }

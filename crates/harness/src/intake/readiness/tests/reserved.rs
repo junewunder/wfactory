@@ -184,6 +184,62 @@ fn an_answer_that_quotes_the_reserving_words_reserves_nothing_new() {
 }
 
 #[test]
+fn an_owners_comment_after_a_reservation_speaks_to_it_and_reserves_nothing_new() {
+    for answer in [
+        "**Owner's decision:** Hello, no wave.",
+        "The owner's choice is hello.",
+        "Hello. The colour is the owner's call too.",
+    ] {
+        let record = discussed(RESERVES, &[comment(2, "OWNER", answer)]);
+        let decisions = reserved_decisions(&record);
+        assert_eq!(decisions.len(), 1, "{answer}");
+        assert_eq!(decisions[0].stands_in, StandsIn::Body);
+        assert_eq!(
+            decisions[0].since_then,
+            SinceThen::OwnerSpokeAfter(vec![&record.comments[0]])
+        );
+        assert_eq!(
+            read(&record, "unanswered-choice"),
+            (Answer::Unknown, vec![PASSAGE.to_owned(), answer.to_owned()])
+        );
+    }
+}
+
+#[test]
+fn an_owners_reply_to_a_reserving_comment_is_told_by_its_time_not_its_place() {
+    let reserving = comment(2, "NONE", "Waving needs the owner.");
+    let reply = comment(3, "OWNER", "Owner's decision: wave.");
+    for comments in [
+        [reserving.clone(), reply.clone()],
+        [reply.clone(), reserving.clone()],
+    ] {
+        let record = discussed("Greet.", &comments);
+        let decisions = reserved_decisions(&record);
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].key, "issuecomment-2/waving-needs-the-owner");
+        assert_eq!(read(&record, "unanswered-choice").0, Answer::Unknown);
+    }
+}
+
+#[test]
+fn an_owners_comment_reserves_a_choice_when_nothing_was_reserved_before_it() {
+    let reserving = comment(2, "OWNER", "Waving is the owner's call.");
+    let record = discussed("Greet.", std::slice::from_ref(&reserving));
+    assert_eq!(
+        read(&record, "unanswered-choice"),
+        (Answer::Yes, vec!["Waving is the owner's call.".to_owned()])
+    );
+    let reply = comment(3, "OWNER", "Owner's decision: wave.");
+    let record = discussed("Greet.", &[reserving, reply]);
+    let decisions = reserved_decisions(&record);
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(
+        decisions[0].since_then,
+        SinceThen::OwnerSpokeAfter(vec![&record.comments[1]])
+    );
+}
+
+#[test]
 fn explicit_words_reserve_the_passage_they_stand_in() {
     for (body, passage) in [
         (
