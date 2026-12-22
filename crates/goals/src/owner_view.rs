@@ -27,6 +27,10 @@ pub enum ViewError {
         "#{number} is a goal in another repo, {url}: the owner's view is kept only for goals in this one"
     )]
     Elsewhere { number: u64, url: String },
+    #[error(
+        "--also names #{0}, the goal being corrected: give another goal's number, or leave it out"
+    )]
+    AlsoItself(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +44,14 @@ pub struct Remark {
 pub struct Correction {
     pub at: Timestamp,
     #[serde(flatten)]
+    pub recorded: OnGoal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnGoal {
+    #[serde(flatten)]
     pub remark: Remark,
+    pub extended_from: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -83,12 +94,19 @@ impl Remark {
 
 impl Correction {
     pub fn words(&self) -> String {
-        let mut words = format!("misunderstood: {}", one_line(&self.remark.misunderstood));
-        if let Some(wanted) = &self.remark.wanted {
+        let OnGoal {
+            remark,
+            extended_from,
+        } = &self.recorded;
+        let mut words = format!("misunderstood: {}", one_line(&remark.misunderstood));
+        if let Some(wanted) = &remark.wanted {
             words.push_str(&format!("; wanted: {}", one_line(wanted)));
         }
-        if let Some(issue) = self.remark.issue {
+        if let Some(issue) = remark.issue {
             words.push_str(&format!("; issue #{issue}"));
+        }
+        if let Some(goal) = extended_from {
+            words.push_str(&format!("; extended from goal #{goal}"));
         }
         format!("{words} (recorded {})", self.at)
     }
@@ -128,7 +146,7 @@ impl Recorded {
                 Event::See => recorded.open.clear(),
                 Event::Correct => recorded.open.push(Correction {
                     at: moved.at,
-                    remark: serde_json::from_value(moved.detail.clone())
+                    recorded: serde_json::from_value(moved.detail.clone())
                         .map_err(|_| corrupt("detail", moved.detail.to_string()))?,
                 }),
                 Event::Change => {}
@@ -288,22 +306,45 @@ pub fn see(
     Ok(seen)
 }
 
+pub fn open_corrections(state_dir: &Path, goal: u64) -> anyhow::Result<Vec<Correction>> {
+    let history = opened(state_dir)?.transitions(State::NAME, i64::try_from(goal)?)?;
+    Ok(Recorded::of(history)?.open)
+}
+
 pub fn correct(
     state_dir: &Path,
     listing: &Listing,
     number: u64,
+    also: &BTreeSet<u64>,
     remark: Remark,
     now: Timestamp,
 ) -> anyhow::Result<Correction> {
     let remark = remark.checked()?;
+    if also.contains(&number) {
+        return Err(ViewError::AlsoItself(number).into());
+    }
     let mut store = opened(state_dir)?;
     let goals = Goals::of(listing, &Work::of(&mut store)?);
-    goals.kept_here(number)?;
+    for goal in std::iter::once(&number).chain(also) {
+        goals.kept_here(*goal)?;
+    }
     let mut change = store.change()?;
     let views = settle(&mut change, &goals, now)?;
-    let detail = serde_json::to_value(&remark)?;
-    let from = views.recorded(number);
-    moves(&mut change, number, from, Event::Correct, detail, now)?;
+    let extended = also.iter().map(|goal| (*goal, Some(number)));
+    for (goal, extended_from) in std::iter::once((number, None)).chain(extended) {
+        let detail = serde_json::to_value(OnGoal {
+            remark: remark.clone(),
+            extended_from,
+        })?;
+        let from = views.recorded(goal);
+        moves(&mut change, goal, from, Event::Correct, detail, now)?;
+    }
     change.commit()?;
-    Ok(Correction { at: now, remark })
+    Ok(Correction {
+        at: now,
+        recorded: OnGoal {
+            remark,
+            extended_from: None,
+        },
+    })
 }

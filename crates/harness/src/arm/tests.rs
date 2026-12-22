@@ -18,6 +18,7 @@ fn session(unit: i64, task: Task<'_>) -> Session<'_> {
         task,
         picked_worker: None,
         issue: gathered(ASSIGNMENT, 100),
+        corrections: None,
         previous: Some(gathered(PREVIOUS, 23)),
     }
 }
@@ -68,6 +69,27 @@ fn current_asks_what_was_asked_before_arms() {
             vec![both[0].clone()]
         )
     );
+    let corrections = gathered(crate::corrections::GATHERED, 7);
+    for (task, reads) in [
+        (
+            work(quoted),
+            vec![both[0].clone(), corrections.clone(), both[1].clone()],
+        ),
+        (Task::Fix, vec![both[0].clone(), corrections.clone()]),
+    ] {
+        let without = current().ask(session(1, task));
+        let corrected = current().ask(Session {
+            corrections: Some(corrections.clone()),
+            ..session(1, task)
+        });
+        assert_eq!(
+            corrected,
+            Ask {
+                read_first: reads,
+                ..without
+            }
+        );
+    }
     let codex = Some(WorkerChoice::named("codex"));
     let picked = current().ask(Session {
         picked_worker: codex.clone(),
