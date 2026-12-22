@@ -170,6 +170,7 @@ case "$command" in
             done
             echo "{\"data\":{\"viewer\":$(viewer),\"nodes\":[$nodes]}}"
             exit 0 ;;
+        *"node(id:"*authorAssociation*) echo '{"data":{"node":{"authorAssociation":"OWNER"}}}'; exit 0 ;;
         *"query={viewer{"*) echo "{\"data\":{\"viewer\":$(viewer)}}"; exit 0 ;;
     esac
     if [[ "$*" == *--cache* ]]; then cat "$S/listing"; else cat "$S/fresh"; fi ;;
