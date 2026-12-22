@@ -1,3 +1,6 @@
+mod names;
+
+use std::collections::VecDeque;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -5,17 +8,22 @@ use std::process::Command;
 
 use wf::{Resolver, Stop};
 
+use names::Rendered;
+
+const LISTS_OF_LINES: [&str; 6] = [
+    "crates/store/src/schema.rs",
+    "crates/machines/src/lib.rs",
+    "Cargo.toml",
+    "crates/harness/Cargo.toml",
+    "crates/harness/src/main.rs",
+    "xtask/src/main.rs",
+];
+const LISTS_OF_NAMES: &str = "**/*.rs";
+
 pub fn resolver() -> Result<Resolver, Stop> {
     Ok(Resolver::new(
         "lists",
-        [
-            "crates/store/src/schema.rs",
-            "crates/machines/src/lib.rs",
-            "Cargo.toml",
-            "crates/harness/Cargo.toml",
-            "crates/harness/src/main.rs",
-            "xtask/src/main.rs",
-        ],
+        LISTS_OF_LINES.into_iter().chain([LISTS_OF_NAMES]),
         resolve,
     )?)
 }
@@ -56,14 +64,20 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
     let Ok(content) = String::from_utf8(merged.stdout) else {
         return Ok(());
     };
-    let Some(joined) = additions(&content, count) else {
+    let Some(joined) = pieces(&content, count).and_then(|pieces| {
+        joined(
+            pieces,
+            LISTS_OF_LINES.contains(&file),
+            file.ends_with(".rs"),
+        )
+    }) else {
         return Ok(());
     };
-    let newline_style = match joined.split_inclusive('\n').next() {
+    let newline_style = match content.split_inclusive('\n').next() {
         Some(first) if first.ends_with("\r\n") => "Windows",
         _ => "Unix",
     };
-    fs::write(path, joined)?;
+    fs::write(&path, joined.text)?;
     if file.ends_with(".rs")
         && !Command::new("rustfmt")
             .current_dir(tree)
@@ -72,6 +86,14 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
             .arg(file)
             .status()?
             .success()
+    {
+        return Ok(());
+    }
+    let formatted = fs::read_to_string(path)?;
+    if joined
+        .unformatted
+        .iter()
+        .any(|line| formatted.contains(line))
     {
         return Ok(());
     }
@@ -92,33 +114,124 @@ fn is_marker(line: &str, marker: &str) -> bool {
         == Some(marker)
 }
 
-fn additions(content: &str, mut count: i32) -> Option<String> {
-    let mut joined = String::new();
+enum Piece {
+    Agreed(String),
+    Conflict {
+        base: String,
+        ancestor: String,
+        pr: String,
+    },
+}
+
+fn pieces(content: &str, mut count: i32) -> Option<Vec<Piece>> {
+    let mut pieces = Vec::new();
+    let mut agreed = String::new();
     let mut lines = content.split_inclusive('\n');
     while let Some(line) = lines.next() {
-        if is_marker(line, "<<<<<<< base") {
-            count -= 1;
-            for entry in lines.by_ref() {
-                if is_marker(entry, "||||||| ancestor") {
-                    break;
-                }
-                joined.push_str(entry);
-            }
-            if !is_marker(lines.next()?, "=======") {
-                return None;
-            }
+        if !is_marker(line, "<<<<<<< base") {
+            agreed.push_str(line);
+            continue;
+        }
+        count -= 1;
+        pieces.push(Piece::Agreed(std::mem::take(&mut agreed)));
+        let mut until = |marker: &str| {
+            let mut side = String::new();
             loop {
-                let entry = lines.next()?;
-                if is_marker(entry, ">>>>>>> pr") {
-                    break;
+                let line = lines.next()?;
+                if is_marker(line, marker) {
+                    return Some(side);
                 }
-                joined.push_str(entry);
+                side.push_str(line);
             }
+        };
+        pieces.push(Piece::Conflict {
+            base: until("||||||| ancestor")?,
+            ancestor: until("=======")?,
+            pr: until(">>>>>>> pr")?,
+        });
+    }
+    pieces.push(Piece::Agreed(agreed));
+    (count == 0).then_some(pieces)
+}
+
+fn joined(pieces: Vec<Piece>, of_lines: bool, of_names: bool) -> Option<Rendered> {
+    let mut joined = Rendered {
+        text: String::new(),
+        unformatted: Vec::new(),
+    };
+    let mut pieces = VecDeque::from(pieces);
+    while let Some(piece) = pieces.pop_front() {
+        let (base, ancestor, pr) = match piece {
+            Piece::Agreed(text) => {
+                joined.text.push_str(&text);
+                continue;
+            }
+            Piece::Conflict { base, ancestor, pr } => (base, ancestor, pr),
+        };
+        if of_names && let Some(list) = merged_names(&joined.text, [&base, &ancestor, &pr], &pieces)
+        {
+            joined.text.truncate(list.start);
+            joined.text.push_str(&list.rendered.text);
+            joined.unformatted.extend(list.rendered.unformatted);
+            pieces.drain(..list.pieces_used);
+            pieces.push_front(Piece::Agreed(list.rest));
+        } else if of_lines && ancestor.is_empty() {
+            joined.text.push_str(&base);
+            joined.text.push_str(&pr);
         } else {
-            joined.push_str(line);
+            return None;
         }
     }
-    (count == 0).then_some(joined)
+    Some(joined)
+}
+
+struct NameList {
+    start: usize,
+    rendered: Rendered,
+    pieces_used: usize,
+    rest: String,
+}
+
+fn merged_names(before: &str, conflict: [&str; 3], after: &VecDeque<Piece>) -> Option<NameList> {
+    let start = names::start_of_open_item(before)?;
+    let mut sides = conflict.map(|side| format!("{}{side}", &before[start..]));
+    let mut pieces_used = 0;
+    let mut rest = String::new();
+    while !sides.iter().all(|side| ends_an_item(side)) {
+        let more = match after.get(pieces_used)? {
+            Piece::Agreed(text) => {
+                let (within, beyond) = match text.find(';') {
+                    Some(end) => {
+                        let line = text[end..].find('\n').map_or(text.len(), |at| end + at + 1);
+                        text.split_at(line)
+                    }
+                    None => (text.as_str(), ""),
+                };
+                rest = beyond.to_owned();
+                [within; 3]
+            }
+            Piece::Conflict { base, ancestor, pr } => [base, ancestor, pr].map(String::as_str),
+        };
+        for (side, more) in sides.iter_mut().zip(more) {
+            side.push_str(more);
+        }
+        pieces_used += 1;
+        if !rest.is_empty() {
+            break;
+        }
+    }
+    let [base, ancestor, pr] = &sides;
+    Some(NameList {
+        start,
+        rendered: names::merged([base, ancestor, pr])?,
+        pieces_used,
+        rest,
+    })
+}
+
+fn ends_an_item(side: &str) -> bool {
+    let side = side.trim_end();
+    side.is_empty() || side.ends_with(';')
 }
 
 #[cfg(test)]
@@ -229,6 +342,173 @@ mod tests {
         for (file, before) in [edited, outside].into_iter().zip(untouched) {
             assert_eq!(fs::read(tree.join(file))?, before?);
             assert!(!run(&["ls-files", "-u", file])?.is_empty());
+        }
+        Ok(())
+    }
+
+    const LISTED: &str = "crates/any/src/lib.rs";
+
+    fn settled(ancestor: &str, base: &str, pr: &str) -> io::Result<Option<String>> {
+        let dir = tempfile::tempdir()?;
+        let tree = dir.path();
+        let git = |args: &[&str]| -> io::Result<String> {
+            let output = Command::new("git").current_dir(tree).args(args).output()?;
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        git(&["init", "-q"])?;
+        git(&["config", "core.autocrlf", "false"])?;
+        fs::create_dir_all(tree.join(LISTED).parent().unwrap_or(tree))?;
+        let mut stages = String::new();
+        for (stage, content) in [(1, ancestor), (3, base), (2, pr)] {
+            fs::write(tree.join(LISTED), content)?;
+            let object = git(&["hash-object", "-w", LISTED])?;
+            stages.push_str(&format!("100644 {} {stage}\t{LISTED}\n", object.trim()));
+        }
+        let entries = tree.join("stages");
+        fs::write(&entries, stages)?;
+        assert!(
+            Command::new("git")
+                .current_dir(tree)
+                .args(["update-index", "--index-info"])
+                .stdin(fs::File::open(entries)?)
+                .status()?
+                .success()
+        );
+        assert!(resolver().is_ok_and(|resolver| resolver.settles(LISTED)));
+        resolve(tree, &[String::from(LISTED)]).map_err(io::Error::other)?;
+        Ok(match git(&["ls-files", "-u"])?.is_empty() {
+            true => Some(git(&["show", &format!(":{LISTED}")])?),
+            false => None,
+        })
+    }
+
+    #[test]
+    fn names_either_side_added_or_removed_hold_in_one_list() -> io::Result<()> {
+        for ending in ["\n", "\r\n"] {
+            let with_ending = |text: &str| text.replace('\n', ending);
+            assert_eq!(
+                settled(
+                    &with_ending(
+                        "pub use lane::{\n    alpha, bravo, charlie, delta, echo, foxtrot, golf, hotel, india, juliett, kilo, lima,\n    mike,\n};\n\nfn stays() {}\n"
+                    ),
+                    &with_ending(
+                        "pub use lane::{\n    alpha, bravo, charlie, delta, echo, foxtrot, golf, hotel, india, juliett, juliett_two, kilo,\n    lima, mike,\n};\n\nfn stays() {}\n"
+                    ),
+                    &with_ending(
+                        "pub use lane::{\n    alpha, charlie, delta, echo, foxtrot, golf, hotel, hotel_two, india, juliett, kilo, lima,\n    mike,\n};\n\nfn stays() {}\n"
+                    ),
+                )?,
+                Some(with_ending(
+                    "pub use lane::{\n    alpha, charlie, delta, echo, foxtrot, golf, hotel, hotel_two, india, juliett, juliett_two,\n    kilo, lima, mike,\n};\n\nfn stays() {}\n"
+                )),
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn use_and_mod_items_merge_by_heading_and_path() -> io::Result<()> {
+        for (what, ancestor, base, pr, merged) in [
+            (
+                "whole items beside a list both changed",
+                "use lane::{Clock, Cx};\nuse tracker::{Tracker, Unit};\n",
+                "use lane::{Clock, Cx, Window};\nuse os::Observed;\nuse tracker::{Tracker, Unit};\n",
+                "use lane::Clock;\nuse tracker::{On, Tracker, Unit};\n",
+                "use lane::{Clock, Window};\nuse os::Observed;\nuse tracker::{On, Tracker, Unit};\n",
+            ),
+            (
+                "two hunks inside one list",
+                "use a::{\n    b::{one, two},\n    c::{four, three},\n    d::{five, six},\n    e,\n};\n",
+                "use a::{\n    b::{one, two, zero},\n    c::{four, three},\n    d::{five, six},\n    e, f,\n};\n",
+                "use a::{\n    b::{one},\n    c::{four, three},\n    d::{five, six},\n    e, g,\n};\n",
+                "use a::{\n    b::{one, zero},\n    c::{four, three},\n    d::{five, six},\n    e, f, g,\n};\n",
+            ),
+            (
+                "nested lists, a module itself, an alias and a glob",
+                "use a::{b::C, d};\n",
+                "use a::{b::{self, C}, d};\n",
+                "use a::{b::{C, E as F}, d, g::*};\n",
+                "use a::{\n    b::{self, C, E as F},\n    d,\n    g::*,\n};\n",
+            ),
+            (
+                "one path under two visibilities",
+                "pub use a::B;\n",
+                "pub(crate) use a::B;\n",
+                "pub use a::B;\nuse a::C;\n",
+                "pub(crate) use a::B;\nuse a::C;\n",
+            ),
+            (
+                "modules and the attribute above them",
+                "mod kept;\n#[cfg(test)]\nmod removed;\n",
+                "mod added;\nmod kept;\n#[cfg(test)]\nmod removed;\n#[cfg(test)]\nmod tried;\n",
+                "mod also;\nmod kept;\n",
+                "mod added;\nmod also;\nmod kept;\n#[cfg(test)]\nmod tried;\n",
+            ),
+            (
+                "an attribute both sides agree on above the names they changed",
+                "#[cfg(test)]\nuse a::B;\n\nfn stays() {}\n",
+                "#[cfg(test)]\nuse a::{B, C};\n\nfn stays() {}\n",
+                "#[cfg(test)]\nuse a::{B, D};\n\nfn stays() {}\n",
+                "#[cfg(test)]\nuse a::{B, C, D};\n\nfn stays() {}\n",
+            ),
+        ] {
+            assert_eq!(
+                settled(ancestor, base, pr)?.as_deref(),
+                Some(merged),
+                "{what}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_hunk_that_holds_more_than_names_is_left_to_the_session() -> io::Result<()> {
+        for (what, ancestor, base, pr) in [
+            (
+                "a function body",
+                "use a::B;\n\nfn f() {\n    one();\n}\n",
+                "use a::B;\n\nfn f() {\n    two();\n}\n",
+                "use a::B;\n\nfn f() {\n    three();\n}\n",
+            ),
+            (
+                "names in one hunk, a function body in another",
+                "use a::B;\n\nfn f() {\n    one();\n}\n",
+                "use a::{B, C};\n\nfn f() {\n    two();\n}\n",
+                "use a::{B, D};\n\nfn f() {\n    three();\n}\n",
+            ),
+            (
+                "names and a constant",
+                "use a::B;\n",
+                "use a::{B, C};\nconst X: u8 = 1;\n",
+                "use a::{B, D};\n",
+            ),
+            (
+                "a comment",
+                "use a::B;\n",
+                "use a::{B, C}; // why\n",
+                "use a::{B, D};\n",
+            ),
+            (
+                "one name from two places",
+                "use a::B;\n",
+                "use a::B;\nuse c::Name;\n",
+                "use a::B;\nuse d::Name;\n",
+            ),
+            (
+                "text that only looks like names",
+                "const T: &str = \"\nuse a::B;\n\";\n",
+                "const T: &str = \"\nuse a::{B, C};\n\";\n",
+                "const T: &str = \"\nuse a::{B, D};\n\";\n",
+            ),
+            (
+                "a list both sides only added other lines to",
+                "const L: [u8; 1] = [\n    1,\n];\n",
+                "const L: [u8; 1] = [\n    1,\n    2,\n];\n",
+                "const L: [u8; 1] = [\n    1,\n    3,\n];\n",
+            ),
+        ] {
+            assert_eq!(settled(ancestor, base, pr)?, None, "{what}");
         }
         Ok(())
     }
