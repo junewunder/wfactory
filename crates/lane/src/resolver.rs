@@ -55,6 +55,10 @@ impl Resolver {
     pub fn settles(&self, path: &str) -> bool {
         self.settles.matches(path)
     }
+
+    pub fn resolve(&self, work_tree: &Path, conflicted: &[String]) -> Result<(), String> {
+        (self.resolve)(work_tree, conflicted)
+    }
 }
 
 #[derive(Serialize)]
@@ -147,7 +151,7 @@ impl Cx<'_> {
             }
             let before = settled.len();
             let mut left: Vec<String> = Vec::new();
-            match (resolver.resolve)(merge.path, &handed) {
+            match resolver.resolve(merge.path, &handed) {
                 Err(why) => left.push(why),
                 Ok(()) if !merging(&merge.git, merge.path)? => {
                     left.push(String::from(NOT_MERGING));
