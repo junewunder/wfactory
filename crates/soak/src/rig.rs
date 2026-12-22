@@ -1,0 +1,210 @@
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail, ensure};
+use serde::de::{DeserializeOwned, IgnoredAny};
+use test_services::{OwnedServices, own_services};
+
+use crate::Programs;
+use crate::report::{Ended, Report, Status, Unit};
+use crate::solutions::SOLUTIONS;
+
+const POLL: Duration = Duration::from_millis(250);
+const CLOSES_WITHIN: Duration = Duration::from_secs(120);
+
+pub struct Rig<'a> {
+    _services: OwnedServices,
+    toy: Toy,
+    clock: &'a dyn Fn() -> Instant,
+}
+
+struct Toy {
+    exe: PathBuf,
+    root: PathBuf,
+    repo: PathBuf,
+    service_dir: PathBuf,
+}
+
+impl<'a> Rig<'a> {
+    pub fn seed(
+        programs: &Programs,
+        root: &Path,
+        functions: &[&str],
+        held: &[String],
+        clock: &'a dyn Fn() -> Instant,
+    ) -> anyhow::Result<Rig<'a>> {
+        let world = root.join("world");
+        said_by(Command::new(&programs.toy_seed).arg(&world).args(functions))?;
+        write_worker(root, held)?;
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .context("XDG_RUNTIME_DIR is not set: run this in a systemd user session")?;
+        let toy = Toy {
+            exe: programs.toy.clone(),
+            root: root.to_path_buf(),
+            repo: world.join("repo"),
+            service_dir: PathBuf::from(runtime).join("systemd").join("user"),
+        };
+        toy.json::<IgnoredAny>(&["schedule", "run", "file-unwritten"])?;
+        Ok(Rig {
+            _services: toy.own_its_services()?,
+            toy,
+            clock,
+        })
+    }
+
+    pub fn up(&self, lanes: u32) -> anyhow::Result<()> {
+        self.toy
+            .json::<IgnoredAny>(&["up", "--lanes", &lanes.to_string()])?;
+        Ok(())
+    }
+
+    pub fn until_drained(&self, bound: Duration) -> anyhow::Result<Ended> {
+        let drained = until(self.clock, bound, || {
+            Ok(self.toy.units()?.iter().all(Unit::runs_no_further))
+        })?;
+        Ok(if drained {
+            Ended::Drained
+        } else {
+            Ended::TimeUp
+        })
+    }
+
+    pub fn down(&self) -> anyhow::Result<()> {
+        self.toy.json::<IgnoredAny>(&["down", "--now"])?;
+        let closed = until(self.clock, CLOSES_WITHIN, || {
+            Ok(self.toy.status()?.run.is_none())
+        })?;
+        ensure!(
+            closed,
+            "the run was still open {CLOSES_WITHIN:?} after down --now"
+        );
+        Ok(())
+    }
+
+    pub fn report(&self, ended: Ended) -> anyhow::Result<Report> {
+        Ok(Report::new(ended, self.toy.units()?, self.toy.status()?))
+    }
+}
+
+impl Toy {
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.exe);
+        for inherited in std::env::vars_os().map(|(name, _)| name) {
+            if is_a_factorys(&inherited) {
+                command.env_remove(inherited);
+            }
+        }
+        command
+            .arg("--json")
+            .args(args)
+            .current_dir(&self.repo)
+            .env("WF_SERVICE_DIR", &self.service_dir)
+            .env("WF_USAGE_FILE", self.root.join("usage.json"))
+            .env("WF_GITHUB_FILE", self.root.join("github.json"))
+            .env("TOY_POLL_MS", "100")
+            .env("TOY_IDLE_MS", "100")
+            .env("TOY_WORKER", worker(&self.root));
+        command
+    }
+
+    fn json<T: DeserializeOwned>(&self, args: &[&str]) -> anyhow::Result<T> {
+        let said = said_by(&mut self.command(args))?;
+        serde_json::from_slice(&said)
+            .with_context(|| format!("toy {} printed other JSON than soak reads", args.join(" ")))
+    }
+
+    fn units(&self) -> anyhow::Result<Vec<Unit>> {
+        self.json(&["tracker", "list"])
+    }
+
+    fn status(&self) -> anyhow::Result<Status> {
+        self.json(&["status"])
+    }
+
+    fn own_its_services(&self) -> anyhow::Result<OwnedServices> {
+        let db = self.repo.join(".wf").join("state.db");
+        ensure!(db.is_file(), "the toy made no store at {}", db.display());
+        let id = store::Store::open(&db, uuid::Uuid::nil())?.id();
+        let jobs = jobs::name_prefix(&id.to_string());
+        let keeper = format!(
+            "{}.service",
+            jobs.replacen("wf-", "wf-keeper-", 1).trim_end_matches('-')
+        );
+        Ok(own_services(
+            &[keeper.clone(), format!("{jobs}*")],
+            &[
+                self.service_dir.join(&keeper),
+                self.service_dir.join("default.target.wants").join(&keeper),
+            ],
+        ))
+    }
+}
+
+fn is_a_factorys(variable: &OsString) -> bool {
+    variable
+        .to_str()
+        .is_some_and(|name| name.starts_with("WF_") || name.starts_with("TOY_"))
+}
+
+fn worker(root: &Path) -> PathBuf {
+    root.join("worker.sh")
+}
+
+fn write_worker(root: &Path, held: &[String]) -> anyhow::Result<()> {
+    let solutions = root.join("solutions");
+    let holds = root.join("held");
+    std::fs::create_dir_all(&solutions)?;
+    std::fs::create_dir_all(&holds)?;
+    for (function, code) in SOLUTIONS {
+        std::fs::write(solutions.join(format!("{function}.py")), code)?;
+    }
+    for function in held {
+        std::fs::write(holds.join(function), "")?;
+    }
+    os::write_program(
+        worker(root),
+        r#"#!/bin/bash
+set -eu
+root=$(dirname "$0")
+name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
+while [ -e "$root/held/$name" ]; do sleep 0.2; done
+cp "$root/solutions/$name.py" "src/toy/$name.py"
+eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
+"#,
+    )?;
+    Ok(())
+}
+
+fn said_by(command: &mut Command) -> anyhow::Result<Vec<u8>> {
+    let output = command
+        .output()
+        .with_context(|| format!("cannot run {}", command.get_program().display()))?;
+    if !output.status.success() {
+        bail!(
+            "{command:?} failed ({}):\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(output.stdout)
+}
+
+fn until(
+    clock: &dyn Fn() -> Instant,
+    bound: Duration,
+    done: impl Fn() -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
+    let started = clock();
+    loop {
+        if done()? {
+            return Ok(true);
+        }
+        let left = bound.saturating_sub(clock().saturating_duration_since(started));
+        if left.is_zero() {
+            return Ok(false);
+        }
+        std::thread::sleep(POLL.min(left));
+    }
+}
