@@ -9,6 +9,7 @@ mod checks;
 mod children;
 mod error;
 mod fences;
+mod incidents;
 mod labels;
 mod lander_takes;
 mod lane_waits;
@@ -52,6 +53,7 @@ pub use crate::children::{
 };
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
     BuildWait, LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,

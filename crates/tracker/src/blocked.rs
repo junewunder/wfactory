@@ -6,6 +6,7 @@ use machines::unit::State;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
+use crate::incidents::incidents;
 use crate::questions::load_question;
 use crate::wait_input::{WaitRow, open_waits};
 use crate::{Error, On, QuestionId, UnitId};
@@ -157,6 +158,7 @@ impl WaitGraph {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StuckUnit {
+    pub incident: Option<i64>,
     pub cause: crate::Cause,
     pub unit: UnitId,
     pub title: String,
@@ -169,14 +171,15 @@ pub fn stuck_units(conn: &Connection) -> Result<Vec<StuckUnit>, Error> {
         .prepare("SELECT id, title FROM unit WHERE state = 'stuck' ORDER BY id")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
+    let incidents = incidents(conn)?;
     let mut stuck = Vec::new();
     for (id, title) in ids {
         let unit = UnitId(id);
-        let (why, at, cause): (String, i64, Option<String>) = conn
+        let (why, at, cause, transition): (String, i64, Option<String>, i64) = conn
             .query_row(
-                "SELECT note, at, detail -> '$.cause' FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id DESC LIMIT 1",
+                "SELECT note, at, detail -> '$.cause', id FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id DESC LIMIT 1",
                 params![State::NAME, id],
-                |row| Ok((row.get(0)?, row.get(1)?,row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?
             .unwrap_or_default();
@@ -186,6 +189,10 @@ pub fn stuck_units(conn: &Connection) -> Result<Vec<StuckUnit>, Error> {
             value: at.to_string(),
         })?;
         stuck.push(StuckUnit {
+            incident: incidents
+                .iter()
+                .find(|incident| incident.holds(transition))
+                .map(|incident| incident.id),
             cause: cause
                 .as_deref()
                 .map(serde_json::from_str)
