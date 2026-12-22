@@ -4,9 +4,12 @@ use std::collections::BTreeSet;
 
 use wf::{Value, json};
 
-use super::{Answer, GENERAL, KeyAskedTwice, Question, Quote, Reading, review};
+use super::phrases::{PHRASES, Phrases};
+use super::{Answer, GENERAL, HOUSE, KeyAskedTwice, Question, Quote, Reading, review};
 use crate::intake::Assignment;
 use crate::intake::tests::{from_raw, raw_answer};
+use crate::propose::PROPOSED;
+use crate::providers::Provider;
 
 const ISSUE: &str = "https://github.test/o/r/issues/42";
 
@@ -23,7 +26,7 @@ fn shaped(answer: &Value) -> Assignment {
 }
 
 fn reading(record: &Assignment, key: &str) -> Reading {
-    review(record, &[GENERAL])
+    review(record, crate::READINESS)
         .unwrap()
         .answered
         .into_iter()
@@ -380,4 +383,213 @@ fn two_questions_with_one_key_are_refused_by_the_key() {
     assert!(across.unwrap_err().to_string().contains("`polite`"));
     let keys: BTreeSet<_> = GENERAL.iter().map(|question| question.key).collect();
     assert_eq!(keys.len(), GENERAL.len());
+}
+
+const HOUSE_FORM: &str = "Nothing greets a reader who opens the door, so a new reader leaves before the first page is shown, and the host learns of it only from the guest book a week later.
+
+`Greeter::hello` is in `src/greet.rs`. It is called by nothing today, and the door in `src/door.rs` opens in silence.
+
+Call the greeter when the door opens, once for each reader, with the name the reader gave at the gate. Greet a reader without a name as a guest. Keep the words in one table, so that another language can be added beside them later without a change to the door.
+
+**Done when**
+
+- A fixture reader who opens the door twice is greeted once.
+- A reader with no name is greeted as a guest. A greeter that prints an empty name fails here.
+
+Leave the guest book alone. Follow AGENTS.md and run `cargo xtask check` at each commit.";
+
+const WRONG_ONE: &str = " A greeter that prints an empty name fails here.";
+
+#[test]
+fn an_issue_in_the_house_form_answers_yes_to_each_house_question() {
+    let mut record = issue(HOUSE_FORM);
+    record.title = String::from("Greet each reader once when the door opens");
+    let house = review(&record, &[HOUSE]).unwrap();
+    assert_eq!(house.count(Answer::Yes), HOUSE.len(), "{house}");
+}
+
+#[test]
+fn with_no_wrong_implementation_the_done_when_section_is_quoted() {
+    assert_reads(
+        "wrong-implementation",
+        &HOUSE_FORM.replace(WRONG_ONE, ""),
+        Answer::No,
+        &[
+            "**Done when**",
+            "A fixture reader who opens the door twice is greeted once.",
+            "A reader with no name is greeted as a guest.",
+        ],
+    );
+    assert_reads("wrong-implementation", "It greets.", Answer::No, &[]);
+}
+
+fn assert_item_reads(item: &str, answer: Answer, evidence: &str) {
+    let body = format!("## Done when\n\n- {item}\n\nA change that waves fails this.");
+    assert_reads("wrong-implementation", &body, answer, &[evidence]);
+}
+
+#[test]
+fn a_wrong_implementation_is_named_with_what_makes_it_fail() {
+    for item in [
+        "A greeter made by copying the door fails this.",
+        "A change that greets twice fails that assertion.",
+        "A change that greets twice fails: the count must be 1.",
+        "A change that reads `fn a.b. c` as a name\nfails this test.",
+    ] {
+        let quoted = item.trim_end_matches('.').replace('\n', " ");
+        assert_item_reads(item, Answer::Yes, &quoted);
+    }
+    assert_item_reads(
+        "Two readers are greeted. A change that greets one reads 1 of 2 and fails.",
+        Answer::Yes,
+        "A change that greets one reads 1 of 2 and fails",
+    );
+}
+
+#[test]
+fn a_failure_that_may_be_the_wanted_behavior_is_unknown() {
+    assert_item_reads(
+        "A command that cannot read the name fails with its reason.",
+        Answer::Unknown,
+        "A command that cannot read the name fails with its reason",
+    );
+}
+
+#[test]
+fn a_wanted_failure_or_one_with_no_cause_names_no_wrong_implementation() {
+    for item in [
+        "A greeting with no name fails with its reason.",
+        "A unit that fails this is greeted again.",
+        "The door fails this.",
+        "A change that greets twice fails.",
+        "The words `A change that greets twice fails this` are printed.",
+    ] {
+        let body = format!("Done when:\n- {item}");
+        assert_reads(
+            "wrong-implementation",
+            &body,
+            Answer::No,
+            &["Done when:", item],
+        );
+    }
+}
+
+#[test]
+fn only_the_closing_line_names_the_gate() {
+    for (body, answer, closing) in [
+        (
+            "Greet.\n\nRun `cargo xtask\ncheck` at each commit.\n<!-- Bye. -->\n",
+            Answer::Yes,
+            "Run `cargo xtask check` at each commit.",
+        ),
+        ("Run `cargo xtask check`.\n\nBye.", Answer::No, "Bye."),
+        (
+            "Run `cargo xtask checks`.",
+            Answer::No,
+            "Run `cargo xtask checks`.",
+        ),
+    ] {
+        assert_reads("gate-named", body, answer, &[closing]);
+    }
+    assert_reads("gate-named", "<!-- Bye. -->", Answer::No, &[]);
+}
+
+#[test]
+fn the_body_has_between_120_and_280_words() {
+    for (words, answer) in [
+        (119, Answer::No),
+        (120, Answer::Yes),
+        (280, Answer::Yes),
+        (281, Answer::No),
+    ] {
+        let body = format!("{}<!-- not counted -->", "hello ".repeat(words));
+        assert_reads("length", &body, answer, &[&format!("{words} words")]);
+    }
+}
+
+#[test]
+fn a_title_opens_with_what_changes_and_not_with_an_id() {
+    for (title, answer) in [
+        ("Greet each reader once", Answer::Yes),
+        ("Greeter: say hello to 2 readers", Answer::Yes),
+        ("2 readers are greeted once", Answer::Yes),
+        ("Greet the reader of #12", Answer::Yes),
+        ("`E-002.toml`: greet its reader", Answer::Yes),
+        ("D01: greet each reader", Answer::No),
+        ("X04 - greet each reader", Answer::No),
+        ("[U19] Greet each reader", Answer::No),
+        ("bd-a3f2: greet each reader", Answer::No),
+        ("#12 Greet each reader", Answer::No),
+        ("fix(#12): greet each reader", Answer::No),
+        ("12. Greet each reader", Answer::No),
+        ("Unit 12: greet each reader", Answer::Unknown),
+        ("D01 greet each reader", Answer::Unknown),
+        ("UTF-8 names are greeted", Answer::Unknown),
+    ] {
+        let mut record = issue("Greet the reader.");
+        record.title = title.to_owned();
+        let evidence = if answer == Answer::Yes {
+            Vec::new()
+        } else {
+            vec![title.to_owned()]
+        };
+        assert_eq!(read(&record, "plain-title"), (answer, evidence), "{title}");
+    }
+}
+
+fn names_of_this_repo_in(questions: &[Question]) -> Vec<String> {
+    let Phrases {
+        acceptance_titles,
+        prerequisite,
+        history,
+        tracking,
+        declares,
+        before_declares,
+    } = PHRASES;
+    let phrases = [
+        acceptance_titles,
+        prerequisite,
+        history,
+        tracking,
+        declares,
+        before_declares,
+    ]
+    .concat();
+    let words = questions
+        .iter()
+        .flat_map(|question| [question.key, question.asks])
+        .chain(phrases)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_lowercase();
+    [
+        crate::check().command.join(" "),
+        crate::READY.to_owned(),
+        PROPOSED.to_owned(),
+        Provider::Claude.label(),
+        Provider::Codex.label(),
+    ]
+    .into_iter()
+    .filter(|name| words.contains(name))
+    .collect()
+}
+
+#[test]
+fn the_general_set_names_neither_the_gate_nor_a_label_of_this_repo() {
+    assert_eq!(names_of_this_repo_in(GENERAL), Vec::<String>::new());
+    assert_eq!(
+        names_of_this_repo_in(&[GENERAL, HOUSE].concat()),
+        [crate::check().command.join(" ")],
+        "the house questions name the gate command, so the general set cannot hold them"
+    );
+}
+
+#[test]
+fn the_harness_asks_the_general_questions_and_then_its_own() {
+    let asked = review(&issue(HOUSE_FORM), crate::READINESS)
+        .unwrap()
+        .answered;
+    let keys: Vec<_> = asked.iter().map(|answered| answered.key).collect();
+    let expected: Vec<_> = GENERAL.iter().chain(HOUSE).map(|q| q.key).collect();
+    assert_eq!(keys, expected);
 }
