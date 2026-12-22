@@ -7,6 +7,7 @@ mod intake;
 mod judge_changes;
 mod lists;
 mod lock;
+mod no_change;
 mod observed;
 mod offered;
 mod overlap;
@@ -37,6 +38,7 @@ use crate::intake::{
     readiness,
 };
 use crate::judge_changes::JudgeChanges;
+use crate::no_change::Trees;
 use crate::observed::Observed;
 use crate::providers::{Attempt, CodexShare};
 use crate::red_base::RedBase;
@@ -511,6 +513,21 @@ fn maintain_with(
     }
 }
 
+fn observe_trees(
+    cx: &mut Cx<'_>,
+    workspace: &Workspace,
+    candidate: &Candidate,
+) -> Result<Trees, Stop> {
+    let repo = cx.repo().clone();
+    let commit = candidate.commit();
+    cx.observe(workspace, no_change::OBSERVED, |tree| {
+        let since = repo
+            .own_changes_start(&tree.base, commit)
+            .map_err(|error| error.to_string())?;
+        Trees::of(&tree.path, &since, commit)
+    })
+}
+
 fn gather_judge_changes(
     cx: &mut Cx<'_>,
     workspace: &Workspace,
@@ -569,6 +586,12 @@ fn rounds(
             Ok(work) => work,
             Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
         };
+        let trees = observe_trees(cx, workspace, &candidate)?;
+        if trees.are_the_same() {
+            return Ok(Rounds::Ended(Outcome::Needs {
+                question: no_change::question(&report),
+            }));
+        }
         let told = cx.observe(workspace, tell_owner::OBSERVED, |tree| {
             tell_owner::told(&tree.path)
         })?;

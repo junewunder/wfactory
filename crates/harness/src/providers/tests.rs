@@ -370,7 +370,7 @@ fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_re
         vec![exited(1)]
     });
     factory
-        .session(SessionPlan::done("hello"))
+        .session(SessionPlan::done("hi"))
         .session(SessionPlan::done("hello, world"))
         .session(finds())
         .session(SessionPlan::done("hello, world!"))
@@ -631,10 +631,11 @@ fn with_no_codex_model_claude_does_every_step_and_no_plan_is_read() {
         .harness
         .sql()
         .query_row(
-            "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') NOT IN (?1, ?2)",
+            "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') NOT IN (?1, ?2, ?3)",
             [
                 crate::tell_owner::OBSERVED,
                 crate::judge_changes::OBSERVED,
+                crate::no_change::OBSERVED,
             ],
             |row| row.get(0),
         )
