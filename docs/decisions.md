@@ -292,7 +292,7 @@ The markers show the other side's lines but not their purpose, and a wrong guess
 
 ### A fix is reviewed before it is pushed, and a refused one stays in the tree
 
-The owner chose a review of every fix. After the push would be too late, because GitHub's checks could pass there and the factory would merge what the reviewer refused. The next session corrects the refused fix instead of starting from the pushed head, since the findings are about that fix, and a conflict's resolution would otherwise have to be made again. The cost: the refused commit stays in the branch's history below its correction, as a refused first candidate does. The reviewer is chosen once per landing, so a fix's review can wait for a held plan where the first review would have moved to the other provider.
+The owner chose a review of every fix. After the push would be too late: GitHub's checks could pass there and what the reviewer refused would land. A commit status posted before the review would call a refused commit passed, so such a check has a place of its own after it. The next session corrects the refused fix instead of starting from the pushed head, since the findings are about that fix and a conflict would otherwise be resolved again. The cost: the refused commit stays in the branch's history, as a refused first candidate does. The reviewer is chosen once per landing, so a fix's review can wait for a held plan.
 
 ### Finished pull requests land as one stack
 

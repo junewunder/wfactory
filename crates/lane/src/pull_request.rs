@@ -11,7 +11,7 @@ use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
 use crate::resolver::Resolver;
-use crate::review::{ReviewAsk, Reviewed};
+use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
 use crate::session::{Ask, Candidate, Said};
 use crate::wait_on::Wait;
 use crate::words::WordsFrom;
@@ -173,6 +173,7 @@ pub struct PullRequest {
     pub fix: Ask,
     pub review: Option<ReviewAsk>,
     pub gate: Vec<Check>,
+    pub after_review: Vec<Check>,
     pub rounds: u32,
     pub base_moved: BaseMoved,
     pub conflict_rounds: u32,
@@ -713,6 +714,7 @@ impl Cx<'_> {
         let mut rechecks = 0;
         let mut refused: Option<RefusedFix> = None;
         let method = pull_request.method;
+        let whole_gate = [&pull_request.gate[..], &pull_request.after_review].concat();
         let mut findings: Option<String> = opened
             .redo
             .as_ref()
@@ -726,7 +728,7 @@ impl Cx<'_> {
                 if let Some(commit) = self.merged_already(&opened, &pushed)? {
                     return self.landed(&opened, &commit);
                 }
-                match self.gate_pushed(workspace, &pushed, &pull_request.gate)? {
+                match self.gate_pushed(workspace, &pushed, &whole_gate)? {
                     Ok(red_at_base) => {
                         self.say_red_at_base(workspace, &opened, &pushed, &red_at_base)?;
                     }
@@ -930,13 +932,9 @@ impl Cx<'_> {
                     });
                 }
             };
-            let checked = match self.check(workspace, &candidate, &pull_request.gate)? {
-                Verdict::Pass(checked) => checked,
-                Verdict::Fail(failed) => {
-                    let mut found = format!(
-                        "The fix fails the check {} ({}):\n{}",
-                        failed.check, failed.why, failed.output_tail
-                    );
+            let checked = match self.gate_fix(workspace, &candidate, &pull_request.gate)? {
+                Ok(checked) => checked,
+                Err(Gated::Fails(mut found)) => {
                     if let Some(refused) = &mut refused {
                         refused.tree_at = candidate.commit().to_owned();
                         found = format!("{found}\n\n{}", refused.findings());
@@ -944,14 +942,11 @@ impl Cx<'_> {
                     findings = Some(found);
                     continue;
                 }
-                Verdict::NoVerdict { check, why } => {
-                    return Ok(Outcome::HandedBack {
-                        why: format!("the check {check} gave no verdict on the fix: {why}"),
-                    });
-                }
+                Err(Gated::NoVerdict(outcome)) => return Ok(outcome),
             };
+            let a_session_changed_it = checked.commit() != synced.head;
             let merged_the_base_in = fails_on_the_base && synced.head != head;
-            if checked.commit() == synced.head && !merged_the_base_in {
+            if !a_session_changed_it && !merged_the_base_in {
                 return Ok(Outcome::Cant {
                     why: match &refused {
                         Some(refused) => format!(
@@ -967,7 +962,8 @@ impl Cx<'_> {
                 });
             }
             if let Some(review) = &pull_request.review
-                && !self.pushed_before_fixes_were_reviewed(&opened, checked.commit())?
+                && a_session_changed_it
+                && !self.journal_goes_on_without_a_review()?
             {
                 match self.review(workspace, &candidate, review)? {
                     Reviewed::Pass { .. } => {}
@@ -991,25 +987,48 @@ impl Cx<'_> {
                 }
             }
             refused = None;
+            let mut red_at_base = checked.red_at_base().to_vec();
+            if !pull_request.after_review.is_empty() {
+                match self.gate_fix(workspace, &candidate, &pull_request.after_review)? {
+                    Ok(checked) => red_at_base.extend_from_slice(checked.red_at_base()),
+                    Err(Gated::Fails(found)) => {
+                        findings = Some(found);
+                        continue;
+                    }
+                    Err(Gated::NoVerdict(outcome)) => return Ok(outcome),
+                }
+            }
             head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
             if head == checked.commit() {
-                self.say_red_at_base(workspace, &opened, &head, checked.red_at_base())?;
+                self.say_red_at_base(workspace, &opened, &head, &red_at_base)?;
             }
             ungated = (head != checked.commit()).then(|| head.clone());
             merges = pull_request.merges;
         }
     }
 
-    fn pushed_before_fixes_were_reviewed(
-        &self,
-        opened: &Opened,
-        commit: &str,
-    ) -> Result<bool, Stop> {
-        let push = NumberedInput {
-            number: opened.number,
-            head: commit,
-        };
-        Ok(self.next_step_is(PULL_REQUEST_PUSH_STEP, &push)? == Some(true))
+    fn journal_goes_on_without_a_review(&self) -> Result<bool, Stop> {
+        Ok(self
+            .next_step_kind()?
+            .is_some_and(|kind| kind != REVIEW_STEP))
+    }
+
+    fn gate_fix(
+        &mut self,
+        workspace: &Workspace,
+        candidate: &Candidate,
+        gate: &[Check],
+    ) -> Result<Result<Checked, Gated>, Stop> {
+        Ok(match self.check(workspace, candidate, gate)? {
+            Verdict::Pass(checked) => Ok(checked),
+            Verdict::Fail(failed) => Err(Gated::Fails(format!(
+                "The fix fails the check {} ({}):\n{}",
+                failed.check, failed.why, failed.output_tail
+            ))),
+            Verdict::NoVerdict { check, why } => Err(Gated::NoVerdict(Outcome::HandedBack {
+                why: format!("the check {check} gave no verdict on the fix: {why}"),
+            })),
+        })
     }
 
     fn say_red_at_base(

@@ -200,7 +200,8 @@ fn pull_request(
             issue,
         ),
         review: Some(review),
-        gate: vec![Check::Run(check()), Check::Run(post_status(repo))],
+        gate: vec![Check::Run(check())],
+        after_review: vec![Check::Run(post_status(repo))],
         rounds: 3,
         base_moved: wf::BaseMoved::MergesAsChecked,
         conflict_rounds: wf::CONFLICT_ROUNDS,
@@ -508,7 +509,8 @@ mod tests {
     }
 
     #[test]
-    fn the_factory_merges_reviewed_issues_and_posts_the_gate_on_fixes() -> wf::anyhow::Result<()> {
+    fn the_factory_lands_reviewed_issues_and_posts_the_gate_on_reviewed_fixes()
+    -> wf::anyhow::Result<()> {
         let issue: Gathered = serde_json::from_value(wf::json!({"name":ASSIGNMENT,"bytes":100}))?;
         let at = IssueRef {
             repo: "fork/repo".into(),
@@ -525,7 +527,7 @@ mod tests {
         assert_eq!(
             pr.review.as_ref(),
             Some(&reviewer),
-            "Set review so no fix this factory merges goes unread"
+            "Set review, or a fix no reviewer read lands"
         );
         assert!(reviewer.prompt.contains(&at.key()));
         let initial = ask("issue", &issue);
@@ -564,9 +566,12 @@ mod tests {
             "Post the status the stack lander looks for, or it lands nothing"
         );
         assert_eq!(
-            pr.gate,
-            [Check::Run(check()), Check::Run(post_status(&at.repo))],
-            "Run xtask before reporting success on each repaired head"
+            (pr.gate, pr.after_review),
+            (
+                vec![Check::Run(check())],
+                vec![Check::Run(post_status(&at.repo))]
+            ),
+            "Post success in after_review, not in gate: the stack lander trusts that status, and a fix the reviewer refuses must not get it"
         );
         assert_eq!(pr.fix.may_run, [check()]);
         assert_eq!(initial.may_run, [check()]);

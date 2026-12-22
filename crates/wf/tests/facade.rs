@@ -52,6 +52,7 @@ fn lands_through_its_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcom
                 fix: ask("Fix what the pull request needs."),
                 review: None,
                 gate: gate(),
+                after_review: Vec::new(),
                 rounds: 3,
                 base_moved: wf::BaseMoved::MergesAsChecked,
                 conflict_rounds: wf::CONFLICT_ROUNDS,

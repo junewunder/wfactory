@@ -248,6 +248,49 @@ fn wrote_repaired_and_fixed(factory: &Factory) -> Vec<String> {
 }
 
 #[test]
+fn a_fix_the_reviewer_refuses_is_neither_posted_as_passed_nor_landed_and_the_next_session_hears_why()
+ {
+    let factory = Factory::new(&[], None);
+    let checks = factory.gh_state.join("checks");
+    std::fs::write(&checks, FAILED).unwrap();
+    let greeting =
+        |spec: &os::JobSpec| std::fs::read_to_string(spec.dir.join(support::GREETING)).unwrap();
+    factory.harness.check_does(GATE, move |spec| {
+        if greeting(spec) != "hello, world" {
+            std::fs::write(&checks, PASSED).unwrap();
+        }
+        vec![exited(0)]
+    });
+    let posted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let posts = posted.clone();
+    let status = crate::post_status("o/r").command.join(" ");
+    factory.harness.check_does(&status, move |spec| {
+        posts.lock().unwrap().push(greeting(spec));
+        vec![exited(0)]
+    });
+    factory
+        .session(wrote())
+        .session(passes())
+        .session(SessionPlan::done("refused"))
+        .session(finds())
+        .session(SessionPlan::done("corrected"))
+        .session(passes());
+    let settled = factory.work();
+    assert!(
+        matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(*posted.lock().unwrap(), ["hello, world", "corrected"]);
+    assert_eq!(
+        support::remote_file(&factory.harness, support::GREETING),
+        "corrected"
+    );
+    let starts = support::starts_of(&factory.harness, "claude");
+    let next = support::prompt_of(&starts[4]);
+    assert!(next.contains("say it louder"), "{next}");
+}
+
+#[test]
 fn a_requeued_issues_first_session_reads_the_last_findings_and_the_owners_note() {
     const NOTE: &str = "the choir wants capitals";
     let factory = Factory::new(&[], None);
