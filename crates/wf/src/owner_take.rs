@@ -7,6 +7,7 @@ use lane::{
     ByKey, DEFAULT_CHECK_WAIT, Gh, Handing, Handover, LaneKind, MAX_CHECK_WAIT, Prompted, Repo,
     SessionScope, Submitted, Submitter, TAKE_TOOL,
 };
+use machines::unit::Event;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracker::{Claim, Tracker, UnitId};
@@ -247,7 +248,8 @@ impl Server<'_> {
         match shown {
             Some((unit, transitions)) => {
                 let note = transitions
-                    .last()
+                    .iter()
+                    .rfind(|transition| transition.event != Event::Note)
                     .map(|transition| match transition.note.as_str() {
                         "" => String::new(),
                         note => format!(" ({note})"),
