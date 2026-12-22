@@ -10,6 +10,25 @@ const REVIEW_STEP: &str = "review";
 const CHECK_STEP: &str = "check";
 const SESSION_ENDED: &str = "session.ended";
 const REVIEW_ENDED: &str = "review.ended";
+const TOKENS_ARE_PARTIAL: &str = "tokens_are_partial";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Implementation,
+    Repair,
+    Review,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Session {
+    pub unit: i64,
+    pub attempt: i64,
+    pub step: Step,
+    pub usage: Usage,
+    pub marked_partial: bool,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct StepId {
@@ -21,6 +40,7 @@ struct StepId {
 #[derive(Debug, Clone, Copy)]
 struct Ended {
     ran: bool,
+    partial: bool,
     input_tokens: Option<u64>,
     cached_input_tokens: Option<u64>,
     output_tokens: Option<u64>,
@@ -75,6 +95,7 @@ fn ended(reader: &logdb::Reader) -> anyhow::Result<HashMap<StepId, Ended>> {
             let tokens = |field: &str| row.fields[field].as_u64();
             let found = Ended {
                 ran: name == SESSION_ENDED || integer("job").is_some(),
+                partial: row.fields[TOKENS_ARE_PARTIAL].as_bool() == Some(true),
                 input_tokens: tokens("input_tokens"),
                 cached_input_tokens: tokens("cached_input_tokens"),
                 output_tokens: tokens("output_tokens"),
@@ -87,17 +108,22 @@ fn ended(reader: &logdb::Reader) -> anyhow::Result<HashMap<StepId, Ended>> {
     Ok(ended)
 }
 
-pub(crate) fn by_unit(reader: &logdb::Reader) -> anyhow::Result<HashMap<i64, Figures>> {
-    let journal = reader
-        .query("SELECT id, unit, attempt, kind FROM state.effect ORDER BY unit, attempt, seq")?;
+pub(crate) fn all(reader: &logdb::Reader) -> anyhow::Result<Vec<Session>> {
+    let journal = reader.query(
+        "SELECT id, unit, attempt, kind, started_at, ended_at FROM state.effect ORDER BY unit, attempt, seq",
+    )?;
     let ended = ended(reader)?;
-    let mut units: HashMap<i64, Figures> = HashMap::new();
+    let mut sessions = Vec::new();
     let mut attempt_to_repair = None;
     for row in &journal.rows {
-        let [effect, unit, attempt, kind] = row.as_slice() else {
-            anyhow::bail!("the journal gave a step with {} columns, not 4", row.len());
+        let [effect, unit, attempt, kind, started_at, ended_at] = row.as_slice() else {
+            anyhow::bail!("the journal gave a step with {} columns, not 6", row.len());
         };
-        let integer = |value: &Value| value.as_i64().context("a journal id is not an integer");
+        let integer = |value: &Value| {
+            value
+                .as_i64()
+                .context("a journal id or time is not an integer")
+        };
         let step = StepId {
             unit: integer(unit)?,
             attempt: integer(attempt)?,
@@ -112,14 +138,33 @@ pub(crate) fn by_unit(reader: &logdb::Reader) -> anyhow::Result<HashMap<i64, Fig
         if !matches!(kind, SESSION_STEP | REVIEW_STEP) || ended.is_some_and(|ended| !ended.ran) {
             continue;
         }
-        let usage = Ended::usage(ended);
-        let figures = units.entry(step.unit).or_default();
-        figures.total += usage;
-        *match kind {
-            REVIEW_STEP => &mut figures.review,
-            _ if repairs => &mut figures.repair,
-            _ => &mut figures.implementation,
-        } += usage;
+        sessions.push(Session {
+            unit: step.unit,
+            attempt: step.attempt,
+            step: match kind {
+                REVIEW_STEP => Step::Review,
+                _ if repairs => Step::Repair,
+                _ => Step::Implementation,
+            },
+            usage: Ended::usage(ended),
+            marked_partial: ended.is_some_and(|ended| ended.partial),
+            started_at: integer(started_at)?,
+            ended_at: ended_at.as_i64(),
+        });
+    }
+    Ok(sessions)
+}
+
+pub(crate) fn by_unit(reader: &logdb::Reader) -> anyhow::Result<HashMap<i64, Figures>> {
+    let mut units: HashMap<i64, Figures> = HashMap::new();
+    for session in all(reader)? {
+        let figures = units.entry(session.unit).or_default();
+        figures.total += session.usage;
+        *match session.step {
+            Step::Implementation => &mut figures.implementation,
+            Step::Repair => &mut figures.repair,
+            Step::Review => &mut figures.review,
+        } += session.usage;
     }
     Ok(units)
 }

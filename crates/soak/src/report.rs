@@ -99,10 +99,11 @@ struct Line {
 pub struct Report {
     ended: Ended,
     lines: Vec<Line>,
+    breaches: Vec<String>,
 }
 
 impl Report {
-    pub fn new(ended: Ended, units: Vec<Unit>, status: Status) -> Report {
+    pub fn new(ended: Ended, units: Vec<Unit>, status: Status, breaches: Vec<String>) -> Report {
         let mut reasons = status.reasons();
         let mut lines: Vec<Line> = units
             .into_iter()
@@ -115,7 +116,15 @@ impl Report {
             })
             .collect();
         lines.sort_by(|a, b| (&a.unit.title, a.unit.id).cmp(&(&b.unit.title, b.unit.id)));
-        Report { ended, lines }
+        Report {
+            ended,
+            lines,
+            breaches,
+        }
+    }
+
+    pub fn passes(&self) -> bool {
+        self.unexplained() == 0 && self.breaches.is_empty()
     }
 
     pub fn unexplained(&self) -> usize {
@@ -149,6 +158,17 @@ impl fmt::Display for Report {
                 Some(reason) => writeln!(f, ": {reason}")?,
                 None if unit.is_done() => writeln!(f)?,
                 None => writeln!(f, ": status gives no reason")?,
+            }
+        }
+        if self.breaches.is_empty() {
+            writeln!(
+                f,
+                "every unit had one holder at a time, and every state change is in the log"
+            )?;
+        } else {
+            writeln!(f, "{} breaches of what wf promises", self.breaches.len())?;
+            for breach in &self.breaches {
+                writeln!(f, "  {breach}")?;
             }
         }
         Ok(())
@@ -191,16 +211,36 @@ mod tests {
             unit(2, "Write c", "queued", 0),
             unit(9, "Write a", "done", 2),
         ];
-        let report = Report::new(Ended::TimeUp, units, status());
+        let report = Report::new(Ended::TimeUp, units, status(), Vec::new());
         assert_eq!(
             report.to_string(),
             "1 of 4 units done, 1 neither done nor explained; stopped when --for had passed\n  \
              Write a (unit 9): done, attempts 2\n  \
              Write b (unit 4): stuck, attempts 3: no route to host\n  \
              Write b (unit 5): waiting, attempts 1: status gives no reason\n  \
-             Write c (unit 2): queued, attempts 0: waits on unit 4 (stuck), q:key (open)\n"
+             Write c (unit 2): queued, attempts 0: waits on unit 4 (stuck), q:key (open)\n\
+             every unit had one holder at a time, and every state change is in the log\n"
         );
         assert_eq!(report.unexplained(), 1);
+        assert!(!report.passes());
+    }
+
+    #[test]
+    fn a_breach_fails_a_run_whose_units_are_all_done_and_is_printed() {
+        let ended = |breaches| {
+            let units = vec![unit(9, "Write a", "done", 2)];
+            Report::new(Ended::Drained, units, status(), breaches)
+        };
+        assert!(ended(Vec::new()).passes());
+        let broken = ended(vec![String::from("Write a (unit 9) had two holders")]);
+        assert!(!broken.passes());
+        assert_eq!(
+            broken.to_string(),
+            "1 of 1 units done, 0 neither done nor explained; the queue drained\n  \
+             Write a (unit 9): done, attempts 2\n\
+             1 breaches of what wf promises\n  \
+             Write a (unit 9) had two holders\n"
+        );
     }
 
     #[test]

@@ -109,7 +109,12 @@ fn preview_on(harness: &Harness, build: Build, program: Program) -> Vec<Preview>
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.build = build.into();
-    let previews = lane::preview(&mut setup, &Programs::new().with("unit", program)).unwrap();
+    let previews = lane::preview(
+        &mut setup,
+        &Programs::new().with("unit", program),
+        lane::serial,
+    )
+    .unwrap();
     drop(setup);
     let after = seen(harness);
     assert_eq!(after.effects, before.effects, "a preview writes no step");
@@ -322,8 +327,14 @@ fn a_changed_default_provider_hands_back_before_touching_the_running_job() {
     let other = lane::Codex::new("test");
     let mut setup = harness.setup(&mut store, &other);
     setup.settings.build = next_build().into();
-    let preview =
-        the_one(lane::preview(&mut setup, &Programs::new().with("unit", fix_and_check)).unwrap());
+    let preview = the_one(
+        lane::preview(
+            &mut setup,
+            &Programs::new().with("unit", fix_and_check),
+            lane::serial,
+        )
+        .unwrap(),
+    );
     assert!(
         matches!(preview.fate,Fate::HandedBack{step:1,ref why} if why.contains("codex")),
         "{preview:?}"

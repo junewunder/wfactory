@@ -7,7 +7,7 @@ use super::references::{Reference, Repository, without_scheme};
 use super::{Answer, Quote, Reading};
 use crate::intake::Assignment;
 
-const SENTENCE_MARKS: [char; 3] = ['.', '!', '?'];
+pub const SENTENCE_MARKS: [char; 3] = ['.', '!', '?'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cited {
@@ -61,7 +61,7 @@ fn cited_as(prose: &str, reference: &Reference, native: &BTreeSet<String>) -> Ci
     }
 }
 
-fn sentence_at(text: &str, at: usize) -> Range<usize> {
+pub fn sentence_at(text: &str, at: usize) -> Range<usize> {
     let ends: Vec<usize> = text
         .match_indices(SENTENCE_MARKS)
         .map(|(mark, _)| mark + 1)

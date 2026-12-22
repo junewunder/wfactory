@@ -3,9 +3,11 @@ use wf::clap::{Arg, ArgMatches, Command};
 use wf::{Factory, Hand, SignedDuration};
 
 use crate::figures::Figures;
+use crate::summary::summary;
 use crate::units::{Group, Units, units};
 
 const UNITS: &str = "units";
+const SUMMARY: &str = "summary";
 const SINCE: &str = "since";
 
 pub fn register(factory: Factory) -> Factory {
@@ -21,17 +23,29 @@ fn command() -> Command {
             Command::new(UNITS)
                 .about("List what each unit's sessions used over all its attempts: landed, in flight and ended without landing, each with totals")
                 .after_help("A unit's figures cover every attempt, counted or not. A unit never attempted is left out. IMPLEMENTATION, REPAIR and REVIEW are numbers of sessions: a review step's reviewer is a review, a session after a check, a review or a pull request step of its attempt is a repair, and any other is an implementation.\n\nIN is input not read from the provider's cache, CACHED is input read from it, and OUT is output. NO USAGE counts the sessions that reported no usage or only part of it, those still running among them. Their tokens are unknown, so a sum that includes one says \"at least\", or \"unknown\" when no session reported any.\n\nA unit that is done and landed nothing is under ended without landing.\n\nWith --json it prints one object with the fields since, landed, in_flight and ended_without_landing. Each group has units and totals. A unit and the totals have attempts_counted, attempts_not_counted, implementation, repair, review and total, and each of the last four has sessions, usage_unknown (the sessions under NO USAGE), input_tokens, cached_input_tokens and output_tokens. A token field is the sum of what was reported, or null when nothing was.")
-                .arg(
-                    Arg::new(SINCE)
-                        .long(SINCE)
-                        .value_parser(wf::parse_report_window)
-                        .help("Only units that landed or ended this recently, such as 8h or 7d (each day is 24 hours), each with all it ever used, and every unit in flight"),
-                ),
+                .arg(since_arg(
+                    "Only units that landed or ended this recently, such as 8h or 7d (each day is 24 hours), each with all it ever used, and every unit in flight",
+                )),
+        )
+        .subcommand(
+            Command::new(SUMMARY)
+                .about("Show the sessions and tokens spent per landed change: everything spent, on work that landed or not, divided by the changes that landed")
+                .after_help("A landed change is a unit whose work passed its gate and was merged. Everything spent is every session of every attempt, whatever became of its unit, split by where the unit is now and by step. The steps are the ones cost units names.\n\nWith --since, both sides are of that period: the changes that landed in it, and the sessions that ended in it or still run. So a change that landed in it can have sessions from before it, which are left out. A session cut off with no end on record counts when it started.\n\nTOKENS is IN, CACHED and OUT added up: input not read from the provider's cache, input read from it, and output. NO USAGE counts the sessions that reported no usage or only part of it, those still running among them. A sum that includes one says \"at least\", or \"unknown\" when no session reported any.\n\nWith --json it prints one object with the fields since, landed (the changes), per_landed_change, spent, by_place (landed, in_flight and ended_without_landing) and by_step (implementation, repair and review). per_landed_change is left out when nothing landed. It, spent and each part have sessions, usage_unknown (the sessions under NO USAGE), tokens, input_tokens, cached_input_tokens and output_tokens. In per_landed_change, usage_unknown is the whole number of such sessions, not divided. A token field is null when sessions ran and none reported it.")
+                .arg(since_arg(
+                    "Only what landed and what was spent this recently, such as 8h or 7d (each day is 24 hours)",
+                )),
         )
 }
 
+fn since_arg(help: &'static str) -> Arg {
+    Arg::new(SINCE)
+        .long(SINCE)
+        .value_parser(wf::parse_report_window)
+        .help(help)
+}
+
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
-    let Some((UNITS, matches)) = matches.subcommand() else {
+    let Some((report, matches)) = matches.subcommand() else {
         anyhow::bail!("cost needs a subcommand: see cost --help");
     };
     let since = matches
@@ -42,6 +56,10 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
                 .with_context(|| format!("--since {ago} reaches before any time wf can name"))
         })
         .transpose()?;
+    if report == SUMMARY {
+        let summary = summary(hand.state_dir(), since)?;
+        return hand.show(&summary.human(), &serde_json::to_value(&summary)?);
+    }
     let units = units(hand.state_dir(), since)?;
     hand.show(&units.human(), &serde_json::to_value(&units)?)
 }

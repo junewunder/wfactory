@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use soak::{Options, Programs};
 
-const BOUND: Duration = Duration::from_secs(5);
-const LANDS_WITHIN: Duration = Duration::from_secs(120);
+const BOUND: Duration = Duration::from_secs(120);
+const STALL_MS: i64 = 1000;
 
 fn units_done(repo: &Path) -> i64 {
     let mut db = rusqlite::Connection::open(repo.join(".wf/state.db")).unwrap();
@@ -26,14 +26,23 @@ fn units_done(repo: &Path) -> i64 {
     reason = "a test waiting on real services measures its deadline on the clock"
 )]
 fn clock_that_passes_the_bound_once_two_units_are_done(repo: &Path) -> impl Fn() -> Instant {
-    let started = Instant::now();
     move || {
-        if units_done(repo) == 2 || started.elapsed() > LANDS_WITHIN {
+        if units_done(repo) == 2 {
             Instant::now() + BOUND
         } else {
-            started
+            Instant::now()
         }
     }
+}
+
+fn session_ms(repo: &Path, unit: i64) -> i64 {
+    let db = rusqlite::Connection::open(repo.join(".wf/state.db")).unwrap();
+    db.query_row(
+        "SELECT ended_at - started_at FROM effect WHERE unit = ?1 AND kind = 'session'",
+        [unit],
+        |row| row.get(0),
+    )
+    .unwrap()
 }
 
 fn stdout_of(program: &str, args: &[&str], dir: &Path) -> String {
@@ -65,7 +74,8 @@ fn services_of(repo: &Path) -> String {
 }
 
 #[test]
-fn a_held_worker_is_reported_not_done_beside_two_landed_units_and_nothing_runs_on() {
+fn a_held_worker_is_reported_not_done_beside_two_landed_units_one_of_them_stalled_and_nothing_runs_on()
+ {
     let dir = tempfile::tempdir().unwrap();
     let programs = Programs {
         toy: PathBuf::from(env!("CARGO_BIN_EXE_toy")),
@@ -78,6 +88,8 @@ fn a_held_worker_is_reported_not_done_beside_two_landed_units_and_nothing_runs_o
         "--function=clamp",
         "--function=chunks",
         "--hold=clamp",
+        "--seed=7",
+        "--faults=stalled-worker",
         "--dir",
         dir.path().to_str().unwrap(),
     ]);
@@ -85,13 +97,24 @@ fn a_held_worker_is_reported_not_done_beside_two_landed_units_and_nothing_runs_o
     let clock = clock_that_passes_the_bound_once_two_units_are_done(&repo);
     let mut report = Vec::new();
     let exit = soak::run(&programs, &options, &clock, &mut report).unwrap();
+    let report = String::from_utf8(report).unwrap();
     assert_eq!(
-        String::from_utf8(report).unwrap(),
-        "2 of 3 units done, 1 neither done nor explained; stopped when --for had passed\n  \
+        report,
+        "faults planned from seed 7, one at a time:\n  \
+         1. stalled-worker for 1s once unit 3 has its session step open\n\
+         fault 1, stalled-worker: injected\n\
+         fault 1, stalled-worker: undone\n\
+         2 of 3 units done, 1 neither done nor explained; stopped when --for had passed\n  \
          Write chunks (unit 3): done, attempts 1\n  \
          Write clamp (unit 2): queued, attempts 1: status gives no reason\n  \
-         Write slugify (unit 1): done, attempts 1\n"
+         Write slugify (unit 1): done, attempts 1\n\
+         every unit had one holder at a time, and every state change is in the log\n\
+         run this plan again: cargo xtask soak --for 2m --lanes 3 --seed 7 --function slugify --function clamp --function chunks --hold clamp --faults stalled-worker\n"
     );
+    let (_, rerun) = report.trim_end().rsplit_once("cargo xtask ").unwrap();
+    let plan = Options::parse_from(rerun.split(' ')).plan().unwrap();
+    assert!(!plan.to_string().is_empty() && report.starts_with(&plan.to_string()));
+    assert!(session_ms(&repo, 3) >= STALL_MS, "the stall was not felt");
     assert_eq!(exit, ExitCode::FAILURE);
     assert_eq!(toy::unwritten_on_remote(&repo).unwrap(), ["clamp"]);
     assert_eq!(services_of(&repo), "", "a service outlived the soak");

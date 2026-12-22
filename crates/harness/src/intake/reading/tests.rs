@@ -7,7 +7,7 @@ use crate::arm::named;
 use crate::intake::Assignment;
 use crate::rules;
 
-const RULE: &str = "Run xtask_check at every commit with run_check inside a claim";
+const RULE: &str = "Run xtask_check at every commit with run_check, inside a claim";
 const CLOSED_BLOCKER: &str = "closed: Pick a greeting (https://github.test/o/r/issues/40)";
 const OPEN_BLOCKER: &str = "open: Find the door (https://github.test/o/r/issues/41)";
 const PARENT: &str = "open: Make readers stay (https://github.test/o/r/issues/39)";

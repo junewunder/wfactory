@@ -124,6 +124,7 @@ fn version_reports_wfactory_even_outside_a_checkout() {
 fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
     let toy = Toy::unfiled(&RIGHT);
     let wf = toy.root.join("wf");
+    let build = os::Build::of_file(Path::new(env!("CARGO_BIN_EXE_toy"))).unwrap();
     let prepare = |response: &str| {
         let state = tempfile::tempdir().unwrap();
         store::create_as_of(
@@ -132,6 +133,9 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
             "candidate_broken_base",
         )
         .unwrap();
+        let no_copy_fits_so_no_keeper_starts = state.path().join("run").join(build.hex());
+        std::fs::create_dir_all(state.path().join("run")).unwrap();
+        std::fs::write(no_copy_fits_so_no_keeper_starts, "").unwrap();
         os::write_program(
             &wf,
             format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 1\n{response}\n"),
@@ -141,7 +145,7 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
     };
     let up = |state: &tempfile::TempDir| {
         let output = toy
-            .toy(&["up"])
+            .toy(&["up", "--lanes", "1"])
             .env("WF_STATE_DIR", state.path())
             .env(
                 "PATH",
@@ -150,7 +154,10 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
             .output()
             .unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(stderr.contains("--lanes"), "{stderr}");
+        assert!(
+            !output.status.success() && stderr.contains("File exists"),
+            "{stderr}"
+        );
         stderr
     };
     let old = prepare("echo 'wf wfactory old (store schema 11)'");
