@@ -20,7 +20,9 @@ use crate::commands::open_store;
 use crate::hand::Hand;
 use crate::mcp::{JobTarget, OwnerSession, Served, Server, SessionTool, check_tool_names};
 use crate::output::{self, Output, Render};
-use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Runs, Scheduled};
+use crate::schedule::{
+    CommandFn, EveryFn, ExitCodeFn, LaneRun, OwnCommand, OwnRun, RunLine, Runs, Scheduled,
+};
 use crate::up::Upped;
 use tracker::{Acting, Tracker};
 
@@ -385,7 +387,23 @@ impl Factory {
     }
 
     pub fn command(mut self, command: clap::Command, run: CommandFn) -> Factory {
-        self.commands.push(OwnCommand { command, run });
+        self.commands.push(OwnCommand {
+            command,
+            run: OwnRun::Succeeds(run),
+        });
+        self
+    }
+
+    pub fn command_with_exit_code(
+        mut self,
+        command: clap::Command,
+        on_error: u8,
+        run: ExitCodeFn,
+    ) -> Factory {
+        self.commands.push(OwnCommand {
+            command,
+            run: OwnRun::Exits { run, on_error },
+        });
         self
     }
 
@@ -657,12 +675,12 @@ impl Factory {
                 Ok(global) => global,
                 Err(error) => error.exit(),
             };
-            if let Err(refused) = global.acting(None) {
-                return crate::exit_code(Err(refused));
-            }
-            return crate::exit_code(crate::run(&global, "factory", |state_dir, clock, out| {
-                self.own_command(own, sub, state_dir, clock, out)
-            }));
+            let ran = global.acting(None).and_then(|_| {
+                crate::run(&global, "factory", |state_dir, clock, out| {
+                    self.own_command(own, sub, state_dir, clock, out)
+                })
+            });
+            return crate::exit_code_or(ran, own.run.on_error());
         }
         let cli = match FactoryCli::from_arg_matches(&matches) {
             Ok(cli) => cli,
@@ -801,6 +819,16 @@ impl Factory {
                     Ok(ExitCode::SUCCESS)
                 })
             }
+            FactoryCommand::Attend { name } => {
+                crate::run(&cli.global, "attend", |state_dir, clock, out| {
+                    std::fs::create_dir_all(state_dir)?;
+                    let now = clock();
+                    let mut store = open_store(state_dir, now)?;
+                    let attends = tracker::Attendance::new(&mut store).attend(name, now)?;
+                    out.show(&crate::status::AttendsShown(attends))?;
+                    Ok(ExitCode::SUCCESS)
+                })
+            }
             FactoryCommand::News(args) => {
                 crate::run(&cli.global, "news", |state_dir, clock, out| {
                     std::fs::create_dir_all(state_dir)?;
@@ -813,15 +841,25 @@ impl Factory {
                             None => tracker::Cursor::START,
                         },
                     };
-                    let shown = match args.wait {
-                        Some(wait) => crate::status::wait_for_news(
+                    let shown = match (args.wait, &args.attended_by) {
+                        (Some(wait), Some(name)) => crate::status::wait_for_news_as(
+                            &mut store,
+                            name,
+                            after,
+                            wait,
+                            &SystemClock,
+                            &self.news_tiers,
+                        )?,
+                        (Some(wait), None) => crate::status::wait_for_news(
                             &store,
                             after,
                             wait,
                             &SystemClock,
                             &self.news_tiers,
                         )?,
-                        None => crate::status::read_news(&store, after, now, &self.news_tiers)?,
+                        (None, _) => {
+                            crate::status::read_news(&store, after, now, &self.news_tiers)?
+                        }
                     };
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
@@ -1024,8 +1062,7 @@ impl Factory {
             gh: self.gh.clone(),
             out,
         };
-        (own.run)(matches, &mut hand)?;
-        Ok(ExitCode::SUCCESS)
+        own.run.call(matches, &mut hand)
     }
 
     fn schedule(

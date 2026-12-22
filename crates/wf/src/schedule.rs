@@ -11,11 +11,37 @@ use crate::hand::Hand;
 use crate::output::{Output, Render};
 
 pub type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>;
+pub type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<ExitCode>;
 pub type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>;
 
 pub struct OwnCommand {
     pub command: clap::Command,
-    pub run: CommandFn,
+    pub run: OwnRun,
+}
+
+pub enum OwnRun {
+    Succeeds(CommandFn),
+    Exits { run: ExitCodeFn, on_error: u8 },
+}
+
+impl OwnRun {
+    pub fn on_error(&self) -> ExitCode {
+        match self {
+            OwnRun::Succeeds(_) => ExitCode::FAILURE,
+            OwnRun::Exits { on_error, .. } => ExitCode::from(*on_error),
+        }
+    }
+
+    pub fn call(
+        &self,
+        matches: &clap::ArgMatches,
+        hand: &mut Hand<'_>,
+    ) -> anyhow::Result<ExitCode> {
+        match self {
+            OwnRun::Succeeds(run) => run(matches, hand).map(|()| ExitCode::SUCCESS),
+            OwnRun::Exits { run, .. } => run(matches, hand),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -483,7 +509,7 @@ mod tests {
     fn own(command: Command) -> OwnCommand {
         OwnCommand {
             command,
-            run: nothing,
+            run: super::OwnRun::Succeeds(nothing),
         }
     }
 

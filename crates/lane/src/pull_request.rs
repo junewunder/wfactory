@@ -182,6 +182,12 @@ pub struct PullRequest {
     pub resolvers: Vec<Resolver>,
 }
 
+impl PullRequest {
+    fn has_checks(&self) -> bool {
+        !self.gate.is_empty() || !self.after_review.is_empty()
+    }
+}
+
 pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
 pub const PULL_REQUEST_SYNC_STEP: &str = "pull_request_sync";
 pub const PULL_REQUEST_PUSH_STEP: &str = "pull_request_push";
@@ -609,6 +615,75 @@ struct LandedInput<'a> {
     commit: &'a str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergedFiles {
+    SameAsGated,
+    DifferentFromGated,
+    Unknown,
+}
+
+impl MergedFiles {
+    pub fn name(self) -> &'static str {
+        match self {
+            MergedFiles::SameAsGated => "same_as_gated",
+            MergedFiles::DifferentFromGated => "different_from_gated",
+            MergedFiles::Unknown => "unknown",
+        }
+    }
+
+    fn compared(
+        git: &crate::git::Git,
+        dir: &Path,
+        merge: &str,
+        gated: Option<&str>,
+    ) -> MergedFiles {
+        let tree_of = |commit: &str| {
+            let tree = format!("{commit}^{{tree}}");
+            git.run(dir, &["rev-parse", "--verify", "--end-of-options", &tree])
+        };
+        let Some(gated) = gated else {
+            tracing::warn!(
+                name: "pull_request.merged_files_unknown",
+                merge,
+                error = "no gate passed on any head of the pull request",
+                "pull_request.merged_files_unknown"
+            );
+            return MergedFiles::Unknown;
+        };
+        match tree_of(merge).and_then(|merged| Ok(merged == tree_of(gated)?)) {
+            Ok(true) => MergedFiles::SameAsGated,
+            Ok(false) => MergedFiles::DifferentFromGated,
+            Err(error) => {
+                tracing::warn!(
+                    name: "pull_request.merged_files_unknown",
+                    merge,
+                    gated,
+                    error = %error,
+                    "pull_request.merged_files_unknown"
+                );
+                MergedFiles::Unknown
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum LandedResult {
+    Compared { commit: String, files: MergedFiles },
+    BeforeFilesWereCompared(String),
+}
+
+impl From<LandedResult> for (String, MergedFiles) {
+    fn from(result: LandedResult) -> (String, MergedFiles) {
+        match result {
+            LandedResult::Compared { commit, files } => (commit, files),
+            LandedResult::BeforeFilesWereCompared(commit) => (commit, MergedFiles::Unknown),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct SyncInput<'a> {
     number: u64,
@@ -738,6 +813,7 @@ impl Cx<'_> {
             self.say_red_at_base(workspace, &opened, &opened.head, checked.red_at_base())?;
         }
         let mut head = opened.head.clone();
+        let mut gated = (!checked.checks().is_empty()).then(|| checked.commit().to_owned());
         let mut merges = pull_request.merges;
         let mut fixes = 0;
         let mut conflicts = 0;
@@ -756,10 +832,13 @@ impl Cx<'_> {
                 && let Some(pushed) = ungated.take()
             {
                 if let Some(commit) = self.merged_already(&opened, &pushed)? {
-                    return self.landed(&opened, &commit);
+                    return self.landed(&opened, &commit, gated.as_deref());
                 }
                 match self.gate_pushed(workspace, &pushed, pull_request)? {
                     Ok(red_at_base) => {
+                        if pull_request.has_checks() {
+                            gated = Some(pushed.clone());
+                        }
                         self.say_red_at_base(workspace, &opened, &pushed, &red_at_base)?;
                     }
                     Err(Gated::Fails(found)) => findings = Some(found),
@@ -769,7 +848,9 @@ impl Cx<'_> {
             let said = match findings.take() {
                 Some(found) => Fix::Findings(found),
                 None => match self.wait_on_pull_request(&opened, &head, merges)? {
-                    PrSaid::Merged { commit } => return self.landed(&opened, &commit),
+                    PrSaid::Merged { commit } => {
+                        return self.landed(&opened, &commit, gated.as_deref());
+                    }
                     PrSaid::Closed { comment } => {
                         return Ok(Outcome::SetAside {
                             note: closed_note(&opened, &comment),
@@ -789,7 +870,7 @@ impl Cx<'_> {
                         },
                     )? {
                         BaseSeen::MergedAlready { commit } => {
-                            return self.landed(&opened, &commit);
+                            return self.landed(&opened, &commit, gated.as_deref());
                         }
                         BaseSeen::Conflicts => Fix::Said(PrSaid::Conflicts),
                         BaseSeen::MergedIn { merged } => {
@@ -818,7 +899,7 @@ impl Cx<'_> {
                         BaseSeen::Contained => {
                             match self.merge(&opened, &head, method, pull_request.merges)? {
                                 MergeEnded::Merged { commit } => {
-                                    return self.landed(&opened, &commit);
+                                    return self.landed(&opened, &commit, gated.as_deref());
                                 }
                                 MergeEnded::Moved { head: moved } => {
                                     head = moved;
@@ -858,7 +939,7 @@ impl Cx<'_> {
                 },
             };
             if let Some(commit) = self.merged_already(&opened, &head)? {
-                return self.landed(&opened, &commit);
+                return self.landed(&opened, &commit, gated.as_deref());
             }
             let conflicts_with_the_base = matches!(said, Fix::Said(PrSaid::Conflicts));
             let fails_on_the_base = matches!(&said, Fix::Said(said) if said.fails_on_the_base());
@@ -1035,6 +1116,9 @@ impl Cx<'_> {
             }
             head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
             if head == checked.commit() {
+                if findings.is_none() && pull_request.has_checks() {
+                    gated = Some(head.clone());
+                }
                 self.say_red_at_base(workspace, &opened, &head, &red_at_base)?;
             }
             ungated = (head != checked.commit()).then(|| head.clone());
@@ -1167,7 +1251,7 @@ impl Cx<'_> {
         let PullRequest {
             gate, after_review, ..
         } = pull_request;
-        if gate.is_empty() && after_review.is_empty() {
+        if !pull_request.has_checks() {
             return Ok(Ok(Vec::new()));
         }
         tracing::info!(
@@ -1274,24 +1358,37 @@ impl Cx<'_> {
         })
     }
 
-    fn landed(&mut self, opened: &Opened, commit: &str) -> Result<Outcome, Stop> {
+    fn landed(
+        &mut self,
+        opened: &Opened,
+        commit: &str,
+        gated: Option<&str>,
+    ) -> Result<Outcome, Stop> {
         let input = LandedInput {
             number: opened.number,
             commit,
         };
-        let commit: String = self.step(PULL_REQUEST_LANDED_STEP, &input, |cx, _| {
+        let landed: LandedResult = self.step(PULL_REQUEST_LANDED_STEP, &input, |cx, _| {
             cx.require_merge_on_base(opened.number, commit)?;
-            Ok(commit.to_owned())
+            Ok(LandedResult::Compared {
+                commit: commit.to_owned(),
+                files: MergedFiles::compared(&cx.git(), &cx.repo.root, commit, gated),
+            })
         })?;
+        let (commit, files) = landed.into();
         tracing::info!(
             name: "pull_request.merged",
             unit = self.unit.id.0,
             attempt = self.attempt,
             number = opened.number,
             commit,
+            files = files.name(),
             "pull_request.merged"
         );
-        Ok(Outcome::Landed(Landed { commit }))
+        Ok(Outcome::Landed(Landed {
+            commit,
+            merged_files: Some(files),
+        }))
     }
 
     fn push_fix(
@@ -1866,7 +1963,7 @@ impl Cx<'_> {
         let gh = &self.settings.gh;
         let number = open.number.to_string();
         let closes = closes_line(&fence.repo, fence.issue);
-        let body = if pull_request.body.contains(&closes) {
+        let body = if pull_request.body.trim_end().ends_with(&closes) {
             pull_request.body.clone()
         } else {
             format!("{}\n\n{closes}", pull_request.body)
@@ -2024,8 +2121,8 @@ pub(crate) fn tail(text: &str, chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Author, CheckState, MERGED_WITHOUT_COMMIT, Merges, Oid, PrSaid, Review, Viewed,
-        job_of_link, parse_pr_arg, pr_said,
+        Author, CheckState, MERGED_WITHOUT_COMMIT, MergedFiles, Merges, Oid, PrSaid, Review,
+        Viewed, job_of_link, parse_pr_arg, pr_said,
     };
 
     fn open(head: &str) -> Viewed {
@@ -2233,6 +2330,24 @@ mod tests {
             ..open("abc")
         };
         assert_eq!(said(&viewed, Merges::Owner), Some(PrSaid::Conflicts));
+    }
+
+    #[test]
+    fn files_that_cannot_be_read_or_that_no_gate_saw_are_unknown() {
+        use crate::git::{AUTHOR, Git};
+        let git = Git::limited_to(std::time::Duration::from_secs(60));
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        git.run(dir, &["init", "-q", "-b", "main"]).unwrap();
+        let commit = ["commit", "-q", "--allow-empty", "-m", "base"];
+        git.run(dir, &[&AUTHOR[..], &commit].concat()).unwrap();
+        let here = git.head(dir).unwrap();
+        let missing = "a".repeat(40);
+        let compared = |merge: &str, gated| MergedFiles::compared(&git, dir, merge, gated);
+        assert_eq!(compared(&here, Some(&here)), MergedFiles::SameAsGated);
+        assert_eq!(compared(&here, None), MergedFiles::Unknown);
+        assert_eq!(compared(&here, Some(&missing)), MergedFiles::Unknown);
+        assert_eq!(compared(&missing, Some(&here)), MergedFiles::Unknown);
     }
 
     #[test]

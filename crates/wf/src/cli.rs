@@ -18,6 +18,14 @@ fn version() -> String {
     )
 }
 
+pub fn revision_in(version_line: &str) -> Option<&str> {
+    let (before, _) = version_line.split_once(" (store schema ")?;
+    let revision = before.split_whitespace().next_back()?;
+    let full_id =
+        matches!(revision.len(), 40 | 64) && revision.bytes().all(|byte| byte.is_ascii_hexdigit());
+    full_id.then_some(revision)
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "wf",
@@ -119,12 +127,20 @@ pub enum FactoryCommand {
     Down(DownArgs),
     #[command(
         about = "Show how the factory is doing: what waits on the owner, whether the branch is broken, what runs, what waits and on what, and what landed",
-        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck, the cause and how many times in a row it stuck for it, every requeue and note since the first of those, and every unit waiting on it up to the top, those stuck for one machine-wide cause under their incident; free disk space at the state directory, listed under \"waits on the owner\" when less than the smaller of 10% and 20 GiB is free; standing faults with a stable key, when each began and why; the commit since which the branch is broken and the checks that fail there; the open run, each lane with the unit and step it is on and since when, the lander and the owner's sessions; how much work is takeable under the labels the run takes for how many running lanes that still claim, and when it runs out at the rate lanes claimed over the last six hours of the run, unless a lane takes from a tracker of its own; queued units waiting on a need, units whose session waits and on what, each lane waiting for disk space, memory or a slot to start a job and since when, and each lane paused for its provider's usage or outage, why and until when, with the unit it holds or that it claims nothing, grouped by provider when the factory uses more than one, with a provider no lane waits for shown as free; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWhile GitHub refuses gh calls for its rate limit, a line near the top says since when, GitHub's words and until when no gh call is made. Every factory on the machine shares that wait in one file, ~/.local/state/wf/github.json (WF_GITHUB_FILE sets another): the first refusal waits a minute, each refusal that follows doubles the wait up to 8 minutes, and a spent hourly limit is waited out to its reset. A lane that takes GitHub issues, and a probe of a pull request, skip their calls until then; a call a unit's program makes waits where it is, up to 15 minutes, and an attempt that still ended on the rate limit does not count.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, github while GitHub refuses, needs_the_owner, disk, faults, broken_branch, run, lanes, lander, owner_sessions, waits, landed and counts."
+        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck, the cause and how many times in a row it stuck for it, every requeue and note since the first of those, and every unit waiting on it up to the top, those stuck for one machine-wide cause under their incident; free disk space at the state directory, listed under \"waits on the owner\" when less than the smaller of 10% and 20 GiB is free; standing faults with a stable key, when each began and why; the commit since which the branch is broken and the checks that fail there; the open run, who attends it as overseer and until when they wait for news, or since when nobody does; each lane with the unit and step it is on and since when, the lander and the owner's sessions; how much work is takeable under the labels the run takes for how many running lanes that still claim, and when it runs out at the rate lanes claimed over the last six hours of the run, unless a lane takes from a tracker of its own; queued units waiting on a need, units whose session waits and on what, each lane waiting for disk space, memory or a slot to start a job and since when, and each lane paused for its provider's usage or outage, why and until when, with the unit it holds or that it claims nothing, grouped by provider when the factory uses more than one, with a provider no lane waits for shown as free; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWhile GitHub refuses gh calls for its rate limit, a line near the top says since when, GitHub's words and until when no gh call is made. Every factory on the machine shares that wait in one file, ~/.local/state/wf/github.json (WF_GITHUB_FILE sets another): the first refusal waits a minute, each refusal that follows doubles the wait up to 8 minutes, and a spent hourly limit is waited out to its reset. A lane that takes GitHub issues, and a probe of a pull request, skip their calls until then; a call a unit's program makes waits where it is, up to 15 minutes, and an attempt that still ended on the rate limit does not count.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, github while GitHub refuses, needs_the_owner, disk, faults, broken_branch, run, attended (null if no overseer has attended the open run; else by, attended_at, waiting_until and unattended_since), lanes, lander, owner_sessions, waits, landed and counts."
     )]
     Status(StatusArgs),
     #[command(
+        about = "Become the open run's overseer, in place of whoever attended it before, and print them",
+        after_help = "The last to attend a run is its overseer until another attends; a new run has none. Then wait with `news --wait 30m --attended-by NAME`: `status` says until when you wait, and calls the run unattended once 5 minutes have passed since your last wait's end, or since you attended if you never waited. A wait by a name that is no longer the overseer returns at once and changes nothing.\n\nWith --json it prints one object with the fields run, now and before; now and before (null if nobody attended) each have by, attended_at and waiting_until."
+    )]
+    Attend {
+        #[arg(value_name = "NAME", value_parser = parse_overseer, help = "What to call you: a name no other overseer of this run uses, such as your thread's id")]
+        name: String,
+    },
+    #[command(
         about = "Show what happened since a cursor, in two tiers, and with --wait block until something wakes whoever reads it",
-        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck (units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read), a unit stuck again for the cause it had before its latest requeue (in place of a unit stuck; in an incident, its unit is marked instead), the branch broken, a lane left down, the run ended (with each unit it left waiting and on what, and how many it left ready to land, stuck and queued), and every unit left waiting on the owner. Summary: units landed (by the lander or through their pull request), finished, refused or handed back, the branch mended, a session the usage limit ended, a session that has waited 30 minutes, and lanes paused for their provider's usage or outage (lanes that paused since the last read until the same time for the same reason share one item), and a requeue that worked (told once, at the unit's first hand-off, finish or landing after it, unless it got stuck first). A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news unless the state moved; a lane left down, the run's end and a pause are told once they are 5 seconds old.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane, commit, lanes, until, cause and requeued (the requeue's actor, at and note) where they apply. In place of unit and title, an incident's item has incident (its id, the same at every read), cause, units (each with unit, title and why, and stuck_again, the requeue it is stuck again after, if it is) and held_before (how many other units it held before)."
+        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck (units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read), a unit stuck again for the cause it had before its latest requeue (in place of a unit stuck; in an incident, its unit is marked instead), the branch broken, a lane left down, the run ended (with each unit it left waiting and on what, and how many it left ready to land, stuck and queued), and every unit left waiting on the owner. Summary: units landed (by the lander or through their pull request), finished, refused or handed back, the branch mended, a session the usage limit ended, a session that has waited 30 minutes, and lanes paused for their provider's usage or outage (lanes that paused since the last read until the same time for the same reason share one item), and a requeue that worked (told once, at the unit's first hand-off, finish or landing after it, unless it got stuck first). A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news unless the state moved; a lane left down, the run's end and a pause are told once they are 5 seconds old.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane, commit, lanes, until, cause and requeued (the requeue's actor, at and note) where they apply. In place of unit and title, an incident's item has incident (its id, the same at every read), cause, units (each with unit, title and why, and stuck_again, the requeue it is stuck again after, if it is) and held_before (how many other units it held before). A wait ended because another overseer attends has superseded_by, their name, no items, and the cursor it was given."
     )]
     News(NewsArgs),
     #[command(
@@ -221,6 +237,17 @@ pub struct NewsArgs {
     pub after: Option<tracker::Cursor>,
     #[arg(long, value_parser = crate::status::parse_wait, help = "Block up to this long, such as 30m, until something in the wake tier happens; return at once if something already has")]
     pub wait: Option<SignedDuration>,
+    #[arg(long, value_name = "NAME", requires = "wait", value_parser = parse_overseer, help = "Wait as the run's overseer, the name given to `attend`, so status says until when you wait; returns at once, with superseded_by and no items, when another name attends")]
+    pub attended_by: Option<String>,
+}
+
+fn parse_overseer(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() || text.chars().any(char::is_control) {
+        return Err(format!(
+            "{text:?} is not an overseer's name: give one line that is not blank, such as thread-7"
+        ));
+    }
+    Ok(text.trim().to_owned())
 }
 
 fn parse_cursor(text: &str) -> Result<tracker::Cursor, String> {
@@ -1388,6 +1415,32 @@ mod tests {
                 command.get_name()
             );
             commands.extend(command.get_subcommands().cloned());
+        }
+    }
+
+    #[test]
+    fn an_overseer_waits_by_a_name_of_one_line_and_only_with_wait() {
+        use clap::Parser;
+
+        use super::FactoryCli;
+
+        let parses =
+            |words: &[&str]| FactoryCli::try_parse_from(["toy"].iter().chain(words)).is_ok();
+        assert!(parses(&["attend", "thread-7"]));
+        assert!(parses(&[
+            "news",
+            "--wait",
+            "30m",
+            "--attended-by",
+            "thread-7"
+        ]));
+        assert!(!parses(&["news", "--attended-by", "thread-7"]));
+        for name in ["", " ", "two\nlines"] {
+            assert!(!parses(&["attend", name]), "{name:?}");
+            assert!(
+                !parses(&["news", "--wait", "30m", "--attended-by", name]),
+                "{name:?}"
+            );
         }
     }
 
