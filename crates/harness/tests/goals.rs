@@ -355,6 +355,49 @@ fn a_number_that_is_no_goal_or_a_blank_text_records_nothing() {
 }
 
 #[test]
+fn a_mistake_no_correction_has_named_is_refused_with_the_names_in_use_unless_it_is_new() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let naming = |goal, name, more: &[&'static str]| {
+        let args = [
+            "goals",
+            "correct",
+            goal,
+            "--misunderstood",
+            "It",
+            "--mistake",
+            name,
+        ];
+        [&args[..], more].concat()
+    };
+    let first = checkout.refuses(&naming("1", "scope-narrowed", &[]));
+    assert!(first.contains("no name is in use"), "{first}");
+    let unfit = checkout.refuses(&naming("1", "Scope narrowed", &["--new-mistake"]));
+    assert!(unfit.contains("such as scope-narrowed"), "{unfit}");
+    checkout.says(&naming("1", "scope-narrowed", &["--new-mistake"]));
+    checkout.says(&naming("1", "wrong-reader", &["--new-mistake"]));
+
+    let refused = checkout.refuses(&naming("4", "scope-narowed", &[]));
+    for said in ["(scope-narrowed, wrong-reader)", "--new-mistake"] {
+        assert!(refused.contains(said), "{said:?}: {refused}");
+    }
+    assert!(checkout.events(4).is_empty());
+
+    let said = checkout.says(&naming("4", "scope-narrowed", &[]));
+    assert!(said.contains("mistake: scope-narrowed"), "{said}");
+    assert_eq!(
+        checkout.goal(4)["corrections"][0]["mistake"],
+        json!("scope-narrowed")
+    );
+    let shown: Value =
+        serde_json::from_str(&checkout.says(&["goals", "measures", "--json"])).unwrap();
+    assert_eq!(
+        shown["measures"][2]["repeated"],
+        json!([{"mistake": "scope-narrowed", "goals": [1, 4]}])
+    );
+}
+
+#[test]
 fn goals_group_issues_by_parent_and_carry_the_work_on_each() {
     let checkout = Checkout::new();
     checkout.says(&["goals", "refresh"]);
@@ -454,7 +497,7 @@ fn measures_carry_the_same_counts_in_words_and_json_and_take_a_time_or_a_length(
         .finish(wf::UnitId(unit), 2, "it landed", now)
         .unwrap();
     let unseen = checkout.says(&["goals", "measures"]);
-    assert_eq!(unseen.matches(": unknown, with no ").count(), 2, "{unseen}");
+    assert_eq!(unseen.matches(": unknown, with no ").count(), 3, "{unseen}");
     checkout.says(&["goals", "seen", "4"]);
 
     let verified = |args: &[&str]| -> Value {

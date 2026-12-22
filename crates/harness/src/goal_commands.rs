@@ -7,7 +7,7 @@ use wf::anyhow::Context;
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, SignedDuration, Timestamp, anyhow, json};
 
-use goals::{Goals, Listing, Remark, Seen, Work};
+use goals::{Goals, Listing, MistakeName, Remark, Seen, Work};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(30);
 const MOST_ISSUES: usize = 5000;
@@ -37,8 +37,8 @@ enum GoalCommand {
     )]
     Correct(Correct),
     #[command(
-        about = "Show how much of what landed the owner accepted without correction, and how much of the owner's attention each accepted issue took",
-        after_help = "Each measure is a count over a count, then its parts, then what is unknown and why. What is unknown is in neither count. With nothing to count over, the measure is unknown, never zero.\n\nOutcomes verified without correction: an issue counts once, however many of its units landed. It is verified when each of those landings was followed by goals seen with no goals correct in between, and judged but not verified when any was corrected first. Until then it is unknown.\n\nOwner attention per accepted result: an issue is accepted once its goal was seen after each of its landings, corrected first or not. Counted are the questions the units of those issues asked, their pull requests that only the owner could merge, and the corrections of their goals. A correction extended to more goals counts once. With --since, only corrections made since then count.\n\nThe issues and their goals are those of the list the last refresh kept. With --json it prints one object with the fields repo, read_at, since and measures. Each measure has name, counted, over (a number), over_what, relation (of or over), parts and unknown. counted is the sum of the parts, or null when nothing is judged. Each of parts and unknown has count and what or why."
+        about = "Show how much of what landed the owner accepted without correction, and how much of the owner's attention each accepted issue took, and which mistakes the owner corrected on more than one goal",
+        after_help = "Each measure is a count over a count, then its parts, then what is unknown and why. What is unknown is in neither count, except in the last measure. With nothing to count over, the measure is unknown, never zero.\n\nOutcomes verified without correction: an issue counts once, however many of its units landed. It is verified when each of those landings was followed by goals seen with no goals correct in between, and judged but not verified when any was corrected first. Until then it is unknown.\n\nOwner attention per accepted result: an issue is accepted once its goal was seen after each of its landings, corrected first or not. Counted are the questions the units of those issues asked, their pull requests that only the owner could merge, and the corrections of their goals. A correction extended to more goals counts once. With --since, only corrections made since then count.\n\nMistakes repeated across goals: the names given with goals correct --mistake that are recorded on two or more goals, each with its goals, over all corrections ever recorded, whatever --since says. A name given twice on one goal is not repeated. A correction extended to more goals counts once, and its name is recorded on each of them. A correction without a name is unknown, and is still one of the corrections counted over.\n\nThe issues and their goals are those of the list the last refresh kept. With --json it prints one object with the fields repo, read_at, since and measures. Each measure has name, counted, over (a number), over_what, relation (of or over), parts and unknown. counted is the sum of the parts, or null when nothing is judged. Each of parts and unknown has count and what or why. The last measure also has repeated, a list with the mistake and the goals of each repeated name."
     )]
     Measures {
         #[arg(
@@ -99,6 +99,18 @@ struct Correct {
         help = "The number of an issue to name with the correction"
     )]
     issue: Option<NonZeroU64>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "A short plain name for the kind of mistake, such as scope-narrowed, so that goals measures can tell when it is repeated on another goal. A name no correction has used is refused with the names in use"
+    )]
+    mistake: Option<String>,
+    #[arg(
+        long,
+        requires = "mistake",
+        help = "Accept a --mistake name that no correction has used"
+    )]
+    new_mistake: bool,
     #[arg(
         long,
         value_name = "GOAL",
@@ -162,6 +174,12 @@ impl Correct {
             misunderstood: self.misunderstood,
             wanted: self.wanted,
             issue: self.issue.map(NonZeroU64::get),
+            mistake: self.mistake,
+        };
+        let named = if self.new_mistake {
+            MistakeName::MayBeNew
+        } else {
+            MistakeName::InUse
         };
         let also: BTreeSet<u64> = self.also.into_iter().map(NonZeroU64::get).collect();
         let correction = goals::correct(
@@ -170,6 +188,7 @@ impl Correct {
             goal,
             &also,
             remark,
+            named,
             hand.now(),
         )?;
         let mut lines = vec![

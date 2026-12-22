@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use goals::{Listed, Listing, Parent, Remark};
+use goals::{Listed, Listing, MistakeName, Parent, Remark};
 use wf::{Gh, Timestamp, Value, WordsFrom, json};
 
 use super::support::Readings;
@@ -54,10 +54,20 @@ fn corrects(factory: &Factory, goal: u64, also: &[u64]) {
         misunderstood: format!("{} is about words, not sounds", title(goal)),
         wanted: Some(String::from("A written greeting")),
         issue: Some(42),
+        mistake: None,
     };
     let also: BTreeSet<u64> = also.iter().copied().collect();
     let state_dir = &factory.harness.state_dir;
-    goals::correct(state_dir, &listing(WORKED), goal, &also, remark, at()).unwrap();
+    goals::correct(
+        state_dir,
+        &listing(WORKED),
+        goal,
+        &also,
+        remark,
+        MistakeName::InUse,
+        at(),
+    )
+    .unwrap();
 }
 
 fn with_parent(parent: &Value) -> Factory {
@@ -99,6 +109,7 @@ fn correction(of: u64, extended_from: Option<u64>) -> Value {
         "misunderstood": format!("{} is about words, not sounds", title(of)),
         "wanted": "A written greeting",
         "issue": 42,
+        "mistake": null,
         "extended_from": extended_from,
     })
 }
@@ -151,9 +162,19 @@ fn an_issue_without_a_parent_is_its_own_goal_and_a_parent_in_another_repo_is_no_
         misunderstood: String::from("Too loud"),
         wanted: None,
         issue: None,
+        mistake: None,
     };
     let none = BTreeSet::new();
-    goals::correct(&alone.harness.state_dir, &listed, 42, &none, remark, at()).unwrap();
+    goals::correct(
+        &alone.harness.state_dir,
+        &listed,
+        42,
+        &none,
+        remark,
+        MistakeName::InUse,
+        at(),
+    )
+    .unwrap();
     assert_eq!(handed(&alone).unwrap()["goal"], json!(42));
 
     let elsewhere = with_parent(

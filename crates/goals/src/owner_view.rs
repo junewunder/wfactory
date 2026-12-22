@@ -6,7 +6,7 @@ use machines::owner_view::{Event, State};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use store::{Change, Transition};
-use tracker::{FACTORY_ACTOR, OWNER_ACTOR};
+use tracker::{FACTORY_ACTOR, OWNER_ACTOR, is_label_name};
 use wf::{Timestamp, UnitId, UnitState, anyhow, json};
 
 use crate::grouped::{Goal, Goals};
@@ -31,6 +31,28 @@ pub enum ViewError {
         "--also names #{0}, the goal being corrected: give another goal's number, or leave it out"
     )]
     AlsoItself(u64),
+    #[error(
+        "{0:?} is not a mistake's name: use lowercase letters, digits and dashes, starting with a letter or digit, such as scope-narrowed, and not the word all"
+    )]
+    BadMistakeName(String),
+    #[error(
+        "no correction names the mistake {name} yet: give {}, or add --new-mistake to start a new name", in_use(.used)
+    )]
+    UnusedMistake { name: String, used: Vec<String> },
+}
+
+fn in_use(used: &[String]) -> String {
+    if used.is_empty() {
+        String::from("no --mistake, since no name is in use")
+    } else {
+        format!("one of the names in use ({})", used.join(", "))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MistakeName {
+    InUse,
+    MayBeNew,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +60,7 @@ pub struct Remark {
     pub misunderstood: String,
     pub wanted: Option<String>,
     pub issue: Option<u64>,
+    pub mistake: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -97,6 +120,9 @@ impl Remark {
                 return Err(ViewError::Blank(flag));
             }
         }
+        if let Some(name) = self.mistake.as_ref().filter(|name| !is_label_name(name)) {
+            return Err(ViewError::BadMistakeName(name.clone()));
+        }
         Ok(self)
     }
 }
@@ -113,6 +139,9 @@ impl Correction {
         }
         if let Some(issue) = remark.issue {
             words.push_str(&format!("; issue #{issue}"));
+        }
+        if let Some(mistake) = &remark.mistake {
+            words.push_str(&format!("; mistake: {mistake}"));
         }
         if let Some(goal) = extended_from {
             words.push_str(&format!("; extended from goal #{goal}"));
@@ -235,6 +264,34 @@ impl OwnerViews {
             .into_iter()
             .flat_map(|recorded| &recorded.corrections)
             .map(|(_, correction)| correction)
+    }
+
+    pub(crate) fn all_corrections(&self) -> impl Iterator<Item = (u64, &Correction)> {
+        self.by_goal.keys().flat_map(|goal| {
+            self.corrections(*goal)
+                .map(|correction| (*goal, correction))
+        })
+    }
+
+    pub(crate) fn goals_by_mistake(&self) -> BTreeMap<&str, BTreeSet<u64>> {
+        let mut goals: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
+        for (goal, correction) in self.all_corrections() {
+            if let Some(mistake) = &correction.recorded.remark.mistake {
+                goals.entry(mistake).or_default().insert(goal);
+            }
+        }
+        goals
+    }
+
+    fn refuse_unused(&self, mistake: &str) -> Result<(), ViewError> {
+        let used = self.goals_by_mistake();
+        if used.contains_key(mistake) {
+            return Ok(());
+        }
+        Err(ViewError::UnusedMistake {
+            name: mistake.to_owned(),
+            used: used.into_keys().map(str::to_owned).collect(),
+        })
     }
 
     pub(crate) fn judged_since_done(&self, goal: u64, unit: UnitId) -> Judged {
@@ -361,6 +418,7 @@ pub fn correct(
     number: u64,
     also: &BTreeSet<u64>,
     remark: Remark,
+    named: MistakeName,
     now: Timestamp,
 ) -> anyhow::Result<Correction> {
     let remark = remark.checked()?;
@@ -374,6 +432,9 @@ pub fn correct(
     }
     let mut change = store.change()?;
     let views = settle(&mut change, &goals, now)?;
+    if let (Some(mistake), MistakeName::InUse) = (&remark.mistake, named) {
+        views.refuse_unused(mistake)?;
+    }
     let extended = also.iter().map(|goal| (*goal, Some(number)));
     for (goal, extended_from) in std::iter::once((number, None)).chain(extended) {
         let detail = serde_json::to_value(OnGoal {
