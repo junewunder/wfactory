@@ -175,6 +175,12 @@ impl Git<'_> {
         }
     }
 
+    pub fn fetch(&self, dir: &Path, remote: &str) -> Result<(), ToolError> {
+        let logs_the_tips_it_moves = ["-c", "core.logAllRefUpdates=true"];
+        let args = [&logs_the_tips_it_moves[..], &["fetch", "-q", remote]].concat();
+        self.run(dir, &args).map(drop)
+    }
+
     pub fn rebase(&self, dir: &Path, onto: &str) -> Result<Option<String>, ToolError> {
         let mut args = AUTHOR.to_vec();
         args.extend(["rebase", "-q", "--no-update-refs", onto]);

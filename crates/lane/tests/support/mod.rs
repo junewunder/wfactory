@@ -883,26 +883,6 @@ pub fn remote_file(harness: &Harness, file: &str) -> String {
     git(&harness.origin, &["show", &format!("main:{file}")])
 }
 
-pub const MADE_IN_THE_MERGE: &str = "merged.txt";
-
-pub fn built_by_a_merge() -> Vec<Vec<String>> {
-    let commit = |message| vec!["commit", "-q", "--allow-empty", "-m", message];
-    [
-        vec!["branch", "side"],
-        commit("one side"),
-        vec!["switch", "-q", "side"],
-        commit("the other side"),
-        vec!["switch", "-q", "-"],
-        vec!["merge", "-q", "--no-ff", "--no-commit", "side"],
-        vec!["mv", GREETING, MADE_IN_THE_MERGE],
-        vec!["checkout", "-q", "HEAD", "--", GREETING],
-        commit("both sides"),
-    ]
-    .iter()
-    .map(|args| args.iter().map(|arg| String::from(*arg)).collect())
-    .collect()
-}
-
 pub const DROPPED: &str = "dropped.txt";
 
 pub fn keep_no_reflog(harness: &Harness) {
@@ -928,48 +908,32 @@ impl Rewind {
     }
 
     pub fn args(&self) -> Vec<String> {
+        let origin = self.origin.to_str().unwrap();
         [
             "--git-dir",
-            self.origin.to_str().unwrap(),
+            origin,
             "update-ref",
             "refs/heads/main",
             &self.onto,
-            &self.dropped,
         ]
         .map(String::from)
         .to_vec()
     }
 
     pub fn now(&self) {
-        let args = self.args();
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        git(&self.origin, &args);
+        git(&self.origin, &["update-ref", "refs/heads/main", &self.onto]);
     }
 
     pub fn assert_landed_without_it(&self, harness: &Harness, capture: &Capture) {
-        self.assert_only_the_work_landed(harness);
-        let rewound = capture.named("base.rewound");
-        assert_eq!(rewound.len(), 1, "{rewound:?}");
-        assert_eq!(rewound[0]["cut_from"], self.dropped);
-        assert_eq!(rewound[0]["onto"], self.onto);
-    }
-
-    pub fn assert_only_the_work_landed(&self, harness: &Harness) {
         assert_eq!(remote_file(harness, GREETING), "hello, world");
         let files = git(&self.origin, &["ls-tree", "--name-only", "main"]);
         assert!(!files.lines().any(|file| file == DROPPED), "{files}");
         let history = git(&self.origin, &["rev-list", "main"]);
         assert!(!history.contains(&self.dropped), "{history}");
-    }
-
-    pub fn conflict(&self, harness: &Harness) -> Refusal {
-        Refusal::Conflict {
-            onto: remote_head(harness),
-            dropped: vec![lane::DroppedCommit {
-                commit: self.dropped.clone(),
-                replayed_as: None,
-            }],
-        }
+        let rewound = capture.named("base.rewound");
+        assert_eq!(rewound.len(), 1, "{rewound:?}");
+        assert_eq!(rewound[0]["cut_from"], self.dropped);
+        assert_eq!(rewound[0]["onto"], self.onto);
     }
 }
 

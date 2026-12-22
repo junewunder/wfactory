@@ -40,17 +40,13 @@ fn a_branch_rewound_while_the_session_runs_gets_the_unit_without_the_dropped_com
     let rewind = Rewind::of_a_bad_landing(&harness);
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan {
-        git_first: vec![EMPTY_COMMIT.map(String::from).to_vec(), rewind.args()],
+        git_first: vec![rewind.args()],
         ..SessionPlan::done("hello, world")
     });
     let (ended, capture) = captured(|| ends(&harness, &claim, fix_and_land));
     assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
     rewind.assert_landed_without_it(&harness, &capture);
-    let landed = support::git(&harness.origin, &["log", "--format=%s", "main"]);
-    assert!(landed.contains(EMPTY_COMMIT[4]), "{landed}");
 }
-
-const EMPTY_COMMIT: [&str; 5] = ["commit", "-q", "--allow-empty", "-m", "empty on purpose"];
 
 #[test]
 fn a_later_attempt_on_the_branch_an_earlier_one_cut_before_the_rewind_lands_without_the_drop() {
@@ -64,7 +60,11 @@ fn a_later_attempt_on_the_branch_an_earlier_one_cut_before_the_rewind_lands_with
     rewind.now();
     let second = harness.claim_next("lane");
     assert_eq!(second.attempt, 2);
-    harness.plan(SessionPlan::writes("more.txt", "more"));
+    let forgets_every_tip = ["reflog", "expire", "--expire=now", "--all"];
+    harness.plan(SessionPlan {
+        git_first: vec![forgets_every_tip.map(String::from).to_vec()],
+        ..SessionPlan::writes("more.txt", "more")
+    });
     let (ended, capture) = captured(|| ends(&harness, &second, fix_and_land));
     assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
     rewind.assert_landed_without_it(&harness, &capture);
@@ -88,200 +88,99 @@ fn a_branch_rewound_between_the_rebase_and_the_push_is_landed_on_in_a_second_rou
     assert_eq!(capture.named("land.ended")[0]["rounds"], "2");
 }
 
-#[test]
-fn a_merge_kept_through_a_rewind_is_kept_when_the_branch_moves_again_before_the_push() {
-    let harness = Harness::new();
-    let rewind = Rewind::of_a_bad_landing(&harness);
-    let (moved, origin) = (AtomicBool::new(false), harness.origin.clone());
-    harness.check_does("suite", move |_| {
-        if !moved.swap(true, Ordering::SeqCst) {
-            push_elsewhere(&origin, "other.txt", "raced");
-        }
-        vec![exited(0)]
-    });
-    let claim = harness.claim("fix the greeting");
-    harness.plan(SessionPlan {
-        git_first: support::built_by_a_merge()
-            .into_iter()
-            .chain([rewind.args()])
-            .collect(),
-        ..SessionPlan::done("hello, world")
-    });
-    let (ended, capture) = captured(|| ends(&harness, &claim, fix_and_land));
-    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
-    assert_eq!(capture.named("land.ended")[0]["rounds"], "2");
-    rewind.assert_landed_without_it(&harness, &capture);
-    assert_eq!(remote_file(&harness, support::MADE_IN_THE_MERGE), "hello");
-    assert_eq!(remote_file(&harness, "other.txt"), "raced");
-}
-
-#[test]
-fn a_merge_kept_when_a_program_rebased_after_a_rewind_is_kept_by_its_next_rebase() {
-    let harness = Harness::new();
-    let rewind = Rewind::of_a_bad_landing(&harness);
-    let claim = harness.claim("fix the greeting");
-    let mut store = harness.store();
-    let mut setup = harness.setup(&mut store, &harness.worker);
-    let mut cx = Cx::new(&mut setup, &claim);
-    let workspace = cx.workspace().unwrap();
-    for args in support::built_by_a_merge() {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        support::git(&workspace.path, &args);
-    }
-    rewind.now();
-    cx.rebase_onto_tip(&workspace).unwrap();
-    push_elsewhere(&harness.origin, "other.txt", "moved");
-    cx.rebase_onto_tip(&workspace).unwrap();
-    assert!(workspace.path.join(support::MADE_IN_THE_MERGE).exists());
-    assert!(workspace.path.join("other.txt").exists());
-    assert!(!workspace.path.join(support::DROPPED).exists());
-}
-
-#[test]
-fn work_a_session_rebased_by_hand_onto_a_tip_dropped_later_lands_without_it() {
-    let harness = Harness::new();
+fn rebased_by_its_session_onto_a_tip_dropped_later(harness: &Harness) -> (tracker::Claim, Rewind) {
+    support::keep_no_reflog(harness);
     harness.check_ends("suite", vec![exited(0)]);
     let claim = harness.claim("fix the greeting");
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
-    let mut cx = Cx::new(&mut setup, &claim);
-    cx.workspace().unwrap();
-    drop(cx);
-    drop(setup);
-    let rewind = Rewind::of_a_bad_landing(&harness);
-    harness.plan(SessionPlan {
-        git_first: vec![
-            ["fetch", "-q", "origin"].map(String::from).to_vec(),
-            ["rebase", "-q", "origin/main"].map(String::from).to_vec(),
-            rewind.args(),
-        ],
-        ..SessionPlan::done("hello, world")
-    });
+    let workspace = Cx::new(&mut setup, &claim).workspace().unwrap();
+    let rewind = Rewind::of_a_bad_landing(harness);
+    support::git(&workspace.path, &["fetch", "-q", "origin"]);
+    support::git(&workspace.path, &["rebase", "-q", "origin/main"]);
+    rewind.now();
+    (claim, rewind)
+}
+
+#[test]
+fn a_tip_only_the_session_fetched_is_known_as_dropped_when_the_unit_lands_without_a_reflog() {
+    let harness = Harness::new();
+    let (claim, rewind) = rebased_by_its_session_onto_a_tip_dropped_later(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
     let (ended, capture) = captured(|| ends(&harness, &claim, fix_and_land));
     assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
     rewind.assert_landed_without_it(&harness, &capture);
 }
 
-fn a_conflict_after_a_rewind_lands_once_resolved_by(resolve: &[&str]) {
+#[test]
+fn a_tip_only_the_session_fetched_is_known_as_dropped_when_a_program_rebases_without_a_reflog() {
     let harness = Harness::new();
-    harness.check_ends("suite", vec![exited(0)]);
-    let rewind = Rewind::of_a_bad_landing(&harness);
-    let rewound_and_moved_on = || {
-        rewind.now();
-        push_elsewhere(&harness.origin, GREETING, "hi there");
-    };
-    let refused = land_after_gate(&harness, rewound_and_moved_on, &landing_checks());
-    let refusal = refused.landed.unwrap_err();
-    assert_eq!(refusal, rewind.conflict(&harness));
-    let said = refusal.describe();
-    assert!(said.contains(&rewind.dropped), "{said}");
-    let onto = remote_head(&harness);
-    harness.clock.advance(SignedDuration::from_mins(31));
-    let second = harness.claim_next("lane");
-    assert_eq!(second.attempt, 2);
-    harness.plan(SessionPlan {
-        git_first: [&["fetch", "-q", "origin"], resolve]
-            .iter()
-            .map(|args| args.iter().map(|arg| String::from(*arg)).collect())
-            .collect(),
-        ..SessionPlan::done("hello, world")
-    });
-    let (ended, capture) = captured(|| ends(&harness, &second, fix_and_land));
-    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
-    rewind.assert_only_the_work_landed(&harness);
-    support::git(
-        &harness.origin,
-        &["merge-base", "--is-ancestor", &onto, "main"],
-    );
-    let landed = support::git(&harness.origin, &["log", "--format=%s", "main"]);
-    assert!(landed.contains("unit 1: fix the greeting"), "{landed}");
-    let rewound = capture.named("base.rewound");
-    assert_eq!(rewound.len(), 1, "{rewound:?}");
-    assert_eq!(rewound[0]["cut_from"], rewind.dropped);
-    assert_eq!(rewound[0]["onto"], onto);
-}
-
-#[test]
-fn a_conflict_after_a_rewind_resolved_by_a_rebase_lands_without_the_replayed_drop() {
-    a_conflict_after_a_rewind_lands_once_resolved_by(&[
-        "rebase",
-        "-q",
-        "-X",
-        "theirs",
-        "origin/main",
-    ]);
-}
-
-#[test]
-fn a_conflict_after_a_rewind_resolved_by_a_merge_lands_without_the_drop() {
-    a_conflict_after_a_rewind_lands_once_resolved_by(&[
-        "merge",
-        "-q",
-        "--no-edit",
-        "-X",
-        "ours",
-        "origin/main",
-    ]);
-}
-
-#[test]
-fn a_claim_that_died_before_its_rebase_ran_still_leaves_a_dropped_commit_behind() {
-    let harness = Harness::new();
-    let rewind = Rewind::of_a_bad_landing(&harness);
-    let claim = harness.claim("fix the greeting");
-    let mut store = harness.store();
-    store
-        .sql()
-        .unwrap()
-        .execute_batch(LOST_BEFORE_THE_REBASE_IS_RECORDED)
-        .unwrap();
-    let mut setup = harness.setup(&mut store, &harness.worker);
-    let mut cx = Cx::new(&mut setup, &claim);
-    let workspace = cx.workspace().unwrap();
-    let path = &workspace.path;
-    support::git(path, &EMPTY_COMMIT);
-    std::fs::write(path.join(GREETING), "our greeting").unwrap();
-    support::git(path, &["commit", "-qam", "our work"]);
-    let before = support::git(path, &["rev-parse", "HEAD"]);
-    rewind.now();
-    cx.rebase_onto_tip(&workspace).unwrap_err();
-    support::git(path, &["reset", "-q", "--hard", &before]);
-    let (rebased, capture) = captured(|| replay_rebase(&harness, &claim));
-    let head = support::git(path, &["rev-parse", "HEAD"]);
-    let onto = rewind.onto.clone();
-    assert_eq!(support::git(path, &["rev-parse", "HEAD~2"]), onto);
-    let first = support::git(path, &["log", "-1", "--format=%s", "HEAD^"]);
-    assert_eq!(first, EMPTY_COMMIT[4]);
+    let (claim, rewind) = rebased_by_its_session_onto_a_tip_dropped_later(&harness);
+    let rebased = replay_rebase(&harness, &claim);
+    let (head, onto) = (rewind.onto.clone(), rewind.onto.clone());
     assert_eq!(rebased, lane::Rebase::Onto { head, onto });
-    assert!(!path.join(support::DROPPED).exists());
-    let rewound = capture.named("base.rewound");
-    assert_eq!(rewound[0]["cut_from"], rewind.dropped);
 }
 
 #[test]
-fn an_attempt_after_one_that_died_with_its_rebase_unrecorded_lands_without_the_dropped_tip() {
+fn a_landing_that_died_with_its_rebase_unrecorded_leaves_no_dropped_tip_to_the_next_attempt() {
     let harness = Harness::new();
     support::keep_no_reflog(&harness);
     harness.check_ends("suite", vec![exited(0)]);
     let first = harness.claim("fix the greeting");
-    let (workspace, rewind) =
-        interrupt_rebase_after(&harness, &first, || Rewind::of_a_bad_landing(&harness));
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    lose_the_result_of(&store, "rebase");
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &first);
+    let (workspace, checked) = fix_and_gate(&mut cx, &first.unit).unwrap().unwrap();
+    let rewind = Rewind::of_a_bad_landing(&harness);
+    let stop = cx.land(&workspace, checked, &landing_checks()).unwrap_err();
+    assert!(stop.to_string().contains("lost before recording"), "{stop}");
     let rebased_onto = support::git(&workspace.path, &["rev-parse", "HEAD^"]);
     assert_eq!(rebased_onto, rewind.dropped);
     rewind.now();
     harness.clock.advance(SignedDuration::from_mins(31));
     let second = harness.claim_next("lane");
     assert_eq!(second.attempt, 2);
-    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::writes("more.txt", "more"));
     let (ended, capture) = captured(|| ends(&harness, &second, fix_and_land));
     assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
     rewind.assert_landed_without_it(&harness, &capture);
 }
 
-const LOST_BEFORE_THE_REBASE_IS_RECORDED: &str =
-    "CREATE TEMP TRIGGER interrupt BEFORE UPDATE OF result ON effect
-     WHEN NEW.kind = 'rebase_onto_tip'
-     BEGIN SELECT RAISE(ABORT, 'lost before recording the rebase'); END;";
+#[test]
+fn a_claim_that_died_before_its_rebase_ran_still_leaves_the_dropped_commit_behind() {
+    let harness = Harness::new();
+    let rewind = Rewind::of_a_bad_landing(&harness);
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    lose_the_result_of(&store, "rebase_onto_tip");
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let path = &workspace.path;
+    std::fs::write(path.join(GREETING), "our greeting").unwrap();
+    support::git(path, &["commit", "-qam", "our work"]);
+    let before = support::git(path, &["rev-parse", "HEAD"]);
+    rewind.now();
+    cx.rebase_onto_tip(&workspace).unwrap_err();
+    support::git(path, &["reset", "-q", "--hard", &before]);
+    let rebased = replay_rebase(&harness, &claim);
+    let head = support::git(path, &["rev-parse", "HEAD"]);
+    let onto = support::git(path, &["rev-parse", "HEAD^"]);
+    assert_eq!(onto, rewind.onto);
+    assert_eq!(rebased, lane::Rebase::Onto { head, onto });
+    assert!(!path.join(support::DROPPED).exists());
+}
+
+fn lose_the_result_of(store: &store::Store, kind: &str) {
+    let trigger = format!(
+        "CREATE TEMP TRIGGER interrupt BEFORE UPDATE OF result ON effect
+         WHEN NEW.kind = '{kind}'
+         BEGIN SELECT RAISE(ABORT, 'lost before recording the rebase'); END;"
+    );
+    store.sql().unwrap().execute_batch(&trigger).unwrap();
+}
 
 struct Landing {
     landed: Result<Landed, Refusal>,
@@ -402,11 +301,7 @@ fn a_conflict_is_refused_with_the_tree_clean_and_the_branch_at_the_candidate() {
         &landing_checks(),
     );
     let elsewhere = remote_head(&harness);
-    let conflict = Refusal::Conflict {
-        onto: elsewhere,
-        dropped: Vec::new(),
-    };
-    assert_eq!(landing.landed, Err(conflict));
+    assert_eq!(landing.landed, Err(Refusal::Conflict { onto: elsewhere }));
     assert!(support::git(&landing.work_tree, &["status", "--porcelain"]).is_empty());
     assert!(!rebase_in_progress(&landing.work_tree));
     assert_eq!(
@@ -670,33 +565,18 @@ fn files_a_check_writes_are_cleared_so_the_next_step_finds_the_candidate() {
 }
 
 fn interrupt_rebase(harness: &Harness, claim: &tracker::Claim, file: &str) -> lane::Workspace {
-    interrupt_rebase_after(harness, claim, || {
-        push_elsewhere(&harness.origin, file, "their change");
-    })
-    .0
-}
-
-fn interrupt_rebase_after<T>(
-    harness: &Harness,
-    claim: &tracker::Claim,
-    moves: impl FnOnce() -> T,
-) -> (lane::Workspace, T) {
     let mut store = harness.store();
-    store
-        .sql()
-        .unwrap()
-        .execute_batch(LOST_BEFORE_THE_REBASE_IS_RECORDED)
-        .unwrap();
+    lose_the_result_of(&store, "rebase_onto_tip");
     let mut setup = harness.setup(&mut store, &harness.worker);
     let mut cx = Cx::new(&mut setup, claim);
     let workspace = cx.workspace().unwrap();
     std::fs::write(workspace.path.join(GREETING), "our greeting").unwrap();
     support::git(&workspace.path, &["commit", "-qam", "our work"]);
-    let moved = moves();
+    push_elsewhere(&harness.origin, file, "their change");
     let stop = cx.rebase_onto_tip(&workspace).unwrap_err();
     assert!(stop.to_string().contains("lost before recording"), "{stop}");
     assert!(!effects(harness).last().unwrap().3);
-    (workspace, moved)
+    workspace
 }
 
 fn replay_rebase(harness: &Harness, claim: &tracker::Claim) -> lane::Rebase {
@@ -753,10 +633,7 @@ fn a_claim_interrupted_in_a_conflict_gets_the_conflict_back_and_keeps_its_clean_
         "{stopped:?}"
     );
     push_elsewhere(&harness.origin, GREETING, "our greeting");
-    let expected = lane::Rebase::Conflict {
-        onto,
-        dropped: Vec::new(),
-    };
+    let expected = lane::Rebase::Conflict { onto };
     assert_eq!(replay_rebase(&harness, &claim), expected);
     assert!(!rebase_in_progress(path));
     assert_eq!(

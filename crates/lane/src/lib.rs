@@ -104,8 +104,8 @@ pub use crate::entries::{
 };
 pub use crate::error::Error;
 pub use crate::fence::{
-    CLAIM_BY_TRAILER, CLAIM_CUT_FROM_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts,
-    FENCE_ROUNDS, Held, Looked, YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
+    CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Held, Looked,
+    YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
 };
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
@@ -162,7 +162,6 @@ pub use crate::review::{
     REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section, log_review_ended,
     review_prompt,
 };
-pub use crate::rewound::DroppedCommit;
 pub use crate::run::{
     DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of, two_builds_at_work,
 };

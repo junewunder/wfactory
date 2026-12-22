@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use tracker::{NewFence, Outside, Tracker, Wait};
 
 use crate::command::Run;
-use crate::fence::{CutFrom, Held, Ours, held_elsewhere};
+use crate::fence::{Held, Ours, held_elsewhere};
 use crate::github::{hold_github, now, write_github};
 use crate::take::{Take, TakeFailed, Took};
 use crate::{Error, Gh};
@@ -637,23 +637,23 @@ impl Issues {
             };
         }
         drop(shared);
-        let cut_from = match (&existing, &existing_fence) {
+        let base = match (&existing, &existing_fence) {
             (Some(unit), None) => match site.remote_tip_fetched(&branch)? {
-                Some(tip) => CutFrom::ExistingWork(tip),
+                Some(tip) => tip,
                 None => match &unit.starts_from {
                     Some(from) if !site.has_commit(from)? => {
                         return self.escalate_missing_start(take, candidate, from);
                     }
-                    Some(from) => CutFrom::ExistingWork(from.clone()),
-                    None => CutFrom::BranchTip(site.base()?),
+                    Some(from) => from.clone(),
+                    None => site.base()?,
                 },
             },
-            _ => CutFrom::BranchTip(site.base()?),
+            _ => site.base()?,
         };
         let fence = NewFence {
             repo: at.repo.clone(),
             issue: at.number,
-            claim: site.claim_commit(key, take.holder, &cut_from)?,
+            claim: site.claim_commit(key, take.holder, &base)?,
         };
         let (holder, ttl, now) = (take.holder, take.ttl, take.now);
         let claim = match take

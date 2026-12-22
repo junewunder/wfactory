@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use tracker::{BranchTurns, CandidateId, TurnAsked, TurnId, UnitId};
 
 use crate::check::{Check, Checked, Findings, Judging, Verdict};
+use crate::fence::Spliced;
 use crate::git::failed;
 use crate::lander_of::{LanderOf, lander_seems_gone};
-use crate::rewound::DroppedCommit;
 use crate::session::Candidate;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -28,26 +28,12 @@ impl Landed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "refusal", rename_all = "snake_case")]
 pub enum Refusal {
-    Conflict {
-        onto: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        dropped: Vec<DroppedCommit>,
-    },
+    Conflict { onto: String },
     Failed(Findings),
-    NoVerdict {
-        check: String,
-        why: String,
-    },
-    KeptMoving {
-        rounds: u32,
-    },
-    Broken {
-        why: String,
-    },
-    BranchBroken {
-        base: String,
-        findings: Findings,
-    },
+    NoVerdict { check: String, why: String },
+    KeptMoving { rounds: u32 },
+    Broken { why: String },
+    BranchBroken { base: String, findings: Findings },
 }
 
 impl Refusal {
@@ -57,17 +43,7 @@ impl Refusal {
 
     pub fn describe(&self) -> String {
         match self {
-            Refusal::Conflict { onto, dropped } if dropped.is_empty() => {
-                format!("the work conflicts with {onto}")
-            }
-            Refusal::Conflict { onto, dropped } => format!(
-                "the work conflicts with {onto}, and the branch was moved back under it, so rebase the work onto {onto} without what the branch dropped: {}",
-                dropped
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            Refusal::Conflict { onto } => format!("the work conflicts with {onto}"),
             Refusal::Failed(findings) => format!(
                 "the landing check {} failed ({})",
                 findings.check, findings.why
@@ -111,15 +87,11 @@ struct RebaseInput<'a> {
 enum Rebased {
     Conflict {
         onto: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        dropped: Vec<DroppedCommit>,
     },
     Onto {
         head: String,
         onto: String,
         changed: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        rewound: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         came_in: Option<Vec<String>>,
     },
@@ -401,18 +373,14 @@ impl Cx<'_> {
             Ok(cx.rebase(workspace, &from, in_flight.resuming, since.as_ref())?)
         })?;
         let (head, onto, changed, came_in) = match rebased {
-            Rebased::Conflict { onto, dropped } => {
-                return Ok(Next::Ends(
-                    Event::Conflict,
-                    Err(Refusal::Conflict { onto, dropped }),
-                ));
+            Rebased::Conflict { onto } => {
+                return Ok(Next::Ends(Event::Conflict, Err(Refusal::Conflict { onto })));
             }
             Rebased::Onto {
                 head,
                 onto,
                 changed,
                 came_in,
-                rewound: _,
             } => (head, onto, changed, came_in),
         };
         let touched = came_in
@@ -486,13 +454,12 @@ impl Cx<'_> {
 
     fn push_round(&mut self, workspace: &Workspace, rounds: &mut Rounds) -> Result<Next, Stop> {
         let head = rounds.head.clone();
-        let onto = rounds.onto.clone();
         let input = PushInput {
             commit: &head,
-            onto: &onto,
+            onto: &rounds.onto,
         };
         let pushed: Pushed = self.step("push", &input, |cx, in_flight| {
-            cx.push(workspace, &head, &onto, in_flight.resuming)
+            cx.push(workspace, &input, in_flight.resuming)
         })?;
         Ok(match pushed {
             Pushed::Landed { .. } => Next::Ends(Event::Pushed, Ok(Landed { commit: head })),
@@ -543,31 +510,52 @@ impl Cx<'_> {
                 });
             }
         }
-        git.run(path, &["fetch", "-q", &self.repo.remote])?;
+        git.fetch(path, &self.repo.remote)?;
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         let onto = git.run(path, &["rev-parse", &upstream])?;
         let dropped = self.dropped_under(path, from, &onto)?;
-        self.log_rewound(&dropped, &onto);
-        let fence = tracker::fence_of(self.store.sql()?, self.unit.id)?;
-        let rewound = !dropped.is_empty();
-        let head = if fence.is_none() && !rewound && !self.was_rewound()? {
-            git.rebase(path, &onto)?
-        } else {
-            self.splice_onto(path, fence.as_ref(), from, &onto, &dropped)?
-        };
-        let Some(head) = head else {
-            return Ok(Rebased::Conflict { onto, dropped });
+        let head = match tracker::fence_of(self.store.sql()?, self.unit.id)? {
+            Some(fence) => {
+                let key = crate::fence::fence_key(&fence);
+                let spliced = crate::fence::splice(&git, path, Some(&key), &onto, &dropped, from)?;
+                let Spliced::Onto {
+                    tip,
+                    claims_dropped,
+                } = spliced
+                else {
+                    return Ok(Rebased::Conflict { onto });
+                };
+                if tip != from {
+                    git.run(path, &["reset", "-q", "--hard", &tip])?;
+                }
+                if claims_dropped > 0 {
+                    tracing::info!(
+                        name: "land.claim_dropped",
+                        unit = self.unit.id.0,
+                        attempt = self.attempt,
+                        claim = fence.claim,
+                        from,
+                        head = tip,
+                        "land.claim_dropped"
+                    );
+                }
+                tip
+            }
+            None => match self.put_onto(path, from, &onto, &dropped)? {
+                Some(head) => head,
+                None => return Ok(Rebased::Conflict { onto }),
+            },
         };
         let tree_of = |commit: &str| git.run(path, &["rev-parse", &format!("{commit}^{{tree}}")]);
-        let span = match since {
+        let between = match since {
             None => None,
-            Some(_) if rewound => Some((from.to_owned(), &head)),
+            Some(_) if !dropped.is_empty() => Some((from.to_owned(), &head)),
             Some(CameInSince::LastTip(tip)) => Some((tip.clone(), &onto)),
             Some(CameInSince::WhereItMeetsTheBranch) => {
                 Some((git.run(path, &["merge-base", from, &onto])?, &onto))
             }
         };
-        let came_in = match span {
+        let came_in = match between {
             None => None,
             Some((before, after)) => Some(
                 git.run(
@@ -583,7 +571,6 @@ impl Cx<'_> {
             changed: tree_of(&head)? != tree_of(from)?,
             head,
             onto,
-            rewound,
             came_in,
         })
     }
@@ -591,25 +578,23 @@ impl Cx<'_> {
     fn push(
         &self,
         workspace: &Workspace,
-        commit: &str,
-        onto: &str,
+        input: &PushInput<'_>,
         resuming: bool,
     ) -> Result<Pushed, Stop> {
-        let pushed = self.push_unless_recalled(workspace, commit, onto, resuming)?;
+        let pushed = self.push_unless_recalled(workspace, input, resuming)?;
         pushed.ok_or(Stop::Recalled)
     }
 
     fn push_unless_recalled(
         &self,
         workspace: &Workspace,
-        commit: &str,
-        onto: &str,
+        &PushInput { commit, onto }: &PushInput<'_>,
         resuming: bool,
     ) -> Result<Option<Pushed>, Error> {
         let git = self.git();
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
-        git.run(path, &["fetch", "-q", remote])?;
+        git.fetch(path, remote)?;
         let upstream = format!("{remote}/{}", self.repo.branch);
         let contains = ["merge-base", "--is-ancestor", commit, &upstream];
         let ran = git.ran(path, &contains)?;
@@ -619,19 +604,12 @@ impl Cx<'_> {
             Some(1) => {}
             _ => return Err(failed(path, &contains, &ran).into()),
         }
-        if git.run(path, &["rev-parse", &upstream])? != onto {
+        if !crate::pull_request::is_ancestor(&git, path, onto, commit)? {
             return Ok(Some(Pushed::Moved));
         }
-        if !crate::pull_request::is_ancestor(&git, path, onto, commit)? {
-            return Err(Error::WouldRewindTheBranch {
-                commit: commit.to_owned(),
-                onto: onto.to_owned(),
-                branch: self.repo.branch.clone(),
-            });
-        }
         let refspec = format!("{commit}:refs/heads/{}", self.repo.branch);
-        let only_from_onto = format!("--force-with-lease=refs/heads/{}:{onto}", self.repo.branch);
-        let mut push = vec!["push", "-q", &only_from_onto];
+        let only_over_onto = format!("--force-with-lease=refs/heads/{}:{onto}", self.repo.branch);
+        let mut push = vec!["push", "-q", &only_over_onto];
         let fence = tracker::fence_of(self.store.sql()?, self.unit.id)?;
         let (lease, kept) = match &fence {
             Some(fence) => {

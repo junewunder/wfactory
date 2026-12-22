@@ -110,13 +110,9 @@ An owner's session is not a job, so no running job does not mean its git has end
 
 ### A commit taken off the default branch is not landed again by a unit cut from it
 
-One recorded base cannot say where a unit's own commits start: a later attempt keeps the old branch. So every tip its steps recorded counts, with the reflog and the tip its claim names. A claim on existing work names none, or that work would be dropped.
+A tip the branch had and lost is not the unit's work, however it got into its history. The commit one work tree was cut from cannot say that alone: a later attempt keeps the old branch, and a session may fetch and rebase. So git's log of the tracking branch counts too, which wf's fetches start where a checkout keeps none. Git writes it before anything is rebased, so a crash loses nothing.
 
-A push may overwrite the tip it was rebased onto, so a commit without that tip is refused.
-
-`git rebase` loses what only a merge holds, so commits are rewritten one for one. One that conflicts below the newest is kept empty: a later one may resolve it.
-
-A rebase by hand replays the drop under a new hash. Author, date and subject identify it, since resolving a conflict changes its patch.
+The cost: a session that rebases by hand across the rewind makes new commits of the drop, and those land. Telling them by author, date and subject would also throw away a drop picked back on purpose.
 
 ## Sessions and owner questions
 

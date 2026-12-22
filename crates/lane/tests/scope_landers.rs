@@ -1059,87 +1059,18 @@ fn a_unit_scope_with_no_landing_checks_that_loses_its_push_to_shared_code_pushed
     );
 }
 
-fn scopes_before_zelda_was_narrowed() -> Scopes {
-    Scopes::new(
-        vec![
-            Scope::shared(["src-*"]).unwrap(),
-            Scope::new("zelda", ["zelda-*", "src-*", "link-*"]).unwrap(),
-        ],
-        scope_by_title,
-    )
-    .unwrap()
-}
-
-struct TwoDroppedTips {
-    kept: String,
-    session: Vec<Vec<String>>,
-}
-
-const NEWER_THAN_ANY_OTHER_COMMIT: &str = "--date=@4102444800 +0000";
-
-fn two_dropped_tips(harness: &Harness) -> TwoDroppedTips {
-    let kept = remote_head(harness);
-    let origin = harness.origin.to_str().unwrap();
-    support::git(harness.dir.path(), &["clone", "-q", origin, "author"]);
-    let author = harness.dir.path().join("author");
-    let git = |args: &[&str]| support::git(&author, args);
-    let commit = |file: &str, date: &str| {
-        std::fs::write(author.join(file), file).unwrap();
-        git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", file, date]);
-    };
-    commit("src-dropped.txt", "--date=now");
-    git(&["push", "-q", "origin", "HEAD:main"]);
-    git(&["reset", "-q", "--hard", &kept]);
-    commit("link-dropped.txt", NEWER_THAN_ANY_OTHER_COMMIT);
-    git(&[
-        "rebase",
-        "-q",
-        "--force-rebase",
-        "--committer-date-is-author-date",
-        &kept,
-    ]);
-    git(&["push", "-q", "origin", "HEAD:link-dropped"]);
-    let newer = git(&["rev-parse", "HEAD"]);
-    let main_at = |tip: &str| {
-        ["--git-dir", origin, "update-ref", "refs/heads/main", tip]
-            .map(String::from)
-            .to_vec()
-    };
-    let session = vec![
-        main_at(&newer),
-        ["fetch", "-q", "origin"].map(String::from).to_vec(),
-        ["merge", "-q", "--no-edit", "origin/main"]
-            .map(String::from)
-            .to_vec(),
-        main_at(&kept),
-    ];
-    TwoDroppedTips { kept, session }
-}
-
 #[test]
-fn a_unit_scope_with_no_landing_checks_is_put_back_when_one_of_two_dropped_tips_held_shared_code() {
+fn a_unit_scope_with_no_landing_checks_is_put_back_when_shared_code_was_dropped_under_its_work() {
     let harness = Harness::new();
-    harness.check_ends("own-check", vec![exited(0)]);
-    let tips = two_dropped_tips(&harness);
-    let unit = Tracker::new(&mut harness.store())
-        .add("zelda", "Write the file.", "unit", harness.clock.now())
-        .unwrap();
-    harness.plan(SessionPlan {
-        git_first: tips.session,
-        ..SessionPlan::writes("zelda-a.txt", "zelda-a.txt")
-    });
-    let mut store = harness.store();
-    let mut setup = harness.setup(&mut store, &harness.worker);
-    setup.scopes = Some(scopes_before_zelda_was_narrowed());
-    let programs = Programs::new().with("unit", hand_off_ungated);
-    let worked = lane::work(&mut setup, &programs, Mode::Once).unwrap();
-    assert_eq!(worked[0].outcome_name(), "handed_off", "{worked:?}");
-    let (settled, capture) = captured(|| land_without_checks(&harness, &zelda()));
+    let kept = remote_head(&harness);
+    push_elsewhere(&harness.origin, "src-dropped.txt", "a bad landing");
+    let unit = hand_off_with_no_checks(&harness, "zelda", "zelda-a.txt");
+    let rewind = ["update-ref", "refs/heads/main", &kept];
+    support::git(&harness.origin, &rewind);
+    let settled = land_without_checks(&harness, &zelda());
     assert_eq!(outcomes(&settled), [(unit, "put_back")], "{settled:?}");
     assert_eq!(settled[0].note(), lane::MOVED_WITHOUT_LANDING_CHECK);
-    assert_eq!(remote_head(&harness), tips.kept);
-    assert_eq!(capture.named("base.rewound").len(), 2);
+    assert_eq!(remote_head(&harness), kept);
 }
 
 fn landing_killed_at_version_24(harness: &Harness) -> UnitId {

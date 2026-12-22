@@ -1439,22 +1439,12 @@ fn a_run_whose_draft_was_closed_and_branch_taken_over_lands_nothing_by_a_push() 
 }
 
 fn run_as(machine: &Machine, harness: &Harness, fake: &FakeGh, claim: &Claim) -> Settled {
-    run_program_as(machine, harness, fake, claim, works)
-}
-
-fn run_program_as(
-    machine: &Machine,
-    harness: &Harness,
-    fake: &FakeGh,
-    claim: &Claim,
-    program: lane::Program,
-) -> Settled {
     let mut store = machine.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.repo = machine.repo();
     setup.state_dir = machine.state_dir.clone();
     setup.settings.gh = fake.gh();
-    lane::run(&mut setup, program, claim)
+    lane::run(&mut setup, works, claim)
 }
 
 #[test]
@@ -2707,10 +2697,7 @@ fn a_fenced_unit_cut_before_the_branch_was_rewound_lands_without_the_drop_or_its
     harness.check_ends("suite", vec![support::exited(0)]);
     let rewind = support::Rewind::of_a_bad_landing(&harness);
     harness.plan(SessionPlan {
-        git_first: support::built_by_a_merge()
-            .into_iter()
-            .chain([rewind.args()])
-            .collect(),
+        git_first: vec![rewind.args()],
         ..SessionPlan::done("hello, world")
     });
     let machine = Machine::first(&harness);
@@ -2720,91 +2707,8 @@ fn a_fenced_unit_cut_before_the_branch_was_rewound_lands_without_the_drop_or_its
     let ended = &settled[0].ended;
     assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
     rewind.assert_landed_without_it(&harness, &capture);
-    assert_eq!(
-        support::remote_file(&harness, support::MADE_IN_THE_MERGE),
-        "hello"
-    );
     let landed = support::git(&harness.origin, &["log", "--format=%B", "main"]);
     assert!(!landed.contains(lane::CLAIM_TRAILER), "{landed}");
-    for kept in ["one side", "the other side", "both sides"] {
-        assert!(landed.contains(kept), "{landed}");
-    }
-}
-
-#[test]
-fn a_branch_rewound_between_the_claim_and_its_work_tree_stays_rewound_without_a_reflog() {
-    let harness = Harness::new();
-    support::keep_no_reflog(&harness);
-    let fake = FakeGh::new(&harness);
-    harness.check_ends("suite", vec![support::exited(0)]);
-    let rewind = support::Rewind::of_a_bad_landing(&harness);
-    let machine = Machine::first(&harness);
-    let claim = machine
-        .take(&fake.gh(), 68, harness.clock.now())
-        .unwrap()
-        .unwrap();
-    rewind.now();
-    harness.plan(SessionPlan::done("hello, world"));
-    let (settled, capture) = support::captured(|| {
-        run_program_as(&machine, &harness, &fake, &claim, support::fix_and_land)
-    });
-    let ended = &settled.ended;
-    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
-    rewind.assert_landed_without_it(&harness, &capture);
-}
-
-#[test]
-fn a_claim_on_work_already_on_the_issues_branch_lands_that_work_too() {
-    let harness = Harness::new();
-    support::keep_no_reflog(&harness);
-    let fake = FakeGh::new(&harness);
-    harness.check_ends("suite", vec![support::exited(0)]);
-    unfenced_unit_handed_back(&harness, 69);
-    let earlier = commit_on(&harness.root, "origin/main", "earlier.txt", "earlier work");
-    let refspec = format!("{earlier}:refs/heads/{}", issue_branch(69));
-    support::git(&harness.root, &["push", "-q", "origin", &refspec]);
-    let machine = Machine::first(&harness);
-    let claim = machine
-        .take(&fake.gh(), 69, harness.clock.now())
-        .unwrap()
-        .unwrap();
-    harness.plan(SessionPlan::done("hello, world"));
-    let settled = run_program_as(&machine, &harness, &fake, &claim, support::fix_and_land);
-    let ended = &settled.ended;
-    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
-    assert_eq!(support::remote_file(&harness, "earlier.txt"), "earlier.txt");
-}
-
-#[test]
-fn work_whose_message_claims_an_issue_with_a_longer_number_lands_with_the_work_below_it() {
-    let harness = Harness::new();
-    let fake = FakeGh::new(&harness);
-    harness.check_ends("suite", vec![support::exited(0)]);
-    let machine = Machine::first(&harness);
-    let claim = machine
-        .take(&fake.gh(), 37, harness.clock.now())
-        .unwrap()
-        .unwrap();
-    let branch = issue_branch(37);
-    let fence = remote_tip(&harness, &branch).unwrap();
-    let below = commit_on(&harness.root, &fence, "below.txt", "work below");
-    let message = format!(
-        "work above\n\n{}: {}\n{}: {below}",
-        lane::CLAIM_TRAILER,
-        key(370),
-        lane::CLAIM_CUT_FROM_TRAILER
-    );
-    let above = commit_on(&harness.root, &below, "above.txt", &message);
-    support::git(&harness.root, &["branch", "-f", &branch, &above]);
-    harness.plan(SessionPlan::done("hello, world"));
-    let (settled, capture) = support::captured(|| {
-        run_program_as(&machine, &harness, &fake, &claim, support::fix_and_land)
-    });
-    let ended = &settled.ended;
-    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
-    assert_eq!(support::remote_file(&harness, "below.txt"), "below.txt");
-    assert_eq!(support::remote_file(&harness, "above.txt"), "above.txt");
-    assert!(capture.named("base.rewound").is_empty());
 }
 
 #[test]
@@ -2849,11 +2753,8 @@ fn a_merge_whose_first_parent_is_an_unrelated_root_takes_no_landing_off_the_bran
     let programs = Programs::new().with(ISSUE_KIND, support::fix_and_land);
     let settled = machine.work(&harness, &fake.gh(), &[70], &programs, Mode::Once);
     assert_eq!(support::remote_head(&harness), landing.dropped);
-    let Err(Stop::Broken(lane::Error::WouldRewindTheBranch { onto, .. })) = &settled[0].ended
-    else {
-        panic!("{settled:?}");
-    };
-    assert_eq!(*onto, landing.dropped);
+    let ended = &settled[0].ended;
+    assert!(!matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
 }
 
 #[test]

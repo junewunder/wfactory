@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::git::Git;
 use crate::land::Refusal;
-use crate::rewound::DroppedCommit;
 use crate::work::work_tree_of;
 use crate::{
     Cx, Error, Fence, PrepareTree, Stop, TREES_LOCK, WORK_DIR, base_tree, kept_dir, landing_tree,
@@ -36,22 +35,13 @@ pub(crate) const REBASE_STEP: &str = "rebase_onto_tip";
 struct RebaseStart {
     from: String,
     onto: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    rewound: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "rebase", rename_all = "snake_case")]
 pub enum Rebase {
-    Onto {
-        head: String,
-        onto: String,
-    },
-    Conflict {
-        onto: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        dropped: Vec<DroppedCommit>,
-    },
+    Onto { head: String, onto: String },
+    Conflict { onto: String },
 }
 
 #[derive(Serialize)]
@@ -137,8 +127,7 @@ impl Cx<'_> {
         self.step(TIP_STEP, &input, |cx, _| {
             let git = cx.git();
             let root = &cx.repo.root;
-            git.run(root, &["fetch", "-q", &cx.repo.remote])
-                .map_err(Error::from)?;
+            git.fetch(root, &cx.repo.remote).map_err(Error::from)?;
             let upstream = format!("{}/{}", cx.repo.remote, cx.repo.branch);
             let tip = git
                 .run(root, &["rev-parse", &upstream])
@@ -168,18 +157,12 @@ impl Cx<'_> {
                 return Err(Error::NotReadyToRebase { path: path.clone() }.into());
             }
             let from = git.head(path).map_err(Error::from)?;
-            git.run(path, &["fetch", "-q", input.remote])
-                .map_err(Error::from)?;
+            git.fetch(path, input.remote).map_err(Error::from)?;
             let upstream = format!("refs/remotes/{}/{}", input.remote, input.branch);
             let onto = git
                 .run(path, &["rev-parse", "--verify", &upstream])
                 .map_err(Error::from)?;
-            let rewound = !cx.dropped_under(path, &from, &onto)?.is_empty();
-            Ok(RebaseStart {
-                from,
-                onto,
-                rewound,
-            })
+            Ok(RebaseStart { from, onto })
         })?;
         self.step(REBASE_STEP, &start, |cx, in_flight| {
             let _trees = cx.hold_tree_while_claimed()?;
@@ -200,16 +183,9 @@ impl Cx<'_> {
             if head != start.from || !git.is_clean(path).map_err(Error::from)? {
                 return Err(Error::NotReadyToRebase { path: path.clone() }.into());
             }
-            cx.log_rewound(&dropped, &onto);
-            let rebased = if dropped.is_empty() && !cx.was_rewound()? {
-                git.rebase(path, &onto).map_err(Error::from)?
-            } else {
-                let fence = tracker::fence_of(cx.store.sql()?, cx.unit.id).map_err(Error::from)?;
-                cx.splice_onto(path, fence.as_ref(), &head, &onto, &dropped)?
-            };
-            Ok(match rebased {
+            Ok(match cx.put_onto(path, &head, &onto, &dropped)? {
                 Some(head) => Rebase::Onto { head, onto },
-                None => Rebase::Conflict { onto, dropped },
+                None => Rebase::Conflict { onto },
             })
         })
     }
@@ -461,7 +437,7 @@ impl Cx<'_> {
                 held_by: None,
             });
         }
-        git.run(root, &["fetch", "-q", &self.repo.remote])?;
+        git.fetch(root, &self.repo.remote)?;
         let base = git.run(root, &["rev-parse", &upstream])?;
         let local = format!("refs/heads/{branch}");
         let trees = hold_trees(self.state_dir)?;

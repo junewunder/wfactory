@@ -121,7 +121,7 @@ fn unit_in_its_scope(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 question: format!("the shared change did not land: {}", woke[0]),
             });
         };
-        if let Rebase::Conflict { onto, .. } = cx.rebase_onto_tip(&workspace)? {
+        if let Rebase::Conflict { onto } = cx.rebase_onto_tip(&workspace)? {
             return Ok(Outcome::Needs {
                 question: format!("the work conflicts with {onto}"),
             });

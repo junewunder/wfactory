@@ -307,7 +307,7 @@ impl BranchWatch {
 fn tip(setup: &Setup<'_>) -> Option<String> {
     let git = Git::limited_to(setup.settings.git_limit);
     let root = &setup.repo.root;
-    if let Err(error) = git.run(root, &["fetch", "-q", &setup.repo.remote]) {
+    if let Err(error) = git.fetch(root, &setup.repo.remote) {
         tracing::warn!(name: "lander.fetch_failed", why = %error, "lander.fetch_failed");
     }
     let tracking = format!("refs/remotes/{}/{}", setup.repo.remote, setup.repo.branch);

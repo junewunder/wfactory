@@ -964,7 +964,6 @@ fn looks_then_refuses(cx: &mut Cx<'_>) -> Result<lane::Refusal, Stop> {
     let said = cx.session(&workspace, &ask("Look the work over before it lands."))?;
     Ok(lane::Refusal::Conflict {
         onto: format!("{said:?}"),
-        dropped: Vec::new(),
     })
 }
 
