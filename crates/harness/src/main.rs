@@ -3,6 +3,7 @@ mod goal_commands;
 mod intake;
 mod lists;
 mod lock;
+mod overlap;
 mod passing_faults;
 mod providers;
 mod red_base;
@@ -95,6 +96,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = cases::register(factory);
     factory = goal_commands::register(factory);
     factory = mining::register(factory, &owner_job_names());
+    factory = overlap::register(factory);
     factory
 }
 
