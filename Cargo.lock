@@ -126,6 +126,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "cases"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "jiff",
+ "lane",
+ "os",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "store",
+ "tempfile",
+ "toml",
+ "tracing",
+ "tracker",
+ "uuid",
+ "wf",
+]
+
+[[package]]
 name = "cc"
 version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -965,6 +985,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "synthetic"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1339,6 +1367,7 @@ dependencies = [
 name = "wfactory"
 version = "0.1.0"
 dependencies = [
+ "cases",
  "goals",
  "jiff",
  "jobs",
