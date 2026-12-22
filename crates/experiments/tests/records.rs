@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
-use experiments::{Event, New, Outcome, Record, Records, Relation, State};
+use experiments::{Design, Event, New, Outcome, Record, Records, Relation, State};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
@@ -37,6 +37,13 @@ compare_whole_arms = true
 max_cases_flipped_to_fail = 1
 "##;
 
+fn every_thread_can_log() {
+    static GLOBAL: Once = Once::new();
+    GLOBAL.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry()).unwrap();
+    });
+}
+
 struct Checkout {
     dir: tempfile::TempDir,
     records: Records,
@@ -46,6 +53,7 @@ impl Checkout {
     fn new() -> Checkout {
         let dir = tempfile::tempdir().unwrap();
         let records = Records::of_checkout(dir.path());
+        every_thread_can_log();
         Checkout { dir, records }
     }
 
@@ -69,6 +77,16 @@ impl Checkout {
 
     fn refusal(&self) -> String {
         self.records.all().unwrap_err().to_string()
+    }
+}
+
+fn designed() -> Design {
+    Design {
+        baseline: Some(String::from("no reminder")),
+        change: Some(String::from("one reminding sentence")),
+        session_budget: Some(12),
+        stop_rule: Some(String::from("stop after two failures")),
+        ..Design::default()
     }
 }
 
@@ -224,9 +242,13 @@ fn a_transition_is_written_and_logged_once_and_a_refused_one_is_neither() {
     let open = checkout.creates("Made-up");
     let path = checkout.records.path(open.id());
     tracing::subscriber::with_default(subscriber, || {
-        let mut designed = open.clone();
-        designed.baseline = Some(String::from("no reminder"));
-        let running = checkout.records.transition(designed, Event::Start).unwrap();
+        let undesigned = checkout
+            .records
+            .transition(open.clone(), Event::Start)
+            .unwrap_err()
+            .to_string();
+        assert!(undesigned.contains("--stop-rule"), "{undesigned}");
+        let running = checkout.records.start(open.id(), designed()).unwrap();
         assert_eq!(running.status(), State::Running);
         assert_eq!(checkout.records.read(open.id()).unwrap(), running);
         checkout.records.transition(running, Event::Close).unwrap();
@@ -257,4 +279,87 @@ fn a_transition_is_written_and_logged_once_and_a_refused_one_is_neither() {
             "experiment E-001 running close closed",
         ]
     );
+}
+
+#[test]
+fn a_blank_or_zero_field_is_as_good_as_missing_in_a_flag_and_in_the_file() {
+    let checkout = Checkout::new();
+    let id = checkout.creates("Made-up").id();
+    let path = checkout.records.path(id);
+    let blank = || Some(String::from(" "));
+    let refused = |design: Design| {
+        let before = std::fs::read(&path).unwrap();
+        let refused = checkout.records.start(id, design).unwrap_err().to_string();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        refused
+    };
+    let everything_blank = refused(Design {
+        baseline: blank(),
+        change: blank(),
+        session_budget: Some(0),
+        stop_rule: blank(),
+        cases: vec![String::from("first"), String::from(" ")],
+        baseline_arm: blank(),
+        changed_arm: blank(),
+        repeats: Some(0),
+    });
+    for flag in [
+        "--baseline (",
+        "--change (",
+        "--session-budget (",
+        "--stop-rule (",
+        "--case (",
+        "--baseline-arm (",
+        "--changed-arm (",
+        "--repeats (",
+    ] {
+        assert_eq!(
+            everything_blank.matches(flag).count(),
+            1,
+            "{flag}: {everything_blank}"
+        );
+    }
+    let open = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        format!(
+            "{open}change = \"\"\n[arms]\nbaseline = \"\"\nchanged = \"reminded\"\nrepeats = 3\n"
+        ),
+    )
+    .unwrap();
+    let blank_in_file = refused(Design {
+        change: None,
+        ..designed()
+    });
+    assert!(blank_in_file.contains("--change ("), "{blank_in_file}");
+    assert!(
+        blank_in_file.contains("--baseline-arm ("),
+        "{blank_in_file}"
+    );
+    assert!(
+        !blank_in_file.contains("--changed-arm ("),
+        "{blank_in_file}"
+    );
+}
+
+#[test]
+fn a_flag_changes_its_own_field_of_the_arms_and_keeps_the_rest() {
+    let checkout = Checkout::new();
+    checkout.holds("E-001.toml", &EVERY_KEY.replace("\"closed\"", "\"open\""));
+    let mut expected = checkout.records.all().unwrap().remove(0);
+    let started = checkout
+        .records
+        .start(
+            expected.id(),
+            Design {
+                changed_arm: Some(String::from("nudged")),
+                ..Design::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(started.status(), State::Running);
+    expected.arms.as_mut().unwrap().changed = String::from("nudged");
+    assert_eq!(started.arms, expected.arms);
+    assert_eq!(started.cases, expected.cases);
+    assert_eq!(started.baseline, expected.baseline);
 }

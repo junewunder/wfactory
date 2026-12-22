@@ -107,7 +107,7 @@ impl Case {
         write(
             &self.factory().join("cases/greet.toml"),
             &format!(
-                "title = \"Greet the world\"\nunit = \"issue:7\"\nattempt = 1\nbase = \"{landed}\"\nlanded = \"{landed}\"\nsplit = \"held-out\"\n{sealed_check}"
+                "title = \"Greet the world\"\nunit = \"issue:7\"\ngoal = \"issue:7\"\nattempt = 1\nbase = \"{landed}\"\nlanded = \"{landed}\"\nsplit = \"held-out\"\n{sealed_check}"
             ),
         );
     }
@@ -127,6 +127,12 @@ impl Case {
     }
 
     fn asks(&self, repo: &Path, candidate: &str) -> Command {
+        let mut command = self.asks_for_no_use(repo, candidate);
+        command.args(["--use", "evaluation"]);
+        command
+    }
+
+    fn asks_for_no_use(&self, repo: &Path, candidate: &str) -> Command {
         let mut command = wfactory();
         command
             .args(["--json", "case", "check", "greet", "--candidate", candidate])
@@ -193,6 +199,34 @@ fn a_right_candidate_passes_and_a_wrong_one_fails() {
     assert_eq!(case.judged(&wrong, FAIL), "exit 3");
     assert_eq!(case.judged(&right, PASS), "");
     assert_eq!(case.judged("main", PASS), "");
+}
+
+#[test]
+fn a_held_out_case_is_not_checked_for_development_or_without_saying_what_for() {
+    let case = Case::new();
+    let right = case.candidate(RIGHT);
+    let ran_marker = case.dir.path().join("ran");
+    let script = format!("touch '{}'", ran_marker.display());
+    case.seals(&["sh", "-c", &script], &[SEALED], "1m", "");
+    let ran = case
+        .asks_for_no_use(&case.repo(), &right)
+        .args(["--use", "development"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(NO_VERDICT), "{ran:?}");
+    assert!(
+        said.contains("Greet the world (greet) is held out"),
+        "{said}"
+    );
+    let ran = case.asks_for_no_use(&case.repo(), &right).output().unwrap();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(!ran.status.success(), "{ran:?}");
+    assert!(said.contains("--use <use>"), "{said}");
+    assert!(!ran_marker.exists(), "the sealed command ran");
+    case.assert_nothing_is_left();
+    assert_eq!(case.judged(&right, PASS), "");
+    assert!(ran_marker.exists(), "the sealed command did not run");
 }
 
 #[test]

@@ -93,14 +93,14 @@ impl Queue {
     fn takes(&self) -> usize {
         let mut store = self.harness.store();
         let mut setup = self.harness.setup(&mut store, &self.harness.worker);
-        setup.settings.gh = self.fake.gh();
+        setup.settings.gh = self.fake.shared();
         setup.kind = Some(LaneKind::issues("issues", COMPARING));
         let programs = Programs::new().with(crate::KIND, gates);
         lane::work(&mut setup, &programs, Mode::Once).unwrap().len()
     }
 
     fn held(&self, queue: IssueQueue) -> BTreeMap<u64, String> {
-        let gh = self.fake.gh();
+        let gh = self.fake.shared();
         let issues = Issues::new(&gh, &self.harness.root, REPO);
         queue
             .listing(&issues, &self.harness.store())
@@ -133,7 +133,7 @@ fn a_red_tip_holds_every_listed_issue_until_the_tip_moves_and_an_earlier_red_com
     }
     assert_eq!(queue.jobs(), jobs, "a hold only reads");
     assert!(queue.held(STRICT).is_empty());
-    let gh = queue.fake.gh();
+    let gh = queue.fake.shared();
     let issues = Issues::new(&gh, &queue.harness.root, REPO);
     assert!(
         COMPARING.verify(&issues, 62).is_ok(),
