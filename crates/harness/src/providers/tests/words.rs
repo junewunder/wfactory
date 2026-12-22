@@ -317,6 +317,11 @@ fn an_issue_another_account_wrote_starts_no_session_and_its_text_is_in_no_tool_a
             assert_eq!(!heard_in(&read, "issue").is_empty(), trusted, "{read}");
             assert_eq!(read.contains("Say hello"), trusted, "{read}");
             assert_eq!(read.contains(WAY_OUT), !trusted, "{read}");
+            assert_eq!(
+                read.starts_with(r#"{"leftOut":"#),
+                read.contains(r#""leftOut":"#),
+                "leftOut comes first, so a cut answer still says it: {read}"
+            );
             if trusted {
                 continue;
             }

@@ -1,0 +1,52 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::process::Command;
+
+use jiff::{SignedDuration, Timestamp};
+use store::Store;
+use tracker::Tracker;
+
+#[test]
+fn the_factory_has_the_cost_command_and_prints_its_groups_for_people_and_as_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir(&state_dir).unwrap();
+    let mut store = Store::open(&state_dir.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    let then = Timestamp::from_second(1_800_000_000).unwrap();
+    let unit = tracker.add("Greet the world", "", "issue", then).unwrap();
+    let claim = tracker
+        .claim("lane", SignedDuration::from_hours(1), then)
+        .unwrap()
+        .unwrap();
+    tracker
+        .escalate(unit, claim.attempt, "cannot", then)
+        .unwrap();
+    drop(store);
+    let cost = |args: &[&str]| {
+        let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
+            .args(["cost", "units"])
+            .args(args)
+            .current_dir(dir.path())
+            .env("WF_STATE_DIR", &state_dir)
+            .env_remove("WFACTORY_CODEX_MODEL")
+            .env_remove("WFACTORY_CODEX_SHARE")
+            .env_remove("WFACTORY_CODEX_REVIEWS")
+            .env_remove("WFACTORY_RED_BASE")
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    let human = cost(&["--since", "7d"]);
+    assert!(
+        human.contains("landed: no units") && human.contains(&format!("Greet the world ({unit})")),
+        "{human}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&cost(&["--json"])).unwrap();
+    let ended = &json["ended_without_landing"];
+    assert_eq!(ended["units"][0]["title"], "Greet the world");
+    assert_eq!(ended["units"][0]["attempts_counted"], 1);
+    assert_eq!(ended["totals"]["total"]["sessions"], 0);
+    assert_eq!(json["landed"]["units"], serde_json::json!([]));
+}

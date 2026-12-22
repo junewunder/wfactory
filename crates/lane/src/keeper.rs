@@ -385,7 +385,10 @@ impl<'a> Keeper<'a> {
             let job = match job.state {
                 state if state.is_final() => continue,
                 machines::job::State::Stopping => jobs.observe(job.id, now)?,
-                _ => jobs.stop(job.id, KEEPER_ACTOR, LEFT_BY_AN_EARLIER_LANDER, now)?,
+                _ => {
+                    jobs.stop(job.id, KEEPER_ACTOR, LEFT_BY_AN_EARLIER_LANDER, now)?
+                        .job
+                }
             };
             still_going |= !job.state.is_final();
         }
@@ -563,8 +566,11 @@ impl<'a> Keeper<'a> {
                         tag.and_then(SessionJobTag::parse)
                             .map(|job| (job.unit, job.attempt))
                     });
-                if of_attempt == Some((unit, attempt)) {
-                    jobs.stop(job.id, KEEPER_ACTOR, STOPPED_AT_STOP_TIME, now)?;
+                if of_attempt == Some((unit, attempt))
+                    && jobs
+                        .stop(job.id, KEEPER_ACTOR, STOPPED_AT_STOP_TIME, now)?
+                        .asked
+                {
                     tracing::info!(
                         name: "keeper.stopped_overrunning",
                         unit = unit.0,
@@ -619,16 +625,18 @@ impl<'a> Keeper<'a> {
         if job.state == machines::job::State::Stopping {
             return Ok(None);
         }
-        let stopped = Jobs::new(self.store, self.os).stop(job.id, KEEPER_ACTOR, why, now)?;
-        tracing::info!(
-            name: "keeper.stopped",
-            run = run.id.0,
-            member = %member,
-            job = job.id.0,
-            why,
-            "keeper.stopped"
-        );
-        Ok(Some(stopped))
+        let after = Jobs::new(self.store, self.os).stop(job.id, KEEPER_ACTOR, why, now)?;
+        if after.asked {
+            tracing::info!(
+                name: "keeper.stopped",
+                run = run.id.0,
+                member = %member,
+                job = job.id.0,
+                why,
+                "keeper.stopped"
+            );
+        }
+        Ok(Some(after.job))
     }
 
     fn bring_up(

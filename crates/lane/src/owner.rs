@@ -399,13 +399,13 @@ impl OwnerScope {
             let now = runner.clock.now();
             let job = Jobs::new(runner.store, runner.os).observe(job.id, now)?;
             if OwnerScope::live(&job) {
-                Jobs::new(runner.store, runner.os).stop(
+                let after = Jobs::new(runner.store, runner.os).stop(
                     job.id,
                     SESSION_ACTOR,
                     OWNER_SESSION_ENDED,
                     now,
                 )?;
-                stopped.push(job.id);
+                stopped.extend(after.asked.then_some(job.id));
             }
         }
         Ok(stopped)
@@ -425,13 +425,16 @@ impl OwnerScope {
             let job = Jobs::new(runner.store, runner.os).observe(job.id, now)?;
             let limit = tag.time_limit();
             if OwnerScope::live(&job) && now.duration_since(job.launched_at) > limit {
-                Jobs::new(runner.store, runner.os).stop_past_limit(
+                let after = Jobs::new(runner.store, runner.os).stop_past_limit(
                     job.id,
                     SESSION_ACTOR,
                     &past_its_limit(limit),
                     limit,
                     now,
                 )?;
+                if !after.asked {
+                    continue;
+                }
                 tracing::info!(
                     name: "job.stopped_left_by_owner_session",
                     owner_session = tag.server,

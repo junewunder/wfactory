@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, JobId, Jobs};
+use jobs::{JobId, Jobs};
 use machines::Machine;
 use machines::job::State;
 use rusqlite::{OptionalExtension, params};
@@ -172,14 +172,6 @@ fn started_jobs(
     Ok(found)
 }
 
-pub(crate) fn stopped_unless_moved_on(stopped: Result<Job, jobs::Error>) -> Result<bool, Error> {
-    match stopped {
-        Ok(_) => Ok(true),
-        Err(jobs::Error::Illegal(_)) => Ok(false),
-        Err(other) => Err(other.into()),
-    }
-}
-
 pub(crate) struct StopAndWait<'s> {
     pub store: &'s mut store::Store,
     pub os: &'s dyn os::Os,
@@ -225,9 +217,7 @@ impl StopAndWait<'_> {
             if found.state.is_final() {
                 continue;
             }
-            if found.state != State::Stopping
-                && stopped_unless_moved_on(jobs.stop(job, LANE_ACTOR, why, now))?
-            {
+            if jobs.stop(job, LANE_ACTOR, why, now)?.asked {
                 tracing::info!(
                     name: "job.stopped_with_its_program",
                     unit = unit.0,
@@ -314,13 +304,14 @@ pub(crate) fn stop_started_jobs_past_their_limit(
         if ran <= job.time_limit {
             continue;
         }
-        if !stopped_unless_moved_on(jobs.stop_past_limit(
+        let after = jobs.stop_past_limit(
             job.job,
             LANE_ACTOR,
             &past_its_limit(job.time_limit),
             job.time_limit,
             now,
-        ))? {
+        )?;
+        if !after.asked {
             continue;
         }
         tracing::info!(

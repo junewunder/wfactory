@@ -290,10 +290,12 @@ pub fn github_read(gh: &Gh, dir: &Path, kind: GithubRead, number: u64) -> Result
         }
         kept.insert(list.to_owned(), Value::from(heard));
     }
+    let mut answer = serde_json::Map::new();
     if !left_out.is_empty() {
-        kept.insert(LEFT_OUT.to_owned(), Value::Object(left_out));
+        answer.insert(LEFT_OUT.to_owned(), Value::Object(left_out));
     }
-    Ok(Value::Object(kept).to_string())
+    answer.extend(kept);
+    Ok(Value::Object(answer).to_string())
 }
 
 #[cfg(test)]

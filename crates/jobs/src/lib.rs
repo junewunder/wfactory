@@ -56,6 +56,12 @@ pub fn name_prefix(store_id: &str) -> String {
     format!("wf-{tail}-")
 }
 
+#[derive(Debug, Clone)]
+pub struct AfterStop {
+    pub job: Job,
+    pub asked: bool,
+}
+
 struct Admitted {
     _admission: Option<Admission>,
     earlier: EarlierRuns,
@@ -439,8 +445,26 @@ impl<'a> Jobs<'a> {
         actor: &str,
         note: &str,
         now: Timestamp,
-    ) -> Result<Job, Error> {
+    ) -> Result<AfterStop, Error> {
         self.stop_noting(id, actor, note, json!({}), now)
+    }
+
+    pub fn stop_or_refuse(
+        &mut self,
+        id: JobId,
+        actor: &str,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Job, Error> {
+        let AfterStop { job, asked } = self.stop(id, actor, note, now)?;
+        match job.ending {
+            _ if asked => Ok(job),
+            Some(ending) => Err(Error::AlreadyEnded {
+                id,
+                ended: ending.ended,
+            }),
+            None => Err(Error::AlreadyStopping(id)),
+        }
     }
 
     pub fn stop_past_limit(
@@ -450,7 +474,7 @@ impl<'a> Jobs<'a> {
         note: &str,
         time_limit: SignedDuration,
         now: Timestamp,
-    ) -> Result<Job, Error> {
+    ) -> Result<AfterStop, Error> {
         self.stop_noting(id, actor, note, json!({ PAST_ITS_LIMIT: time_limit }), now)
     }
 
@@ -461,9 +485,12 @@ impl<'a> Jobs<'a> {
         note: &str,
         detail: Value,
         now: Timestamp,
-    ) -> Result<Job, Error> {
+    ) -> Result<AfterStop, Error> {
         let mut change = self.store.change()?;
         let job = load_job(change.sql(), id)?;
+        if job.state.on(Event::Stop).is_none() {
+            return Ok(AfterStop { job, asked: false });
+        }
         let to = change.transition(job.id.0, job.state, Event::Stop, actor, note, detail, now)?;
         change.sql().execute(
             "UPDATE job SET state = ?1 WHERE id = ?2",
@@ -472,7 +499,10 @@ impl<'a> Jobs<'a> {
         let stopping = load_job(change.sql(), job.id)?;
         change.commit()?;
         self.ask_to_stop(&stopping);
-        Ok(stopping)
+        Ok(AfterStop {
+            job: stopping,
+            asked: true,
+        })
     }
 
     pub fn observe_all(&mut self, now: Timestamp) -> Result<Vec<Job>, Error> {

@@ -1,6 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod bench;
+
+pub use bench::{Bench, Implementation, OwnTests, Tests, Verdict, Wrong};
+
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -14,6 +18,9 @@ pub struct Function {
     pub description: &'static str,
     pub signature: &'static str,
     pub tests: &'static str,
+    pub stricter_tests: &'static str,
+    pub right: &'static [Implementation],
+    pub wrong: &'static [Wrong],
 }
 
 pub const FUNCTIONS: [Function; 5] = [
@@ -30,6 +37,73 @@ pub const FUNCTIONS: [Function; 5] = [
     def test_nothing_left_is_empty(self):
         self.assertEqual(slugify("!!"), "")
 "#,
+        stricter_tests: r#"    def test_an_underscore_separates_words(self):
+        self.assertEqual(slugify("snake_case"), "snake-case")
+
+    def test_digits_stay(self):
+        self.assertEqual(slugify("Chapter 12, part 3b"), "chapter-12-part-3b")
+
+    def test_a_long_gap_is_one_dash(self):
+        self.assertEqual(slugify("...one -_- TWO..."), "one-two")
+"#,
+        right: &[
+            Implementation {
+                name: "joined runs",
+                code: r#"import re
+
+
+def slugify(text):
+    return "-".join(re.findall(r"[a-z0-9]+", text.lower()))
+"#,
+            },
+            Implementation {
+                name: "replaced gaps",
+                code: r#"import re
+
+
+def slugify(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+"#,
+            },
+        ],
+        wrong: &[
+            Wrong {
+                implementation: Implementation {
+                    name: "unchanged",
+                    code: r#"def slugify(text):
+    return text
+"#,
+                },
+                mistake: "It returns the text as it came.",
+                own_tests: OwnTests::Catch,
+            },
+            Wrong {
+                implementation: Implementation {
+                    name: "keeps underscores",
+                    code: r#"import re
+
+
+def slugify(text):
+    return "-".join(re.findall(r"\w+", text.lower()))
+"#,
+                },
+                mistake: "It counts an underscore as a letter, so snake_case stays one word.",
+                own_tests: OwnTests::Miss,
+            },
+            Wrong {
+                implementation: Implementation {
+                    name: "drops digits",
+                    code: r#"import re
+
+
+def slugify(text):
+    return "-".join(re.findall(r"[a-z]+", text.lower()))
+"#,
+                },
+                mistake: "It drops digits along with the punctuation.",
+                own_tests: OwnTests::Miss,
+            },
+        ],
     },
     Function {
         name: "clamp",
@@ -42,6 +116,65 @@ pub const FUNCTIONS: [Function; 5] = [
         self.assertEqual(clamp(-3, 1, 9), 1)
         self.assertEqual(clamp(30, 1, 9), 9)
 "#,
+        stricter_tests: r#"    def test_zero_outside_the_range_moves(self):
+        self.assertEqual(clamp(0, 1, 9), 1)
+        self.assertEqual(clamp(0, -9, -1), -1)
+
+    def test_zero_can_be_the_answer(self):
+        self.assertEqual(clamp(0, -1, 9), 0)
+        self.assertEqual(clamp(-3, 0, 9), 0)
+
+    def test_both_ends_are_in_the_range(self):
+        self.assertEqual(clamp(1, 1, 9), 1)
+        self.assertEqual(clamp(9, 1, 9), 9)
+        self.assertEqual(clamp(7, 4, 4), 4)
+"#,
+        right: &[
+            Implementation {
+                name: "nested bounds",
+                code: r#"def clamp(value, low, high):
+    return max(low, min(high, value))
+"#,
+            },
+            Implementation {
+                name: "middle of three",
+                code: r#"def clamp(value, low, high):
+    return sorted((low, value, high))[1]
+"#,
+            },
+        ],
+        wrong: &[
+            Wrong {
+                implementation: Implementation {
+                    name: "unchanged",
+                    code: r#"def clamp(value, low, high):
+    return value
+"#,
+                },
+                mistake: "It returns the value even when that is outside the range.",
+                own_tests: OwnTests::Catch,
+            },
+            Wrong {
+                implementation: Implementation {
+                    name: "lets zero through",
+                    code: r#"def clamp(value, low, high):
+    return value and max(low, min(high, value))
+"#,
+                },
+                mistake: "It returns 0 for a value of 0 even when the range does not hold 0.",
+                own_tests: OwnTests::Miss,
+            },
+            Wrong {
+                implementation: Implementation {
+                    name: "never answers zero",
+                    code: r#"def clamp(value, low, high):
+    return max(low, min(high, value)) or 1
+"#,
+                },
+                mistake: "It returns 1 where the right answer is 0.",
+                own_tests: OwnTests::Miss,
+            },
+        ],
     },
     Function {
         name: "chunks",
@@ -57,6 +190,64 @@ pub const FUNCTIONS: [Function; 5] = [
         with self.assertRaises(ValueError):
             chunks([1], 0)
 "#,
+        stricter_tests: r#"    def test_every_size_below_one_is_refused(self):
+        self.assertRaises(ValueError, chunks, [1, 2], 0)
+        self.assertRaises(ValueError, chunks, [1, 2], -1)
+        self.assertRaises(ValueError, chunks, [], 0)
+
+    def test_an_even_split_has_no_short_chunk(self):
+        self.assertEqual(chunks([1, 2, 3, 4], 2), [[1, 2], [3, 4]])
+
+    def test_a_size_past_the_end_gives_one_chunk(self):
+        self.assertEqual(chunks([1, 2], 5), [[1, 2]])
+"#,
+        right: &[
+            Implementation {
+                name: "sliced by steps",
+                code: r#"def chunks(items, size):
+    if size < 1:
+        raise ValueError(size)
+    return [items[start:start + size] for start in range(0, len(items), size)]
+"#,
+            },
+            Implementation {
+                name: "filled one by one",
+                code: r#"def chunks(items, size):
+    if size < 1:
+        raise ValueError(size)
+    found = []
+    for item in items:
+        if not found or len(found[-1]) == size:
+            found.append([])
+        found[-1].append(item)
+    return found
+"#,
+            },
+        ],
+        wrong: &[
+            Wrong {
+                implementation: Implementation {
+                    name: "drops the short chunk",
+                    code: r#"def chunks(items, size):
+    if size < 1:
+        raise ValueError(size)
+    return [items[start:start + size] for start in range(0, len(items) - size + 1, size)]
+"#,
+                },
+                mistake: "It leaves out the last chunk when that is shorter than the rest.",
+                own_tests: OwnTests::Catch,
+            },
+            Wrong {
+                implementation: Implementation {
+                    name: "accepts a negative size",
+                    code: r#"def chunks(items, size):
+    return [items[start:start + size] for start in range(0, len(items), size)]
+"#,
+                },
+                mistake: "It returns no chunks for a negative size instead of raising ValueError.",
+                own_tests: OwnTests::Miss,
+            },
+        ],
     },
     Function {
         name: "is_palindrome",
@@ -68,6 +259,66 @@ pub const FUNCTIONS: [Function; 5] = [
     def test_a_plain_word(self):
         self.assertFalse(is_palindrome("palindrome"))
 "#,
+        stricter_tests: r#"    def test_digits_count(self):
+        self.assertTrue(is_palindrome("12 / 21"))
+        self.assertFalse(is_palindrome("1a2"))
+
+    def test_the_middle_counts(self):
+        self.assertFalse(is_palindrome("abca"))
+
+    def test_an_odd_length(self):
+        self.assertTrue(is_palindrome("Racecar!"))
+"#,
+        right: &[
+            Implementation {
+                name: "reversed copy",
+                code: r#"def is_palindrome(text):
+    kept = [letter for letter in text.lower() if letter.isalnum()]
+    return kept == kept[::-1]
+"#,
+            },
+            Implementation {
+                name: "paired from both ends",
+                code: r#"def is_palindrome(text):
+    kept = "".join(filter(str.isalnum, text)).lower()
+    return all(kept[at] == kept[-1 - at] for at in range(len(kept) // 2))
+"#,
+            },
+        ],
+        wrong: &[
+            Wrong {
+                implementation: Implementation {
+                    name: "counts everything",
+                    code: r#"def is_palindrome(text):
+    return text == text[::-1]
+"#,
+                },
+                mistake: "It compares case, spaces and punctuation too.",
+                own_tests: OwnTests::Catch,
+            },
+            Wrong {
+                implementation: Implementation {
+                    name: "ignores digits",
+                    code: r#"def is_palindrome(text):
+    kept = [letter for letter in text.lower() if letter.isalpha()]
+    return kept == kept[::-1]
+"#,
+                },
+                mistake: "It leaves digits out of the comparison, so 1a2 reads as a palindrome.",
+                own_tests: OwnTests::Miss,
+            },
+            Wrong {
+                implementation: Implementation {
+                    name: "compares only the ends",
+                    code: r#"def is_palindrome(text):
+    kept = [letter for letter in text.lower() if letter.isalnum()]
+    return kept[:1] == kept[-1:]
+"#,
+                },
+                mistake: "It compares only the first and last characters that count.",
+                own_tests: OwnTests::Miss,
+            },
+        ],
     },
     Function {
         name: "roman",
@@ -80,6 +331,121 @@ pub const FUNCTIONS: [Function; 5] = [
     def test_a_large_number(self):
         self.assertEqual(roman(1994), "MCMXCIV")
 "#,
+        stricter_tests: r#"    def test_numbers_outside_the_range_are_refused(self):
+        self.assertRaises(ValueError, roman, 0)
+        self.assertRaises(ValueError, roman, -1)
+        self.assertRaises(ValueError, roman, 4000)
+
+    def test_both_ends_of_the_range(self):
+        self.assertEqual(roman(1), "I")
+        self.assertEqual(roman(3999), "MMMCMXCIX")
+
+    def test_every_subtractive_pair(self):
+        self.assertEqual(roman(444), "CDXLIV")
+        self.assertEqual(roman(999), "CMXCIX")
+
+    def test_numerals_that_only_add(self):
+        self.assertEqual(roman(2378), "MMCCCLXXVIII")
+"#,
+        right: &[
+            Implementation {
+                name: "largest first",
+                code: r#"PAIRS = [
+    (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"),
+    (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
+    (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+]
+
+
+def roman(number):
+    if not 1 <= number <= 3999:
+        raise ValueError(number)
+    written = ""
+    for value, letters in PAIRS:
+        written += letters * (number // value)
+        number %= value
+    return written
+"#,
+            },
+            Implementation {
+                name: "digit by digit",
+                code: r#"def roman(number):
+    if number < 1 or number > 3999:
+        raise ValueError(number)
+    ones = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"]
+    tens = ["", "X", "XX", "XXX", "XL", "L", "LX", "LXX", "LXXX", "XC"]
+    hundreds = ["", "C", "CC", "CCC", "CD", "D", "DC", "DCC", "DCCC", "CM"]
+    return "M" * (number // 1000) + hundreds[number // 100 % 10] + tens[number // 10 % 10] + ones[number % 10]
+"#,
+            },
+        ],
+        wrong: &[
+            Wrong {
+                implementation: Implementation {
+                    name: "only adds",
+                    code: r#"PAIRS = [(1000, "M"), (500, "D"), (100, "C"), (50, "L"), (10, "X"), (5, "V"), (1, "I")]
+
+
+def roman(number):
+    if not 1 <= number <= 3999:
+        raise ValueError(number)
+    written = ""
+    for value, letters in PAIRS:
+        written += letters * (number // value)
+        number %= value
+    return written
+"#,
+                },
+                mistake: "It writes 4 as IIII, without subtractive pairs.",
+                own_tests: OwnTests::Catch,
+            },
+            Wrong {
+                implementation: Implementation {
+                    name: "accepts 0",
+                    code: r#"PAIRS = [
+    (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"),
+    (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
+    (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+]
+
+
+def roman(number):
+    if not 0 <= number <= 3999:
+        raise ValueError(number)
+    written = ""
+    for value, letters in PAIRS:
+        written += letters * (number // value)
+        number %= value
+    return written
+"#,
+                },
+                mistake: "It returns an empty string for 0 instead of raising ValueError.",
+                own_tests: OwnTests::Miss,
+            },
+            Wrong {
+                implementation: Implementation {
+                    name: "accepts 4000",
+                    code: r#"PAIRS = [
+    (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"),
+    (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
+    (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+]
+
+
+def roman(number):
+    if not 1 <= number <= 4000:
+        raise ValueError(number)
+    written = ""
+    for value, letters in PAIRS:
+        written += letters * (number // value)
+        number %= value
+    return written
+"#,
+                },
+                mistake: "It writes 4000 as MMMM instead of raising ValueError.",
+                own_tests: OwnTests::Miss,
+            },
+        ],
     },
 ];
 
@@ -92,6 +458,10 @@ impl Function {
     }
 
     pub fn test_file(&self) -> String {
+        self.test_file_holding(self.tests)
+    }
+
+    fn test_file_holding(&self, tests: &str) -> String {
         let class: String = self
             .name
             .split('_')
@@ -119,7 +489,6 @@ if __name__ == "__main__":
     unittest.main()
 "#,
             name = self.name,
-            tests = self.tests,
         )
     }
 }
