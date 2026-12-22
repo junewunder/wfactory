@@ -2,6 +2,7 @@ use std::num::NonZeroU32;
 
 use machines::experiment::State;
 use serde::{Deserialize, Serialize};
+use strum::{Display, EnumIter, EnumString, IntoEnumIterator};
 
 use crate::{Goal, Id};
 
@@ -58,13 +59,28 @@ pub enum Relation {
     Replaces,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, EnumString, EnumIter,
+)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum Outcome {
     Supported,
     Refuted,
     Inconclusive,
     Abandoned,
+}
+
+impl Outcome {
+    pub fn all() -> impl Iterator<Item = Outcome> {
+        Outcome::iter()
+    }
+
+    #[must_use]
+    pub fn choices() -> String {
+        let all: Vec<String> = Outcome::all().map(|outcome| outcome.to_string()).collect();
+        all.join(", ")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

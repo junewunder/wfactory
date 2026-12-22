@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use machines::Machine;
 use machines::experiment::{Event, State};
 
-use crate::{BadId, Goal, Id, Record};
+use crate::{BadId, Closing, Goal, Id, Outcome, Record};
 
 pub const DIRECTORY: &str = "experiments";
 const EXTENSION: &str = "toml";
@@ -14,6 +14,16 @@ const EXTENSION: &str = "toml";
 pub enum Error {
     #[error("the {0} is blank: say it in words")]
     Blank(&'static str),
+    #[error(
+        "cannot close {id}: missing or blank: {}: give each in words, also to say that nothing is uncertain or that nothing follows", flags.join(", ")
+    )]
+    Unsaid { id: Id, flags: Vec<&'static str> },
+    #[error("{0:?} is no outcome: write one of {choices}", choices = Outcome::choices())]
+    BadOutcome(String),
+    #[error(
+        "the finding {0:?} spans lines: give each finding on one line, with a --learned of its own"
+    )]
+    FindingSpansLines(String),
     #[error("the name {0:?} spans lines: give it on one line")]
     NameSpansLines(String),
     #[error("there is no experiment {id}: {} does not exist, and experiment list shows the ones there are", path.display())]
@@ -146,6 +156,12 @@ impl Records {
             });
         }
         Ok(record)
+    }
+
+    pub fn close(&self, id: Id, closing: &Closing) -> Result<Record, Error> {
+        let mut record = self.read(id)?;
+        closing.fill(&mut record)?;
+        self.transition(record, Event::Close)
     }
 
     pub fn transition(&self, mut record: Record, event: Event) -> Result<Record, Error> {
