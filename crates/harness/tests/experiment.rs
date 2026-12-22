@@ -121,9 +121,11 @@ fn show_prints_each_finding_on_a_line_and_the_keys_of_a_table_after_its_name() {
     let at = &checkout.main;
     checkout.says(at, &NEW);
     let path = at.join("experiments/E-001.toml");
-    let mut text = std::fs::read_to_string(&path).unwrap();
+    let mut text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"open\"", "\"closed\"");
     text.push_str(
-        "learned = [\"it did not help\", \"it was read\"]\n[arms]\nbaseline = \"plain\"\nchanged = \"reminded\"\nrepeats = 3\n",
+        "outcome = \"refuted\"\nlearned = [\"it did not help\", \"it was read\"]\nuncertain = \"whether two help\"\nnext = \"try two\"\n[arms]\nbaseline = \"plain\"\nchanged = \"reminded\"\nrepeats = 3\n",
     );
     std::fs::write(path, text).unwrap();
     let shown = checkout.says(at, &["experiment", "show", "E-001"]);
@@ -185,4 +187,29 @@ fn a_record_with_an_unknown_key_is_refused_by_show_and_list_naming_the_file_and_
             assert!(refused.contains(part), "{part}: {refused}");
         }
     }
+}
+
+#[test]
+fn every_command_refuses_a_checkout_with_a_problem_in_any_record() {
+    let checkout = Checkout::new();
+    checkout.says(&checkout.main, &NEW);
+    let first = checkout.main.join("experiments/E-001.toml");
+    let text = std::fs::read_to_string(first).unwrap();
+    let third = checkout.main.join("experiments/E-003.toml");
+    std::fs::write(
+        third,
+        text.replace("E-001", "E-003").replace("reminder", "nudge"),
+    )
+    .unwrap();
+    let mut other = NEW;
+    other[3] = "Made-up sign";
+    for args in [
+        &["experiment", "list"][..],
+        &["experiment", "show", "E-001"],
+        &other,
+    ] {
+        let refused = checkout.refuses(args);
+        assert!(refused.contains("E-002.toml is missing"), "{refused}");
+    }
+    assert!(!checkout.main.join("experiments/E-004.toml").exists());
 }

@@ -1,0 +1,248 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use experiments::{New, Records};
+
+const CONCLUSION: &str = "outcome = \"refuted\"\nlearned = [\"it did not help\"]\nuncertain = \"why\"\nnext = \"stop\"\n";
+
+struct Tree {
+    dir: tempfile::TempDir,
+}
+
+impl Tree {
+    fn of(files: &[(&str, String)]) -> Tree {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join("experiments");
+        std::fs::create_dir(&directory).unwrap();
+        for (id, text) in files {
+            std::fs::write(directory.join(format!("{id}.toml")), text).unwrap();
+        }
+        Tree { dir }
+    }
+
+    fn records(&self) -> Records {
+        Records::of_checkout(self.dir.path())
+    }
+
+    fn problems(&self) -> Vec<String> {
+        self.records()
+            .all()
+            .err()
+            .map(|problems| problems.0.iter().map(ToString::to_string).collect())
+            .unwrap_or_default()
+    }
+}
+
+fn with_status(id: &str, name: &str, status: &str, more: &str) -> String {
+    format!(
+        "id = \"{id}\"\nname = \"{name}\"\nstatus = \"{status}\"\ngoal = \"#12\"\nquestion = \"Does it help?\"\n{more}"
+    )
+}
+
+fn open(id: &str, name: &str, more: &str) -> String {
+    with_status(id, name, "open", more)
+}
+
+fn child_of(parent: &str) -> String {
+    format!("[parent]\nid = \"{parent}\"\nrelation = \"extends\"\n")
+}
+
+#[track_caller]
+fn refused(files: &[(&str, String)], file: &str, says: &[&str]) {
+    let problems = Tree::of(files).problems();
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    for part in [&[&*format!("experiments/{file}.toml")], says].concat() {
+        assert!(problems[0].contains(part), "{part}: {}", problems[0]);
+    }
+}
+
+#[test]
+fn a_checkout_without_experiments_and_one_that_keeps_every_rule_have_no_problem() {
+    let empty = tempfile::tempdir().unwrap();
+    assert_eq!(Records::of_checkout(empty.path()).all().unwrap(), []);
+    let kept = Tree::of(&[
+        (
+            "E-001",
+            open("E-001", "One", "former_names = [\"one\", \"Uno\"]\n"),
+        ),
+        (
+            "E-002",
+            with_status(
+                "E-002",
+                "Two",
+                "closed",
+                &format!("{CONCLUSION}{}", child_of("E-001")),
+            ),
+        ),
+        (
+            "E-003",
+            with_status("E-003", "Three", "running", &child_of("E-001")),
+        ),
+    ]);
+    assert_eq!(kept.problems(), [""; 0]);
+}
+
+#[test]
+fn a_hand_written_record_whose_id_is_not_its_file_name_is_refused() {
+    refused(
+        &[
+            ("E-001", open("E-001", "One", "")),
+            ("E-002", open("E-003", "Two", "")),
+        ],
+        "E-002",
+        &["says its id is E-003", "correct the id or the file's name"],
+    );
+}
+
+#[test]
+fn a_gap_is_refused_wherever_it_is_with_advice_to_close_as_abandoned() {
+    refused(
+        &[
+            ("E-001", open("E-001", "One", "")),
+            ("E-003", open("E-003", "Three", "")),
+        ],
+        "E-002",
+        &["is missing while E-003 exists", "close it as abandoned"],
+    );
+    refused(
+        &[("E-4294967295", open("E-4294967295", "Last", ""))],
+        "E-001",
+        &["is missing"],
+    );
+}
+
+#[test]
+fn a_name_another_record_has_or_had_is_refused_ignoring_case() {
+    for (first, second) in [
+        (open("E-001", "Nudge", ""), open("E-002", "nUDGE", "")),
+        (
+            open("E-001", "One", "former_names = [\"Nudge\"]\n"),
+            open("E-002", "nudge", ""),
+        ),
+        (
+            open("E-001", "Nudge", ""),
+            open("E-002", "Two", "former_names = [\"NUDGE\"]\n"),
+        ),
+    ] {
+        refused(
+            &[("E-001", first), ("E-002", second)],
+            "E-002",
+            &["which E-001 has or had too", "give it a name no other"],
+        );
+    }
+}
+
+#[test]
+fn a_parent_that_does_not_exist_is_refused_but_one_that_does_not_parse_exists() {
+    refused(
+        &[("E-001", open("E-001", "One", &child_of("E-009")))],
+        "E-001",
+        &[
+            "parent E-009, which does not exist",
+            "correct the parent's id",
+        ],
+    );
+    refused(
+        &[
+            ("E-001", String::from("id = ")),
+            ("E-002", open("E-002", "Two", &child_of("E-001"))),
+        ],
+        "E-001",
+        &["is not an experiment record"],
+    );
+}
+
+#[test]
+fn a_loop_of_parents_is_refused_once_however_many_lead_into_it() {
+    refused(
+        &[("E-001", open("E-001", "One", &child_of("E-001")))],
+        "E-001",
+        &["E-001 -> E-001", "remove the parent"],
+    );
+    refused(
+        &[
+            ("E-001", open("E-001", "One", &child_of("E-002"))),
+            ("E-002", open("E-002", "Two", &child_of("E-003"))),
+            ("E-003", open("E-003", "Three", &child_of("E-002"))),
+            ("E-004", open("E-004", "Four", &child_of("E-003"))),
+        ],
+        "E-002",
+        &["E-002 -> E-003 -> E-002"],
+    );
+}
+
+#[test]
+fn a_closed_record_needs_each_part_of_its_conclusion_and_no_other_record_has_one() {
+    for line in CONCLUSION.lines() {
+        let key = line.split_once(" =").unwrap().0;
+        let without = CONCLUSION.replace(&format!("{line}\n"), "");
+        refused(
+            &[("E-001", with_status("E-001", "One", "closed", &without))],
+            "E-001",
+            &[
+                &format!("closed without its {key}:"),
+                "write what is missing",
+            ],
+        );
+        for status in ["open", "running"] {
+            refused(
+                &[("E-001", with_status("E-001", "One", status, line))],
+                "E-001",
+                &[
+                    &format!("is {status} and already has its {key}:"),
+                    "remove them or correct the status",
+                ],
+            );
+        }
+    }
+    let blank = CONCLUSION
+        .replace("it did not help", " ")
+        .replace("why", "")
+        .replace("stop", "");
+    refused(
+        &[("E-001", with_status("E-001", "One", "closed", &blank))],
+        "E-001",
+        &["closed without its learned, uncertain, next:"],
+    );
+}
+
+#[test]
+fn every_problem_of_a_tree_is_reported_in_one_run() {
+    let problems = Tree::of(&[
+        ("reminder", open("E-001", "One", "")),
+        ("E-001", open("E-001", "One", "stop_rul = \"soon\"\n")),
+        ("E-002", open("E-002", "Two", &child_of("E-009"))),
+        ("E-004", open("E-004", "two", "next = \"stop\"\n")),
+    ])
+    .problems();
+    let all = problems.join("\n");
+    assert_eq!(problems.len(), 6, "{all}");
+    for part in [
+        "reminder.toml is named for no experiment",
+        "`stop_rul`",
+        "E-003.toml is missing",
+        "E-004.toml has or had the name",
+        "E-002.toml has the parent",
+        "E-004.toml is open and already has its next",
+    ] {
+        assert!(all.contains(part), "{part}: {all}");
+    }
+}
+
+#[test]
+fn a_new_experiment_under_a_used_name_is_refused_and_writes_nothing() {
+    let tree = Tree::of(&[(
+        "E-001",
+        open("E-001", "One", "former_names = [\"Nudge\"]\n"),
+    )]);
+    let refused = tree
+        .records()
+        .create(&New {
+            name: String::from("nudge"),
+            question: String::from("Does it help?"),
+            goal: "#12".parse().unwrap(),
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("which E-001 has or had too"), "{refused}");
+    assert_eq!(tree.records().all().unwrap().len(), 1);
+}

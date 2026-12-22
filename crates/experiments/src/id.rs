@@ -20,7 +20,7 @@ impl Id {
 
     #[must_use]
     pub fn next(self) -> Id {
-        Id(self.0 + 1)
+        Id(self.0.saturating_add(1))
     }
 }
 
