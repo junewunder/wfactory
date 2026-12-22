@@ -60,7 +60,7 @@ pub use lane::{
     SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv, SessionRef, SessionStart,
     Standing, Stands, Started, Stop, Take, TakeFailed, Took, ToolCall, ToolError, Transcript,
     Trusted, Verdict, Wait, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
-    issue_in_output, issue_key, parse_issue,
+    fence_around, issue_in_output, issue_key, parse_issue,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
