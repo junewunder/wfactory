@@ -1,6 +1,53 @@
 use std::path::PathBuf;
 
 use crate::git::ToolError;
+use tracker::Cause;
+
+pub(crate) fn network_failure(stderr: &str) -> bool {
+    let words = stderr.to_ascii_lowercase();
+    [
+        "could not resolve host",
+        "could not resolve hostname",
+        "temporary failure in name resolution",
+        "no such host",
+        "failed to connect to",
+        "error connecting to",
+        "connection timed out",
+        "connection refused",
+        "connection reset",
+        "network is unreachable",
+        "no route to host",
+        "i/o timeout",
+        "tls handshake timeout",
+    ]
+    .iter()
+    .any(|phrase| words.contains(phrase))
+}
+
+impl crate::Stop {
+    pub(crate) fn cause(&self) -> Cause {
+        match self {
+            Self::Broken(error) => error.cause(),
+            Self::FromAnotherBuild { .. } => Cause::AnotherBuild,
+            Self::GatherFailed { cause, .. } => *cause,
+            Self::Diverged { .. } | Self::Previewed { .. } => Cause::Harness,
+            Self::ClaimLost
+            | Self::Recalled
+            | Self::ObserveFailed { .. }
+            | Self::PrepareFailed { .. }
+            | Self::NoProgram { .. }
+            | Self::PayloadMisfit(_)
+            | Self::CalledOff { .. }
+            | Self::SessionsUsedUp(_)
+            | Self::Suspended { .. }
+            | Self::WaitRefused { .. }
+            | Self::ChildRefused { .. }
+            | Self::FenceLost { .. }
+            | Self::FenceLetGo { .. }
+            | Self::OutsideScope { .. } => Cause::Unclassified,
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -187,13 +234,38 @@ pub enum Error {
         why: String,
     },
     #[error(
+        "wf cannot tell which GitHub account gh is signed in as, so it trusts no text from GitHub: {why}. Check `gh auth status` where the lanes run"
+    )]
+    SignedInUnknown { why: String },
+    #[error(
+        "wf cannot tell who wrote a text on GitHub, so it trusts none of the answer: {why}. Compare the fields gh returns with lane::words"
+    )]
+    WriterUnknown { why: String },
+    #[error("{key} is held back: {}", crate::words::NOT_THE_FACTORYS_WORDS)]
+    IssueByOthers { key: String },
+    #[error(
+        "the log of job {job} is left out: another account started its run or its code came from a fork, so its output may hold their words"
+    )]
+    LogLeftOut { job: String },
+    #[error(
         "the pull request's branch {branch} moved {rounds} times while it was pushed: whoever else pushes to it, let them finish first"
     )]
     PullRequestBranchKeptMoving { branch: String, rounds: u32 },
+    #[error(
+        "pull request #{number} reports merge commit {commit} missing from {base} after {looks} checks. Check where the pull request merged before retrying"
+    )]
+    MergeMissingFromBase {
+        number: u64,
+        commit: String,
+        base: String,
+        looks: u32,
+    },
     #[error("a lander for branch {branch} is already running here")]
     LanderTaken { branch: String },
     #[error("a lander for scope {scope} on branch {branch} is already running here")]
     ScopeLanderTaken { branch: String, scope: String },
+    #[error("a stack lander for branch {branch} is already running here")]
+    StackLanderTaken { branch: String },
     #[error("a lane named {holder} is already running here")]
     NameTaken { holder: String },
     #[error(
@@ -283,6 +355,44 @@ impl Error {
     }
 
     pub fn is_the_stores_own_trouble(&self) -> bool {
+        self.sqlite_code()
+            .is_some_and(|code| THE_STORES_OWN_TROUBLE.contains(&code))
+    }
+
+    pub(crate) fn cause(&self) -> Cause {
+        if self.is_the_stores_own_trouble() {
+            return Cause::StoreLock;
+        }
+        if self.is_githubs_rate_limit() {
+            return Cause::GithubRateLimit;
+        }
+        if self.sqlite_code() == Some(rusqlite::ErrorCode::DiskFull) {
+            return Cause::Disk;
+        }
+        match self {
+            Self::StepFromAnotherBuild { .. } => Cause::AnotherBuild,
+            Self::Jobs(jobs::Error::NoRoom(room)) if room.room.disk.refuses() => Cause::Disk,
+            Self::Io { source, .. } | Self::Tool(ToolError::Spawn { source, .. })
+                if matches!(
+                    source.kind(),
+                    std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+                ) =>
+            {
+                Cause::Disk
+            }
+            Self::Tool(ToolError::Failed { stderr, .. }) if network_failure(stderr) => {
+                Cause::Network
+            }
+            Self::Tool(ToolError::Failed { stderr, .. })
+                if stderr.contains("No space left on device") =>
+            {
+                Cause::Disk
+            }
+            _ => Cause::Harness,
+        }
+    }
+
+    fn sqlite_code(&self) -> Option<rusqlite::ErrorCode> {
         let mut at: Option<&(dyn std::error::Error + 'static)> = Some(self);
         while let Some(error) = at {
             let code = error
@@ -293,11 +403,11 @@ impl Error {
                         .downcast_ref::<rusqlite::ffi::Error>()
                         .map(|failure| failure.code)
                 });
-            if code.is_some_and(|code| THE_STORES_OWN_TROUBLE.contains(&code)) {
-                return true;
+            if code.is_some() {
+                return code;
             }
             at = error.source();
         }
-        false
+        None
     }
 }

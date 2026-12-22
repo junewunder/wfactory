@@ -1142,40 +1142,6 @@ fn a_unit_scope_with_no_landing_checks_is_put_back_when_one_of_two_dropped_tips_
     assert_eq!(capture.named("base.rewound").len(), 2);
 }
 
-fn as_if_written_at_version_24(harness: &Harness) {
-    harness
-        .sql()
-        .execute_batch(
-            "DROP TRIGGER branch_keeps_its_name_once_claimed;
-             CREATE TRIGGER branch_keeps_its_name BEFORE UPDATE ON branch
-             BEGIN
-               SELECT RAISE(ABORT, 'a unit keeps the branch name it was added with');
-             END;
-             ALTER TABLE effect DROP COLUMN session_start;
-             DROP TABLE draft_close;
-             DROP TABLE session_check_tree;
-             ALTER TABLE probe DROP COLUMN why;
-             DROP TABLE job_memory;
-             ALTER TABLE job DROP COLUMN seen;
-             DROP TABLE cache_entry;
-             ALTER TABLE run DROP COLUMN build_schema;
-             ALTER TABLE run DROP COLUMN build_at;
-             ALTER TABLE run DROP COLUMN build;
-             DROP TABLE branch_turn;
-             DROP TRIGGER scope_seat_is_never_given_back;
-             DROP TABLE scope_seat;
-             DROP TRIGGER candidate_keeps_its_scope;
-             ALTER TABLE candidate DROP COLUMN scope;
-             PRAGMA user_version = 24;",
-        )
-        .unwrap();
-    let version: i64 = harness
-        .sql()
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, 24);
-}
-
 fn landing_killed_at_version_24(harness: &Harness) -> UnitId {
     support::quiet_crashes();
     harness.check_ends("check-greeting", vec![exited(0)]);
@@ -1212,7 +1178,7 @@ fn landing_killed_at_version_24(harness: &Harness) -> UnitId {
         )
         .unwrap();
     assert!(steps > 0, "the landing journaled its steps");
-    as_if_written_at_version_24(harness);
+    store::rewrite_as_of(&harness.db, "step_build").unwrap();
     id
 }
 

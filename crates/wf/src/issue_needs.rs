@@ -1,4 +1,4 @@
-use crate::{Gh, Hand, IssueQueue, Issues, NewUnit, On, UnitId};
+use crate::{Hand, IssueQueue, Issues, NewUnit, On, UnitId};
 use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const ISSUE_WAITS: &str = "issue-waits.json";
 const WAITS_ON: &str = " waits on ";
@@ -38,8 +38,9 @@ impl Hand<'_> {
     fn record_issue_needs(&mut self, queue: IssueQueue) -> anyhow::Result<()> {
         let root = self.root()?;
         let repo = (queue.repository)(root).map_err(anyhow::Error::msg)?;
-        let issues = Issues::new(&Gh::default(), root, &repo);
-        self.reconcile(queue, &issues, queue.listing(&issues)?)
+        let issues = Issues::new(&self.gh, root, &repo);
+        let listing = queue.listing(&issues, self.store)?;
+        self.reconcile(queue, &issues, listing)
     }
 
     fn reconcile(
@@ -52,6 +53,7 @@ impl Hand<'_> {
             open,
             graph,
             mut holds,
+            factory_holds,
         } = listing;
         let now = self.now();
         let mut tracker = self.tracker();
@@ -74,6 +76,19 @@ impl Hand<'_> {
                 && known.get(&key).is_none_or(|old| old.id.0 < unit.id.0)
             {
                 known.insert(key, unit);
+            }
+        }
+        for (number, why) in factory_holds {
+            let in_hand = known
+                .get(&crate::issue_key(issues.repo(), number))
+                .is_some_and(|unit| {
+                    !matches!(
+                        unit.state,
+                        crate::UnitState::Queued | crate::UnitState::Dropped
+                    )
+                });
+            if !in_hand {
+                holds.entry(number).or_default().push(why);
             }
         }
         for issue in &open {
@@ -210,6 +225,7 @@ impl Hand<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Gh;
 
     #[test]
     fn only_approved_prerequisites_become_units_and_only_managed_waits_are_removed()
@@ -222,6 +238,7 @@ mod tests {
             state_dir: dir.path(),
             clock: &|| now,
             root: None,
+            gh: Gh::default(),
             out: crate::output::Output { json: false },
         };
         let queue = IssueQueue {
@@ -229,6 +246,7 @@ mod tests {
             label: "ready",
             kind: "issue",
             prerequisites: None,
+            holds: None,
         };
         let issues = Issues::new(&Gh::default(), dir.path(), "o/r");
         let listing = |parents: &[u64]| lane::IssueListing {
@@ -243,6 +261,7 @@ mod tests {
                 .collect(),
             graph: BTreeMap::from([(1, parents.iter().copied().collect()), (2, BTreeSet::new())]),
             holds: BTreeMap::new(),
+            factory_holds: BTreeMap::new(),
         };
         hand.reconcile(queue, &issues, listing(&[3]))?;
         assert!(
@@ -286,6 +305,132 @@ mod tests {
     }
 
     #[test]
+    fn status_shows_the_factorys_hold_until_the_hook_lets_go_or_the_issue_is_in_hand()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1))?;
+        let now = crate::Timestamp::from_second(1_800_000_000)?;
+        let record = |n: u64, blockers: serde_json::Value| {
+            serde_json::json!({
+                "number": n, "title": format!("task {n}"), "state": "OPEN",
+                "labels": {"nodes": [{"name": "ready"}]},
+                "blockedBy": {"totalCount": blockers.as_array().map(Vec::len), "nodes": blockers}
+            })
+        };
+        let graph = serde_json::json!({"data": {"repository": {
+            "i1": record(1, serde_json::json!([])),
+            "i2": record(2, serde_json::json!([])),
+            "i3": record(3, serde_json::json!([{
+                "number": 2, "state": "OPEN", "repository": {"nameWithOwner": "o/r"}
+            }])),
+        }}});
+        let list = serde_json::json!([
+            {"number": 1, "title": "task 1", "state": "OPEN"},
+            {"number": 2, "title": "task 2", "state": "OPEN"},
+            {"number": 3, "title": "task 3", "state": "OPEN"},
+        ]);
+        std::fs::write(dir.path().join("graph"), graph.to_string())?;
+        std::fs::write(dir.path().join("list"), list.to_string())?;
+        let program = dir.path().join("gh");
+        os::write_program(
+            &program,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in api) cat '{0}/graph';; *) cat '{0}/list';; esac\n",
+                dir.path().display()
+            ),
+        )?;
+        let gh = Gh {
+            program,
+            ..Gh::default()
+        };
+        let issues = Issues::new(&gh, dir.path(), "o/r");
+        let queue = IssueQueue {
+            repository: |_| Ok("o/r".into()),
+            label: "ready",
+            kind: "issue",
+            prerequisites: None,
+            holds: Some(|listed| {
+                let why = std::fs::read_to_string(listed.state_dir.join("hold"));
+                Ok(why.into_iter().map(|why| (2, why)).collect())
+            }),
+        };
+        let mut hand = Hand {
+            store: &mut store,
+            state_dir: dir.path(),
+            clock: &|| now,
+            root: None,
+            gh: Gh::default(),
+            out: crate::output::Output { json: false },
+        };
+        let seen = crate::status::QueueSeen {
+            listed: vec![crate::status::Listed {
+                repo: "o/r".into(),
+                label: "ready".into(),
+                kind: "issue".into(),
+                listing: lane::Listing {
+                    at: now,
+                    issues: queue.listing(&issues, hand.store)?.open,
+                },
+            }],
+            ..Default::default()
+        };
+        let held = |hand: &mut Hand<'_>| -> anyhow::Result<BTreeMap<String, String>> {
+            let listing = queue.listing(&issues, hand.store)?;
+            hand.reconcile(queue, &issues, listing)?;
+            Ok(crate::status::queue(hand.store, now, &seen)?
+                .held_back
+                .into_iter()
+                .map(|line| (line.key, line.why))
+                .collect())
+        };
+
+        std::fs::write(dir.path().join("hold"), "main fails the gate")?;
+        assert_eq!(
+            held(&mut hand)?,
+            BTreeMap::from([
+                ("github:o/r#2".into(), "main fails the gate".into()),
+                ("github:o/r#3".into(), "#2 (open)".into()),
+            ]),
+            "the factory's hold shows beside the blocker's"
+        );
+
+        std::fs::remove_file(dir.path().join("hold"))?;
+        assert!(held(&mut hand)?.is_empty(), "the hook let go");
+        assert!(issue_waits(dir.path())?.is_empty());
+        let unit = hand
+            .tracker()
+            .list(None)?
+            .into_iter()
+            .find(|unit| unit.key.as_deref() == Some("github:o/r#2"))
+            .unwrap();
+
+        std::fs::write(dir.path().join("hold"), "main fails the gate")?;
+        held(&mut hand)?;
+        assert_eq!(
+            issue_waits(dir.path())?,
+            [
+                "o/r#2 waits on main fails the gate",
+                "o/r#3 waits on #2 (open)"
+            ],
+            "a queued unit's issue is held too"
+        );
+        assert!(
+            hand.tracker().needs(unit.id, now)?.is_empty(),
+            "a factory's hold ends with the hook's answer, so it is never a need"
+        );
+
+        hand.tracker()
+            .take_unit(unit.id, "owner", crate::SignedDuration::from_mins(5), now)?
+            .map_err(|not| anyhow::anyhow!("{not:?}"))?;
+        held(&mut hand)?;
+        assert!(
+            issue_waits(dir.path())?.is_empty(),
+            "an issue the owner took waits on nothing"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn an_issue_unit_imported_under_a_store_name_is_named_by_its_key_unless_it_was_claimed()
     -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -296,6 +441,7 @@ mod tests {
             state_dir: dir.path(),
             clock: &|| now,
             root: None,
+            gh: Gh::default(),
             out: crate::output::Output { json: false },
         };
         let queue = IssueQueue {
@@ -303,6 +449,7 @@ mod tests {
             label: "ready",
             kind: "issue",
             prerequisites: None,
+            holds: None,
         };
         let labels = [String::from("ready")];
         let mut legacy = |number: u64| -> anyhow::Result<UnitId> {
@@ -348,6 +495,7 @@ mod tests {
                     (3, BTreeSet::new()),
                 ]),
                 holds: BTreeMap::new(),
+                factory_holds: BTreeMap::new(),
             },
         )?;
         assert_eq!(

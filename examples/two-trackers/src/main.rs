@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use two_trackers::{
-    GH_VAR, GITHUB_LABEL, GRIND_KIND, ISSUE_KIND, ISSUES_LANE, LANE_SEARCH, QUEUE_LANE, REPO_VAR,
-    WORK_VAR,
+    GH_VAR, GITHUB_LABEL, GRIND_KIND, ISSUE_KIND, ISSUES_LANE, LANE_SEARCH, POLL_MS_VAR,
+    QUEUE_LANE, REPO_VAR, WORK_VAR,
 };
 use wf::{
     Cx, Factory, Gh, IssueRef, Issues, LabelFilter, Outcome, Outside, Ran, Run, SignedDuration,
@@ -15,13 +15,17 @@ fn main() -> ExitCode {
     let mut factory = Factory::new("two-trackers")
         .built_from("examples/two-trackers/Cargo.toml", env!("CARGO_BIN_NAME"))
         .gh(gh())
+        .needs_github_sign_in()
         .lane(QUEUE_LANE, |take| {
             take.queued(&LabelFilter::not([GITHUB_LABEL]))
         })
         .lane(ISSUES_LANE, move |take| take_an_issue(take, &repo))
         .program(GRIND_KIND, grind)
         .program(ISSUE_KIND, work_the_issue);
-    for var in [REPO_VAR, GH_VAR, WORK_VAR] {
+    if let Ok(Ok(ms)) = std::env::var(POLL_MS_VAR).map(|ms| ms.parse()) {
+        factory = factory.looks_at_jobs_every(SignedDuration::from_millis(ms));
+    }
+    for var in [REPO_VAR, GH_VAR, WORK_VAR, POLL_MS_VAR] {
         if let Ok(value) = std::env::var(var) {
             factory = factory.env(var, &value);
         }

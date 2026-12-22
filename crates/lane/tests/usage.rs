@@ -2,17 +2,20 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
-use lane::{Clock, Cx, Mode, Outcome, Programs, RateLimits, Said, Stop, Window};
-use machines::unit::State;
-use support::{Harness, SessionPlan, ask, captured, exited, outcome_of};
-use tracker::{Tracker, Unit, UnitId};
-
-fn usage_path(harness: &Harness) -> PathBuf {
-    harness.dir.path().join("machine-state").join("usage.json")
-}
+use lane::{
+    Clock, Cx, Mode, Outcome, Programs, RateLimits, ReviewAsk, Reviewed, Said, Stop, Submitted,
+    Verdict, Window,
+};
+use machines::unit::{Event, State};
+use os::Observed;
+use support::{
+    Harness, LIMIT_TEXT_ONLY, SessionPlan, ask, captured, check, claimed_at, ended_by_the_limit,
+    exited, outcome_of, outcome_of_land, prompt_of, starts_of, times_of, usage_path,
+};
+use tracker::{On, Tracker, Unit, UnitId};
 
 fn five_hour(used_percent: u32, resets_at: Timestamp) -> RateLimits {
     RateLimits {
@@ -36,15 +39,64 @@ fn add(harness: &Harness, title: &str) -> UnitId {
         .unwrap()
 }
 
-fn claimed_at(harness: &Harness, unit: UnitId) -> Vec<Timestamp> {
-    harness
+fn assert_just_after_reset(what: &str, at: Timestamp, reset: Timestamp) {
+    assert!(
+        at >= reset && at < reset + SignedDuration::from_mins(2),
+        "{what} at {at}, the window resets at {reset}"
+    );
+}
+
+struct PauseSpan {
+    began: Timestamp,
+    reset: Timestamp,
+    resumed: Timestamp,
+}
+
+fn assert_one_pause(harness: &Harness, holder: &str, span: &PauseSpan) {
+    let pauses: Vec<(String, i64, i64, Option<i64>)> = harness
         .sql()
-        .prepare("SELECT at FROM transition WHERE machine = 'unit' AND subject = ?1 AND event = 'claim' ORDER BY id")
+        .prepare(
+            "SELECT holder, until, started_at, ended_at FROM lane_wait WHERE waits_on = 'usage'",
+        )
         .unwrap()
-        .query_map([unit.0], |row| row.get::<_, i64>(0))
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
         .unwrap()
-        .map(|at| Timestamp::from_millisecond(at.unwrap()).unwrap())
-        .collect()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(pauses.len(), 1, "one row for the whole pause: {pauses:?}");
+    let (paused, until, started, ended) = &pauses[0];
+    assert_eq!(paused, holder);
+    assert_eq!(*until, span.reset.as_millisecond());
+    let began = span.began.as_millisecond();
+    let latest = (span.began + SignedDuration::from_mins(2)).as_millisecond();
+    assert!(
+        (began..latest).contains(started),
+        "the pause starts when the wait does, at {}: {pauses:?}",
+        span.began
+    );
+    assert!(
+        ended.is_some_and(|ended| {
+            ended >= span.reset.as_millisecond() && ended <= span.resumed.as_millisecond()
+        }),
+        "the pause ends between the reset and the work it held up: {pauses:?}"
+    );
+}
+
+fn a_reading_arrives_while_the_suite_runs(harness: &Harness, usage: &Path, reset: Timestamp) {
+    let (path, clock) = (usage.to_path_buf(), harness.clock.clone());
+    harness.check_does("suite", move |_| {
+        let now = clock.now();
+        lane::take_reading(&path, &five_hour(95, reset), now, now).unwrap();
+        vec![
+            Observed::Running {
+                pid: 9,
+                memory_in_use: None,
+            },
+            exited(0),
+        ]
+    });
 }
 
 fn work(
@@ -102,41 +154,20 @@ fn limit_hit_output(resets_at: Timestamp) -> String {
     )
 }
 
-const LIMIT_TEXT_ONLY: &str = r#"{"type":"system","subtype":"init","session_id":"s"}
-{"type":"result","subtype":"success","is_error":true,"duration_ms":380,"num_turns":1,"result":"You've hit your limit · resets 3pm","session_id":"s"}
-"#;
-
-fn ended_by_the_limit(writes: &str, output: &str) -> SessionPlan {
-    SessionPlan {
-        writes: vec![(String::from("draft.txt"), writes.to_owned())],
-        output: Some(output.to_owned()),
-        ..SessionPlan::ends(vec![exited(1)])
-    }
-}
-
 #[test]
 fn a_reading_under_the_share_left_pauses_the_claim_until_the_reset() {
     let harness = Harness::new();
     let usage = usage_path(&harness);
+    let began = harness.clock.now();
     let reset = reset_of(&harness);
-    lane::take_reading(
-        &usage,
-        &five_hour(93, reset),
-        harness.clock.now(),
-        harness.clock.now(),
-    )
-    .unwrap();
+    lane::take_reading(&usage, &five_hour(93, reset), began, began).unwrap();
     let unit = add(&harness, "greet");
     harness.plan(SessionPlan::done("hello, world"));
     let (settled, logs) = captured(|| work(&harness, Some(&usage), 3, session_only));
     assert_eq!(settled.len(), 1);
     let claimed = claimed_at(&harness, unit);
     assert_eq!(claimed.len(), 1);
-    assert!(
-        claimed[0] >= reset && claimed[0] < reset + SignedDuration::from_mins(2),
-        "claimed at {}, the window resets at {reset}",
-        claimed[0]
-    );
+    assert_just_after_reset("claimed", claimed[0], reset);
     let paused = logs.named("lane.paused_for_usage");
     assert_eq!(
         paused.len(),
@@ -145,29 +176,87 @@ fn a_reading_under_the_share_left_pauses_the_claim_until_the_reset() {
     );
     assert_eq!(paused[0]["until"], reset.to_string());
     assert_eq!(logs.named("lane.resumed_after_usage").len(), 1);
-    let pauses: Vec<(String, i64, i64, Option<i64>)> = harness
-        .store()
-        .sql()
-        .unwrap()
-        .prepare(
-            "SELECT holder, until, started_at, ended_at FROM lane_wait WHERE waits_on = 'usage'",
-        )
-        .unwrap()
-        .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(pauses.len(), 1, "one row for the whole pause: {pauses:?}");
-    assert_eq!(pauses[0].0, "lane");
-    assert_eq!(pauses[0].1, reset.as_millisecond());
-    assert!(
-        pauses[0].3.is_some_and(
-            |ended| ended >= reset.as_millisecond() && ended <= claimed[0].as_millisecond()
-        ),
-        "the pause ends when the lane claims again: {pauses:?}"
+    let span = PauseSpan {
+        began,
+        reset,
+        resumed: claimed[0],
+    };
+    assert_one_pause(&harness, "lane", &span);
+}
+
+fn check_review_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let candidate = match outcome_of(cx.session(&workspace, &ask(&unit.body))?) {
+        Ok(outcome) => return Ok(outcome),
+        Err(Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    let checked = match cx.check(&workspace, &candidate, &[check("suite", "suite")])? {
+        Verdict::Pass(checked) => checked,
+        other => unreachable!("{other:?}"),
+    };
+    let review = ReviewAsk {
+        prompt: String::from("Review the greeting change against its unit."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    };
+    match cx.review(&workspace, &candidate, &review)? {
+        Reviewed::Pass { .. } => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
+        other => unreachable!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_pause_before_a_units_review_keeps_its_claim_its_candidate_and_its_gate_pass() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let reset = reset_of(&harness);
+    a_reading_arrives_while_the_suite_runs(&harness, &usage, reset);
+    let unit = add(&harness, "greet");
+    for _attempt_even_one_too_many in 0..2 {
+        harness.plan(SessionPlan::done("hello, world"));
+        harness.plan_review(SessionPlan::says(Submitted::Pass, "the greeting is right"));
+    }
+    work(&harness, Some(&usage), 3, check_review_and_land);
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!(found.state, State::Done);
+    let suites = starts_of(&harness, "suite");
+    assert_eq!(
+        (claimed_at(&harness, unit).len(), suites.len()),
+        (1, 1),
+        "the claims of the unit and the starts of its check"
     );
+    assert_eq!(found.attempt, 1);
+    let sessions = starts_of(&harness, "claude");
+    assert_eq!(sessions.len(), 2, "a session and its review: {sessions:?}");
+    assert!(sessions[0].launched_at < reset && suites[0].launched_at < reset);
+    let review = &sessions[1];
+    assert_just_after_reset("reviewed", review.launched_at, reset);
+    let made: String = harness
+        .sql()
+        .query_row(
+            "SELECT json_extract(result, '$.commit') FROM effect WHERE unit = ?1 AND kind = 'session'",
+            [unit.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let prompt = prompt_of(review);
+    assert!(prompt.contains(&format!("Commit {made}")), "{prompt}");
+    let suite_ended: i64 = harness
+        .sql()
+        .query_row(
+            "SELECT ended_at FROM effect WHERE unit = ?1 AND kind = 'check'",
+            [unit.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let span = PauseSpan {
+        began: Timestamp::from_millisecond(suite_ended).unwrap(),
+        reset,
+        resumed: review.launched_at,
+    };
+    assert_one_pause(&harness, "lane", &span);
 }
 
 #[test]
@@ -260,6 +349,106 @@ fn a_session_the_limit_ended_is_lost_with_its_work_on_the_branch_and_does_not_co
     );
 }
 
+fn session_then_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let candidate = match outcome_of(cx.session(&workspace, &ask(&unit.body))?) {
+        Ok(outcome) => return Ok(outcome),
+        Err(Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    let review = ReviewAsk {
+        prompt: String::from("Review the greeting change against its unit."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    };
+    Ok(match cx.review(&workspace, &candidate, &review)? {
+        Reviewed::Pass { report } => Outcome::Finished { note: report },
+        Reviewed::Fix { findings } => Outcome::Cant { why: findings },
+        Reviewed::NoVerdict { why } => Outcome::Cant { why },
+    })
+}
+
+fn result_of(harness: &Harness, unit: UnitId, attempt: u32, kind: &str) -> serde_json::Value {
+    let result: String = harness
+        .sql()
+        .query_row(
+            "SELECT result FROM effect WHERE unit = ?1 AND attempt = ?2 AND kind = ?3",
+            rusqlite::params![unit.0, attempt, kind],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&result).unwrap()
+}
+
+#[test]
+fn a_reviewer_the_limit_ended_costs_no_attempt_and_the_next_one_starts_from_its_candidate() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let reset = reset_of(&harness);
+    let unit = add(&harness, "greet");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan {
+        output: Some(limit_hit_output(reset)),
+        ..SessionPlan::ends(vec![exited(1)])
+    });
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.usage_file = Some(usage.clone());
+    setup.settings.max_attempts = 1;
+    let settled = lane::work(
+        &mut setup,
+        &Programs::new().with("unit", session_then_review),
+        Mode::Once,
+    )
+    .unwrap();
+    drop(store);
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::CalledOff { why }) if why.starts_with(lane::USAGE_LIMIT_ENDED)),
+        "{:?}",
+        settled[0].ended
+    );
+    let reviewed: Reviewed =
+        serde_json::from_value(result_of(&harness, unit, 1, "review")).unwrap();
+    let Reviewed::NoVerdict { why } = reviewed else {
+        panic!("{reviewed:?}");
+    };
+    assert!(
+        why.starts_with(lane::USAGE_LIMIT_ENDED) && why.contains("You've hit your limit"),
+        "{why}"
+    );
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!((found.state, found.attempt), (State::Queued, 1));
+    assert_eq!(
+        tracker::counted_attempts(harness.store().sql().unwrap(), unit, 1).unwrap(),
+        0
+    );
+    let said = result_of(&harness, unit, 1, "session");
+    let candidate = said["commit"].as_str().unwrap();
+    assert_eq!(
+        support::git(&harness.root, &["rev-parse", &harness.branch(1)]),
+        candidate,
+        "the reviewed commit is on the unit's branch"
+    );
+    harness.plan(SessionPlan::says(lane::Submitted::Done, "already right"));
+    harness.plan(SessionPlan::says(lane::Submitted::Pass, "right"));
+    work(&harness, Some(&usage), 1, session_then_review);
+    assert_eq!(
+        result_of(&harness, unit, 2, "workspace")["head"],
+        candidate,
+        "the next attempt's work tree starts from the reviewed commit"
+    );
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!((found.state, found.attempt), (State::Done, 2));
+    let claimed = claimed_at(&harness, unit);
+    assert_eq!(claimed.len(), 2, "{claimed:?}");
+    assert!(
+        claimed[1] >= reset && claimed[1] < reset + SignedDuration::from_mins(2),
+        "claimed again at {}, the window resets at {reset}",
+        claimed[1]
+    );
+}
+
 #[test]
 fn three_sessions_the_limit_ended_within_a_second_do_not_make_a_unit_stuck() {
     let harness = Harness::new();
@@ -277,6 +466,162 @@ fn three_sessions_the_limit_ended_within_a_second_do_not_make_a_unit_stuck() {
         tracker::counted_attempts(store.sql().unwrap(), unit, 4).unwrap(),
         1
     );
+}
+
+fn work_up_to(harness: &Harness, ceiling: u32, program: lane::Program) -> Vec<lane::Settled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.max_sessions = Some(ceiling);
+    lane::work(
+        &mut setup,
+        &Programs::new().with("unit", program),
+        Mode::UntilEmpty,
+    )
+    .unwrap()
+}
+
+fn why_stuck(harness: &Harness, unit: UnitId) -> String {
+    let stuck = tracker::stuck_units(harness.store().sql().unwrap()).unwrap();
+    stuck
+        .into_iter()
+        .find(|stuck| stuck.unit == unit)
+        .unwrap()
+        .why
+}
+
+fn plan_limit_endings(harness: &Harness, sessions: u32) {
+    for n in 0..sessions {
+        harness.plan(ended_by_the_limit(&format!("draft {n}"), LIMIT_TEXT_ONLY));
+    }
+}
+
+fn session_and_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let Said::Done { candidate, .. } = cx.session(&workspace, &ask(&unit.body))? else {
+        unreachable!("the session is planned to end done")
+    };
+    let review = lane::ReviewAsk {
+        prompt: String::from("Review it."),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+    };
+    match cx.review(&workspace, &candidate, &review)? {
+        lane::Reviewed::Pass { report } => Ok(Outcome::Finished { note: report }),
+        other => unreachable!("{other:?}"),
+    }
+}
+
+#[test]
+fn sessions_the_limit_keeps_ending_make_a_unit_stuck_at_the_ceiling_and_a_requeue_allows_as_many_again()
+ {
+    let harness = Harness::new();
+    let unit = add(&harness, "draft");
+    for (round, attempt) in [(1, 5), (2, 10)] {
+        plan_limit_endings(&harness, 4);
+        let settled = work_up_to(&harness, 4, session_only);
+        assert_eq!(settled.len(), 5, "round {round}: {settled:?}");
+        assert_eq!(settled[4].outcome_name(), "sessions_used_up");
+        assert_eq!(harness.os.starts().len(), 4 * round, "round {round}");
+        let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+        assert_eq!((found.state, found.attempt), (State::Stuck, attempt));
+        assert_eq!(
+            why_stuck(&harness, unit),
+            "the unit has used 4 sessions and reviews since it was added or last requeued, and its factory allows 4: split the issue into smaller ones, or requeue the unit to allow 4 more"
+        );
+        Tracker::new(&mut harness.store())
+            .requeue(unit, "try again", harness.clock.now())
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_review_counts_and_an_attempt_at_the_ceiling_replays_what_its_journal_holds() {
+    let harness = Harness::new();
+    let claim = harness.claim("greet");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::says(lane::Submitted::Pass, "reads well"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.max_sessions = Some(2);
+    for _ in 0..2 {
+        let mut cx = Cx::new(&mut setup, &claim);
+        assert_eq!(
+            session_and_review(&mut cx, &claim.unit).unwrap(),
+            Outcome::Finished {
+                note: String::from("reads well")
+            }
+        );
+        assert_eq!(harness.os.starts().len(), 2);
+    }
+    let mut cx = Cx::new(&mut setup, &claim);
+    session_and_review(&mut cx, &claim.unit).unwrap();
+    let workspace = cx.workspace().unwrap();
+    assert!(matches!(
+        cx.session(&workspace, &ask("once more")),
+        Err(Stop::SessionsUsedUp(lane::SessionsUsedUp {
+            started: 2,
+            ceiling: 2
+        }))
+    ));
+    assert_eq!(harness.os.starts().len(), 2);
+}
+
+fn finishes_whatever_its_session_says(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    for _ in 0..2 {
+        let _ = cx.session(&workspace, &ask(&unit.body));
+    }
+    Ok(Outcome::Finished {
+        note: String::from("no matter"),
+    })
+}
+
+#[test]
+fn a_program_that_ignores_the_ceiling_still_leaves_its_unit_stuck() {
+    let harness = Harness::new();
+    let unit = add(&harness, "greet");
+    harness.plan(SessionPlan::done("hello, world"));
+    work_up_to(&harness, 1, finishes_whatever_its_session_says);
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!(found.state, State::Stuck);
+}
+
+#[test]
+fn a_landing_at_the_ceiling_makes_its_unit_stuck_rather_than_put_back_again() {
+    let harness = Harness::new();
+    let unit = handed_off(&harness);
+    plan_limit_endings(&harness, 1);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    setup.settings.max_sessions = Some(2);
+    let mut land_once = || {
+        lane::land_queue(
+            &mut setup,
+            |desk, entries| {
+                entries
+                    .iter()
+                    .map(|entry| {
+                        desk.land(entry, |cx| {
+                            looks_then_refuses(cx)?;
+                            looks_then_refuses(cx).map(Err)
+                        })
+                    })
+                    .collect()
+            },
+            &lane::LanderOf::Branch,
+            Mode::Once,
+        )
+        .unwrap()
+    };
+    let settled = land_once();
+    assert_eq!(settled[0].outcome_name(), "sessions_used_up", "{settled:?}");
+    drop(store);
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!(found.state, State::Stuck);
+    let why = why_stuck(&harness, unit);
+    assert!(why.contains("requeue the unit to allow 2 more"), "{why}");
 }
 
 #[test]
@@ -360,10 +705,249 @@ fn a_paused_lane_with_nothing_queued_comes_back_at_once_so_its_caller_runs_the_r
     );
 }
 
+const MERGED: &str = "merged";
+const WAITS: &str = "waits, then finishes";
+const WAITS_THEN_ASKS: &str = "waits, then runs a session";
+const WAITS_THEN_CHECKS_AND_ASKS: &str = "waits, then runs a command and a session";
+
+fn always_merged(_: &str) -> Result<Option<String>, String> {
+    Ok(Some(String::from("merged as abc")))
+}
+
+fn waits_by_title(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let waits = [WAITS, WAITS_THEN_ASKS, WAITS_THEN_CHECKS_AND_ASKS];
+    if waits.contains(&unit.title.as_str()) {
+        cx.wait_on(lane::Wait::on([On::Probe {
+            name: String::from(MERGED),
+            arg: String::from("1"),
+        }]))?;
+    }
+    if unit.title == WAITS_THEN_CHECKS_AND_ASKS {
+        let workspace = cx.workspace()?;
+        cx.run(
+            &workspace,
+            lane::Run {
+                name: String::from("suite"),
+                command: vec![String::from("suite")],
+                time_limit: SignedDuration::from_mins(5),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+            },
+        )?;
+    }
+    if unit.title == WAITS {
+        return Ok(Outcome::Finished {
+            note: String::from("merged"),
+        });
+    }
+    session_only(cx, unit)
+}
+
+struct PausedWhileAUnitWaited {
+    harness: Harness,
+    waited: UnitId,
+    queued: UnitId,
+    reset: Timestamp,
+}
+
+fn paused_while_a_unit_waited(title: &str) -> PausedWhileAUnitWaited {
+    let harness = Harness::new();
+    let waited = add(&harness, title);
+    let settled = work_with_the_probe(&harness, Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    let queued = add(&harness, "queued");
+    let (now, reset) = (harness.clock.now(), reset_of(&harness));
+    lane::take_reading(&usage_path(&harness), &five_hour(95, reset), now, now).unwrap();
+    PausedWhileAUnitWaited {
+        harness,
+        waited,
+        queued,
+        reset,
+    }
+}
+
+fn work_with_the_probe(harness: &Harness, mode: Mode) -> Vec<lane::Settled> {
+    let probes = [tracker::Probe::new(
+        MERGED,
+        SignedDuration::from_mins(1),
+        always_merged,
+    )];
+    let clock = harness.clock.clone();
+    let run_probes =
+        |store: &mut store::Store| support::ask_probes(store, &probes, &|| clock.now());
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.usage_file = Some(usage_path(harness));
+    setup.settings.probes = vec![String::from(MERGED)];
+    setup.between_polls = Some(&run_probes);
+    let programs = Programs::new().with("unit", waits_by_title);
+    if mode == Mode::Once {
+        return lane::work(&mut setup, &programs, mode).unwrap();
+    }
+    let mut settled = Vec::new();
+    for _ in 0..1000 {
+        settled.extend(lane::work(&mut setup, &programs, mode).unwrap());
+        if lane::nothing_on_its_way(setup.store, setup.clock.now()).unwrap() {
+            return settled;
+        }
+    }
+    panic!("the queue never emptied: {settled:?}");
+}
+
+fn done_at(harness: &Harness, unit: UnitId) -> Timestamp {
+    let (found, transitions) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!((found.state, found.attempt), (State::Done, 1));
+    transitions.last().unwrap().at
+}
+
+fn sessions_launched_at(harness: &Harness, unit: UnitId) -> Vec<Timestamp> {
+    harness
+        .sql()
+        .prepare(
+            "SELECT job.launched_at FROM effect JOIN job
+             ON job.tag = 't' || effect.unit || '.a' || effect.attempt || '.s' || effect.seq
+             WHERE effect.unit = ?1 AND effect.kind = 'session' ORDER BY job.id",
+        )
+        .unwrap()
+        .query_map([unit.0], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .map(|at| Timestamp::from_millisecond(at.unwrap()).unwrap())
+        .collect()
+}
+
+fn the_one_pause(harness: &Harness) -> (Timestamp, Timestamp) {
+    let pauses: Vec<(i64, i64)> = harness
+        .sql()
+        .prepare("SELECT started_at, ended_at FROM lane_wait WHERE waits_on = 'usage'")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(pauses.len(), 1, "one row for the whole pause: {pauses:?}");
+    let told = tracker::news(
+        &harness.sql(),
+        tracker::Cursor::START,
+        harness.clock.now() + SignedDuration::from_mins(1),
+        lane::USAGE_LIMIT_ENDED,
+    )
+    .unwrap();
+    assert_eq!(
+        told.items
+            .iter()
+            .filter(|item| item.kind == tracker::NewsKind::UsagePause)
+            .count(),
+        1,
+        "one news item for the whole pause: {:?}",
+        told.items
+    );
+    (
+        Timestamp::from_millisecond(pauses[0].0).unwrap(),
+        Timestamp::from_millisecond(pauses[0].1).unwrap(),
+    )
+}
+
+#[test]
+fn a_paused_lane_finishes_a_unit_whose_wait_ended_and_claims_nothing_until_the_reset() {
+    let PausedWhileAUnitWaited {
+        harness,
+        waited,
+        queued,
+        reset,
+    } = paused_while_a_unit_waited(WAITS);
+    let paused_at = harness.clock.now();
+    harness.plan(SessionPlan::done("hello, world"));
+    work_with_the_probe(&harness, Mode::UntilEmpty);
+    let finished = done_at(&harness, waited);
+    assert!(
+        finished < paused_at + SignedDuration::from_mins(5),
+        "finished at {finished}, the window resets at {reset}"
+    );
+    let claimed = claimed_at(&harness, queued);
+    assert_eq!(claimed.len(), 1, "{claimed:?}");
+    assert!(
+        claimed[0] >= reset,
+        "the queued unit was claimed at {}, before the window reset at {reset}",
+        claimed[0]
+    );
+    let (started, ended) = the_one_pause(&harness);
+    assert!(
+        started < finished && ended >= reset,
+        "the pause ran from {started} to {ended}, over the unit finished at {finished}"
+    );
+}
+
+#[test]
+fn a_unit_resumed_in_a_pause_starts_its_session_only_after_the_reset_on_the_same_attempt() {
+    let PausedWhileAUnitWaited {
+        harness,
+        waited,
+        queued,
+        reset,
+    } = paused_while_a_unit_waited(WAITS_THEN_ASKS);
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::done("hello, world"));
+    let (_, logs) = captured(|| work_with_the_probe(&harness, Mode::UntilEmpty));
+    done_at(&harness, waited);
+    let launched = sessions_launched_at(&harness, waited);
+    assert_eq!(launched.len(), 1, "{launched:?}");
+    assert!(
+        launched[0] >= reset,
+        "launched at {}, the window resets at {reset}",
+        launched[0]
+    );
+    assert!(claimed_at(&harness, queued)[0] >= reset);
+    assert_eq!(logs.named("lane.paused_for_usage").len(), 1);
+    the_one_pause(&harness);
+}
+
+#[test]
+fn a_pause_that_ends_while_a_resumed_unit_works_is_over_before_its_next_session_starts() {
+    let PausedWhileAUnitWaited {
+        harness,
+        waited,
+        reset,
+        ..
+    } = paused_while_a_unit_waited(WAITS_THEN_CHECKS_AND_ASKS);
+    let (path, clock) = (usage_path(&harness), harness.clock.clone());
+    harness.check_does("suite", move |_| {
+        lane::take_reading(&path, &five_hour(30, reset), clock.now(), clock.now()).unwrap();
+        vec![exited(0)]
+    });
+    harness.plan(SessionPlan {
+        then: vec![
+            os::Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            exited(0),
+        ],
+        ..SessionPlan::done("hello, world")
+    });
+    harness.plan(SessionPlan::done("hello, world"));
+    work_with_the_probe(&harness, Mode::UntilEmpty);
+    let finished = done_at(&harness, waited);
+    let launched = sessions_launched_at(&harness, waited);
+    let (_, ended) = the_one_pause(&harness);
+    assert!(
+        launched[0] < finished && ended <= launched[0],
+        "the pause ended at {ended}, the session ran from {} to {finished}",
+        launched[0]
+    );
+}
+
 fn handed_off(harness: &Harness) -> UnitId {
     harness.check_ends("suite", vec![exited(0)]);
+    handed_off_after(harness, SessionPlan::done("hello, world"))
+}
+
+fn handed_off_after(harness: &Harness, plan: SessionPlan) -> UnitId {
     let unit = add(harness, "greet");
-    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(plan);
     let mut store = harness.store();
     let settled = lane::work(
         &mut harness.setup(&mut store, &harness.worker),
@@ -392,11 +976,20 @@ fn looking_lander(desk: &mut lane::Desk<'_, '_>, entries: &[lane::Entry]) -> Vec
 }
 
 fn land(harness: &Harness, usage: &Path, mode: Mode) -> Vec<lane::LanderSettled> {
+    land_by(looking_lander, harness, usage, mode)
+}
+
+fn land_by(
+    lander: lane::Lander,
+    harness: &Harness,
+    usage: &Path,
+    mode: Mode,
+) -> Vec<lane::LanderSettled> {
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
     setup.settings.usage_file = Some(usage.to_path_buf());
-    lane::land_queue(&mut setup, looking_lander, &lane::LanderOf::Branch, mode).unwrap()
+    lane::land_queue(&mut setup, lander, &lane::LanderOf::Branch, mode).unwrap()
 }
 
 fn assert_put_back_with_nothing_counted(
@@ -495,6 +1088,45 @@ fn a_lander_under_the_share_left_takes_nothing_until_the_reset() {
             .state,
         State::ReadyToLand
     );
+}
+
+#[test]
+fn a_lander_paused_while_it_lands_finishes_that_landing_and_takes_the_next_after_the_reset() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let first = handed_off_after(&harness, support::fixes_and_writes("a.txt"));
+    let second = handed_off_after(&harness, support::fixes_and_writes("b.txt"));
+    let reset = reset_of(&harness);
+    a_reading_arrives_while_the_suite_runs(&harness, &usage, reset);
+    let mut settled = Vec::new();
+    for _ in 0..1000 {
+        settled.extend(land_by(lane::serial, &harness, &usage, Mode::UntilEmpty));
+        if lane::nothing_to_land(&harness.store()).unwrap() {
+            break;
+        }
+    }
+    let ended: Vec<_> = settled
+        .iter()
+        .map(|settled| (settled.unit, settled.outcome_name()))
+        .collect();
+    assert_eq!(ended, [(first, "landed"), (second, "landed")]);
+    for unit in [first, second] {
+        assert_eq!(times_of(&harness, unit, Event::Take).len(), 1);
+        assert_eq!(claimed_at(&harness, unit).len(), 1);
+    }
+    let landed = times_of(&harness, first, Event::Land)[0];
+    assert!(
+        landed < reset,
+        "the landing it had taken ended at {landed}, the window resets at {reset}"
+    );
+    let taken = times_of(&harness, second, Event::Take)[0];
+    assert_just_after_reset("taken", taken, reset);
+    let span = PauseSpan {
+        began: landed,
+        reset,
+        resumed: taken,
+    };
+    assert_one_pause(&harness, lane::LANDER_HOLDER, &span);
 }
 
 #[test]

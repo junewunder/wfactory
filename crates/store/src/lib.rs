@@ -16,11 +16,11 @@ use serde_json::Value;
 use uuid::Uuid;
 
 pub use crate::error::{Error, install_wf};
-#[cfg(feature = "stores-before-the-unit-rename")]
-pub use crate::schema::create_before_the_unit_rename;
 pub use crate::schema::{
     BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION,
 };
+#[cfg(feature = "older-stores")]
+pub use crate::schema::{create_as_of, rewrite_as_of};
 
 pub const WFACTORY_REV: &str = env!("WFACTORY_REV");
 
@@ -90,6 +90,12 @@ fn end_the_process(moved: Moved) -> ! {
     std::process::exit(i32::from(MOVED_EXIT))
 }
 
+fn open_read_only(path: &Path) -> Result<Connection, Error> {
+    let mut conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_handler(Some(os::retry_while_busy))?;
+    Ok(conn)
+}
+
 fn version_of(conn: &Connection) -> Result<i64, Error> {
     Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
 }
@@ -142,9 +148,7 @@ impl Store {
     }
 
     pub fn read_a_copy(live: &Path, copy: &Path) -> Result<Store, Error> {
-        let mut source =
-            Connection::open_with_flags(live, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        source.busy_handler(Some(os::retry_while_busy))?;
+        let source = open_read_only(live)?;
         source.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
         drop(source);
         let store = Store::open(copy, Uuid::nil())?;
@@ -191,6 +195,14 @@ impl Store {
         }
     }
 
+    pub fn read_only(&self) -> Result<Connection, Error> {
+        let path = self
+            .sql()?
+            .path()
+            .ok_or_else(|| rusqlite::Error::InvalidPath(self.state_dir.clone()))?;
+        open_read_only(Path::new(path))
+    }
+
     pub fn change(&mut self) -> Result<Change<'_>, Error> {
         let when_moved = self.when_moved;
         let tx = self
@@ -207,17 +219,24 @@ impl Store {
     }
 
     pub fn transitions(&self, machine: &str, subject: i64) -> Result<Vec<Transition>, Error> {
-        self.sql()?
-            .prepare(
-                "SELECT id, machine, subject, at, from_state, event, to_state, actor, note, detail
-                 FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id",
-            )?
-            .query_map(params![machine, subject], TransitionRow::read)?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(TransitionRow::into_transition)
-            .collect()
+        transitions(self.sql()?, machine, subject)
     }
+}
+
+pub fn transitions(
+    conn: &Connection,
+    machine: &str,
+    subject: i64,
+) -> Result<Vec<Transition>, Error> {
+    conn.prepare(
+        "SELECT id, machine, subject, at, from_state, event, to_state, actor, note, detail
+         FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id",
+    )?
+    .query_map(params![machine, subject], TransitionRow::read)?
+    .collect::<Result<Vec<_>, _>>()?
+    .into_iter()
+    .map(TransitionRow::into_transition)
+    .collect()
 }
 
 pub fn told_build(conn: &Connection) -> Result<Option<String>, Error> {

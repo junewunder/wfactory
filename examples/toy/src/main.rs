@@ -54,6 +54,12 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = match std::env::var(toy::POLL_MS_ENV).map(|ms| ms.parse()) {
+        Ok(Ok(ms)) => factory
+            .looks_at_jobs_every(SignedDuration::from_millis(ms))
+            .env(toy::POLL_MS_ENV, &ms.to_string()),
+        _ => factory,
+    };
     let factory = if let Ok(worker) = std::env::var("TOY_FIX_WITH") {
         factory.env("TOY_FIX_WITH", &worker)
     } else {
@@ -549,6 +555,7 @@ fn shared_part(
     }
     let changed = toy::changed_between(&workspace.path, &workspace.base, candidate.commit())
         .map_err(|error| Stop::GatherFailed {
+            cause: Default::default(),
             name: String::from("the files the candidate changed"),
             why: error.to_string(),
         })?;
@@ -760,6 +767,7 @@ fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     })?;
     let listed = start.path.join(unwritten.relative_path());
     let listed = std::fs::read_to_string(&listed).map_err(|error| Stop::GatherFailed {
+        cause: Default::default(),
         name: unwritten.name().to_owned(),
         why: format!("{}: {error}", listed.display()),
     })?;

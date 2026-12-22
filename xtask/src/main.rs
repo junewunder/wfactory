@@ -4,10 +4,14 @@ mod docs_lint;
 mod files;
 mod machine_diagrams;
 mod machine_list;
+mod migration_lint;
 mod program_lint;
+mod test_run;
+#[cfg(test)]
+mod workspace_members;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitCode};
 
 use anyhow::{Context, bail};
 
@@ -15,6 +19,53 @@ const VERBS: &[Verb] = &[
     Verb::new("check", check),
     Verb::new("machines", write_machines),
 ];
+
+const STEPS: &[Step] = &[
+    Step::reads("cargo fmt", check_format),
+    Step::reads("machine files format", machine_list::check_format),
+    Step::reads("machines list", machine_list::check),
+    Step::reads("comment lint", check_comments),
+    Step::reads("branch name lint", check_branch_names),
+    Step::reads("fake program lint", check_programs),
+    Step::reads("store migration lint", check_migrations),
+    Step::reads("docs lint", check_docs),
+    Step::reads("machines diagrams", machine_diagrams::check),
+    Step::reads("wf-t3 bridge test", |root| {
+        check_bridge(root, &mut Command::new("python3"))
+    }),
+    Step::builds("cargo clippy", check_clippy),
+    Step::builds("tests", test_run::run),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Needs {
+    Nothing,
+    Build,
+}
+
+struct Step {
+    name: &'static str,
+    needs: Needs,
+    run: fn(&Path) -> anyhow::Result<()>,
+}
+
+impl Step {
+    const fn reads(name: &'static str, run: fn(&Path) -> anyhow::Result<()>) -> Step {
+        Step {
+            name,
+            needs: Needs::Nothing,
+            run,
+        }
+    }
+
+    const fn builds(name: &'static str, run: fn(&Path) -> anyhow::Result<()>) -> Step {
+        Step {
+            name,
+            needs: Needs::Build,
+            run,
+        }
+    }
+}
 
 struct Verb {
     name: &'static str,
@@ -27,7 +78,44 @@ impl Verb {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+#[derive(Debug)]
+struct CouldNotStart {
+    program: std::ffi::OsString,
+    remedy: &'static str,
+}
+
+impl std::fmt::Display for CouldNotStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cannot run {}: {}", self.program.display(), self.remedy)
+    }
+}
+
+fn start(command: &mut Command, remedy: &'static str) -> anyhow::Result<Child> {
+    command.spawn().with_context(|| CouldNotStart {
+        program: command.get_program().to_owned(),
+        remedy,
+    })
+}
+
+fn error_exit(error: &anyhow::Error) -> ExitCode {
+    if error.is::<CouldNotStart>() {
+        ExitCode::from(75)
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {error:?}");
+            error_exit(&error)
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
     let root = workspace_root()?;
     let asked = std::env::args().nth(1);
     let Some(verb) = VERBS
@@ -61,15 +149,49 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 }
 
 fn check(root: &Path) -> anyhow::Result<()> {
+    run_steps(root, STEPS)?;
+    println!("xtask check: all passed");
+    Ok(())
+}
+
+fn run_steps(root: &Path, steps: &[Step]) -> anyhow::Result<()> {
+    let mut failed = Vec::new();
+    for step in steps {
+        if step.needs == Needs::Build && !failed.is_empty() {
+            break;
+        }
+        println!("xtask check: {}", step.name);
+        if let Err(error) = (step.run)(root) {
+            failed.push((step.name, error));
+        }
+    }
+    reported_together(failed)
+}
+
+fn reported_together(failed: Vec<(&str, anyhow::Error)>) -> anyhow::Result<()> {
+    let every_message = failed
+        .iter()
+        .map(|(step, error)| format!("{step}: {error:#}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if failed.iter().any(|(_, error)| !error.is::<CouldNotStart>()) {
+        bail!(every_message);
+    }
+    match failed.into_iter().next() {
+        Some((_, could_not_start)) => Err(could_not_start.context(every_message)),
+        None => Ok(()),
+    }
+}
+
+fn check_format(root: &Path) -> anyhow::Result<()> {
     run_cargo(
         root,
         &["fmt", "--all", "--check"],
         "cargo fmt found unformatted code: run cargo fmt --all",
-    )?;
-    println!("xtask check: machine files format");
-    machine_list::check_format(root)?;
-    println!("xtask check: machines list");
-    machine_list::check(root)?;
+    )
+}
+
+fn check_clippy(root: &Path) -> anyhow::Result<()> {
     run_cargo(
         root,
         &[
@@ -81,27 +203,19 @@ fn check(root: &Path) -> anyhow::Result<()> {
             "warnings",
         ],
         "cargo clippy found warnings",
-    )?;
-    run_cargo(root, &["test", "--workspace"], "cargo test failed")?;
-    check_comments(root)?;
-    check_branch_names(root)?;
-    check_programs(root)?;
-    check_docs(root)?;
-    check_bridge(root)?;
-    println!("xtask check: machines diagrams");
-    machine_diagrams::check(root)?;
-    println!("xtask check: all passed");
-    Ok(())
+    )
+}
+
+const CARGO_REMEDY: &str = "install cargo or set CARGO to its executable";
+
+fn cargo(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command.args(args).current_dir(root);
+    command
 }
 
 fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
-    println!("xtask check: cargo {}", args.join(" "));
-    let status = Command::new(cargo)
-        .args(args)
-        .current_dir(root)
-        .status()
-        .with_context(|| format!("cannot run cargo {}", args.join(" ")))?;
+    let status = start(&mut cargo(root, args), CARGO_REMEDY)?.wait()?;
     if !status.success() {
         bail!("{failure}");
     }
@@ -109,7 +223,6 @@ fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
 }
 
 fn check_comments(root: &Path) -> anyhow::Result<()> {
-    println!("xtask check: comment lint");
     let files = files::with_extension(root, "rs")?;
     let found = comment_lint::scan(root, &files)?;
     if found.is_empty() {
@@ -122,7 +235,6 @@ fn check_comments(root: &Path) -> anyhow::Result<()> {
 }
 
 fn check_branch_names(root: &Path) -> anyhow::Result<()> {
-    println!("xtask check: branch name lint");
     let files = files::with_extension(root, "rs")?;
     let found = branch_lint::scan(root, &files)?;
     if found.is_empty() {
@@ -135,7 +247,6 @@ fn check_branch_names(root: &Path) -> anyhow::Result<()> {
 }
 
 fn check_programs(root: &Path) -> anyhow::Result<()> {
-    println!("xtask check: fake program lint");
     let files = files::with_extension(root, "rs")?;
     let found = program_lint::scan(root, &files)?;
     if found.is_empty() {
@@ -147,13 +258,31 @@ fn check_programs(root: &Path) -> anyhow::Result<()> {
     bail!(program_lint::MESSAGE)
 }
 
-fn check_bridge(root: &Path) -> anyhow::Result<()> {
-    println!("xtask check: wf-t3 bridge test");
-    let status = Command::new("python3")
-        .arg("tools/wf-t3/test_bridge.py")
-        .current_dir(root)
-        .status()
-        .context("cannot run python3 tools/wf-t3/test_bridge.py: install python3")?;
+fn check_migrations(root: &Path) -> anyhow::Result<()> {
+    let found = migration_lint::scan(root)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for problem in &found {
+        eprintln!(
+            "{}:{}: {}",
+            migration_lint::LISTED_IN,
+            problem.line,
+            problem.why
+        );
+    }
+    bail!(
+        "{} problem(s) in the store's list of migrations",
+        found.len()
+    )
+}
+
+fn check_bridge(root: &Path, python: &mut Command) -> anyhow::Result<()> {
+    let status = start(
+        python.arg("tools/wf-t3/test_bridge.py").current_dir(root),
+        "install python3",
+    )?
+    .wait()?;
     if !status.success() {
         bail!(
             "tools/wf-t3/test_bridge.py failed: run python3 tools/wf-t3/test_bridge.py to see the failing assertion"
@@ -163,7 +292,6 @@ fn check_bridge(root: &Path) -> anyhow::Result<()> {
 }
 
 fn check_docs(root: &Path) -> anyhow::Result<()> {
-    println!("xtask check: docs lint");
     let files = files::with_extension(root, "md")?;
     let disallowed = docs_lint::disallowed(root, &files);
     for path in &disallowed {
@@ -187,4 +315,174 @@ fn check_docs(root: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     bail!("{}", too_long.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LEFT_BY_A_BUILD: &str = "built";
+
+    fn fails_a_lint(_: &Path) -> anyhow::Result<()> {
+        bail!("line 3 is too long")
+    }
+
+    fn fails_another_lint(_: &Path) -> anyhow::Result<()> {
+        bail!("line 7 holds a comment")
+    }
+
+    fn cannot_start(_: &Path) -> anyhow::Result<()> {
+        start(
+            &mut Command::new("/missing/interpreter"),
+            "install the interpreter",
+        )
+        .map(drop)
+    }
+
+    fn passes(_: &Path) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn leaves_a_build(root: &Path) -> anyhow::Result<()> {
+        std::fs::write(root.join(LEFT_BY_A_BUILD), "")?;
+        Ok(())
+    }
+
+    fn fails_to_build(_: &Path) -> anyhow::Result<()> {
+        bail!("the build is broken")
+    }
+
+    fn ran(steps: &[Step]) -> (Option<anyhow::Error>, bool) {
+        let root = tempfile::tempdir().unwrap();
+        let error = run_steps(root.path(), steps).err();
+        (error, root.path().join(LEFT_BY_A_BUILD).exists())
+    }
+
+    #[test]
+    fn no_step_that_only_reads_waits_for_a_build() {
+        let first_build = STEPS
+            .iter()
+            .position(|step| step.needs == Needs::Build)
+            .unwrap();
+        let late: Vec<&str> = STEPS[first_build..]
+            .iter()
+            .filter(|step| step.needs == Needs::Nothing)
+            .map(|step| step.name)
+            .collect();
+        assert!(
+            late.is_empty(),
+            "{late:?} need no build, so a tree they refuse must hear it before one: move them above {:?} in STEPS",
+            STEPS[first_build].name
+        );
+    }
+
+    #[test]
+    fn every_failed_lint_is_reported_at_once_and_no_build_starts() {
+        let (error, built) = ran(&[
+            Step::reads("docs lint", fails_a_lint),
+            Step::reads("machines list", passes),
+            Step::reads("comment lint", fails_another_lint),
+            Step::builds("cargo test", leaves_a_build),
+        ]);
+        assert_eq!(
+            error.unwrap().to_string(),
+            "docs lint: line 3 is too long\ncomment lint: line 7 holds a comment"
+        );
+        assert!(!built, "a refused tree must not pay for a build");
+    }
+
+    #[test]
+    fn a_build_starts_after_clean_lints_and_a_failed_one_stops_the_next() {
+        let (error, built) = ran(&[
+            Step::reads("docs lint", passes),
+            Step::builds("cargo test", leaves_a_build),
+        ]);
+        assert!(error.is_none() && built, "{error:?}");
+        let (error, built) = ran(&[
+            Step::builds("cargo clippy", fails_to_build),
+            Step::builds("cargo test", leaves_a_build),
+        ]);
+        assert!(error.is_some() && !built, "{error:?}");
+    }
+
+    #[test]
+    fn failures_together_give_no_verdict_only_when_none_of_them_is_a_finding() {
+        let missing = Step::reads("wf-t3 bridge test", cannot_start);
+        let (error, _) = ran(&[missing, Step::reads("machines list", cannot_start)]);
+        let error = error.unwrap();
+        assert_eq!(error_exit(&error), ExitCode::from(75), "{error:?}");
+        assert!(
+            error.to_string().contains("machines list: cannot run"),
+            "{error}"
+        );
+        let (error, _) = ran(&[
+            Step::reads("wf-t3 bridge test", cannot_start),
+            Step::reads("docs lint", fails_a_lint),
+        ]);
+        let error = error.unwrap();
+        assert_eq!(error_exit(&error), ExitCode::FAILURE, "{error:?}");
+        assert!(
+            error.to_string().contains("install the interpreter"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn missing_python_gives_no_verdict_but_a_failed_bridge_does() -> anyhow::Result<()> {
+        let bin = tempfile::tempdir()?;
+        let bridge = || {
+            check_bridge(bin.path(), Command::new("python3").env("PATH", bin.path()))
+                .err()
+                .context("the synthetic bridge must not pass")
+        };
+        let missing = bridge()?;
+        assert!(
+            missing.is::<CouldNotStart>(),
+            "classify a missing interpreter at spawn"
+        );
+        assert_eq!(error_exit(&missing), ExitCode::from(75));
+        assert!(missing.to_string().contains("install python3"));
+
+        os::write_program(
+            bin.path().join("python3"),
+            "#!/bin/sh\necho 'cannot run python3' >&2\nexit 1\n",
+        )?;
+        let failed = bridge()?;
+        assert_eq!(
+            error_exit(&failed),
+            ExitCode::FAILURE,
+            "a started interpreter can report a failed test"
+        );
+        assert_eq!(
+            error_exit(&failed.context("cannot run python3")),
+            ExitCode::FAILURE,
+            "classify errors by type even when the diagnostic says cannot run"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_lint_finding_fails_the_gate() -> anyhow::Result<()> {
+        let repo = tempfile::tempdir()?;
+        let root = repo.path();
+        anyhow::ensure!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(root)
+                .status()?
+                .success(),
+            "initialize the lint fixture"
+        );
+        std::fs::write(root.join("example.rs"), "// cannot run\n")?;
+        let error = check_comments(root)
+            .err()
+            .context("reject the fixture comment")?;
+        assert_eq!(error.to_string(), comment_lint::MESSAGE);
+        assert_eq!(
+            error_exit(&error),
+            ExitCode::FAILURE,
+            "report lint findings as failures"
+        );
+        Ok(())
+    }
 }

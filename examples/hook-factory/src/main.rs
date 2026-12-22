@@ -2,7 +2,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use wf::clap::{Arg, ArgMatches, Command};
-use wf::{Cx, Factory, Hand, Outcome, SignedDuration, Stop, Unit, json};
+use wf::{Cx, Factory, Hand, On, Outcome, SignedDuration, Stop, Unit, Wait, json};
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
 pub const MISSING: &str = "the planner's data is missing";
@@ -15,6 +15,7 @@ fn main() -> ExitCode {
     let factory = Factory::new("hook-factory")
         .built_from("examples/hook-factory/Cargo.toml", env!("CARGO_BIN_NAME"))
         .program("unit", works_nothing)
+        .program("waits", waits_for_the_registry)
         .command(
             Command::new("count")
                 .about("Count the units of one kind")
@@ -36,6 +37,16 @@ fn main() -> ExitCode {
 fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::Cant {
         why: String::from(NOTHING_TO_WORK),
+    })
+}
+
+fn waits_for_the_registry(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let woke = cx.wait_on(Wait::on([On::Probe {
+        name: String::from("registry-has"),
+        arg: unit.title.clone(),
+    }]))?;
+    Ok(Outcome::Finished {
+        note: json!({ "woke": woke }).to_string(),
     })
 }
 

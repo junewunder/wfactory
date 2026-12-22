@@ -379,18 +379,36 @@ impl Issues {
     }
 
     pub fn view(&self, number: u64) -> Result<Issue, Error> {
-        let number = number.to_string();
+        let shown = number.to_string();
         let args = [
             "issue",
             "view",
-            &number,
+            &shown,
             "--repo",
             &self.repo,
             "--json",
             ISSUE_FIELDS,
         ];
         let shown = self.gh.run(&self.dir, &args)?;
+        self.require_trusted_text(number)?;
         parse_issue(&format!("issue view {number}"), &shown)
+    }
+
+    fn require_trusted_text(&self, number: u64) -> Result<(), Error> {
+        if self.gh.words_from == crate::WordsFrom::Everyone {
+            return Ok(());
+        }
+        let shown = number.to_string();
+        let args = [
+            "issue", "view", &shown, "--repo", &self.repo, "--json", "id", "--jq", ".id",
+        ];
+        let id = self.gh.run(&self.dir, &args)?;
+        if self.gh.trusted(&self.dir, &[&id])?.text(&id) {
+            return Ok(());
+        }
+        Err(Error::IssueByOthers {
+            key: issue_key(&self.repo, number),
+        })
     }
 
     pub fn comment(&self, number: u64, body: &str) -> Result<(), Error> {
@@ -497,6 +515,16 @@ impl Issues {
                 Err(error) => return Err(error),
             }
         }
+        if queue.is_none() {
+            match self.require_trusted_text(at.number) {
+                Ok(()) => {}
+                Err(error @ Error::IssueByOthers { .. }) if !take.by_key() => {
+                    tracing::info!(name:"issue.deferred",key,why=%error,"issue.deferred");
+                    return Ok(None);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         let existing_fence = match &existing {
             Some(unit) => {
                 tracker::fence_of(take.store.sql().map_err(tracker::Error::from)?, unit.id)?
@@ -561,13 +589,13 @@ impl Issues {
             looked
                 .closing
                 .iter()
-                .find(|closing| closing.head == branch)
+                .find(|closing| closing.is_from(&branch))
                 .map(|closing| closing.number)
         });
         let elsewhere = looked
             .closing
             .into_iter()
-            .find(|closing| existing.is_none() || closing.head != branch);
+            .find(|closing| existing.is_none() || !closing.is_from(&branch));
         if let Some(closing) = elsewhere {
             let why = held_elsewhere(key, &closing, take.now);
             let relook = take.passed_over_as_held_elsewhere(key, shared.as_ref());
@@ -575,8 +603,8 @@ impl Issues {
                 name: "issue.held_elsewhere",
                 key,
                 pull_request = closing.number,
-                url = closing.url,
-                head = closing.head,
+                url = closing.shown_url(),
+                head = closing.shown_head(),
                 holder = take.holder,
                 relook = ?relook,
                 "issue.held_elsewhere"
@@ -677,7 +705,13 @@ impl Issues {
             }
             Err(error) => {
                 let why = format!("taking {key} failed before any work: {error}");
-                tracker::Runs::new(take.store).do_not_count(id, attempt, &why, now)?;
+                tracker::Runs::new(take.store).do_not_count_with_cause(
+                    id,
+                    attempt,
+                    &why,
+                    error.cause(),
+                    now,
+                )?;
                 Tracker::new(take.store).let_go(id, attempt, &why, now)?;
                 Err(error.into())
             }

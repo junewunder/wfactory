@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod add_unit;
+mod already_passed;
 mod ask_owner;
 mod base_commits;
 mod blame;
@@ -45,15 +46,20 @@ mod session;
 mod session_build;
 mod session_jobs;
 mod settle;
+mod sign_in;
+mod stack_lander;
+mod stale_lock;
 mod start;
 mod submit;
 mod t3;
 mod take;
 mod taken_by;
 mod tools;
+mod unlanded;
 mod usage;
 mod wait;
 mod wait_on;
+mod words;
 mod work;
 mod workspace;
 
@@ -81,8 +87,8 @@ pub use crate::build::{
 pub use crate::cache_entry::waits_for_cache_entry;
 pub use crate::check::{
     Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS,
-    NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, outside_what_it_may_change,
-    verdict_of,
+    NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,
+    outside_what_it_may_change, verdict_of,
 };
 pub use crate::claude::{
     BASH_COMMAND_CHARS, CONFIG_DIR_VAR, ClaudeCode, LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR,
@@ -98,8 +104,8 @@ pub use crate::entries::{
 };
 pub use crate::error::Error;
 pub use crate::fence::{
-    CLAIM_BY_TRAILER, CLAIM_CUT_FROM_TRAILER, CLAIM_TRAILER, Closing, Drafts, FENCE_ROUNDS, Held,
-    Looked, YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
+    CLAIM_BY_TRAILER, CLAIM_CUT_FROM_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts,
+    FENCE_ROUNDS, Held, Looked, YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
 };
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
@@ -111,17 +117,21 @@ pub use crate::github::{
     Refused, github_file, read_github, refused_for_rate_limit, share_github_file,
 };
 pub use crate::hand_off::HandedOff;
-pub use crate::issue_queue::{IssueListing, IssueQueue};
+pub use crate::issue_queue::{
+    HoldsFn, IssueListing, IssueQueue, ListedIssues, TITLE_LEFT_OUT, TITLE_UNKNOWN, in_lane_order,
+    issue_order,
+};
 pub use crate::issues::{
     Assignee, BRANCH_HELD_ELSEWHERE_EVENT, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX,
     HELD_ELSEWHERE_EVENT, HELD_ELSEWHERE_RELOOK, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS,
     ISSUE_LIST_LIMIT, ISSUE_TAKEN_EVENT, Issue, IssueLabel, IssueRef, Issues, Listing,
     issue_in_output, issue_key, issue_of_key, parse_issue,
 };
-pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS};
+pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
-    LANDER_SEAT, Launch, Member, MemberTag, STOPPED_AT_STOP_TIME, unit_scopes_to_land,
+    LANDER_SEAT, LEFT_BY_AN_EARLIER_LANDER, Launch, Member, MemberTag, STACK_GATE_TAG,
+    STOPPED_AT_STOP_TIME, stack_gate_tag, unit_scopes_to_land,
 };
 pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
@@ -140,8 +150,9 @@ pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Previe
 pub use crate::pull_request::{
     BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS, CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING,
     FailedCheck, Gh, MergeMethod, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS,
-    PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest,
-    RED_AT_BASE_COMMENT, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github,
+    PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_PUSH_STEP, PULL_REQUEST_SYNC_STEP,
+    PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT, STACK_FINDINGS,
+    STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github,
     base_kept_moving, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said, pull_request_probes,
     still_reports_earlier_head,
 };
@@ -166,6 +177,11 @@ pub use crate::session::{
 pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
+pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV};
+pub use crate::stack_lander::{
+    DEFAULT_MOST_STACKED, Gated, STACK_LANDER_DIR, STACK_LANDER_STATUS, StackLanded, StackLander,
+    StackRound, ToGate,
+};
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };
@@ -184,18 +200,22 @@ pub use crate::tools::{
     START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered, all_served_tools,
     no_room_within, past_its_limit, served_name, session_scope,
 };
+pub use crate::unlanded::{Unlanded, unlanded};
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LimitHit, Pause, Plan, RateLimits, Reading, USAGE_FILE,
     USAGE_FILE_ENV, USAGE_LIMIT_ENDED, USAGE_RECHECK, Usage, Window, WindowName, read_usage,
     take_limit_hit, take_reading, usage_file, used_percent,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
+pub use crate::words::{
+    GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, Trusted, WordsFrom, github_read,
+};
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, Watched,
     end_waits_left_open, expected_length, expire_claims_of_gone_holders, expire_lapsed,
-    hold_keeper, hold_lander, hold_name, hold_session, holder_gone, lander_gone, stops_claiming,
-    tidy, usage_pause, work, work_one, work_tree_of,
+    finishes_waits, hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander,
+    holder_gone, lander_gone, stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, Workspace};
 pub use cache::{entry_of, state_of};
@@ -239,6 +259,7 @@ pub struct Settings {
     pub stop_timeout: Duration,
     pub git_limit: Duration,
     pub max_attempts: u32,
+    pub max_sessions: Option<u32>,
     pub max_refusals: u32,
     pub max_put_backs: u32,
     pub queue_cap: u32,
@@ -272,6 +293,7 @@ impl Settings {
             stop_timeout: DEFAULT_STOP_TIMEOUT,
             git_limit: DEFAULT_GIT_LIMIT,
             max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+            max_sessions: None,
             max_refusals: tracker::DEFAULT_MAX_REFUSALS,
             max_put_backs: tracker::DEFAULT_MAX_PUT_BACKS,
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
@@ -375,7 +397,11 @@ pub enum Stop {
     #[error("the owner recalled this unit before it was pushed")]
     Recalled,
     #[error("gathering {name} failed: {why}")]
-    GatherFailed { name: String, why: String },
+    GatherFailed {
+        name: String,
+        why: String,
+        cause: tracker::Cause,
+    },
     #[error("observing {name} failed: {why}")]
     ObserveFailed { name: String, why: String },
     #[error("preparing the work tree {} failed: {why}", tree.display())]
@@ -386,6 +412,8 @@ pub enum Stop {
     PayloadMisfit(#[from] tracker::PayloadMisfit),
     #[error("this attempt was called off and does not count: {why}")]
     CalledOff { why: String },
+    #[error(transparent)]
+    SessionsUsedUp(SessionsUsedUp),
     #[error("the unit {on}: its lane let it go, and a lane resumes it when the wait is over")]
     Suspended { on: String },
     #[error("the wait was refused: {why}")]
@@ -468,6 +496,7 @@ pub struct Cx<'a> {
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
+    sessions_used_up: Option<SessionsUsedUp>,
     started_gh: BTreeMap<jobs::JobId, Gh>,
     previewing: bool,
     previewed: Option<crate::preview::Reached>,
@@ -497,6 +526,7 @@ impl<'a> Cx<'a> {
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
+            sessions_used_up: None,
             started_gh: BTreeMap::new(),
             previewing: false,
             previewed: None,
@@ -534,6 +564,7 @@ impl<'a> Cx<'a> {
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,
+            sessions_used_up: None,
             started_gh: BTreeMap::new(),
             previewing: false,
             previewed: None,
@@ -568,10 +599,16 @@ impl<'a> Cx<'a> {
             .map_err(|error| Stop::Broken(Error::Tracker(error)))
     }
 
-    fn git(&self) -> git::Git {
-        git::Git {
-            limit: self.settings.git_limit,
-        }
+    pub fn gh(&self) -> &Gh {
+        &self.settings.gh
+    }
+
+    fn git(&self) -> git::Git<'_> {
+        git::Git::limited_to(self.settings.git_limit).in_trees_of(
+            self.store,
+            self.unit.id,
+            self.attempt,
+        )
     }
 
     fn tag(&self, seq: u32) -> String {

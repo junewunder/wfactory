@@ -21,7 +21,7 @@ use crate::work::SessionJobTag;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 use jobs::JobId;
-use tracker::QuestionId;
+use tracker::{BeforeAttempt, EndedAttempt, QuestionId, Tried};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
@@ -379,16 +379,18 @@ pub(crate) struct SessionRecord {
     pub(crate) owner: Option<Box<Conversation>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PreviousAttempt {
     pub attempt: u32,
     pub said: &'static str,
     pub text: String,
     pub kept: Option<String>,
+    pub ended: Vec<EndedAttempt>,
+    pub owner_said: Vec<Tried>,
 }
 
 impl PreviousAttempt {
-    fn of(attempt: u32, record: SessionRecord) -> PreviousAttempt {
+    fn of(attempt: u32, record: SessionRecord, before: BeforeAttempt) -> PreviousAttempt {
         let kept = match &record.said {
             SaidRecord::Done { commit, .. } => Some(commit.clone()),
             _ => record.kept,
@@ -398,6 +400,8 @@ impl PreviousAttempt {
             said: record.said.name(),
             text: record.said.text().to_owned(),
             kept,
+            ended: before.ended,
+            owner_said: before.owner_said,
         }
     }
 }
@@ -436,6 +440,7 @@ pub struct ToolCall {
 pub struct Transcript {
     pub native_id: Option<String>,
     pub input_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub failure: Option<String>,
     pub provider: String,
@@ -452,6 +457,7 @@ pub struct Transcript {
 pub struct SessionEnded<'a> {
     pub unit: tracker::UnitId,
     pub attempt: u32,
+    pub effect: i64,
     pub job: jobs::JobId,
     pub workspace: &'a Path,
     pub submit_command: &'a [String],
@@ -467,6 +473,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
         worker = transcript.worker.as_deref().unwrap_or("default"),
         unit = ended.unit.0,
         attempt = ended.attempt,
+        effect = ended.effect,
         said = ended.said.name(),
         session = ended.said.session().map(SessionRef::id),
         job = ended.job.0,
@@ -474,6 +481,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
         submit = shell_join(ended.submit_command),
         cost_micro_usd = transcript.cost_micro_usd,
         input_tokens = transcript.input_tokens,
+        cached_input_tokens = transcript.cached_input_tokens,
         output_tokens = transcript.output_tokens,
         turns = transcript.turns,
         duration_ms = transcript.duration_ms,
@@ -712,6 +720,11 @@ impl<'a> Cx<'a> {
     }
 
     pub fn previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop> {
+        let Some(last) = self.attempt.checked_sub(1).filter(|last| *last > 0) else {
+            return Ok(None);
+        };
+        let before = tracker::before_attempt(self.store.sql()?, self.unit.id, self.attempt)
+            .map_err(Error::from)?;
         let ended: Vec<(i64, u32, String, Option<String>)> = self
             .store
             .sql()?
@@ -737,10 +750,17 @@ impl<'a> Cx<'a> {
                 &self.settings.build,
             )?;
             if let Some(record) = record {
-                return Ok(Some(PreviousAttempt::of(attempt, record)));
+                return Ok(Some(PreviousAttempt::of(attempt, record, before)));
             }
         }
-        Ok(None)
+        Ok(Some(PreviousAttempt {
+            attempt: last,
+            said: "no_session",
+            text: String::new(),
+            kept: None,
+            ended: before.ended,
+            owner_said: before.owner_said,
+        }))
     }
 
     fn run_session(
@@ -834,7 +854,7 @@ impl<'a> Cx<'a> {
             thread: None,
             owner: worked.session.owner,
         };
-        self.log_session(&record, &waited.job, &worked.transcript);
+        self.log_session(&record, in_flight.effect, &waited.job, &worked.transcript);
         Ok(record)
     }
 
@@ -980,10 +1000,11 @@ impl<'a> Cx<'a> {
             return Ok(());
         }
         tracker::Runs::new(self.store)
-            .do_not_count(
+            .do_not_count_with_cause(
                 self.unit.id,
                 self.attempt,
                 &format!("{USAGE_LIMIT_ENDED}: {words}"),
+                tracker::Cause::ProviderLimit,
                 at,
             )
             .map_err(Error::from)?;
@@ -1198,17 +1219,24 @@ impl<'a> Cx<'a> {
             .ok_or_else(corrupt)?;
         let run = may_start.get(tag.offered).ok_or_else(corrupt)?;
         Ok(Started {
-            name: run.name.clone(),
+            name: run.as_started(&found.spec.command).name,
             job,
             time_limit: run.time_limit,
             output: found.spec.output.clone(),
         })
     }
 
-    fn log_session(&self, record: &SessionRecord, job: &jobs::Job, transcript: &Transcript) {
+    fn log_session(
+        &self,
+        record: &SessionRecord,
+        effect: i64,
+        job: &jobs::Job,
+        transcript: &Transcript,
+    ) {
         log_session_ended(&SessionEnded {
             unit: self.unit.id,
             attempt: self.attempt,
+            effect,
             job: job.id,
             workspace: &job.spec.dir,
             submit_command: &self.settings.submit_command,

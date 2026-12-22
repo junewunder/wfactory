@@ -103,9 +103,10 @@ impl Desk<'_, '_> {
         let _entered = span.enter();
         let mut cx = Cx::landing(self.setup, entry, self.lander);
         let ended = work(&mut cx);
-        match cx.handed_back.take() {
-            Some(back) => Err(back.stop()),
-            None => ended,
+        match (cx.handed_back.take(), cx.sessions_used_up) {
+            (Some(back), _) => Err(back.stop()),
+            (None, Some(used_up)) => Err(Stop::SessionsUsedUp(used_up)),
+            (None, None) => ended,
         }
     }
 }
@@ -164,6 +165,7 @@ impl LanderSettled {
             Ok(Err(_)) => "put_back",
             Err(Stop::ClaimLost) => "lost",
             Err(Stop::Recalled) => "stopped",
+            Err(Stop::SessionsUsedUp(_)) => "sessions_used_up",
             Err(_) => "put_back",
         }
     }
@@ -303,9 +305,7 @@ impl BranchWatch {
 }
 
 fn tip(setup: &Setup<'_>) -> Option<String> {
-    let git = Git {
-        limit: setup.settings.git_limit,
-    };
+    let git = Git::limited_to(setup.settings.git_limit);
     let root = &setup.repo.root;
     if let Err(error) = git.run(root, &["fetch", "-q", &setup.repo.remote]) {
         tracing::warn!(name: "lander.fetch_failed", why = %error, "lander.fetch_failed");
@@ -428,9 +428,8 @@ fn settle_after_stopping(
 ) -> LanderSettled {
     let now = setup.clock.now();
     let limit_ended = match &ended {
-        Ok(Ok(_) | Err(Refusal::BranchBroken { .. })) | Err(Stop::ClaimLost | Stop::Recalled) => {
-            None
-        }
+        Ok(Ok(_) | Err(Refusal::BranchBroken { .. }))
+        | Err(Stop::ClaimLost | Stop::Recalled | Stop::SessionsUsedUp(_)) => None,
         _ => setup
             .store
             .sql()
@@ -442,15 +441,21 @@ fn settle_after_stopping(
         .with_max_put_backs(setup.settings.max_put_backs);
     let wrote = match (&ended, &limit_ended) {
         (Err(stop @ Stop::FromAnotherBuild { .. }), _) => tracker
-            .put_back_not_counted(unit, candidate, &stop.to_string(), now)
+            .put_back_not_counted_with_cause(unit, candidate, &stop.to_string(), stop.cause(), now)
             .map(Some)
             .map_err(Error::from),
         (Err(stop @ Stop::Broken(error)), _) if error.says_nothing_about_the_work() => tracker
-            .put_back_not_counted(unit, candidate, &stop.to_string(), now)
+            .put_back_not_counted_with_cause(unit, candidate, &stop.to_string(), stop.cause(), now)
             .map(Some)
             .map_err(Error::from),
         (_, Some(words)) => tracker
-            .put_back_not_counted(unit, candidate, &not_counted_for_usage(words), now)
+            .put_back_not_counted_with_cause(
+                unit,
+                candidate,
+                &not_counted_for_usage(words),
+                tracker::Cause::ProviderLimit,
+                now,
+            )
             .map(Some)
             .map_err(Error::from),
         (ended, None) => match ended {
@@ -488,10 +493,15 @@ fn settle_after_stopping(
                 serde_json::to_value(&refusal)
                     .map_err(Error::from)
                     .and_then(|recorded| {
-                        tracker
-                            .put_back(unit, candidate, &recorded, &refusal.describe(), now)
-                            .map(Some)
-                            .map_err(Error::from)
+                        let (note, cause) = (refusal.describe(), stop.cause());
+                        if matches!(stop, Stop::SessionsUsedUp(_)) {
+                            tracker.escalate_landing(unit, candidate, &recorded, &note, cause, now)
+                        } else {
+                            tracker
+                                .put_back_with_cause(unit, candidate, &recorded, &note, cause, now)
+                        }
+                        .map(Some)
+                        .map_err(Error::from)
                     })
             }
         },
@@ -585,9 +595,7 @@ fn limit_ended_words(kind: &str, result: &str) -> Option<String> {
 }
 
 fn clear_away(setup: &Setup<'_>, settled: &LanderSettled) {
-    let git = Git {
-        limit: setup.settings.git_limit,
-    };
+    let git = Git::limited_to(setup.settings.git_limit);
     let root = &setup.repo.root;
     let path = landing_tree(&setup.state_dir, settled.unit, settled.attempt);
     let base = base_tree(&setup.state_dir, settled.unit, settled.attempt);

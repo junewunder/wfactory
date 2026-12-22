@@ -21,6 +21,7 @@ use crate::git::Git;
 use crate::journal::InFlight;
 use crate::session::Candidate;
 use crate::wait::Launch;
+use crate::workspace::hold_trees;
 use crate::{Cx, Error, Stop, kept_dir};
 
 pub const KEYED_DIR: &str = "keyed";
@@ -39,10 +40,10 @@ const EXECUTABLE: &str = "100755";
 pub const SHARED_TEMPORARY: [&str; 2] = ["/tmp", "/var/tmp"];
 pub const NO_REPLACE_OBJECTS: (&str, &str) = ("GIT_NO_REPLACE_OBJECTS", "1");
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Unreplaced(pub(crate) Git);
+#[derive(Clone, Copy)]
+pub(crate) struct Unreplaced<'s>(pub(crate) Git<'s>);
 
-impl Unreplaced {
+impl Unreplaced<'_> {
     fn bytes(
         &self,
         dir: &Path,
@@ -211,7 +212,7 @@ pub(crate) struct Walls<'a> {
     pub(crate) kept: &'a Path,
 }
 
-pub(crate) fn checkouts_of(git: &Git, dir: &Path) -> Result<Vec<PathBuf>, Error> {
+pub(crate) fn checkouts_of(git: &Git, state_dir: &Path, dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut found = vec![dir.to_path_buf()];
     let common = PathBuf::from(git.run(
         dir,
@@ -221,7 +222,9 @@ pub(crate) fn checkouts_of(git: &Git, dir: &Path) -> Result<Vec<PathBuf>, Error>
         found.extend(common.parent().map(Path::to_path_buf));
     }
     found.push(common);
+    let trees = hold_trees(state_dir)?;
     let listed = git.bytes(dir, &["worktree", "list", "--porcelain", "-z"], None)?;
+    drop(trees);
     found.extend(
         listed
             .split(|byte| *byte == 0)
@@ -1002,7 +1005,7 @@ impl Cx<'_> {
         };
         let tree = resolve(keying.place.tree())?;
         let kept = resolve(keying.place.kept().to_path_buf())?;
-        let checkouts = checkouts_of(&self.git(), &self.repo.root)?;
+        let checkouts = checkouts_of(&self.git(), self.state_dir, &self.repo.root)?;
         let walls = Walls {
             state_dir: self.state_dir,
             checkouts: &checkouts,
@@ -1209,7 +1212,9 @@ mod tests {
 
     use jiff::Timestamp;
 
-    use super::{Entry, KeyedPlace, Unreplaced, Walls, checkouts_of, sandbox_of, write_entry};
+    use super::{
+        Entry, KeyedPlace, Unreplaced, Walls, checkouts_of, hold_trees, sandbox_of, write_entry,
+    };
     use crate::git::Git;
     use crate::{DEFAULT_GIT_LIMIT, Keyed};
 
@@ -1293,10 +1298,8 @@ mod tests {
         }
     }
 
-    fn unreplaced() -> Unreplaced {
-        Unreplaced(Git {
-            limit: DEFAULT_GIT_LIMIT,
-        })
+    fn unreplaced() -> Unreplaced<'static> {
+        Unreplaced(Git::limited_to(DEFAULT_GIT_LIMIT))
     }
 
     #[test]
@@ -1431,10 +1434,8 @@ mod tests {
         std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
     }
 
-    fn git_limit() -> Git {
-        Git {
-            limit: DEFAULT_GIT_LIMIT,
-        }
+    fn git_limit() -> Git<'static> {
+        Git::limited_to(DEFAULT_GIT_LIMIT)
     }
 
     #[test]
@@ -1464,7 +1465,7 @@ mod tests {
         );
         let real = |path: &Path| std::fs::canonicalize(path).unwrap();
         for start in [&repo.root, &linked] {
-            let checkouts: Vec<_> = checkouts_of(&git_limit(), start)
+            let checkouts: Vec<_> = checkouts_of(&git_limit(), &repo.state, start)
                 .unwrap()
                 .iter()
                 .map(|path| real(path))
@@ -1478,6 +1479,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_fence_lists_the_work_trees_only_while_no_lane_adds_or_removes_one() {
+        let repo = repo();
+        let adding = hold_trees(&repo.state).unwrap();
+        std::thread::scope(|scope| {
+            let listing = scope.spawn(|| checkouts_of(&git_limit(), &repo.state, &repo.root));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(
+                !listing.is_finished(),
+                "hold the trees lock around git worktree list: git fails to list work trees while another git removes one"
+            );
+            drop(adding);
+            assert!(listing.join().unwrap().unwrap().contains(&repo.root));
+        });
     }
 
     #[test]

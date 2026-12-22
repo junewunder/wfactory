@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -55,6 +56,8 @@ pub struct Systemd {
 pub const OOM_SCORE_ADJUST: &str = "OOMScoreAdjust=500";
 
 pub const LINGER_DIR: &str = "/var/lib/systemd/linger";
+
+const MANAGER_VERSION: &str = "Version";
 
 impl Default for Systemd {
     fn default() -> Systemd {
@@ -506,6 +509,43 @@ impl Os for Systemd {
                 why: refusal(&format!("systemctl {verb} {unit}"), &ran),
             })
         }
+    }
+
+    fn manager_answers(&self) -> Result<(), Unreachable> {
+        let ran = self.systemctl(&["show", "--property"], MANAGER_VERSION)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal("systemctl --user show", &ran),
+            });
+        }
+        let version = ran
+            .stdout
+            .trim()
+            .strip_prefix(MANAGER_VERSION)
+            .and_then(|rest| rest.strip_prefix('='));
+        match version {
+            Some(version) if !version.is_empty() => Ok(()),
+            _ => Err(Unreachable {
+                why: format!("systemctl --user show gave no {MANAGER_VERSION}"),
+            }),
+        }
+    }
+
+    fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
+        let args = ["--user", "show-environment"].map(OsString::from);
+        let ran = run(&self.systemctl, &args, self.limit)
+            .map_err(|error| Unreachable { why: error.why() })?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal("systemctl show-environment", &ran),
+            });
+        }
+        Ok(ran
+            .stdout
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect())
     }
 
     fn lingering(&self) -> Lingering {

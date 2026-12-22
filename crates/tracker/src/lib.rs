@@ -1,6 +1,8 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod added;
+mod ahead;
+mod before_attempt;
 mod blocked;
 mod branch_turns;
 mod branches;
@@ -8,9 +10,11 @@ mod checks;
 mod children;
 mod error;
 mod fences;
+mod incidents;
 mod labels;
 mod lander_takes;
 mod lane_waits;
+mod left;
 mod left_running;
 mod needs;
 mod news;
@@ -20,6 +24,7 @@ mod questions;
 mod runs;
 mod schedule;
 mod scope_seats;
+mod seats;
 mod take_unit;
 mod types;
 mod wait_input;
@@ -39,18 +44,20 @@ use crate::lander_takes::TAKES;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
-pub use crate::blocked::{Above, Blocker, StuckUnit, WaitGraph, WaitsBy, stuck_units};
+pub use crate::before_attempt::{BeforeAttempt, EndedAttempt, before_attempt};
+pub use crate::blocked::{Above, Blocker, StuckUnit, Tried, WaitGraph, WaitsBy, stuck_units};
 pub use crate::branch_turns::{BranchTurns, Turn, TurnAsked, TurnId};
 pub use crate::branches::{
     BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
     branch_in_store, branch_of, branch_owners, branch_tag,
 };
-pub use crate::checks::{CheckVerdict, LatestCheck};
+pub use crate::checks::{CheckVerdict, CommitTree, LatestCheck, VerdictRun};
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
     BuildWait, LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,
@@ -71,16 +78,19 @@ pub use crate::questions::{
 };
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, Runs,
-    StopTime, StopsClaiming, Up, counted_attempts, handed_back_by, lane_holder, lane_of_holder,
-    median_finished_attempt, not_counted, queued_kinds,
+    StopTime, StopsClaiming, Up, counted_attempts, handed_back_by, lane_claims_since, lane_holder,
+    lane_of_holder, median_finished_attempt, not_counted, queued_kinds, sessions_since_requeue,
 };
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
 };
-pub use crate::scope_seats::{SCOPE_SEATS_FROM, SHARED_SCOPE, ScopeSeats, lander_holder};
+pub use crate::scope_seats::{
+    SCOPE_SEATS_FROM, SHARED_SCOPE, STACK_LANDER_SEAT, ScopeSeats, lander_holder,
+};
+pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Retrying};
 pub use crate::take_unit::NotTaken;
 pub use crate::types::{
-    Answer, AskedBy, Asking, Candidate, CandidateId, Claim, EVERY_LABEL, Ensured, HandOff,
+    Answer, AskedBy, Asking, Candidate, CandidateId, Cause, Claim, EVERY_LABEL, Ensured, HandOff,
     JOB_PREFIX, LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit,
     OPTION_KEY_RULE, On, PROBE_NAME_RULE, PROBE_PREFIX, PayloadMisfit, Probed, QUESTION_NAME_RULE,
     QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, Reply, Resolution,
@@ -98,7 +108,10 @@ pub const DEFAULT_MAX_PUT_BACKS: u32 = 3;
 pub const DEFAULT_QUEUE_CAP: u32 = 10;
 pub const TRACKER_ACTOR: &str = "tracker";
 pub const LANDER_ACTOR: &str = "lander";
+pub const STACK_LANDER_ACTOR: &str = "stack-lander";
+pub const KEEPER_ACTOR: &str = "keeper";
 pub const OWNER_ACTOR: &str = "owner";
+pub const FACTORY_ACTOR: &str = "factory";
 pub const LEASE_EXPIRED: &str = "lease expired";
 pub const LANE_GONE: &str =
     "its lane was gone before the attempt ended, which says nothing about the work";
@@ -121,6 +134,7 @@ struct Hold {
 }
 
 enum Keeps {
+    Cause(Cause),
     Nothing,
     Lease(Hold),
     Candidate(CandidateId),
@@ -266,7 +280,7 @@ impl<'store> Tracker<'store> {
                 TRACKER_ACTOR,
                 LEASE_EXPIRED,
                 now,
-                Keeps::Nothing,
+                Keeps::Cause(Cause::Harness),
             )?;
             let lapsed_leases = lapsed_in_a_row(change.sql(), id, attempt)?;
             if unit.state == State::Queued && lapsed_leases.len() >= MAX_LAPSED_IN_A_ROW {
@@ -397,7 +411,14 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
-        self.hand_back(id, attempt, |_, _| Ok(Event::Finish), note, now)
+        self.hand_back(
+            id,
+            attempt,
+            |_, _| Ok(Event::Finish),
+            note,
+            Cause::Unclassified,
+            now,
+        )
     }
 
     pub fn release(
@@ -405,6 +426,17 @@ impl<'store> Tracker<'store> {
         id: UnitId,
         attempt: u32,
         reason: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.release_with_cause(id, attempt, reason, Cause::Unclassified, now)
+    }
+
+    pub fn release_with_cause(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        reason: &str,
+        cause: Cause,
         now: Timestamp,
     ) -> Result<Unit, Error> {
         let max_attempts = self.max_attempts;
@@ -418,6 +450,7 @@ impl<'store> Tracker<'store> {
                 ))
             },
             reason,
+            cause,
             now,
         )
     }
@@ -429,7 +462,14 @@ impl<'store> Tracker<'store> {
         reason: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
-        self.hand_back(id, attempt, |_, _| Ok(Event::Release), reason, now)
+        self.hand_back(
+            id,
+            attempt,
+            |_, _| Ok(Event::Release),
+            reason,
+            Cause::Unclassified,
+            now,
+        )
     }
 
     pub fn escalate(
@@ -439,7 +479,18 @@ impl<'store> Tracker<'store> {
         reason: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
-        self.hand_back(id, attempt, |_, _| Ok(Event::Escalate), reason, now)
+        self.escalate_with_cause(id, attempt, reason, Cause::Unclassified, now)
+    }
+
+    pub fn escalate_with_cause(
+        &mut self,
+        id: UnitId,
+        attempt: u32,
+        reason: &str,
+        cause: Cause,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.hand_back(id, attempt, |_, _| Ok(Event::Escalate), reason, cause, now)
     }
 
     pub fn set_aside(
@@ -481,6 +532,7 @@ impl<'store> Tracker<'store> {
         attempt: u32,
         pick: impl FnOnce(&Connection, &Unit) -> Result<Event, Error>,
         note: &str,
+        cause: Cause,
         now: Timestamp,
     ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
@@ -493,7 +545,7 @@ impl<'store> Tracker<'store> {
             &holder,
             note,
             now,
-            Keeps::Nothing,
+            Keeps::Cause(cause),
         )?;
         change.commit()?;
         Ok(unit)
@@ -683,6 +735,17 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
+        self.put_back_not_counted_with_cause(id, candidate, note, Cause::Unclassified, now)
+    }
+
+    pub fn put_back_not_counted_with_cause(
+        &mut self,
+        id: UnitId,
+        candidate: CandidateId,
+        note: &str,
+        cause: Cause,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
         let unit = fence_candidate(change.sql(), id, candidate)?;
         let unit = match stop_if_recalled(&mut change, &unit, note, now)? {
@@ -694,7 +757,7 @@ impl<'store> Tracker<'store> {
                 LANDER_ACTOR,
                 note,
                 now,
-                Keeps::Nothing,
+                Keeps::Cause(cause),
             )?,
         };
         change.commit()?;
@@ -707,6 +770,18 @@ impl<'store> Tracker<'store> {
         candidate: CandidateId,
         why: &Value,
         note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.put_back_with_cause(id, candidate, why, note, Cause::Unclassified, now)
+    }
+
+    pub fn put_back_with_cause(
+        &mut self,
+        id: UnitId,
+        candidate: CandidateId,
+        why: &Value,
+        note: &str,
+        cause: Cause,
         now: Timestamp,
     ) -> Result<Unit, Error> {
         let max_put_backs = self.max_put_backs;
@@ -739,7 +814,39 @@ impl<'store> Tracker<'store> {
             LANDER_ACTOR,
             note,
             now,
-            Keeps::Nothing,
+            Keeps::Cause(cause),
+        )?;
+        change.commit()?;
+        Ok(unit)
+    }
+
+    pub fn escalate_landing(
+        &mut self,
+        id: UnitId,
+        candidate: CandidateId,
+        why: &Value,
+        note: &str,
+        cause: Cause,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        let mut change = self.begin()?;
+        let unit = fence_candidate(change.sql(), id, candidate)?;
+        if let Some(stopped) = stop_if_recalled(&mut change, &unit, note, now)? {
+            change.commit()?;
+            return Ok(stopped);
+        }
+        change.sql().execute(
+            "UPDATE candidate SET refusal = ?1 WHERE id = ?2",
+            params![why.to_string(), candidate.0],
+        )?;
+        let unit = apply(
+            &mut change,
+            id,
+            Event::Escalate,
+            LANDER_ACTOR,
+            note,
+            now,
+            Keeps::Cause(cause),
         )?;
         change.commit()?;
         Ok(unit)
@@ -830,6 +937,15 @@ impl<'store> Tracker<'store> {
         self.owner(id, Event::Requeue, note, now)
     }
 
+    pub fn requeue_by_factory(
+        &mut self,
+        id: UnitId,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.move_as(FACTORY_ACTOR, id, Event::Requeue, note, now)
+    }
+
     pub fn recall(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, Event::Recall, note, now)
     }
@@ -846,6 +962,10 @@ impl<'store> Tracker<'store> {
         self.owner(id, Event::Drop, note, now)
     }
 
+    pub fn note(&mut self, id: UnitId, text: &str, now: Timestamp) -> Result<Unit, Error> {
+        self.owner(id, Event::Note, text, now)
+    }
+
     fn owner(
         &mut self,
         id: UnitId,
@@ -853,16 +973,19 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
+        self.move_as(OWNER_ACTOR, id, event, note, now)
+    }
+
+    fn move_as(
+        &mut self,
+        actor: &str,
+        id: UnitId,
+        event: Event,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
         let mut change = self.begin()?;
-        let unit = apply(
-            &mut change,
-            id,
-            event,
-            OWNER_ACTOR,
-            note,
-            now,
-            Keeps::Nothing,
-        )?;
+        let unit = apply(&mut change, id, event, actor, note, now, Keeps::Nothing)?;
         change.commit()?;
         Ok(unit)
     }
@@ -918,13 +1041,7 @@ impl<'store> Tracker<'store> {
 
     pub fn show(&self, id: UnitId) -> Result<(Unit, Vec<Transition>), Error> {
         let unit = load(self.store.sql()?, id)?;
-        let transitions = self
-            .store
-            .transitions(State::NAME, id.0)?
-            .into_iter()
-            .map(|row| typed_transition(id, row))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((unit, transitions))
+        Ok((unit, transitions_of(self.store.sql()?, id)?))
     }
 }
 
@@ -944,6 +1061,7 @@ const QUEUE_ORDER: &str = "priority DESC, id";
 const UNFENCED_UNDER: &str = "(key IS NOT NULL AND substr(key, 1, length(:fenced)) = :fenced AND id NOT IN (SELECT unit FROM fence))";
 
 pub const PULL_REQUEST_STEP: &str = "pull_request";
+pub const AT_BASE_STEP: &str = "at_base";
 pub const GATE_BASE_STEP: &str = "gate_base";
 pub const PULL_REQUEST_LANDED_STEP: &str = "pull_request_landed";
 
@@ -1114,6 +1232,21 @@ fn fenced(tx: &Connection, id: UnitId, attempt: u32) -> Result<(Unit, String), E
     }
 }
 
+pub fn holders_of_attempt(
+    conn: &Connection,
+    id: UnitId,
+    attempt: u32,
+) -> Result<Vec<String>, Error> {
+    let mut query = conn.prepare(
+        "SELECT DISTINCT actor FROM transition WHERE machine = 'unit' AND subject = ?1
+         AND event IN ('claim', 'resume') AND json_extract(detail, '$.attempt') = ?2",
+    )?;
+    let holders = query
+        .query_map(params![id.0, attempt], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(holders)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LapsedLease {
     pub attempt: u32,
@@ -1212,6 +1345,10 @@ fn apply(
         _ => before.attempt,
     };
     let to = machines::step(before.state, event).map_err(Error::Illegal)?;
+    let cause = match &keeps {
+        Keeps::Cause(cause) => *cause,
+        _ => Cause::Unclassified,
+    };
     let (holder, lease_until, candidate) = match (to, keeps) {
         (State::Claimed, Keeps::Lease(hold)) => (Some(hold.holder), Some(hold.until), None),
         (State::Claimed, _) => return Err(Error::ClaimWithoutLease { id, event }),
@@ -1229,6 +1366,18 @@ fn apply(
         _ => (None, None, None),
     };
     let mut detail = json!({ ATTEMPT: attempt });
+    let pending =
+        if before.state == State::Claimed && !matches!(to, State::Claimed | State::Waiting) {
+            runs::take_cause(change.sql(), id, attempt)?
+        } else {
+            None
+        };
+    if matches!(
+        event,
+        Event::Release | Event::Escalate | Event::Expire | Event::Refuse | Event::PutBack
+    ) {
+        detail["cause"] = json!(pending.unwrap_or(cause));
+    }
     if let Some(shown) = candidate.or(before.candidate) {
         detail[CANDIDATE] = json!(shown.0);
     }
@@ -1427,6 +1576,13 @@ impl UnitRow {
     }
 }
 
+pub(crate) fn transitions_of(conn: &Connection, id: UnitId) -> Result<Vec<Transition>, Error> {
+    store::transitions(conn, State::NAME, id.0)?
+        .into_iter()
+        .map(|row| typed_transition(id, row))
+        .collect()
+}
+
 fn typed_transition(unit: UnitId, row: store::Transition) -> Result<Transition, Error> {
     let attempt = row
         .detail
@@ -1438,6 +1594,12 @@ fn typed_transition(unit: UnitId, row: store::Transition) -> Result<Transition, 
             value: row.detail.to_string(),
         })?;
     Ok(Transition {
+        cause: row
+            .detail
+            .get("cause")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()?
+            .unwrap_or_default(),
         id: row.id,
         unit,
         at: row.at,
@@ -1472,4 +1634,25 @@ fn timestamp(id: UnitId, column: &'static str, ms: i64) -> Result<Timestamp, Err
         column,
         value: ms.to_string(),
     })
+}
+
+#[test]
+fn a_release_before_causes_is_unclassified() -> Result<(), Error> {
+    let transition = typed_transition(
+        UnitId(1),
+        store::Transition {
+            id: 1,
+            machine: "unit".into(),
+            subject: 1,
+            at: Timestamp::UNIX_EPOCH,
+            from: "claimed".into(),
+            event: "release".into(),
+            to: "queued".into(),
+            actor: "lane".into(),
+            note: "database is locked".into(),
+            detail: json!({"attempt":1}),
+        },
+    )?;
+    assert_eq!(transition.cause, Cause::Unclassified);
+    Ok(())
 }

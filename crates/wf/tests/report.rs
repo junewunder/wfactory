@@ -48,6 +48,7 @@ fn log_sessions(state_dir: &Path, sessions: &[Session]) {
             lane::log_session_ended(&lane::SessionEnded {
                 unit: tracker::UnitId(session.unit),
                 attempt: session.attempt,
+                effect: session.job,
                 job: jobs::JobId(session.job),
                 workspace: Path::new(session.workspace),
                 submit_command: &session
@@ -650,6 +651,7 @@ fn requests_count_names_across_sessions_and_keep_waits_distinct_from_job_starts(
     };
     let check = ("mcp__wf__run_check", json!({"check":"tests"}));
     let start = ("mcp__wf__start_job", json!({"name":"tests"}));
+    let on_one = ("mcp__wf__start_job", json!({"name":"tests","target":"one"}));
     log_sessions(
         state,
         &[
@@ -668,6 +670,8 @@ fn requests_count_names_across_sessions_and_keep_waits_distinct_from_job_starts(
                     start.clone(),
                     ("mcp__wf__job", json!({"id":1})),
                     ("mcp__wf__start_job", json!({"job":"tests"})),
+                    on_one.clone(),
+                    on_one,
                 ],
             ),
             session(2, vec![start, ("mcp__other__run_check", check.1)]),
@@ -679,6 +683,7 @@ fn requests_count_names_across_sessions_and_keep_waits_distinct_from_job_starts(
         [
             ("start_job tests".into(), 2, 2),
             ("run_check tests".into(), 1, 3),
+            ("start_job tests one".into(), 1, 2),
         ],
         "Rank distinct sessions ahead of repeat calls and count only wf requests with a name"
     );

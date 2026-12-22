@@ -28,6 +28,6 @@ wait-timeout.workspace = true
 
 [dev-dependencies]
 strum.workspace = true
-store = { workspace = true, features = ["stores-before-the-unit-rename"] }
+store = { workspace = true, features = ["older-stores"] }
 tempfile.workspace = true
 tracing-subscriber.workspace = true

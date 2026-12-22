@@ -40,11 +40,23 @@ fn history(root: &Path, id: &str, depth: u8) -> Option<PathBuf> {
     None
 }
 
+const SERVER_ENV: [&str; 6] = [
+    "WF_STATE_DIR",
+    "WF_UNIT",
+    "WF_ATTEMPT",
+    "WF_EFFECT",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
+const NO_WEB_SEARCH: &str = r#"web_search="disabled""#;
+
 fn server(command: &[String]) -> String {
+    let env = Value::from(SERVER_ENV.to_vec());
     let program = Value::from(command.first().cloned().unwrap_or_default());
     let args = Value::from(command.get(1..).unwrap_or_default().to_vec());
     format!(
-        r#"mcp_servers={{wf={{command={program},args={args},required=true,default_tools_approval_mode="approve",env_vars=["WF_STATE_DIR","WF_UNIT","WF_ATTEMPT","WF_EFFECT"]}}}}"#
+        r#"mcp_servers={{wf={{command={program},args={args},required=true,default_tools_approval_mode="approve",env_vars={env}}}}}"#
     )
 }
 
@@ -111,6 +123,8 @@ impl Worker for Codex {
             "multi_agent_v2",
             "-c",
             r#"approval_policy="never""#,
+            "-c",
+            NO_WEB_SEARCH,
             "--sandbox",
             sandbox,
             "--model",
@@ -191,8 +205,13 @@ impl Worker for Codex {
                 }
                 Some("turn.started" | "turn.completed") => {
                     if event["type"] == "turn.completed" {
-                        transcript.input_tokens = event["usage"]["input_tokens"].as_u64();
-                        transcript.output_tokens = event["usage"]["output_tokens"].as_u64();
+                        let usage = &event["usage"];
+                        transcript.cached_input_tokens = usage["cached_input_tokens"].as_u64();
+                        transcript.input_tokens = usage["input_tokens"]
+                            .as_u64()
+                            .zip(transcript.cached_input_tokens)
+                            .and_then(|(all, cached)| all.checked_sub(cached));
+                        transcript.output_tokens = usage["output_tokens"].as_u64();
                     }
                     transcript.limit_ended = None;
                     transcript.failure = None;
@@ -287,6 +306,15 @@ mod tests {
         let args = worker.command("--trust", &env);
         assert_eq!(&args[args.len() - 2..], ["--", "--trust"]);
         assert!(args.iter().any(|a| a == "--ignore-user-config"));
+        for mode in [PermissionMode::AcceptEdits, PermissionMode::ReadOnly] {
+            env.choice.permission_mode = Some(mode);
+            let args = worker.command("task", &env);
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["-c", r#"web_search="disabled""#]),
+                "Codex searches the web unless told not to, which brings in text by anyone: {args:?}"
+            );
+        }
         let config = args
             .iter()
             .find(|a| a.starts_with("mcp_servers="))
@@ -308,6 +336,35 @@ mod tests {
     }
 
     #[test]
+    fn the_tool_server_is_handed_the_unit_it_serves_and_the_way_to_systemd() {
+        let config = server(&["/run/factory".into(), "mcp".into()]);
+        let named = config
+            .split_once("env_vars=[")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map(|(names, _)| names)
+            .unwrap_or_default();
+        for (variable, without_it) in [
+            ("WF_STATE_DIR", "it cannot find the factory's state"),
+            ("WF_UNIT", "it does not know which unit it serves"),
+            ("WF_ATTEMPT", "it does not know which attempt it serves"),
+            ("WF_EFFECT", "it does not know which step it serves"),
+            (
+                "XDG_RUNTIME_DIR",
+                "run_check and start_job cannot reach the systemd user manager",
+            ),
+            (
+                "DBUS_SESSION_BUS_ADDRESS",
+                "run_check and start_job cannot reach the systemd user manager",
+            ),
+        ] {
+            assert!(
+                named.split(',').any(|name| name == format!("{variable:?}")),
+                "Codex starts the tool server with only the variables SERVER_ENV names, and without {variable} {without_it}: {config}"
+            );
+        }
+    }
+
+    #[test]
     fn codex_events_count_tools_once_and_only_terminal_plan_errors_pause() -> std::io::Result<()> {
         let worker = Codex::new("test");
         let file = tempfile::NamedTempFile::new()?;
@@ -317,7 +374,7 @@ mod tests {
 {"type":"item.completed","item":{"id":"1","type":"command_execution","command":"ls","aggregated_output":"rate limit"}}
 {"type":"item.completed","item":{"id":"2","type":"mcp_tool_call","server":"wf","tool":"run_check","status":"failed"}}
 {"type":"item.completed","item":{"id":"3","type":"web_search","query":"test"}}
-{"type":"turn.completed","usage":{"input_tokens":150,"output_tokens":12}}
+{"type":"turn.completed","usage":{"input_tokens":150,"cached_input_tokens":100,"output_tokens":12}}
 {"type":"turn.failed","error":{"message":"transport failure"}}
 {"type":"partial"#;
         std::fs::write(file.path(), events)?;
@@ -331,8 +388,13 @@ mod tests {
             ["Bash", "mcp__wf__run_check", "WebSearch"]
         );
         assert_eq!(
-            (result.input_tokens, result.output_tokens),
-            (Some(150), Some(12))
+            (
+                result.input_tokens,
+                result.cached_input_tokens,
+                result.output_tokens
+            ),
+            (Some(50), Some(100), Some(12)),
+            "Codex counts cached input inside input_tokens, so it is taken out"
         );
         assert!(result.limit_ended.is_none() && result.cost_micro_usd.is_none());
         let mut open = BTreeSet::new();

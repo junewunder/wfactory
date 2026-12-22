@@ -333,10 +333,16 @@ def local_time(at):
         return at or ''
 
 
+def titled(unit):
+    return f'{unit["title"]} (unit {unit["unit"]})' if unit.get('title') else f'unit {unit["unit"]}'
+
+
 def describe(item):
     parts = [local_time(item.get('at')), item.get('kind', '?')]
     if item.get('unit') is not None:
-        parts.append(f'unit {item["unit"]}' + (f' ({item["title"]})' if item.get('title') else ''))
+        parts.append(titled(item))
+    elif item.get('incident') is not None:
+        parts.append(f'incident {item["incident"]}')
     elif item.get('lane'):
         parts.append(str(item['lane']))
     parts.append(item.get('says', ''))
@@ -344,7 +350,9 @@ def describe(item):
         parts.append('question: ' + item['question'])
     if item.get('waiting'):
         parts.append(f'{item["waiting"]} waiting on it')
-    return '  - ' + ' · '.join(p for p in parts if p)
+    lines = ['  - ' + ' · '.join(p for p in parts if p)]
+    lines.extend(f'      - {titled(u)}: {u.get("why", "")}' for u in item.get('units') or [])
+    return '\n'.join(lines)
 
 
 def kill(p):

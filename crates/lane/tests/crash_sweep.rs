@@ -13,6 +13,7 @@ use lane::{
 };
 use machines::Machine;
 use machines::unit::State;
+use support::crash_points::at_every_point;
 use support::{
     GREETING, Harness, PanicAt, SessionPlan, ask, exited, greeting_checks, landing_checks,
     outcome_of, outcome_of_land, quiet_crashes,
@@ -295,6 +296,34 @@ fn laws(harness: &Harness, expected: &World, lands: Lands) -> Result<(), String>
     Ok(())
 }
 
+fn every_one_resumed<At: Ord + std::fmt::Debug + std::borrow::Borrow<str>>(
+    swept: &str,
+    points: &[(At, Result<(), String>)],
+    inside: &[&str],
+) {
+    let n = points.len();
+    let crashed_in: BTreeSet<&At> = points.iter().map(|(at, _)| at).collect();
+    let failures: Vec<String> = points
+        .iter()
+        .enumerate()
+        .filter_map(|(k, (at, checked))| {
+            let why = checked.as_ref().err()?;
+            Some(format!(
+                "crash at clock read {k} of {n}, {}: {why}",
+                at.borrow()
+            ))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    for at in inside {
+        assert!(
+            crashed_in.iter().any(|crashed| (*crashed).borrow() == *at),
+            "no crash {at}: {crashed_in:?}"
+        );
+    }
+    println!("{swept}: {n} clock reads, every one crashed: {crashed_in:?}");
+}
+
 fn sweep(lands: Lands, inside: &[&str]) {
     quiet_crashes();
     let baseline = world();
@@ -305,16 +334,13 @@ fn sweep(lands: Lands, inside: &[&str]) {
     laws(&baseline, &expected, lands).unwrap();
     let n = counting.calls.load(Ordering::SeqCst);
     assert!(n > 20, "only {n} clock reads");
-    let mut crashed_in = BTreeSet::new();
-    let mut failures = Vec::new();
-    for k in 0..n {
+    let points = at_every_point(n, |k| {
         let harness = world();
         let crashing = panic_at(&harness, Some(k));
         let gathered_before = gathers();
         let crashed = catch_unwind(AssertUnwindSafe(|| work(&harness, &crashing, lands)));
         assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
         let step = interrupted(&harness);
-        crashed_in.insert(step.clone());
         let checked = match work(&harness, &*harness.clock, lands) {
             Ok(_) => laws(&harness, &expected, lands).and_then(|()| {
                 let gathered = gathers() - gathered_before;
@@ -327,18 +353,9 @@ fn sweep(lands: Lands, inside: &[&str]) {
             }),
             Err(error) => Err(format!("the resumed run failed: {error}")),
         };
-        if let Err(why) = checked {
-            failures.push(format!("crash at clock read {k} of {n}, in {step}: {why}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    for kind in inside {
-        assert!(
-            crashed_in.contains(*kind),
-            "no crash inside {kind}: {crashed_in:?}"
-        );
-    }
-    println!("crash sweep: {n} clock reads, every one crashed: {crashed_in:?}");
+        (step, checked)
+    });
+    every_one_resumed("crash sweep", &points, inside);
 }
 
 #[test]
@@ -473,31 +490,23 @@ fn a_crash_at_every_clock_read_of_a_sessionless_unit_runs_its_command_once_and_k
     assert_eq!(work_sessionless(&baseline, &counting).unwrap(), 1);
     sessionless_laws(&baseline, &before).unwrap();
     let n = counting.calls.load(Ordering::SeqCst);
-    let mut crashed_in = BTreeSet::new();
-    let mut failures = Vec::new();
-    for k in 0..n {
+    let points = at_every_point(n, |k| {
         let harness = sessionless_world();
         let crashing = panic_at(&harness, Some(k));
         let crashed = catch_unwind(AssertUnwindSafe(|| work_sessionless(&harness, &crashing)));
         assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
         let step = interrupted(&harness);
-        crashed_in.insert(step.clone());
         let checked = match work_sessionless(&harness, &*harness.clock) {
             Ok(_) => sessionless_laws(&harness, &before),
             Err(error) => Err(format!("the resumed run failed: {error}")),
         };
-        if let Err(why) = checked {
-            failures.push(format!("crash at clock read {k} of {n}, in {step}: {why}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    for kind in ["workspace", "run", "after run"] {
-        assert!(
-            crashed_in.contains(kind),
-            "no crash inside {kind}: {crashed_in:?}"
-        );
-    }
-    println!("sessionless crash sweep: {n} clock reads: {crashed_in:?}");
+        (step, checked)
+    });
+    every_one_resumed(
+        "sessionless crash sweep",
+        &points,
+        &["workspace", "run", "after run"],
+    );
 }
 
 fn build_wait_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
@@ -665,9 +674,7 @@ fn a_crash_at_every_clock_read_of_a_program_that_waits_ends_as_a_run_with_no_cra
     );
     waiting_laws(&baseline, &expected).unwrap();
     let n = counting.calls.load(Ordering::SeqCst);
-    let mut crashed_in = BTreeSet::new();
-    let mut failures = Vec::new();
-    for k in 0..n {
+    let points = at_every_point(n, |k| {
         let harness = waiting_world();
         let crashing = panic_at(&harness, Some(k));
         let (crashed, logs) = support::captured(|| {
@@ -675,25 +682,22 @@ fn a_crash_at_every_clock_read_of_a_program_that_waits_ends_as_a_run_with_no_cra
         });
         assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
         let at = window(&harness, &logs);
-        crashed_in.insert(at);
         let checked = match work_waiting(&harness, &*harness.clock) {
             Ok(_) => waiting_laws(&harness, &expected),
             Err(error) => Err(format!("the resumed run failed: {error}")),
         };
-        if let Err(why) = checked {
-            failures.push(format!("crash at clock read {k} of {n}, {at}: {why}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    for at in [
-        "inside the wait, before the suspend",
-        "after the suspend, before the next claim",
-        "after the resume, before the program runs",
-        "after the replay, before the wait's result is written",
-    ] {
-        assert!(crashed_in.contains(at), "no crash {at}: {crashed_in:?}");
-    }
-    println!("waiting crash sweep: {n} clock reads: {crashed_in:?}");
+        (at, checked)
+    });
+    every_one_resumed(
+        "waiting crash sweep",
+        &points,
+        &[
+            "inside the wait, before the suspend",
+            "after the suspend, before the next claim",
+            "after the resume, before the program runs",
+            "after the replay, before the wait's result is written",
+        ],
+    );
 }
 
 fn file_two_and_wait(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
@@ -840,9 +844,7 @@ fn a_crash_at_every_clock_read_of_a_program_that_files_two_children_and_waits_en
         .unwrap();
     family_laws(&baseline, &note).unwrap();
     let n = counting.calls.load(Ordering::SeqCst);
-    let mut crashed_in = BTreeSet::new();
-    let mut failures = Vec::new();
-    for k in 0..n {
+    let points = at_every_point(n, |k| {
         let harness = family_world();
         let crashing = panic_at(&harness, Some(k));
         let (crashed, logs) = support::captured(|| {
@@ -850,28 +852,25 @@ fn a_crash_at_every_clock_read_of_a_program_that_files_two_children_and_waits_en
         });
         assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
         let at = family_window(&harness, &logs);
-        crashed_in.insert(at);
         let checked = match work_family(&harness, &*harness.clock) {
             Ok(_) => family_laws(&harness, &note),
             Err(error) => Err(format!("the resumed run failed: {error}")),
         };
-        if let Err(why) = checked {
-            failures.push(format!("crash at clock read {k} of {n}, {at}: {why}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    for at in [
-        "before the first add_unit",
-        "after the first add_unit, before the second",
-        "after the second add_unit, before the wait",
-        "inside the wait, before the suspend",
-        "after the suspend, before the next claim",
-        "after the resume, before the program runs",
-        "after the replay, before the wait's result is written",
-    ] {
-        assert!(crashed_in.contains(at), "no crash {at}: {crashed_in:?}");
-    }
-    println!("family crash sweep: {n} clock reads: {crashed_in:?}");
+        (at, checked)
+    });
+    every_one_resumed(
+        "family crash sweep",
+        &points,
+        &[
+            "before the first add_unit",
+            "after the first add_unit, before the second",
+            "after the second add_unit, before the wait",
+            "inside the wait, before the suspend",
+            "after the suspend, before the next claim",
+            "after the resume, before the program runs",
+            "after the replay, before the wait's result is written",
+        ],
+    );
 }
 
 fn start_wait_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
@@ -1017,30 +1016,25 @@ fn a_crash_at_every_clock_read_of_a_program_that_starts_a_job_and_waits_starts_i
     let expected = "finished: score exit 0";
     starting_laws(&baseline, expected).unwrap();
     let n = counting.calls.load(Ordering::SeqCst);
-    let mut crashed_in = BTreeSet::new();
-    let mut failures = Vec::new();
-    for k in 0..n {
+    let points = at_every_point(n, |k| {
         let harness = starting_world();
         let crashing = panic_at(&harness, Some(k));
         let crashed = catch_unwind(AssertUnwindSafe(|| work_starting(&harness, &crashing)));
         assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
         let at = start_window(&harness);
-        crashed_in.insert(at);
         let checked = match work_starting(&harness, &*harness.clock) {
             Ok(_) => starting_laws(&harness, expected),
             Err(error) => Err(format!("the resumed run failed: {error}")),
         };
-        if let Err(why) = checked {
-            failures.push(format!("crash at clock read {k} of {n}, {at}: {why}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    for at in [
-        "after the start's row, before its job is launched",
-        "after the launch, before the start's result is written",
-        "after the start, before the suspend",
-    ] {
-        assert!(crashed_in.contains(at), "no crash {at}: {crashed_in:?}");
-    }
-    println!("starting crash sweep: {n} clock reads: {crashed_in:?}");
+        (at, checked)
+    });
+    every_one_resumed(
+        "starting crash sweep",
+        &points,
+        &[
+            "after the start's row, before its job is launched",
+            "after the launch, before the start's result is written",
+            "after the start, before the suspend",
+        ],
+    );
 }

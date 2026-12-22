@@ -1,10 +1,14 @@
 #![allow(dead_code)]
 
+pub mod crash_points;
+pub mod fake_gh;
+mod seeded;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
@@ -52,6 +56,8 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
             "commit.gpgsign=false",
             "-c",
             "init.defaultBranch=main",
+            "-c",
+            "maintenance.auto=false",
         ])
         .args(args)
         .current_dir(dir)
@@ -143,6 +149,16 @@ impl SessionPlan {
         }
     }
 
+    pub fn commits_nothing() -> SessionPlan {
+        let commit = ["commit", "-q", "--allow-empty", "-m", "nothing changed"];
+        SessionPlan {
+            git_first: vec![commit.map(String::from).to_vec()],
+            submits: vec![(Submitted::Done, String::from("changed nothing"))],
+            then: vec![exited(0)],
+            ..SessionPlan::default()
+        }
+    }
+
     pub fn says(outcome: Submitted, report: &str) -> SessionPlan {
         SessionPlan {
             greeting: None,
@@ -168,6 +184,43 @@ pub const SESSION_OUTPUT: &str = r#"{"type":"assistant","message":{"content":[{"
 {"type":"result","subtype":"success","duration_ms":1500,"num_turns":3,"total_cost_usd":0.25}
 "#;
 
+pub const LIMIT_TEXT_ONLY: &str = r#"{"type":"system","subtype":"init","session_id":"s"}
+{"type":"result","subtype":"success","is_error":true,"duration_ms":380,"num_turns":1,"result":"You've hit your limit · resets 3pm","session_id":"s"}
+"#;
+
+pub fn ended_by_the_limit(writes: &str, output: &str) -> SessionPlan {
+    SessionPlan {
+        writes: vec![(String::from("draft.txt"), writes.to_owned())],
+        output: Some(output.to_owned()),
+        ..SessionPlan::ends(vec![exited(1)])
+    }
+}
+
+pub fn usage_path(harness: &Harness) -> PathBuf {
+    harness.dir.path().join("machine-state").join("usage.json")
+}
+
+pub fn times_of(
+    harness: &Harness,
+    unit: tracker::UnitId,
+    event: impl std::fmt::Display,
+) -> Vec<Timestamp> {
+    harness
+        .sql()
+        .prepare("SELECT at FROM transition WHERE machine = 'unit' AND subject = ?1 AND event = ?2 ORDER BY id")
+        .unwrap()
+        .query_map(rusqlite::params![unit.0, event.to_string()], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+        .map(|at| Timestamp::from_millisecond(at.unwrap()).unwrap())
+        .collect()
+}
+
+pub fn claimed_at(harness: &Harness, unit: tracker::UnitId) -> Vec<Timestamp> {
+    times_of(harness, unit, "claim")
+}
+
 pub struct Harness {
     pub dir: tempfile::TempDir,
     pub origin: PathBuf,
@@ -178,28 +231,20 @@ pub struct Harness {
     pub clock: Arc<VirtualClock>,
     pub worker: ClaudeCode,
     pub sessions: Arc<Mutex<VecDeque<SessionPlan>>>,
+    pub reviews: Arc<Mutex<VecDeque<SessionPlan>>>,
     pub checks: Arc<Mutex<BTreeMap<String, CheckBehaviour>>>,
     pub check_answers: Arc<Mutex<Vec<lane::CheckRun>>>,
+    store_made: Once,
 }
 
 impl Harness {
     pub fn new() -> Harness {
         let dir = tempfile::tempdir().unwrap();
-        let origin = dir.path().join("origin.git");
-        let root = dir.path().join("factory");
-        let seed = dir.path().join("seed");
+        let origin = dir.path().join(seeded::ORIGIN);
+        let root = dir.path().join(seeded::FACTORY);
         let state_dir = dir.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
-        git(dir.path(), &["init", "-q", "--bare", "origin.git"]);
-        git(dir.path(), &["init", "-q", "seed"]);
-        std::fs::write(seed.join(GREETING), "hello").unwrap();
-        git(&seed, &["add", "-A"]);
-        git(&seed, &["commit", "-q", "-m", "seed"]);
-        git(&seed, &["push", "-q", origin.to_str().unwrap(), "main"]);
-        git(
-            dir.path(),
-            &["clone", "-q", origin.to_str().unwrap(), "factory"],
-        );
+        seeded::repositories_in(dir.path());
         let db = state_dir.join("state.db");
         let projects_dir = Some(dir.path().join(CLAUDE_PROJECTS));
         let harness = Harness {
@@ -215,14 +260,21 @@ impl Harness {
                 ..ClaudeCode::new("haiku")
             },
             sessions: Arc::new(Mutex::new(VecDeque::new())),
+            reviews: Arc::new(Mutex::new(VecDeque::new())),
             checks: Arc::new(Mutex::new(BTreeMap::new())),
             check_answers: Arc::new(Mutex::new(Vec::new())),
+            store_made: Once::new(),
         };
         harness.behave();
         harness
     }
 
     pub fn store(&self) -> Store {
+        self.store_made.call_once(|| {
+            if !self.db.exists() {
+                seeded::store_at(&self.db);
+            }
+        });
         Store::open(&self.db, Uuid::from_u128(STORE_ID)).unwrap()
     }
 
@@ -308,6 +360,10 @@ impl Harness {
         self.sessions.lock().unwrap().push_back(plan);
     }
 
+    pub fn plan_review(&self, plan: SessionPlan) {
+        self.reviews.lock().unwrap().push_back(plan);
+    }
+
     pub fn check_ends(&self, command: &str, then: Vec<Observed>) {
         self.check_does(command, move |_| then.clone());
     }
@@ -348,6 +404,7 @@ impl Harness {
 
     fn behave(&self) {
         let sessions = self.sessions.clone();
+        let reviews = self.reviews.clone();
         let checks = self.checks.clone();
         let answers = self.check_answers.clone();
         let clock = self.clock.clone();
@@ -361,10 +418,13 @@ impl Harness {
                 Some("claude" | "codex")
             ) {
                 keep_transcript(&projects, spec);
-                let plan = sessions
-                    .lock()
-                    .unwrap()
-                    .pop_front()
+                let planned_review = if is_review(&db, spec) {
+                    reviews.lock().unwrap().pop_front()
+                } else {
+                    None
+                };
+                let plan = planned_review
+                    .or_else(|| sessions.lock().unwrap().pop_front())
                     .unwrap_or_else(|| panic!("no session planned for {:?}", spec.name));
                 let os = os.upgrade().unwrap();
                 act(
@@ -384,6 +444,18 @@ impl Harness {
             }
         });
     }
+}
+
+fn is_review(db: &Path, spec: &JobSpec) -> bool {
+    let effect: i64 = spec.env["WF_EFFECT"].parse().unwrap();
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row(
+            "SELECT kind = 'review' FROM effect WHERE id = ?1",
+            [effect],
+            |row| row.get(0),
+        )
+        .unwrap()
 }
 
 fn keep_transcript(projects: &Path, spec: &JobSpec) {
@@ -420,6 +492,27 @@ struct Acting<'a> {
     clock: &'a VirtualClock,
     state_dir: &'a Path,
     answers: &'a Mutex<Vec<lane::CheckRun>>,
+}
+
+pub fn runner<'a>(
+    store: &'a mut Store,
+    harness: &'a Harness,
+    passed_env: &'a BTreeMap<String, String>,
+) -> lane::CheckRunner<'a> {
+    lane::CheckRunner {
+        store,
+        os: &*harness.os,
+        clock: &*harness.clock,
+        state_dir: &harness.state_dir,
+        passed_env,
+        memory_reserve: 0,
+        machine_file: None,
+        stop_timeout: std::time::Duration::from_secs(10),
+        poll: SignedDuration::from_secs(1),
+        room_poll: SignedDuration::from_secs(1),
+        prepare: None,
+        max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+    }
 }
 
 pub fn started_jobs(
@@ -926,6 +1019,7 @@ impl Clock for PanicAt {
 }
 
 pub fn quiet_crashes() {
+    keep_every_callsite_interesting();
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let loud = std::panic::take_hook();
@@ -1052,13 +1146,64 @@ pub fn captured<T>(work: impl FnOnce() -> T) -> (T, Capture) {
     (value, capture)
 }
 
-pub fn captured_by<T>(capture: &Capture, work: impl FnOnce() -> T) -> T {
-    use tracing_subscriber::layer::SubscriberExt;
-    static EVERY_CALLSITE_STAYS_INTERESTING: std::sync::Once = std::sync::Once::new();
-    EVERY_CALLSITE_STAYS_INTERESTING.call_once(|| {
+fn keep_every_callsite_interesting() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
         let _ = tracing::subscriber::set_global_default(tracing_subscriber::Registry::default());
     });
+}
+
+pub fn captured_by<T>(capture: &Capture, work: impl FnOnce() -> T) -> T {
+    use tracing_subscriber::layer::SubscriberExt;
+    keep_every_callsite_interesting();
     let subscriber = tracing_subscriber::Registry::default().with(capture.clone());
+    tracing::subscriber::with_default(subscriber, work)
+}
+
+pub struct KilledAfter<F>(pub F);
+
+impl<S, F> Layer<S> for KilledAfter<F>
+where
+    S: tracing::Subscriber,
+    F: Fn(&str) -> bool + Send + Sync + 'static,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+        if !matches!(event.metadata().name(), "git.run" | "gh.run") {
+            return;
+        }
+        let mut fields = Fields::new();
+        event.record(&mut FieldVisitor(&mut fields));
+        if (self.0)(&fields["args"]) {
+            std::panic::panic_any(CRASH);
+        }
+    }
+}
+
+pub fn killed_after(
+    command: impl Fn(&str) -> bool + Send + Sync + 'static,
+    work: impl FnOnce(),
+) -> bool {
+    use tracing_subscriber::layer::SubscriberExt;
+    quiet_crashes();
+    let subscriber = tracing_subscriber::Registry::default().with(KilledAfter(command));
+    keep_every_callsite_interesting();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        tracing::subscriber::with_default(subscriber, work)
+    }))
+    .is_err()
+}
+
+pub fn after_each_command<T>(
+    seen: impl Fn(&str) + Send + Sync + 'static,
+    work: impl FnOnce() -> T,
+) -> T {
+    use tracing_subscriber::layer::SubscriberExt;
+    keep_every_callsite_interesting();
+    let never_kills = KilledAfter(move |command: &str| {
+        seen(command);
+        false
+    });
+    let subscriber = tracing_subscriber::Registry::default().with(never_kills);
     tracing::subscriber::with_default(subscriber, work)
 }
 

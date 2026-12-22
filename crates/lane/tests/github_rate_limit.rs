@@ -35,6 +35,17 @@ impl FakeGithub {
         FakeGithub { dir }
     }
 
+    fn offline(dir: &Path) -> Self {
+        let github = Self::new(dir);
+        let program = github.dir.join("gh");
+        os::write_program(
+            &program,
+            "#!/bin/sh\necho 'error connecting to api.github.com' >&2\nexit 1\n",
+        )
+        .unwrap();
+        github
+    }
+
     fn refuses(&self, calls: u32) {
         std::fs::write(self.dir.join("refuse"), calls.to_string()).unwrap();
     }
@@ -53,6 +64,13 @@ impl FakeGithub {
 
     fn known(&self) -> GithubCalls {
         lane::read_github(&self.file())
+    }
+
+    fn ends_the_wait(&self) {
+        let mut known = self.known();
+        let refused = known.last.as_mut().unwrap();
+        refused.until = refused.at;
+        std::fs::write(self.file(), serde_json::to_string(&known).unwrap()).unwrap();
     }
 
     fn gh(&self, patience: Duration) -> Gh {
@@ -107,7 +125,9 @@ fn while_the_machine_backs_off_a_call_with_no_patience_is_refused_without_asking
     let dir = tempfile::tempdir().unwrap();
     let github = FakeGithub::new(dir.path());
     github.refuses(1);
-    let impatient = github.gh(Duration::from_secs(30)).impatient();
+    let mut impatient = github.gh(Duration::from_secs(30)).impatient();
+    impatient.backoff.first_wait = lane::FIRST_WAIT;
+    impatient.backoff.longest_wait = lane::LONGEST_WAIT;
     let refused = impatient.run(dir.path(), &VIEW).unwrap_err();
     let ToolError::RateLimited { until, why, .. } = &refused else {
         panic!("{refused:?}");
@@ -125,7 +145,7 @@ fn while_the_machine_backs_off_a_call_with_no_patience_is_refused_without_asking
     );
     assert_eq!(github.calls().len(), 2, "{:?}", github.calls());
     assert!(lane::Error::from(again).is_githubs_rate_limit());
-    std::thread::sleep(FIRST_WAIT + Duration::from_millis(20));
+    github.ends_the_wait();
     assert_eq!(another_process.run(dir.path(), &VIEW).unwrap(), "answered");
     assert_eq!(github.calls().len(), 3);
     assert_eq!(github.known().state, Github::Answering);
@@ -253,7 +273,15 @@ fn attempts_githubs_rate_limit_ended_are_released_without_counting_so_the_unit_i
             "{released:?}"
         );
     }
-    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    let (found, transitions) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!(
+        transitions
+            .iter()
+            .find(|t| t.event == machines::unit::Event::Release)
+            .unwrap()
+            .cause,
+        tracker::Cause::GithubRateLimit
+    );
     assert_eq!(found.state, State::Done);
     let attempts = u32::try_from(settled.len()).unwrap();
     assert_eq!(found.attempt, attempts);
@@ -395,6 +423,57 @@ fn gather_from_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::Finished {
         note: String::from("gathered"),
     })
+}
+
+#[test]
+fn a_handled_network_error_does_not_classify_the_closures_own_words() {
+    let harness = Harness::new();
+    let github = FakeGithub::offline(harness.dir.path());
+    add(&harness, &github);
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let unrelated = cx.gather(&workspace, "local", |tree| {
+        github
+            .gh(Duration::ZERO)
+            .run(&tree.path, &VIEW)
+            .unwrap_err();
+        Err("error connecting to api.github.com")
+    });
+    assert!(matches!(
+        unrelated,
+        Err(Stop::GatherFailed {
+            cause: tracker::Cause::Unclassified,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_network_failure_in_gather_still_explains_the_escalation_on_replay() {
+    let harness = Harness::new();
+    let github = FakeGithub::offline(harness.dir.path());
+    add(&harness, &github);
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let error = gather_from_github(&mut Cx::new(&mut setup, &claim), &claim.unit).unwrap_err();
+    assert!(matches!(
+        error,
+        Stop::GatherFailed {
+            cause: tracker::Cause::Network,
+            ..
+        }
+    ));
+    let reason = error.to_string();
+    assert!(reason.starts_with("gathering pr failed: reading the pull request: "));
+    std::fs::remove_file(github.dir.join("gh")).unwrap();
+    let settled = lane::run(&mut setup, gather_from_github, &claim);
+    assert_eq!(settled.settle, lane::Settle::Escalate { reason });
+    let stuck = tracker::stuck_units(store.sql().unwrap()).unwrap();
+    assert_eq!(stuck[0].cause, tracker::Cause::Network);
 }
 
 #[test]

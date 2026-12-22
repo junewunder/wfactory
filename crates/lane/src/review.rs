@@ -148,7 +148,6 @@ impl Cx<'_> {
         worker: &dyn crate::Worker,
         in_flight: crate::journal::InFlight,
     ) -> Result<ReviewRecord, Stop> {
-        let git = self.git();
         let dir = &workspace.path;
         let at_candidate = |cx: &Self| -> Result<bool, Error> {
             Ok(cx.git().head(dir)? == step.commit && cx.git().is_clean(dir)?)
@@ -166,6 +165,7 @@ impl Cx<'_> {
             return Ok(record);
         }
         let diffed_from = self.own_changes_start(&workspace.base, &step.commit)?;
+        let git = self.git();
         let diff = git
             .run(&self.repo.root, &["diff", &diffed_from, &step.commit])
             .map_err(Error::from)?;
@@ -213,7 +213,7 @@ impl Cx<'_> {
         let changed = self.reviewer_changed(dir, &step.commit, in_flight.seq)?;
         let reviewed = if let Some(changed) = changed {
             let trees = self.hold_tree_while_claimed()?;
-            git.restore(dir, &step.commit).map_err(Error::from)?;
+            self.git().restore(dir, &step.commit).map_err(Error::from)?;
             drop(trees);
             Reviewed::NoVerdict {
                 why: format!(
@@ -361,6 +361,7 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
         submit = reviewer.map(|reviewer| shell_join(reviewer.submit_command)),
         cost_micro_usd = transcript.and_then(|transcript| transcript.cost_micro_usd),
         input_tokens = transcript.and_then(|t| t.input_tokens),
+        cached_input_tokens = transcript.and_then(|t| t.cached_input_tokens),
         output_tokens = transcript.and_then(|t| t.output_tokens),
         turns = transcript.and_then(|transcript| transcript.turns),
         duration_ms = transcript.and_then(|transcript| transcript.duration_ms),

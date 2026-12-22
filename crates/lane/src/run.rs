@@ -68,6 +68,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
             | Stop::PrepareFailed { .. }
             | Stop::WaitRefused { .. }
             | Stop::ChildRefused { .. }
+            | Stop::SessionsUsedUp(_)
             | Stop::PayloadMisfit(_)
             | Stop::Previewed { .. }),
         ) => Settle::Escalate {
@@ -132,6 +133,7 @@ impl Settled {
             Err(Stop::PayloadMisfit(_)) => "payload_misfit",
             Err(Stop::Broken(_)) => "broken",
             Err(Stop::CalledOff { .. }) => "called_off",
+            Err(Stop::SessionsUsedUp(_)) => "sessions_used_up",
             Err(Stop::Suspended { .. }) => "suspended",
             Err(Stop::WaitRefused { .. }) => "wait_refused",
             Err(Stop::ChildRefused { .. }) => "child_refused",
@@ -158,6 +160,10 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         Ok(Held::Held) => {
             let mut cx = Cx::new(setup, claim);
             let ended = program(&mut cx, unit);
+            let ended = match cx.sessions_used_up {
+                Some(used_up) => Err(Stop::SessionsUsedUp(used_up)),
+                None => ended,
+            };
             match (cx.handed_back.take(), cx.suspended.take(), ended) {
                 (Some(back), _, _) => Err(back.stop()),
                 (None, Some(on), _) => Err(Stop::Suspended { on }),
@@ -218,6 +224,13 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         Ok(()) => keep_left_work(setup, claim, &ended),
         Err(_) => Ok(()),
     };
+    let cause = match (&ended, &kept) {
+        (Err(stop @ Stop::FromAnotherBuild { .. }), _) => stop.cause(),
+        (Err(Stop::Broken(error)), _) if error.says_nothing_about_the_work() => error.cause(),
+        (_, Err(error)) => error.cause(),
+        (Err(stop), _) => stop.cause(),
+        _ => tracker::Cause::Unclassified,
+    };
     let settle = match &kept {
         Ok(()) => settle_of(&ended),
         Err(error) => Settle::Release {
@@ -234,7 +247,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         (Err(Stop::Broken(error)), Settle::Release { reason })
             if error.says_nothing_about_the_work() =>
         {
-            hand_back_not_counted(setup, claim, reason)
+            hand_back_not_counted(setup, claim, reason, cause)
         }
         (_, Settle::Escalate { reason }) => {
             let not_counted = setup
@@ -259,10 +272,10 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
     let wrote = match &settle {
         Settle::Finish { note } => tracker.finish(unit.id, claim.attempt, note, now).map(Some),
         Settle::Release { reason } => tracker
-            .release(unit.id, claim.attempt, reason, now)
+            .release_with_cause(unit.id, claim.attempt, reason, cause, now)
             .map(Some),
         Settle::Escalate { reason } => tracker
-            .escalate(unit.id, claim.attempt, reason, now)
+            .escalate_with_cause(unit.id, claim.attempt, reason, cause, now)
             .map(Some),
         Settle::SetAside { note } => tracker
             .set_aside(unit.id, claim.attempt, note, now)
@@ -296,9 +309,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         && settled.wrote.is_ok()
         && !matches!(settled.settle, Settle::Suspended { .. })
     {
-        let git = Git {
-            limit: setup.settings.git_limit,
-        };
+        let git = Git::limited_to(setup.settings.git_limit);
         let path = work_tree(&setup.state_dir, unit.id, claim.attempt);
         let removed = hold_trees(&setup.state_dir)
             .and_then(|trees| remove_work_tree(&trees, &git, &setup.repo.root, &path));
@@ -391,10 +402,20 @@ fn hand_back_for_another_build(
     Settle::Release { reason }
 }
 
-fn hand_back_not_counted(setup: &mut Setup<'_>, claim: &Claim, reason: String) -> Settle {
+fn hand_back_not_counted(
+    setup: &mut Setup<'_>,
+    claim: &Claim,
+    reason: String,
+    cause: tracker::Cause,
+) -> Settle {
     let (unit, attempt) = (claim.unit.id, claim.attempt);
-    let marked =
-        tracker::Runs::new(setup.store).do_not_count(unit, attempt, &reason, setup.clock.now());
+    let marked = tracker::Runs::new(setup.store).do_not_count_with_cause(
+        unit,
+        attempt,
+        &reason,
+        cause,
+        setup.clock.now(),
+    );
     if let Err(error) = marked {
         tracing::warn!(
             name: "run.not_marked_not_counted",
@@ -425,9 +446,7 @@ pub(crate) fn fence_site<'a>(
     now: jiff::Timestamp,
 ) -> Site<'a> {
     Site {
-        git: Git {
-            limit: settings.git_limit,
-        },
+        git: Git::limited_to(settings.git_limit),
         gh: &settings.gh,
         repo,
         now,
@@ -482,10 +501,9 @@ fn keep_left_work(
         Settle::SetAside { note } | Settle::Drop { note } => note,
         Settle::Suspended { .. } | Settle::Nothing => return Ok(()),
     };
-    let git = Git {
-        limit: setup.settings.git_limit,
-    };
     let unit = &claim.unit;
+    let git =
+        Git::limited_to(setup.settings.git_limit).in_trees_of(setup.store, unit.id, claim.attempt);
     let path = work_tree(&setup.state_dir, unit.id, claim.attempt);
     let _trees = hold_trees(&setup.state_dir)?;
     if !is_work_tree_root(&git, &path) {
@@ -590,6 +608,7 @@ mod tests {
                 Err(Stop::GatherFailed {
                     name: text("inputs.md"),
                     why: text("no such reference table"),
+                    cause: tracker::Cause::Unclassified,
                 }),
                 Settle::Escalate {
                     reason: text("gathering inputs.md failed: no such reference table"),

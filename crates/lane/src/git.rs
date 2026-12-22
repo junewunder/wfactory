@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use wait_timeout::ChildExt;
 
+use crate::stale_lock::TreesOf;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
     #[error("cannot run {program} {args} in {}: {source}", dir.display())]
@@ -43,15 +45,35 @@ pub enum ToolError {
     },
 }
 
+impl ToolError {
+    pub(crate) fn is_a_lock_another_git_holds(&self) -> bool {
+        matches!(self, ToolError::Failed { stderr, .. } if held_by_another_git(stderr))
+    }
+
+    pub(crate) fn hiding(mut self, name: &str, shown: &str) -> ToolError {
+        match &mut self {
+            ToolError::Spawn { args, .. }
+            | ToolError::TimedOut { args, .. }
+            | ToolError::RateLimited { args, .. } => *args = args.replace(name, shown),
+            ToolError::Failed { args, stderr, .. } => {
+                *args = args.replace(name, shown);
+                *stderr = stderr.replace(name, shown);
+            }
+        }
+        self
+    }
+}
+
 pub struct Ran {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct Git {
+#[derive(Clone, Copy)]
+pub struct Git<'s> {
     pub limit: Duration,
+    pub(crate) trees_of: Option<TreesOf<'s>>,
 }
 
 pub const AUTHOR: [&str; 6] = [
@@ -63,12 +85,27 @@ pub const AUTHOR: [&str; 6] = [
     "commit.gpgsign=false",
 ];
 
-impl Git {
+impl Git<'static> {
+    pub const fn limited_to(limit: Duration) -> Git<'static> {
+        Git {
+            limit,
+            trees_of: None,
+        }
+    }
+}
+
+impl Git<'_> {
     pub fn ran(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
         let mut tries = 1;
         loop {
             let ran = self.ran_once(dir, args)?;
-            if ran.code == Some(0) || !held_by_another_git(&ran.stderr) || tries == LOCK_TRIES {
+            if ran.code == Some(0) || !held_by_another_git(&ran.stderr) {
+                return Ok(ran);
+            }
+            if tries == LOCK_TRIES {
+                if self.removed_a_stale_lock(dir, args, &ran.stderr) {
+                    return self.ran_once(dir, args);
+                }
                 return Ok(ran);
             }
             tracing::debug!(name: "git.locked", args = args.join(" "), tries, "git.locked");
@@ -261,7 +298,13 @@ pub const LOCK_TRIES: u32 = 8;
 pub const LOCK_PAUSE: Duration = Duration::from_millis(50);
 
 pub fn held_by_another_git(stderr: &str) -> bool {
-    stderr.contains(".lock': File exists") || stderr.contains("cannot lock ref")
+    stderr.contains(".lock': File exists")
+        || stderr.contains("cannot lock ref")
+        || pruned_while_being_added(stderr)
+}
+
+fn pruned_while_being_added(stderr: &str) -> bool {
+    stderr.contains("/locked' for writing: No such file or directory")
 }
 
 pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
@@ -269,7 +312,7 @@ pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
 }
 
 pub fn failed_running(program: &str, dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
-    ToolError::Failed {
+    crate::gather::tool_failure(|| ToolError::Failed {
         program: program.to_owned(),
         args: args.join(" "),
         dir: dir.to_path_buf(),
@@ -278,7 +321,7 @@ pub fn failed_running(program: &str, dir: &Path, args: &[&str], ran: &Ran) -> To
             |code| format!("exit code {code}"),
         ),
         stderr: ran.stderr.trim().to_owned(),
-    }
+    })
 }
 
 pub fn ran_with_limit(
@@ -390,6 +433,12 @@ mod tests {
         assert!(held_by_another_git(
             "error: cannot lock ref 'refs/remotes/origin/main': is at abc but expected def"
         ));
+        assert!(
+            held_by_another_git(
+                "fatal: could not open '.git/worktrees/unit-3-a1/locked' for writing: No such file or directory"
+            ),
+            "git's own upkeep, started by any fetch or commit in the checkout, prunes a work tree another git is halfway through adding"
+        );
         assert!(!held_by_another_git(
             "CONFLICT (content): Merge conflict in greeting.txt"
         ));

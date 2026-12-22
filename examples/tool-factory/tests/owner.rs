@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::time::Duration;
@@ -77,8 +78,13 @@ fn mcp_in(dir: &Path) -> Mcp {
 }
 
 fn mcp_of_session(dir: &Path, session: Option<&str>) -> Mcp {
+    mcp_started_as(Path::new(FACTORY), dir, session)
+}
+
+fn mcp_started_as(name: &Path, dir: &Path, session: Option<&str>) -> Mcp {
     let mut command = Command::new(FACTORY);
     command
+        .arg0(name)
         .arg("mcp")
         .current_dir(dir)
         .env_remove("WF_STATE_DIR")
@@ -242,6 +248,50 @@ fn an_owners_session_is_told_wfs_ground_rules_then_the_factorys() {
             "",
             GROUND_RULES,
         ]
+    );
+}
+
+#[test]
+fn an_owners_session_is_told_when_the_code_is_newer_than_its_server() {
+    let checkout = Checkout::new();
+    let manifest = checkout.root.join("Cargo.toml");
+    std::fs::write(&manifest, "[workspace]\n").unwrap();
+    let added = Command::new("git")
+        .args(["add", "Cargo.toml"])
+        .current_dir(&checkout.root)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let built = Path::new(FACTORY).metadata().unwrap().modified().unwrap();
+    let written = |at| {
+        std::fs::File::open(&manifest)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    };
+    let second = |mcp: &Mcp| mcp.instructions.lines().nth(1).unwrap().to_owned();
+    written(built);
+    assert!(second(&checkout.mcp()).starts_with("Lanes may be working"));
+    written(built + Duration::from_secs(60));
+    assert_eq!(
+        second(&checkout.mcp()),
+        "The code was written after this server was built, so its tools and commands may lack what changed. A session started after `cargo build --release --manifest-path examples/tool-factory/Cargo.toml --bin tool-factory` gets this checkout's, if that build can open the state."
+    );
+}
+
+#[test]
+fn a_session_served_by_a_runs_copy_is_told_to_run_commands_with_cargo() {
+    let checkout = Checkout::new();
+    let copy = checkout.state_dir().join("run/0a/tool-factory");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, "").unwrap();
+    let mcp = mcp_started_as(&copy, &checkout.root, None);
+    assert!(
+        mcp.instructions.contains(
+            "The factory's own commands: run `cargo run -q --release --manifest-path examples/tool-factory/Cargo.toml --bin tool-factory -- --help`."
+        ),
+        "{}",
+        mcp.instructions
     );
 }
 

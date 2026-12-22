@@ -8,7 +8,7 @@ use store::Store;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, Registry};
-use tracker::{Claim, Tracker, Wait};
+use tracker::{Claim, Every, NewUnit, On, Probe, Probes, Schedule, Tracker, Wait};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
@@ -93,6 +93,62 @@ fn every_transition_logs_exactly_one_transition_event_with_its_fields() {
         assert_eq!(fields["detail"], r#"{"attempt":1}"#);
         assert_eq!(fields["actor"], actor);
         assert_eq!(fields["note"], note);
+    }
+}
+
+#[test]
+fn a_schedule_and_a_probe_due_because_they_are_dated_ahead_are_each_logged_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let capture = Capture::default();
+    let subscriber = Registry::default().with(capture.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let mut store = Store::open(&path, Uuid::from_u128(1)).unwrap();
+        let every = Every {
+            name: "file-unwritten",
+            interval: TTL,
+        };
+        let on = On::Probe {
+            name: String::from("released"),
+            arg: String::from("v2"),
+        };
+        Tracker::new(&mut store)
+            .add_unit(
+                &NewUnit {
+                    title: "ship it",
+                    kind: "unit",
+                    needs: &[on],
+                    ..NewUnit::default()
+                },
+                at(0),
+            )
+            .unwrap();
+        let probes = [Probe::new("released", TTL, |_: &str| Ok(None::<String>))];
+        for now in [at(3600), at(0), at(60)] {
+            let taken = Schedule::new(&mut store)
+                .take_due(&[every], "lane", now)
+                .unwrap()
+                .unwrap();
+            Schedule::new(&mut store).end(&taken, None, now).unwrap();
+            assert_eq!(
+                Probes::new(&mut store)
+                    .run_due(&probes, &|| now)
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+    });
+    let events = capture.0.lock().unwrap();
+    for name in ["schedule.dated_ahead", "probe.dated_ahead"] {
+        let logged: Vec<&Fields> = events
+            .iter()
+            .filter(|(found, _)| found == name)
+            .map(|(_, fields)| fields)
+            .collect();
+        assert_eq!(logged.len(), 1, "{name}: {events:?}");
+        assert_eq!(logged[0]["dated"], at(3600).to_string());
+        assert_eq!(logged[0]["now"], at(0).to_string());
     }
 }
 

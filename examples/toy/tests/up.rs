@@ -227,6 +227,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
+            .env(toy::POLL_MS_ENV, "100")
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .env_remove(toy::REQUIRES_ENV)
             .env_remove(toy::KEEPER_PATH_ENV);
@@ -622,6 +623,27 @@ fn up_refuses_a_required_worker_the_keepers_path_cannot_run_and_leaves_an_open_r
         (&opened["run"]["id"], &1.into()),
         "a refused up leaves the open run as it was"
     );
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
+fn a_factory_that_never_asks_github_starts_with_no_gh_on_its_path() {
+    let kept = Kept::new(&["slugify"]);
+    let bin = kept.root.join("no-gh");
+    std::fs::create_dir_all(&bin).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap();
+    for tool in ["bash", "env", "git", "sh", "systemctl", "systemd-run"] {
+        let found = std::env::split_paths(&inherited)
+            .map(|dir| dir.join(tool))
+            .find(|path| path.exists())
+            .unwrap();
+        std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
+    }
+    for args in [&["up", "--dry-run"][..], &["up", "--lanes", "1"]] {
+        let output = kept.toy(args).env("PATH", &bin).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
     kept.json(&["down", "--now"]);
     until(&kept, "the run closes", || kept.closed());
 }

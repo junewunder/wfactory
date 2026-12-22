@@ -183,6 +183,16 @@ pub trait Os {
     fn memory_held(&self, name: &JobName) -> Memory;
     fn promised(&self) -> Result<Vec<Promised>, Unreachable>;
     fn admission(&self) -> Result<Admission, Unreachable>;
+    fn manager_answers(&self) -> Result<(), Unreachable> {
+        Err(Unreachable {
+            why: String::from(SERVICES_UNSUPPORTED),
+        })
+    }
+    fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
+        Err(Unreachable {
+            why: String::from(SERVICES_UNSUPPORTED),
+        })
+    }
     fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
         Err(InstallError::Unreachable(Unreachable {
             why: format!("{SERVICES_UNSUPPORTED}: cannot install {}", service.name),

@@ -51,9 +51,10 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
     let wf = toy.root.join("wf");
     let prepare = |response: &str| {
         let state = tempfile::tempdir().unwrap();
-        store::create_before_the_unit_rename(
+        store::create_as_of(
             &state.path().join("state.db"),
             uuid::Uuid::from_u128(1),
+            "candidate_broken_base",
         )
         .unwrap();
         os::write_program(
@@ -201,6 +202,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
             .env_remove("TOY_CODEX_MODEL")
             .env_remove("TOY_FIX_WITH")
+            .env(toy::POLL_MS_ENV, "100")
             .env("TOY_WORKER", self.root.join("worker.sh"));
         command
     }
@@ -231,6 +233,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
             .env_remove("TOY_CODEX_MODEL")
             .env_remove("TOY_FIX_WITH")
+            .env(toy::POLL_MS_ENV, "100")
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .output()
             .unwrap();
@@ -1791,8 +1794,8 @@ decode=json.JSONDecoder().raw_decode
 program=decode(config.split('command=',1)[1])[0]
 args=decode(config.split('args=',1)[1])[0]
 keys=decode(config.split('env_vars=',1)[1])[0]
-assert set(keys)=={'WF_STATE_DIR','WF_UNIT','WF_ATTEMPT','WF_EFFECT'}
-env={k:os.environ[k] for k in keys+['PATH','HOME']}
+assert set(keys)=={'WF_STATE_DIR','WF_UNIT','WF_ATTEMPT','WF_EFFECT','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS'}
+env={k:os.environ[k] for k in keys+['PATH','HOME'] if k in os.environ}
 with subprocess.Popen([program,*args],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as server:
     def request(i,method,**params):
         print(json.dumps(dict(jsonrpc='2.0',id=i,method=method,params=params)),file=server.stdin,flush=True)
@@ -1801,7 +1804,8 @@ with subprocess.Popen([program,*args],env=env,stdin=subprocess.PIPE,stdout=subpr
         return result
     request(1,'initialize',protocolVersion='2025-03-26')
     assert 'clamp' in str(request(2,'tools/call',name='read_inputs',arguments={}))
-    request(3,'tools/call',name='run_check',arguments={'check':'tests'})
+    checked=str(request(3,'tools/call',name='run_check',arguments={'check':'tests'}))
+    assert 'the check tests passed' in checked,'the tool server Codex started could not run a check: '+checked
     request(4,'tools/call',name='submit',arguments={'outcome':'done','report':'implemented'})
     server.stdin.close()
 PYTHON

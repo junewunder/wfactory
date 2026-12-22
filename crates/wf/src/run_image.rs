@@ -64,6 +64,13 @@ impl RunImage {
     }
 }
 
+pub fn holds(state_dir: &Path, exe: &Path) -> bool {
+    matches!(
+        (state_dir.join("run").canonicalize(), exe.canonicalize()),
+        (Ok(dir), Ok(exe)) if exe.starts_with(&dir)
+    )
+}
+
 pub fn tidy(state_dir: &Path, exe: &str, store: &Store, os: &os::Systemd) -> anyhow::Result<bool> {
     let dir = state_dir.join("run");
     let lock = File::open(&dir)?;

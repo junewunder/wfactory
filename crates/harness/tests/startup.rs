@@ -44,6 +44,7 @@ impl Checkout {
         }
         let checkout = Checkout { dir };
         checkout.installs("claude");
+        checkout.installs_answering("gh", 0);
         checkout
     }
 
@@ -52,7 +53,12 @@ impl Checkout {
     }
 
     fn installs(&self, program: &str) {
-        os::write_program(self.at().join("bin").join(program), "#!/bin/sh\nexit 1\n").unwrap();
+        self.installs_answering(program, 1);
+    }
+
+    fn installs_answering(&self, program: &str, code: i32) {
+        let script = format!("#!/bin/sh\nexit {code}\n");
+        os::write_program(self.at().join("bin").join(program), script).unwrap();
     }
 
     fn previews_up(&self, env: &[(&str, &str)]) -> Output {
@@ -62,6 +68,7 @@ impl Checkout {
             .env_remove("WF_STATE_DIR")
             .env_remove("WFACTORY_CODEX_MODEL")
             .env_remove("WFACTORY_CODEX_SHARE")
+            .env_remove("WFACTORY_CODEX_REVIEWS")
             .env("PATH", self.at().join("bin"))
             .env("WF_USAGE_FILE", self.at().join("usage.json"))
             .env("WF_GITHUB_FILE", self.at().join("github.json"))
@@ -90,6 +97,17 @@ fn codex_is_required_only_once_its_model_is_set() {
 }
 
 #[test]
+fn a_missing_or_signed_out_gh_is_refused_at_startup() {
+    let checkout = Checkout::new();
+    checkout.installs_answering("gh", 1);
+    let signed_out = refusal(&checkout.previews_up(&[]));
+    assert!(signed_out.contains("gh auth login"), "{signed_out}");
+    std::fs::remove_file(checkout.at().join("bin/gh")).unwrap();
+    let missing = refusal(&checkout.previews_up(&[]));
+    assert!(missing.contains("requires gh"), "{missing}");
+}
+
+#[test]
 fn a_share_without_a_model_or_outside_a_percentage_is_refused_at_startup() {
     let checkout = Checkout::new();
     let without = refusal(&checkout.previews_up(&[("WFACTORY_CODEX_SHARE", "70")]));
@@ -102,4 +120,17 @@ fn a_share_without_a_model_or_outside_a_percentage_is_refused_at_startup() {
         outside.contains("a whole number from 0 to 100"),
         "{outside}"
     );
+}
+
+#[test]
+fn reviews_are_on_or_off_and_need_a_model() {
+    let checkout = Checkout::new();
+    checkout.installs("codex");
+    let without = refusal(&checkout.previews_up(&[("WFACTORY_CODEX_REVIEWS", "off")]));
+    assert!(without.contains("set WFACTORY_CODEX_MODEL"), "{without}");
+    let model = ("WFACTORY_CODEX_MODEL", "test-model");
+    let other = refusal(&checkout.previews_up(&[model, ("WFACTORY_CODEX_REVIEWS", "no")]));
+    assert!(other.contains("set it to on"), "{other}");
+    let off = checkout.previews_up(&[model, ("WFACTORY_CODEX_REVIEWS", "off")]);
+    assert!(off.status.success(), "{off:?}");
 }

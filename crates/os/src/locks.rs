@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::name::JobName;
 
 pub const PROC_LOCKS: &str = "/proc/locks";
+const READINGS_OF_LOCKS: usize = 4;
 const BLOCKED_MARK: &str = "->";
 const SERVICE_SUFFIX: &str = ".service";
 
@@ -49,10 +50,36 @@ pub fn parse_flock_holders(locks: &str, inode: u64) -> FlockHolders {
     holders
 }
 
+impl FlockHolders {
+    fn and(mut self, other: FlockHolders) -> FlockHolders {
+        for (into, from) in [
+            (&mut self.holding, other.holding),
+            (&mut self.waiting, other.waiting),
+        ] {
+            for pid in from {
+                if !into.contains(&pid) {
+                    into.push(pid);
+                }
+            }
+        }
+        self
+    }
+}
+
+fn named_in_any_of(
+    mut readings: impl Iterator<Item = std::io::Result<String>>,
+    inode: u64,
+) -> std::io::Result<FlockHolders> {
+    readings.try_fold(FlockHolders::default(), |found, locks| {
+        Ok(found.and(parse_flock_holders(&locks?, inode)))
+    })
+}
+
 pub fn read_flock_holders(path: &Path) -> std::io::Result<FlockHolders> {
     let inode = std::fs::metadata(path)?.ino();
     let path = std::fs::canonicalize(path)?;
-    let found = parse_flock_holders(&std::fs::read_to_string(PROC_LOCKS)?, inode);
+    let readings = std::iter::repeat_with(|| std::fs::read_to_string(PROC_LOCKS));
+    let found = named_in_any_of(readings.take(READINGS_OF_LOCKS), inode)?;
     let opened = |pid: &u32| has_open(*pid, &path);
     Ok(FlockHolders {
         holding: found.holding.into_iter().filter(opened).collect(),
@@ -82,7 +109,27 @@ pub fn read_job_of_process(pid: u32) -> Option<JobName> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FlockHolders, parse_flock_holders, parse_job_of_cgroup};
+    use super::{FlockHolders, named_in_any_of, parse_flock_holders, parse_job_of_cgroup};
+
+    #[test]
+    fn a_holder_or_waiter_the_kernel_skipped_in_all_readings_but_one_is_still_named() {
+        let named = "7: FLOCK  ADVISORY  READ  4242 fd:01:917 0 EOF
+7: -> FLOCK  ADVISORY  WRITE 5151 fd:01:917 0 EOF
+";
+        let skipped = "6: FLOCK  ADVISORY  WRITE 8484 fd:01:918 0 EOF\n";
+        for at in 0..3 {
+            let readings =
+                (0..3).map(|reading| Ok(String::from(if reading == at { named } else { skipped })));
+            assert_eq!(
+                named_in_any_of(readings, 917).unwrap(),
+                FlockHolders {
+                    holding: vec![4242],
+                    waiting: vec![5151],
+                },
+                "the kernel hands /proc/locks over a page at a time, so a lock let go between two pages hides another one, and never invents one: believe every reading that names a process"
+            );
+        }
+    }
 
     #[test]
     fn a_flocks_holders_and_waiters_are_read_from_the_lines_naming_its_inode_on_any_device() {

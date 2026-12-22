@@ -51,6 +51,7 @@ pub struct LaneKind {
     name: String,
     take: TakeFn,
     issues: Option<crate::IssueQueue>,
+    takes_any_queued_unit: bool,
 }
 
 impl LaneKind {
@@ -62,6 +63,7 @@ impl LaneKind {
             name: name.to_owned(),
             take: Arc::new(take),
             issues: None,
+            takes_any_queued_unit: false,
         }
     }
 
@@ -108,7 +110,14 @@ impl LaneKind {
     }
 
     pub fn queue() -> LaneKind {
-        LaneKind::new(QUEUE_KIND, |take| take.queued(&LabelFilter::default()))
+        LaneKind {
+            takes_any_queued_unit: true,
+            ..LaneKind::new(QUEUE_KIND, |take| take.queued(&LabelFilter::default()))
+        }
+    }
+
+    pub fn work_is_listed(&self) -> bool {
+        self.takes_any_queued_unit || self.issues.is_some()
     }
 
     pub fn name(&self) -> &str {
@@ -244,9 +253,7 @@ impl<'a> Take<'a> {
 
     pub(crate) fn site(&self) -> Site<'a> {
         Site {
-            git: Git {
-                limit: self.git_limit,
-            },
+            git: Git::limited_to(self.git_limit),
             gh: self.gh,
             repo: self.repo,
             now: self.now,
@@ -274,13 +281,14 @@ impl<'a> Take<'a> {
     }
 }
 
-pub(crate) fn queued_units(store: &Store) -> Result<Vec<i64>, tracker::Error> {
+pub(crate) fn queued_units(store: &Store) -> Result<Vec<(i64, i64)>, tracker::Error> {
     let sql = store.sql()?;
-    let mut statement = sql.prepare("SELECT id FROM unit WHERE state = 'queued' ORDER BY id")?;
-    let ids = statement
-        .query_map([], |row| row.get(0))?
-        .collect::<Result<Vec<i64>, _>>()?;
-    Ok(ids)
+    let mut statement =
+        sql.prepare("SELECT id, priority FROM unit WHERE state = 'queued' ORDER BY id")?;
+    let queued = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(queued)
 }
 
 fn queued_count(store: &Store) -> Result<u32, tracker::Error> {

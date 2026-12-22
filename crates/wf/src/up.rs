@@ -222,14 +222,17 @@ pub struct UpLine {
     pub new: bool,
     pub keeper: String,
     pub installed: &'static str,
-    pub lingering: Option<bool>,
+    pub lingering: Lingering,
     pub build: os::Build,
     pub moves: bool,
     pub unit_scopes: Vec<String>,
+    pub no_stack_lander: bool,
     pub in_flight: Vec<Preview>,
     #[serde(skip)]
     pub now: Timestamp,
 }
+
+pub const NO_STACK_LANDER: &str = "this run keeps no stack lander: finished pull requests land only while one runs, so unless another machine's run keeps it or it was started by hand, run up --stack-lander here";
 
 #[derive(Debug, Serialize)]
 pub struct InFlightLine {
@@ -239,6 +242,7 @@ pub struct InFlightLine {
     pub hands_back: usize,
     pub cannot_tell: usize,
     pub in_flight: Vec<Preview>,
+    pub lingering: Lingering,
     #[serde(skip)]
     pub now: Timestamp,
 }
@@ -267,7 +271,7 @@ impl InFlight {
             .count()
     }
 
-    pub fn line(self, build: os::Build, now: Timestamp) -> InFlightLine {
+    pub fn line(self, build: os::Build, lingering: Lingering, now: Timestamp) -> InFlightLine {
         InFlightLine {
             moves: self.moves(&build),
             hands_back: self.hands_back(),
@@ -278,9 +282,16 @@ impl InFlight {
                 .and_then(|run| run.build.as_ref().map(|run| run.build.clone())),
             build,
             in_flight: self.units,
+            lingering,
             now,
         }
     }
+}
+
+pub enum Upped {
+    Opened(Box<UpLine>),
+    Previewed(InFlightLine),
+    HeldUp(InFlightLine),
 }
 
 pub fn hand_back_refused(held_up: usize) -> String {
@@ -330,6 +341,12 @@ pub fn unrunnable_requirement(command: &str, path: Option<&str>) -> Option<Strin
     })
 }
 
+pub fn missing_github_sign_in(host: &str) -> String {
+    format!(
+        "up started nothing: the factory's lanes work with GitHub, and gh holds no sign-in for {host} that they can use. Run gh auth login --hostname {host}, then up again. A GH_TOKEN set only in this shell does not reach the lanes"
+    )
+}
+
 pub const PREVIEW_FAILED: &str = "up could not replay the units in flight to say which this wf build would hand back, so it moved nothing; run up again with --hand-back to move without knowing";
 
 impl Render for InFlightLine {
@@ -352,6 +369,9 @@ impl Render for InFlightLine {
         };
         if self.moves {
             text.push_str(&in_flight_lines(&self.in_flight, self.now));
+        }
+        if let Some(warning) = logout_warning(&self.lingering) {
+            text.push_str(&format!("\n{warning}"));
         }
         text
     }
@@ -423,9 +443,12 @@ impl Render for UpLine {
                 shown_build(self.run.build.as_ref().map(|run| &run.build))
             ));
         }
+        if self.no_stack_lander {
+            text.push_str(&format!("\n{NO_STACK_LANDER}"));
+        }
         text.push_str(&in_flight_lines(&self.in_flight, self.now));
-        if self.lingering == Some(false) {
-            text.push_str("\nwarning: lingering is off for this user, so after a reboot nothing starts until you log in: loginctl enable-linger turns it on");
+        if let Some(warning) = logout_warning(&self.lingering) {
+            text.push_str(&format!("\n{warning}"));
         }
         text
     }
@@ -469,7 +492,15 @@ pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
             unit_scopes.join(", ")
         )
     };
-    format!("{lanes}{landers} {until} (grace {:#}){only}", run.grace)
+    let stack_lander = if run.stack_lander {
+        ", keeping the stack lander"
+    } else {
+        ""
+    };
+    format!(
+        "{lanes}{landers} {until} (grace {:#}){only}{stack_lander}",
+        run.grace
+    )
 }
 
 fn kinds_in_words(run: &Run) -> Option<String> {
@@ -501,15 +532,23 @@ pub fn installed_name(installed: Installed) -> &'static str {
     }
 }
 
-pub fn lingering(os: &dyn Os) -> Option<bool> {
-    match os.lingering() {
-        Lingering::On => Some(true),
-        Lingering::Off => Some(false),
-        Lingering::Unknown { why } => {
-            tracing::warn!(name: "up.lingering_unknown", why, "up.lingering_unknown");
-            None
-        }
+pub fn logout_warning(lingering: &Lingering) -> Option<String> {
+    match lingering {
+        Lingering::On => None,
+        Lingering::Off => Some(String::from(
+            "warning: lingering is off for this user, so the run ends at your last logout, and after a logout or a reboot nothing starts until you log in again: loginctl enable-linger turns it on",
+        )),
+        Lingering::Unknown { why } => Some(format!(
+            "warning: whether the run outlives your last logout is unknown, since wf cannot read whether lingering is on ({why}): if it is off, loginctl enable-linger turns it on"
+        )),
     }
+}
+
+pub fn no_manager(os: &dyn Os) -> Option<String> {
+    let os::Unreachable { why } = os.manager_answers().err()?;
+    Some(format!(
+        "up started nothing: the user service manager that would keep the run did not answer ({why}). A shell from su or cron has none: log in as this user through ssh or a console and run up there, or run loginctl enable-linger for this user and set XDG_RUNTIME_DIR=/run/user/$(id -u)"
+    ))
 }
 
 #[derive(Debug, Serialize)]
@@ -527,7 +566,7 @@ impl Render for DownLine {
             )
         } else {
             format!(
-                "run {}: lanes stop claiming; sessions still running get {:#} to finish",
+                "run {}: lanes stop claiming; sessions still running and units still waiting get {:#} to finish",
                 self.run.id, self.run.grace
             )
         }
@@ -697,7 +736,7 @@ mod tests {
                 }),
             ],
         }
-        .line(os::Build::of(b"next"), now);
+        .line(os::Build::of(b"next"), os::Lingering::On, now);
         assert_eq!(line.hands_back, 1);
         let text = line.human();
         let lines: Vec<&str> = text.lines().collect();

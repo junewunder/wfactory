@@ -4,9 +4,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wf::{Codex, Cx, Factory, Gathered, Pause, Stop, WorkerChoice, Workspace};
 
+use crate::intake::Assignment;
+
 pub const MODEL: &str = "WFACTORY_CODEX_MODEL";
 pub const SHARE: &str = "WFACTORY_CODEX_SHARE";
+pub const REVIEWS: &str = "WFACTORY_CODEX_REVIEWS";
 pub const DEFAULT_SHARE: u8 = 50;
+
+const ON: &str = "on";
+const OFF: &str = "off";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,6 +58,7 @@ impl Provider {
 pub struct CodexShare {
     pub model: String,
     pub percent: u8,
+    pub reviews: bool,
 }
 
 impl CodexShare {
@@ -63,11 +70,15 @@ impl CodexShare {
 
     pub fn read(var: impl Fn(&str) -> Option<String>) -> Result<Option<CodexShare>, String> {
         let share = var(SHARE);
+        let reviews = var(REVIEWS);
         let Some(model) = var(MODEL) else {
-            return match share {
+            let alone = [(SHARE, &share), (REVIEWS, &reviews)]
+                .into_iter()
+                .find(|(_, value)| value.is_some());
+            return match alone {
                 None => Ok(None),
-                Some(_) => Err(format!(
-                    "{SHARE} is set without {MODEL}: set {MODEL} to the model Codex runs, or unset {SHARE}"
+                Some((name, _)) => Err(format!(
+                    "{name} is set without {MODEL}: set {MODEL} to the model Codex runs, or unset {name}"
                 )),
             };
         };
@@ -88,7 +99,20 @@ impl CodexShare {
                     )
                 })?,
         };
-        Ok(Some(CodexShare { model, percent }))
+        let reviews = match reviews.as_deref() {
+            None | Some(ON) => true,
+            Some(OFF) => false,
+            Some(other) => {
+                return Err(format!(
+                    "{REVIEWS} is {other:?}: set it to {ON} for Codex to review what Claude writes, or {OFF} for Claude to"
+                ));
+            }
+        };
+        Ok(Some(CodexShare {
+            model,
+            percent,
+            reviews,
+        }))
     }
 
     pub fn register(&self, factory: Factory) -> Factory {
@@ -97,6 +121,7 @@ impl CodexShare {
             .requires("codex")
             .env(MODEL, &self.model)
             .env(SHARE, &self.percent.to_string())
+            .env(REVIEWS, if self.reviews { ON } else { OFF })
     }
 
     pub fn picks(&self, issue_key: &str) -> Provider {
@@ -114,14 +139,7 @@ impl CodexShare {
 }
 
 fn labelled(issue: &Path) -> Result<Option<Provider>, String> {
-    #[derive(Deserialize)]
-    struct Labelled {
-        labels: Vec<String>,
-    }
-    let text = std::fs::read_to_string(issue)
-        .map_err(|error| format!("cannot read {}: {error}", issue.display()))?;
-    let Labelled { labels } = serde_json::from_str(&text)
-        .map_err(|error| format!("cannot read the labels in {}: {error}", issue.display()))?;
+    let Assignment { labels, .. } = Assignment::read(issue)?;
     let named: Vec<Provider> = Provider::ALL
         .into_iter()
         .filter(|provider| labels.contains(&provider.label()))
@@ -141,10 +159,19 @@ fn labelled(issue: &Path) -> Result<Option<Provider>, String> {
 struct Pick {
     provider: Provider,
     labelled: bool,
+    #[serde(default)]
+    never_codex: bool,
+    #[serde(default = "codex_reviewed_before_it_was_a_choice")]
+    codex_reviews: bool,
+}
+
+fn codex_reviewed_before_it_was_a_choice() -> bool {
+    true
 }
 
 pub struct Attempt {
     writer: Option<Provider>,
+    codex_reviews: bool,
     reviews: u32,
     stand_ins: Vec<String>,
 }
@@ -157,12 +184,16 @@ impl Attempt {
         issue_key: &str,
         share: Option<&CodexShare>,
     ) -> Result<Attempt, Stop> {
-        let writer = match share {
-            None => None,
-            Some(share) => Some(writer(cx, workspace, issue, issue_key, share)?),
+        let (writer, codex_reviews) = match share {
+            None => (None, false),
+            Some(share) => {
+                let (writer, codex_reviews) = writer(cx, workspace, issue, issue_key, share)?;
+                (Some(writer), codex_reviews)
+            }
         };
         Ok(Attempt {
             writer,
+            codex_reviews,
             reviews: 0,
             stand_ins: Vec::new(),
         })
@@ -182,6 +213,9 @@ impl Attempt {
             return Ok(None);
         };
         let other = writer.other();
+        if other == Provider::Codex && !self.codex_reviews {
+            return Ok(writer.worker());
+        }
         let Some(pause) = other.held(cx, workspace)? else {
             return Ok(other.worker());
         };
@@ -208,18 +242,22 @@ fn writer(
     issue: &Gathered,
     issue_key: &str,
     share: &CodexShare,
-) -> Result<Provider, Stop> {
+) -> Result<(Provider, bool), Stop> {
     let pick = cx.observe(workspace, "writer", |tree| {
         labelled(&tree.path.join(issue.relative_path())).map(|label| Pick {
             provider: label.unwrap_or_else(|| share.picks(issue_key)),
             labelled: label.is_some(),
+            never_codex: label.is_none() && share.percent == 0 && !share.reviews,
+            codex_reviews: share.reviews,
         })
     })?;
     let picked = pick.provider;
     let moves = !pick.labelled
+        && !pick.never_codex
         && picked.held(cx, workspace)?.is_some()
         && picked.other().held(cx, workspace)?.is_none();
-    Ok(if moves { picked.other() } else { picked })
+    let writer = if moves { picked.other() } else { picked };
+    Ok((writer, pick.codex_reviews))
 }
 
 #[cfg(test)]

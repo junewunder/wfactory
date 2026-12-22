@@ -413,25 +413,45 @@ fn a_start_that_waits_for_a_full_slot_starts_when_the_slot_frees_and_logs_how_lo
     )
     .unwrap();
     let state_dir = factory.state_dir().to_path_buf();
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_wf"))
+    let command = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_wf"));
+        command
             .args(args)
             .env("WF_STATE_DIR", &state_dir)
-            .env("XDG_CONFIG_HOME", config.path())
-            .output()
-            .unwrap()
+            .env("XDG_CONFIG_HOME", config.path());
+        command
     };
+    let run = |args: &[&str]| command(args).output().unwrap();
+    let lets_go = config.path().join("let-go");
+    let until_let_go = format!("until [ -e '{}' ]; do sleep 0.1; done", lets_go.display());
     let first = run(&[
-        "--json", "job", "start", "--slot", &slot, "--", "sleep", "6",
+        "--json",
+        "job",
+        "start",
+        "--slot",
+        &slot,
+        "--",
+        "sh",
+        "-c",
+        &until_let_go,
     ]);
     assert!(first.status.success(), "{first:?}");
     factory
         .started
         .push(json(&first)["id"].as_i64().unwrap().to_string());
-    let waited = run(&[
+    let waiting = command(&[
         "--json", "job", "start", "--wait", "1m", "--poll", "200ms", "--slot", &slot, "--",
         "sleep", "30",
-    ]);
+    ])
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .unwrap();
+    until("the second start to wait for the slot", || {
+        (logged(&factory, "job.waits_for_room").len() == 1).then_some(())
+    });
+    std::fs::write(&lets_go, "").unwrap();
+    let waited = waiting.wait_with_output().unwrap();
     assert!(waited.status.success(), "{waited:?}");
     let said = String::from_utf8(waited.stderr.clone()).unwrap();
     assert!(

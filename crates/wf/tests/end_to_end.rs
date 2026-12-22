@@ -866,6 +866,21 @@ fn plain_wf_refuses_a_need_on_a_probe_and_reads_a_need_on_a_time() {
 }
 
 #[test]
+fn a_note_is_kept_with_the_unit_and_needs_words() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["tracker", "add", "Paint the shed"]);
+    let noted = wf_json(state_dir, &["tracker", "note", "1", "bought paint"]);
+    assert_eq!(noted["state"], "queued", "{noted}");
+    failing(state_dir, &["tracker", "note", "1", ""]);
+    let shown = wf_json(state_dir, &["tracker", "show", "1"]);
+    let transitions = shown["transitions"].as_array().unwrap();
+    assert_eq!(transitions.len(), 1, "{shown}");
+    assert_eq!(transitions[0]["event"], "note", "{shown}");
+    assert_eq!(transitions[0]["note"], "bought paint", "{shown}");
+}
+
+#[test]
 fn answering_what_a_stuck_unit_asked_names_the_unit_to_requeue() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path();
