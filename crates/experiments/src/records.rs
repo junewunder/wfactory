@@ -8,6 +8,7 @@ use machines::experiment::{Event, State};
 
 use crate::closing::refuse_unclosing;
 use crate::design::{lacks, listed};
+use crate::fingerprint;
 use crate::record::folded;
 use crate::rules::Tree;
 use crate::{Closing, Design, Found, Goal, Id, Lack, Outcome, Problem, Problems, Record};
@@ -95,6 +96,7 @@ impl New {
             learned: Vec::new(),
             uncertain: None,
             next: None,
+            design_fingerprint: None,
             parent: None,
             arms: None,
         }
@@ -197,6 +199,11 @@ impl Records {
             Event::Close => refuse_unclosing(&record)?,
             Event::Reopen => {}
         }
+        record.design_fingerprint = match (from, event) {
+            (_, Event::Start) => Some(fingerprint::of_design(&record)),
+            (State::Open, Event::Close) | (_, Event::Reopen) => None,
+            (_, Event::Close) => kept.design_fingerprint.clone(),
+        };
         record.status = to;
         self.check_with(records, &record)?;
         self.replace(&record)?;

@@ -20,7 +20,10 @@ pub fn keep_only_evidence(
     if let Some(commit) = handed_in {
         git::keep_without_a_work_tree(&repo, HANDED_IN_REF, commit)?;
     }
-    remove_directories_but(&world.join(STATE_DIR), &EVIDENCE_IN_STATE)?;
+    let state = world.join(STATE_DIR);
+    if state.is_dir() {
+        remove_directories_but(&state, &EVIDENCE_IN_STATE)?;
+    }
     if handed_in.is_some() {
         remove_all_but(&repo, GIT_DIR)?;
         git::forget_linked_trees(&repo)?;
@@ -60,4 +63,20 @@ fn remove_where(dir: &Path, goes: impl Fn(&OsStr, bool) -> bool) -> anyhow::Resu
         .with_context(|| format!("cannot remove {}", path.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_world_that_lost_its_state_still_gives_back_its_repository() {
+        let place = tempfile::tempdir().unwrap();
+        let world = place.path().join("world");
+        std::fs::create_dir_all(world.join(REPO_DIR).join("target")).unwrap();
+
+        keep_only_evidence(&place.path().join("case"), &world, None).unwrap();
+
+        assert_eq!(std::fs::read_dir(&world).unwrap().count(), 0);
+    }
 }

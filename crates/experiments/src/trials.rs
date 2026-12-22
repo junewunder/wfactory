@@ -112,6 +112,16 @@ impl Trials {
         Ok(experiment)
     }
 
+    pub fn recorded(
+        &self,
+        experiment: Option<Id>,
+        slot: &Slot,
+    ) -> Result<Option<(PathBuf, Trial)>, TrialError> {
+        Ok(kept_in(&self.folder(experiment))?
+            .into_iter()
+            .find(|(_, trial)| trial.slot() == *slot))
+    }
+
     pub fn of_experiment(&self, id: Id) -> Result<Vec<Trial>, TrialError> {
         read_all(&self.folder(Some(id)))
     }
@@ -206,6 +216,11 @@ fn running(records: &Records, id: Id) -> Result<Record, TrialError> {
 }
 
 fn read_all(folder: &Path) -> Result<Vec<Trial>, TrialError> {
+    let kept = kept_in(folder)?;
+    Ok(kept.into_iter().map(|(_, trial)| trial).collect())
+}
+
+fn kept_in(folder: &Path) -> Result<Vec<(PathBuf, Trial)>, TrialError> {
     listed(folder)?
         .into_iter()
         .filter(|path| path.extension().is_some_and(|found| found == EXTENSION))
@@ -227,9 +242,12 @@ fn listed(folder: &Path) -> Result<Vec<PathBuf>, TrialError> {
     Ok(paths)
 }
 
-fn read(path: PathBuf) -> Result<Trial, TrialError> {
+fn read(path: PathBuf) -> Result<(PathBuf, Trial), TrialError> {
     let bytes = std::fs::read(&path).map_err(|why| io("read", &path, why))?;
-    serde_json::from_slice(&bytes).map_err(|why| TrialError::Unparsed { path, why })
+    match serde_json::from_slice(&bytes) {
+        Ok(trial) => Ok((path, trial)),
+        Err(why) => Err(TrialError::Unparsed { path, why }),
+    }
 }
 
 fn write(trial: &Trial, folder: &Path, path: &Path) -> Result<(), TrialError> {

@@ -194,6 +194,39 @@ pub(crate) fn directories_of(repo: &Path) -> anyhow::Result<Vec<PathBuf>> {
         .collect())
 }
 
+pub(crate) fn descends_from(root: &Path, base: &str, head: &str) -> anyhow::Result<bool> {
+    holds(root, &["merge-base", "--is-ancestor", base, head])
+}
+
+pub(crate) fn added_or_changed(root: &Path, base: &str, head: &str) -> anyhow::Result<Vec<String>> {
+    let listed = bytes(
+        root,
+        &[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--no-renames",
+            "--no-relative",
+            "--diff-filter=AMT",
+            base,
+            head,
+        ],
+    )?;
+    listed
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            String::from_utf8(path.to_vec()).with_context(|| {
+                format!(
+                    "{head} changed {:?}, whose path is not UTF-8, so a case's file cannot name it",
+                    String::from_utf8_lossy(path)
+                )
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn adds_no_work(root: &Path, base: &str, head: &str) -> anyhow::Result<bool> {
     holds(root, &["diff", "--quiet", &format!("{base}...{head}")])
 }

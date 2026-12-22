@@ -98,6 +98,13 @@ fn open_read_only(path: &Path) -> Result<Connection, Error> {
     Ok(conn)
 }
 
+fn state_dir_of(path: &Path) -> PathBuf {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_owned()
+}
+
 fn version_of(conn: &Connection) -> Result<i64, Error> {
     Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
 }
@@ -146,11 +153,7 @@ impl Store {
         let (conn, id, migrated) = schema::open(path, id_if_new, open_run)?;
         Ok(Store {
             conn,
-            state_dir: path
-                .parent()
-                .filter(|dir| !dir.as_os_str().is_empty())
-                .unwrap_or(Path::new("."))
-                .to_owned(),
+            state_dir: state_dir_of(path),
             id,
             migrated,
             when_moved: WhenMoved::EndTheProcess,
@@ -164,6 +167,21 @@ impl Store {
         let store = Store::open_to_move_the_run(copy, Uuid::nil())?;
         store.conn.pragma_update(None, "query_only", true)?;
         Ok(store)
+    }
+
+    pub fn open_to_read(live: &Path) -> Result<Store, Error> {
+        let conn = open_read_only(live)?;
+        if let Some(moved) = moved_in(&conn)? {
+            return Err(Error::Moved(moved));
+        }
+        conn.execute_batch(schema::RUNNING_BUILD)?;
+        Ok(Store {
+            id: schema::stored_id(&conn)?,
+            conn,
+            state_dir: state_dir_of(live),
+            migrated: false,
+            when_moved: WhenMoved::ReportAnError,
+        })
     }
 
     pub fn id_while_a_run_is_open(live: &Path) -> Result<Option<Uuid>, Error> {

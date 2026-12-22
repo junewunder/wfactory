@@ -97,6 +97,7 @@ impl World {
         git(&world.repo(), &["push", "-q", "-u", "origin", "main"]);
         world.installs("gh", &format!("{}\nexit 1", world.records("gh $*")));
         world.gate_needs_lines(1);
+        world.workers_edit_by(&format!("echo hello >> {EDITED}"));
         world.installs("cargo", &world.gate());
         world.installs("worker", &world.worker());
         world
@@ -154,13 +155,14 @@ else
   tool=Edit
   outcome=done
   report='scripted work'
-  echo hello >> {EDITED}
+  . '{edit}'
 fi
 count=$(ls '{prompts}' | wc -l)
 cp "$WF_PROMPT_FILE" "{prompts}/$((count + 1))-$role"
 {records}
 echo '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"'"$tool"'","input":{{}}}}]}}}}'
 eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
+            edit = self.at("edit").display(),
             findings = self.at("findings").display(),
             prompts = self.at("prompts").display(),
             records = self.records("session $role"),
@@ -173,6 +175,10 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
 
     pub fn gate_first(&self, script: &str) {
         self.installs("cargo", &format!("{script}\n{}", self.gate()));
+    }
+
+    pub fn workers_edit_by(&self, script: &str) {
+        std::fs::write(self.at("edit"), format!("{script}\n")).unwrap();
     }
 
     pub fn next_review_finds(&self, findings: &str) {
@@ -257,7 +263,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             world,
             caller_env,
         }
-        .run()
+        .run(jiff::Timestamp::UNIX_EPOCH)
         .unwrap()
     }
 
