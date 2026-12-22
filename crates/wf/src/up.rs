@@ -6,6 +6,7 @@ use jiff::civil::{DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use lane::{Fate, Keeper, Kept, Preview};
+use machines::unit::State;
 use os::{Installed, JobName, Lingering, Os, Service};
 use serde::Serialize;
 use store::Store;
@@ -107,6 +108,15 @@ pub fn parse_grace(text: &str) -> Result<SignedDuration, String> {
         Ok(grace) if grace >= SignedDuration::ZERO => Ok(grace),
         _ => Err(format!(
             "{text:?} is not a grace period: give a length such as 20m, or 0s for none"
+        )),
+    }
+}
+
+pub fn parse_when_quiet(text: &str) -> Result<SignedDuration, String> {
+    match SignedDuration::from_str(text) {
+        Ok(limit) if limit > SignedDuration::ZERO => Ok(limit),
+        _ => Err(format!(
+            "{text:?} is not a time to wait: give how long up may wait for a quiet moment, such as 2h"
         )),
     }
 }
@@ -257,17 +267,21 @@ impl InFlight {
         !self.run.as_ref().is_some_and(|run| run.on_build(build))
     }
 
+    pub fn held_up(&self, build: &os::Build) -> bool {
+        self.moves(build) && self.holds_up() > 0
+    }
+
     pub fn hands_back(&self) -> usize {
         self.units
             .iter()
-            .filter(|unit| unit.fate.hands_back())
+            .filter(|unit| unit.holds_up_a_move() && unit.fate.hands_back())
             .count()
     }
 
     pub fn holds_up(&self) -> usize {
         self.units
             .iter()
-            .filter(|unit| unit.fate.holds_up_a_move())
+            .filter(|unit| unit.holds_up_a_move())
             .count()
     }
 
@@ -288,19 +302,82 @@ impl InFlight {
     }
 }
 
+pub const LOOKS_FOR_QUIET_EVERY: SignedDuration = SignedDuration::from_secs(30);
+
+pub fn when_quiet(
+    look: &dyn Fn() -> anyhow::Result<InFlight>,
+    build: &os::Build,
+    give_up_at: Timestamp,
+    clock: &dyn lane::Clock,
+) -> anyhow::Result<InFlight> {
+    let mut seen = look()?;
+    let mut said = String::new();
+    loop {
+        let now = clock.now();
+        let left = give_up_at.duration_since(now);
+        if !seen.held_up(build) || left <= SignedDuration::ZERO {
+            return Ok(seen);
+        }
+        let in_the_way = seen
+            .units
+            .iter()
+            .filter(|unit| unit.holds_up_a_move())
+            .map(in_the_way)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if in_the_way != said {
+            tracing::info!(
+                name: "up.waiting",
+                in_the_way,
+                give_up_at = %give_up_at,
+                "up waits until {give_up_at} for {in_the_way}"
+            );
+            said = in_the_way;
+        }
+        clock.sleep(left.min(LOOKS_FOR_QUIET_EVERY));
+        match look() {
+            Ok(looked) => seen = looked,
+            Err(error) if clock.now() < give_up_at => {
+                tracing::warn!(name: "up.look_failed", why = %format!("{error:#}"), "up.look_failed");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn in_the_way(unit: &Preview) -> String {
+    let owner = if unit.waits_on_owner {
+        ", which goes on only once the owner acts"
+    } else {
+        ""
+    };
+    format!("unit {} {:?}{owner}", unit.unit, unit.title)
+}
+
 pub enum Upped {
     Opened(Box<UpLine>),
     Previewed(InFlightLine),
     HeldUp(InFlightLine),
 }
 
-pub fn hand_back_refused(held_up: usize) -> String {
+pub fn hand_back_refused(held_up: usize, waited: bool) -> String {
+    let (moved, wait) = if waited {
+        (
+            "up gave up waiting for a quiet moment and moved nothing",
+            "wait longer with --when-quiet",
+        )
+    } else {
+        (
+            "up moved nothing",
+            "have up wait for them with --when-quiet 2h",
+        )
+    };
     let units = match held_up {
         1 => String::from("1 unit in flight"),
         n => format!("{n} units in flight"),
     };
     format!(
-        "up moved nothing: on this wf build {units} would be handed back and start over, losing its session's work, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to move anyway, or wait until up --dry-run shows none"
+        "{moved}: on this wf build {units} would be handed back and start over, losing its session's work, or cannot be told apart from one that would, as listed above. Run up again with --hand-back to move anyway, or {wait}"
     )
 }
 
@@ -384,8 +461,38 @@ fn in_flight_lines(units: &[Preview], now: Timestamp) -> String {
         .collect()
 }
 
+fn landing_fate(unit: &Preview) -> Option<String> {
+    let recalled = match unit.state {
+        State::Landing => false,
+        State::Recalling => true,
+        _ => return None,
+    };
+    let costs = match (recalled, unit.session_begun) {
+        (true, _) => "and parks, since it was recalled",
+        (false, true) => {
+            "uncounted, and lands again from the start, losing the work of the session its landing began"
+        }
+        (false, false) => {
+            "uncounted, and lands again from the start: its landing checks run again and no session's work is lost"
+        }
+    };
+    match &unit.fate {
+        Fate::HandedBack { step, why } => {
+            Some(format!("its landing ends at step {step}, {costs}: {why}"))
+        }
+        Fate::CannotTell { step, step_kind } => Some(format!(
+            "cannot be told: its lander does {step_kind} before step {step}, which the journal holds, and a preview does not. If its landing ends there, it goes back {costs}"
+        )),
+        Fate::Stops { why } => Some(format!("stops when its lander replays: {why}")),
+        Fate::CarriesOn { step: None, .. } => Some(String::from(
+            "carries on: its lander has no step left to run",
+        )),
+        Fate::CarriesOn { .. } | Fate::KeepsItsSession { .. } => None,
+    }
+}
+
 fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
-    let fate = match &unit.fate {
+    let fate = landing_fate(unit).unwrap_or_else(|| match &unit.fate {
         Fate::CarriesOn {
             step: Some(step),
             step_kind: Some(kind),
@@ -419,9 +526,14 @@ fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
             "cannot be told: its program does {step_kind} before step {step}, which the journal holds, and a preview does not, so it may be handed back"
         ),
         Fate::Stops { why } => format!("stops when its program replays: {why}"),
+    });
+    let owner = if unit.waits_on_owner && unit.holds_up_a_move() {
+        "; it goes on only once the owner acts"
+    } else {
+        ""
     };
     format!(
-        "  unit {} {:?} (attempt {}, {}): {fate}",
+        "  unit {} {:?} (attempt {}, {}): {fate}{owner}",
         unit.unit, unit.title, unit.attempt, unit.state
     )
 }
@@ -632,6 +744,7 @@ mod tests {
     use tracker::{RunId, Runs, Up};
 
     use lane::{Fate, Preview};
+    use machines::unit::State;
 
     use super::{
         InFlight, KeeperService, KeeperStarted, Kept, hand_back_refused, keeper_cannot_open,
@@ -714,6 +827,8 @@ mod tests {
             attempt: 2,
             holder: Some(String::from("lane-1")),
             session_since: Some(jiff::Timestamp::from_second(1_800_000_000).unwrap()),
+            session_begun: true,
+            waits_on_owner: false,
             fate,
         }
     }
@@ -750,10 +865,78 @@ mod tests {
             "{text}"
         );
         assert!(
-            hand_back_refused(1).contains("--hand-back"),
+            hand_back_refused(1, false).contains("--hand-back"),
             "{}",
-            hand_back_refused(1)
+            hand_back_refused(1, false)
         );
+    }
+
+    #[test]
+    fn up_says_what_a_landing_put_back_costs_and_is_held_up_only_by_one_that_began_a_session() {
+        let landing = |state, session_begun, fate| Preview {
+            state,
+            session_begun,
+            session_since: None,
+            holder: None,
+            ..in_flight(fate)
+        };
+        let back = || Fate::HandedBack {
+            step: 7,
+            why: String::from("the check's command changed"),
+        };
+        let flight = InFlight {
+            run: None,
+            units: vec![
+                landing(State::Landing, false, back()),
+                landing(State::Recalling, true, back()),
+                landing(
+                    State::Landing,
+                    false,
+                    Fate::CarriesOn {
+                        step: Some(8),
+                        step_kind: Some(String::from("check")),
+                        begun: true,
+                    },
+                ),
+                landing(State::Landing, true, back()),
+            ],
+        };
+        assert_eq!((flight.hands_back(), flight.holds_up()), (1, 1));
+        let text = flight
+            .line(
+                os::Build::of(b"next"),
+                os::Lingering::On,
+                jiff::Timestamp::UNIX_EPOCH,
+            )
+            .human();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1..],
+            [
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing ends at step 7, uncounted, and lands again from the start: its landing checks run again and no session's work is lost: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, recalling): its landing ends at step 7, and parks, since it was recalled: the check's command changed"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): carries on with step 8 (check), already begun"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, landing): its landing ends at step 7, uncounted, and lands again from the start, losing the work of the session its landing began: the check's command changed"#,
+            ],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_unit_in_the_way_that_only_the_owner_moves_is_named_as_such() {
+        let unit = Preview {
+            waits_on_owner: true,
+            ..in_flight(Fate::HandedBack {
+                step: 3,
+                why: String::from("the check changed"),
+            })
+        };
+        let line = super::in_flight_line(&unit, jiff::Timestamp::UNIX_EPOCH);
+        assert!(
+            line.ends_with("; it goes on only once the owner acts"),
+            "{line}"
+        );
+        assert!(super::in_the_way(&unit).contains("only once the owner acts"));
     }
 
     #[test]

@@ -760,8 +760,8 @@ impl Factory {
                     self.land_stacks(args, state_dir, clock, out)
                 })
             }
-            FactoryCommand::Up(args) => crate::run(&cli.global, "up", |state_dir, clock, out| {
-                self.up(args, &acting, state_dir, clock, out)
+            FactoryCommand::Up(args) => crate::run(&cli.global, "up", |state_dir, _, out| {
+                self.up(args, &acting, state_dir, out)
             }),
             FactoryCommand::Resize { run, from, to, .. } => {
                 crate::run(&cli.global, "resize", |state_dir, clock, out| {
@@ -1646,7 +1646,6 @@ impl Factory {
         args: &UpArgs,
         acting: &Acting,
         state_dir: &Path,
-        clock: &dyn Fn() -> Timestamp,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         let root = crate::logging::main_checkout().context(
@@ -1667,13 +1666,14 @@ impl Factory {
             anyhow::bail!(refused);
         }
         let os = crate::up::systemd();
-        match self.up_on(&os, (&root, &exe), args, acting, state_dir, clock)? {
+        match self.up_on(&os, (&root, &exe), args, acting, state_dir, &SystemClock)? {
             Upped::Opened(line) => out.show(&*line)?,
             Upped::Previewed(line) => out.show(&line)?,
             Upped::HeldUp(line) => {
                 out.show(&line)?;
                 anyhow::bail!(crate::up::hand_back_refused(
-                    line.hands_back + line.cannot_tell
+                    line.hands_back + line.cannot_tell,
+                    args.when_quiet.is_some(),
                 ));
             }
         }
@@ -1687,7 +1687,7 @@ impl Factory {
         args: &UpArgs,
         acting: &Acting,
         state_dir: &Path,
-        clock: &dyn Fn() -> Timestamp,
+        clock: &dyn Clock,
     ) -> anyhow::Result<Upped> {
         if let Some(refused) = crate::up::no_manager(os) {
             anyhow::bail!(refused);
@@ -1702,9 +1702,28 @@ impl Factory {
         let lingering = os.lingering();
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
-        let now = clock();
+        let asked_at = clock.now();
+        let until = args
+            .until
+            .map(|until| until.stop_time(asked_at, &jiff::tz::TimeZone::system()))
+            .transpose()
+            .map_err(anyhow::Error::msg)?
+            .unwrap_or_default();
         let build = os::Build::running()?;
-        let in_flight = match self.in_flight(&state_dir, root, &build, args.dry_run) {
+        let look = || self.in_flight(&state_dir, root, &build, args.dry_run);
+        let looked = match args.when_quiet {
+            None => look(),
+            Some(limit) => {
+                let limit_ends = asked_at.saturating_add(limit)?;
+                let give_up_at = match until {
+                    tracker::StopTime::At(stop) => limit_ends.min(stop),
+                    tracker::StopTime::Clear | tracker::StopTime::Keep => limit_ends,
+                };
+                crate::up::when_quiet(&look, &build, give_up_at, clock)
+            }
+        };
+        let now = clock.now();
+        let in_flight = match looked {
             Ok(in_flight) => in_flight,
             Err(error) if args.hand_back => {
                 tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
@@ -1718,19 +1737,13 @@ impl Factory {
         if args.dry_run {
             return Ok(Upped::Previewed(in_flight.line(build, lingering, now)));
         }
-        if in_flight.moves(&build) && in_flight.holds_up() > 0 && !args.hand_back {
+        if in_flight.held_up(&build) && !args.hand_back {
             return Ok(Upped::HeldUp(in_flight.line(build, lingering, now)));
         }
         let mut store = open_store(&state_dir, now)?;
         if store.migrated_on_open() {
             crate::up::warn_about_older_wf();
         }
-        let until = args
-            .until
-            .map(|until| until.stop_time(now, &jiff::tz::TimeZone::system()))
-            .transpose()
-            .map_err(anyhow::Error::msg)?
-            .unwrap_or_default();
         let only = crate::up::only(&args.only).map_err(anyhow::Error::msg)?;
         let mut kinds = Vec::new();
         for (name, lanes) in &args.kind {
@@ -1832,7 +1845,7 @@ impl Factory {
             taken_by: None,
             scopes: self.scoped.clone(),
         };
-        let units = lane::preview(&mut setup, &self.programs)?;
+        let units = lane::preview(&mut setup, &self.programs, self.lander)?;
         Ok(crate::up::InFlight { run, units })
     }
 
@@ -2078,11 +2091,41 @@ mod tests {
         up_of(&Factory::new("f"), os, dir, words)
     }
 
+    struct Sleeps<'a> {
+        now: std::cell::Cell<jiff::Timestamp>,
+        on_sleep: &'a dyn Fn(jiff::Timestamp),
+    }
+
+    impl lane::Clock for Sleeps<'_> {
+        fn now(&self) -> jiff::Timestamp {
+            self.now.get()
+        }
+
+        fn awake(&self) -> jiff::SignedDuration {
+            self.now.get().duration_since(jiff::Timestamp::UNIX_EPOCH)
+        }
+
+        fn sleep(&self, duration: jiff::SignedDuration) {
+            self.now.set(self.now.get() + duration);
+            (self.on_sleep)(self.now.get());
+        }
+    }
+
     fn up_of(
         factory: &Factory,
         os: &Scripted,
         dir: &Path,
         words: &[&str],
+    ) -> Result<String, String> {
+        up_sleeping(factory, os, dir, words, &|_| panic!("up waited unasked"))
+    }
+
+    fn up_sleeping(
+        factory: &Factory,
+        os: &Scripted,
+        dir: &Path,
+        words: &[&str],
+        on_sleep: &dyn Fn(jiff::Timestamp),
     ) -> Result<String, String> {
         let cli = FactoryCli::try_parse_from(["f", "up"].iter().chain(words)).unwrap();
         let FactoryCommand::Up(args) = cli.command else {
@@ -2094,7 +2137,10 @@ mod tests {
             &args,
             &tracker::Acting::default(),
             &dir.join("state"),
-            &|| jiff::Timestamp::UNIX_EPOCH,
+            &Sleeps {
+                now: std::cell::Cell::new(jiff::Timestamp::UNIX_EPOCH),
+                on_sleep,
+            },
         );
         match upped {
             Ok(Upped::Opened(line)) => Ok(line.human()),
@@ -2161,6 +2207,126 @@ mod tests {
             );
         }
         assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
+    }
+
+    fn works_in_a_tree(
+        cx: &mut lane::Cx<'_>,
+        _: &tracker::Unit,
+    ) -> Result<lane::Outcome, lane::Stop> {
+        cx.workspace()?;
+        Ok(lane::Outcome::Finished {
+            note: String::new(),
+        })
+    }
+
+    fn holds_up_a_move(dir: &Path) -> tracker::Claim {
+        let at = jiff::Timestamp::UNIX_EPOCH;
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        let mut store = crate::commands::open_store(&dir.join("state"), at).unwrap();
+        let mut tracker = tracker::Tracker::new(&mut store);
+        tracker.add("say hello", "", "unit", at).unwrap();
+        let day = jiff::SignedDuration::from_hours(24);
+        let claim = tracker.claim("lane-1", day, at).unwrap().unwrap();
+        store
+            .sql()
+            .unwrap()
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build)
+                 VALUES (?1, ?2, 0, 'session', '{}', 0, ?3)",
+                rusqlite::params![
+                    claim.unit.id.0,
+                    claim.attempt,
+                    os::Build::of(b"earlier").hex()
+                ],
+            )
+            .unwrap();
+        claim
+    }
+
+    #[test]
+    fn up_when_quiet_moves_once_the_unit_in_the_way_is_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let claim = holds_up_a_move(dir.path());
+        let factory = Factory::new("f").program("unit", works_in_a_tree);
+        let os = Scripted::new();
+        let words = ["--lanes", "1"];
+        let held = up_of(&factory, &os, dir.path(), &words).unwrap();
+        assert!(held.contains("is handed back at step 0"), "{held}");
+        assert_eq!(open_run(dir.path()), None);
+        let sleeps = std::cell::Cell::new(0);
+        let said = up_sleeping(
+            &factory,
+            &os,
+            dir.path(),
+            &["--lanes", "1", "--when-quiet", "2h"],
+            &|now| {
+                assert_eq!(open_run(dir.path()), None, "nothing moves while it waits");
+                sleeps.set(sleeps.get() + 1);
+                if sleeps.get() == 3 {
+                    let mut store =
+                        crate::commands::open_store(&dir.path().join("state"), now).unwrap();
+                    tracker::Tracker::new(&mut store)
+                        .finish(claim.unit.id, claim.attempt, "", now)
+                        .unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert!(said.starts_with("opened run 1"), "{said}");
+        assert_eq!(sleeps.get(), 3);
+        assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
+    }
+
+    #[test]
+    fn up_when_quiet_gives_up_at_its_length_or_the_stop_time_and_moves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        holds_up_a_move(dir.path());
+        let factory = Factory::new("f").program("unit", works_in_a_tree);
+        for (words, waits) in [
+            (&["--when-quiet", "100s"][..], 100),
+            (&["--when-quiet", "2h", "--until", "40s"], 40),
+        ] {
+            let last = std::cell::Cell::new(jiff::Timestamp::UNIX_EPOCH);
+            let words = [&["--lanes", "1"], words].concat();
+            let said = up_sleeping(&factory, &Scripted::new(), dir.path(), &words, &|now| {
+                last.set(now);
+            })
+            .unwrap();
+            assert!(said.contains("is handed back at step 0"), "{said}");
+            assert_eq!(last.get().as_second(), waits, "{words:?}");
+            assert_eq!(open_run(dir.path()), None);
+        }
+    }
+
+    #[test]
+    fn up_when_quiet_looks_again_after_a_look_that_failed_but_not_after_the_first() {
+        let at = jiff::Timestamp::UNIX_EPOCH;
+        let looks = std::cell::Cell::new(0);
+        let build = os::Build::of(b"next");
+        let clock = Sleeps {
+            now: std::cell::Cell::new(at),
+            on_sleep: &|_| {},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        holds_up_a_move(dir.path());
+        let factory = Factory::new("f").program("unit", works_in_a_tree);
+        let look = || {
+            looks.set(looks.get() + 1);
+            match looks.get() {
+                1 => factory.in_flight(&dir.path().join("state"), dir.path(), &build, false),
+                2 => Err(anyhow::anyhow!("the disk was full")),
+                _ => Ok(crate::up::InFlight {
+                    run: None,
+                    units: Vec::new(),
+                }),
+            }
+        };
+        let give_up_at = at + jiff::SignedDuration::from_hours(1);
+        let quiet = crate::up::when_quiet(&look, &build, give_up_at, &clock).unwrap();
+        assert!(quiet.units.is_empty());
+        assert_eq!(looks.get(), 3);
+        looks.set(1);
+        assert!(crate::up::when_quiet(&look, &build, give_up_at, &clock).is_err());
     }
 
     fn lands_stacks() -> Factory {

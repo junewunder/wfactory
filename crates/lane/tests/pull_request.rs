@@ -4609,7 +4609,7 @@ fn foretold_to_carry_on(harness: &Harness) {
         .map(String::from)
         .into();
     let programs = Programs::new().with("owner", stacked);
-    let previews = lane::preview(&mut setup, &programs).unwrap();
+    let previews = lane::preview(&mut setup, &programs, lane::serial).unwrap();
     assert!(
         matches!(
             previews[..],
