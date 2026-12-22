@@ -586,6 +586,7 @@ mod tests {
             (
                 Ok(Outcome::Landed(Landed {
                     commit: text("abc"),
+                    merged_files: None,
                 })),
                 Settle::Finish {
                     note: text("landed abc"),
