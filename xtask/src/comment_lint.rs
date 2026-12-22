@@ -27,7 +27,7 @@ pub fn comment_lines(source: &str) -> Vec<usize> {
     lines
 }
 
-fn line_of(source: &str, offset: usize) -> usize {
+pub fn line_of(source: &str, offset: usize) -> usize {
     source.as_bytes()[..offset]
         .iter()
         .filter(|byte| **byte == b'\n')

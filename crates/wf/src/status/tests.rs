@@ -3166,3 +3166,154 @@ fn attending_and_waiting_do_not_tell_again_that_all_waits_on_the_owner() {
     );
     assert_eq!(clock.now().duration_since(at(10)), WAIT);
 }
+
+const GATE: &str = "cargo xtask check";
+const LAUNCHED: i64 = 10_000;
+
+fn ran_for_minutes(store: &mut Store, os: &os::Scripted, minutes: &[i64], code: i32) {
+    for (run, minutes) in (0..).zip(minutes) {
+        let from = run * 1000;
+        ran_as(
+            store,
+            os,
+            GATE,
+            &format!("/tree-{run}"),
+            (from, from + minutes * 60),
+            code,
+            BTreeMap::new(),
+        );
+    }
+}
+
+fn runs_the_gate(store: &mut Store, os: &os::Scripted, tag: Option<String>) -> jobs::Job {
+    let output = tempfile::tempdir().unwrap();
+    let mut request = job_request(GATE, "/tree-now", output.path());
+    request.tag = tag;
+    let mut jobs = jobs::Jobs::new(store, os);
+    let job = jobs.launch(&request, "lane", at(LAUNCHED)).unwrap();
+    os.set(
+        &job.name,
+        os::Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        },
+    );
+    jobs.observe(job.id, at(LAUNCHED)).unwrap()
+}
+
+fn outlasting(store: &mut Store, os: &os::Scripted, minutes: i64) -> Vec<super::Fault> {
+    status(
+        store,
+        os,
+        at(LAUNCHED + minutes * 60),
+        None,
+        &NO_SCOPES,
+        None,
+    )
+    .unwrap()
+    .faults
+    .into_iter()
+    .filter(|fault| fault.key.starts_with("outlasting:"))
+    .collect()
+}
+
+#[test]
+fn a_job_is_a_fault_once_it_runs_over_twice_the_longest_of_its_commands_last_five_good_runs() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+    ran_for_minutes(&mut store, &os, &[15, 9, 14, 10, 12, 11], 0);
+    let job = runs_the_gate(
+        &mut store,
+        &os,
+        Some(format!("t{unit}.a{attempt}.e1.c0.r1")),
+    );
+    for minutes in [20, 28] {
+        assert_eq!(
+            outlasting(&mut store, &os, minutes),
+            [],
+            "{minutes} minutes"
+        );
+    }
+    assert_eq!(
+        outlasting(&mut store, &os, 30),
+        [super::Fault {
+            key: format!("outlasting:{}", job.name),
+            since: at(LAUNCHED + 28 * 60),
+            reason: format!(
+                "\"Repair parser\" (unit {unit}) has run `cargo xtask check` for 30m, more than twice the longest of its last 5 good runs, which took 9m to 14m."
+            ),
+        }]
+    );
+    os.set(
+        &job.name,
+        os::Observed::Ended(os::End {
+            how: os::How::Exited { code: 0 },
+            ended_at: Some(at(LAUNCHED + 31 * 60)),
+            memory_peak: None,
+            cpu_ns: None,
+            timed_out: false,
+        }),
+    );
+    assert_eq!(
+        outlasting(&mut store, &os, 40),
+        [],
+        "a job that has ended is no fault, even before its lane has seen it end"
+    );
+}
+
+#[test]
+fn two_good_runs_and_any_number_of_failed_ones_do_not_show_how_long_a_command_takes() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+    ran_for_minutes(&mut store, &os, &[9, 14], 0);
+    ran_for_minutes(&mut store, &os, &[1, 1, 1, 1, 1], 2);
+    runs_the_gate(
+        &mut store,
+        &os,
+        Some(format!("t{unit}.a{attempt}.e1.c0.r1")),
+    );
+    assert_eq!(outlasting(&mut store, &os, 300), []);
+    ran_for_minutes(&mut store, &os, &[10], 0);
+    let faults = outlasting(&mut store, &os, 300);
+    assert_eq!(faults.len(), 1);
+    assert!(
+        faults[0]
+            .reason
+            .contains("its last 3 good runs, which took 9m to 14m"),
+        "failed runs are left out of the lengths: {}",
+        faults[0].reason
+    );
+}
+
+#[test]
+fn only_a_units_job_that_no_silence_limit_ends_is_called_outlasting() {
+    for (kind, outlasts) in [
+        (Some("check"), true),
+        (Some("session"), false),
+        (Some("review"), false),
+        (None, false),
+    ] {
+        let db = Db::new();
+        let mut store = db.store();
+        let os = os::Scripted::new();
+        let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+        ran_for_minutes(&mut store, &os, &[9, 10, 14], 0);
+        if let Some(kind) = kind {
+            begin_step(&store, (unit, attempt), kind, "{}", LAUNCHED);
+        }
+        runs_the_gate(
+            &mut store,
+            &os,
+            kind.map(|_| format!("t{unit}.a{attempt}.s0")),
+        );
+        assert_eq!(
+            !outlasting(&mut store, &os, 30).is_empty(),
+            outlasts,
+            "{kind:?}"
+        );
+    }
+}

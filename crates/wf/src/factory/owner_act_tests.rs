@@ -1,0 +1,284 @@
+use std::path::Path;
+use std::process::ExitCode;
+
+use clap::Parser;
+use jiff::{SignedDuration, Timestamp};
+use os::Scripted;
+use serde_json::{Value, json};
+use strum::IntoEnumIterator;
+use tracing_subscriber::layer::SubscriberExt;
+use tracker::{HandOff, LanderTakes, NewQuestion, OwnerAction, Runs, Tracker, UnitId, Up};
+
+use super::{Factory, open_store, resize};
+use crate::cli::{FactoryCli, FactoryCommand};
+use crate::output::Output;
+
+const OVERSEER: &str = "overseer-2";
+const WHY: &str = "network was down";
+
+fn now() -> Timestamp {
+    Timestamp::from_second(1_800_000_000).unwrap()
+}
+
+fn words(action: OwnerAction) -> &'static [&'static str] {
+    match action {
+        OwnerAction::Requeue => &["tracker", "requeue", "1"],
+        OwnerAction::Park => &["tracker", "park", "1"],
+        OwnerAction::Unpark => &["tracker", "unpark", "1"],
+        OwnerAction::Recall => &["tracker", "recall", "1"],
+        OwnerAction::Drop => &["tracker", "drop", "1"],
+        OwnerAction::Prioritize => &["tracker", "prioritize", "1", "5"],
+        OwnerAction::Answer => &["tracker", "answer", "keep-api"],
+        OwnerAction::Withdraw => &["tracker", "withdraw", "keep-api"],
+        OwnerAction::Resize => &["resize", "1", "2", "3"],
+        OwnerAction::Up => &["up", "--lanes", "4", "--until", "2027-02-01T00:00:00Z"],
+        OwnerAction::Down => &["down"],
+    }
+}
+
+fn stood(action: OwnerAction) -> Value {
+    let unit =
+        |state: &str| json!({"unit": 1, "title": "say hello", "state": state, "latest_note": null});
+    let run = |lanes_after: u32, until_after: &str| {
+        json!({
+            "run": 1, "lanes_before": 2, "lanes_after": lanes_after,
+            "until_before": "none", "until_after": until_after,
+        })
+    };
+    match action {
+        OwnerAction::Requeue => {
+            json!({"unit": 1, "title": "say hello", "state": "stuck", "latest_note": "no route"})
+        }
+        OwnerAction::Unpark => {
+            json!({"unit": 1, "title": "say hello", "state": "parked", "latest_note": "later"})
+        }
+        OwnerAction::Recall => json!({
+            "unit": 1, "title": "say hello", "state": "landing",
+            "latest_note": "candidate 1 at c0ffee",
+        }),
+        OwnerAction::Park | OwnerAction::Drop | OwnerAction::Prioritize => unit("queued"),
+        OwnerAction::Answer | OwnerAction::Withdraw => {
+            json!({"question": 1, "title": "Keep the old API?"})
+        }
+        OwnerAction::Resize => run(3, "none"),
+        OwnerAction::Up => run(4, "2027-02-01T00:00:00Z"),
+        OwnerAction::Down => run(2, &now().to_string()),
+    }
+}
+
+fn prepare(state_dir: &Path, action: OwnerAction) {
+    let mut store = open_store(state_dir, now()).unwrap();
+    let up = Up {
+        lanes: Some(2),
+        ..Up::default()
+    };
+    Runs::new(&mut store).up(&up, now()).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    let id = tracker.add("say hello", "", "unit", now()).unwrap();
+    let question = NewQuestion {
+        title: "Keep the old API?",
+        detail: "",
+        name: Some("keep-api"),
+        options: &[],
+        default: None,
+        asked_by: None,
+        blocks: &[],
+    };
+    tracker.add_question(&question, now()).unwrap();
+    let mut claim = || {
+        let ttl = SignedDuration::from_mins(5);
+        tracker.claim("lane-1", ttl, now()).unwrap().unwrap()
+    };
+    match action {
+        OwnerAction::Requeue => {
+            let attempt = claim().attempt;
+            tracker.escalate(id, attempt, "no route", now()).unwrap();
+        }
+        OwnerAction::Unpark => {
+            tracker.park(id, "later", now()).unwrap();
+        }
+        OwnerAction::Recall => {
+            let attempt = claim().attempt;
+            let hand_off = HandOff {
+                commit: String::from("c0ffee"),
+                base: String::from("ba5e"),
+                checked: json!({}),
+                checks: json!([]),
+                scope: None,
+            };
+            tracker.hand_off(id, attempt, &hand_off, now()).unwrap();
+            tracker
+                .take(now(), None, &LanderTakes::Every)
+                .unwrap()
+                .unwrap();
+        }
+        _ => {}
+    }
+}
+
+fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
+    let cli = FactoryCli::try_parse_from(["f"].iter().chain(words))?;
+    let acting = cli.acting()?;
+    let state_dir = dir.join("state");
+    let out = Output { json: true };
+    let os = Scripted::new();
+    let factory = Factory::new("f");
+    let ended = match &cli.command {
+        FactoryCommand::Up(args) => {
+            let exe = Path::new("/bin/f");
+            factory.up_on(&os, (dir, exe), args, &acting, &state_dir, &now)?;
+            ExitCode::SUCCESS
+        }
+        FactoryCommand::Down(args) => factory.down(&os, args, &acting, &state_dir, &now, out)?,
+        FactoryCommand::Resize { run, from, to, .. } => {
+            resize(*run, (*from, *to), &acting, &state_dir, &now, out)?
+        }
+        FactoryCommand::Wf(command) => {
+            let knows = crate::commands::FactoryKnows::default();
+            crate::commands::execute(command, &state_dir, &now, 0, &knows, &acting, out)?
+        }
+        other => panic!("{other:?} is no owner's command"),
+    };
+    assert_eq!(ended, ExitCode::SUCCESS);
+    Ok(())
+}
+
+fn logged(dir: &Path, words: &[&str]) -> (anyhow::Result<()>, Vec<Value>) {
+    let log = dir.join("log.db");
+    let (layer, guard) =
+        logdb::open(&log, String::from("test"), |error| panic!("{error}")).unwrap();
+    let subscriber = tracing_subscriber::registry().with(layer);
+    let ran = tracing::subscriber::with_default(subscriber, || execute(dir, words));
+    drop(guard);
+    let filter = logdb::Filter {
+        name: Some(String::from("owner.acted")),
+        limit: 100,
+        ..logdb::Filter::default()
+    };
+    let reader = logdb::Reader::open(&log, None).unwrap();
+    let events = reader.events(&filter).unwrap();
+    (ran, events.into_iter().map(|event| event.fields).collect())
+}
+
+fn everything(dir: &Path) -> String {
+    let mut store = open_store(&dir.join("state"), now()).unwrap();
+    let run = Runs::new(&mut store).open_run().unwrap();
+    let tracker = Tracker::new(&mut store);
+    format!(
+        "{run:?} {:?} {:?}",
+        tracker.show(UnitId(1)).unwrap(),
+        tracker.questions().unwrap()
+    )
+}
+
+fn prepared(action: OwnerAction) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("state")).unwrap();
+    prepare(&dir.path().join("state"), action);
+    dir
+}
+
+fn expected(action: OwnerAction, actor: &str, reason: &str) -> Value {
+    let mut expected = stood(action);
+    let fields = expected.as_object_mut().unwrap();
+    fields.retain(|_, value| !value.is_null());
+    fields.insert(String::from("actor"), json!(actor));
+    fields.insert(String::from("action"), json!(action.to_string()));
+    fields.insert(String::from("reason"), json!(reason));
+    expected
+}
+
+fn without_message(mut event: Value) -> Value {
+    event.as_object_mut().unwrap().remove("message");
+    event
+}
+
+#[test]
+fn every_owner_command_logs_one_event_with_who_acted_why_and_what_stood() {
+    for action in OwnerAction::iter() {
+        for actor in [OVERSEER, tracker::OWNER_ACTOR] {
+            let dir = prepared(action);
+            let mut said = words(action).to_vec();
+            said.extend(["--note", WHY]);
+            if actor != tracker::OWNER_ACTOR {
+                said.extend(["--by", actor]);
+            }
+            let (ran, events) = logged(dir.path(), &said);
+            ran.unwrap_or_else(|error| panic!("{said:?}: {error:#}"));
+            let events: Vec<Value> = events.into_iter().map(without_message).collect();
+            assert_eq!(events, [expected(action, actor, WHY)], "{said:?}");
+        }
+    }
+}
+
+#[test]
+fn every_owner_command_by_another_name_without_a_reason_names_note_and_changes_nothing() {
+    for action in OwnerAction::iter() {
+        let dir = prepared(action);
+        let before = everything(dir.path());
+        for note in [&[][..], &["--note", ""], &["--note", "  "]] {
+            let mut said = vec!["--by", OVERSEER];
+            said.extend(words(action));
+            said.extend(note);
+            let (ran, events) = logged(dir.path(), &said);
+            let refused = ran.unwrap_err().to_string();
+            assert!(refused.contains("--note"), "{said:?}: {refused}");
+            assert!(events.is_empty(), "{said:?}: {events:?}");
+            assert_eq!(everything(dir.path()), before, "{said:?}");
+        }
+    }
+}
+
+#[test]
+fn the_owner_still_needs_no_reason_where_none_was_asked_for() {
+    for action in OwnerAction::iter() {
+        if matches!(action, OwnerAction::Answer | OwnerAction::Withdraw) {
+            continue;
+        }
+        let dir = prepared(action);
+        let (ran, events) = logged(dir.path(), words(action));
+        ran.unwrap();
+        assert_eq!(events.len(), 1, "{action}");
+        assert_eq!(events[0]["actor"], "owner");
+        assert_eq!(events[0]["reason"], "");
+    }
+}
+
+#[test]
+fn the_transition_names_who_acted_and_why() {
+    let dir = prepared(OwnerAction::Requeue);
+    execute(
+        dir.path(),
+        &["--by", OVERSEER, "tracker", "requeue", "1", "--note", WHY],
+    )
+    .unwrap();
+    let mut store = open_store(&dir.path().join("state"), now()).unwrap();
+    let (_, transitions) = Tracker::new(&mut store).show(UnitId(1)).unwrap();
+    let last = transitions.last().unwrap();
+    assert_eq!((last.actor.as_str(), last.note.as_str()), (OVERSEER, WHY));
+}
+
+#[test]
+fn a_command_that_records_no_actor_and_a_name_that_is_wfs_own_refuse_by() {
+    let dir = prepared(OwnerAction::Park);
+    let refused = |words: &[&str]| execute(dir.path(), words).unwrap_err().to_string();
+    for words in [
+        &["--by", OVERSEER, "tracker", "list"][..],
+        &["--by", OVERSEER, "tracker", "note", "1", "looked"],
+        &["--by", OVERSEER, "status"],
+    ] {
+        let refused = refused(words);
+        assert!(refused.contains("without --by"), "{words:?}: {refused}");
+    }
+    for name in [
+        "",
+        "two words",
+        "factory",
+        "keeper",
+        "lander.zelda",
+        "lane-3",
+    ] {
+        let refused = refused(&["--by", name, "tracker", "park", "1", "--note", WHY]);
+        assert!(refused.contains("cannot act for the owner"), "{refused}");
+    }
+}

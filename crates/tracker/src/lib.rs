@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod acting;
 mod added;
 mod ahead;
 mod attendance;
@@ -41,11 +42,13 @@ use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde_json::{Value, json};
 use store::{Change, Store};
 
+use crate::acting::{Stood, UnitStood, log_owner_action};
 use crate::labels::set_labels;
 use crate::lander_takes::TAKES;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
+pub use crate::acting::{Acting, NO_STOP_TIME, OwnerAction};
 pub use crate::attendance::{
     Attendance, Attended, Attends, OverseerWait, UNATTENDED_AFTER, attended, superseded_by,
 };
@@ -132,6 +135,7 @@ pub struct Tracker<'store> {
     labels: LabelFilter,
     too_long: Vec<String>,
     fenced_keys: Option<String>,
+    acting: Acting,
 }
 
 struct Hold {
@@ -157,7 +161,13 @@ impl<'store> Tracker<'store> {
             labels: LabelFilter::default(),
             too_long: Vec::new(),
             fenced_keys: None,
+            acting: Acting::default(),
         }
+    }
+
+    pub fn acting(mut self, acting: &Acting) -> Tracker<'store> {
+        self.acting = acting.clone();
+        self
     }
 
     pub fn with_fenced_keys(mut self, prefix: &str) -> Tracker<'store> {
@@ -940,7 +950,7 @@ impl<'store> Tracker<'store> {
     }
 
     pub fn requeue(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
-        self.owner(id, Event::Requeue, note, now)
+        self.owner(id, OwnerAction::Requeue, Event::Requeue, note, now)
     }
 
     pub fn requeue_by_factory(
@@ -953,33 +963,41 @@ impl<'store> Tracker<'store> {
     }
 
     pub fn recall(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
-        self.owner(id, Event::Recall, note, now)
+        self.owner(id, OwnerAction::Recall, Event::Recall, note, now)
     }
 
     pub fn park(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
-        self.owner(id, Event::Park, note, now)
+        self.owner(id, OwnerAction::Park, Event::Park, note, now)
     }
 
     pub fn unpark(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
-        self.owner(id, Event::Unpark, note, now)
+        self.owner(id, OwnerAction::Unpark, Event::Unpark, note, now)
     }
 
     pub fn drop_unit(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
-        self.owner(id, Event::Drop, note, now)
+        self.owner(id, OwnerAction::Drop, Event::Drop, note, now)
     }
 
     pub fn note(&mut self, id: UnitId, text: &str, now: Timestamp) -> Result<Unit, Error> {
-        self.owner(id, Event::Note, text, now)
+        let actor = self.acting.name().to_owned();
+        self.move_as(&actor, id, Event::Note, text, now)
     }
 
     fn owner(
         &mut self,
         id: UnitId,
+        action: OwnerAction,
         event: Event,
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
-        self.move_as(OWNER_ACTOR, id, event, note, now)
+        let actor = self.acting.name().to_owned();
+        let mut change = self.begin()?;
+        let stood = UnitStood::read(change.sql(), id)?;
+        let unit = apply(&mut change, id, event, &actor, note, now, Keeps::Nothing)?;
+        change.commit()?;
+        log_owner_action(&actor, action, note, &Stood::Unit(&stood));
+        Ok(unit)
     }
 
     fn move_as(

@@ -1160,7 +1160,7 @@ pub fn status(
     let queue = queue(store, now, &QueueSeen::default())?;
     let mut shown = Status {
         faults: Vec::new(),
-        evidence: faults::Evidence::read(store, now, run.as_ref(), &needs_the_owner)?,
+        evidence: faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner)?,
         mcp_json: None,
         on_another_build,
         github: None,

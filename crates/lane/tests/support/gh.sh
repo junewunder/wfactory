@@ -179,6 +179,7 @@ case "$command" in
     ;;
 "issue view")
     if [[ "$*" == *"--jq .id"* ]]; then echo "I_$1"; exit 0; fi
+    if [[ "$*" == *body* ]] && [ -f "$S/issue_text-${1##*/}" ]; then cat "$S/issue_text-${1##*/}"; exit 0; fi
     if [[ "$*" == *body* ]] && [ -f "$S/issue_text" ]; then cat "$S/issue_text"; exit 0; fi
     issue="$1"
     shift

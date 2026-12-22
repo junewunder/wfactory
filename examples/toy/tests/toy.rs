@@ -25,6 +25,29 @@ fn job_room_and_status_show_free_disk_on_the_state_directory_filesystem() {
 }
 
 #[test]
+fn a_run_command_by_another_name_without_a_reason_is_refused_and_leaves_no_state() {
+    let toy = Toy::unfiled(&RIGHT);
+    for words in [
+        &["up", "--lanes", "1"][..],
+        &["resize", "1", "1", "2"],
+        &["down"],
+    ] {
+        let state = tempfile::tempdir().unwrap();
+        let output = toy
+            .toy(&[&["--by", "overseer-2"], words].concat())
+            .env("WF_STATE_DIR", state.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            !output.status.success() && said.contains("--note"),
+            "{said}"
+        );
+        assert!(!state.path().join("state.db").exists(), "{words:?}");
+    }
+}
+
+#[test]
 fn version_reports_wfactory_even_outside_a_checkout() {
     let dir = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_toy"))
