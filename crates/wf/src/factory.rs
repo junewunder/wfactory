@@ -644,6 +644,10 @@ impl Factory {
                     shown.waits.keys =
                         crate::status::keys_written(&mut store, &os, state_dir, now)?;
                     shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
+                    shown.no_stack_lander = shown
+                        .run
+                        .as_ref()
+                        .is_some_and(|run| self.lacks_a_stack_lander(run));
                     shown.with_github(lane::github_file().as_deref());
                     match crate::awake::may_sleep(state_dir, shown.members(), || {
                         os::sleep_is_masked().unwrap_or(false)
@@ -1412,6 +1416,10 @@ impl Factory {
         crate::stack_lander::land(&mut lander, &mut gate, args, out)
     }
 
+    fn lacks_a_stack_lander(&self, run: &tracker::Run) -> bool {
+        self.stack_lander.is_some() && !run.stack_lander
+    }
+
     fn exe() -> anyhow::Result<String> {
         Ok(os::executable()?.to_string_lossy().into_owned())
     }
@@ -1470,6 +1478,9 @@ impl Factory {
         if let Some(refused) = self.missing_github_sign_in(root, services_env)? {
             anyhow::bail!(refused);
         }
+        if args.stack_lander == Some(true) && self.stack_lander.is_none() {
+            anyhow::bail!(crate::stack_lander::NOT_SET_UP);
+        }
         let lingering = os.lingering();
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
@@ -1521,7 +1532,7 @@ impl Factory {
                 until,
                 only,
                 grace: args.grace,
-                stack_lander: None,
+                stack_lander: args.stack_lander,
             },
             now,
         )?;
@@ -1538,6 +1549,7 @@ impl Factory {
         drop(image);
         Ok(Upped::Opened(Box::new(crate::up::UpLine {
             moves: !opened.new && !opened.run.on_build(&build),
+            no_stack_lander: self.lacks_a_stack_lander(&opened.run),
             run: opened.run,
             new: opened.new,
             keeper: name.to_string(),
@@ -1835,11 +1847,20 @@ mod tests {
     use crate::up::Upped;
 
     fn up_said(os: &Scripted, dir: &Path, words: &[&str]) -> Result<String, String> {
+        up_of(&Factory::new("f"), os, dir, words)
+    }
+
+    fn up_of(
+        factory: &Factory,
+        os: &Scripted,
+        dir: &Path,
+        words: &[&str],
+    ) -> Result<String, String> {
         let cli = FactoryCli::try_parse_from(["f", "up"].iter().chain(words)).unwrap();
         let FactoryCommand::Up(args) = cli.command else {
             panic!("up parses as up");
         };
-        let upped = Factory::new("f").up_on(
+        let upped = factory.up_on(
             os,
             dir,
             Path::new("/bin/f"),
@@ -1889,6 +1910,51 @@ mod tests {
             );
         }
         assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
+    }
+
+    fn lands_stacks() -> Factory {
+        let suite = lane::RunCheck {
+            name: String::from("suite"),
+            command: vec![String::from("run-suite")],
+            time_limit: jiff::SignedDuration::from_mins(5),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            keyed: None,
+            red_at_base: None,
+        };
+        Factory::new("f").stack_lander(suite, "gate")
+    }
+
+    #[test]
+    fn up_says_a_run_without_the_stack_lander_needs_another_machine_that_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        let says_so = |factory: &Factory, words: &[&str]| {
+            let said = up_of(factory, &os, dir.path(), words).unwrap();
+            let keeps = said.contains(", keeping the stack lander");
+            assert_eq!(keeps, open_run(dir.path()).unwrap().stack_lander, "{said}");
+            said.contains(crate::up::NO_STACK_LANDER)
+        };
+        assert!(!says_so(&Factory::new("f"), &["--lanes", "1"]));
+        assert!(says_so(&lands_stacks(), &[]));
+        assert!(!says_so(&lands_stacks(), &["--stack-lander"]));
+        assert!(!says_so(&lands_stacks(), &["--lanes", "2"]));
+        assert!(says_so(&lands_stacks(), &["--stack-lander=false"]));
+    }
+
+    #[test]
+    fn up_refuses_the_stack_lander_in_a_factory_that_lands_no_stacks_and_opens_no_run() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        for words in [
+            &["--lanes", "1", "--stack-lander"][..],
+            &["--dry-run", "--stack-lander"],
+        ] {
+            let refused = up_said(&Scripted::new(), dir.path(), words).unwrap_err();
+            assert_eq!(refused, crate::stack_lander::NOT_SET_UP);
+        }
+        assert_eq!(open_run(dir.path()), None);
     }
 
     #[test]

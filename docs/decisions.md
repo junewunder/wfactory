@@ -276,6 +276,12 @@ A unit that merges its own pull request must be gated again after every other la
 
 A failure goes back as a comment and a commit status, because the unit may live on another machine. The status names the comment, so only someone who can write to the repository can wake a session. Nothing goes back while the branch fails by itself.
 
+### A stack lander ends itself, and nothing locks out a second machine
+
+A keeper that stopped the stack lander for a new build could not see whether a gate had just passed and its push was still to come, and would throw that gate away. So the lander asks its run between gates and ends itself.
+
+One machine holds one stack lander by a file lock. Across machines there is no lock: a lease needs clocks, and a dead holder would block all landing. Two landers waste gates but cannot land ungated work, since each pushes only what its own gate passed and the slower push is refused.
+
 ### A factory's resolver is not taken at its word
 
 A conflict goes to a session only for the files the factory's resolvers did not settle first. A resolver is a function because a factory is Rust already and can run a command from it. wf takes from a resolver only what it staged for the files it was handed, without markers: its word alone could push a half-made merge.

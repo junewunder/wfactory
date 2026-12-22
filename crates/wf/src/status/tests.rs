@@ -496,6 +496,50 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
 }
 
 #[test]
+fn status_shows_the_stack_lander_a_run_keeps_or_still_has_and_never_as_a_lane() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let run = up(&mut store, 0);
+    let show = |store: &mut Store| status(store, &os, at(6), None, &NO_SCOPES, None).unwrap();
+    assert_eq!(show(&mut store).stack_lander.map(|line| line.lane), None);
+    let keeps = |store: &mut Store, stack_lander| {
+        let up = Up {
+            stack_lander: Some(stack_lander),
+            ..Up::default()
+        };
+        Runs::new(store).up(&up, at(1)).unwrap();
+    };
+    keeps(&mut store, true);
+    Runs::new(&mut store)
+        .leave_down(run.id, tracker::STACK_LANDER_SEAT, "it died twice", || {
+            at(3)
+        })
+        .unwrap();
+    let mut shown = show(&mut store);
+    shown.no_stack_lander = true;
+    let text = crate::output::Render::human(&shown);
+    for line in [
+        ", keeping the stack lander\n",
+        "  this run keeps no stack lander: ",
+        &format!(
+            "  stack-lander: down, left down: it died twice, next try at {}\n",
+            super::clock_time(at(3) + tracker::FIRST_PAUSE)
+        ),
+    ] {
+        assert!(text.contains(line), "{line:?} in\n{text}");
+    }
+    start_member(&mut store, &os, run.id, (tracker::STACK_LANDER_SEAT, 1), 4);
+    keeps(&mut store, false);
+    let shown = show(&mut store);
+    assert!(
+        shown.stack_lander.is_some_and(|line| line.running),
+        "it is shown until the gate it runs is through"
+    );
+    assert_eq!(shown.lanes.len(), 1);
+}
+
+#[test]
 fn status_gives_a_seats_next_try_and_none_when_the_run_stops_first_or_only_up_brings_it_back() {
     let db = Db::new();
     let mut store = db.store();

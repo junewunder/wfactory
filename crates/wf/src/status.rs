@@ -328,6 +328,8 @@ pub struct Status {
     pub lanes: Vec<LaneLine>,
     pub lander: Option<LaneLine>,
     pub scope_landers: Vec<LaneLine>,
+    pub stack_lander: Option<LaneLine>,
+    pub no_stack_lander: bool,
     pub may_sleep: Vec<MaySleep>,
     pub branch: String,
     pub turns: Vec<TurnLine>,
@@ -364,6 +366,7 @@ impl Status {
             .iter()
             .chain(&self.lander)
             .chain(&self.scope_landers)
+            .chain(&self.stack_lander)
     }
 
     pub fn with_queue(&mut self, queue: Queue) {
@@ -498,6 +501,9 @@ impl Render for Status {
                 crate::up::describe(run, &self.unit_scopes)
             )),
             None => text.push_str("no run is open\n"),
+        }
+        if self.no_stack_lander {
+            text.push_str(&format!("  {}\n", crate::up::NO_STACK_LANDER));
         }
         if let Some(warning) = self.lingering.as_ref().and_then(crate::up::logout_warning) {
             text.push_str(&format!("  {warning}\n"));
@@ -1017,6 +1023,8 @@ pub fn status(
         lanes: running.lanes,
         lander: running.lander,
         scope_landers: running.scope_landers,
+        stack_lander: running.stack_lander,
+        no_stack_lander: false,
         may_sleep: Vec::new(),
         branch: landers.branch.to_owned(),
         turns,
@@ -1106,6 +1114,7 @@ struct Running {
     lanes: Vec<LaneLine>,
     lander: Option<LaneLine>,
     scope_landers: Vec<LaneLine>,
+    stack_lander: Option<LaneLine>,
 }
 
 fn running(
@@ -1139,7 +1148,7 @@ fn running(
         latest
             .keys()
             .copied()
-            .filter(|seat| *seat != tracker::LANDER_SEAT && *seat < tracker::SCOPE_SEATS_FROM),
+            .filter(|seat| *seat != tracker::LANDER_SEAT && *seat < tracker::STACK_LANDER_SEAT),
     );
     lanes.sort_unstable();
     lanes.dedup();
@@ -1190,7 +1199,19 @@ fn running(
             idle: None,
         })
     };
+    let shows_the_stack_lander = run.stack_lander
+        || latest
+            .get(&tracker::STACK_LANDER_SEAT)
+            .is_some_and(|job| !job.state.is_final());
     Ok(Running {
+        stack_lander: shows_the_stack_lander
+            .then(|| {
+                line(
+                    Member::StackLander.to_string(),
+                    Some(tracker::STACK_LANDER_SEAT),
+                )
+            })
+            .transpose()?,
         lanes: lanes
             .into_iter()
             .map(|lane| line(tracker::lane_holder(lane), Some(lane)))

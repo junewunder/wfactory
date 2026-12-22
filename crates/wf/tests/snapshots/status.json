@@ -116,6 +116,8 @@
     "left_down": null
   },
   "scope_landers": [],
+  "stack_lander": null,
+  "no_stack_lander": false,
   "may_sleep": [],
   "branch": "main",
   "turns": [

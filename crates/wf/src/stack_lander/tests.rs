@@ -440,3 +440,28 @@ fn a_kept_stack_lander_waits_for_one_started_by_hand_and_one_by_hand_is_refused(
         assert!(waits.recv().unwrap());
     });
 }
+
+#[test]
+fn the_command_the_keeper_starts_asks_the_run_it_names() {
+    let fixture = Fixture::new();
+    let kept_by = kept_on(&mut fixture.store(), &build('a'));
+    let _by_hand = lane::hold_stack_lander(fixture.dir.path(), "main").unwrap();
+    let ended = crate::Factory::new("toy")
+        .stack_lander(fixture.check.clone(), "gate")
+        .land_stacks(
+            &StackLanderArgs {
+                once: false,
+                idle: MOMENT,
+                most: 16,
+                run: Some(kept_by.run.0),
+            },
+            fixture.dir.path(),
+            &now,
+            Output { json: false },
+        );
+    assert_eq!(
+        ended.unwrap(),
+        ExitCode::from(os::LOOK_AGAIN_EXIT),
+        "the run is on another wf build than this one"
+    );
+}
