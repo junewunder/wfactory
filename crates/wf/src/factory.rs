@@ -860,14 +860,13 @@ impl Factory {
                         return Ok(ExitCode::SUCCESS);
                     }
                 }
-                let ran_scheduled = crate::schedule::run_one_due(
+                let ran_scheduled = crate::schedule::run_every_due(
                     setup.store,
                     &self.scheduled,
                     &lane_run,
                     &clock_now,
                     out,
-                )?
-                .is_some();
+                )?;
                 setup.kind = Some(kind.clone());
                 let settled = lane::work(&mut setup, &self.programs, Mode::Once)?;
                 for one in &settled {

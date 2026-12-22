@@ -111,7 +111,7 @@ pub enum FactoryCommand {
 pub enum ScheduleCommand {
     #[command(
         about = "List the factory's scheduled functions: each one's interval, when it last started and ended, and its last error",
-        after_help = "A lane runs one due function between units and while idle. A function never run is due at once; after that, once its interval has passed since it last started and since it last ended. A run still going when its interval passes is stopped."
+        after_help = "A lane runs every due function, once each, before it looks for a unit, so what they find counts in its choice, and one between the polls of a wait. A function never run is due at once; after that, once its interval has passed since it last started and since it last ended. A run still going when its interval passes is stopped."
     )]
     List,
     #[command(
