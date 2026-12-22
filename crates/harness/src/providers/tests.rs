@@ -112,7 +112,15 @@ impl Factory {
         let issue = root.join("issue.json");
         std::fs::write(&issue, raw_answer(labels).to_string()).unwrap();
         let issue_gh = root.join("issue-gh");
-        os::write_program(&issue_gh, format!("#!/bin/sh\ncat '{}'\n", issue.display())).unwrap();
+        os::write_program(
+            &issue_gh,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in api) exec '{}' \"$@\" ;; esac\ncat '{}'\n",
+                gh.program.display(),
+                issue.display()
+            ),
+        )
+        .unwrap();
         let issue_gh = Gh {
             program: issue_gh,
             ..gh.clone()
@@ -329,7 +337,7 @@ fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_re
         .session(finds())
         .session(SessionPlan::done("hello, world!"))
         .session(passes());
-    factory.work();
+    let settled = factory.work();
     let heads = heads.lock().unwrap();
     let [first, second, third] = &heads[..] else {
         panic!("three rounds each run the gate once: {heads:?}");
@@ -339,13 +347,16 @@ fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_re
     let gate = format!("**The gate, `{GATE}`,** on");
     assert_eq!(
         factory.body().trim_end(),
-        format!(
-            "wrote hello, world!\n\n{heading}\n\n`{GATE}` passed on `{third}`.\n\n{from}\n\n\
+        crate::intake::marked(
+            &format!(
+                "wrote hello, world!\n\n{heading}\n\n`{GATE}` passed on `{third}`.\n\n{from}\n\n\
              ### Round 1\n\n{gate} `{first}`: failed\n\n```text\nexit 1\nError: too quiet\n```\n\n\
              ### Round 2\n\n{gate} `{second}`: passed\n\n\
              **The review** on `{second}`: failed\n\n```text\nsay it louder\n```\n\n\
              ### Round 3\n\n{gate} `{third}`: passed\n\n\
              **The review** on `{third}`: passed\n\n```text\nread it all\n```"
+            ),
+            settled[0].unit
         )
     );
 }
@@ -609,6 +620,10 @@ fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_say
             "{body}"
         );
         assert!(!body.contains("Review 2"), "{body}");
+        assert!(
+            crate::intake::marked_by(&body).is_some(),
+            "Mark what the factory posts: {body}"
+        );
     }
 }
 

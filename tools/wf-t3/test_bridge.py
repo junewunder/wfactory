@@ -10,7 +10,8 @@ me=$(basename "$(pwd)")
 case "$1" in
 up) echo "$@" >> starts; touch running;;
 status) if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
-  echo '{"run":'"$run"',"needs_the_owner":{},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"counts":{"claimed":1}}';;
+  if test -f faults; then faults=$(cat faults); else faults='[]'; fi
+  echo '{"run":'"$run"',"faults":'"$faults"',"needs_the_owner":{},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"counts":{"claimed":1}}';;
 down) echo down >> downs; rm -f running;;
 news) echo "$@" >> news-args
   case "$*" in *--wait*) ;; *) echo '{"after":null,"cursor":"'$me'-0","woke":false,"items":[]}'; exit 0;; esac
@@ -139,6 +140,57 @@ with tempfile.TemporaryDirectory() as tmp:
         out, took = wait('wake', 'wake', generation=1)
         assert out.startswith('superseded:') and took < 30, out
         assert cursors() == before, 'a superseded wait moves no cursor'
+
+        low = {'key': 'low_disk', 'since': '2026-12-19T01:00:00Z', 'reason': 'Free space is below the floor.'}
+        down = {'key': 'left_down:lane-2', 'since': '2026-12-19T01:10:00Z', 'reason': 'lane-2 was left down.'}
+
+        def faults(*standing):
+            (root/'other'/'faults').write_text(json.dumps(standing))
+
+        def told():
+            return json.loads(next(root.glob('wf-oversee-*/faults.json')).read_text())
+
+        faults(low)
+        assert call('status')['machines']['other']['faults'] == [low]
+        out, _ = wait('quiet', 'quiet')
+        assert out.splitlines()[-1] == 'woke: news', out
+        assert '  wake:\n' in out and 'fault low_disk · Free space is below the floor.' in out, out
+        assert out.index('other (fakehost):') < out.index('low_disk') and told() == {'local': [], 'other': ['low_disk']}, out
+        out, _ = wait('quiet', 'quiet')
+        assert out.splitlines()[-1] == 'woke: time' and 'low_disk' not in out, 'a fault already told wakes nobody again: ' + out
+        faults(low, down)
+        out, _ = wait('quiet', 'quiet')
+        assert out.splitlines()[-1] == 'woke: news' and 'left_down:lane-2' in out and 'low_disk' not in out, out
+
+        generation = int(call('take_over')['wait_command'].split()[-1])
+        assert told() == {}, 'a take-over forgets the faults told'
+        module = 'import sys, bridge; bridge.setup(*sys.argv[1:3]); '
+
+        def inside(code):
+            return subprocess.run([sys.executable, '-c', module + code, str(root), str(root/'factory')], cwd=root, check=True, capture_output=True, text=True, timeout=100).stdout
+
+        inside(f'bridge.save_told({{"other": ["low_disk"]}}, {generation - 1})')
+        assert told() == {}, 'a wait that outlives a take-over cannot mark faults told for the new overseer'
+        out, _ = wait('quiet', 'quiet', generation=generation)
+        assert out.splitlines()[-1] == 'woke: news' and 'low_disk' in out and 'left_down:lane-2' in out, out
+
+        (root/'other'/'faults').write_text('not json')
+        out, _ = wait('quiet', 'quiet')
+        assert 'standing faults not read' in out and 'cleared' not in out and out.splitlines()[-1] == 'woke: time', out
+        assert told()['other'] == ['low_disk', 'left_down:lane-2'], 'an unread status clears nothing'
+
+        faults()
+        out, _ = wait('quiet', 'quiet')
+        assert out.splitlines()[-1] == 'woke: time' and '  summary:\n  - fault low_disk · cleared' in out, out
+        out, _ = wait('quiet', 'quiet')
+        assert 'low_disk' not in out and out.splitlines()[-1] == 'woke: time', 'a cleared fault is told once: ' + out
+
+        faults(low)
+        for mode in (root/'mode', root/'other'/'mode'):
+            mode.write_text('sleep')
+        began = time.monotonic()
+        out = inside('bridge.FAULTS_EVERY = 1; bridge.wait(1)')
+        assert time.monotonic() - began < 30 and 'low_disk' in out and out.splitlines()[-1] == 'woke: news', 'a fault ends a wait that has no news: ' + out
 
         settings['roots'][str(root)]['factories']['far'] = {'command': bridge + ['remote', 'downhost', 'other', './factory']}
         (root/'config.json').write_text(json.dumps(settings))
