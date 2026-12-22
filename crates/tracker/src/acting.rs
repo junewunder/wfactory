@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use strum::{Display, EnumIter};
 
 use crate::{
-    Error, FACTORY_ACTOR, KEEPER_ACTOR, LANDER_ACTOR, OWNER_ACTOR, Question, Run,
+    Error, FACTORY_ACTOR, Grantable, KEEPER_ACTOR, LANDER_ACTOR, OWNER_ACTOR, Question, Run,
     STACK_LANDER_ACTOR, TRACKER_ACTOR, Unit, UnitId, lane_of_holder, load,
 };
 
@@ -62,6 +62,10 @@ impl Acting {
         &self.name
     }
 
+    pub fn is_owner(&self) -> bool {
+        self.name == OWNER_ACTOR
+    }
+
     pub fn reason(&self) -> &str {
         &self.reason
     }
@@ -118,7 +122,19 @@ pub(crate) enum Stood<'a> {
     },
 }
 
-pub(crate) fn log_owner_action(actor: &str, action: OwnerAction, reason: &str, stood: &Stood<'_>) {
+pub(crate) fn log_owner_action(
+    actor: &str,
+    action: OwnerAction,
+    reason: &str,
+    used: &[Grantable],
+    stood: &Stood<'_>,
+) {
+    let grant = (!used.is_empty()).then(|| {
+        used.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
     let (unit, question, run) = match stood {
         Stood::Unit(unit) => (Some(*unit), None, None),
         Stood::Question(question) => (None, Some(*question), None),
@@ -135,6 +151,7 @@ pub(crate) fn log_owner_action(actor: &str, action: OwnerAction, reason: &str, s
         actor,
         action = %action,
         reason,
+        grant,
         unit = unit.map(|unit| unit.id.0),
         question = question.map(|question| question.id.0),
         run = after.map(|run| run.id.0),

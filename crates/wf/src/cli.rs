@@ -64,6 +64,13 @@ impl FactoryCli {
         {
             return Ok(Acting::default());
         }
+        if let FactoryCommand::Grant(GrantArgs {
+            note: Some(note), ..
+        }) = &self.command
+        {
+            let by = self.global.by.as_deref().unwrap_or(OWNER_ACTOR);
+            return Ok(Acting::new(by, note)?);
+        }
         self.global.acting(self.command.owner_act())
     }
 }
@@ -133,6 +140,11 @@ pub enum FactoryCommand {
         #[arg(long, default_value = "", help = "Why the number of lanes changes")]
         note: String,
     },
+    #[command(
+        about = "Owner: let whoever acts for you with --by do, in one run, what is otherwise yours alone, or list the grants",
+        after_help = "Without a grant, --by with any name but owner may not drop a unit (drop), move the open run's stop time later or clear it (later-stop), or change its --only or --kind or add lanes past the ones its --kind named (wider-run). A grant holds until its run ends, and the next run starts with none. The owner.acted event of a command that used one names it. Refused under --by."
+    )]
+    Grant(GrantArgs),
     #[command(
         about = "Stop the run: lanes stop claiming now, and sessions still running and units still waiting get the grace period",
         after_help = "Sets the run's stop time to now. With --now, sessions still running are stopped at once, their work kept on the unit's branch and their attempt not counted. The keeper closes the run once no lane or lander is left, and news then says what the run left."
@@ -287,6 +299,42 @@ fn parse_overseer(text: &str) -> Result<String, String> {
 fn parse_cursor(text: &str) -> Result<tracker::Cursor, String> {
     text.parse()
         .map_err(|error: tracker::Error| error.to_string())
+}
+
+#[derive(Debug, Args)]
+pub struct GrantArgs {
+    #[arg(
+        required_unless_present = "list",
+        requires = "action",
+        help = "The id of the open run, as status shows it"
+    )]
+    pub run: Option<i64>,
+    #[arg(
+        value_parser = parse_grantable,
+        requires = "note",
+        help = "What to allow: drop, later-stop or wider-run"
+    )]
+    pub action: Option<tracker::Grantable>,
+    #[arg(long, value_name = "WHY", help = "Why you allow it")]
+    pub note: Option<String>,
+    #[arg(
+        long,
+        conflicts_with_all = ["run", "action", "note"],
+        help = "List every grant, with its run, when it was given and why"
+    )]
+    pub list: bool,
+}
+
+fn parse_grantable(text: &str) -> Result<tracker::Grantable, String> {
+    text.parse().map_err(|_| {
+        let actions: Vec<String> = tracker::Grantable::iter()
+            .map(|action| action.to_string())
+            .collect();
+        format!(
+            "{text:?} is not an action to grant: use one of {}",
+            actions.join(", ")
+        )
+    })
 }
 
 #[derive(Debug, Args)]
