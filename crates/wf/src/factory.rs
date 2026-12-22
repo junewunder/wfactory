@@ -836,6 +836,7 @@ impl Factory {
                     kind = self.kind_named(found.kind_of(seat).or(args.kind.as_deref()))?;
                     if lane::stops_claiming(&args.name, &found, clock.now()).is_some()
                         && Tracker::new(setup.store).held_by(&args.name)?.is_empty()
+                        && !lane::finishes_waits(&mut setup, &found)?
                     {
                         return Ok(ExitCode::SUCCESS);
                     }

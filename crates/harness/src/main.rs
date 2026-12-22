@@ -1,4 +1,6 @@
+mod intake;
 mod lists;
+mod lock;
 mod providers;
 mod worker;
 
@@ -7,9 +9,11 @@ use std::process::{Command, ExitCode};
 
 use wf::{
     Ask, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges, Outcome,
-    PullRequest, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit, Verdict,
+    PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit,
+    Verdict,
 };
 
+use crate::intake::{Assignment, RAW_FIELDS};
 use crate::providers::{Attempt, CodexShare};
 
 const READY: &str = "wf-ready";
@@ -83,8 +87,6 @@ fn cargo_jobs() -> Vec<Run> {
 }
 
 fn assignment(gh: &Gh, root: &Path, at: &IssueRef) -> Result<String, String> {
-    let fields = "number,title,body,state,url,labels,comments,parent,subIssues,blockedBy,blocking";
-    let compact = r#".labels |= map(.name) | .comments |= map({author:.author.login,body,url})"#;
     gh.run(
         root,
         &[
@@ -94,12 +96,12 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef) -> Result<String, String> {
             "--repo",
             &at.repo,
             "--json",
-            fields,
-            "--jq",
-            compact,
+            RAW_FIELDS,
         ],
     )
-    .map_err(|error| format!("Cannot gather {} for the session: {error}", at.key()))
+    .map_err(|error| error.to_string())
+    .and_then(|answer| Assignment::from_raw(&answer)?.to_json())
+    .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
 }
 
 fn github_repo(origin: &str) -> Option<&str> {
@@ -178,8 +180,12 @@ fn pull_request(
         rounds: 3,
         base_moved: wf::BaseMoved::MergesAsChecked,
         conflict_rounds: wf::CONFLICT_ROUNDS,
-        resolvers: vec![lists::resolver()?],
+        resolvers: resolvers()?,
     })
+}
+
+fn resolvers() -> Result<Vec<Resolver>, Stop> {
+    Ok(vec![lists::resolver()?, lock::resolver()?])
 }
 
 fn ask(prompt: &str, issue: &Gathered) -> Ask {
@@ -349,45 +355,6 @@ mod tests {
             !QUEUE.admits(&issue),
             "Require wf-ready before claiming public issues"
         );
-        Ok(())
-    }
-
-    #[test]
-    fn the_assignment_uses_the_claimed_repo_and_includes_the_discussion() -> wf::anyhow::Result<()>
-    {
-        let dir = tempfile::tempdir()?;
-        let gh = Gh {
-            program: "/bin/echo".into(),
-            ..Gh::default()
-        };
-        let at = IssueRef {
-            repo: "fork/repo".into(),
-            number: 42,
-        };
-        let args = assignment(&gh, dir.path(), &at).map_err(wf::anyhow::Error::msg)?;
-        assert!(args.starts_with("issue view 42 --repo fork/repo --json "));
-        for field in [
-            "number",
-            "title",
-            "body",
-            "state",
-            "url",
-            "labels",
-            "comments",
-            "parent",
-            "subIssues",
-            "blockedBy",
-            "blocking",
-        ] {
-            assert!(
-                args.split_whitespace()
-                    .nth(6)
-                    .unwrap_or_default()
-                    .split(',')
-                    .any(|f| f == field),
-                "Include {field} in the gathered issue so sessions need no second lookup"
-            );
-        }
         Ok(())
     }
 

@@ -662,7 +662,10 @@ pub fn news(
         let mut item = NewsItem::new(
             NewsKind::RunEnded,
             time("run", "ended_at", at)?,
-            format!("run {run} ended"),
+            match crate::left::read(conn, RunId(run))? {
+                Some(left) => format!("run {run} ended. {left}"),
+                None => format!("run {run} ended"),
+            },
         );
         item.run = Some(RunId(run));
         items.push(item);

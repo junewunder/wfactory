@@ -652,6 +652,7 @@ pub struct Watched {
     pub(crate) started: BTreeMap<JobId, crate::Stopwatch>,
     passed_over: PassedOver,
     quiet: Option<Quiet>,
+    grace: crate::keeper::GraceWatch,
 }
 
 #[derive(Debug)]
@@ -691,8 +692,15 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             Some(id) => Some(tracker::Runs::new(setup.store).get(id)?),
             None => None,
         };
-        if let Some(run) = &run
-            && let Some(why) = stops_claiming(&setup.settings.holder, run, now)
+        let stops = run
+            .as_ref()
+            .and_then(|run| Some((run, stops_claiming(&setup.settings.holder, run, now)?)));
+        let only_finishes_waits = match stops {
+            Some((run, _)) => finishes_waits(setup, run)?,
+            None => false,
+        };
+        if let Some((run, why)) = stops
+            && !only_finishes_waits
         {
             tracing::info!(
                 name: "lane.stops_claiming",
@@ -705,9 +713,10 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         }
         let pause = match usage_pause(setup, now) {
             Some(pause)
-                if Tracker::new(setup.store)
-                    .held_by(&setup.settings.holder)?
-                    .is_empty() =>
+                if !only_finishes_waits
+                    && Tracker::new(setup.store)
+                        .held_by(&setup.settings.holder)?
+                        .is_empty() =>
             {
                 Some(pause)
             }
@@ -740,6 +749,19 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 "lane.ready_under_other_labels"
             ),
             Resume::NoneReady => {}
+        }
+        if only_finishes_waits {
+            tracing::info!(
+                name: "lane.finishes_waits",
+                holder = setup.settings.holder,
+                "lane.finishes_waits: the stop time passed, so it claims nothing and only resumes units whose wait ends within the grace period"
+            );
+            match mode {
+                Mode::Once => return Ok(settled),
+                Mode::Forever { idle } => poll_after(setup, idle),
+                Mode::UntilEmpty => poll_after(setup, setup.settings.poll),
+            }
+            continue;
         }
         if let Some(pause) = pause {
             let wake = pause
@@ -1006,6 +1028,15 @@ pub fn stops_claiming(
 ) -> Option<tracker::StopsClaiming> {
     let lane = tracker::lane_of_holder(holder).unwrap_or(u32::MAX);
     run.stops_claiming(lane, now)
+}
+
+pub fn finishes_waits(setup: &mut Setup<'_>, run: &tracker::Run) -> Result<bool, Error> {
+    let why = stops_claiming(&setup.settings.holder, run, setup.clock.now());
+    Ok(why == Some(tracker::StopsClaiming::StopTime)
+        && !setup.watched.grace.past(run, setup.clock)
+        && Tracker::new(setup.store)
+            .with_labels(setup.settings.labels.clone())
+            .any_waiting()?)
 }
 
 pub fn expected_length(setup: &Setup<'_>, kind: &str) -> Result<SignedDuration, Error> {

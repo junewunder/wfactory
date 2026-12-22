@@ -14,6 +14,7 @@ use tracker::{NewUnit, Tracker, Unit};
 use wf::{Cx, Gh, IssueRef, Outcome, Stop, json};
 
 use super::{CodexShare, DEFAULT_SHARE, MODEL, Provider, SHARE};
+use crate::intake::tests::raw_answer;
 use support::{Harness, SessionPlan, exited};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
@@ -86,7 +87,7 @@ impl Factory {
             ..Gh::default()
         };
         let issue = root.join("issue.json");
-        std::fs::write(&issue, json!({"number": 42, "labels": labels}).to_string()).unwrap();
+        std::fs::write(&issue, raw_answer(labels).to_string()).unwrap();
         let issue_gh = root.join("issue-gh");
         os::write_program(&issue_gh, format!("#!/bin/sh\ncat '{}'\n", issue.display())).unwrap();
         let issue_gh = Gh {
