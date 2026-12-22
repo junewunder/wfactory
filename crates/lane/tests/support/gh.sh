@@ -63,6 +63,13 @@ flag() {
         shift
     done
 }
+viewer() { if [ -f "$S/viewer" ]; then cat "$S/viewer"; else echo '{"login":"keeper","__typename":"User"}'; fi; }
+json_string() {
+    text="${1//\\/\\\\}"
+    text="${text//\"/\\\"}"
+    text="${text//$'\n'/\\n}"
+    printf '"%s"' "${text//$'\t'/\\t}"
+}
 head_flag() { flag --head "$@"; }
 number_of() { echo "${1##*/}"; }
 now_iso() { if [ -f "$S/now" ]; then cat "$S/now"; else date -u +%Y-%m-%dT%H:%M:%SZ; fi; }
@@ -128,6 +135,7 @@ case "$command" in
     flag --body "$@" > "$S/pr/$n/body"
     flag --title "$@" > "$S/pr/$n/title"
     now_iso > "$S/pr/$n/created"
+    if [ -f "$S/reviews_on_opening" ]; then sed "s/HEAD_OF_IT/$(head_of "$n")/g" "$S/reviews_on_opening" > "$S/pr/$n/reviews"; fi
     for arg in "$@"; do if [ "$arg" = --draft ]; then : > "$S/pr/$n/draft"; fi; done
     url "$n"
     ;;
@@ -146,11 +154,32 @@ case "$command" in
     rm -f "$S/pr/$(number_of "$1")/draft"
     ;;
 "api graphql")
+    case "$*" in
+        *"nodes(ids"*)
+            nodes=""
+            for arg in "$@"; do
+                case "$arg" in "ids[]="*) id="${arg#*=}" ;; *) continue ;; esac
+                if [ -f "$S/written/$id" ]; then
+                    who=$(cat "$S/written/$id")
+                elif [[ "$id" == *_wf_* ]]; then
+                    who="\"author\":$(viewer),\"editor\":null,\"lastEditedAt\":null"
+                else
+                    echo "gh: Could not resolve to a node with the global id of '$id'" >&2
+                    exit 1
+                fi
+                nodes="${nodes:+$nodes,}{\"id\":\"$id\",$who}"
+            done
+            echo "{\"data\":{\"viewer\":$(viewer),\"nodes\":[$nodes]}}"
+            exit 0 ;;
+        *"query={viewer{"*) echo "{\"data\":{\"viewer\":$(viewer)}}"; exit 0 ;;
+    esac
     if [[ "$*" == *--cache* ]]; then cat "$S/listing"; else cat "$S/fresh"; fi ;;
 "issue list")
     or_empty "$S/issues"
     ;;
 "issue view")
+    if [[ "$*" == *"--jq .id"* ]]; then echo "I_$1"; exit 0; fi
+    if [[ "$*" == *body* ]] && [ -f "$S/issue_text" ]; then cat "$S/issue_text"; exit 0; fi
     issue="$1"
     shift
     repo=$(flag --repo "$@")
@@ -177,10 +206,11 @@ case "$command" in
     if [ -f "$d/stale_head" ]; then head=$(cat "$d/stale_head"); rm "$d/stale_head"; fi
     merged=$(cat "$d/merge_commit")
     if [ -n "$merged" ]; then merge_json="{\"oid\":\"$merged\"}"; else merge_json=null; fi
-    printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s,"headRefName":"%s","createdAt":"%s","isDraft":%s}\n' \
+    printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s,"headRefName":"%s","createdAt":"%s","isDraft":%s,"isCrossRepository":%s,"id":"PR_wf_%s","title":%s,"body":%s}\n' \
         "$n" "$(url "$n")" "$(cat "$d/state")" "$merge_json" "$head" "$(mergeable_of "$n")" \
         "$(checks_of "$n" "$head")" "$(or_empty "$d/reviews")" "$(or_empty "$d/comments")" \
-        "$(cat "$d/branch")" "$(cat "$d/created" 2>/dev/null || now_iso)" "$(draft_of "$n")"
+        "$(cat "$d/branch")" "$(cat "$d/created" 2>/dev/null || now_iso)" "$(draft_of "$n")" \
+        "$(fork_of "$n")" "$n" "$(json_string "$(cat "$d/title" 2>/dev/null)")" "$(json_string "$(cat "$d/body" 2>/dev/null)")"
     ;;
 "pr merge")
     n="$1"
@@ -244,7 +274,8 @@ case "$command" in
     if [ -f "$S/log" ]; then cat "$S/log"; fi
     ;;
 "api repos/{owner}/{repo}/issues/comments/"*)
-    cat "$S/comments/$(number_of "$command")"
+    comment=$(number_of "$command")
+    echo "{\"id\":\"IC_wf_$comment\",\"text\":$(json_string "$(cat "$S/comments/$comment")")}"
     ;;
 "api repos/{owner}/{repo}/issues/"*/comments)
     n="${command%/comments}"
@@ -272,6 +303,12 @@ case "$command" in
         MERGED) echo '{"state":"closed","merged":true}' ;;
         *) exit 1 ;;
     esac
+    ;;
+"api repos/{owner}/{repo}/actions/jobs/"*)
+    echo 7
+    ;;
+"api repos/{owner}/{repo}/actions/runs/"*)
+    if [ -f "$S/started_by" ]; then cat "$S/started_by"; else echo "[$(viewer),$(viewer)]"; fi
     ;;
 "api rate_limit")
     echo '{}'

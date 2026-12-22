@@ -56,6 +56,7 @@ mod tools;
 mod usage;
 mod wait;
 mod wait_on;
+mod words;
 mod work;
 mod workspace;
 
@@ -196,6 +197,9 @@ pub use crate::usage::{
     take_limit_hit, take_reading, usage_file, used_percent,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
+pub use crate::words::{
+    GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, Trusted, WordsFrom, github_read,
+};
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, Watched,
@@ -583,6 +587,10 @@ impl<'a> Cx<'a> {
     pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {
         tracker::answers(self.store.sql()?, self.unit.id)
             .map_err(|error| Stop::Broken(Error::Tracker(error)))
+    }
+
+    pub fn gh(&self) -> &Gh {
+        &self.settings.gh
     }
 
     fn git(&self) -> git::Git<'_> {

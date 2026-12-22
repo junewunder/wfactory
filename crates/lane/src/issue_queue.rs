@@ -6,7 +6,8 @@ use serde::Deserialize;
 use store::Store;
 use tracker::Outside;
 
-use crate::issues::issue_of_key;
+use crate::issues::{issue_key, issue_of_key};
+use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WRITTEN_FIELDS, WordsFrom};
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Take, TakeFailed, Took};
 
 pub struct ListedIssues<'a> {
@@ -62,14 +63,17 @@ struct Record {
     issue: Issue,
     #[serde(rename = "blockedBy")]
     links: Links,
+    #[serde(skip)]
+    trusted: bool,
 }
 
-fn parse(raw: &str, numbers: &[u64]) -> Result<Vec<Record>, TakeFailed> {
+fn parse(raw: &str, numbers: &[u64], from: WordsFrom) -> Result<Vec<Record>, TakeFailed> {
     let mut data: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("GitHub dependencies: {e}"))?;
     if !data["errors"].is_null() {
         return Err(format!("GitHub dependencies: {}", data["errors"]).into());
     }
+    let judge = from.judge(&data["data"]["viewer"])?;
     numbers
         .iter()
         .map(|&n| {
@@ -78,11 +82,13 @@ fn parse(raw: &str, numbers: &[u64]) -> Result<Vec<Record>, TakeFailed> {
                 return Err(format!("cannot verify labels for #{n}").into());
             }
             value["labels"] = value["labels"]["nodes"].take();
-            let record: Record =
+            let trusted = judge.trusts(&value)?;
+            let mut record: Record =
                 serde_json::from_value(value).map_err(|e| format!("cannot read #{n}: {e}"))?;
             if record.issue.number != n || record.links.nodes.len() != record.links.count {
                 return Err(format!("incomplete blocker list for #{n}").into());
             }
+            record.trusted = trusted;
             Ok(record)
         })
         .collect()
@@ -105,7 +111,9 @@ impl IssueQueue {
             .collect();
         numbers.sort_unstable();
         let mut listing = self.read(issues, &numbers, false)?;
-        listing.factory_holds = self.held_by_factory(issues, store, &listing.open)?;
+        for (number, why) in self.held_by_factory(issues, store, &listing.open)? {
+            listing.factory_holds.entry(number).or_insert(why);
+        }
         Ok(listing)
     }
 
@@ -161,11 +169,11 @@ impl IssueQueue {
             .ok_or_else(|| "expected owner/repo".to_owned())?;
         for batch in numbers.chunks(100) {
             let fields: String = batch.iter().map(|n| format!(
-                "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} \
+                "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {WRITTEN_FIELDS} \
                 blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}}}} "
             )).collect();
             let query = format!(
-                "query=query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{fields}}}}}"
+                "query=query($owner:String!,$name:String!){{{VIEWER_FIELD} repository(owner:$owner,name:$name){{{fields}}}}}"
             );
             let owner = format!("owner={owner}");
             let name = format!("name={name}");
@@ -178,7 +186,12 @@ impl IssueQueue {
                 .impatient()
                 .run(&issues.dir, &args)
                 .map_err(crate::Error::from)?;
-            for Record { issue, links } in parse(&raw, batch)? {
+            for record in parse(&raw, batch, issues.gh.words_from)? {
+                let Record {
+                    issue,
+                    links,
+                    trusted,
+                } = record;
                 let n = issue.number;
                 if !self.admits(&issue) {
                     if fresh {
@@ -187,6 +200,15 @@ impl IssueQueue {
                         );
                     }
                     continue;
+                }
+                if !trusted {
+                    if fresh {
+                        let key = issue_key(issues.repo(), n);
+                        return Err(crate::Error::IssueByOthers { key }.into());
+                    }
+                    listing
+                        .factory_holds
+                        .insert(n, NOT_THE_FACTORYS_WORDS.to_owned());
                 }
                 let needs = listing.graph.entry(n).or_default();
                 let mut extra = self

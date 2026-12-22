@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{
-    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, JOB_TOOL,
+    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, GithubRead, JOB_TOOL,
     MAX_CHECK_WAIT, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
     RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
     TAKE_TOOL, TOOLS_SERVER, Unanswered,
@@ -148,14 +148,6 @@ struct RpcError {
 struct GithubReadArgs {
     kind: GithubRead,
     number: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum GithubRead {
-    Issue,
-    Pr,
-    Job,
 }
 
 #[derive(Deserialize)]
@@ -417,7 +409,7 @@ impl Server<'_> {
         };
         tools.push(json!({
             "name": GITHUB_READ_TOOL,
-            "description": "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository. During a rate limit wait the answer says when to try again.",
+            "description": "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository. Text by accounts the factory does not read is left out, and leftOut says how much. During a rate limit wait the answer says when to try again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1102,25 +1094,7 @@ impl Server<'_> {
             Served::Lane(scope) => &scope.workspace,
             Served::Owner(owner) => &owner.scope.checkout,
         };
-        let number = args.number.to_string();
-        let read = match args.kind {
-            GithubRead::Issue => [
-                "issue",
-                "view",
-                &number,
-                "--json",
-                "number,title,body,state,url,labels,assignees,comments",
-            ],
-            GithubRead::Pr => [
-                "pr",
-                "view",
-                &number,
-                "--json",
-                "number,title,body,state,url,headRefOid,reviews,comments,statusCheckRollup",
-            ],
-            GithubRead::Job => ["run", "view", "--job", &number, "--log-failed"],
-        };
-        match self.gh.run(dir, &read) {
+        match lane::github_read(&self.gh, dir, args.kind, args.number) {
             Ok(text) => Answer::ok(text),
             Err(error) => Answer::refused(error.to_string()),
         }

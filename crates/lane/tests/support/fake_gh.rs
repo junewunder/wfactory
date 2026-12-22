@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use lane::Gh;
+use lane::{Gh, WordsFrom};
 
 use super::Harness;
 
@@ -11,6 +11,7 @@ pub struct FakeGh {
     pub origin: PathBuf,
     pub program: PathBuf,
     pub patience: Duration,
+    pub words_from: WordsFrom,
 }
 
 impl FakeGh {
@@ -36,6 +37,7 @@ impl FakeGh {
             origin: harness.origin.clone(),
             program,
             patience: Duration::from_secs(30),
+            words_from: WordsFrom::Everyone,
         }
     }
 
@@ -49,8 +51,15 @@ impl FakeGh {
                 patience: self.patience,
                 spread: Duration::ZERO,
             },
+            words_from: self.words_from,
             ..Gh::default()
         }
+    }
+
+    pub fn written(&self, id: &str, by: &str) {
+        let at = self.state.join("written");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join(id), by).unwrap();
     }
 
     pub fn hook_before(&self, command: &str, script: &str) {

@@ -9,7 +9,7 @@ use std::sync::{Arc, Barrier};
 use jiff::{SignedDuration, Timestamp};
 use lane::{
     ByKey, Clock, Cx, DEFAULT_GIT_LIMIT, Gh, Issue, Issues, LaneKind, MergeMethod, Merges, Mode,
-    Outcome, Programs, PullRequest, Repo, Settled, Stop, TakeFailed, Took, YOUNG_CLAIM,
+    Outcome, Programs, PullRequest, Repo, Settled, Stop, TakeFailed, Took, WordsFrom, YOUNG_CLAIM,
 };
 use machines::unit::State;
 use store::Store;
@@ -58,6 +58,19 @@ impl FakeGh {
             program: self.program.clone(),
             ..Gh::default()
         }
+    }
+
+    fn written(&self, id: &str, login: &str) {
+        let at = self.state.join("written");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(
+            at.join(id),
+            format!(
+                r#""author":{},"editor":null,"lastEditedAt":null"#,
+                account(login)
+            ),
+        )
+        .unwrap();
     }
 
     fn shared(&self) -> Gh {
@@ -3302,6 +3315,7 @@ struct HeldQueue {
     harness: Harness,
     fake: FakeGh,
     kind: LaneKind,
+    words_from: WordsFrom,
 }
 
 impl HeldQueue {
@@ -3350,13 +3364,21 @@ impl HeldQueue {
             harness,
             fake,
             kind,
+            words_from: WordsFrom::Everyone,
+        }
+    }
+
+    fn gh(&self) -> Gh {
+        Gh {
+            words_from: self.words_from,
+            ..self.fake.gh()
         }
     }
 
     fn work_once(&self) -> usize {
         let mut store = self.harness.store();
         let mut setup = self.harness.setup(&mut store, &self.harness.worker);
-        setup.settings.gh = self.fake.gh();
+        setup.settings.gh = self.gh();
         setup.kind = Some(self.kind.clone());
         lane::work(&mut setup, &just_works(), Mode::Once)
             .unwrap()
@@ -3394,6 +3416,150 @@ fn a_lane_passes_over_the_issue_the_factory_holds_and_takes_it_once_the_hook_let
     std::fs::remove_file(held.harness.state_dir.join("hold")).unwrap();
     assert_eq!(held.work_once(), 1);
     assert_eq!(held.state_of(62), Some(State::Done));
+}
+
+fn account(login: &str) -> serde_json::Value {
+    serde_json::json!({"login": login, "__typename": "User"})
+}
+
+fn written_by(record: &mut serde_json::Value, author: &str, editor: Option<&str>) {
+    record["author"] = account(author);
+    record["editor"] = editor.map(account).into();
+    record["lastEditedAt"] = editor.map(|_| "2026-02-03T04:05:06Z").into();
+}
+
+fn queue_of_other_peoples_issues(words_from: WordsFrom) -> HeldQueue {
+    let mut held = HeldQueue::asking(|_| Ok(BTreeMap::new()), "");
+    held.words_from = words_from;
+    for file in ["listing", "fresh"] {
+        let at = held.fake.state.join(file);
+        let mut answer: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        answer["data"]["viewer"] = account("Keeper");
+        let issues = &mut answer["data"]["repository"];
+        written_by(&mut issues["i61"], "keeper", None);
+        written_by(&mut issues["i62"], "stranger", None);
+        written_by(&mut issues["i63"], "keeper", Some("partner"));
+        std::fs::write(at, answer.to_string()).unwrap();
+    }
+    held
+}
+
+fn listed(held: &HeldQueue) -> Result<lane::IssueListing, lane::TakeFailed> {
+    let gh = held.gh();
+    let issues = Issues::new(&gh, &held.harness.root, REPO);
+    let queue = held.kind.issue_queue().unwrap();
+    queue.listing(&issues, &held.harness.store())
+}
+
+#[test]
+fn an_issue_written_or_edited_by_an_account_the_factory_does_not_read_is_held_back_with_the_way_out()
+ {
+    for (words_from, taken) in [
+        (WordsFrom::SignedInAccount, vec![61]),
+        (WordsFrom::Nobody, vec![61]),
+        (WordsFrom::SignedInAccountAnd(&["Partner"]), vec![61, 63]),
+        (WordsFrom::Everyone, vec![61, 62, 63]),
+    ] {
+        let held = queue_of_other_peoples_issues(words_from);
+        let holds = listed(&held).unwrap().factory_holds;
+        for number in [61, 62, 63] {
+            assert_eq!(
+                holds.contains_key(&number),
+                !taken.contains(&number),
+                "{words_from:?}"
+            );
+        }
+        assert!(
+            holds
+                .values()
+                .all(|why| why.contains("copy it into an issue of your own"))
+        );
+        for _ in 0..3 {
+            held.work_once();
+        }
+        for number in [61, 62, 63] {
+            assert_eq!(
+                held.state_of(number).is_some(),
+                taken.contains(&number),
+                "{words_from:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_owners_take_by_key_and_a_unit_queued_here_do_not_pass_the_hold_on_another_accounts_issue() {
+    let held = queue_of_other_peoples_issues(WordsFrom::SignedInAccount);
+    let gh = held.gh();
+    held.fake.written("I_62", "stranger");
+    for kind in [
+        held.kind.clone(),
+        LaneKind::new("listed", |take| {
+            let gh = take.gh().clone();
+            let issues = Issues::new(&gh, take.checkout(), REPO);
+            let listed = [issues.outside(&issue(62), ISSUE_KIND)];
+            issues.take_first(take, listed)
+        }),
+    ] {
+        let refused = lane::take_by_key(
+            &mut held.harness.store(),
+            &[kind],
+            &ByKey {
+                key: &key(62),
+                holder: "owner-session",
+                ttl: TTL,
+                now: held.harness.clock.now(),
+                max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+                repo: &Repo::new(&held.harness.root),
+                git_limit: DEFAULT_GIT_LIMIT,
+                gh: &gh,
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            refused.contains("copy it into an issue of your own"),
+            "{refused}"
+        );
+    }
+    let issues = Issues::new(&gh, &held.harness.root, REPO);
+    Tracker::new(&mut held.harness.store())
+        .ensure_outside(
+            &key(62),
+            &tracker::NewUnit {
+                title: "queued by hand",
+                kind: ISSUE_KIND,
+                payload: issues.outside(&issue(62), ISSUE_KIND).payload.as_ref(),
+                ..tracker::NewUnit::default()
+            },
+            held.harness.clock.now(),
+        )
+        .unwrap();
+    let mut store = held.harness.store();
+    let mut setup = held.harness.setup(&mut store, &held.harness.worker);
+    setup.settings.gh = gh;
+    setup.kind = Some(LaneKind::queue());
+    lane::work(&mut setup, &just_works(), Mode::Once).unwrap();
+    assert_eq!(held.state_of(62), Some(State::Queued));
+    assert!(held.fake.pull_requests().is_empty());
+}
+
+#[test]
+fn a_queue_whose_signed_in_account_is_unknown_offers_nothing_and_says_why() {
+    let held = queue_of_other_peoples_issues(WordsFrom::SignedInAccount);
+    for file in ["listing", "fresh"] {
+        let at = held.fake.state.join(file);
+        let answer = std::fs::read_to_string(&at).unwrap();
+        std::fs::write(at, answer.replace("viewer", "nobody")).unwrap();
+    }
+    let why = listed(&held).err().unwrap().to_string();
+    assert!(
+        why.contains("which GitHub account gh is signed in as"),
+        "{why}"
+    );
+    held.work_once();
+    assert_eq!([61, 62, 63].map(|n| held.state_of(n)), [None, None, None]);
 }
 
 #[test]

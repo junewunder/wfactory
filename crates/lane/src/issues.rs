@@ -379,18 +379,36 @@ impl Issues {
     }
 
     pub fn view(&self, number: u64) -> Result<Issue, Error> {
-        let number = number.to_string();
+        let shown = number.to_string();
         let args = [
             "issue",
             "view",
-            &number,
+            &shown,
             "--repo",
             &self.repo,
             "--json",
             ISSUE_FIELDS,
         ];
         let shown = self.gh.run(&self.dir, &args)?;
+        self.require_trusted_text(number)?;
         parse_issue(&format!("issue view {number}"), &shown)
+    }
+
+    fn require_trusted_text(&self, number: u64) -> Result<(), Error> {
+        if self.gh.words_from == crate::WordsFrom::Everyone {
+            return Ok(());
+        }
+        let shown = number.to_string();
+        let args = [
+            "issue", "view", &shown, "--repo", &self.repo, "--json", "id", "--jq", ".id",
+        ];
+        let id = self.gh.run(&self.dir, &args)?;
+        if self.gh.trusted(&self.dir, &[&id])?.text(&id) {
+            return Ok(());
+        }
+        Err(Error::IssueByOthers {
+            key: issue_key(&self.repo, number),
+        })
     }
 
     pub fn comment(&self, number: u64, body: &str) -> Result<(), Error> {
@@ -495,6 +513,16 @@ impl Issues {
                     return Ok(None);
                 }
                 Err(error) => return Err(error),
+            }
+        }
+        if queue.is_none() {
+            match self.require_trusted_text(at.number) {
+                Ok(()) => {}
+                Err(error @ Error::IssueByOthers { .. }) if !take.by_key() => {
+                    tracing::info!(name:"issue.deferred",key,why=%error,"issue.deferred");
+                    return Ok(None);
+                }
+                Err(error) => return Err(error.into()),
             }
         }
         let existing_fence = match &existing {

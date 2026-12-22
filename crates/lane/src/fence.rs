@@ -370,6 +370,7 @@ pub struct Closing {
     pub number: u64,
     pub url: String,
     pub head: String,
+    pub from_a_fork: bool,
     pub opened: Timestamp,
 }
 
@@ -380,7 +381,11 @@ impl Closing {
             self.number,
             self.url,
             age_in_words(now.duration_since(self.opened)),
-            self.head
+            if self.from_a_fork {
+                "a fork"
+            } else {
+                &self.head
+            }
         )
     }
 }
@@ -466,6 +471,8 @@ struct ClosingViewed {
     url: String,
     state: String,
     head_ref_name: String,
+    #[serde(default)]
+    is_cross_repository: bool,
     created_at: String,
 }
 
@@ -523,7 +530,7 @@ impl Site<'_> {
                     "view",
                     &closing.url,
                     "--json",
-                    "number,url,state,headRefName,createdAt",
+                    "number,url,state,headRefName,isCrossRepository,createdAt",
                 ],
             )?;
             let viewed: ClosingViewed =
@@ -539,6 +546,7 @@ impl Site<'_> {
                 number: viewed.number,
                 url: viewed.url,
                 head: viewed.head_ref_name,
+                from_a_fork: viewed.is_cross_repository,
                 opened,
             });
         }
