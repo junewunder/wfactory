@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wf::{Codex, Cx, Factory, Gathered, Pause, Stop, WorkerChoice, Workspace};
 
+use crate::intake::Assignment;
+
 pub const MODEL: &str = "WFACTORY_CODEX_MODEL";
 pub const SHARE: &str = "WFACTORY_CODEX_SHARE";
 pub const REVIEWS: &str = "WFACTORY_CODEX_REVIEWS";
@@ -137,14 +139,7 @@ impl CodexShare {
 }
 
 fn labelled(issue: &Path) -> Result<Option<Provider>, String> {
-    #[derive(Deserialize)]
-    struct Labelled {
-        labels: Vec<String>,
-    }
-    let text = std::fs::read_to_string(issue)
-        .map_err(|error| format!("cannot read {}: {error}", issue.display()))?;
-    let Labelled { labels } = serde_json::from_str(&text)
-        .map_err(|error| format!("cannot read the labels in {}: {error}", issue.display()))?;
+    let Assignment { labels, .. } = Assignment::read(issue)?;
     let named: Vec<Provider> = Provider::ALL
         .into_iter()
         .filter(|provider| labels.contains(&provider.label()))

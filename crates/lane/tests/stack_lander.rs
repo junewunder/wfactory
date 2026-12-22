@@ -1,0 +1,536 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use lane::{Gated, Repo, STACK_LANDER_STATUS, StackLander, StackRound, ToGate};
+use support::Harness;
+use support::fake_gh::FakeGh;
+
+const GATE: &str = "gate/passes";
+const BAD: &str = "bad.txt";
+const GATE_SAYS: &str = "assertion failed: the files do not fit together";
+
+struct Stacks {
+    harness: Harness,
+    gh: FakeGh,
+    writer: PathBuf,
+    gated: RefCell<Vec<String>>,
+    fails: Cell<fn(&Path) -> bool>,
+}
+
+fn holds_bad(tree: &Path) -> bool {
+    tree.join(BAD).exists()
+}
+
+impl Stacks {
+    fn new() -> Stacks {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        gh.notices_pushed_merges();
+        let writer = harness.dir.path().join("writer");
+        support::git(
+            harness.dir.path(),
+            &["clone", "-q", harness.origin.to_str().unwrap(), "writer"],
+        );
+        Stacks {
+            harness,
+            gh,
+            writer,
+            gated: RefCell::default(),
+            fails: Cell::new(holds_bad),
+        }
+    }
+
+    fn pushes(&self, branch: &str, from: &str, file: &str, content: &str) -> String {
+        support::git(&self.writer, &["checkout", "-q", "-B", branch, from]);
+        std::fs::write(self.writer.join(file), content).unwrap();
+        support::git(&self.writer, &["add", "-A"]);
+        support::git(&self.writer, &["commit", "-q", "-m", file]);
+        support::git(&self.writer, &["push", "-q", "origin", branch]);
+        support::git(&self.writer, &["rev-parse", "HEAD"])
+    }
+
+    fn opens(&self, branch: &str, file: &str, content: &str) -> (u32, String) {
+        let head = self.pushes(branch, "origin/main", file, content);
+        self.gh.run(&[
+            "pr", "create", "--base", "main", "--head", branch, "--title", file, "--body", "",
+        ]);
+        (u32::try_from(self.gh.pull_requests()).unwrap(), head)
+    }
+
+    fn finishes(&self, file: &str) -> u32 {
+        self.finishes_with(file, "text")
+    }
+
+    fn finishes_with(&self, file: &str, content: &str) -> u32 {
+        let (number, head) = self.opens(&format!("wf/{file}"), file, content);
+        self.gh.status(&head, GATE, "success");
+        number
+    }
+
+    fn finishes_eight(&self, bad: Option<u32>) {
+        for number in 1..=8 {
+            let file = if bad == Some(number) {
+                String::from(BAD)
+            } else {
+                format!("part-{number}.txt")
+            };
+            assert_eq!(self.finishes(&file), number);
+        }
+    }
+
+    fn lander(&self) -> StackLander {
+        StackLander::new(
+            self.gh.gh(),
+            Repo::new(&self.harness.root),
+            &self.harness.state_dir,
+            GATE,
+        )
+        .home(Some(self.harness.dir.path().to_path_buf()))
+    }
+
+    fn gate(&self, asked: &ToGate<'_>) -> Gated {
+        assert_eq!(
+            support::git(asked.tree, &["rev-parse", "HEAD"]),
+            asked.commit
+        );
+        assert_eq!(support::git(asked.tree, &["status", "--porcelain"]), "");
+        self.gated.borrow_mut().push(asked.commit.to_owned());
+        if self.fails.get()(asked.tree) {
+            Gated::Failed {
+                why: String::from("exit code 101"),
+                output: format!("compiling {}\n{GATE_SAYS}\n", asked.tree.display()),
+            }
+        } else {
+            Gated::Passed
+        }
+    }
+
+    fn round_of(&self, lander: &mut StackLander) -> StackRound {
+        lander
+            .round(&mut |asked: &ToGate<'_>| Ok::<_, lane::Error>(self.gate(asked)))
+            .unwrap()
+    }
+
+    fn round(&self) -> StackRound {
+        self.round_of(&mut self.lander())
+    }
+
+    fn gates(&self) -> usize {
+        self.gated.borrow().len()
+    }
+
+    fn tip(&self) -> String {
+        support::remote_head(&self.harness)
+    }
+
+    fn times_landed(&self, number: u32) -> usize {
+        support::git(
+            &self.harness.origin,
+            &["log", "--first-parent", "--format=%s", "main"],
+        )
+        .lines()
+        .filter(|subject| subject.starts_with(&format!("Merge pull request #{number} from wf/")))
+        .count()
+    }
+
+    fn assert_merged(&self, number: u32) {
+        assert_eq!(self.gh.state_of(number), "MERGED", "pull request {number}");
+        assert_eq!(self.times_landed(number), 1, "pull request {number}");
+        support::git(
+            &self.harness.origin,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                &self.gh.merge_commit(number),
+                "main",
+            ],
+        );
+    }
+
+    fn assert_left(&self, number: u32) {
+        assert_eq!(self.gh.state_of(number), "OPEN", "pull request {number}");
+        assert_eq!(self.times_landed(number), 0, "pull request {number}");
+    }
+
+    fn failures_posted(&self) -> usize {
+        self.gh
+            .calls()
+            .iter()
+            .filter(|call| {
+                call.contains("/statuses/")
+                    && call.contains(&format!("context={STACK_LANDER_STATUS}"))
+            })
+            .count()
+    }
+
+    fn comments(&self) -> Vec<String> {
+        std::fs::read_dir(self.gh.state.join("comments"))
+            .into_iter()
+            .flatten()
+            .map(|comment| std::fs::read_to_string(comment.unwrap().path()).unwrap())
+            .collect()
+    }
+}
+
+#[test]
+fn eight_finished_pull_requests_land_in_one_push_after_one_gate() {
+    let stacks = Stacks::new();
+    stacks.finishes_eight(None);
+    let round = stacks.round();
+    assert_eq!(stacks.gates(), 1);
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(round.landed[0].pull_requests, (1..=8).collect::<Vec<_>>());
+    assert_eq!(round.landed[0].commit, stacks.tip());
+    assert_eq!(*stacks.gated.borrow(), [stacks.tip()]);
+    for number in 1..=8 {
+        stacks.assert_merged(number);
+    }
+    assert!(stacks.round().did_nothing());
+    assert_eq!(stacks.gates(), 1);
+}
+
+#[test]
+fn one_bad_pull_request_among_eight_goes_back_with_the_output_and_the_seven_land_in_seven_gates() {
+    for bad in 1..=8 {
+        let stacks = Stacks::new();
+        stacks.finishes_eight(Some(bad));
+        let mut lander = stacks.lander();
+        let round = stacks.round_of(&mut lander);
+        assert!(stacks.gates() <= 7, "{} gates", stacks.gates());
+        assert_eq!(round.sent_back, [u64::from(bad)]);
+        for number in (1..=8).filter(|number| *number != bad) {
+            stacks.assert_merged(number);
+        }
+        stacks.assert_left(bad);
+        assert!(stacks.gated.borrow().contains(&stacks.tip()));
+        let comments = stacks.comments();
+        assert_eq!(comments.len(), 1);
+        assert!(comments[0].contains(GATE_SAYS), "{}", comments[0]);
+        assert!(comments[0].contains("exit code 101"), "{}", comments[0]);
+        assert!(
+            !comments[0].contains(&*stacks.harness.dir.path().to_string_lossy()),
+            "a public comment names no path of this machine: {}",
+            comments[0]
+        );
+        assert_eq!(stacks.failures_posted(), 1);
+        let gates = stacks.gates();
+        assert!(stacks.round_of(&mut lander).did_nothing());
+        assert!(stacks.round().did_nothing());
+        assert_eq!((stacks.gates(), stacks.failures_posted()), (gates, 1));
+    }
+}
+
+#[test]
+fn of_two_that_pass_alone_and_fail_together_the_first_lands_and_the_second_goes_back() {
+    let stacks = Stacks::new();
+    stacks
+        .fails
+        .set(|tree| tree.join("one.txt").exists() && tree.join("two.txt").exists());
+    stacks.finishes("one.txt");
+    stacks.finishes("two.txt");
+    let round = stacks.round();
+    assert_eq!(round.sent_back, [2], "{round:?}");
+    stacks.assert_merged(1);
+    stacks.assert_left(2);
+    assert!(stacks.comments()[0].contains(GATE_SAYS));
+}
+
+#[test]
+fn a_branch_that_moves_while_the_gate_runs_is_not_pushed_until_a_gated_commit_holds_the_move() {
+    let stacks = Stacks::new();
+    stacks.finishes("one.txt");
+    stacks.finishes("two.txt");
+    let mut lander = stacks.lander();
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            support::push_elsewhere(&stacks.harness.origin, "moved.txt", "text");
+            Ok::<_, lane::Error>(stacks.gate(asked))
+        })
+        .unwrap();
+    let moved = stacks.tip();
+    assert!(round.started_over && round.look_again_now(), "{round:?}");
+    assert!(round.landed.is_empty(), "{round:?}");
+    stacks.assert_left(1);
+    stacks.assert_left(2);
+    stacks.round_of(&mut lander);
+    stacks.assert_merged(1);
+    stacks.assert_merged(2);
+    assert_eq!(stacks.gated.borrow().last(), Some(&stacks.tip()));
+    support::git(
+        &stacks.harness.origin,
+        &["merge-base", "--is-ancestor", &moved, "main"],
+    );
+}
+
+#[test]
+fn a_pull_request_that_changes_while_the_gate_runs_is_not_landed_as_it_was() {
+    for change in ["push", "draft"] {
+        let stacks = Stacks::new();
+        stacks.finishes("one.txt");
+        let before = stacks.tip();
+        let round = stacks
+            .lander()
+            .round(&mut |asked: &ToGate<'_>| {
+                if change == "push" {
+                    stacks.pushes("wf/one.txt", "origin/wf/one.txt", "more.txt", "text");
+                } else {
+                    std::fs::write(stacks.gh.pr(1).join("draft"), "").unwrap();
+                }
+                Ok::<_, lane::Error>(stacks.gate(asked))
+            })
+            .unwrap();
+        assert!(round.started_over, "{change}: {round:?}");
+        assert_eq!(stacks.tip(), before, "{change}");
+        stacks.assert_left(1);
+    }
+}
+
+#[test]
+fn only_a_finished_pull_request_of_the_factory_lands() {
+    let stacks = Stacks::new();
+    let before = stacks.tip();
+    let draft = stacks.finishes("draft.txt");
+    std::fs::write(stacks.gh.pr(draft).join("draft"), "").unwrap();
+    let fork = stacks.finishes("fork.txt");
+    std::fs::write(stacks.gh.pr(fork).join("fork"), "").unwrap();
+    let (_, ungated) = stacks.opens("wf/ungated", "ungated.txt", "text");
+    stacks.gh.status(&ungated, "gate/other", "success");
+    let (_, pending) = stacks.opens("wf/pending", "pending.txt", "text");
+    stacks.gh.status(&pending, GATE, "pending");
+    let (_, failed) = stacks.opens("wf/failed", "failed.txt", "text");
+    stacks.gh.status(&failed, GATE, "failure");
+    stacks.finishes("pushed-since.txt");
+    stacks.pushes(
+        "wf/pushed-since.txt",
+        "origin/wf/pushed-since.txt",
+        "since.txt",
+        "text",
+    );
+    let (_, outside) = stacks.opens("someones/wf/branch", "outside.txt", "text");
+    stacks.gh.status(&outside, GATE, "success");
+    assert!(stacks.round().did_nothing());
+    assert_eq!(stacks.gates(), 0);
+    assert_eq!(stacks.tip(), before);
+    let finished = stacks.finishes("finished.txt");
+    let round = stacks.round();
+    assert_eq!(round.landed[0].pull_requests, [u64::from(finished)]);
+    for number in 1..finished {
+        stacks.assert_left(number);
+    }
+}
+
+#[test]
+fn one_that_conflicts_with_those_under_it_is_left_out_and_the_rest_land() {
+    let stacks = Stacks::new();
+    stacks.finishes_with("same.txt", "one");
+    let (second, head) = stacks.opens("wf/second", "same.txt", "two");
+    stacks.gh.status(&head, GATE, "success");
+    stacks.finishes("third.txt");
+    let round = stacks.round();
+    assert_eq!(round.landed[0].pull_requests, [1, 3]);
+    assert_eq!(round.conflicts[&2], ["same.txt"]);
+    assert!(round.sent_back.is_empty());
+    stacks.assert_left(second);
+}
+
+#[test]
+fn a_branch_that_fails_the_gate_by_itself_sends_nothing_back_and_takes_what_mends_it() {
+    let stacks = Stacks::new();
+    stacks.fails.set(|tree| !tree.join("mends.txt").exists());
+    stacks.finishes("one.txt");
+    stacks.finishes("two.txt");
+    let mut lander = stacks.lander();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.fail_with_the_branch, [1, 2], "{round:?}");
+    assert!(round.sent_back.is_empty() && !round.look_again_now());
+    assert!(stacks.comments().is_empty());
+    let gates = stacks.gates();
+    stacks.round_of(&mut lander);
+    assert_eq!(stacks.gates(), gates, "the same files are not gated twice");
+    stacks.finishes("mends.txt");
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed[0].pull_requests, [1, 2, 3], "{round:?}");
+}
+
+#[test]
+fn a_gate_without_a_verdict_lands_nothing_and_sends_nothing_back() {
+    let stacks = Stacks::new();
+    stacks.finishes("one.txt");
+    let before = stacks.tip();
+    let round = stacks
+        .lander()
+        .round(&mut |_: &ToGate<'_>| {
+            Ok::<_, lane::Error>(Gated::NoVerdict {
+                why: String::from("killed for memory"),
+            })
+        })
+        .unwrap();
+    assert_eq!(round.no_verdict.as_deref(), Some("killed for memory"));
+    assert!(round.without_a_verdict.is_empty(), "{round:?}");
+    assert!(!round.look_again_now());
+    assert_eq!(stacks.tip(), before);
+    assert_eq!(stacks.failures_posted(), 0);
+}
+
+#[test]
+fn what_failed_on_a_broken_branch_is_not_sent_back_when_another_mends_it_in_the_same_round() {
+    let stacks = Stacks::new();
+    stacks
+        .fails
+        .set(|tree| !tree.join("mends.txt").exists() || holds_bad(tree));
+    stacks.finishes("one.txt");
+    stacks.finishes("two.txt");
+    stacks.finishes("mends.txt");
+    stacks.finishes(BAD);
+    let mut lander = stacks.lander();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.sent_back, [4], "{round:?}");
+    assert_eq!(round.fail_with_the_branch, [1, 2], "{round:?}");
+    assert_eq!(stacks.failures_posted(), 1);
+    stacks.assert_merged(3);
+    assert!(round.look_again_now());
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed[0].pull_requests, [1, 2], "{round:?}");
+    stacks.assert_left(4);
+}
+
+#[test]
+fn a_move_that_leaves_the_stacks_files_the_same_is_gated_again_before_the_push() {
+    let stacks = Stacks::new();
+    stacks.finishes("one.txt");
+    let mut lander = stacks.lander();
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            support::git(&stacks.writer, &["checkout", "-q", "main"]);
+            support::git(
+                &stacks.writer,
+                &["commit", "-q", "--allow-empty", "-m", "moves no file"],
+            );
+            support::git(&stacks.writer, &["push", "-q", "origin", "main"]);
+            Ok::<_, lane::Error>(stacks.gate(asked))
+        })
+        .unwrap();
+    assert!(round.started_over, "{round:?}");
+    stacks.round_of(&mut lander);
+    stacks.assert_merged(1);
+    assert_eq!(stacks.gates(), 2);
+    assert_eq!(stacks.gated.borrow().last(), Some(&stacks.tip()));
+}
+
+#[test]
+fn one_the_gate_gives_no_verdict_on_is_set_apart_and_the_rest_land() {
+    for heavy in [1, 5, 8] {
+        let stacks = Stacks::new();
+        stacks.finishes_eight(Some(heavy));
+        let gate = |asked: &ToGate<'_>| {
+            Ok::<_, lane::Error>(match stacks.gate(asked) {
+                Gated::Failed { .. } => Gated::NoVerdict {
+                    why: String::from("killed for memory"),
+                },
+                other => other,
+            })
+        };
+        let mut lander = stacks.lander();
+        let round = lander.round(&mut { gate }).unwrap();
+        assert_eq!(
+            round.without_a_verdict[&u64::from(heavy)],
+            "killed for memory"
+        );
+        assert_eq!(round.no_verdict, None);
+        for number in (1..=8).filter(|number| *number != heavy) {
+            stacks.assert_merged(number);
+        }
+        stacks.assert_left(heavy);
+        assert_eq!(stacks.failures_posted(), 0);
+        lander.round(&mut { gate }).unwrap();
+        let gates = stacks.gates();
+        assert!(lander.round(&mut { gate }).unwrap().did_nothing());
+        assert_eq!(stacks.gates(), gates, "it is not gated again as it was");
+        stacks.finishes("nine.txt");
+        let round = lander.round(&mut { gate }).unwrap();
+        assert_eq!(round.landed[0].pull_requests, [9], "{round:?}");
+        assert_eq!(stacks.gates(), gates + 1);
+    }
+}
+
+#[test]
+fn a_stack_holds_at_most_its_bound() {
+    let stacks = Stacks::new();
+    for file in ["one.txt", "two.txt", "three.txt"] {
+        stacks.finishes(file);
+    }
+    let round = stacks.round_of(&mut stacks.lander().most(2));
+    assert_eq!(round.landed[0].pull_requests, [1, 2]);
+    assert!(round.look_again_now());
+    stacks.assert_left(3);
+}
+
+#[test]
+fn one_machine_holds_one_stack_lander_for_a_branch() {
+    let harness = Harness::new();
+    let held = lane::hold_stack_lander(&harness.state_dir, "main").unwrap();
+    assert!(matches!(
+        lane::hold_stack_lander(&harness.state_dir, "main"),
+        Err(lane::Error::StackLanderTaken { branch }) if branch == "main"
+    ));
+    drop(held);
+    lane::hold_stack_lander(&harness.state_dir, "main").unwrap();
+}
+
+fn killed_after_command(at: usize, notices_late: bool) -> bool {
+    let stacks = Stacks::new();
+    stacks.finishes("one.txt");
+    stacks.finishes(BAD);
+    if notices_late {
+        stacks.gh.has_not_noticed_pushed_merges();
+    }
+    let ran = AtomicUsize::new(0);
+    let killed = support::killed_after(
+        move |_| ran.fetch_add(1, Ordering::SeqCst) == at,
+        || {
+            stacks.round();
+        },
+    );
+    let mut lander = stacks.lander();
+    stacks.round_of(&mut lander);
+    stacks.gh.notices_pushed_merges();
+    while stacks.round_of(&mut lander).look_again_now() {}
+    stacks.assert_merged(1);
+    stacks.assert_left(2);
+    assert!(
+        stacks.gated.borrow().contains(&stacks.tip()),
+        "killed after command {at}"
+    );
+    assert_eq!(stacks.failures_posted(), 1, "killed after command {at}");
+    assert!(
+        (1..=2).contains(&stacks.comments().len()),
+        "killed after command {at}"
+    );
+    killed
+}
+
+#[test]
+fn killed_after_any_command_and_started_again_the_lander_lands_each_pull_request_once() {
+    let mut at = 0;
+    loop {
+        let killed: Vec<bool> = std::thread::scope(|scope| {
+            let sweeps: Vec<_> = (at..at + 16)
+                .map(|at| scope.spawn(move || killed_after_command(at, at % 2 == 1)))
+                .collect();
+            sweeps
+                .into_iter()
+                .map(|sweep| sweep.join().unwrap())
+                .collect()
+        });
+        at += killed.len();
+        if killed.contains(&false) {
+            break;
+        }
+    }
+    assert!(at > 32, "{at}");
+}
