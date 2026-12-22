@@ -950,15 +950,26 @@ pub enum OpenRun {
     IsMoved,
 }
 
+pub type BeforeTheMove<'a> = &'a mut dyn FnMut(&Transaction<'_>, i64) -> Result<(), Error>;
+
 pub fn open(
     path: &Path,
     id_if_new: Uuid,
     open_run: OpenRun,
 ) -> Result<(Connection, Uuid, bool), Error> {
+    open_after(path, id_if_new, open_run, &mut |_, _| Ok(()))
+}
+
+pub fn open_after(
+    path: &Path,
+    id_if_new: Uuid,
+    open_run: OpenRun,
+    before: BeforeTheMove<'_>,
+) -> Result<(Connection, Uuid, bool), Error> {
     let tries = OPEN_RETRIED_FOR.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
     loop {
-        match open_once(path, id_if_new, open_run) {
+        match open_once(path, id_if_new, open_run, before) {
             Err(Error::Sqlite(error))
                 if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) && tried < tries =>
             {
@@ -976,12 +987,13 @@ fn open_once(
     path: &Path,
     id_if_new: Uuid,
     open_run: OpenRun,
+    before: BeforeTheMove<'_>,
 ) -> Result<(Connection, Uuid, bool), Error> {
     let mut conn = Connection::open(path)?;
     conn.busy_handler(Some(os::retry_while_busy))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
-    let (id, migrated) = migrate(&mut conn, id_if_new, MIGRATIONS, open_run)?;
+    let (id, migrated) = migrate_after(&mut conn, id_if_new, MIGRATIONS, open_run, before)?;
     conn.execute_batch(RUNNING_BUILD)?;
     Ok((conn, id, migrated))
 }
@@ -1287,30 +1299,63 @@ fn give_the_unit_kind_its_new_default(tx: &Transaction<'_>, _: Uuid) -> Result<(
     Ok(())
 }
 
-fn refuse_to_strand_the_open_run(
-    tx: &Transaction<'_>,
-    found: i64,
-    supported: i64,
-) -> Result<(), Error> {
+pub struct StandingRun {
+    pub id: i64,
+    pub build: Option<String>,
+    pub understands: Understands,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Understands {
+    AtLeastTheStores,
+    Schema(i64),
+    OnlyAnOlderSchema,
+}
+
+pub fn standing_run(conn: &Connection) -> Result<Option<StandingRun>, Error> {
     let has = |column: &str| {
-        tx.query_row(
+        conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM pragma_table_info('run') WHERE name = ?1)",
             [column],
             |row| row.get::<_, bool>(0),
         )
     };
     if !has("ended_at")? {
-        return Ok(());
+        return Ok(None);
     }
     let build = if has("build")? { "build" } else { "NULL" };
-    let open: Option<(i64, Option<String>)> = tx
+    let records_schemas = has("build_schema")?;
+    let schema = if records_schemas {
+        "build_schema"
+    } else {
+        "NULL"
+    };
+    Ok(conn
         .query_row(
-            &format!("SELECT id, {build} FROM run WHERE ended_at IS NULL"),
+            &format!("SELECT id, {build}, {schema} FROM run WHERE ended_at IS NULL"),
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| {
+                let schema: Option<i64> = row.get(2)?;
+                Ok(StandingRun {
+                    id: row.get(0)?,
+                    build: row.get(1)?,
+                    understands: match schema {
+                        Some(schema) => Understands::Schema(schema),
+                        None if records_schemas => Understands::OnlyAnOlderSchema,
+                        None => Understands::AtLeastTheStores,
+                    },
+                })
+            },
         )
-        .optional()?;
-    let Some((run, build)) = open else {
+        .optional()?)
+}
+
+fn refuse_to_strand_the_open_run(
+    tx: &Transaction<'_>,
+    found: i64,
+    supported: i64,
+) -> Result<(), Error> {
+    let Some(StandingRun { id: run, build, .. }) = standing_run(tx)? else {
         return Ok(());
     };
     let is_this_build = build
@@ -1346,11 +1391,22 @@ pub fn stored_id(conn: &Connection) -> Result<Uuid, Error> {
     }
 }
 
+#[cfg(test)]
 fn migrate(
     conn: &mut Connection,
     id_if_new: Uuid,
     migrations: &[Migration],
     open_run: OpenRun,
+) -> Result<(Uuid, bool), Error> {
+    migrate_after(conn, id_if_new, migrations, open_run, &mut |_, _| Ok(()))
+}
+
+fn migrate_after(
+    conn: &mut Connection,
+    id_if_new: Uuid,
+    migrations: &[Migration],
+    open_run: OpenRun,
+    before: BeforeTheMove<'_>,
 ) -> Result<(Uuid, bool), Error> {
     let supported = version_after(migrations);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1378,6 +1434,7 @@ fn migrate(
     if found < supported && open_run == OpenRun::KeepsItsSchema {
         refuse_to_strand_the_open_run(&tx, found, supported)?;
     }
+    before(&tx, found)?;
     let applied = apply_after(&tx, found, migrations, id_if_new)?;
     if !applied.is_empty() {
         tx.execute(

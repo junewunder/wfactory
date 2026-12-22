@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::schema::OpenRun;
+use crate::schema::{OpenRun, Understands};
 
 pub use crate::error::{Error, install_wf};
 pub use crate::schema::{
@@ -98,6 +98,65 @@ fn open_read_only(path: &Path) -> Result<Connection, Error> {
     Ok(conn)
 }
 
+fn copy_to(live: &Path, copy: &Path) -> Result<(), Error> {
+    open_read_only(live)?.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+    Ok(())
+}
+
+pub type WhileNobodyWrites<'a> =
+    &'a mut dyn FnMut(&Standing<'_>) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+pub struct Standing<'a> {
+    tx: &'a Transaction<'a>,
+    path: &'a Path,
+    schema: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenRunsBuild {
+    pub run: i64,
+    pub build: os::Build,
+    pub opens_the_store: bool,
+}
+
+impl Standing<'_> {
+    pub fn migrates(&self) -> bool {
+        self.schema != schema::VERSION
+    }
+
+    pub fn sql(&self) -> &Connection {
+        self.tx
+    }
+
+    pub fn copy_to(&self, copy: &Path) -> Result<(), Error> {
+        copy_to(self.path, copy)
+    }
+
+    pub fn open_runs_build(&self) -> Result<Option<OpenRunsBuild>, Error> {
+        let Some(run) = schema::standing_run(self.tx)? else {
+            return Ok(None);
+        };
+        let Some(hex) = run.build else {
+            return Ok(None);
+        };
+        let build = os::Build::parse(&hex).ok_or(Error::Corrupt {
+            table: "run",
+            id: run.id,
+            column: "build",
+            value: hex,
+        })?;
+        Ok(Some(OpenRunsBuild {
+            run: run.id,
+            build,
+            opens_the_store: match run.understands {
+                Understands::AtLeastTheStores => true,
+                Understands::Schema(understood) => understood >= self.schema,
+                Understands::OnlyAnOlderSchema => false,
+            },
+        }))
+    }
+}
+
 fn state_dir_of(path: &Path) -> PathBuf {
     path.parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -145,26 +204,37 @@ impl Store {
         Store::open_with(path, id_if_new, OpenRun::KeepsItsSchema)
     }
 
-    pub fn open_to_move_the_run(path: &Path, id_if_new: Uuid) -> Result<Store, Error> {
-        Store::open_with(path, id_if_new, OpenRun::IsMoved)
+    pub fn open_to_move_the_run(
+        path: &Path,
+        id_if_new: Uuid,
+        while_nobody_writes: WhileNobodyWrites<'_>,
+    ) -> Result<Store, Error> {
+        let opened = schema::open_after(path, id_if_new, OpenRun::IsMoved, &mut |tx, schema| {
+            while_nobody_writes(&Standing { tx, path, schema }).map_err(Error::BeforeTheMove)
+        })?;
+        Ok(Store::opened(path, opened))
     }
 
     fn open_with(path: &Path, id_if_new: Uuid, open_run: OpenRun) -> Result<Store, Error> {
-        let (conn, id, migrated) = schema::open(path, id_if_new, open_run)?;
-        Ok(Store {
+        Ok(Store::opened(
+            path,
+            schema::open(path, id_if_new, open_run)?,
+        ))
+    }
+
+    fn opened(path: &Path, (conn, id, migrated): (Connection, Uuid, bool)) -> Store {
+        Store {
             conn,
             state_dir: state_dir_of(path),
             id,
             migrated,
             when_moved: WhenMoved::EndTheProcess,
-        })
+        }
     }
 
     pub fn read_a_copy(live: &Path, copy: &Path) -> Result<Store, Error> {
-        let source = open_read_only(live)?;
-        source.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
-        drop(source);
-        let store = Store::open_to_move_the_run(copy, Uuid::nil())?;
+        copy_to(live, copy)?;
+        let store = Store::open_with(copy, Uuid::nil(), OpenRun::IsMoved)?;
         store.conn.pragma_update(None, "query_only", true)?;
         Ok(store)
     }
