@@ -528,7 +528,7 @@ fn sessions_to_land_over_a_base_failing_a(
         let failing = std::fs::read_to_string(spec.dir.join(FAILING)).unwrap_or_default();
         let output: String = failing
             .lines()
-            .map(|name| format!("test {name} ... FAILED\n"))
+            .map(|name| format!("failed test: tests/t.rs: {name}\n"))
             .collect();
         std::fs::write(&spec.output, output).unwrap();
         vec![exited(i32::from(!failing.is_empty()))]

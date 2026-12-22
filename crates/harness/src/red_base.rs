@@ -4,7 +4,7 @@ pub const RED_BASE: &str = "WFACTORY_RED_BASE";
 
 const STRICT: &str = "strict";
 const COMPARE: &str = "compare";
-const FAILED_TESTS: &str = r"^(?:test|----) (.+?)(?: - should panic)? (?:\.\.\. FAILED|stdout ----)$|^\s*process didn't exit successfully: `[^` ]+-[0-9a-f]{16}` \(.*$";
+const FAILED_TESTS: &str = r"^failed test: (.+)$";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RedBase {
@@ -52,51 +52,9 @@ impl RedBase {
 mod tests {
     use super::*;
 
-    const BUILD_ERROR: &str = "\
-xtask check: cargo clippy --workspace --all-targets -- -D warnings
-error[E0425]: cannot find value `made_up` in this scope
-error: could not compile `made` (lib test) due to 1 previous error
-  process didn't exit successfully: `/bin/rustc --crate-name made -L /w/target/debug/deps` (signal: 9, SIGKILL: kill)
-  process didn't exit successfully: `/w/target/debug/build/made/0123456789abcdef/out/build_script_build` (exit status: 101)
-Error: cargo clippy found warnings
-";
-
-    fn gate_output(failing: &[&str]) -> String {
-        let results: String = failing
-            .iter()
-            .map(|name| format!("test {name} ... FAILED\n"))
-            .collect();
-        let captured: String = failing
-            .iter()
-            .map(|name| {
-                format!(
-                    "---- {name} stdout ----\n\nthread '{name}' panicked at src/lib.rs:5:9:\nmade up\n\n"
-                )
-            })
-            .collect();
-        let listed: String = failing.iter().map(|name| format!("    {name}\n")).collect();
-        format!(
-            "xtask check: cargo test --workspace --no-fail-fast
-     Running unittests src/lib.rs (target/debug/deps/made-0a1b)
-
-running 9 tests
-test tests::fine ... ok
-test tests::slow ... ignored
-{results}
-failures:
-
-{captured}
-failures:
-{listed}
-test result: FAILED. 7 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-error: test failed, to rerun pass `-p made --lib`
-error: 1 target failed:
-    `-p made --lib`
-Error: cargo test failed
-"
-        )
-    }
+    const TWO_FAILED: &str = include_str!("../../../xtask/src/test_run/two_failed.txt");
+    const FIRST: &str = "first/tests/first.rs: tests::first_made_up";
+    const SECOND: &str = "second/tests/second.rs: second_made_up";
 
     fn named(output: &str) -> wf::anyhow::Result<Vec<String>> {
         let RedBase::Compare(names) =
@@ -108,65 +66,41 @@ Error: cargo test failed
     }
 
     #[test]
-    fn the_pattern_names_each_failing_test_once_and_nothing_else() -> wf::anyhow::Result<()> {
-        assert_eq!(
-            named(&gate_output(&["tests::first_made_up", "second_made_up"]))?,
-            ["second_made_up", "tests::first_made_up"]
+    fn each_failed_test_is_named_once_with_its_file_and_a_flaky_one_that_passed_is_not()
+    -> wf::anyhow::Result<()> {
+        assert!(
+            TWO_FAILED.contains("\nflaky test: passes_alone\n")
+                && TWO_FAILED.contains("\ntest result: FAILED. ")
         );
-        assert_eq!(
-            named(
-                "test tests::refuses - should panic ... FAILED\n---- tests::refuses stdout ----\n"
-            )?,
-            ["tests::refuses"]
-        );
-        assert_eq!(
-            named(
-                "a child said test tests::muddled ... FAILED\n---- tests::muddled stdout ----\n"
-            )?,
-            ["tests::muddled"],
-            "Name a test by its captured output too, since a child process can write into its result line"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_build_error_or_a_lint_has_no_name_so_it_stays_strict() -> wf::anyhow::Result<()> {
-        for output in [
-            BUILD_ERROR,
-            "Diff in /w/src/lib.rs:1:\nError: cargo fmt found unformatted code: run cargo fmt --all\n",
-            "xtask check: comment lint\nsrc/lib.rs:1\nError: say it in code\n",
-        ] {
-            assert!(named(output)?.is_empty(), "{output}");
-        }
+        assert_eq!(named(TWO_FAILED)?, [FIRST, SECOND]);
         Ok(())
     }
 
     #[test]
     fn only_the_failure_the_unit_adds_is_new() -> wf::anyhow::Result<()> {
-        let base = named(&gate_output(&["a"]))?;
-        let mut added = named(&gate_output(&["a", "b"]))?;
+        let base: String = TWO_FAILED
+            .split_inclusive('\n')
+            .filter(|line| !line.contains("second"))
+            .collect();
+        let base = named(&base)?;
+        assert_eq!(base, [FIRST]);
+        let mut added = named(TWO_FAILED)?;
         added.retain(|name| !base.contains(name));
-        assert_eq!(added, ["b"]);
+        assert_eq!(added, [SECOND]);
         Ok(())
     }
 
     #[test]
-    fn a_test_binary_that_crashes_is_a_failure_of_its_own() -> wf::anyhow::Result<()> {
-        let base = named(&gate_output(&["a"]))?;
-        for binary in [
-            "/w/target/debug/deps/made-0123456789abcdef",
-            "/w/target/debug/build/made/0123456789abcdef/out/made-0123456789abcdef",
+    fn a_failure_that_is_no_named_test_leaves_nothing_named_so_it_stays_strict()
+    -> wf::anyhow::Result<()> {
+        for output in [
+            "xtask check: cargo clippy\nerror[E0425]: cannot find value `made_up` in this scope\n --> src/lib.rs:5:9\nerror: could not compile `made` (lib test) due to 1 previous error\nError: cargo clippy: cargo clippy found warnings\n",
+            "xtask check: tests\nerror: could not compile `made` (test \"up\") due to 1 previous error\nError: tests: the tests do not build\n",
+            "Diff in /w/src/lib.rs:1:\n-fn  a() {}\n+fn a() {}\nError: cargo fmt: cargo fmt found unformatted code: run cargo fmt --all\n",
+            "xtask check: comment lint\nsrc/lib.rs:1\nError: comment lint: say it in code\n",
+            "test a ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\nError: tests: 2 failed:\none/tests/one.rs: a\nkilled/tests/killed.rs: signal: 9 (SIGKILL)\n",
         ] {
-            let mut crashed = named(&format!(
-                "{}error: test failed, to rerun pass `--test made`\n\nCaused by:\n  process didn't exit successfully: `{binary}` (signal: 6, SIGABRT: process abort signal)\n",
-                gate_output(&["a"])
-            ))?;
-            crashed.retain(|name| !base.contains(name));
-            assert_eq!(
-                crashed.len(),
-                1,
-                "The crash of {binary} names no test, so without a name of its own it hides behind the base's failures: {crashed:?}"
-            );
+            assert_eq!(named(output)?, Vec::<String>::new(), "{output}");
         }
         Ok(())
     }

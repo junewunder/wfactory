@@ -600,6 +600,10 @@ mod tests {
         assert_eq!(check().command, ["cargo", "xtask", "check"]);
         let stacked = stack_gate();
         assert_eq!(
+            stacked.red_at_base, None,
+            "Keep the stack gate strict: what it passes becomes the default branch"
+        );
+        assert_eq!(
             stacked.command,
             ["cargo", "--locked", "xtask", "check"],
             "Gate a stack with the check every pull request passed, spelled apart from it: wf sizes a job by its command's earlier runs, and an uncapped one fills 13 GiB with files the kernel could drop"

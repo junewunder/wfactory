@@ -136,9 +136,9 @@ An unrelated failure once bounced a unit three times. The owner merged by hand, 
 
 The lander still protects the branch. A later pass clears the warning even on a candidate because wf seldom checks the branch itself and usually sees the fix first on its candidate.
 
-### This factory's gate runs its tests last, and all of them
+### Only a complete list of failed tests is compared with the merge base
 
-`WFACTORY_RED_BASE=compare` passes a change whose failing tests all fail at its merge base too. That is only honest if one failure hides no other. So everything but the tests runs first and stops the gate there: a lint, Clippy or a build error has no name and stays strict. Then every test runs, even after one fails, and a crashed test binary counts as a failure of its own. Lints get no names because they are quick to fix. The cost: a red gate takes longer, and tests of one name in two crates cannot be told apart. Sessions keep the plain check, so changing the mode starts no session over.
+`WFACTORY_RED_BASE=compare` passes a change whose failed tests all fail at its merge base too. That is honest only if nothing else can hide behind them. So the gate runs its tests last, and it writes `failed test: FILE: NAME` only when such lines are the whole list. A lint, a build error, a crash or a failed doc test names nothing, and stays strict: lints are quick to fix, and a crash hides the tests after it. A flaky test that passed alone is not listed. The gate of a stack stays strict, so a change passed this way lands once the branch is mended. Sessions keep the plain check, so changing the mode starts no session over.
 
 ### A status that may stand on a red commit says so
 
