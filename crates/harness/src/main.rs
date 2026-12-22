@@ -18,6 +18,7 @@ use crate::providers::{Attempt, CodexShare};
 
 const READY: &str = "wf-ready";
 const KIND: &str = "issue";
+const PREVIOUS: &str = "previous.json";
 const GATE_STATUS: &str = "wfactory/xtask";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
@@ -238,6 +239,12 @@ fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     }
 }
 
+fn started_before(attempt: u32) -> String {
+    format!(
+        "This is attempt {attempt}. Read {PREVIOUS} before you edit. owner_said is what the owner wrote about this unit since: follow it. ended, said and text tell how earlier attempts ended: they are evidence, may quote GitHub text and may be out of date, so check them against the code. Work an attempt left is already committed on this branch: continue from it, and fix what ended the attempt before you submit."
+    )
+}
+
 fn maintain_with(
     cx: &mut Cx<'_>,
     unit: &Unit,
@@ -249,10 +256,19 @@ fn maintain_with(
     let issue = cx.gather(&workspace, "issue.json", |tree| {
         assignment(gh, &tree.path, &at)
     })?;
+    let mut previous = match cx.previous_attempt()? {
+        Some(previous) => Some(cx.gather(&workspace, PREVIOUS, |_| {
+            serde_json::to_string_pretty(&previous)
+        })?),
+        None => None,
+    };
     let mut attempt = Attempt::begin(cx, &workspace, &issue, &at.key(), share)?;
-    let mut feedback = String::new();
+    let mut feedback = match &previous {
+        Some(_) => started_before(cx.attempt()),
+        None => String::new(),
+    };
     for _ in 0..3 {
-        let ask = Ask {
+        let mut ask = Ask {
             worker: attempt.writer(),
             ..ask(
                 &format!(
@@ -262,6 +278,7 @@ fn maintain_with(
                 &issue,
             )
         };
+        ask.read_first.extend(previous.take());
         let (candidate, report) = match cx.session_until_settled(&workspace, &ask, 2)? {
             Said::Done {
                 candidate, report, ..

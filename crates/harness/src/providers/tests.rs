@@ -15,7 +15,7 @@ use wf::{Cx, Gh, IssueRef, Outcome, Stop, json};
 
 use super::{CodexShare, DEFAULT_SHARE, MODEL, Provider, SHARE};
 use crate::intake::tests::raw_answer;
-use support::{Harness, SessionPlan, exited};
+use support::{Harness, Reading, Readings, SessionPlan, exited};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
 const MOST_POLLS: u32 = 100;
@@ -243,6 +243,86 @@ fn wrote_repaired_and_fixed(factory: &Factory) -> Vec<String> {
         "{settled:?}"
     );
     factory.asked()
+}
+
+#[test]
+fn a_requeued_issues_first_session_reads_the_last_findings_and_the_owners_note() {
+    const NOTE: &str = "the choir wants capitals";
+    let factory = Factory::new(&[], None);
+    let readings = Readings::default();
+    let writes = |greeting: &str| SessionPlan {
+        reads_what_its_prompt_names: Some(readings.clone()),
+        ..SessionPlan::done(greeting)
+    };
+    for greeting in ["hello?", "hello.", "hello!"] {
+        factory.session(writes(greeting)).session(finds());
+    }
+    let settled = factory.work();
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Cant { .. })),
+        "{settled:?}"
+    );
+    Tracker::new(&mut factory.harness.store())
+        .requeue(settled[0].unit, NOTE, factory.harness.clock.now())
+        .unwrap();
+    factory
+        .session(writes("HELLO"))
+        .session(SessionPlan::says(Submitted::Fix, "add the world"))
+        .session(writes("HELLO, WORLD"))
+        .session(passes());
+    let settled = factory.work();
+    assert!(
+        matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+
+    let read = readings.lock().unwrap().clone();
+    let named = |attempt: u32, name: &str| -> Vec<&Reading> {
+        read.iter()
+            .filter(|one| one.attempt == attempt && one.path.ends_with(name))
+            .collect()
+    };
+    assert_eq!(named(1, crate::PREVIOUS).len(), 0);
+    assert_eq!(named(1, "issue.json").len(), 3);
+    assert_eq!(named(2, "issue.json").len(), 2);
+    let [previous] = named(2, crate::PREVIOUS)[..] else {
+        panic!("only the first session of attempt 2 reads it: {read:?}");
+    };
+    let told: serde_json::Value = serde_json::from_str(&previous.content).unwrap();
+    assert_eq!(told["owner_said"][0]["note"], NOTE, "{told:#}");
+    let why = told["ended"][0]["why"].as_str().unwrap();
+    assert!(why.contains("say it louder"), "{told:#}");
+    assert_eq!(previous.content.matches(NOTE).count(), 1, "{told:#}");
+    assert!(
+        read.iter()
+            .all(|one| one.path == previous.path || !one.content.contains(NOTE)),
+        "the owner's words are not in the GitHub text"
+    );
+
+    let prompts: Vec<String> = factory
+        .harness
+        .os
+        .starts()
+        .iter()
+        .filter(|spec| spec.command[0] == "claude")
+        .map(support::prompt_of)
+        .collect();
+    let says_so: Vec<bool> = prompts
+        .iter()
+        .map(|prompt| prompt.contains("This is attempt 2. Read previous.json"))
+        .collect();
+    assert_eq!(says_so.iter().filter(|says| **says).count(), 1);
+    assert!(says_so[6], "{says_so:?}");
+    let gathered: i64 = factory
+        .harness
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM effect WHERE kind = 'gather' AND json_extract(input, '$.name') = ?1",
+            [crate::PREVIOUS],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(gathered, 1);
 }
 
 #[test]
