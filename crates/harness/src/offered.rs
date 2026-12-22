@@ -1,0 +1,254 @@
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::OnceLock;
+
+use serde::Deserialize;
+use wf::anyhow::{self, Context};
+use wf::{Factory, Hand, JobTarget, clap};
+
+use crate::test_target;
+
+pub const COMMAND: &str = "refuse-offered";
+const CLAUDE_CODE_BLOCKS_ON: u8 = 2;
+
+static REFUSED: OnceLock<String> = OnceLock::new();
+
+pub fn register(factory: Factory) -> Factory {
+    factory.command(
+        clap::Command::new(COMMAND)
+            .about("Refuse a session's shell command that a job or check it was offered runs, as Claude Code's PreToolUse hook")
+            .hide(true),
+        |_, hand| run(hand),
+    )
+}
+
+pub fn hook() -> String {
+    format!(r#"eval "set -- $WF_SUBMIT"; exec "$1" {COMMAND} --quiet"#)
+}
+
+pub fn exit_code(ran: ExitCode) -> ExitCode {
+    match REFUSED.get() {
+        Some(instead) => {
+            eprintln!("{instead}");
+            ExitCode::from(CLAUDE_CODE_BLOCKS_ON)
+        }
+        None => ran,
+    }
+}
+
+#[derive(Deserialize)]
+struct HookInput {
+    tool_input: ShellCall,
+}
+
+#[derive(Deserialize)]
+struct ShellCall {
+    command: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Offered {
+    #[serde(default)]
+    may_run: Vec<Named>,
+    #[serde(default)]
+    may_start: Vec<Named>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Named {
+    name: String,
+    command: Vec<String>,
+}
+
+struct Session {
+    unit: i64,
+    attempt: i64,
+    effect: i64,
+    offered: Offered,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Instead {
+    tool: &'static str,
+    name: String,
+    target: Option<String>,
+}
+
+impl Instead {
+    fn in_words(&self) -> String {
+        let Instead { tool, name, target } = self;
+        let served = lane::served_name(tool);
+        let field = if *tool == lane::RUN_CHECK_TOOL {
+            "check"
+        } else {
+            "name"
+        };
+        let target = target
+            .as_ref()
+            .map(|target| format!(" and target {target}"))
+            .unwrap_or_default();
+        format!(
+            "Not run in the shell, where it cannot wait for memory: call {tool} ({served}) with {field} {name}{target}, which runs this same command."
+        )
+    }
+}
+
+fn run(hand: &Hand<'_>) -> anyhow::Result<()> {
+    let Some(command) = shell_command(std::io::stdin()) else {
+        return Ok(());
+    };
+    let Some(session) = session(hand.state_dir())? else {
+        return Ok(());
+    };
+    let takes = test_target::job_target();
+    let Some(instead) = instead(&session.offered, &command, &takes, hand.root().ok()) else {
+        return Ok(());
+    };
+    tracing::info!(
+        name: "shell.refused",
+        unit = session.unit,
+        attempt = session.attempt,
+        effect = session.effect,
+        tool = instead.tool,
+        run = instead.name,
+        target = instead.target,
+        command,
+        "shell.refused"
+    );
+    REFUSED.get_or_init(|| instead.in_words());
+    Ok(())
+}
+
+fn shell_command(input: impl std::io::Read) -> Option<String> {
+    serde_json::from_reader::<_, HookInput>(input)
+        .ok()
+        .map(|input| input.tool_input.command)
+}
+
+fn session(state_dir: &Path) -> anyhow::Result<Option<Session>> {
+    let Some(effect) = std::env::var(lane::WF_EFFECT)
+        .ok()
+        .and_then(|effect| effect.parse::<i64>().ok())
+    else {
+        return Ok(None);
+    };
+    let reader = logdb::Reader::open(
+        &wf::log_path(state_dir),
+        Some(&state_dir.join(wf::DATABASE_FILE)),
+    )?;
+    let found = reader.query(&format!(
+        "SELECT unit, attempt, input FROM state.effect WHERE id = {effect} AND kind = 'session'"
+    ))?;
+    let Some([unit, attempt, input]) = found.rows.first().map(Vec::as_slice) else {
+        return Ok(None);
+    };
+    Ok(Some(Session {
+        unit: unit.as_i64().context("an effect row names no unit")?,
+        attempt: attempt.as_i64().context("an effect row names no attempt")?,
+        effect,
+        offered: serde_json::from_str(input.as_str().unwrap_or_default())
+            .with_context(|| format!("cannot read what effect {effect} offered its session"))?,
+    }))
+}
+
+fn words(command: &str) -> Vec<&str> {
+    command
+        .trim()
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+fn instead(
+    offered: &Offered,
+    command: &str,
+    takes: &JobTarget,
+    root: Option<&Path>,
+) -> Option<Instead> {
+    let typed = words(command);
+    let runs = |run: &Named| words(&lane::shell_join(&run.command)) == typed;
+    let whole = |tool, run: &Named| Instead {
+        tool,
+        name: run.name.clone(),
+        target: None,
+    };
+    if let Some(check) = offered.may_run.iter().find(|check| runs(check)) {
+        return Some(whole(lane::RUN_CHECK_TOOL, check));
+    }
+    let takes_a_target = |job: &&Named| job.name == takes.job;
+    if let Some(job) = offered.may_start.iter().find(|job| runs(job)) {
+        return Some(Instead {
+            target: takes_a_target(&job).then(|| takes.description.clone()),
+            ..whole(lane::START_JOB_TOOL, job)
+        });
+    }
+    let job = offered.may_start.iter().find(takes_a_target)?;
+    let base = lane::shell_join(&job.command);
+    let target = typed.strip_prefix(words(&base).as_slice())?.join(" ");
+    (takes.args)(root?, &target).ok()?;
+    Some(Instead {
+        target: Some(target),
+        ..whole(lane::START_JOB_TOOL, job)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use wf::json;
+
+    use super::*;
+    use crate::{cargo_jobs, check};
+
+    fn refused(offered: wf::Value, command: &str) -> Option<String> {
+        let offered: Offered = serde_json::from_value(offered).unwrap();
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        instead(&offered, command, &test_target::job_target(), Some(here))
+            .map(|instead| instead.in_words())
+    }
+
+    #[test]
+    fn a_command_this_factory_offers_is_refused_with_the_call_that_runs_it() {
+        let offered = || json!({"may_run": [check()], "may_start": cargo_jobs()});
+        for (command, call) in [
+            (
+                "cargo xtask check",
+                "run_check (mcp__wf__run_check) with check xtask_check,",
+            ),
+            (
+                " cargo build  --workspace --all-targets\n",
+                "start_job (mcp__wf__start_job) with name build,",
+            ),
+            (
+                "cargo test  -p lane --test   pull_request",
+                "with name test and target -p lane --test pull_request,",
+            ),
+            (
+                "cargo test",
+                "with name test and target one Cargo target in this workspace, as -p PACKAGE",
+            ),
+        ] {
+            let said = refused(offered(), command).unwrap_or_default();
+            assert!(said.contains(call), "{command:?} gives {said:?}");
+        }
+        for command in [
+            "",
+            "cargo",
+            "cargo build",
+            "cargo test -p lane",
+            "cargo test -p lane --test pull_request one_test",
+            "cargo test -p lane --test pull_request -- one_test",
+            "cargo test -p lane --test pull_request | tail",
+            "cargo test\n-p lane --test pull_request",
+            "cargo test -p nope --lib",
+        ] {
+            assert_eq!(refused(offered(), command), None, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn input_that_is_no_shell_call_names_no_command() {
+        for input in ["", "{", "[]", r#"{"tool_input":{"file_path":"a"}}"#] {
+            assert_eq!(shell_command(input.as_bytes()), None, "{input:?}");
+        }
+    }
+}
