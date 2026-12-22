@@ -23,7 +23,7 @@ use support::{
     GREETING, Harness, LIMIT_TEXT_ONLY, PanicAt, SessionPlan, ask, claimed_at, ended_by_the_limit,
     fix_and_gate, greeting_checks, prompt_of, quiet_crashes, starts_of, usage_path,
 };
-use tracker::{Probe, Probes, Tracker, Unit, UnitId};
+use tracker::{Cause, Probe, Probes, Tracker, Unit, UnitId};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
 
@@ -318,6 +318,15 @@ impl<'h> Lane<'h> {
 
 fn unit(harness: &Harness, id: UnitId) -> Unit {
     Tracker::new(&mut harness.store()).show(id).unwrap().0
+}
+
+fn stuck_on(harness: &Harness, id: UnitId) -> Cause {
+    let stuck = tracker::stuck_units(harness.store().sql().unwrap()).unwrap();
+    stuck
+        .into_iter()
+        .find(|stuck| stuck.unit == id)
+        .unwrap()
+        .cause
 }
 
 fn last_note(harness: &Harness, id: UnitId) -> String {
@@ -1499,6 +1508,7 @@ fn a_pull_request_the_base_keeps_moving_into_a_conflict_goes_stuck_after_its_con
         "{settled:?}"
     );
     assert_eq!(unit(&harness, id).state, State::Stuck);
+    assert_eq!(stuck_on(&harness, id), Cause::ConflictRounds);
     assert_eq!(base_moves(&gh), CONFLICT_ROUNDS + 1);
     assert_eq!(
         starts_of(&harness, "claude").len(),
@@ -1560,6 +1570,7 @@ fn three_rounds_of_failing_checks_still_leave_the_pull_request_stuck() {
     };
     assert!(why.contains("still needs fixing after 3 rounds"), "{why}");
     assert_eq!(unit(&harness, id).state, State::Stuck);
+    assert_eq!(stuck_on(&harness, id), Cause::FixRounds);
     assert_eq!(starts_of(&harness, "claude").len(), 4);
 }
 
@@ -2611,6 +2622,7 @@ fn a_base_that_keeps_moving_under_a_green_pull_request_stops_the_unit_saying_so(
     assert_eq!(merges_called(&gh), Vec::<String>::new());
     assert_eq!(starts_of(&harness, "claude").len(), 1);
     assert_eq!(unit(&harness, id).state, State::Stuck);
+    assert_eq!(stuck_on(&harness, id), Cause::BaseKeptMoving);
 }
 
 const REFUSAL: &str = "notes.txt drops the reason the greeting changed";

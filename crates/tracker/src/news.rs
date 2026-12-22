@@ -747,16 +747,16 @@ fn incident_in_window(incident: &Incident, after: Cursor, cursor: Cursor) -> Opt
     let mut item = NewsItem::new(
         NewsKind::UnitStuck,
         at?,
-        incident_in_words(incident.cause, joined.len(), held_before),
+        incident_in_words(&incident.cause, joined.len(), held_before),
     );
     item.incident = Some(incident.id);
-    item.cause = Some(incident.cause);
+    item.cause = Some(incident.cause.clone());
     item.units = Some(joined);
     item.held_before = Some(held_before);
     Some(item)
 }
 
-fn incident_in_words(cause: Cause, joined: usize, held_before: u32) -> String {
+fn incident_in_words(cause: &Cause, joined: usize, held_before: u32) -> String {
     let units = match joined {
         1 => String::from("1 unit is"),
         joined => format!("{joined} units are"),

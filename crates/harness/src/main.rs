@@ -11,9 +11,9 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use wf::{
-    Ask, Cause, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges,
-    Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop,
-    Unit, Verdict, WordsFrom, Workspace,
+    Ask, Candidate, Cause, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod,
+    Merges, Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said,
+    SignedDuration, Stop, Unit, Verdict, WordsFrom, Workspace,
 };
 
 use crate::intake::{Assignment, RAW_FIELDS};
@@ -307,6 +307,51 @@ fn began_with(workspace: &Workspace, issue: &Gathered) -> Result<RedBase, Stop> 
         })
 }
 
+const GATE_FAILED: &str = "gate failed";
+const REVIEW_ROUNDS: &str = "review rounds";
+const SESSION_ENDED: &str = "session ended";
+
+enum Ended {
+    Unjudged(String),
+    Gate(String),
+    Review(String),
+    Session(Outcome),
+}
+
+fn named(ended: Ended) -> (Option<&'static str>, Outcome) {
+    match ended {
+        Ended::Unjudged(why) => (None, Outcome::Cant { why }),
+        Ended::Gate(why) => (Some(GATE_FAILED), Outcome::Cant { why }),
+        Ended::Review(why) => (Some(REVIEW_ROUNDS), Outcome::Cant { why }),
+        Ended::Session(outcome) => (Some(SESSION_ENDED), outcome),
+    }
+}
+
+fn gives_up(cx: &mut Cx<'_>, ended: Ended) -> Outcome {
+    let (cause, outcome) = named(ended);
+    if let Some(cause) = cause {
+        cx.name_cause(cause);
+    }
+    outcome
+}
+
+fn work_of(said: Said) -> Result<(Candidate, String), Outcome> {
+    Err(match said {
+        Said::Done {
+            candidate, report, ..
+        } => return Ok((candidate, report)),
+        Said::Cant { why, .. } => Outcome::Cant { why },
+        Said::Needs { question, .. } => Outcome::Needs { question },
+        Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
+            Outcome::HandedBack { why }
+        }
+        Said::Silent => Outcome::HandedBack {
+            why: String::from("the session ended without submitting"),
+        },
+        Said::Lost { how } => Outcome::HandedBack { why: how },
+    })
+}
+
 fn maintain_with(
     cx: &mut Cx<'_>,
     unit: &Unit,
@@ -331,6 +376,7 @@ fn maintain_with(
         Some(_) => started_before(cx.attempt()),
         None => String::new(),
     };
+    let mut ended: fn(String) -> Ended = Ended::Unjudged;
     for _ in 0..3 {
         let mut ask = Ask {
             worker: attempt.writer(),
@@ -343,25 +389,14 @@ fn maintain_with(
             )
         };
         ask.read_first.extend(previous.take());
-        let (candidate, report) = match cx.session_until_settled(&workspace, &ask, 2)? {
-            Said::Done {
-                candidate, report, ..
-            } => (candidate, report),
-            Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
-            Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
-            Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
-                return Ok(Outcome::HandedBack { why });
-            }
-            Said::Silent => {
-                return Ok(Outcome::HandedBack {
-                    why: String::from("the session ended without submitting"),
-                });
-            }
-            Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
+        let (candidate, report) = match work_of(cx.session_until_settled(&workspace, &ask, 2)?) {
+            Ok(work) => work,
+            Err(outcome) => return Ok(gives_up(cx, Ended::Session(outcome))),
         };
         let checked = match cx.check(&workspace, &candidate, &[Check::Run(gate(red_base))])? {
             Verdict::Pass(checked) => checked,
             Verdict::Fail(findings) => {
+                ended = Ended::Gate;
                 feedback = format!(
                     "The gate failed at {} ({}). Fix the failure and rerun the gate. Output ends with\n{}",
                     findings.check, findings.why, findings.output_tail
@@ -377,6 +412,7 @@ fn maintain_with(
         match cx.review(&workspace, &candidate, &reviewer)? {
             Reviewed::Pass { .. } => {}
             Reviewed::Fix { findings } => {
+                ended = Ended::Review;
                 feedback = format!("Address these review findings and rerun the gate:\n{findings}");
                 continue;
             }
@@ -410,7 +446,7 @@ fn maintain_with(
             Verdict::NoVerdict { why, .. } => return Ok(Outcome::HandedBack { why }),
         }
     }
-    Ok(Outcome::Cant { why: feedback })
+    Ok(gives_up(cx, ended(feedback)))
 }
 
 #[cfg(test)]
@@ -467,6 +503,27 @@ mod tests {
             names.contains(&test_target::job_target().job),
             "Offer the job whose target test_target checks, or a session cannot run one test file"
         );
+    }
+
+    #[test]
+    fn giving_up_names_what_ended_the_work_and_keeps_its_words() {
+        let why = || String::from("the last words");
+        let cant = || Outcome::Cant { why: why() };
+        assert_eq!(named(Ended::Gate(why())), (Some("gate failed"), cant()));
+        assert_eq!(named(Ended::Review(why())), (Some("review rounds"), cant()));
+        assert_eq!(named(Ended::Unjudged(why())), (None, cant()));
+        for (said, words) in [
+            (Said::Silent, "the session ended without submitting"),
+            (Said::Lost { how: why() }, "the last words"),
+        ] {
+            assert_eq!(
+                work_of(said).map_err(|outcome| named(Ended::Session(outcome))),
+                Err((
+                    Some("session ended"),
+                    Outcome::HandedBack { why: words.into() }
+                ))
+            );
+        }
     }
 
     fn names_one_model(id: &str) -> bool {
