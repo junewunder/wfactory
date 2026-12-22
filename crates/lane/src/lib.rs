@@ -93,9 +93,10 @@ pub use crate::check::{
     outside_what_it_may_change, verdict_of,
 };
 pub use crate::claude::{
-    BASH_COMMAND_CHARS, CONFIG_DIR_VAR, ClaudeCode, LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR,
-    PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS, default_projects_dir, limit_ended_by, mcp_config,
-    parse_stream_json, project_dir_name, rate_limits_of,
+    BASH_COMMAND_CHARS, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript, LIMIT_PHRASES,
+    LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS,
+    TRANSCRIPT_EXTENSION, default_projects_dir, limit_ended_by, mcp_config, parse_kept_transcript,
+    parse_stream_json, project_dir_name, rate_limits_of, transcript_files,
 };
 pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
@@ -152,13 +153,14 @@ pub use crate::owner::OwnerScope;
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
 pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview};
 pub use crate::pull_request::{
-    BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS, CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING,
-    FailedCheck, Gh, MergeMethod, MergedFiles, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE,
-    PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_PUSH_STEP,
-    PULL_REQUEST_SYNC_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT,
-    REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE,
-    UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker,
-    pr_ref, pr_said, pull_request_probes, still_reports_earlier_head,
+    AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,
+    CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING, FailedCheck, Gh, MergeMethod, MergedFiles,
+    Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS,
+    PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_PUSH_STEP, PULL_REQUEST_SYNC_STEP,
+    PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS,
+    STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed,
+    ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said,
+    pull_request_probes, still_reports_earlier_head,
 };
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
@@ -172,10 +174,11 @@ pub use crate::run::{
 pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
 pub use crate::session::{
-    Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, Said, SessionEnded, SessionEnv,
-    SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT, WF_EFFECT,
-    WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice, fresh_session_id,
-    log_session_ended, prompt_with_footer, prompt_with_tools_footer, shell_join,
+    Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, Said, SessionEnded,
+    SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT,
+    WF_EFFECT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
+    fresh_session_id, log_session_ended, prompt_with_footer, prompt_with_tools_footer,
+    sent_prompt_path, shell_join,
 };
 pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};

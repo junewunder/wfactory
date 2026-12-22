@@ -18,9 +18,11 @@ use crate::cli::{
 };
 use crate::commands::open_store;
 use crate::hand::Hand;
-use crate::mcp::{JobTarget, OwnerSession, Served, Server, SessionTool, check_tool_names};
+use crate::mcp::{JobTarget, OwnerSession, Served, Server, SessionTool, check_tools};
 use crate::output::{self, Output, Render};
-use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Runs, Scheduled};
+use crate::schedule::{
+    CommandFn, EveryFn, ExitCodeFn, LaneRun, OwnCommand, OwnRun, RunLine, Runs, Scheduled,
+};
 use crate::up::Upped;
 use tracker::{Acting, Tracker};
 
@@ -385,7 +387,23 @@ impl Factory {
     }
 
     pub fn command(mut self, command: clap::Command, run: CommandFn) -> Factory {
-        self.commands.push(OwnCommand { command, run });
+        self.commands.push(OwnCommand {
+            command,
+            run: OwnRun::Succeeds(run),
+        });
+        self
+    }
+
+    pub fn command_with_exit_code(
+        mut self,
+        command: clap::Command,
+        on_error: u8,
+        run: ExitCodeFn,
+    ) -> Factory {
+        self.commands.push(OwnCommand {
+            command,
+            run: OwnRun::Exits { run, on_error },
+        });
         self
     }
 
@@ -618,10 +636,11 @@ impl Factory {
             kinds.join(", ")
         );
         let mut command = FactoryCli::command().name(self.name.clone()).about(about);
-        if let Err(clash) =
+        if let Err(refused) =
             crate::schedule::check_own_names(&command, &self.commands, &self.scheduled)
+                .and_then(|()| crate::schedule::check_own_help(&self.commands))
         {
-            output::error(&anyhow::anyhow!(clash));
+            output::error(&anyhow::anyhow!(refused));
             return ExitCode::FAILURE;
         }
         match self.checked_scopes() {
@@ -657,12 +676,12 @@ impl Factory {
                 Ok(global) => global,
                 Err(error) => error.exit(),
             };
-            if let Err(refused) = global.acting(None) {
-                return crate::exit_code(Err(refused));
-            }
-            return crate::exit_code(crate::run(&global, "factory", |state_dir, clock, out| {
-                self.own_command(own, sub, state_dir, clock, out)
-            }));
+            let ran = global.acting(None).and_then(|_| {
+                crate::run(&global, "factory", |state_dir, clock, out| {
+                    self.own_command(own, sub, state_dir, clock, out)
+                })
+            });
+            return crate::exit_code_or(ran, own.run.on_error());
         }
         let cli = match FactoryCli::from_arg_matches(&matches) {
             Ok(cli) => cli,
@@ -674,7 +693,7 @@ impl Factory {
         };
         let ran = match &cli.command {
             FactoryCommand::Wf(command) => {
-                crate::run(&cli.global, command.name(), |state_dir, clock, out| {
+                crate::run_command(&cli.global, command, |state_dir, clock, out| {
                     let tracked = format!("{}/{}", self.remote, self.branch);
                     let drafts = crate::logging::main_checkout()
                         .ok()
@@ -776,6 +795,11 @@ impl Factory {
                         },
                         os::Build::running().ok().as_ref(),
                     )?;
+                    shown.disk_usage = Some(if args.disk {
+                        crate::disk_usage::DiskUsage::measured_now(&mut store, now)?
+                    } else {
+                        crate::disk_usage::DiskUsage::last(state_dir, now)
+                    });
                     shown.waits.keys =
                         crate::status::keys_written(&mut store, &os, state_dir, now)?;
                     shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
@@ -816,6 +840,19 @@ impl Factory {
                     std::fs::create_dir_all(state_dir)?;
                     let now = clock();
                     let mut store = open_store(state_dir, now)?;
+                    if let Some(upto) = args.upto {
+                        let upto = upto
+                            .at(now, &jiff::tz::TimeZone::system())
+                            .map_err(anyhow::Error::msg)?;
+                        out.show(&crate::status::read_news_up_to(
+                            &store,
+                            args.after,
+                            upto,
+                            now,
+                            &self.news_tiers,
+                        )?)?;
+                        return Ok(ExitCode::SUCCESS);
+                    }
                     let after = match args.after {
                         Some(after) => after,
                         None => match tracker::Runs::new(&mut store).open_run()? {
@@ -916,7 +953,7 @@ impl Factory {
         let root = crate::logging::main_checkout().context(
             "a lane works the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
-        check_tool_names(&self.tools).map_err(anyhow::Error::msg)?;
+        check_tools(&self.tools).map_err(anyhow::Error::msg)?;
         if let Some(drift) = self.mcp_json_drift(Some(&root)) {
             out.show(&drift)?;
         }
@@ -1044,8 +1081,7 @@ impl Factory {
             gh: self.gh.clone(),
             out,
         };
-        (own.run)(matches, &mut hand)?;
-        Ok(ExitCode::SUCCESS)
+        own.run.call(matches, &mut hand)
     }
 
     fn schedule(
@@ -1136,7 +1172,7 @@ impl Factory {
 
 impl Factory {
     fn mcp(&self, args: &McpArgs, state_dir: &Path) -> anyhow::Result<ExitCode> {
-        check_tool_names(&self.tools).map_err(anyhow::Error::msg)?;
+        check_tools(&self.tools).map_err(anyhow::Error::msg)?;
         let clock = SystemClock;
         let store = open_store(state_dir, clock.now())?;
         let session = match (args.unit, args.attempt, args.effect) {
@@ -1690,10 +1726,6 @@ impl Factory {
         if in_flight.moves(&build) && in_flight.holds_up() > 0 && !args.hand_back {
             return Ok(Upped::HeldUp(in_flight.line(build, lingering, now)));
         }
-        let mut store = open_store(&state_dir, now)?;
-        if store.migrated_on_open() {
-            crate::up::warn_about_older_wf();
-        }
         let until = args
             .until
             .map(|until| until.stop_time(now, &jiff::tz::TimeZone::system()))
@@ -1708,6 +1740,10 @@ impl Factory {
         }
         let by_kind = !args.kind.is_empty();
         let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
+        let mut store = crate::commands::open_store_to_move_the_run(&state_dir, now)?;
+        if store.migrated_on_open() {
+            crate::up::warn_about_older_wf();
+        }
         let opened = tracker::Runs::new(&mut store).acting(acting).up(
             &tracker::Up {
                 lanes: if by_kind {

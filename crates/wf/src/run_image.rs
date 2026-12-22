@@ -64,6 +64,27 @@ impl RunImage {
     }
 }
 
+pub fn kept(state_dir: &Path, build: &Build) -> anyhow::Result<PathBuf> {
+    let folder = state_dir.join("run").join(build.hex());
+    let gone = || {
+        format!(
+            "the run's copy of wf build {build} is gone from {}",
+            folder.display()
+        )
+    };
+    let entries = match fs::read_dir(&folder) {
+        Err(error) if error.kind() == ErrorKind::NotFound => anyhow::bail!(gone()),
+        entries => entries.with_context(|| format!("cannot read {}", folder.display()))?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            return Ok(entry.path());
+        }
+    }
+    anyhow::bail!(gone())
+}
+
 pub fn holds(state_dir: &Path, exe: &Path) -> bool {
     matches!(
         (state_dir.join("run").canonicalize(), exe.canonicalize()),

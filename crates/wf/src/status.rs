@@ -12,8 +12,8 @@ use serde::Serialize;
 use store::Store;
 use strum::IntoEnumIterator;
 use tracker::{
-    Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, OverseerWait, Run, RunId,
-    Runs, Tier, Tracker, Tried, UnitId, WaitGraph, WaitsOn,
+    Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, NotAsOf, OverseerWait, Run,
+    RunId, Runs, Tier, Tracker, Tried, UnitId, WaitGraph, WaitsOn,
 };
 
 use crate::awake::MaySleep;
@@ -439,6 +439,8 @@ pub struct Status {
     pub github: Option<GithubLine>,
     pub needs_the_owner: NeedsTheOwner,
     pub disk: jobs::DiskSpace,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_usage: Option<crate::disk_usage::DiskUsage>,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
     pub attended: Option<AttendedLine>,
@@ -707,6 +709,9 @@ impl Render for Status {
         stuck_lines(&mut text, &owner.stuck);
         let indent = if owner.low_disk { "  " } else { "" };
         text.push_str(&format!("{indent}{}\n", self.disk));
+        if let Some(usage) = &self.disk_usage {
+            text.push_str(&usage.human());
+        }
         if !self.faults.is_empty() {
             text.push_str("faults:\n");
             for fault in &self.faults {
@@ -1274,6 +1279,7 @@ pub fn status(
         github: None,
         needs_the_owner,
         disk,
+        disk_usage: None,
         broken_branch,
         attended: match &run {
             Some(run) => tracker::attended(store.sql()?, run.id)?
@@ -1525,6 +1531,8 @@ pub struct NewsShown {
     pub cursor: Cursor,
     pub woke: bool,
     pub items: Vec<TieredItem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_as_of: Vec<NotAsOf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
 }
@@ -1536,6 +1544,7 @@ impl NewsShown {
             cursor: after,
             woke: false,
             items: Vec::new(),
+            not_as_of: Vec::new(),
             superseded_by: Some(by),
         }
     }
@@ -1579,6 +1588,9 @@ impl Render for NewsShown {
         } else if self.items.is_empty() {
             text.push_str("no news\n");
         }
+        for not in &self.not_as_of {
+            text.push_str(&format!("not as of then: {not}\n"));
+        }
         text.push_str(&format!("cursor: {}\n", self.cursor));
         text
     }
@@ -1595,6 +1607,26 @@ pub fn read_news(
     tiers: &BTreeMap<NewsKind, Tier>,
 ) -> anyhow::Result<NewsShown> {
     let news = tracker::news(store.sql()?, after, now, lane::USAGE_LIMIT_ENDED)?;
+    Ok(in_tiers(news, tiers))
+}
+
+pub fn read_news_up_to(
+    store: &Store,
+    after: Option<Cursor>,
+    upto: Timestamp,
+    now: Timestamp,
+    tiers: &BTreeMap<NewsKind, Tier>,
+) -> anyhow::Result<NewsShown> {
+    let after = match (after, tracker::run_start_as_of(store.sql()?, upto)?) {
+        (Some(after), _) => after,
+        (None, Some(started_at)) => Cursor::before(store.sql()?, started_at)?,
+        (None, None) => Cursor::START,
+    };
+    let news = tracker::news_up_to(store, after, upto, now, lane::USAGE_LIMIT_ENDED)?;
+    Ok(in_tiers(news, tiers))
+}
+
+fn in_tiers(news: tracker::News, tiers: &BTreeMap<NewsKind, Tier>) -> NewsShown {
     let items: Vec<TieredItem> = news
         .items
         .into_iter()
@@ -1603,13 +1635,14 @@ pub fn read_news(
             item,
         })
         .collect();
-    Ok(NewsShown {
+    NewsShown {
         after: news.after,
         cursor: news.cursor,
         woke: items.iter().any(|item| item.tier == Tier::Wake),
         items,
+        not_as_of: news.not_as_of,
         superseded_by: None,
-    })
+    }
 }
 
 pub fn wait_for_news(
@@ -1673,6 +1706,14 @@ pub enum Since {
 }
 
 pub fn parse_since(text: &str) -> Result<Since, String> {
+    parse_past(text, "show landings since")
+}
+
+pub fn parse_upto(text: &str) -> Result<Since, String> {
+    parse_past(text, "read news up to")
+}
+
+fn parse_past(text: &str, to: &str) -> Result<Since, String> {
     if let Ok(instant) = Timestamp::from_str(text) {
         return Ok(Since::Exactly(instant));
     }
@@ -1682,15 +1723,14 @@ pub fn parse_since(text: &str) -> Result<Since, String> {
     match SignedDuration::from_str(text) {
         Ok(ago) if ago > SignedDuration::ZERO => Ok(Since::Ago(ago)),
         _ => Err(format!(
-            "{text:?} is not a time to show landings since: give a date and time such as 2026-12-10T07:30, or a length such as 8h"
+            "{text:?} is not a time to {to}: give a date and time such as 2026-12-10T07:30, or a length such as 8h"
         )),
     }
 }
 
 impl Since {
     pub fn at(self, now: Timestamp, zone: &TimeZone) -> Result<Timestamp, String> {
-        let wrong =
-            |error: jiff::Error| format!("cannot place the time to show landings since: {error}");
+        let wrong = |error: jiff::Error| format!("cannot place the time given: {error}");
         match self {
             Since::Exactly(instant) => Ok(instant),
             Since::On(on) => Ok(on

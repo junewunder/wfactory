@@ -18,8 +18,8 @@ use machines::Machine;
 use machines::job::State;
 use machines::room_wait;
 use os::{
-    Admission, Call, Cores, End, ForgetError, How, JobName, JobSpec, Memory, Observed, Os,
-    Promised, Scripted, StartError, Unreachable,
+    Admission, AnotherLooksFirst, Call, Cores, End, ForgetError, How, JobName, JobSpec, Memory,
+    Observed, Os, Promised, Scripted, StartError, Unreachable,
 };
 use store::Store;
 use tracing::field::{Field, Visit};
@@ -532,7 +532,7 @@ fn stop_asks_again_while_the_job_is_there_and_ends_stopped_when_it_is_gone() {
         },
     );
     jobs.observe(job.id, at(1)).unwrap();
-    let stopping = jobs.stop(job.id, "owner", "not needed", at(2)).unwrap();
+    let stopping = jobs.stop(job.id, "owner", "not needed", at(2)).unwrap().job;
     assert_eq!(stopping.state, State::Stopping);
     assert_eq!(fixture.os.stops(), vec![job.name.clone()]);
     assert_eq!(jobs.observe(job.id, at(3)).unwrap().state, State::Stopping);
@@ -566,7 +566,7 @@ fn a_stop_the_os_cannot_hear_is_asked_again_on_the_next_observe() {
     );
     jobs.observe(job.id, at(1)).unwrap();
     fixture.os.unreachable("bus jammed");
-    let stopping = jobs.stop(job.id, "owner", "", at(2)).unwrap();
+    let stopping = jobs.stop(job.id, "owner", "", at(2)).unwrap().job;
     assert_eq!(stopping.state, State::Stopping);
     fixture.os.reachable();
     assert_eq!(jobs.observe(job.id, at(3)).unwrap().state, State::Stopping);
@@ -581,7 +581,7 @@ fn a_stop_the_os_cannot_hear_is_asked_again_on_the_next_observe() {
 }
 
 #[test]
-fn stopping_a_final_job_is_illegal_and_leaves_no_trace() {
+fn stopping_a_job_that_ended_or_is_stopping_gives_it_as_recorded_and_refuses_only_the_owner() {
     let fixture = Fixture::new();
     let mut store = fixture.store();
     let mut jobs = Jobs::new(&mut store, &fixture.os);
@@ -589,15 +589,38 @@ fn stopping_a_final_job_is_illegal_and_leaves_no_trace() {
     fixture.os.set(&job.name, ended(How::Exited { code: 0 }, 1));
     jobs.observe(job.id, at(1)).unwrap();
     let transitions = fixture.transitions();
-    let refused = jobs.stop(job.id, "owner", "", at(2)).unwrap_err();
-    assert!(matches!(refused, Error::Illegal(_)), "{refused:?}");
-    assert_eq!(refused.to_string(), "job: cannot stop while exited");
+    let after = jobs.stop(job.id, "lane", "", at(2)).unwrap();
+    assert!(!after.asked);
+    assert_eq!(after.job.state, State::Exited);
+    assert_eq!(after.job.ending.unwrap().ended, Ended::Exited { code: 0 });
+    let refused = jobs.stop_or_refuse(job.id, "owner", "", at(2)).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "job {} cannot be stopped: it already ended, exit code 0",
+            job.id
+        )
+    );
     assert_eq!(fixture.transitions(), transitions);
     assert!(fixture.os.stops().is_empty());
     assert!(matches!(
         jobs.stop(JobId(99), "owner", "", at(2)),
         Err(Error::NoSuchJob(JobId(99)))
     ));
+    let other = jobs.launch(&fixture.request(), "owner", at(3)).unwrap();
+    let asked = jobs.stop_or_refuse(other.id, "owner", "", at(4)).unwrap();
+    assert_eq!(asked.state, State::Stopping);
+    let transitions = fixture.transitions();
+    let after = jobs.stop(other.id, "lane", "", at(5)).unwrap();
+    assert_eq!((after.asked, after.job.state), (false, State::Stopping));
+    assert_eq!(
+        jobs.stop_or_refuse(other.id, "owner", "", at(5))
+            .unwrap_err()
+            .to_string(),
+        format!("job {} cannot be stopped: it is already stopping", other.id)
+    );
+    assert_eq!(fixture.transitions(), transitions);
+    assert_eq!(fixture.os.stops(), [other.name]);
 }
 
 #[test]
@@ -793,85 +816,6 @@ fn a_crash_between_the_commit_and_the_start_leaves_a_row_that_times_out_as_lost(
     assert_eq!(fixture.os.forgets(), vec![lost.name]);
 }
 
-type Meanwhile<'a> = Box<dyn FnOnce(&Scripted) + 'a>;
-
-struct AnotherLooksFirst<'a> {
-    os: &'a Scripted,
-    meanwhile: Mutex<Option<Meanwhile<'a>>>,
-    answers_from_before: bool,
-}
-
-impl<'a> AnotherLooksFirst<'a> {
-    fn before(os: &'a Scripted, meanwhile: impl FnOnce(&Scripted) + 'a) -> Self {
-        AnotherLooksFirst {
-            os,
-            meanwhile: Mutex::new(Some(Box::new(meanwhile))),
-            answers_from_before: false,
-        }
-    }
-
-    fn after(os: &'a Scripted, meanwhile: impl FnOnce(&Scripted) + 'a) -> Self {
-        AnotherLooksFirst {
-            answers_from_before: true,
-            ..AnotherLooksFirst::before(os, meanwhile)
-        }
-    }
-
-    fn the_other_process_acts(&self) {
-        if let Some(meanwhile) = self.meanwhile.lock().unwrap().take() {
-            meanwhile(self.os);
-        }
-    }
-}
-
-impl Os for AnotherLooksFirst<'_> {
-    fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
-        self.os.start(spec)
-    }
-
-    fn observe(&self, name: &JobName) -> Observed {
-        if self.answers_from_before {
-            let seen = self.os.observe(name);
-            self.the_other_process_acts();
-            return seen;
-        }
-        self.the_other_process_acts();
-        self.os.observe(name)
-    }
-
-    fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
-        self.os.stop(name)
-    }
-
-    fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
-        self.os.forget(name, stop_timeout)
-    }
-
-    fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
-        self.os.names(prefix)
-    }
-
-    fn memory_available(&self) -> Memory {
-        self.os.memory_available()
-    }
-
-    fn cores(&self) -> Cores {
-        self.os.cores()
-    }
-
-    fn memory_held(&self, name: &JobName) -> Memory {
-        self.os.memory_held(name)
-    }
-
-    fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
-        self.os.promised()
-    }
-
-    fn admission(&self) -> Result<Admission, Unreachable> {
-        self.os.admission()
-    }
-}
-
 #[test]
 fn a_job_another_process_saw_end_keeps_that_ending_for_whoever_was_looking_at_the_same_moment() {
     for answers_from_before in [false, true] {
@@ -925,7 +869,7 @@ fn a_stop_asked_while_another_process_looks_at_the_job_is_not_undone_by_what_it_
     let mut other_store = fixture.store();
     let os = AnotherLooksFirst::before(&fixture.os, |os: &Scripted| {
         let mut jobs = Jobs::new(&mut other_store, os);
-        let stopping = jobs.stop(id, "owner", "not needed", at(1)).unwrap();
+        let stopping = jobs.stop(id, "owner", "not needed", at(1)).unwrap().job;
         os.set(&stopping.name, running_using(None));
     });
     let mut jobs = Jobs::new(&mut store, &os);
@@ -2089,7 +2033,7 @@ fn settled(id: u32) -> Promise {
 }
 
 #[test]
-fn six_settled_jobs_hold_one_margin_between_them_not_one_each() {
+fn six_settled_jobs_hold_one_margin_and_the_two_largest_returns_between_them_not_one_each() {
     let room = Room {
         disk: os::Disk {
             free: 40 * GIB,
@@ -2101,13 +2045,14 @@ fn six_settled_jobs_hold_one_margin_between_them_not_one_each() {
         promised: (1..=6).map(settled).collect(),
         slots: Vec::new(),
         unseen: None,
-    };
-    assert_eq!(room.held_for_others(), 6 * (PEAK - IN_USE));
+    }
+    .holding_only_the_largest_returns();
+    assert_eq!(room.held_for_others(), 2 * (PEAK - IN_USE));
     assert_eq!(room.margin(), margin_for(PEAK));
     assert_eq!(room.margin(), PEAK / 2);
     assert_eq!(
         room.left(),
-        Some(18 * GIB - 3 * GIB - 6 * (PEAK - IN_USE) - PEAK / 2)
+        Some(18 * GIB - 3 * GIB - 2 * (PEAK - IN_USE) - PEAK / 2)
     );
 }
 
@@ -2139,10 +2084,88 @@ fn the_incidents_room_admits_a_4_gib_first_run_beside_six_settled_jobs_that_decl
     }
     let room = jobs.room(at(1400)).unwrap();
     assert_eq!(room.promised.len(), 6);
-    let left = available - 3 * GIB - 6 * (PEAK - IN_USE) - PEAK / 2;
+    let left = available - 3 * GIB - 2 * (PEAK - IN_USE) - PEAK / 2;
     assert_eq!(room.left(), Some(left));
     assert!(left > 7 * GIB, "{}", bytes_in_words(left));
     jobs.launch(&fan(6), "lane", at(1400)).unwrap();
+}
+
+#[test]
+fn five_commands_start_beside_thirteen_settled_first_runs_that_are_each_below_their_own_peak() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(31));
+    let fan = |n: u32, needed: u64| Request {
+        command: vec![String::from("fan"), format!("part-{n}")],
+        ..fixture.needing(needed)
+    };
+    for n in 0..13 {
+        let job = jobs
+            .launch(&fan(n, 2), "lane", at(i64::from(n) * 200))
+            .unwrap();
+        fixture.os.set(&job.name, running_using(None));
+        fixture
+            .os
+            .set_held(&job.name, Memory::Known { bytes: IN_USE });
+        fixture.os.set_peak(&job.name, PEAK);
+    }
+    fixture
+        .os
+        .set_available(Memory::Known { bytes: 16281 * MIB });
+    let room = jobs.room(at(3600)).unwrap();
+    assert_eq!(room.held_for_others(), 2 * (PEAK - IN_USE));
+    let not_held = room
+        .promised
+        .iter()
+        .filter(|promise| promise.held_back == 0 && promise.return_not_held == PEAK - IN_USE);
+    assert_eq!(not_held.count(), 11);
+    for (n, needed) in (13..).zip([1, 1, 1, 1, 2]) {
+        jobs.launch(&fan(n, needed), "lane", at(3600)).unwrap();
+    }
+}
+
+#[test]
+fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps_its_own() {
+    let using = |id: u32, peak: u64, launched: i64, curve: Option<&str>| {
+        let service = Promised {
+            name: JobName::new(format!("wf-0bad0001-{id}")).unwrap(),
+            memory_needed: Some(GIB),
+            slots: Vec::new(),
+            held: Memory::Known { bytes: GIB },
+            peak: Some(peak),
+            earlier_peak: Some(GIB),
+            earlier_curve: curve.map(|curve| os::Curve::parse(curve).unwrap()),
+            launched_at: Some(at(launched)),
+        };
+        Promise::of(&service, GIB, at(3600), DEFAULT_MEMORY_SETTLE)
+    };
+    let curve = format!("0:{},90:0", 5 * GIB);
+    let room = Room {
+        disk: os::Disk {
+            free: 40 * GIB,
+            total: 100 * GIB,
+        }
+        .into(),
+        available: Memory::Known { bytes: 60 * GIB },
+        reserve: 3 * GIB,
+        promised: vec![
+            using(1, 2 * GIB, 0, None),
+            using(2, 4 * GIB, 0, None),
+            using(3, 3 * GIB, 0, None),
+            using(4, 2 * GIB, 3590, None),
+            using(5, 2 * GIB, 0, Some(&curve)),
+        ],
+        slots: Vec::new(),
+        unseen: None,
+    }
+    .holding_only_the_largest_returns();
+    let held: Vec<(u64, u64)> = room
+        .promised
+        .iter()
+        .map(|promise| (promise.held_back / GIB, promise.return_not_held / GIB))
+        .collect();
+    assert_eq!(held, [(0, 1), (3, 0), (2, 0), (1, 0), (4, 0)]);
 }
 
 #[test]

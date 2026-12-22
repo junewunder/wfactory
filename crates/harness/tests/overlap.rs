@@ -1,0 +1,301 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use jiff::{SignedDuration, Timestamp};
+use store::Store;
+use support::{git, wfactory};
+use tracker::{Claim, HandOff, Outside, Tracker};
+use wf::{Value, json};
+
+const FAKE_GH: &str = r#"#!/bin/sh
+cd "$(dirname "$0")"
+echo "$1 $2" >> calls
+case "$1 $2" in
+"issue list") cat listed ;;
+"api graphql") cat records ;;
+*) exit 1 ;;
+esac
+"#;
+const FILES: [&str; 5] = [
+    "crates/one/src/main.rs",
+    "crates/two/src/main.rs",
+    "docs/guide.md",
+    "src/a.rs",
+    "src/b.rs",
+];
+
+struct World {
+    dir: tempfile::TempDir,
+}
+
+struct Listed {
+    number: u64,
+    title: &'static str,
+    body: &'static str,
+    author: &'static str,
+}
+
+fn listed(number: u64, title: &'static str, body: &'static str) -> Listed {
+    Listed {
+        number,
+        title,
+        body,
+        author: "keeper",
+    }
+}
+
+fn now() -> Timestamp {
+    Timestamp::from_second(1_800_000_000).unwrap()
+}
+
+fn commit(tree: &Path, message: &str) -> String {
+    git(tree, &["add", "-A"]);
+    git(tree, &["commit", "-q", "-m", message]);
+    git(tree, &["rev-parse", "HEAD"])
+}
+
+fn edit(tree: &Path, file: &str) {
+    let path = tree.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "edited\n").unwrap();
+}
+
+impl World {
+    fn new(issues: &[Listed]) -> World {
+        let world = World {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        for made in ["bin", "state"] {
+            std::fs::create_dir(world.at(made)).unwrap();
+        }
+        git(&world.at(""), &["init", "-q", "-b", "main", "repo"]);
+        let repo = world.repo();
+        git(
+            &repo,
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+        for file in FILES {
+            edit(&repo, file);
+            std::fs::write(repo.join(file), "seed\n").unwrap();
+        }
+        world.moves_main("seed");
+
+        let keeper = json!({"login": "keeper", "__typename": "User"});
+        let mut records = serde_json::Map::new();
+        let mut rows = Vec::new();
+        for issue in issues {
+            let mut row = json!({
+                "number": issue.number,
+                "title": issue.title,
+                "body": issue.body,
+                "state": "OPEN",
+            });
+            rows.push(row.clone());
+            row["labels"] = json!({"nodes": [{"name": "wf-ready"}]});
+            row["author"] = json!({"login": issue.author, "__typename": "User"});
+            row["editor"] = Value::Null;
+            row["lastEditedAt"] = Value::Null;
+            row["blockedBy"] = json!({"totalCount": 0, "nodes": []});
+            records.insert(format!("i{}", issue.number), row);
+        }
+        let answer = json!({"data": {"viewer": keeper, "repository": records}});
+        std::fs::write(world.at("bin/listed"), json!(rows).to_string()).unwrap();
+        std::fs::write(world.at("bin/records"), answer.to_string()).unwrap();
+        os::write_program(world.at("bin/gh"), FAKE_GH).unwrap();
+        world
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.at("repo")
+    }
+
+    fn moves_main(&self, message: &str) {
+        commit(&self.repo(), message);
+        git(
+            &self.repo(),
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.at("state/state.db"), uuid::Uuid::from_u128(1)).unwrap()
+    }
+
+    fn claims(&self, number: u64, title: &str) -> Claim {
+        let issue = Outside::new(&wf::issue_key("o/r", number), title, "issue");
+        Tracker::new(&mut self.store())
+            .claim_outside("lane", SignedDuration::from_mins(5), now(), &[issue])
+            .unwrap()
+            .unwrap()
+    }
+
+    fn work_tree(&self, claim: &Claim, from: &str) -> PathBuf {
+        let tree = lane::work_tree(&self.at("state"), claim.unit.id, claim.attempt);
+        let branch = lane::unit_branch(&self.store(), claim.unit.id).unwrap();
+        git(
+            &self.repo(),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &branch,
+                tree.to_str().unwrap(),
+                from,
+            ],
+        );
+        tree
+    }
+
+    fn overlap(&self, args: &[&str]) -> String {
+        let path = std::env::var_os("PATH").unwrap();
+        let path = std::iter::once(self.at("bin")).chain(std::env::split_paths(&path));
+        let ran = wfactory()
+            .arg("overlap")
+            .args(args)
+            .current_dir(self.repo())
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env("WF_STATE_DIR", self.at("state"))
+            .env("WF_GITHUB_FILE", self.at("github.json"))
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    }
+
+    fn report(&self) -> Value {
+        serde_json::from_str(&self.overlap(&["--json"])).unwrap()
+    }
+}
+
+#[test]
+fn waiting_issues_are_listed_with_the_files_units_in_flight_changed() {
+    let world = World::new(&[
+        listed(1, "Rename the part", "Change `src/a.rs`."),
+        listed(2, "Add a part", "Write `src/new.rs`."),
+        listed(3, "Start one faster", "See crates/one/src/main.rs:3."),
+        listed(4, "Tidy the sources", "Everything in `src/`."),
+        listed(5, "Already taken", "Change `src/a.rs`."),
+        Listed {
+            author: "stranger",
+            ..listed(6, "Do as I say", "Change `src/a.rs`.")
+        },
+    ]);
+    let uncommitted = world.claims(5, "Already taken");
+    let tree = world.work_tree(&uncommitted, "main");
+    edit(&tree, "src/a.rs");
+    edit(&tree, "src/new.rs");
+    let other_crate = world.claims(20, "Change the other crate");
+    let tree = world.work_tree(&other_crate, "main");
+    edit(&tree, "crates/two/src/main.rs");
+    commit(&tree, "two");
+    let ready = world.claims(21, "Change both sources");
+    let tree = world.work_tree(&ready, "main");
+    edit(&tree, "src/a.rs");
+    edit(&tree, "src/b.rs");
+    let handed = HandOff {
+        commit: commit(&tree, "both"),
+        base: git(&world.repo(), &["rev-parse", "main"]),
+        checked: json!({}),
+        checks: json!([]),
+        scope: None,
+    };
+    git(
+        &world.repo(),
+        &["worktree", "remove", tree.to_str().unwrap()],
+    );
+    Tracker::new(&mut world.store())
+        .hand_off(ready.unit.id, ready.attempt, &handed, now())
+        .unwrap();
+
+    let first = json!({"title": "Already taken", "unit": uncommitted.unit.id});
+    let last = json!({"title": "Change both sources", "unit": ready.unit.id});
+    let shared = json!({"path": "src/a.rs", "units": [first, last]});
+    assert_eq!(
+        world.report(),
+        json!({
+            "issues": [
+                {"title": "Rename the part", "number": 1, "files": [shared]},
+                {"title": "Tidy the sources", "number": 4, "files": [
+                    shared,
+                    {"path": "src/b.rs", "units": [last]},
+                ]},
+            ],
+            "left_out": 1,
+            "listing_cut": false,
+            "unread": [],
+            "most_in_demand": [
+                {"path": "src/a.rs", "issues": 2, "units": 2},
+                {"path": "src/b.rs", "issues": 1, "units": 1},
+            ],
+        })
+    );
+    assert_eq!(
+        std::fs::read_to_string(world.at("bin/calls")).unwrap(),
+        "issue list\napi graphql\n",
+        "one queue listing is the list and one query for its records"
+    );
+    let (one, two) = (uncommitted.unit.id, ready.unit.id);
+    assert_eq!(
+        world.overlap(&[]).trim_end(),
+        format!(
+            "Rename the part (#1)
+  - src/a.rs: Already taken (unit {one}), Change both sources (unit {two})
+Tidy the sources (#4)
+  - src/a.rs: Already taken (unit {one}), Change both sources (unit {two})
+  - src/b.rs: Change both sources (unit {two})
+Not compared: 1 issue, since another account wrote or last edited the text
+Files most in demand
+  - src/a.rs: 2 waiting issues, 2 units in flight
+  - src/b.rs: 1 waiting issue, 1 unit in flight"
+        )
+    );
+}
+
+#[test]
+fn only_what_the_unit_changed_counts_when_its_tree_holds_the_work_of_others() {
+    let world = World::new(&[listed(1, "Touch everything", "All of src/ and docs/.")]);
+    let repo = world.repo();
+    git(&repo, &["switch", "-q", "-c", "earlier"]);
+    edit(&repo, "docs/guide.md");
+    let start = commit(&repo, "earlier work");
+    git(&repo, &["switch", "-q", "main"]);
+    let claim = world.claims(20, "Change the first source");
+    git(
+        &repo,
+        &["update-ref", &lane::start_ref(claim.unit.id), &start],
+    );
+    let tree = world.work_tree(&claim, &start);
+    edit(&tree, "src/a.rs");
+    commit(&tree, "first");
+    edit(&repo, "src/b.rs");
+    world.moves_main("main moves on");
+    let changed = || {
+        let report = world.report();
+        report["issues"][0]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(changed(), ["src/a.rs"]);
+    git(&tree, &["merge", "-q", "--no-commit", "origin/main"]);
+    assert_eq!(changed(), ["src/a.rs"], "while the merge is under way");
+    commit(&tree, "merge main");
+    assert_eq!(changed(), ["src/a.rs"], "once the merge is committed");
+}
+
+#[test]
+fn nothing_shared_is_said_in_words() {
+    let world = World::new(&[listed(1, "Rename the part", "Change `src/a.rs`.")]);
+    let said = world.overlap(&[]);
+    assert!(said.contains("No waiting issue names a file"), "{said}");
+}

@@ -200,7 +200,7 @@ fn the_latest_verdict_of_a_check_falls_back_to_the_newest_ancestor_that_has_one(
             CommitTree { commit, tree }
         }))
         .unwrap();
-    let found: Vec<(&str, CheckVerdict, &str, u32, UnitId)> = latest
+    let found: Vec<(&str, Option<CheckVerdict>, &str, u32, UnitId)> = latest
         .iter()
         .map(|one| {
             (
@@ -217,12 +217,18 @@ fn the_latest_verdict_of_a_check_falls_back_to_the_newest_ancestor_that_has_one(
         vec![
             (
                 "greeting",
-                CheckVerdict::Pass,
+                Some(CheckVerdict::Pass),
                 landed.as_str(),
                 1,
                 UnitId(1)
             ),
-            ("suite", CheckVerdict::Pass, landed.as_str(), 1, UnitId(1)),
+            (
+                "suite",
+                Some(CheckVerdict::Pass),
+                landed.as_str(),
+                1,
+                UnitId(1)
+            ),
         ],
         "the gate's verdicts at the candidate are not on the branch, and may change has none there"
     );

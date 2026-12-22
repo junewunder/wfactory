@@ -14,7 +14,7 @@ use tracker::{LaneWaitId, LaneWaits, RoomWait, Tracker, WaitsOn};
 use crate::check::RunCheck;
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
-use crate::session::Worker;
+use crate::session::{ProviderLink, Worker};
 use crate::session_jobs::{live_session_jobs, stop_session_jobs};
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
 use crate::usage::{RateLimits, take_reading};
@@ -44,6 +44,32 @@ pub struct Waited {
     pub job: Job,
     pub timed_out: bool,
     pub silent: bool,
+    pub unreachable: Option<String>,
+}
+
+const RECONNECTING_FOR: SignedDuration = SignedDuration::from_mins(5);
+const RECONNECTS_AT_LEAST_EVERY: SignedDuration = SignedDuration::from_mins(2);
+
+struct Reconnecting {
+    began: Stopwatch,
+    last: Stopwatch,
+    lasted: SignedDuration,
+    words: String,
+}
+
+impl Reconnecting {
+    fn again(before: Option<Reconnecting>, words: String, clock: &dyn Clock) -> Reconnecting {
+        let last = Stopwatch::start(clock);
+        let began = before
+            .filter(|before| before.last.elapsed(clock) <= RECONNECTS_AT_LEAST_EVERY)
+            .map_or(last, |before| before.began);
+        Reconnecting {
+            began,
+            last,
+            lasted: began.elapsed(clock),
+            words,
+        }
+    }
 }
 
 struct Hearing {
@@ -53,6 +79,7 @@ struct Hearing {
     quiet: Stopwatch,
     rate_limits: RateLimits,
     live_from: Option<u64>,
+    reconnecting: Option<Reconnecting>,
 }
 
 impl Hearing {
@@ -64,6 +91,7 @@ impl Hearing {
             quiet: Stopwatch::start(clock),
             rate_limits: RateLimits::default(),
             live_from: None,
+            reconnecting: None,
         }
     }
 
@@ -98,6 +126,14 @@ impl Hearing {
             line_end += line.len() as u64;
             let line = String::from_utf8_lossy(&line);
             worker.hear(&line, &mut self.open_calls);
+            match worker.provider_link(&line) {
+                Some(ProviderLink::Reconnecting(words)) => {
+                    let before = self.reconnecting.take();
+                    self.reconnecting = Some(Reconnecting::again(before, words, clock));
+                }
+                Some(ProviderLink::Working) => self.reconnecting = None,
+                None => {}
+            }
             if line_end > live_from {
                 self.rate_limits.update(worker.rate_limits(&line));
             }
@@ -107,6 +143,17 @@ impl Hearing {
     fn silent_for(&self, clock: &dyn Clock, limit: SignedDuration) -> bool {
         self.open_calls.is_empty() && self.quiet.elapsed(clock) >= limit
     }
+
+    fn unreachable(&self) -> Option<&str> {
+        self.reconnecting
+            .as_ref()
+            .filter(|reconnecting| reconnecting.lasted >= RECONNECTING_FOR)
+            .map(|reconnecting| reconnecting.words.as_str())
+    }
+}
+
+fn only_reconnected() -> String {
+    format!("it did nothing but reconnect to its provider for {RECONNECTING_FOR:#}")
 }
 
 pub fn silent_for(limit: SignedDuration) -> String {
@@ -301,8 +348,11 @@ impl Cx<'_> {
                 if let Some(watch) = session {
                     self.stop_check_runs(watch, SESSION_ENDED, now)?;
                 }
+                let unreachable =
+                    jobs::stopped_unreachable(self.store.sql()?, id).map_err(Error::from)?;
                 return Ok(Waited {
                     job,
+                    unreachable,
                     timed_out,
                     silent,
                 });
@@ -317,11 +367,11 @@ impl Cx<'_> {
             }
             if past_limit && !asked && job.state != State::Stopping {
                 let note = past_its_limit(time_limit);
-                Jobs::new(self.store, self.os)
-                    .stop_past_limit(id, LANE_ACTOR, &note, time_limit, now)
-                    .map_err(Error::from)?;
                 asked = true;
-                timed_out = true;
+                timed_out = Jobs::new(self.store, self.os)
+                    .stop_past_limit(id, LANE_ACTOR, &note, time_limit, now)
+                    .map_err(Error::from)?
+                    .asked;
             }
             if let Some(watch) = session {
                 hearing.listen(watch.worker, &job.spec.output, self.clock, watch.resumed);
@@ -360,14 +410,24 @@ impl Cx<'_> {
                 }
                 if !asked
                     && job.state != State::Stopping
+                    && since_submitted.is_none()
+                    && let Some(words) = hearing.unreachable()
+                {
+                    Jobs::new(self.store, self.os)
+                        .stop_unreachable(id, LANE_ACTOR, &only_reconnected(), words, now)
+                        .map_err(Error::from)?;
+                    asked = true;
+                }
+                if !asked
+                    && job.state != State::Stopping
                     && watch.worker.follows_tool_calls()
                     && hearing.silent_for(self.clock, watch.silent_after)
                 {
-                    Jobs::new(self.store, self.os)
-                        .stop(id, LANE_ACTOR, &silent_for(watch.silent_after), now)
-                        .map_err(Error::from)?;
                     asked = true;
-                    silent = true;
+                    silent = Jobs::new(self.store, self.os)
+                        .stop(id, LANE_ACTOR, &silent_for(watch.silent_after), now)
+                        .map_err(Error::from)?
+                        .asked;
                 }
             }
             if let Err(stop) = self.keep_lease(now) {

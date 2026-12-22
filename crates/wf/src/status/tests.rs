@@ -12,7 +12,7 @@ use tracker::{
 };
 use uuid::Uuid;
 
-use super::{Landers, NEWS_POLL, read_news, status, wait_for_news};
+use super::{Landers, NEWS_POLL, read_news, read_news_up_to, status, wait_for_news};
 
 const NO_SCOPES: Landers<'static> = Landers {
     branch: "main",
@@ -972,6 +972,35 @@ fn news_json_keeps_its_documented_shape() {
     snapshot("news", &serde_json::to_value(&shown).unwrap());
 }
 
+#[test]
+fn news_up_to_a_time_starts_at_the_run_open_then_and_lists_what_is_not_as_of_then() {
+    let db = Db::new();
+    let mut store = db.store();
+    ask(&mut store, "before-the-run", "Which run?", 1);
+    let run = up(&mut store, 10);
+    ask(&mut store, "deploy-key", "Which deploy key?", 11);
+    Runs::new(&mut store)
+        .leave_down(run.id, 1, "it died twice in ten minutes", || at(12))
+        .unwrap();
+    Tracker::new(&mut store)
+        .withdraw(
+            &QuestionRef::Name(String::from("deploy-key")),
+            "no longer needed",
+            at(30),
+        )
+        .unwrap();
+    up(&mut store, 31);
+    let down = Runs::new(&mut store).down(true, at(40)).unwrap();
+    assert!(Runs::new(&mut store).close(&down, || at(40)).unwrap());
+    let shown = read_news_up_to(&store, None, at(20), at(200), &BTreeMap::new()).unwrap();
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains("not as of then: lane-1 of run 1 was left down at 2027-01-15T08:00:12Z and brought back since, so it is not among the news: it died twice in ten minutes\n"),
+        "{text}"
+    );
+    snapshot("news_up_to", &serde_json::to_value(&shown).unwrap());
+}
+
 type Change = fn(&mut Store);
 
 fn waited(change: Change, tiers: &BTreeMap<NewsKind, Tier>) -> (super::NewsShown, SignedDuration) {
@@ -1328,7 +1357,7 @@ fn a_run_left_on_a_wf_build_older_than_the_migrated_schema_waits_on_the_owner_fi
     );
     drop(store);
     store::rewrite_as_of(&db.path, "effect_session_start").unwrap();
-    let mut store = db.store();
+    let mut store = Store::open_to_move_the_run(&db.path, Uuid::from_u128(1)).unwrap();
     assert!(store.migrated_on_open());
     let key = ask(&mut store, "deploy-key", "Which deploy key?", 2);
     add(&mut store, "deploy staging", std::slice::from_ref(&key), 3);

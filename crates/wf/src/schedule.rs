@@ -11,11 +11,37 @@ use crate::hand::Hand;
 use crate::output::{Output, Render};
 
 pub type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>;
+pub type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<ExitCode>;
 pub type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>;
 
 pub struct OwnCommand {
     pub command: clap::Command,
-    pub run: CommandFn,
+    pub run: OwnRun,
+}
+
+pub enum OwnRun {
+    Succeeds(CommandFn),
+    Exits { run: ExitCodeFn, on_error: u8 },
+}
+
+impl OwnRun {
+    pub fn on_error(&self) -> ExitCode {
+        match self {
+            OwnRun::Succeeds(_) => ExitCode::FAILURE,
+            OwnRun::Exits { on_error, .. } => ExitCode::from(*on_error),
+        }
+    }
+
+    pub fn call(
+        &self,
+        matches: &clap::ArgMatches,
+        hand: &mut Hand<'_>,
+    ) -> anyhow::Result<ExitCode> {
+        match self {
+            OwnRun::Succeeds(run) => run(matches, hand).map(|()| ExitCode::SUCCESS),
+            OwnRun::Exits { run, .. } => run(matches, hand),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -155,6 +181,31 @@ pub fn check_own_names(
         }
     }
     Ok(())
+}
+
+pub fn check_own_help(commands: &[OwnCommand]) -> Result<(), String> {
+    commands
+        .iter()
+        .find_map(|own| without_about(&own.command, ""))
+        .map_or(Ok(()), |path| {
+            Err(format!(
+                "the factory's command {path:?} has no about: say in .about(...) when to use the command, which is all a session has to find it by in --help"
+            ))
+        })
+}
+
+fn without_about(command: &clap::Command, above: &str) -> Option<String> {
+    let path = format!("{above}{}", command.get_name());
+    let blank = command
+        .get_about()
+        .is_none_or(|about| about.to_string().trim().is_empty());
+    if blank {
+        return Some(path);
+    }
+    let above = format!("{path} ");
+    command
+        .get_subcommands()
+        .find_map(|sub| without_about(sub, &above))
 }
 
 fn names_of(command: &clap::Command) -> Vec<String> {
@@ -470,7 +521,7 @@ mod tests {
     use clap::Command;
     use jiff::SignedDuration;
 
-    use super::{OwnCommand, Scheduled, check_own_names, check_probes};
+    use super::{OwnCommand, Scheduled, check_own_help, check_own_names, check_probes};
 
     fn nothing(_: &clap::ArgMatches, _: &mut crate::Hand<'_>) -> anyhow::Result<()> {
         Ok(())
@@ -483,7 +534,7 @@ mod tests {
     fn own(command: Command) -> OwnCommand {
         OwnCommand {
             command,
-            run: nothing,
+            run: super::OwnRun::Succeeds(nothing),
         }
     }
 
@@ -530,6 +581,27 @@ mod tests {
             refused.contains("\"count\"") && refused.contains("\"tally\""),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn a_command_with_no_about_at_any_depth_is_refused_by_its_whole_path() {
+        let tally = |leaf: Command| {
+            let by_kind = Command::new("by-kind").about("Use it to count one kind");
+            [own(Command::new("tally")
+                .about("Use it to count units")
+                .subcommand(by_kind.subcommand(leaf)))]
+        };
+        let leaf = Command::new("open");
+        assert!(check_own_help(&tally(leaf.clone().about("Use it before a run"))).is_ok());
+        for undescribed in [leaf.clone(), leaf.about(" \n")] {
+            let refused = check_own_help(&tally(undescribed)).unwrap_err();
+            assert!(
+                refused.contains("\"tally by-kind open\"") && refused.contains("when to use"),
+                "{refused}"
+            );
+        }
+        let refused = check_own_help(&[own(Command::new("tally"))]).unwrap_err();
+        assert!(refused.contains("\"tally\""), "{refused}");
     }
 
     #[test]

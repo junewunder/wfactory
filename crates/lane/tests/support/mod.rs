@@ -221,6 +221,8 @@ pub fn claimed_at(harness: &Harness, unit: tracker::UnitId) -> Vec<Timestamp> {
     times_of(harness, unit, "claim")
 }
 
+pub type SessionOfUnit = Arc<dyn Fn(tracker::UnitId, &JobSpec) -> SessionPlan + Send + Sync>;
+
 pub struct Harness {
     pub dir: tempfile::TempDir,
     pub origin: PathBuf,
@@ -231,6 +233,7 @@ pub struct Harness {
     pub clock: Arc<VirtualClock>,
     pub worker: ClaudeCode,
     pub sessions: Arc<Mutex<VecDeque<SessionPlan>>>,
+    pub session_of_unit: Arc<Mutex<Option<SessionOfUnit>>>,
     pub reviews: Arc<Mutex<VecDeque<SessionPlan>>>,
     pub checks: Arc<Mutex<BTreeMap<String, CheckBehaviour>>>,
     pub check_answers: Arc<Mutex<Vec<lane::CheckRun>>>,
@@ -240,11 +243,15 @@ pub struct Harness {
 impl Harness {
     pub fn new() -> Harness {
         let dir = tempfile::tempdir().unwrap();
+        seeded::repositories_in(dir.path());
         let origin = dir.path().join(seeded::ORIGIN);
         let root = dir.path().join(seeded::FACTORY);
+        Harness::with_repositories(dir, origin, root)
+    }
+
+    pub fn with_repositories(dir: tempfile::TempDir, origin: PathBuf, root: PathBuf) -> Harness {
         let state_dir = dir.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
-        seeded::repositories_in(dir.path());
         let db = state_dir.join("state.db");
         let projects_dir = Some(dir.path().join(CLAUDE_PROJECTS));
         let harness = Harness {
@@ -260,6 +267,7 @@ impl Harness {
                 ..ClaudeCode::new("haiku")
             },
             sessions: Arc::new(Mutex::new(VecDeque::new())),
+            session_of_unit: Arc::default(),
             reviews: Arc::new(Mutex::new(VecDeque::new())),
             checks: Arc::new(Mutex::new(BTreeMap::new())),
             check_answers: Arc::new(Mutex::new(Vec::new())),
@@ -360,6 +368,13 @@ impl Harness {
         self.sessions.lock().unwrap().push_back(plan);
     }
 
+    pub fn sessions_know_their_unit(
+        &self,
+        plan: impl Fn(tracker::UnitId, &JobSpec) -> SessionPlan + Send + Sync + 'static,
+    ) {
+        *self.session_of_unit.lock().unwrap() = Some(Arc::new(plan));
+    }
+
     pub fn plan_review(&self, plan: SessionPlan) {
         self.reviews.lock().unwrap().push_back(plan);
     }
@@ -404,6 +419,7 @@ impl Harness {
 
     fn behave(&self) {
         let sessions = self.sessions.clone();
+        let session_of_unit = self.session_of_unit.clone();
         let reviews = self.reviews.clone();
         let checks = self.checks.clone();
         let answers = self.check_answers.clone();
@@ -423,7 +439,9 @@ impl Harness {
                 } else {
                     None
                 };
+                let of_unit = session_of_unit.lock().unwrap().clone();
                 let plan = planned_review
+                    .or_else(|| of_unit.map(|plan| plan(unit_of(spec), spec)))
                     .or_else(|| sessions.lock().unwrap().pop_front())
                     .unwrap_or_else(|| panic!("no session planned for {:?}", spec.name));
                 let os = os.upgrade().unwrap();
@@ -444,6 +462,10 @@ impl Harness {
             }
         });
     }
+}
+
+fn unit_of(spec: &JobSpec) -> tracker::UnitId {
+    tracker::UnitId(spec.env["WF_UNIT"].parse().unwrap())
 }
 
 fn is_review(db: &Path, spec: &JobSpec) -> bool {

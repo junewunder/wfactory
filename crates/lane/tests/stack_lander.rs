@@ -56,25 +56,25 @@ impl Stacks {
         support::git(&self.writer, &["rev-parse", "HEAD"])
     }
 
-    fn opens(&self, branch: &str, file: &str, content: &str) -> (u32, String) {
+    fn opens(&self, branch: &str, file: &str, content: &str) -> (u64, String) {
         let head = self.pushes(branch, "origin/main", file, content);
         self.gh.run(&[
             "pr", "create", "--base", "main", "--head", branch, "--title", file, "--body", "",
         ]);
-        (u32::try_from(self.gh.pull_requests()).unwrap(), head)
+        (u64::try_from(self.gh.pull_requests().len()).unwrap(), head)
     }
 
-    fn finishes(&self, file: &str) -> u32 {
+    fn finishes(&self, file: &str) -> u64 {
         self.finishes_with(file, "text")
     }
 
-    fn finishes_with(&self, file: &str, content: &str) -> u32 {
+    fn finishes_with(&self, file: &str, content: &str) -> u64 {
         let (number, head) = self.opens(&format!("wf/{file}"), file, content);
         self.gh.status(&head, GATE, "success");
         number
     }
 
-    fn finishes_eight(&self, bad: Option<u32>) {
+    fn finishes_eight(&self, bad: Option<u64>) {
         for number in 1..=8 {
             let file = if bad == Some(number) {
                 String::from(BAD)
@@ -87,7 +87,7 @@ impl Stacks {
 
     fn lander(&self) -> StackLander {
         StackLander::new(
-            self.gh.gh(),
+            self.gh.shared(),
             Repo::new(&self.harness.root),
             &self.harness.state_dir,
             GATE,
@@ -131,7 +131,7 @@ impl Stacks {
         support::remote_head(&self.harness)
     }
 
-    fn times_landed(&self, number: u32) -> usize {
+    fn times_landed(&self, number: u64) -> usize {
         support::git(
             &self.harness.origin,
             &["log", "--first-parent", "--format=%s", "main"],
@@ -141,7 +141,7 @@ impl Stacks {
         .count()
     }
 
-    fn assert_merged(&self, number: u32) {
+    fn assert_merged(&self, number: u64) {
         assert_eq!(self.gh.state_of(number), "MERGED", "pull request {number}");
         assert_eq!(self.times_landed(number), 1, "pull request {number}");
         support::git(
@@ -155,7 +155,7 @@ impl Stacks {
         );
     }
 
-    fn assert_left(&self, number: u32) {
+    fn assert_left(&self, number: u64) {
         assert_eq!(self.gh.state_of(number), "OPEN", "pull request {number}");
         assert_eq!(self.times_landed(number), 0, "pull request {number}");
     }
@@ -205,7 +205,7 @@ fn one_bad_pull_request_among_eight_goes_back_with_the_output_and_the_seven_land
         let mut lander = stacks.lander();
         let round = stacks.round_of(&mut lander);
         assert!(stacks.gates() <= 8, "{} gates", stacks.gates());
-        assert_eq!(round.sent_back, [u64::from(bad)]);
+        assert_eq!(round.sent_back, [bad]);
         for number in (1..=8).filter(|number| *number != bad) {
             stacks.assert_merged(number);
         }
@@ -271,6 +271,39 @@ fn a_branch_that_moves_while_the_gate_runs_is_not_pushed_until_a_gated_commit_ho
 }
 
 #[test]
+fn a_commit_taken_off_the_branch_while_the_gate_runs_is_not_put_back() {
+    let stacks = Stacks::new();
+    let kept = stacks.tip();
+    support::push_elsewhere(&stacks.harness.origin, "dropped.txt", "text");
+    let dropped = stacks.tip();
+    stacks.finishes("one.txt");
+    stacks.finishes("two.txt");
+    let mut lander = stacks.lander();
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            assert!(asked.tree.join("dropped.txt").exists());
+            support::git(
+                &stacks.harness.origin,
+                &["update-ref", "refs/heads/main", &kept, &dropped],
+            );
+            Ok::<_, lane::Error>(stacks.gate(asked))
+        })
+        .unwrap();
+    assert_eq!(stacks.tip(), kept, "{round:?}");
+    assert!(round.started_over && round.look_again_now(), "{round:?}");
+    assert!(round.landed.is_empty(), "{round:?}");
+    stacks.assert_left(1);
+    stacks.assert_left(2);
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed[0].pull_requests, [1, 2], "{round:?}");
+    stacks.assert_merged(1);
+    stacks.assert_merged(2);
+    assert_eq!(stacks.gated.borrow().last(), Some(&stacks.tip()));
+    let landed = support::git(&stacks.harness.origin, &["rev-list", "main"]);
+    assert!(landed.contains(&kept) && !landed.contains(&dropped));
+}
+
+#[test]
 fn a_pull_request_that_changes_while_the_gate_runs_is_not_landed_as_it_was() {
     for change in ["push", "draft"] {
         let stacks = Stacks::new();
@@ -321,7 +354,7 @@ fn only_a_finished_pull_request_of_the_factory_lands() {
     assert_eq!(stacks.tip(), before);
     let finished = stacks.finishes("finished.txt");
     let round = stacks.round();
-    assert_eq!(round.landed[0].pull_requests, [u64::from(finished)]);
+    assert_eq!(round.landed[0].pull_requests, [finished]);
     for number in 1..finished {
         stacks.assert_left(number);
     }
@@ -531,10 +564,7 @@ fn one_the_gate_gives_no_verdict_on_is_set_apart_and_the_rest_land() {
         };
         let mut lander = stacks.lander();
         let round = lander.round(&mut { gate }).unwrap();
-        assert_eq!(
-            round.without_a_verdict[&u64::from(heavy)],
-            "killed for memory"
-        );
+        assert_eq!(round.without_a_verdict[&heavy], "killed for memory");
         assert_eq!(round.no_verdict, None);
         for number in (1..=8).filter(|number| *number != heavy) {
             stacks.assert_merged(number);
@@ -665,7 +695,7 @@ fn a_pull_request_that_holds_a_dropped_commit_is_told_so_once_and_lands_when_let
     std::fs::write(stacks.gh.state.join("moved_back_from"), &dropped).unwrap();
     let before = stacks.tip();
     let mut lander = stacks.lander();
-    assert_eq!(stacks.round_of(&mut lander).sent_back, [u64::from(number)]);
+    assert_eq!(stacks.round_of(&mut lander).sent_back, [number]);
     assert!(stacks.round_of(&mut lander).did_nothing());
     assert!(stacks.round().did_nothing());
     assert_eq!((stacks.gates(), stacks.failures_posted()), (0, 1));

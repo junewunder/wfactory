@@ -527,6 +527,12 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderLink {
+    Reconnecting(String),
+    Working,
+}
+
 pub trait Worker {
     fn accepts_legacy_step(&self, command: Option<&[String]>, finished: bool) -> bool {
         finished && !command.is_some_and(crate::claude::legacy_claude_command)
@@ -554,6 +560,9 @@ pub trait Worker {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
     fn hear(&self, _line: &str, _open_calls: &mut BTreeSet<String>) {}
+    fn provider_link(&self, _line: &str) -> Option<ProviderLink> {
+        None
+    }
     fn rate_limits(&self, _line: &str) -> RateLimits {
         RateLimits::default()
     }
@@ -687,6 +696,17 @@ pub const WF_EFFECT: &str = "WF_EFFECT";
 pub const WF_PROMPT_FILE: &str = "WF_PROMPT_FILE";
 pub const WF_SUBMIT: &str = "WF_SUBMIT";
 pub const PROMPTS_DIR: &str = "prompts";
+
+pub fn sent_prompt_path(
+    state_dir: &Path,
+    unit: tracker::UnitId,
+    attempt: u32,
+    seq: u32,
+) -> PathBuf {
+    state_dir
+        .join(PROMPTS_DIR)
+        .join(format!("{}.txt", crate::step_tag(unit, attempt, seq)))
+}
 
 impl Ask {
     fn same_but_for_its_words(&self, other: &Ask) -> bool {
@@ -985,6 +1005,7 @@ impl<'a> Cx<'a> {
         let mut transcript = worker.read(&waited.job.spec.output);
         transcript.worker = ask.choice.name.clone();
         transcript.provider = worker.provider().to_owned();
+        transcript.outage_ended = transcript.outage_ended.or(waited.unreachable.clone());
         let session = pinned.unwrap_or_else(|| {
             if let Some(earlier) = ask.continues
                 && worker.provider() == "claude"
@@ -1206,7 +1227,7 @@ impl<'a> Cx<'a> {
             path: dir.clone(),
             source,
         })?;
-        let path = dir.join(format!("{}.txt", self.tag(seq)));
+        let path = sent_prompt_path(self.state_dir, self.unit.id, self.attempt, seq);
         std::fs::write(&path, prompt).map_err(|source| Error::Io {
             what: "write",
             path: path.clone(),

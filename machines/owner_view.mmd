@@ -1,0 +1,9 @@
+stateDiagram-v2
+    [*] --> not_seen
+    not_seen --> seen: see
+    not_seen --> corrected: correct
+    seen --> corrected: correct
+    seen --> not_seen: change
+    corrected --> seen: see
+    corrected --> corrected: correct
+    corrected --> not_seen: change

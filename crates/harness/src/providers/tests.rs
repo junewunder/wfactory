@@ -3,6 +3,7 @@
 mod arms;
 #[path = "../../../lane/tests/support/mod.rs"]
 pub(crate) mod support;
+mod told;
 mod words;
 
 use std::cell::{Cell, RefCell};
@@ -355,6 +356,7 @@ fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_re
     let [first, second, third] = &heads[..] else {
         panic!("three rounds each run the gate once: {heads:?}");
     };
+    let told = crate::tell_owner::below("wrote hello, world!", None);
     let heading = crate::observed::HEADING;
     let from = crate::observed::FROM;
     let gate = format!("**The gate, `{GATE}`,** on");
@@ -362,7 +364,7 @@ fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_re
         factory.body().trim_end(),
         crate::intake::marked(
             &format!(
-                "wrote hello, world!\n\n{heading}\n\n`{GATE}` passed on `{third}`.\n\n{from}\n\n\
+                "{told}\n\n{heading}\n\n`{GATE}` passed on `{third}`.\n\n{from}\n\n\
              ### Round 1\n\n{gate} `{first}`: failed\n\n```text\nexit 1\nError: too quiet\n```\n\n\
              ### Round 2\n\n{gate} `{second}`: passed\n\n\
              **The review** on `{second}`: failed\n\n```text\nsay it louder\n```\n\n\
@@ -538,8 +540,8 @@ fn with_no_codex_model_claude_does_every_step_and_no_plan_is_read() {
         .harness
         .sql()
         .query_row(
-            "SELECT count(*) FROM effect WHERE kind = 'observe'",
-            [],
+            "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') != ?1",
+            [crate::tell_owner::OBSERVED],
             |row| row.get(0),
         )
         .unwrap();

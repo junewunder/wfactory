@@ -1,15 +1,20 @@
+mod active;
 mod arm;
 mod experiment;
+mod flaky_tests;
 mod goal_commands;
 mod intake;
 mod lists;
 mod lock;
 mod observed;
 mod offered;
+mod overlap;
 mod passing_faults;
+mod propose;
 mod providers;
 mod red_base;
 mod red_tip;
+mod tell_owner;
 mod test_target;
 mod trial;
 mod worker;
@@ -26,10 +31,12 @@ use wf::{
 use crate::arm::{Arm, Session, Task};
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
+    readiness,
 };
 use crate::observed::Observed;
 use crate::providers::{Attempt, CodexShare};
 use crate::red_base::RedBase;
+use crate::tell_owner::Told;
 use crate::trial::Trial;
 
 const READY: &str = "wf-ready";
@@ -40,6 +47,7 @@ const ASSIGNMENT: &str = "assignment.json";
 const GATE_STATUS: &str = "wfactory/xtask";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
+const PROOF_NO_VERDICT: u8 = 75;
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
 const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with cargo xtask machines and commit the Machine and diagram on their own before the implementation. To run one test file, call start_job with test and a target such as -p lane --test check_runs. For a build or Clippy of the workspace, call it with build or clippy. Pass the returned id to job. Let wf wait for room. A target with no job, such as one test by name with cargo test -p PACKAGE NAME, may run in the shell. Format Rust changes with cargo fmt --all before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Never run it or the whole test suite in the shell, where wf cannot make it wait for room. Leave pushes, issue and PR updates and merging to wf.";
 
@@ -103,21 +111,31 @@ fn usual_factory() -> Factory {
 }
 
 fn parts(mut factory: Factory) -> Factory {
-    factory = focused_jobs(factory);
+    factory = offered_to_sessions(factory);
+    factory = active::register(factory);
     factory = cases::register(factory);
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
     factory = mining::register(factory, &owner_job_names());
     factory = experiment::register(factory);
     factory = cost::register(factory);
+    factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
+    factory = flaky_tests::register(factory);
+    factory = overlap::register(factory);
+    factory = propose::register(factory);
     factory
 }
 
-fn focused_jobs(factory: Factory) -> Factory {
+fn prove(matches: &wf::clap::ArgMatches, _: &mut wf::Hand<'_>) -> wf::anyhow::Result<ExitCode> {
+    proof::run(matches).map(ExitCode::from)
+}
+
+fn offered_to_sessions(factory: Factory) -> Factory {
     cargo_jobs()
         .into_iter()
         .fold(factory, Factory::owner_job)
         .job_target(test_target::job_target())
+        .tool(tell_owner::tool())
 }
 
 fn owner_job_names() -> Vec<String> {
@@ -131,6 +149,10 @@ fn cargo_jobs() -> Vec<Run> {
         (test_target::TEST_JOB, "test"),
         ("build", "build --workspace --all-targets"),
         ("clippy", "clippy --workspace --all-targets -- -D warnings"),
+        (
+            "land_fifty",
+            "test -p lane --test script_landing -- --ignored",
+        ),
     ]
     .into_iter()
     .map(|(name, args)| Run {
@@ -166,7 +188,7 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
     )
     .map_err(|error| error.to_string())
     .and_then(|answer| {
-        Assignment {
+        let gathered = Assignment {
             red_base: red_base.clone(),
             ..Assignment::from_raw(
                 &answer,
@@ -182,8 +204,9 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
                     .map_err(|error| error.to_string())
                 },
             )?
-        }
-        .to_json()
+        };
+        readiness::log(&gathered);
+        gathered.to_json()
     })
     .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
 }
@@ -265,14 +288,14 @@ fn review(at: &IssueRef, issue: &Gathered) -> ReviewAsk {
     }
 }
 
-struct Told {
+struct Reported {
     unit: UnitId,
     title: String,
     report: String,
 }
 
 fn pull_request(
-    told: Told,
+    reported: Reported,
     observed: &Observed,
     repo: &str,
     red_base: &RedBase,
@@ -284,8 +307,8 @@ fn pull_request(
         RedBase::Compare(_) => NO_NEW_FAILURES,
     };
     Ok(PullRequest {
-        title: told.title,
-        body: marked(&observed.below(&told.report), told.unit),
+        title: reported.title,
+        body: marked(&observed.below(&reported.report), reported.unit),
         merges: Merges::StackLander,
         method: MergeMethod::Merge,
         fix,
@@ -402,6 +425,7 @@ struct Passed {
     candidate: Candidate,
     checked: Checked,
     report: String,
+    told: Option<Told>,
     observed: Observed,
     reviewer: ReviewAsk,
     attempt: Attempt,
@@ -437,6 +461,7 @@ fn maintain_with(
         candidate,
         checked,
         report,
+        told,
         observed,
         reviewer,
         attempt,
@@ -454,10 +479,10 @@ fn maintain_with(
         previous: None,
     });
     let pr = pull_request(
-        Told {
+        Reported {
             unit: cx.unit(),
             title: unit.title.clone(),
-            report: attempt.body(report),
+            report: attempt.body(tell_owner::below(&report, told.as_ref())),
         },
         &observed,
         &at.repo,
@@ -521,6 +546,9 @@ fn rounds(
             Ok(work) => work,
             Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
         };
+        let told = cx.observe(workspace, tell_owner::OBSERVED, |tree| {
+            tell_owner::told(&tree.path)
+        })?;
         let verdict = cx.check(workspace, &candidate, &[Check::Run(gate(&red_base))])?;
         observed.begin_round();
         observed.gate(candidate.commit(), &verdict);
@@ -556,6 +584,7 @@ fn rounds(
             candidate,
             checked,
             report,
+            told,
             observed,
             reviewer,
             attempt,
@@ -762,7 +791,7 @@ mod tests {
         let observed = Observed::begin(&check(), Path::new("/made/up/tree"));
         let opened = |red_base: &RedBase| {
             pull_request(
-                Told {
+                Reported {
                     unit: UnitId(68),
                     title: "change".into(),
                     report: "report".into(),
@@ -808,6 +837,10 @@ mod tests {
             issue: &at.key(),
             feedback: "",
         });
+        assert!(
+            !initial.prompt.contains(tell_owner::TOOL),
+            "Leave the tool out of the prompt: offering it is enough until a trial shows sessions ignore it"
+        );
         assert_eq!(initial.read_first, std::slice::from_ref(&issue));
         assert_eq!(reviewer.read_first, initial.read_first);
         assert_eq!(pr.fix.read_first, initial.read_first);

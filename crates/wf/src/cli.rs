@@ -18,6 +18,14 @@ fn version() -> String {
     )
 }
 
+pub fn revision_in(version_line: &str) -> Option<&str> {
+    let (before, _) = version_line.split_once(" (store schema ")?;
+    let revision = before.split_whitespace().next_back()?;
+    let full_id =
+        matches!(revision.len(), 40 | 64) && revision.bytes().all(|byte| byte.is_ascii_hexdigit());
+    full_id.then_some(revision)
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "wf",
@@ -106,8 +114,13 @@ pub enum FactoryCommand {
         about = "Change only the number of lanes in a running factory. Removed lanes finish their work. Supply the run id and current count from status"
     )]
     Resize {
+        #[arg(help = "The id of the open run, as status shows it")]
         run: i64,
+        #[arg(
+            help = "How many lanes the run has now, as status shows it: refused if that has changed"
+        )]
         from: u32,
+        #[arg(help = "How many lanes it is to have, at least 1")]
         to: u32,
         #[arg(long, default_value = "", help = "Why the number of lanes changes")]
         note: String,
@@ -119,7 +132,7 @@ pub enum FactoryCommand {
     Down(DownArgs),
     #[command(
         about = "Show how the factory is doing: what waits on the owner, whether the branch is broken, what runs, what waits and on what, and what landed",
-        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck, the cause and how many times in a row it stuck for it, every requeue and note since the first of those, and every unit waiting on it up to the top, those stuck for one machine-wide cause under their incident; free disk space at the state directory, listed under \"waits on the owner\" when less than the smaller of 10% and 20 GiB is free; standing faults with a stable key, when each began and why; the commit since which the branch is broken and the checks that fail there; the open run, who attends it as overseer and until when they wait for news, or since when nobody does; each lane with the unit and step it is on and since when, the lander and the owner's sessions; how much work is takeable under the labels the run takes for how many running lanes that still claim, and when it runs out at the rate lanes claimed over the last six hours of the run, unless a lane takes from a tracker of its own; queued units waiting on a need, units whose session waits and on what, each lane waiting for disk space, memory or a slot to start a job and since when, and each lane paused for its provider's usage or outage, why and until when, with the unit it holds or that it claims nothing, grouped by provider when the factory uses more than one, with a provider no lane waits for shown as free; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWhile GitHub refuses gh calls for its rate limit, a line near the top says since when, GitHub's words and until when no gh call is made. Every factory on the machine shares that wait in one file, ~/.local/state/wf/github.json (WF_GITHUB_FILE sets another): the first refusal waits a minute, each refusal that follows doubles the wait up to 8 minutes, and a spent hourly limit is waited out to its reset. A lane that takes GitHub issues, and a probe of a pull request, skip their calls until then; a call a unit's program makes waits where it is, up to 15 minutes, and an attempt that still ended on the rate limit does not count.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, github while GitHub refuses, needs_the_owner, disk, faults, broken_branch, run, attended (null if no overseer has attended the open run; else by, attended_at, waiting_until and unattended_since), lanes, lander, owner_sessions, waits, landed and counts."
+        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck, the cause and how many times in a row it stuck for it, every requeue and note since the first of those, and every unit waiting on it up to the top, those stuck for one machine-wide cause under their incident; free disk space at the state directory, listed under \"waits on the owner\" when less than the smaller of 10% and 20 GiB is free; how much disk the factory keeps, as status --disk last measured it; standing faults with a stable key, when each began and why; the commit since which the branch is broken and the checks that fail there; the open run, who attends it as overseer and until when they wait for news, or since when nobody does; each lane with the unit and step it is on and since when, the lander and the owner's sessions; how much work is takeable under the labels the run takes for how many running lanes that still claim, and when it runs out at the rate lanes claimed over the last six hours of the run, unless a lane takes from a tracker of its own; queued units waiting on a need, units whose session waits and on what, each lane waiting for disk space, memory or a slot to start a job and since when, and each lane paused for its provider's usage or outage, why and until when, with the unit it holds or that it claims nothing, grouped by provider when the factory uses more than one, with a provider no lane waits for shown as free; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nOnly --disk looks at the files the factory keeps. Without it, status shows the last reading and how old it is, or that there is none, and names the work trees made since. A reading covers the units' work trees, the trees kept between units, cache entries, those not finished yet, and job output, each with its largest. It counts the space given to each file, ignored files included. A file with several hard links counts once, where it is met first in that order, and no symbolic link is followed. Files that share blocks as copy-on-write clones each count in full, so removing them can free less. What could not be read is counted apart, and its size is then given as \"at least\".\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWhile GitHub refuses gh calls for its rate limit, a line near the top says since when, GitHub's words and until when no gh call is made. Every factory on the machine shares that wait in one file, ~/.local/state/wf/github.json (WF_GITHUB_FILE sets another): the first refusal waits a minute, each refusal that follows doubles the wait up to 8 minutes, and a spent hourly limit is waited out to its reset. A lane that takes GitHub issues, and a probe of a pull request, skip their calls until then; a call a unit's program makes waits where it is, up to 15 minutes, and an attempt that still ended on the rate limit does not count.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, github while GitHub refuses, needs_the_owner, disk, disk_usage (reading is measured, not_measured or unknown; when measured, measured_at, age_seconds, not_measured with the work trees made since, and total, work_trees, other_trees, cache_entries, unfinished_cache_entries and job_output, each with bytes, unread and unread_because), faults, broken_branch, run, attended (null if no overseer has attended the open run; else by, attended_at, waiting_until and unattended_since), lanes, lander, owner_sessions, waits, landed and counts."
     )]
     Status(StatusArgs),
     #[command(
@@ -132,12 +145,12 @@ pub enum FactoryCommand {
     },
     #[command(
         about = "Show what happened since a cursor, in two tiers, and with --wait block until something wakes whoever reads it",
-        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck (units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read), a unit stuck again for the cause it had before its latest requeue (in place of a unit stuck; in an incident, its unit is marked instead), the branch broken, a lane left down, the run ended (with each unit it left waiting and on what, and how many it left ready to land, stuck and queued), and every unit left waiting on the owner. Summary: units landed (by the lander or through their pull request), finished, refused or handed back, the branch mended, a session the usage limit ended, a session that has waited 30 minutes, and lanes paused for their provider's usage or outage (lanes that paused since the last read until the same time for the same reason share one item), and a requeue that worked (told once, at the unit's first hand-off, finish or landing after it, unless it got stuck first). A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news unless the state moved; a lane left down, the run's end and a pause are told once they are 5 seconds old.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane, commit, lanes, until, cause and requeued (the requeue's actor, at and note) where they apply. In place of unit and title, an incident's item has incident (its id, the same at every read), cause, units (each with unit, title and why, and stuck_again, the requeue it is stuck again after, if it is) and held_before (how many other units it held before). A wait ended because another overseer attends has superseded_by, their name, no items, and the cursor it was given."
+        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck (units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read), a unit stuck again for the cause it had before its latest requeue (in place of a unit stuck; in an incident, its unit is marked instead), the branch broken, a lane left down, the run ended (with each unit it left waiting and on what, and how many it left ready to land, stuck and queued), and every unit left waiting on the owner. Summary: units landed (by the lander or through their pull request), finished, refused or handed back, the branch mended, a session the usage limit ended, a session that has waited 30 minutes, lanes paused for their provider's usage or outage (lanes that paused since the last read until the same time for the same reason share one item), a requeue that worked (told once, at the unit's first hand-off, finish or landing after it, unless it got stuck first), and a test that passed only when run again alone in a passing gate (from a factory that keeps them, each test at most once a day). A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news unless the state moved; a lane left down, the run's end, a pause and a flaky test are told once they are 5 seconds old.\n\nWith --upto, the state is read as it stood at that time: a question answered or withdrawn since counts as open, and a branch mended since as broken. A question or a break that began and ended between two readings is told by neither. What cannot be read as of then is listed last, or in the not_as_of field with --json, each with what: lane_left_down (with run, lane, at and why), a lane left down at that time and brought back since, probe_check (with unit, probe, arg and checked_at), whether a probe that a session told as waiting 30 minutes waits on had been checked by then, and what it said, since a probe keeps only its latest check and that came later, at checked_at, units_waiting, what each unit needs, read from the needs there are now, so how many units wait on a blocker may have differed, and draft_close (with units, those queued then after an earlier claim), whether a draft pull request that failed to close kept a unit from being claimed. A need or a failed close that came or went since can also add or hide the news that every unit left waits on the owner.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane, commit, lanes, until, cause, test, job and requeued (the requeue's actor, at and note) where they apply. In place of unit and title, an incident's item has incident (its id, the same at every read), cause, units (each with unit, title and why, and stuck_again, the requeue it is stuck again after, if it is) and held_before (how many other units it held before). A wait ended because another overseer attends has superseded_by, their name, no items, and the cursor it was given."
     )]
     News(NewsArgs),
     #[command(
         about = "Show each provider's last reported usage and when its pause ends",
-        after_help = "Factories on this machine share one reading per provider. Claude uses ~/.local/state/wf/usage.json (WF_USAGE_FILE sets another). Codex appends .codex to that path. Usage stays unknown until reported. A factory using one plan pauses before claiming or landing when less of its 5-hour window is left than pause_below (8% unless set). While it pauses, a lane still works a unit whose wait is over, up to its next session. A mixed factory waits before launching a worker on the affected plan. A new reading can end the wait before the reset. The week is shown, never acted on, unless the plan refuses sessions for it. A session the usage limit ended does not count as an attempt: its work is kept on the unit's branch and the unit goes back to the queue. When no reading says when the limit resets, lanes wait 30 minutes. A session its provider could not serve, when the worker's final error says the provider is overloaded or cannot be reached, does not count either: lanes on that provider wait a minute, twice as long after each further one in a row up to 30 minutes, until a session is served."
+        after_help = "Factories on this machine share one reading per provider. Claude uses ~/.local/state/wf/usage.json (WF_USAGE_FILE sets another). Codex appends .codex to that path. Usage stays unknown until reported. A factory using one plan pauses before claiming or landing when less of its 5-hour window is left than pause_below (8% unless set). While it pauses, a lane still works a unit whose wait is over, up to its next session. A mixed factory waits before launching a worker on the affected plan. A new reading can end the wait before the reset. The week is shown, never acted on, unless the plan refuses sessions for it. A session the usage limit ended does not count as an attempt: its work is kept on the unit's branch and the unit goes back to the queue. When no reading says when the limit resets, lanes wait 30 minutes. A session its provider could not serve does not count either. That is one whose worker's final error says the provider is overloaded or cannot be reached, or a Codex session that did nothing but report reconnecting for 5 minutes, which wf then ends. Lanes on that provider wait a minute, twice as long after each further one in a row up to 30 minutes, until a session is served."
     )]
     Usage,
     #[command(hide = true)]
@@ -221,6 +234,11 @@ pub struct UpArgs {
 pub struct StatusArgs {
     #[arg(long, value_parser = crate::status::parse_since, help = "Show what landed since this time: a date and time such as 2026-12-10T07:30, or a length such as 8h for that long ago; the open run's start, or the last run's, unless given")]
     pub since: Option<crate::status::Since>,
+    #[arg(
+        long,
+        help = "Measure now how much disk the factory keeps, and keep the reading for later calls of status to show with its age; this looks at every file it keeps, so it takes longer the more there are"
+    )]
+    pub disk: bool,
 }
 
 #[derive(Debug, Args)]
@@ -229,6 +247,8 @@ pub struct NewsArgs {
     pub after: Option<tracker::Cursor>,
     #[arg(long, value_parser = crate::status::parse_wait, help = "Block up to this long, such as 30m, until something in the wake tier happens; return at once if something already has")]
     pub wait: Option<SignedDuration>,
+    #[arg(long, value_name = "TIME", value_parser = crate::status::parse_upto, conflicts_with = "wait", help = "Show the news a reader would have been given at this time: a date and time such as 2026-12-10T07:30, or a length such as 8h for that long ago; without --after, since the start of the run open then")]
+    pub upto: Option<crate::status::Since>,
     #[arg(long, value_name = "NAME", requires = "wait", value_parser = parse_overseer, help = "Wait as the run's overseer, the name given to `attend`, so status says until when you wait; returns at once, with superseded_by and no items, when another name attends")]
     pub attended_by: Option<String>,
 }
@@ -502,7 +522,7 @@ pub enum Command {
     Report(ReportCommand),
     #[command(
         about = "List the latest verdict of each check at a commit",
-        after_help = "Reads the check_run view of state.db: every check a gate, a landing or a measurement ran. For each check it shows the newest pass or fail at the commit, or else at its newest ancestor that has one, and says which commit that was. A verdict of the command the check last ran also counts at every commit with the same files, and the commit it ran on is named; a check with `reads` counts only at the commits it judged. A check that gave no verdict is skipped. Run it inside the factory's git checkout."
+        after_help = "Reads the check_run view of state.db: every check a gate, a landing or a measurement ran. For each check it shows the newest pass or fail at the commit, or else at its newest ancestor that has one, and says which commit that was. A verdict of the command the check last ran also counts at every commit with the same files, and the commit it ran on is named; a check with `reads` counts only at the commits it judged. A run that gave no verdict, such as one that could not start, never stands in for a pass or a fail: when one ran on a newer commit than the verdict shown, or later on the same commit, the line says so and --json gives it as `no_verdict_since`. A check with only such runs is listed as no verdict, with a null `verdict` in --json and the newest such run in its other fields. Run it inside the factory's git checkout."
     )]
     Checks {
         #[arg(
@@ -976,26 +996,38 @@ impl QuestionCommand {
 pub enum ReportCommand {
     #[command(
         about = "Per kind of unit: tool calls per session, calls by tool, calls before the first edit, and recurring checks, jobs, commands, inline scripts and files",
-        after_help = "Reads the session.tool and review.tool events in log.db and each unit's kind from state.db. A session counts once it logged a tool call. A review step's reviewer counts as a session of its own, listed apart as the reviews of its unit's kind, with no line on edits, since a reviewer only reads. A T3 Code thread that took a unit has its calls copied from T3 Code's store when it submits, so it counts as a lane's session does. The session's own submit, the command its prompt told it to end with or a call to the submit tool (mcp__wf__submit), counts in the totals by tool but not as a recurring command or a call before the first edit. An edit is a call to Edit, Write, MultiEdit or NotebookEdit, or a Bash call that writes a file in the work tree: a redirect with > or >> to a path other than /dev/null, tee, sed -i, perl -i, cp, mv or rm into it, git apply, patch, or an inline script that opens a file for writing (best effort). A command's shape is its program, its first plain word and its flags, with paths, numbers, quoted strings and other arguments as placeholders; commands joined by && or ; are counted apart, a pipeline as one. An inline script is code given to python, node, ruby, perl or php with -c or -e, or on stdin from a heredoc; it is grouped by its code with whitespace, comments and literals left out. Reads are the Read tool and cat, head, tail and sed -n on a file, relative to the session's work tree. Check and job requests count run_check and start_job calls by name, including calls to keep waiting or restart. They count requests, even if refused. A list shows only what was called more than once, most sessions first, then most calls: one session looping can call a thing many times, many sessions calling it is what a tool would save."
+        after_help = "Reads the session.tool and review.tool events in log.db and each unit's kind from state.db. A session counts once it logged a tool call. A review step's reviewer counts as a session of its own, listed apart as the reviews of its unit's kind, with no line on edits, since a reviewer only reads. A T3 Code thread that took a unit has its calls copied from T3 Code's store when it submits, so it counts as a lane's session does. The session's own submit, the command its prompt told it to end with or a call to the submit tool (mcp__wf__submit), counts in the totals by tool but not as a recurring command or a call before the first edit. An edit is a call to Edit, Write, MultiEdit or NotebookEdit, or a Bash call that writes a file in the work tree: a redirect with > or >> to a path other than /dev/null, tee, sed -i, perl -i, cp, mv or rm into it, git apply, patch, or an inline script that opens a file for writing (best effort). A command's shape is its program, its first plain word and its flags, with paths, numbers, quoted strings and other arguments as placeholders; commands joined by && or ; are counted apart, a pipeline as one. An inline script is code given to python, node, ruby, perl or php with -c or -e, or on stdin from a heredoc; it is grouped by its code with whitespace, comments and literals left out. Reads are the Read tool and cat, head, tail and sed -n on a file, relative to the session's work tree. Check and job requests count run_check and start_job calls by name, including calls to keep waiting or restart. They count requests, even if refused. A list shows only what was called more than once, most sessions first, then most calls: one session looping can call a thing many times, many sessions calling it is what a tool would save.\n\nWith --transcripts the same report comes from Claude Code's transcript files, and log.db and state.db are not read. Each file is one session, in no unit, so two files never count as one session. They are listed under the kind transcript. A subagent's file, one whose every tool call is on a line marked isSidechain, is a session of its own and is listed apart under the kind subagent. Reads are relative to the directory on the call's own line (cwd), which can change within a session. A line that is not JSON, such as the last one of a session still running, is skipped, and a file with no tool call is not counted."
     )]
-    Tools {
-        #[arg(long, help = "Only units of this kind, such as unit or review")]
-        kind: Option<String>,
-        #[arg(long, value_parser = parse_report_window, help = "Only tool calls logged this recently, such as 2h or 7d (each day is 24 hours)")]
-        since: Option<SignedDuration>,
-        #[arg(
-            long,
-            default_value_t = 10,
-            help = "Show at most this many entries in each list of recurring requests, commands, inline scripts and reads per kind"
-        )]
-        top: usize,
-    },
+    Tools(ToolsAsked),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ToolsAsked {
+    #[arg(
+        long,
+        help = "Only units of this kind, such as unit or review; with --transcripts, transcript or subagent"
+    )]
+    pub kind: Option<String>,
+    #[arg(long, value_parser = parse_report_window, help = "Only tool calls made this recently, such as 2h or 7d (each day is 24 hours); with --transcripts, by the timestamp on the call's line, and a call without one is left out")]
+    pub since: Option<SignedDuration>,
+    #[arg(
+        long,
+        default_value_t = 10,
+        help = "Show at most this many entries in each list of recurring requests, commands, inline scripts and reads per kind"
+    )]
+    pub top: usize,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Read Claude Code's .jsonl transcripts in this folder and every folder below it in place of the log, such as one project's folder under ~/.claude/projects; needs no factory and leaves no state directory behind"
+    )]
+    pub transcripts: Option<PathBuf>,
 }
 
 impl ReportCommand {
     pub fn name(&self) -> &'static str {
         match self {
-            ReportCommand::Tools { .. } => "report tools",
+            ReportCommand::Tools(_) => "report tools",
         }
     }
 }
@@ -1076,7 +1108,7 @@ pub enum JobCommand {
     Sweep,
     #[command(
         about = "Show why a job waits: free disk space at the state directory, available memory, the reserve, what each running job on this machine declared, uses, has peaked at, is counted on and holds back, and why, whichever factory started it, the one margin, what is left to admit into, the cores and their load, this store's commands waiting for room, and who holds each slot",
-        after_help = "The reserve and the slots' capacities come from ~/.config/wf/machine.toml when it sets them, such as memory_reserve = \"4G\" and a [slots] table with heavy = 2; a slot with no capacity admits every job. A running job holds back its declared need until it has shown its size: while it cannot be read, for its first two minutes when its command has no earlier run, and for its whole run when an older wf started it. After that it is counted at its peak, or its command's earlier peak if higher, above or below what it declared, and holds back that less what it uses. Beside them the room keeps one margin for any of them outgrowing what it has shown: half the most any has shown, at least 512M. A command wf is waiting to admit, for a lane, a session's tool or job start --wait, is listed from its first refusal until it starts or its caller leaves; two waits for one command are two rows. A refusal whose caller did not wait is listed apart for five minutes, by command, directory and tag, until that command starts. wf stops starting jobs when free space at the state directory falls below the smaller of 5% and 10 GiB. The cores and their load are shown, never counted."
+        after_help = "The reserve and the slots' capacities come from ~/.config/wf/machine.toml when it sets them, such as memory_reserve = \"4G\" and a [slots] table with heavy = 2; a slot with no capacity admits every job. A running job holds back its declared need until it has shown its size: while it cannot be read, for its first two minutes when its command has no earlier run, and for its whole run when an older wf started it. After that it is counted at its peak, or its command's earlier peak if higher, above or below what it declared, and holds back that less what it uses. Of the jobs past their first two minutes that are counted at their own peak, only the two furthest below it hold that back, as jobs do not return to their peaks together. Beside them the room keeps one margin for any of them outgrowing what it has shown: half the most any has shown, at least 512M. A command wf is waiting to admit, for a lane, a session's tool or job start --wait, is listed from its first refusal until it starts or its caller leaves; two waits for one command are two rows. A refusal whose caller did not wait is listed apart for five minutes, by command, directory and tag, until that command starts. wf stops starting jobs when free space at the state directory falls below the smaller of 5% and 10 GiB. The cores and their load are shown, never counted."
     )]
     Room,
 }
@@ -1309,6 +1341,29 @@ mod tests {
     }
 
     #[test]
+    fn news_reads_up_to_a_time_or_waits_but_not_both() {
+        use clap::Parser;
+
+        use super::{FactoryCli, FactoryCommand};
+        let cli = FactoryCli::try_parse_from(["toy", "news", "--upto", "8h"]).unwrap();
+        assert!(
+            matches!(
+                cli.command,
+                FactoryCommand::News(super::NewsArgs { upto: Some(_), .. })
+            ),
+            "{cli:?}"
+        );
+        let refused = FactoryCli::try_parse_from(["toy", "news", "--upto", "8h", "--wait", "30m"])
+            .unwrap_err();
+        assert_eq!(refused.kind(), clap::error::ErrorKind::ArgumentConflict);
+        let unread = FactoryCli::try_parse_from(["toy", "news", "--upto", "soon"]).unwrap_err();
+        assert!(
+            unread.to_string().contains("not a time to read news up to"),
+            "{unread}"
+        );
+    }
+
+    #[test]
     fn an_env_pair_needs_a_name() {
         assert_eq!(
             super::parse_env("K=a=b"),
@@ -1408,6 +1463,80 @@ mod tests {
             );
             commands.extend(command.get_subcommands().cloned());
         }
+    }
+
+    fn without_help(command: &clap::Command, path: &str) -> Vec<String> {
+        let blank = |text: Option<&clap::builder::StyledStr>| {
+            text.is_none_or(|text| text.to_string().trim().is_empty())
+        };
+        let arguments = command
+            .get_arguments()
+            .filter(|argument| !argument.is_hide_set() && blank(argument.get_help()))
+            .map(|argument| format!("{path}: the argument {} has no help", argument.get_id()));
+        let subcommands = command
+            .get_subcommands()
+            .filter(|sub| !sub.is_hide_set())
+            .flat_map(|sub| {
+                let path = format!("{path} {}", sub.get_name());
+                let mut found = without_help(sub, &path);
+                if blank(sub.get_about()) {
+                    found.push(format!("{path} has no about"));
+                }
+                found
+            });
+        arguments.chain(subcommands).collect()
+    }
+
+    #[test]
+    fn every_visible_command_has_an_about_and_every_visible_argument_a_help() {
+        use clap::CommandFactory;
+
+        for (name, command) in [
+            ("wf", super::Cli::command()),
+            ("<factory>", super::FactoryCli::command()),
+        ] {
+            let found = without_help(&command, name);
+            assert!(
+                found.is_empty(),
+                "Say in about when to use each command, and in help what each argument takes:\n{}",
+                found.join("\n")
+            );
+        }
+    }
+
+    #[test]
+    fn the_help_walk_names_what_is_visible_at_any_depth_and_skips_what_is_hidden() {
+        use clap::{Arg, Command};
+
+        let fixture = |argument: Arg| {
+            Command::new("f")
+                .subcommand(Command::new("keep").hide(true).arg(Arg::new("unseen")))
+                .subcommand(
+                    Command::new("tally")
+                        .about("Use it to count units")
+                        .subcommand(
+                            Command::new("list")
+                                .about("Use it to list the counts")
+                                .arg(Arg::new("effect").hide(true))
+                                .arg(argument),
+                        ),
+                )
+        };
+        let kind = Arg::new("kind").long("kind");
+        assert!(without_help(&fixture(kind.clone().help("Only this kind")), "f").is_empty());
+        assert_eq!(
+            without_help(&fixture(kind), "f"),
+            ["f tally list: the argument kind has no help"]
+        );
+        let undescribed = Command::new("f").subcommand(
+            Command::new("tally")
+                .about("Use it to count units")
+                .subcommand(Command::new("list")),
+        );
+        assert_eq!(
+            without_help(&undescribed, "f"),
+            ["f tally list has no about"]
+        );
     }
 
     #[test]

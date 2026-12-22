@@ -150,6 +150,15 @@ fn a_stopped_job_ends_stopped_and_leaves_no_service() {
     assert_eq!(code, Some(1), "{waited}");
     assert_eq!(waited["job"]["state"], "stopped");
     assert_eq!(waited["job"]["ending"]["how"], "stopped");
+    let again = factory.run(&["job", "stop", &id]);
+    assert_eq!(again.status.code(), Some(1), "{again:?}");
+    let said = String::from_utf8(again.stderr).unwrap();
+    assert!(
+        said.contains(&format!(
+            "job {id} cannot be stopped: it already ended, stopped"
+        )),
+        "{said}"
+    );
     let swept = factory.run(&["--json", "job", "sweep"]);
     assert_eq!(json(&swept), Value::Array(Vec::new()));
     assert_eq!(services_left(&prefix_of(&name)), "");

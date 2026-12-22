@@ -5,6 +5,7 @@ mod cache_view;
 mod checks;
 mod cli;
 mod commands;
+mod disk_usage;
 mod factory;
 mod hand;
 mod install;
@@ -14,8 +15,11 @@ mod logging;
 mod mcp;
 mod output;
 mod owner_take;
+#[cfg(test)]
+mod page_names;
 pub mod report;
 mod room;
+mod run_copy;
 mod run_image;
 mod schedule;
 mod stack_lander;
@@ -29,7 +33,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use crate::cli::{Cli, Global};
+use crate::cli::{Cli, Command, Global, ReportCommand};
 use crate::output::Output;
 
 pub use crate::checks::ChecksAt;
@@ -39,7 +43,8 @@ pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::logging::log_path;
 pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope};
-pub use crate::schedule::{CommandFn, EveryFn, PROBES_FUNCTION};
+pub use crate::run_copy::{Holds, RunCopy};
+pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, PROBES_FUNCTION};
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
 pub use anyhow;
 pub use cache::{
@@ -60,16 +65,16 @@ pub use lane::{
     SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv, SessionRef, SessionStart,
     Standing, Stands, Started, Stop, Take, TakeFailed, Took, ToolCall, ToolError, Transcript,
     Trusted, Verdict, Wait, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
-    fence_around, issue_in_output, issue_key, parse_issue,
+    fence_around, issue_in_output, issue_key, parse_issue, sent_prompt_path,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
 pub use serde_json::{Value, json};
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
-    Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, Ensured, FACTORY_ACTOR,
-    LabelFilter, LatestCheck, NewUnit, On, Outside, Parent, PayloadMisfit, QuestionId,
-    QuestionOption, QuestionRef, QueueHeld, Reply, Tracker, Transition, Unit, UnitId,
+    Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, Ensured, FACTORY_ACTOR, FlakyTest,
+    LabelFilter, LatestCheck, NewUnit, NoVerdictRun, On, Outside, Parent, PayloadMisfit,
+    QuestionId, QuestionOption, QuestionRef, QueueHeld, Reply, Tracker, Transition, Unit, UnitId,
 };
 pub use tracker::{EndedAttempt, Tried};
 pub use tracker::{NewsKind, Tier};
@@ -81,9 +86,9 @@ pub fn plain_main() -> ExitCode {
         Ok(acting) => acting,
         Err(refused) => return exit_code(Err(refused)),
     };
-    exit_code(run(
+    exit_code(run_command(
         &cli.global,
-        cli.command.name(),
+        &cli.command,
         |state_dir, clock, out| {
             commands::execute(
                 &cli.command,
@@ -115,13 +120,32 @@ pub fn ensure_unit(state_dir: &Path, key: &str, new: &NewUnit<'_>) -> anyhow::Re
 }
 
 fn exit_code(result: anyhow::Result<ExitCode>) -> ExitCode {
+    exit_code_or(result, ExitCode::FAILURE)
+}
+
+fn exit_code_or(result: anyhow::Result<ExitCode>, on_error: ExitCode) -> ExitCode {
     match result {
         Ok(code) => code,
         Err(error) => {
             output::error(&error);
-            ExitCode::FAILURE
+            on_error
         }
     }
+}
+
+fn run_command(
+    global: &Global,
+    command: &Command,
+    execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
+) -> anyhow::Result<ExitCode> {
+    if let Command::Report(ReportCommand::Tools(asked)) = command
+        && let Some(transcripts) = &asked.transcripts
+    {
+        let report = commands::tools_in_transcripts(transcripts, asked, now())?;
+        Output { json: global.json }.show(&report)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    run(global, command.name(), execute)
 }
 
 fn run(

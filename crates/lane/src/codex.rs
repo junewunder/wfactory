@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::claude::{BASH_COMMAND_CHARS, LIMIT_WORDS_CHARS, TOOL_INPUT_CHARS};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 use crate::{
-    PermissionMode, Plan, SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice,
+    PermissionMode, Plan, ProviderLink, SessionEnv, SessionStart, ToolCall, Transcript, Worker,
+    WorkerChoice,
 };
 use serde_json::Value;
 
@@ -123,6 +124,8 @@ pub const CODEX_OUTAGE_OPENINGS: [&str; 15] = [
     "stream disconnected before completion: idle timeout",
     "stream disconnected before completion: transport error",
 ];
+
+const RECONNECTING: &str = "Reconnecting...";
 
 fn names_an_outage(message: &str) -> bool {
     let lower = message.trim().to_lowercase().replace('’', "'");
@@ -349,6 +352,17 @@ impl Worker for Codex {
             _ => {}
         }
     }
+
+    fn provider_link(&self, line: &str) -> Option<ProviderLink> {
+        let event = serde_json::from_str::<Value>(line).ok()?;
+        let kind = event["type"].as_str()?;
+        let message = event["message"].as_str().unwrap_or_default();
+        Some(if kind == "error" && message.starts_with(RECONNECTING) {
+            ProviderLink::Reconnecting(message.chars().take(LIMIT_WORDS_CHARS).collect())
+        } else {
+            ProviderLink::Working
+        })
+    }
 }
 
 fn tool(item: &Value) -> Option<ToolCall> {
@@ -503,6 +517,41 @@ mod tests {
             assert_eq!(transcript.limit_ended, None);
         }
         Ok(())
+    }
+
+    #[test]
+    fn only_codexs_own_error_event_says_it_is_reconnecting() {
+        let words =
+            "Reconnecting... waiting for network (Connection failed: error sending request)";
+        let reconnecting = Some(ProviderLink::Reconnecting(words.into()));
+        for (line, link) in [
+            (
+                serde_json::json!({"type": "error", "message": words}).to_string(),
+                reconnecting,
+            ),
+            (
+                serde_json::json!({"type": "error", "message": format!("the build said {words}")})
+                    .to_string(),
+                Some(ProviderLink::Working),
+            ),
+            (
+                serde_json::json!({"type": "item.completed", "item": {
+                    "id": "1", "type": "command_execution", "command": "ping", "aggregated_output": words,
+                }})
+                .to_string(),
+                Some(ProviderLink::Working),
+            ),
+            (
+                serde_json::json!({"type": "item.completed", "item": {
+                    "id": "2", "type": "agent_message", "text": words,
+                }})
+                .to_string(),
+                Some(ProviderLink::Working),
+            ),
+            (words.to_owned(), None),
+        ] {
+            assert_eq!(Codex::new("test").provider_link(&line), link, "{line}");
+        }
     }
 
     fn limits_after(history: &str) -> std::io::Result<RateLimits> {

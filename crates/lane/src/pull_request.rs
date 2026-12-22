@@ -7,7 +7,7 @@ use tracker::{Cause, On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Probe, Sta
 
 use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_under_way};
 use crate::brings_back::lost_in;
-use crate::check::{Check, Checked, RedAtBase, Verdict};
+use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
@@ -28,6 +28,8 @@ pub const UNDECIDED_MERGE_TRIES: u32 = 3;
 const MERGE_BASE_LOOKS: u32 = 3;
 const MERGE_BASE_PAUSE: SignedDuration = SignedDuration::from_secs(5);
 pub const STALE_HEAD_PAUSE: SignedDuration = SignedDuration::from_secs(10);
+pub const AFTER_REVIEW_TRIES: u32 = 3;
+pub const AFTER_REVIEW_PAUSE: SignedDuration = SignedDuration::from_secs(10);
 pub const LOG_TAIL_CHARS: usize = 8 * 1024;
 pub const PR_FIELDS: &str = "number,url,state,mergeCommit,headRefName,headRefOid,mergeable,statusCheckRollup,reviews,comments";
 
@@ -178,6 +180,12 @@ pub struct PullRequest {
     pub base_moved: BaseMoved,
     pub conflict_rounds: u32,
     pub resolvers: Vec<Resolver>,
+}
+
+impl PullRequest {
+    fn has_checks(&self) -> bool {
+        !self.gate.is_empty() || !self.after_review.is_empty()
+    }
 }
 
 pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
@@ -734,7 +742,36 @@ pub const RED_AT_BASE_COMMENT: &str = "The harness's gate passed this head altho
 
 enum Gated {
     Fails(String),
-    NoVerdict(Outcome),
+    HandsBack(Outcome),
+}
+
+#[derive(Clone, Copy)]
+enum Gating {
+    Fix,
+    PushedHead,
+}
+
+impl Gating {
+    fn fails(self, commit: &str, failed: &Findings) -> Gated {
+        let subject = match self {
+            Gating::Fix => String::from("The fix"),
+            Gating::PushedHead => format!("The head the harness pushed, {commit},"),
+        };
+        Gated::Fails(format!(
+            "{subject} fails the check {} ({}):\n{}",
+            failed.check, failed.why, failed.output_tail
+        ))
+    }
+
+    fn no_verdict(self, commit: &str, check: &str, why: &str) -> Gated {
+        let subject = match self {
+            Gating::Fix => String::from("the fix"),
+            Gating::PushedHead => format!("the head the harness pushed, {commit}"),
+        };
+        Gated::HandsBack(Outcome::HandedBack {
+            why: format!("the check {check} gave no verdict on {subject}: {why}"),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -797,7 +834,6 @@ impl Cx<'_> {
         let mut refused: Option<RefusedFix> = None;
         let mut unpushed_fix: Option<String> = None;
         let method = pull_request.method;
-        let whole_gate = [&pull_request.gate[..], &pull_request.after_review].concat();
         let mut findings: Option<String> = opened
             .redo
             .as_ref()
@@ -811,15 +847,15 @@ impl Cx<'_> {
                 if let Some(commit) = self.merged_already(&opened, &pushed)? {
                     return self.landed(&opened, &commit, gated.as_deref());
                 }
-                match self.gate_pushed(workspace, &pushed, &whole_gate)? {
+                match self.gate_pushed(workspace, &pushed, pull_request)? {
                     Ok(red_at_base) => {
-                        if !whole_gate.is_empty() {
+                        if pull_request.has_checks() {
                             gated = Some(pushed.clone());
                         }
                         self.say_red_at_base(workspace, &opened, &pushed, &red_at_base)?;
                     }
                     Err(Gated::Fails(found)) => findings = Some(found),
-                    Err(Gated::NoVerdict(outcome)) => return Ok(outcome),
+                    Err(Gated::HandsBack(outcome)) => return Ok(outcome),
                 }
             }
             let said = match findings.take() {
@@ -1048,7 +1084,7 @@ impl Cx<'_> {
                     findings = Some(found);
                     continue;
                 }
-                Err(Gated::NoVerdict(outcome)) => return Ok(outcome),
+                Err(Gated::HandsBack(outcome)) => return Ok(outcome),
             };
             let a_session_changed_it = checked.commit() != synced.head;
             let merged_the_base_in = fails_on_the_base && synced.head != head;
@@ -1094,20 +1130,23 @@ impl Cx<'_> {
             }
             refused = None;
             let mut red_at_base = checked.red_at_base().to_vec();
-            if !pull_request.after_review.is_empty() {
-                match self.gate_fix(workspace, &candidate, &pull_request.after_review)? {
-                    Ok(checked) => red_at_base.extend_from_slice(checked.red_at_base()),
-                    Err(Gated::Fails(found)) => {
-                        findings = Some(found);
-                        continue;
-                    }
-                    Err(Gated::NoVerdict(outcome)) => return Ok(outcome),
+            match self.check_after_review(
+                workspace,
+                &candidate,
+                &pull_request.after_review,
+                Gating::Fix,
+            )? {
+                Ok(red) => red_at_base.extend(red),
+                Err(Gated::Fails(found)) => {
+                    findings = Some(found);
+                    continue;
                 }
+                Err(Gated::HandsBack(outcome)) => return Ok(outcome),
             }
             head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
             unpushed_fix = None;
             if head == checked.commit() {
-                if findings.is_none() && !whole_gate.is_empty() {
+                if findings.is_none() && pull_request.has_checks() {
                     gated = Some(head.clone());
                 }
                 self.say_red_at_base(workspace, &opened, &head, &red_at_base)?;
@@ -1131,14 +1170,63 @@ impl Cx<'_> {
     ) -> Result<Result<Checked, Gated>, Stop> {
         Ok(match self.check(workspace, candidate, gate)? {
             Verdict::Pass(checked) => Ok(checked),
-            Verdict::Fail(failed) => Err(Gated::Fails(format!(
-                "The fix fails the check {} ({}):\n{}",
-                failed.check, failed.why, failed.output_tail
-            ))),
-            Verdict::NoVerdict { check, why } => Err(Gated::NoVerdict(Outcome::HandedBack {
-                why: format!("the check {check} gave no verdict on the fix: {why}"),
-            })),
+            Verdict::Fail(failed) => Err(Gating::Fix.fails(candidate.commit(), &failed)),
+            Verdict::NoVerdict { check, why } => {
+                Err(Gating::Fix.no_verdict(candidate.commit(), &check, &why))
+            }
         })
+    }
+
+    fn check_after_review(
+        &mut self,
+        workspace: &Workspace,
+        candidate: &Candidate,
+        checks: &[Check],
+        gating: Gating,
+    ) -> Result<Result<Vec<RedAtBase>, Gated>, Stop> {
+        if checks.is_empty() {
+            return Ok(Ok(Vec::new()));
+        }
+        let commit = candidate.commit();
+        let mut tries = 1;
+        loop {
+            let failed = match self.check(workspace, candidate, checks)? {
+                Verdict::Pass(checked) => return Ok(Ok(checked.red_at_base().to_vec())),
+                Verdict::Fail(failed) => failed,
+                Verdict::NoVerdict { check, why } => {
+                    return Ok(Err(gating.no_verdict(commit, &check, &why)));
+                }
+            };
+            let next = self.next_step_kind()?;
+            if matches!(
+                next.as_deref(),
+                Some(MERGED_ALREADY_STEP | PULL_REQUEST_SYNC_STEP)
+            ) {
+                return Ok(Err(gating.fails(commit, &failed)));
+            }
+            tracing::warn!(
+                name: "pull_request.after_review_failed",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                commit,
+                check = failed.check,
+                why = failed.why,
+                tries,
+                "pull_request.after_review_failed"
+            );
+            if tries == AFTER_REVIEW_TRIES {
+                return Ok(Err(Gated::HandsBack(Outcome::HandedBack {
+                    why: format!(
+                        "the check {}, which runs after the review, failed {tries} times on {commit}, which says nothing about the change ({}):\n{}",
+                        failed.check, failed.why, failed.output_tail
+                    ),
+                })));
+            }
+            tries += 1;
+            if next.is_none() {
+                self.clock.sleep(AFTER_REVIEW_PAUSE);
+            }
+        }
     }
 
     fn say_red_at_base(
@@ -1188,9 +1276,12 @@ impl Cx<'_> {
         &mut self,
         workspace: &Workspace,
         pushed: &str,
-        gate: &[Check],
+        pull_request: &PullRequest,
     ) -> Result<Result<Vec<RedAtBase>, Gated>, Stop> {
-        if gate.is_empty() {
+        let PullRequest {
+            gate, after_review, ..
+        } = pull_request;
+        if !pull_request.has_checks() {
             return Ok(Ok(Vec::new()));
         }
         tracing::info!(
@@ -1201,18 +1292,24 @@ impl Cx<'_> {
             "pull_request.gating_pushed_head"
         );
         let candidate = Candidate::of(pushed.to_owned());
-        Ok(match self.check(workspace, &candidate, gate)? {
-            Verdict::Pass(checked) => Ok(checked.red_at_base().to_vec()),
-            Verdict::Fail(failed) => Err(Gated::Fails(format!(
-                "The head the harness pushed, {pushed}, fails the check {} ({}):\n{}",
-                failed.check, failed.why, failed.output_tail
-            ))),
-            Verdict::NoVerdict { check, why } => Err(Gated::NoVerdict(Outcome::HandedBack {
-                why: format!(
-                    "the check {check} gave no verdict on the head the harness pushed, {pushed}: {why}"
-                ),
-            })),
-        })
+        let mut red_at_base = Vec::new();
+        if !gate.is_empty() {
+            match self.check(workspace, &candidate, gate)? {
+                Verdict::Pass(checked) => red_at_base.extend_from_slice(checked.red_at_base()),
+                Verdict::Fail(failed) => {
+                    return Ok(Err(Gating::PushedHead.fails(pushed, &failed)));
+                }
+                Verdict::NoVerdict { check, why } => {
+                    return Ok(Err(Gating::PushedHead.no_verdict(pushed, &check, &why)));
+                }
+            }
+        }
+        let after =
+            self.check_after_review(workspace, &candidate, after_review, Gating::PushedHead)?;
+        Ok(after.map(|red| {
+            red_at_base.extend(red);
+            red_at_base
+        }))
     }
 
     fn wait_on_pull_request(

@@ -349,7 +349,7 @@ impl From<RawComment> for Comment {
     }
 }
 
-fn parse<T: DeserializeOwned>(text: &str) -> Result<T, String> {
+pub(super) fn parse<T: DeserializeOwned>(text: &str) -> Result<T, String> {
     if text.trim().is_empty() {
         return Err("the text is empty".to_owned());
     }

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use tracing_subscriber::layer::SubscriberExt;
 use wf::{Gh, IssueRef, Trusted, UnitId, Value, json};
 
 use super::assignment::Reason;
@@ -172,7 +173,7 @@ fn from_raw_by(answer: &Value, association: &str) -> Result<Assignment, String> 
     )
 }
 
-fn from_raw(answer: &Value) -> Result<Assignment, String> {
+pub fn from_raw(answer: &Value) -> Result<Assignment, String> {
     from_raw_by(answer, "OWNER")
 }
 
@@ -429,7 +430,25 @@ fn the_claimed_issue_is_gathered_with_who_wrote_each_comment_and_when() {
     let fake = FakeGh::new(&raw_answer(&["wf-ready"]));
     fake.holds("o/r/40", &parent_answer());
 
-    let gathered = fake.gathers().unwrap();
+    let log = fake.dir.path().join("log.db");
+    let (layer, guard) =
+        logdb::open(&log, "intake".into(), |error| panic!("cannot log: {error}")).unwrap();
+    let gathered =
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            fake.gathers().unwrap()
+        });
+    drop(guard);
+    let reviewed = logdb::Reader::open(&log, None)
+        .unwrap()
+        .events(&logdb::Filter {
+            name: Some("readiness.reviewed".into()),
+            limit: 10,
+            ..logdb::Filter::default()
+        })
+        .unwrap();
+    assert_eq!(reviewed.len(), 1, "a gather logs one readiness review");
+    let counts = ["yes", "no", "unknown"].map(|answer| reviewed[0].fields[answer].as_u64());
+    assert_eq!(counts, [Some(1), Some(3), Some(0)]);
 
     let read = Assignment::from_gathered(&gathered).unwrap();
     assert_eq!(read.body_voice, Some(Voice::SomeoneElse));
@@ -600,12 +619,14 @@ fn a_marked_comment_under_the_owners_login_is_the_factorys_and_the_owners_own_is
 fn an_issue_body_gets_its_voice_by_the_rule_a_comment_does() {
     let plain = "Greet the reader.";
     let by_unit = marked(plain, UnitId(7));
+    let proposed = "Greet the reader.\n\nProposed by wfactory from the source key: greeting";
     for (body, association, voice) in [
         (plain, "OWNER", Voice::Owner),
         (plain, "NONE", Voice::SomeoneElse),
         (plain, "MEMBER", Voice::SomeoneElse),
         (&by_unit, "OWNER", Voice::Factory),
         (&by_unit, "NONE", Voice::Factory),
+        (proposed, "OWNER", Voice::Factory),
     ] {
         let mut answer = raw_answer(&[]);
         answer["body"] = json!(body);

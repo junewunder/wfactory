@@ -31,8 +31,8 @@ pub use crate::machine::{
 };
 pub use crate::types::{
     Basis, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE, EARLIER_RUNS,
-    Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise, Request, Room,
-    Slot, StoredSpec, bytes_in_words, env_sha256, margin_for,
+    Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise, RETURNS_HELD,
+    Request, Room, Slot, StoredSpec, bytes_in_words, env_sha256, margin_for,
 };
 pub use crate::wait::{
     CALLER_STOPPED_ASKING, DEFAULT_ROOM_POLL, FOUND_ROOM_EVENT, LAUNCHED_EVENT,
@@ -54,6 +54,12 @@ pub fn name_prefix(store_id: &str) -> String {
     let hex: String = store_id.chars().filter(char::is_ascii_hexdigit).collect();
     let tail = hex.get(hex.len().saturating_sub(8)..).unwrap_or(&hex);
     format!("wf-{tail}-")
+}
+
+#[derive(Debug, Clone)]
+pub struct AfterStop {
+    pub job: Job,
+    pub asked: bool,
 }
 
 struct Admitted {
@@ -140,7 +146,8 @@ impl<'a> Jobs<'a> {
             promised,
             slots,
             unseen,
-        })
+        }
+        .holding_only_the_largest_returns())
     }
 
     pub fn launch(&mut self, request: &Request, actor: &str, now: Timestamp) -> Result<Job, Error> {
@@ -439,8 +446,26 @@ impl<'a> Jobs<'a> {
         actor: &str,
         note: &str,
         now: Timestamp,
-    ) -> Result<Job, Error> {
+    ) -> Result<AfterStop, Error> {
         self.stop_noting(id, actor, note, json!({}), now)
+    }
+
+    pub fn stop_or_refuse(
+        &mut self,
+        id: JobId,
+        actor: &str,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Job, Error> {
+        let AfterStop { job, asked } = self.stop(id, actor, note, now)?;
+        match job.ending {
+            _ if asked => Ok(job),
+            Some(ending) => Err(Error::AlreadyEnded {
+                id,
+                ended: ending.ended,
+            }),
+            None => Err(Error::AlreadyStopping(id)),
+        }
     }
 
     pub fn stop_past_limit(
@@ -450,8 +475,19 @@ impl<'a> Jobs<'a> {
         note: &str,
         time_limit: SignedDuration,
         now: Timestamp,
-    ) -> Result<Job, Error> {
+    ) -> Result<AfterStop, Error> {
         self.stop_noting(id, actor, note, json!({ PAST_ITS_LIMIT: time_limit }), now)
+    }
+
+    pub fn stop_unreachable(
+        &mut self,
+        id: JobId,
+        actor: &str,
+        note: &str,
+        words: &str,
+        now: Timestamp,
+    ) -> Result<AfterStop, Error> {
+        self.stop_noting(id, actor, note, json!({ PROVIDER_UNREACHABLE: words }), now)
     }
 
     fn stop_noting(
@@ -461,9 +497,12 @@ impl<'a> Jobs<'a> {
         note: &str,
         detail: Value,
         now: Timestamp,
-    ) -> Result<Job, Error> {
+    ) -> Result<AfterStop, Error> {
         let mut change = self.store.change()?;
         let job = load_job(change.sql(), id)?;
+        if job.state.on(Event::Stop).is_none() {
+            return Ok(AfterStop { job, asked: false });
+        }
         let to = change.transition(job.id.0, job.state, Event::Stop, actor, note, detail, now)?;
         change.sql().execute(
             "UPDATE job SET state = ?1 WHERE id = ?2",
@@ -472,7 +511,10 @@ impl<'a> Jobs<'a> {
         let stopping = load_job(change.sql(), job.id)?;
         change.commit()?;
         self.ask_to_stop(&stopping);
-        Ok(stopping)
+        Ok(AfterStop {
+            job: stopping,
+            asked: true,
+        })
     }
 
     pub fn observe_all(&mut self, now: Timestamp) -> Result<Vec<Job>, Error> {
@@ -967,9 +1009,14 @@ fn by_tag(conn: &Connection, tag: &str) -> Result<Option<Job>, Error> {
 }
 
 pub const PAST_ITS_LIMIT: &str = "past_its_limit";
+pub const PROVIDER_UNREACHABLE: &str = "provider_unreachable";
 
-pub fn stopped_past_limit(conn: &Connection, id: JobId) -> Result<Option<SignedDuration>, Error> {
-    let limit: Option<String> = conn
+pub fn stopped_unreachable(conn: &Connection, id: JobId) -> Result<Option<String>, Error> {
+    stop_detail(conn, id, PROVIDER_UNREACHABLE)
+}
+
+fn stop_detail(conn: &Connection, id: JobId, key: &str) -> Result<Option<String>, Error> {
+    Ok(conn
         .query_row(
             "SELECT json_extract(detail, '$.' || ?3) FROM transition
              WHERE machine = ?1 AND subject = ?2 AND event IN (?4, ?5)
@@ -978,14 +1025,17 @@ pub fn stopped_past_limit(conn: &Connection, id: JobId) -> Result<Option<SignedD
             params![
                 State::NAME,
                 id.0,
-                PAST_ITS_LIMIT,
+                key,
                 Event::Stop.to_string(),
                 Event::PastItsLimit.to_string()
             ],
             |row| row.get(0),
         )
-        .optional()?;
-    limit
+        .optional()?)
+}
+
+pub fn stopped_past_limit(conn: &Connection, id: JobId) -> Result<Option<SignedDuration>, Error> {
+    stop_detail(conn, id, PAST_ITS_LIMIT)?
         .map(|text| {
             text.parse().map_err(|_| Error::Corrupt {
                 id,

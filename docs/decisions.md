@@ -32,6 +32,18 @@ A record that named only a file would stay green after its test was renamed or d
 
 A case replays a past assignment, and the commit that landed is its answer. A work tree of the factory's repository, or a clone that borrows its objects, can read that commit by its id, so a case gets a repository holding only the base and its history. A case the journal cannot give whole is refused, never filled from the unit's body or GitHub: today's discussion may tell how the work went.
 
+### What a case's journal lacks is `unknown`
+
+Read through today's types and defaults, a job list nobody journaled looks like an empty one, and a statement drawn from rules the record left out looks invented. So the record of what a session was given copies the journaled fields as they are and gives a reason for each one that is missing.
+
+### Opening a case says what for, and the opening is what is logged
+
+A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.
+
+### A sealed check runs in a throwaway checkout, over the candidate's files
+
+A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
@@ -57,6 +69,10 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 ### An experiment is a tracked file, not a row in the store
 
 What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber.
+
+### A trial record stays in the state directory
+
+A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
 
 ### Logging is `tracing`, stored in SQLite
 
@@ -154,7 +170,7 @@ The lander still protects the branch. A later pass clears the warning even on a 
 
 ### Only a complete list of failed tests is compared with the merge base
 
-`WFACTORY_RED_BASE=compare` passes a change whose failed tests all fail at its merge base too. That is honest only if nothing else can hide behind them. So the gate runs its tests last, and it writes `failed test: FILE: NAME` only when such lines are the whole list. A lint, a build error, a crash or a failed doc test names nothing, and stays strict: lints are quick to fix, and a crash hides the tests after it. A flaky test that passed alone is not listed. The gate of a stack stays strict, so a change passed this way lands once the branch is mended.
+`WFACTORY_RED_BASE=compare` passes a change whose failed tests all fail at its merge base too. That is honest only if nothing else can hide behind them. So the gate runs its tests last, and it writes `failed test: FILE: NAME` only when such lines are the whole list. A lint, a build error, a crash or a failed doc test names nothing, and stays strict: lints are quick to fix, and a crash hides the tests after it. No base run could change that, so none is made. A flaky test that passed alone is not listed. The gate of a stack stays strict, so a change passed this way lands once the branch is mended.
 
 ### A red tip holds new issues, and the factory fetches only to see it move
 
@@ -174,7 +190,7 @@ With `WFACTORY_RED_BASE=compare` the gate can pass a commit that `cargo xtask ch
 
 ### A test that passes when run again alone does not fail the gate
 
-Under load the failures kept moving to tests nobody had touched. Each sent good work back for a repair session, and a failed stack is halved and gated again. Fixing them one by one always runs behind. So the gate runs up to three failed tests once more, alone, and passes if they do. It prints each as `flaky test: NAME`, because the cost is that a rare real race passes too, and that line is its only trace. More than three failures, a crashed executable or a failed doc test point at the change, so those are judged by the first run.
+Under load the failures kept moving to tests nobody had touched. Each sent good work back for a repair session, and a failed stack is halved and gated again. Fixing them one by one always runs behind. So the gate runs up to three failed tests once more, alone, and passes if they do. It prints each as `flaky test: NAME`, because the cost is that a rare real race passes too. Nobody opens a green gate, so a scheduled function reads that line and news tells it, at most daily. More than three failures, a crashed executable or a failed doc test point at the change, so those are judged by the first run.
 
 ### An issue's writer is picked once, and a review never waits for a plan
 
@@ -191,6 +207,10 @@ An alias such as `opus` lets the provider change the model between two sessions 
 ### This factory's sessions get the whole shell
 
 Chosen by the owner. In a live run about 30% of shell calls were refused, edit scripts among them, and the gate then ran on files without the edit. A list of prefixes still refused heredocs. What wf does itself is denied in its usual spellings: pushes, `gh pr` and `gh issue` writes, and whole-suite runs, which wf makes wait for room. That guards against a slip and is no boundary: another spelling, `gh api` or a script gets around it with the owner's sign-in. What protects the default branch is wf's lander, which pushes only a commit its own gate passed, and against other pushes only a branch rule on GitHub, which wf does not set. Reviewers stay read-only.
+
+### What a worker tells the owner is kept in the work tree's git directory
+
+`tell_owner` keeps its note there, so no commit, `git status` or `git clean -x` can take it up or lose it, and it goes when the attempt's work tree does. The gathered inputs' folder is ignored by git too, but a session that cleans ignored files would delete the note unseen. A table in the store would need a migration for one factory's tool. The program journals the note when a session says done, so a replay needs no file.
 
 ### A test job takes a target, not one job per test file
 
@@ -216,11 +236,15 @@ In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,3
 
 ### A followed job keeps the most memory it used each minute
 
-The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing. Admission is unchanged until a replayed fan-out calls for a change.
+The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing.
 
 ### A running job holds what its command's earlier runs used from its minute on
 
 A landing check peaked at 2.8 GiB building, then tested at about 100 MiB for 40 minutes. Held at its command's earlier peak, three such checks held 10.8 GiB while using 0.3 GiB, and builds waited beside 17 GiB available. So past the settle time a job is held at the most its command's last five followed runs used from the same minute on, or at its use now if more. A past peak, its own or theirs, is dropped once that phase is over, unless it outgrew every earlier run. With no run followed from launch to end, it holds its own peak. Given up: a run peaking later than any earlier one, beyond the margin, finds the reserve.
+
+### Settled jobs held at their own peak hold back only the two largest returns to it
+
+A fan-out whose commands differ has no earlier runs to learn from, so 13 jobs each held the gap to a past peak and five commands waited up to 67 minutes beside 16 GiB available. Two factories' kept minutes were replayed with every settled job held at its own peak. Of 643 minutes in which such groups were over 2 GiB below their peaks, the margin alone fell short in 39, the margin with the largest gap in one, with the two largest in none. Given up: three jobs returning at once, by more than that, find the reserve. No fan-out of more than four first runs was followed, so commands that repeat stand in for them.
 
 ### A unit whose last attempt left a job running waits for it, never handed back or escalated
 
@@ -274,6 +298,10 @@ The older wf build refuses the store a newer one migrated. A wf build without on
 
 Two units once took the same schema version, because each wrote the next number in its own SQL. A new migration holds no number, so when two branches each add one, whichever lands second keeps both entries and changes nothing in its own. Its version is final only once it lands. A store migrated by a wf build from an unlanded branch may therefore count another migration under the same number, and the landed build would skip one of them. Never run such a build on a store that is to be kept.
 
+### Opening the store never migrates it under a run on another wf build
+
+A session trying its own branch's build once could end the run, and if that branch had not landed, no build on the default branch could open the store again. So the refusal is what `Store::open` does, and a factory's own code that opens the store gets it too. `up` asks for the other way by name, and only after it has checked its arguments, because an `up` that migrated and then failed would strand the run as well. A run that names no wf build counts as another's: only an older build could have opened it on an older store.
+
 ### wf's messages call the binary a wf build, and a kept build is the only build they name
 
 Since steps named the binary that began them and lanes began keeping builds, "build" meant both in what wf says to a person: "another build" could be the binary or a kept output. Chosen by the owner: the kept build keeps the plain word, because a factory's author declares and names it, and the binary is always "wf build" in status, `up`, the keeper's reasons, tool answers, hand-backs and errors. A message about a kept build names it, "the build out", so neither reading is left to guess. Identifiers, columns and log event names keep `build` for both.
@@ -312,6 +340,14 @@ Anyone can comment on a public repo, and a session acts on what it reads. `Gh::w
 
 The factory posts under the owner's login, so neither the login nor the association tells a worker's suggestion from the owner's request. A gathered text is the factory's if it carries the factory's mark, and only then the owner's by association. Anyone can copy the mark, but that only gives up a claim to be the owner. The mark counts on a line of its own, so an owner who quotes it in a sentence keeps their voice.
 
+### A proposal is checked against every issue, closed ones too
+
+Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template differ in a word or two and must stay apart. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
+
+### A reading is graded against everything its reader was given
+
+A trial graded readings against the issue's text alone, and marked readers wrong for knowing the ground rules and the state of a blocker. A choice in a body the factory wrote is still the owner's to make, and a later comment can replace an earlier one. So a grader's reference holds everything in the assignment but GitHub's internal ids, with whose words each text is and when each comment was written, plus the rules and the task, each labelled with its source and quoted so that issue text cannot pass for a label. A reader answers in JSON, because code can then name a missing part, where a grader would have to guess whether prose left it out.
+
 ### Lanes share the search for issues and check each claim afresh
 
 Eight idle lanes could spend nineteen searches a minute asking the same question. Keeping one answer for a minute can delay a new issue, so a session asking for a particular issue skips it. A listing only suggests work. The lane still checks the issue before and after claiming it. Each search has its own lock because a refusal during a search needs the machine's GitHub lock. A draft's state takes one REST call from a separate budget. The full probe keeps its GraphQL call because checks, reviews and comments would take several REST calls. A search stops at a hundred issues, so a lane also reads prioritized ones past that, or raising them would do nothing.
@@ -339,6 +375,12 @@ The owner chose a review of every fix. After the push would be too late: GitHub'
 A unit that merges its own pull request must be gated again after every other landing, so ten finished ones cost up to fifty-five gates. One stack costs one. Halving finds a bad one, also when it fails only beside another. The lander keeps no record: GitHub and git say what is finished and what landed. Only a gated commit is pushed, never by force, so a second or restarted lander does no harm.
 
 A failure goes back as a comment and a commit status, because the unit may live on another machine. The status names the comment, so only someone who can write to the repository can wake a session. Nothing goes back while the branch fails by itself.
+
+### A stack is pushed only over the tip it was built on
+
+A plain push refuses a branch that moved forward but takes one that moved back, so a commit the owner took off the branch during a gate came back with the stack. So the push names the tip it expects, and a move either way costs that gate.
+
+This covers only a move during the gate. A pull request whose own history holds the dropped commit is stopped by the rule below.
 
 ### A commit taken off the branch is stopped, not removed
 
@@ -368,7 +410,7 @@ GitHub refused calls with most of the hourly budget left. Each refusal ended an 
 
 ### A provider that cannot serve pauses its lanes
 
-Chosen by the owner over requeueing the units: at seconds a session, fifteen minutes of outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from the list costs an attempt, which is cheaper than pausing every lane for a broken build. Codex printing only reconnect lines is not covered. Only a session launched after the wait the last failure set doubles the next one, so lanes that fail together count once. An older one that fails later repeats the same wait without putting off that doubling.
+Chosen by the owner over requeueing the units: at seconds a session, a short outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from it costs an attempt, cheaper than pausing every lane. Codex without a network never fails, so five minutes of only its reconnect events count too. It tries about once a minute, so a two-minute gap means it got through. Only a session launched after the last failure's wait doubles the next, so lanes that fail together count once. An older one repeats the same wait.
 
 ### A refused gh job hands the attempt back
 
@@ -397,3 +439,7 @@ A lane claims a requeued unit within seconds whether or not the fault has passed
 ### A session's server may run an older build than the checkout
 
 A client waits about 30 seconds for its MCP server, and building the factory after a merge takes longer, so most sessions got no tools. A server a few commits behind can do nearly everything the current one can, and it says in its instructions that its code differs, so the session can judge. The checkout's own release build comes first, however old, so that building it is always the way to current tools: cargo leaves the file time of an up-to-date build alone, so picking the newest file would pass it over. A build older than the state's schema cannot open it, so the launcher tries each before it starts one.
+
+### News up to a time reads the same queries over the store as it stood
+
+`news --upto` lays views under the names of the tables, each with what was there at that time as far as the store can tell. The queries of `news` then run unchanged. Passing the time into each query instead would give two sets of conditions to keep alike, and a query added later would read the present unnoticed. A need and a draft pull request that failed to close keep no time, and a probe keeps only its latest check. The first two are read as they are now, less what cannot have been there yet, and an earlier check is lost, so the reading names what may be wrong.
