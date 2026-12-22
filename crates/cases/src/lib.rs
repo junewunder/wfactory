@@ -6,8 +6,10 @@ mod manifest;
 mod materialize;
 mod named_results;
 mod relay;
+mod seal;
 mod show;
 mod split;
+mod test_paths;
 mod trial;
 
 use std::process::ExitCode;
@@ -39,6 +41,10 @@ const VERBS: &[Verb] = &[
     Verb {
         command: check::command,
         run: check::run,
+    },
+    Verb {
+        command: seal::command,
+        run: seal::run,
     },
 ];
 
