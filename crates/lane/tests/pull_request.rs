@@ -16,6 +16,7 @@ use lane::{
 };
 use machines::unit::State;
 use store::Store;
+use support::crash_points::{Swept, at_no_point_and_then_every_point};
 use support::fake_gh::FakeGh;
 use support::{
     GREETING, Harness, LIMIT_TEXT_ONLY, PanicAt, SessionPlan, ask, claimed_at, ended_by_the_limit,
@@ -881,9 +882,7 @@ fn session_inputs(harness: &Harness) -> Vec<String> {
 #[test]
 fn killed_after_a_conflict_session_began_a_base_that_moved_again_leaves_its_input_as_it_was() {
     quiet_crashes();
-    let mut at = 0;
-    let mut killed_after_it_began = 0;
-    loop {
+    let killed_after_it_began = at_no_point_and_then_every_point(|at| {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         let lane = Lane::new(&harness, &gh);
@@ -896,36 +895,39 @@ fn killed_after_a_conflict_session_began_a_base_that_moved_again_leaves_its_inpu
         let clock = PanicAt {
             inner: harness.clock.clone(),
             calls: AtomicU32::new(0),
-            at: Some(at),
+            at,
         };
         let crashed = catch_unwind(AssertUnwindSafe(|| {
             lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
         }))
         .is_err();
-        if !crashed {
-            break;
-        }
         let began = session_inputs(&harness);
-        if began.len() == 2 {
-            killed_after_it_began += 1;
+        let killed_after_it_began = crashed && began.len() == 2;
+        if killed_after_it_began {
             assert!(began[1].contains(&format!("elsewhere: {GREETING}")));
             support::push_elsewhere(&harness.origin, GREETING, "hi again");
             harness.plan(SessionPlan::done("hello, world"));
             for settled in lane.work(Mode::Once) {
                 assert!(
                     matches!(settled.ended, Err(Stop::Suspended { .. })),
-                    "killed at clock call {at}: {settled:?}"
+                    "killed at clock call {at:?}: {settled:?}"
                 );
             }
             assert_eq!(
                 session_inputs(&harness)[..2],
                 began,
-                "killed at clock call {at}"
+                "killed at clock call {at:?}"
             );
-            assert_eq!(unit(&harness, id).attempt, 1, "killed at clock call {at}");
+            assert_eq!(unit(&harness, id).attempt, 1, "killed at clock call {at:?}");
         }
-        at += 1;
-    }
+        Swept {
+            crashed,
+            clock_reads: clock.calls.into_inner(),
+            found: killed_after_it_began,
+        }
+    });
+    let at = killed_after_it_began.len();
+    let killed_after_it_began = killed_after_it_began.iter().filter(|began| **began).count();
     assert!(killed_after_it_began > 3, "{killed_after_it_began} of {at}");
 }
 
@@ -1105,8 +1107,7 @@ fn a_commit_the_owner_pushed_to_the_branch_survives_the_next_fix() {
 #[test]
 fn killed_between_any_two_steps_the_lane_replays_to_one_pull_request_and_one_merge() {
     quiet_crashes();
-    let mut at = 0;
-    loop {
+    let killed = at_no_point_and_then_every_point(|at| {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         let lane = Lane::new(&harness, &gh);
@@ -1116,7 +1117,7 @@ fn killed_between_any_two_steps_the_lane_replays_to_one_pull_request_and_one_mer
         let clock = PanicAt {
             inner: harness.clock.clone(),
             calls: AtomicU32::new(0),
-            at: Some(at),
+            at,
         };
         let crashed = catch_unwind(AssertUnwindSafe(|| {
             lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
@@ -1129,21 +1130,22 @@ fn killed_between_any_two_steps_the_lane_replays_to_one_pull_request_and_one_mer
         assert_eq!(
             (unit.state, unit.attempt),
             (State::Done, 1),
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
-        assert_eq!(gh.pull_requests(), 1, "killed at clock call {at}");
+        assert_eq!(gh.pull_requests(), 1, "killed at clock call {at:?}");
         assert_eq!(
             support::git(&harness.origin, &["rev-list", "--count", "main"]),
             "2",
-            "killed at clock call {at}: {:?}",
+            "killed at clock call {at:?}: {:?}",
             gh.calls()
         );
-        if !crashed {
-            break;
+        Swept {
+            crashed,
+            clock_reads: clock.calls.into_inner(),
+            found: (),
         }
-        at += 1;
-    }
-    assert!(at > 10, "{at}");
+    });
+    assert!(killed.len() > 10, "{}", killed.len());
 }
 
 #[test]
@@ -2782,8 +2784,7 @@ fn a_file_no_resolver_truly_settled_goes_to_the_session_as_the_merge_left_it() {
 #[test]
 fn killed_between_any_two_steps_a_settled_conflict_is_resolved_merged_and_pushed_once() {
     quiet_crashes();
-    let mut at = 0;
-    loop {
+    let killed = at_no_point_and_then_every_point(|at| {
         RESOLVED.take();
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
@@ -2799,7 +2800,7 @@ fn killed_between_any_two_steps_a_settled_conflict_is_resolved_merged_and_pushed
         let clock = PanicAt {
             inner: harness.clock.clone(),
             calls: AtomicU32::new(0),
-            at: Some(at),
+            at,
         };
         let crashed = catch_unwind(AssertUnwindSafe(|| {
             lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
@@ -2812,14 +2813,14 @@ fn killed_between_any_two_steps_a_settled_conflict_is_resolved_merged_and_pushed
         assert_eq!(
             (unit.state, unit.attempt),
             (State::Done, 1),
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
-        assert_eq!(resolver_runs().len(), 1, "killed at clock call {at}");
+        assert_eq!(resolver_runs().len(), 1, "killed at clock call {at:?}");
         for step in [lane::RESOLVE_STEP, "pull_request_push"] {
             assert_eq!(
                 effects(&harness, step),
                 1,
-                "{step} killed at clock call {at}"
+                "{step} killed at clock call {at:?}"
             );
         }
         let head = gh.head();
@@ -2829,22 +2830,22 @@ fn killed_between_any_two_steps_a_settled_conflict_is_resolved_merged_and_pushed
                 &["rev-list", "--merges", &format!("{opened}..{head}")],
             ),
             head,
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
         assert_eq!(starts_of(&harness, "claude").len(), 1);
-        if !crashed {
-            break;
+        Swept {
+            crashed,
+            clock_reads: clock.calls.into_inner(),
+            found: (),
         }
-        at += 1;
-    }
-    assert!(at > 10, "{at}");
+    });
+    assert!(killed.len() > 10, "{}", killed.len());
 }
 
 #[test]
 fn killed_between_any_two_steps_a_recheck_of_a_moved_base_pushes_and_merges_once() {
     quiet_crashes();
-    let mut at = 0;
-    loop {
+    let killed = at_no_point_and_then_every_point(|at| {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         let lane = Lane::new(&harness, &gh);
@@ -2865,7 +2866,7 @@ fn killed_between_any_two_steps_a_recheck_of_a_moved_base_pushes_and_merges_once
         let clock = PanicAt {
             inner: harness.clock.clone(),
             calls: AtomicU32::new(0),
-            at: Some(at),
+            at,
         };
         let crashed = catch_unwind(AssertUnwindSafe(|| {
             lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
@@ -2878,31 +2879,32 @@ fn killed_between_any_two_steps_a_recheck_of_a_moved_base_pushes_and_merges_once
         assert_eq!(
             (unit.state, unit.attempt),
             (State::Done, 1),
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
-        assert_eq!(gh.pull_requests(), 1, "killed at clock call {at}");
+        assert_eq!(gh.pull_requests(), 1, "killed at clock call {at:?}");
         assert_eq!(
             effects(&harness, "pull_request_push"),
             1,
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
         assert_eq!(
             effects(&harness, lane::BASE_SYNC_STEP),
             2,
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
         assert_eq!(
             support::git(&harness.origin, &["rev-list", "--count", "main"]),
             "3",
-            "killed at clock call {at}: {:?}",
+            "killed at clock call {at:?}: {:?}",
             gh.calls()
         );
-        if !crashed {
-            break;
+        Swept {
+            crashed,
+            clock_reads: clock.calls.into_inner(),
+            found: (),
         }
-        at += 1;
-    }
-    assert!(at > 10, "{at}");
+    });
+    assert!(killed.len() > 10, "{}", killed.len());
 }
 
 const GATE_STATUS: &str = "gate/passes";
