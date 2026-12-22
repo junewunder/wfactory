@@ -54,7 +54,7 @@ pub enum FactoryCommand {
     Lander(LanderArgs),
     #[command(
         about = "Land the pull requests the factory finished, stacked: merge them onto the branch in a tree of its own, gate the stack once, and push the commit the gate passed",
-        after_help = "Run one, on one machine: pull requests from every machine's lanes land through it, and a second one started elsewhere can only push what its own gate passed. Run it inside the factory's git checkout, by hand or as `job start -- <factory> stack-lander`, which outlives the terminal; interrupt it, or `job stop ID`, to stop it. Started again, it reads what is left from GitHub and git. It moves onto a new wf build only when it is stopped and started again.\n\nIt takes open pull requests from this repository's wf/ branches that are not drafts, whose head the factory's gate status passed and on which no check failed, lowest number first. One that conflicts with the branch or with those under it is left out until a later round. When the gate fails, it tries each half in turn. One that fails alone gets the gate's output as a comment and a failed wf/stack-lander status, which wakes its unit to fix it, unless the commit it was merged onto fails the gate by itself: then it is not sent back, and only a pull request that mends the branch lands. One that gets no verdict alone, such as one killed for memory, is set apart so the rest land. When the branch moved while the gate ran, it pushes nothing and starts over. The gate is a job, admitted by the memory and slots its check names. Prints what a round did when it differs from the last."
+        after_help = "Run one, on one machine: pull requests from every machine's lanes land through it, and a second one started elsewhere can only push what its own gate passed. `up --stack-lander` on that machine has the run keep it: it is started again when it dies, moves to the run's wf build between gates, and ends with the run. To run it without a run, start it inside the factory's git checkout, by hand or as `job start -- <factory> stack-lander`, which outlives the terminal; interrupt it, or `job stop ID`, to stop it. Started again, it reads what is left from GitHub and git. One run by hand moves onto a new wf build only when it is stopped and started again.\n\nIt takes open pull requests from this repository's wf/ branches that are not drafts, whose head the factory's gate status passed and on which no check failed, lowest number first. One that conflicts with the branch or with those under it is left out until a later round. When the gate fails, it tries each half in turn. One that fails alone is gated once more, and if it fails again it gets the gate's output as a comment and a failed wf/stack-lander status, which wakes its unit to fix it. When the commit it was merged onto fails the gate by itself, it is not sent back: only a pull request that mends the branch lands, and the next round gates the branch again, and once more each that has failed only once. One that gets no verdict alone, such as one killed for memory, is set apart so the rest land. When the branch moved while the gate ran, it pushes nothing and starts over. The gate is a job, admitted by the memory and slots its check names. Prints what a round did when it differs from the last."
     )]
     StackLander(StackLanderArgs),
     #[command(
@@ -74,7 +74,7 @@ pub enum FactoryCommand {
     Schedule(ScheduleCommand),
     #[command(
         about = "Start a run, or move it onto the installed wf build: lanes and a lander kept running by a service of their own until a stop time",
-        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. The keeper, lanes and landers start from a copy of this factory in the state directory. Rebuilding in the checkout leaves the run on its wf build until you run up again. A lane that dies twice within ten minutes of starting is left down, and status says why. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. While a unit waits, a lane stays up through the grace period and works it if its wait ends. On a run already open, up changes its lanes, stop time, labels or grace in place, keeps what it is not given, and brings back lanes left down. Once the open run's stop time has passed, as after down, up takes it back: the stop time goes and the grace is 20m again, unless --until or --grace says otherwise. Run from a newly installed wf build, up moves the fleet onto it: the keeper starts again on that wf build, and stops and starts each lane and the lander from it; sessions keep running, and the lane that comes back picks its sessions up. From the run's own wf build it restarts nothing. Run it inside the factory's git checkout."
+        after_help = "Opens the run and starts the factory's keeper, a user service that starts lane-1 to lane-N and the lander, starts again any that die, and comes back after a reboot. The keeper, lanes and landers start from a copy of this factory in the state directory. Rebuilding in the checkout leaves the run on its wf build until you run up again. A lane or lander that dies twice within ten minutes of starting is left down, and the keeper tries it again after ten minutes, then after twice as long each time up to two hours, until the stop time; status says why it is down and when the next try is. One whose file could not be read stays down until up. Lanes stop claiming at the stop time, and claim no unit they are not expected to finish by it. Sessions still running then get the grace period, after which the keeper stops them: their work is kept on the unit's branch and the attempt does not count. While a unit waits, a lane stays up through the grace period and works it if its wait ends. On a run already open, up changes its lanes, stop time, labels or grace in place, keeps what it is not given, and brings back lanes left down. Once the open run's stop time has passed, as after down, up takes it back: the stop time goes and the grace is 20m again, unless --until or --grace says otherwise. Run from a newly installed wf build, up moves the fleet onto it: the keeper starts again on that wf build, and stops and starts each lane and the lander from it; sessions keep running, and the lane that comes back picks its sessions up. A stack lander the run keeps is not stopped for a move: it ends itself once the gate it runs is through and what passed is pushed, and is then started from the new wf build. It waits for one started by hand on this machine to end. From the run's own wf build it restarts nothing. Run it inside the factory's git checkout."
     )]
     Up(UpArgs),
     #[command(
@@ -88,12 +88,12 @@ pub enum FactoryCommand {
     Down(DownArgs),
     #[command(
         about = "Show how the factory is doing: what waits on the owner, whether the branch is broken, what runs, what waits and on what, and what landed",
-        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck and every unit waiting on it up to the top; free disk space at the state directory, listed under \"waits on the owner\" when less than the smaller of 10% and 20 GiB is free; standing faults with a stable key, when each began and why; the commit since which the branch is broken and the checks that fail there; the open run, each lane with the unit and step it is on and since when, the lander and the owner's sessions; how much takeable work is left for how many running lanes that still claim, and when it runs out at the rate lanes claimed over the last six hours of the run, unless the run is limited or a lane takes from a tracker of its own; queued units waiting on a need, units whose session waits and on what, each lane waiting for disk space, memory or a slot to start a job and since when, and each lane paused for usage and until when; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWhile GitHub refuses gh calls for its rate limit, a line near the top says since when, GitHub's words and until when no gh call is made. Every factory on the machine shares that wait in one file, ~/.local/state/wf/github.json (WF_GITHUB_FILE sets another): the first refusal waits a minute, each refusal that follows doubles the wait up to 8 minutes, and a spent hourly limit is waited out to its reset. A lane that takes GitHub issues, and a probe of a pull request, skip their calls until then; a call a unit's program makes waits where it is, up to 15 minutes, and an attempt that still ended on the rate limit does not count.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, github while GitHub refuses, needs_the_owner, disk, faults, broken_branch, run, lanes, lander, owner_sessions, waits, landed and counts."
+        after_help = "In this order: open questions, each with every unit waiting on it up to the top; stuck units, each with why it is stuck and every unit waiting on it up to the top, those stuck for one machine-wide cause under their incident; free disk space at the state directory, listed under \"waits on the owner\" when less than the smaller of 10% and 20 GiB is free; standing faults with a stable key, when each began and why; the commit since which the branch is broken and the checks that fail there; the open run, each lane with the unit and step it is on and since when, the lander and the owner's sessions; how much work is takeable under the labels the run takes for how many running lanes that still claim, and when it runs out at the rate lanes claimed over the last six hours of the run, unless a lane takes from a tracker of its own; queued units waiting on a need, units whose session waits and on what, each lane waiting for disk space, memory or a slot to start a job and since when, and each lane paused for usage and until when; the units landed since --since; and how many units are in each state. A lane ends its waits when it stops, and the keeper ends those of a lane that died; a lane run by hand and killed keeps showing its wait until it starts again. A pause is the lanes', so with no lane running nothing is paused; wf usage says what the plan has left.\n\nWhen the repo's .mcp.json has no wf server, or one other than mcp --install writes, the first line says so.\n\nWhile GitHub refuses gh calls for its rate limit, a line near the top says since when, GitHub's words and until when no gh call is made. Every factory on the machine shares that wait in one file, ~/.local/state/wf/github.json (WF_GITHUB_FILE sets another): the first refusal waits a minute, each refusal that follows doubles the wait up to 8 minutes, and a spent hourly limit is waited out to its reset. A lane that takes GitHub issues, and a probe of a pull request, skip their calls until then; a call a unit's program makes waits where it is, up to 15 minutes, and an attempt that still ended on the rate limit does not count.\n\nWith --json it prints one object with the fields mcp_json, on_another_build, github while GitHub refuses, needs_the_owner, disk, faults, broken_branch, run, lanes, lander, owner_sessions, waits, landed and counts."
     )]
     Status(StatusArgs),
     #[command(
         about = "Show what happened since a cursor, in two tiers, and with --wait block until something wakes whoever reads it",
-        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck, the branch broken, a lane left down, the run ended (with each unit it left waiting and on what, and how many it left ready to land, stuck and queued), and every unit left waiting on the owner. Summary: units landed (by the lander or through their pull request), finished, refused or handed back, the branch mended, a session the usage limit ended, a session that has waited 30 minutes, and lanes paused for usage (lanes that paused since the last read until the same time for the same reason share one item). A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news unless the state moved; a lane left down, the run's end and a pause are told once they are 5 seconds old.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane, commit, lanes and until where they apply."
+        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck (units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read), the branch broken, a lane left down, the run ended (with each unit it left waiting and on what, and how many it left ready to land, stuck and queued), and every unit left waiting on the owner. Summary: units landed (by the lander or through their pull request), finished, refused or handed back, the branch mended, a session the usage limit ended, a session that has waited 30 minutes, and lanes paused for usage (lanes that paused since the last read until the same time for the same reason share one item). A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news unless the state moved; a lane left down, the run's end and a pause are told once they are 5 seconds old.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane, commit, lanes and until where they apply. In place of unit and title, an incident's item has incident (its id, the same at every read), cause, units (each with unit, title and why) and held_before (how many other units it held before)."
     )]
     News(NewsArgs),
     #[command(
@@ -111,7 +111,7 @@ pub enum FactoryCommand {
 pub enum ScheduleCommand {
     #[command(
         about = "List the factory's scheduled functions: each one's interval, when it last started and ended, and its last error",
-        after_help = "A lane runs one due function between units and while idle. A function never run is due at once; after that, once its interval has passed since it last started and since it last ended. A run still going when its interval passes is stopped."
+        after_help = "A lane runs every due function, once each, before it looks for a unit, so what they find counts in its choice, and one between the polls of a wait. A function never run is due at once; after that, once its interval has passed since it last started and since it last ended. A run still going when its interval passes is stopped."
     )]
     List,
     #[command(
@@ -165,6 +165,15 @@ pub struct UpArgs {
         help = "Move the lanes onto this wf build even when it hands units in flight back to start over, losing their sessions' work; without it, up stops and lists them"
     )]
     pub hand_back: bool,
+    #[arg(
+        long,
+        value_name = "true|false",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "Keep the factory's stack lander with this run, which lands the finished pull requests of every machine: give it to one machine's run only, as a second would gate the same work again and land nothing ungated. A new run keeps none unless told; an open run keeps its answer, and =false hands the job to another machine once the gate running now is through"
+    )]
+    pub stack_lander: Option<bool>,
 }
 
 #[derive(Debug, Args)]
@@ -292,6 +301,8 @@ pub struct StackLanderArgs {
     pub idle: SignedDuration,
     #[arg(long, default_value_t = lane::DEFAULT_MOST_STACKED, value_parser = parse_most, help = "How many pull requests one stack holds at most; a bad one among N costs about 2 log2 N more gate runs")]
     pub most: usize,
+    #[arg(long, hide = true)]
+    pub run: Option<i64>,
 }
 
 fn parse_most(text: &str) -> Result<usize, String> {
@@ -559,8 +570,8 @@ pub enum TrackerCommand {
         changes: Vec<LabelChange>,
     },
     #[command(
-        about = "Set a unit's priority: claiming takes the highest first, then the oldest",
-        after_help = "Every unit starts at 0. A negative priority waits behind the rest."
+        about = "Set a unit's priority on this machine: claiming takes the highest first, then the oldest, or the lowest number among the issues a GitHub issue lane lists",
+        after_help = "Every unit starts at 0, and a listed GitHub issue with no unit yet counts as 0. A negative priority waits behind the rest. A priority moves no unit past an unmet need, a hold or a claim on another machine. Each machine keeps its own store, so set the priority on every machine whose lanes should follow it."
     )]
     Prioritize {
         #[arg(help = "The unit's id")]
@@ -623,7 +634,9 @@ pub enum TrackerCommand {
         #[arg(long, help = "Why it is withdrawn")]
         note: String,
     },
-    #[command(about = "List units in queue order: highest priority first, then oldest")]
+    #[command(
+        about = "List units in queue order: highest priority first, then oldest, or by issue number among the units of a factory's GitHub issue lanes"
+    )]
     List {
         #[arg(long, value_parser = parse_state, help = "Only units in this state, such as queued or stuck")]
         state: Option<State>,
@@ -1136,6 +1149,26 @@ mod tests {
         assert!(
             FactoryCli::try_parse_from(["toy", "lane", "--name", "n", "--only", "all"]).is_err()
         );
+    }
+
+    #[test]
+    fn up_takes_the_stack_lander_bare_or_with_an_answer_and_no_word_after_it() {
+        use clap::Parser;
+
+        use super::{FactoryCli, FactoryCommand};
+        for (words, told) in [
+            (&[][..], None),
+            (&["--stack-lander", "--lanes", "1"], Some(true)),
+            (&["--stack-lander=true"], Some(true)),
+            (&["--stack-lander=false"], Some(false)),
+        ] {
+            let cli = FactoryCli::try_parse_from(["toy", "up"].iter().chain(words)).unwrap();
+            let FactoryCommand::Up(up) = cli.command else {
+                panic!("{cli:?}");
+            };
+            assert_eq!(up.stack_lander, told, "{words:?}");
+        }
+        assert!(FactoryCli::try_parse_from(["toy", "up", "--stack-lander", "false"]).is_err());
     }
 
     #[test]

@@ -40,6 +40,7 @@ pub struct AskedLine {
 
 #[derive(Debug, Serialize)]
 pub struct StuckLine {
+    pub incident: Option<i64>,
     pub cause: tracker::Cause,
     pub unit: UnitId,
     pub title: String,
@@ -103,6 +104,8 @@ pub struct LaneLine {
     pub step: Option<String>,
     pub since: Option<Timestamp>,
     pub left_down: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle: Option<String>,
 }
@@ -326,6 +329,8 @@ pub struct Status {
     pub lanes: Vec<LaneLine>,
     pub lander: Option<LaneLine>,
     pub scope_landers: Vec<LaneLine>,
+    pub stack_lander: Option<LaneLine>,
+    pub no_stack_lander: bool,
     pub may_sleep: Vec<MaySleep>,
     pub branch: String,
     pub turns: Vec<TurnLine>,
@@ -362,6 +367,7 @@ impl Status {
             .iter()
             .chain(&self.lander)
             .chain(&self.scope_landers)
+            .chain(&self.stack_lander)
     }
 
     fn work_for_lanes(&self) -> Option<WorkForLanes> {
@@ -374,23 +380,33 @@ impl Status {
             .filter(|lane| run.stops_claiming(*lane, self.evidence.now).is_none())
             .count();
         let dry = self.queue.runs_dry.filter(|_| lanes > 0)?;
-        Some(WorkForLanes { dry, lanes })
+        Some(WorkForLanes {
+            dry,
+            lanes,
+            labels: run.labels(),
+        })
     }
 
-    fn runs_dry(&self, queue: &Queue) -> Option<RunsDry> {
+    fn runs_dry(&self, queue: &Queue, labels: &tracker::LabelFilter) -> Option<RunsDry> {
         let now = self.evidence.now;
         let run = self.run.as_ref()?;
-        let limited = run.ended_at.is_some() || run.past_until(now) || !run.only.is_empty();
-        let takeable = queue.takeable.len() + queue.new.len();
+        let claims_no_more = run.ended_at.is_some() || run.past_until(now);
+        let takeable = queue.under(labels).total();
         self.evidence
             .lane_claims
-            .filter(|_| queue.lists_all_work && !limited)
+            .filter(|_| queue.lists_all_work && !claims_no_more)
             .map(|claims| RunsDry::at_the_rate_of(claims, takeable, now))
     }
 
     pub fn with_queue(&mut self, mut queue: Queue) {
-        queue.runs_dry = self.runs_dry(&queue);
-        let idle = queue.idle_because();
+        let labels = self
+            .run
+            .as_ref()
+            .map(|run| tracker::LabelFilter::only(&run.only))
+            .unwrap_or_default();
+        queue.runs_dry = self.runs_dry(&queue, &labels);
+        let idle = queue.idle_because(&labels);
+        queue.order_only(&labels);
         for lane in &mut self.lanes {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
         }
@@ -402,14 +418,20 @@ impl Status {
 struct WorkForLanes {
     dry: RunsDry,
     lanes: usize,
+    labels: tracker::LabelFilter,
 }
 
 impl WorkForLanes {
     fn units_and_issues(&self) -> String {
-        match self.dry.takeable {
+        let work = match self.dry.takeable {
             0 => String::from("no takeable unit or issue"),
             1 => String::from("1 takeable unit or issue"),
             n => format!("{n} takeable units and issues"),
+        };
+        if self.labels.is_everything() {
+            work
+        } else {
+            format!("{work} under the labels this run takes ({})", self.labels)
         }
     }
 
@@ -446,10 +468,55 @@ fn units(count: u32) -> String {
     }
 }
 
-fn above_lines(text: &mut String, above: &[Above]) {
-    for line in Above::lines(above, 2) {
+fn above_lines(text: &mut String, above: &[Above], depth: usize) {
+    for line in Above::lines(above, depth) {
         text.push_str(&line);
         text.push('\n');
+    }
+}
+
+impl StuckLine {
+    fn human(&self, text: &mut String, depth: usize) {
+        text.push_str(&format!(
+            "{}unit {} {:?} is stuck since {}: {}",
+            "  ".repeat(depth),
+            self.unit,
+            self.title,
+            clock_time(self.since),
+            self.why
+        ));
+        if self.waiting > 0 {
+            text.push_str(&format!("; {} on it", units(self.waiting)));
+        }
+        text.push('\n');
+        above_lines(text, &self.above, depth + 1);
+    }
+}
+
+fn stuck_lines(text: &mut String, stuck: &[StuckLine]) {
+    let mut incidents: BTreeMap<i64, Vec<&StuckLine>> = BTreeMap::new();
+    for line in stuck {
+        match line.incident {
+            Some(incident) => incidents.entry(incident).or_default().push(line),
+            None => line.human(text, 1),
+        }
+    }
+    for (incident, lines) in incidents {
+        let Some(first) = lines.iter().min_by_key(|line| line.since) else {
+            continue;
+        };
+        text.push_str(&format!(
+            "  incident {incident}, {}: {} stuck since {}\n",
+            first.cause,
+            match lines.len() {
+                1 => String::from("1 unit"),
+                many => format!("{many} units"),
+            },
+            clock_time(first.since)
+        ));
+        for line in lines {
+            line.human(text, 2);
+        }
     }
 }
 
@@ -493,22 +560,9 @@ impl Render for Status {
                 clock_time(asked.asked_at),
                 units(asked.waiting)
             ));
-            above_lines(&mut text, &asked.above);
+            above_lines(&mut text, &asked.above, 2);
         }
-        for stuck in &owner.stuck {
-            text.push_str(&format!(
-                "  unit {} {:?} is stuck since {}: {}",
-                stuck.unit,
-                stuck.title,
-                clock_time(stuck.since),
-                stuck.why
-            ));
-            if stuck.waiting > 0 {
-                text.push_str(&format!("; {} on it", units(stuck.waiting)));
-            }
-            text.push('\n');
-            above_lines(&mut text, &stuck.above);
-        }
+        stuck_lines(&mut text, &owner.stuck);
         let indent = if owner.low_disk { "  " } else { "" };
         text.push_str(&format!("{indent}{}\n", self.disk));
         if !self.faults.is_empty() {
@@ -556,6 +610,9 @@ impl Render for Status {
             )),
             None => text.push_str("no run is open\n"),
         }
+        if self.no_stack_lander {
+            text.push_str(&format!("  {}\n", crate::up::NO_STACK_LANDER));
+        }
         if let Some(warning) = self.lingering.as_ref().and_then(crate::up::logout_warning) {
             text.push_str(&format!("  {warning}\n"));
         }
@@ -573,6 +630,9 @@ impl Render for Status {
             }
             if let Some(why) = &line.left_down {
                 text.push_str(&format!(", left down: {why}"));
+            }
+            if let Some(at) = line.next_try {
+                text.push_str(&format!(", next try at {}", clock_time(at)));
             }
             if let Some(why) = &line.idle {
                 text.push_str(&format!(", idle: {why}"));
@@ -769,6 +829,7 @@ fn needs_the_owner(
         .map(|stuck| {
             let blocker = Blocker::Unit(stuck.unit);
             StuckLine {
+                incident: stuck.incident,
                 unit: stuck.unit,
                 title: stuck.title,
                 why: stuck.why,
@@ -1079,6 +1140,8 @@ pub fn status(
         lanes: running.lanes,
         lander: running.lander,
         scope_landers: running.scope_landers,
+        stack_lander: running.stack_lander,
+        no_stack_lander: false,
         may_sleep: Vec::new(),
         branch: landers.branch.to_owned(),
         turns,
@@ -1168,6 +1231,7 @@ struct Running {
     lanes: Vec<LaneLine>,
     lander: Option<LaneLine>,
     scope_landers: Vec<LaneLine>,
+    stack_lander: Option<LaneLine>,
 }
 
 fn running(
@@ -1201,7 +1265,7 @@ fn running(
         latest
             .keys()
             .copied()
-            .filter(|seat| *seat != tracker::LANDER_SEAT && *seat < tracker::SCOPE_SEATS_FROM),
+            .filter(|seat| *seat != tracker::LANDER_SEAT && *seat < tracker::STACK_LANDER_SEAT),
     );
     lanes.sort_unstable();
     lanes.dedup();
@@ -1248,10 +1312,23 @@ fn running(
             left_down: seat
                 .and_then(|seat| run.left_down.get(&seat))
                 .map(|down| down.why.clone()),
+            next_try: seat.and_then(|seat| run.next_try(seat, now)),
             idle: None,
         })
     };
+    let shows_the_stack_lander = run.stack_lander
+        || latest
+            .get(&tracker::STACK_LANDER_SEAT)
+            .is_some_and(|job| !job.state.is_final());
     Ok(Running {
+        stack_lander: shows_the_stack_lander
+            .then(|| {
+                line(
+                    Member::StackLander.to_string(),
+                    Some(tracker::STACK_LANDER_SEAT),
+                )
+            })
+            .transpose()?,
         lanes: lanes
             .into_iter()
             .map(|lane| line(tracker::lane_holder(lane), Some(lane)))
@@ -1315,7 +1392,16 @@ impl Render for NewsShown {
                 if let (Some(unit), Some(title)) = (item.unit, &item.title) {
                     text.push_str(&format!(" unit {unit} {title:?}"));
                 }
+                if let Some(incident) = item.incident {
+                    text.push_str(&format!(" incident {incident}"));
+                }
                 text.push_str(&format!(": {}\n", item.says));
+                for stuck in item.units.iter().flatten() {
+                    text.push_str(&format!(
+                        "    unit {} {:?}: {}\n",
+                        stuck.unit, stuck.title, stuck.why
+                    ));
+                }
             }
         }
         if self.items.is_empty() {

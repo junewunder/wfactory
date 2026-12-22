@@ -5,8 +5,7 @@ use serde_json::json;
 use store::Store;
 use tracker::{
     Above, Blocker, Claim, Cursor, Error, HandOff, LanderTakes, NewQuestion, NewUnit, NewsKind, On,
-    Only, QuestionRef, Runs, StopTime, Tier, Tracker, UnitId, Up, WaitGraph, WaitInput, WaitsBy,
-    news, stuck_units,
+    QuestionRef, Runs, Tier, Tracker, UnitId, Up, WaitGraph, WaitInput, WaitsBy, news, stuck_units,
 };
 use uuid::Uuid;
 
@@ -292,10 +291,7 @@ fn every_kind_of_news_is_read_from_the_state_in_its_tier() {
         .up(
             &Up {
                 lanes: Some(2),
-                until: StopTime::Keep,
-                only: Only::Keep,
-                kinds: None,
-                grace: None,
+                ..Up::default()
             },
             at(0),
         )
@@ -684,10 +680,7 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
         .up(
             &Up {
                 lanes: Some(2),
-                until: StopTime::Keep,
-                only: Only::Keep,
-                kinds: None,
-                grace: None,
+                ..Up::default()
             },
             at(0),
         )
@@ -699,6 +692,7 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
     tracker
         .escalate(first, claimed.attempt, "one", at(2))
         .unwrap();
+    let offline = sticks_for(&mut tracker, "offline", tracker::Cause::Network, 2);
     Runs::new(&mut store)
         .leave_down(run.id, 1, "it died twice", || at(3))
         .unwrap();
@@ -719,6 +713,9 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
     tracker
         .escalate(second, claimed.attempt, "two", at(6))
         .unwrap();
+    let later: Vec<UnitId> = (7..12)
+        .map(|second| sticks_for(&mut tracker, "offline too", tracker::Cause::Network, second))
+        .collect();
     let rest = news(store.sql().unwrap(), split.cursor, at(200), USAGE).unwrap();
     let whole = news(store.sql().unwrap(), Cursor::START, at(200), USAGE).unwrap();
     let told = |items: Vec<tracker::NewsItem>| {
@@ -728,10 +725,20 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
             .collect::<Vec<_>>()
     };
     let mut joined = told(split.items.clone());
-    joined.extend(told(rest.items));
+    joined.extend(told(rest.items.clone()));
+    let of = |items: &[tracker::NewsItem]| match incidents_in(items).as_slice() {
+        [one] => one.clone(),
+        other => panic!("one incident is one item: {other:?}"),
+    };
+    let (begun, went_on, all) = (of(&split.items), of(&rest.items), of(&whole.items));
+    assert_eq!(begun.incident, went_on.incident);
+    assert_eq!((begun.held_before, went_on.held_before), (Some(0), Some(1)));
+    assert_eq!(units_of(&begun), [offline]);
+    assert_eq!(units_of(&went_on), later);
+    assert_eq!(units_of(&all).len(), 6);
     assert_eq!(
-        joined,
-        told(whole.items.clone()),
+        one_item_per_incident(joined),
+        one_item_per_incident(told(whole.items.clone())),
         "every unit waiting on the owner is the state at each read, so it is left out"
     );
     assert_eq!(rest.cursor, whole.cursor);
@@ -744,6 +751,211 @@ fn news_read_in_two_windows_is_the_news_read_in_one() {
         2,
         "two lanes left down with one time are both told"
     );
+}
+
+fn sticks_for(
+    tracker: &mut Tracker<'_>,
+    title: &str,
+    cause: tracker::Cause,
+    second: i64,
+) -> UnitId {
+    let id = add(tracker, title, &[], second);
+    let claimed = claim(tracker, second);
+    assert_eq!(claimed.unit.id, id);
+    tracker
+        .escalate_with_cause(id, claimed.attempt, title, cause, at(second))
+        .unwrap();
+    id
+}
+
+fn stuck_news(store: &Store, after: Cursor, second: i64) -> Vec<tracker::NewsItem> {
+    news(store.sql().unwrap(), after, at(second), USAGE)
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|item| item.kind == NewsKind::UnitStuck)
+        .collect()
+}
+
+fn incidents_in(items: &[tracker::NewsItem]) -> Vec<tracker::NewsItem> {
+    items
+        .iter()
+        .filter(|item| item.incident.is_some())
+        .cloned()
+        .collect()
+}
+
+fn units_of(item: &tracker::NewsItem) -> Vec<UnitId> {
+    item.units
+        .iter()
+        .flatten()
+        .map(|stuck| stuck.unit)
+        .collect()
+}
+
+fn one_item_per_incident(items: Vec<tracker::NewsItem>) -> Vec<tracker::NewsItem> {
+    let mut merged: Vec<tracker::NewsItem> = Vec::new();
+    for mut item in items {
+        if item.incident.is_some() {
+            item.says = String::from("counts the units of its own window");
+            if let Some(known) = merged
+                .iter_mut()
+                .find(|known| known.incident == item.incident)
+            {
+                known
+                    .units
+                    .as_mut()
+                    .unwrap()
+                    .extend(item.units.unwrap_or_default());
+                continue;
+            }
+        }
+        merged.push(item);
+    }
+    merged
+}
+
+#[test]
+fn six_units_stuck_on_the_network_over_ten_minutes_are_one_item_naming_six() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let units: Vec<UnitId> = (0..6)
+        .map(|n| sticks_for(&mut tracker, "fetch", tracker::Cause::Network, n * 120))
+        .collect();
+    let told = stuck_news(&store, Cursor::START, 700);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(units_of(&told[0]), units);
+    assert_eq!(
+        (told[0].at, told[0].cause, told[0].held_before, told[0].unit),
+        (at(0), Some(tracker::Cause::Network), Some(0), None)
+    );
+    assert_eq!(told[0].kind.tier(), Tier::Wake);
+    assert_eq!(
+        told[0].says,
+        "6 units are stuck for one machine-wide cause, network"
+    );
+    let first: i64 = store
+        .sql()
+        .unwrap()
+        .query_row(
+            "SELECT min(id) FROM transition WHERE event = 'escalate'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(told[0].incident, Some(first));
+    let stuck = stuck_units(store.sql().unwrap()).unwrap();
+    assert_eq!(stuck.len(), 6);
+    assert!(
+        stuck.iter().all(|unit| unit.incident == Some(first)),
+        "status names the incident news named: {stuck:?}"
+    );
+}
+
+#[test]
+fn an_incident_goes_on_while_each_escalation_is_within_the_gap_of_the_one_before() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let gap = tracker::INCIDENT_GAP.as_secs();
+    let network = tracker::Cause::Network;
+    let first = sticks_for(&mut tracker, "first", network, 0);
+    let disk = sticks_for(&mut tracker, "disk", tracker::Cause::Disk, 1);
+    let second = sticks_for(&mut tracker, "second", network, gap);
+    let third = sticks_for(&mut tracker, "third", network, 2 * gap);
+    let apart = sticks_for(&mut tracker, "apart", network, 3 * gap + 1);
+    let hours_later = sticks_for(&mut tracker, "hours later", network, 3 * gap + 7201);
+    let told = stuck_news(&store, Cursor::START, 4 * gap + 7201);
+    assert_eq!(
+        told.iter().map(units_of).collect::<Vec<_>>(),
+        [
+            vec![first, second, third],
+            vec![disk],
+            vec![apart],
+            vec![hours_later]
+        ]
+    );
+    let ids: std::collections::BTreeSet<_> = told.iter().map(|item| item.incident).collect();
+    assert_eq!(ids.len(), 4);
+}
+
+#[test]
+fn six_units_stuck_on_a_failed_gate_are_six_items() {
+    for cause in [
+        tracker::Cause::Unclassified,
+        tracker::Cause::Harness,
+        tracker::Cause::StopTime,
+    ] {
+        let db = Db::new();
+        let mut store = db.store();
+        let mut tracker = Tracker::new(&mut store);
+        let units: Vec<Option<UnitId>> = (0..6)
+            .map(|second| Some(sticks_for(&mut tracker, "gate failed", cause, second)))
+            .collect();
+        let told = stuck_news(&store, Cursor::START, 10);
+        assert_eq!(
+            told.iter().map(|item| item.unit).collect::<Vec<_>>(),
+            units,
+            "{cause} is not a cause the machine shares"
+        );
+        assert!(incidents_in(&told).is_empty());
+        let stuck = stuck_units(store.sql().unwrap()).unwrap();
+        assert!(stuck.iter().all(|unit| unit.incident.is_none()));
+    }
+}
+
+#[test]
+fn every_machine_wide_cause_groups_its_units() {
+    use tracker::Cause;
+    for cause in [
+        Cause::StoreLock,
+        Cause::GithubRateLimit,
+        Cause::Network,
+        Cause::Disk,
+        Cause::AnotherBuild,
+        Cause::ProviderLimit,
+    ] {
+        let db = Db::new();
+        let mut store = db.store();
+        let mut tracker = Tracker::new(&mut store);
+        let units = [1, 2].map(|second| sticks_for(&mut tracker, "stuck", cause, second));
+        let told = stuck_news(&store, Cursor::START, 10);
+        assert_eq!(told.len(), 1, "{cause}: {told:?}");
+        assert_eq!(units_of(&told[0]), units);
+    }
+}
+
+#[test]
+fn a_requeued_unit_stuck_again_in_its_incident_wakes_again_and_is_not_counted_as_held_before() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let network = tracker::Cause::Network;
+    let again = sticks_for(&mut tracker, "again", network, 0);
+    sticks_for(&mut tracker, "still stuck", network, 1);
+    let first = news(store.sql().unwrap(), Cursor::START, at(2), USAGE).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    tracker
+        .requeue(again, "the network is back", at(3))
+        .unwrap();
+    let claimed = claim(&mut tracker, 4);
+    assert_eq!(claimed.unit.id, again);
+    tracker
+        .escalate_with_cause(again, claimed.attempt, "timed out", network, at(5))
+        .unwrap();
+    let told = stuck_news(&store, first.cursor, 6);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].incident, incidents_in(&first.items)[0].incident);
+    assert_eq!(
+        (units_of(&told[0]), told[0].held_before),
+        (vec![again], Some(1))
+    );
+    let whole = stuck_news(&store, Cursor::START, 6);
+    assert_eq!(whole.len(), 1);
+    let named = whole[0].units.as_ref().unwrap();
+    assert_eq!(named.len(), 2, "a unit is named once: {named:?}");
+    assert_eq!(named[0].why, "timed out");
 }
 
 #[test]
@@ -849,10 +1061,7 @@ fn a_left_down_lander_is_named_by_its_holder_so_a_scope_lander_by_its_scope() {
         .up(
             &Up {
                 lanes: Some(1),
-                until: StopTime::Keep,
-                only: Only::Keep,
-                kinds: None,
-                grace: None,
+                ..Up::default()
             },
             at(0),
         )
@@ -861,7 +1070,12 @@ fn a_left_down_lander_is_named_by_its_holder_so_a_scope_lander_by_its_scope() {
     let zelda = tracker::ScopeSeats::new(&mut store)
         .seat_of("zelda")
         .unwrap();
-    for (seat, second) in [(1, 1), (tracker::LANDER_SEAT, 2), (zelda, 3)] {
+    for (seat, second) in [
+        (1, 1),
+        (tracker::LANDER_SEAT, 2),
+        (zelda, 3),
+        (tracker::STACK_LANDER_SEAT, 4),
+    ] {
         Runs::new(&mut store)
             .leave_down(run.id, seat, "it died twice", || at(second))
             .unwrap();
@@ -888,6 +1102,10 @@ fn a_left_down_lander_is_named_by_its_holder_so_a_scope_lander_by_its_scope() {
             (
                 Some(String::from("lander.zelda")),
                 String::from("lander.zelda is left down: it died twice")
+            ),
+            (
+                Some(String::from("stack-lander")),
+                String::from("stack-lander is left down: it died twice")
             ),
         ]
     );

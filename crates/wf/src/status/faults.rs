@@ -106,9 +106,18 @@ fn left_the_queue_since(store: &Store, run: &Run) -> anyhow::Result<Vec<Timestam
             "SELECT max(transition.at) AS left_at FROM transition JOIN unit ON unit.id = transition.subject
              WHERE transition.machine = 'unit' AND transition.from_state = 'queued'
                AND transition.to_state != 'queued' AND unit.state != 'queued' AND transition.at > ?1
+               AND (json_array_length(?3) = 0
+                 OR unit.id IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(?3))))
              GROUP BY unit.id ORDER BY left_at DESC LIMIT ?2",
         )?
-        .query_map((run.upped_at.as_millisecond(), run.lanes), |row| row.get(0))?
+        .query_map(
+            (
+                run.upped_at.as_millisecond(),
+                run.lanes,
+                serde_json::to_string(&run.only)?,
+            ),
+            |row| row.get(0),
+        )?
         .collect::<Result<_, _>>()?;
     Ok(times
         .into_iter()
@@ -152,7 +161,7 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults.extend(evidence.low_since.map(low_disk));
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
-    faults.extend(finished_not_landing(evidence));
+    faults.extend(finished_not_landing(status));
     faults.extend(queue_short(status));
     faults
 }
@@ -208,8 +217,9 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
     })
 }
 
-fn finished_not_landing(evidence: &Evidence) -> Option<Fault> {
-    let late: Vec<&lane::Unlanded> = evidence
+fn finished_not_landing(status: &Status) -> Option<Fault> {
+    let late: Vec<&lane::Unlanded> = status
+        .evidence
         .unlanded
         .iter()
         .filter(|unit| unit.seen_unlanded_at.duration_since(unit.passed_at) >= LANDING_LIMIT)
@@ -219,11 +229,18 @@ fn finished_not_landing(evidence: &Evidence) -> Option<Fault> {
         1 => String::from("1 finished pull request has"),
         n => format!("{n} finished pull requests have"),
     };
+    let lands = if status.run.as_ref().is_some_and(|run| run.stack_lander) {
+        "This run keeps the stack lander that lands them: check that it is up and not stuck."
+    } else if status.no_stack_lander {
+        "This run keeps no stack lander: check that one runs on another machine or was started by hand, and is not stuck."
+    } else {
+        "Check that what lands them, the stack lander or else the lanes, runs and is not stuck."
+    };
     Some(Fault {
         key: "finished_not_landing".into(),
         since: oldest.passed_at,
         reason: format!(
-            "{how_many} not landed {} minutes after first passing the gate; the oldest is #{} {:?} (unit {}). Check that what lands them, the stack lander or else the lanes, runs and is not stuck.",
+            "{how_many} not landed {} minutes after first passing the gate; the oldest is #{} {:?} (unit {}). {lands}",
             LANDING_LIMIT.as_mins(),
             oldest.pull_request,
             oldest.title,

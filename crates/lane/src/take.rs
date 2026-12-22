@@ -281,13 +281,14 @@ impl<'a> Take<'a> {
     }
 }
 
-pub(crate) fn queued_units(store: &Store) -> Result<Vec<i64>, tracker::Error> {
+pub(crate) fn queued_units(store: &Store) -> Result<Vec<(i64, i64)>, tracker::Error> {
     let sql = store.sql()?;
-    let mut statement = sql.prepare("SELECT id FROM unit WHERE state = 'queued' ORDER BY id")?;
-    let ids = statement
-        .query_map([], |row| row.get(0))?
-        .collect::<Result<Vec<i64>, _>>()?;
-    Ok(ids)
+    let mut statement =
+        sql.prepare("SELECT id, priority FROM unit WHERE state = 'queued' ORDER BY id")?;
+    let queued = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(queued)
 }
 
 fn queued_count(store: &Store) -> Result<u32, tracker::Error> {

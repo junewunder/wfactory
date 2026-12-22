@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod add_unit;
+mod already_passed;
 mod ask_owner;
 mod base_commits;
 mod blame;
@@ -114,7 +115,9 @@ pub use crate::github::{
     Refused, github_file, read_github, refused_for_rate_limit, share_github_file,
 };
 pub use crate::hand_off::HandedOff;
-pub use crate::issue_queue::{HoldsFn, IssueListing, IssueQueue, ListedIssues};
+pub use crate::issue_queue::{
+    HoldsFn, IssueListing, IssueQueue, ListedIssues, in_lane_order, issue_order,
+};
 pub use crate::issues::{
     Assignee, BRANCH_HELD_ELSEWHERE_EVENT, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX,
     HELD_ELSEWHERE_EVENT, HELD_ELSEWHERE_RELOOK, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS,
@@ -124,7 +127,8 @@ pub use crate::issues::{
 pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
-    LANDER_SEAT, Launch, Member, MemberTag, STOPPED_AT_STOP_TIME, unit_scopes_to_land,
+    LANDER_SEAT, LEFT_BY_AN_EARLIER_LANDER, Launch, Member, MemberTag, STACK_GATE_TAG,
+    STOPPED_AT_STOP_TIME, stack_gate_tag, unit_scopes_to_land,
 };
 pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,

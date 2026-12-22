@@ -456,6 +456,73 @@ fn a_job_of_that_name_still_running_is_not_started_again() {
 }
 
 #[test]
+fn one_offered_job_runs_on_two_targets_at_once_and_on_the_same_target_once() {
+    let harness = Harness::new();
+    for command in ["build one", "build two"] {
+        harness.check_ends(
+            command,
+            vec![Observed::Running {
+                pid: 11,
+                memory_in_use: None,
+            }],
+        );
+    }
+    let claim = harness.claim("build the thing");
+    let effect = open_session(&harness, &claim, &jobs_ask());
+    let mut store = harness.store();
+    let scope = lane::session_scope(
+        &store,
+        &harness.state_dir,
+        claim.unit.id,
+        claim.attempt,
+        effect,
+    )
+    .unwrap();
+    let env = std::collections::BTreeMap::new();
+    let mut runner = support::runner(&mut store, &harness, &env);
+    let mut start = |target: &str| {
+        scope
+            .start_job_with(
+                &mut runner,
+                "build",
+                &[target.to_owned()],
+                SignedDuration::ZERO,
+            )
+            .unwrap()
+    };
+    let one = start("one").job().unwrap();
+    let two = start("two").job().unwrap();
+    assert_ne!(one, two);
+    assert_eq!(
+        start("one"),
+        lane::JobStart::Started {
+            name: String::from("build one"),
+            job: one,
+            already_running: true,
+        }
+    );
+    let now = scope
+        .job(
+            &mut runner,
+            two,
+            SignedDuration::ZERO,
+            &mut lane::Unanswered::new(),
+        )
+        .unwrap();
+    assert!(
+        now.in_words()
+            .starts_with(&format!("the job build two (job {two}) is still running")),
+        "{}",
+        now.in_words()
+    );
+    let commands: Vec<Vec<String>> = starts_of(&harness, "build")
+        .into_iter()
+        .map(|spec| spec.command)
+        .collect();
+    assert_eq!(commands, [["build", "one"], ["build", "two"]]);
+}
+
+#[test]
 fn a_job_a_session_waits_on_is_stopped_when_its_program_ends_without_waiting() {
     let harness = Harness::new();
     harness.os.on_stop(|_| Some(Observed::Absent));

@@ -8,7 +8,7 @@ use serde_json::json;
 use store::Store;
 use tracker::{
     BranchTurns, BuildWait, Cursor, HandOff, LaneWaits, NewQuestion, NewUnit, NewsKind, On, Only,
-    QuestionRef, RoomWait, Runs, StopTime, Tier, Tracker, TurnAsked, UnitId, Up, WaitInput,
+    QuestionRef, RoomWait, Runs, Tier, Tracker, TurnAsked, UnitId, Up, WaitInput,
 };
 use uuid::Uuid;
 
@@ -91,10 +91,7 @@ fn up(store: &mut Store, second: i64) -> tracker::Run {
         .up(
             &Up {
                 lanes: Some(1),
-                until: StopTime::Keep,
-                only: Only::Keep,
-                kinds: None,
-                grace: None,
+                ..Up::default()
             },
             at(second),
         )
@@ -270,6 +267,21 @@ fn ask_turn(
         .unwrap();
 }
 
+fn loses_the_network(store: &mut Store, title: &str, second: i64) {
+    let id = add(store, title, &[], second);
+    let claimed = claim(store, second);
+    assert_eq!(claimed.unit.id, id);
+    Tracker::new(store)
+        .escalate_with_cause(
+            id,
+            claimed.attempt,
+            "no route to host",
+            tracker::Cause::Network,
+            at(second),
+        )
+        .unwrap();
+}
+
 fn holds_a_claim(store: &mut Store, second: i64) {
     add(store, "keep a lane busy", &[], second);
     claim(store, second);
@@ -340,6 +352,8 @@ fn status_json_keeps_its_documented_shape() {
             .unwrap();
     }
     let landing = ready_to_land(&mut store, "land the release", None, 9);
+    loses_the_network(&mut store, "fetch the parser", 9);
+    loses_the_network(&mut store, "fetch the lexer", 9);
     ask_turn(&mut store, None, landing, 9);
     let os = os::Scripted::new();
     os.set_lingering(os::Lingering::On);
@@ -381,6 +395,18 @@ fn status_json_keeps_its_documented_shape() {
     assert!(
         text.contains("  lander holds main for unit 9 \"land the release\", alone, since"),
         "{text}"
+    );
+    let listed: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("  incident "))
+        .take(3)
+        .collect();
+    assert!(
+        listed.len() == 3
+            && listed[0].contains(", network: 2 units stuck since")
+            && listed[1].starts_with("    unit 10 \"fetch the parser\" is stuck since")
+            && listed[2].starts_with("    unit 11 \"fetch the lexer\" is stuck since"),
+        "stuck units are listed under their incident: {text}"
     );
     assert_eq!(shown.needs_the_owner.stuck[0].waiting, 2);
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
@@ -482,7 +508,10 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
     for line in [
         "and the lander of each scope with something to land (zelda, link) until down",
         "  lander: down\n",
-        "  lander.link: down, left down: it died twice\n",
+        &format!(
+            "  lander.link: down, left down: it died twice, next try at {}\n",
+            super::clock_time(at(3) + tracker::FIRST_PAUSE)
+        ),
         "  lander.zelda: down\n",
         "  lander.zelda holds main for unit 1 \"zelda\", beside other unit scopes, since",
         "  lander waits for main for unit 2 \"shared\", alone, since",
@@ -493,6 +522,98 @@ fn with_scopes_status_shows_the_shared_lander_each_scope_lander_with_work_or_lef
     assert_eq!(json["turns"][0]["lander"], "lander.zelda");
     assert_eq!(json["turns"][0]["holds"], true);
     assert_eq!(json["turns"][1]["holds"], false);
+}
+
+#[test]
+fn status_shows_the_stack_lander_a_run_keeps_or_still_has_and_never_as_a_lane() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let run = up(&mut store, 0);
+    let show = |store: &mut Store| status(store, &os, at(6), None, &NO_SCOPES, None).unwrap();
+    assert_eq!(show(&mut store).stack_lander.map(|line| line.lane), None);
+    let keeps = |store: &mut Store, stack_lander| {
+        let up = Up {
+            stack_lander: Some(stack_lander),
+            ..Up::default()
+        };
+        Runs::new(store).up(&up, at(1)).unwrap();
+    };
+    keeps(&mut store, true);
+    Runs::new(&mut store)
+        .leave_down(run.id, tracker::STACK_LANDER_SEAT, "it died twice", || {
+            at(3)
+        })
+        .unwrap();
+    let mut shown = show(&mut store);
+    shown.no_stack_lander = true;
+    let text = crate::output::Render::human(&shown);
+    for line in [
+        ", keeping the stack lander\n",
+        "  this run keeps no stack lander: ",
+        &format!(
+            "  stack-lander: down, left down: it died twice, next try at {}\n",
+            super::clock_time(at(3) + tracker::FIRST_PAUSE)
+        ),
+    ] {
+        assert!(text.contains(line), "{line:?} in\n{text}");
+    }
+    start_member(&mut store, &os, run.id, (tracker::STACK_LANDER_SEAT, 1), 4);
+    keeps(&mut store, false);
+    let shown = show(&mut store);
+    assert!(
+        shown.stack_lander.is_some_and(|line| line.running),
+        "it is shown until the gate it runs is through"
+    );
+    assert_eq!(shown.lanes.len(), 1);
+}
+
+#[test]
+fn status_gives_a_seats_next_try_and_none_when_the_run_stops_first_or_only_up_brings_it_back() {
+    let db = Db::new();
+    let mut store = db.store();
+    let run = up(&mut store, 0);
+    let mut runs = Runs::new(&mut store);
+    runs.leave_down(run.id, 1, "it died twice", || at(3))
+        .unwrap();
+    runs.leave_down_until_up(run.id, tracker::LANDER_SEAT, "its file is unread", || at(3))
+        .unwrap();
+    let next = at(3) + tracker::FIRST_PAUSE;
+    let show = |store: &mut Store, second| {
+        status(
+            store,
+            &os::Scripted::new(),
+            at(second),
+            None,
+            &NO_SCOPES,
+            None,
+        )
+        .unwrap()
+    };
+    let shown = show(&mut store, 6);
+    assert_eq!(
+        (
+            shown.lanes[0].next_try,
+            shown.lander.as_ref().unwrap().next_try
+        ),
+        (Some(next), None)
+    );
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains(&format!(
+            "  lane-1: down, left down: it died twice, next try at {}\n",
+            super::clock_time(next)
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("  lander: down, left down: its file is unread\n"),
+        "{text}"
+    );
+    let json = serde_json::to_value(&shown).unwrap();
+    assert_eq!(json["lanes"][0]["next_try"], next.to_string());
+    Runs::new(&mut store).down(false, at(7)).unwrap();
+    assert_eq!(show(&mut store, 8).lanes[0].next_try, None);
 }
 
 #[test]
@@ -809,8 +930,15 @@ fn news_json_keeps_its_documented_shape() {
             )
             .unwrap();
     }
+    loses_the_network(&mut store, "fetch the parser", 8);
+    loses_the_network(&mut store, "fetch the lexer", 9);
     let shown = read_news(&store, Cursor::START, at(200), &BTreeMap::new()).unwrap();
     assert!(shown.woke);
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains(": 2 units are stuck for one machine-wide cause, network\n    unit 5 \"fetch the parser\": no route to host\n    unit 6 \"fetch the lexer\": no route to host\n"),
+        "{text}"
+    );
     snapshot("news", &serde_json::to_value(&shown).unwrap());
 }
 
@@ -1406,6 +1534,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
                 at: at(7),
             },
         ],
+        issue_kinds: Vec::new(),
     };
     let queue = super::queue(&mut store, at(9), &seen).unwrap();
     assert_eq!(
@@ -1450,6 +1579,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
             step: None,
             since: None,
             left_down: None,
+            next_try: None,
             idle: None,
         },
         super::LaneLine {
@@ -1461,6 +1591,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
             step: None,
             since: None,
             left_down: None,
+            next_try: None,
             idle: None,
         },
     ];
@@ -1511,6 +1642,68 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
     assert_eq!(json["queue"]["queued"]["stale"], json!(2));
     assert_eq!(json["lanes"][0]["idle"], json!(shown.lanes[0].idle));
     assert!(json["lanes"][1].get("idle").is_none());
+}
+
+#[test]
+fn status_shows_issues_in_the_order_lanes_take_them() {
+    let db = Db::new();
+    let mut store = db.store();
+    let third = issue_unit(&mut store, 3, &[], 1);
+    let second = issue_unit(&mut store, 2, &[], 2);
+    let ninth = issue_unit(&mut store, 9, &[], 3);
+    let first = issue_unit(&mut store, 1, &[], 4);
+    let mut tracker = Tracker::new(&mut store);
+    tracker.prioritize(ninth, 10).unwrap();
+    tracker.prioritize(first, -1).unwrap();
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(&[1, 2, 3, 4, 9], 8)],
+        issue_kinds: vec![String::from("issue")],
+        ..super::QueueSeen::default()
+    };
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    assert_eq!(
+        queue
+            .takeable
+            .iter()
+            .map(|line| line.unit)
+            .collect::<Vec<_>>(),
+        [ninth, second, third, first]
+    );
+    let mut text = String::new();
+    queue.human(&mut text);
+    let order = format!(
+        "  lanes take o/r issues labelled wf in this order: #9 (unit {ninth}, priority 10), #2 (unit {second}), #3 (unit {third}), #4, #1 (unit {first}, priority -1)\n"
+    );
+    assert!(text.contains(&order), "{text}");
+}
+
+#[test]
+fn tracker_list_orders_a_factorys_issue_units_by_number_and_leaves_the_rest_in_place() {
+    let db = Db::new();
+    let mut store = db.store();
+    let third = issue_unit(&mut store, 3, &[], 1);
+    let plain = Tracker::new(&mut store)
+        .add("plain", "", "chore", at(2))
+        .unwrap();
+    let second = issue_unit(&mut store, 2, &[], 3);
+    let ninth = issue_unit(&mut store, 9, &[], 4);
+    Tracker::new(&mut store).prioritize(ninth, 10).unwrap();
+    let mut listed = |issue_kinds: &[String]| -> Vec<UnitId> {
+        let units = Tracker::new(&mut store).list(None).unwrap();
+        lane::in_lane_order(units, issue_kinds)
+            .into_iter()
+            .map(|unit| unit.id)
+            .collect()
+    };
+    assert_eq!(
+        listed(&[String::from("issue")]),
+        [ninth, second, plain, third]
+    );
+    assert_eq!(
+        listed(&[]),
+        [ninth, third, plain, second],
+        "without an issue lane the queue goes by age"
+    );
 }
 
 #[test]
@@ -1568,7 +1761,7 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
     assert_eq!((queue.queued.takeable, queue.queued.waiting), (0, 1));
     assert_eq!(queue.waiting, [held_back]);
     assert_eq!(
-        queue.idle_because(),
+        queue.idle_because(&tracker::LabelFilter::default()),
         "nothing to take: 1 waiting on prerequisites, 1 listed issue held back"
     );
     let mut text = String::new();
@@ -1684,6 +1877,17 @@ fn idle_with_work_names_only_work_the_run_can_take() {
         shown.faults.is_empty(),
         "ignore issues listed under other labels"
     );
+    assert_eq!(
+        shown.lanes[0].idle.as_deref(),
+        Some(
+            "nothing to take: 1 queued unit under labels this run does not take (+docs), 1 listed issue under labels this run does not take (+docs)"
+        ),
+        "say that the run's labels leave the lane idle"
+    );
+    assert!(
+        shown.queue.next.is_empty(),
+        "lanes take none of the issues under other labels"
+    );
     seen.listed.push(super::Listed {
         label: "docs".into(),
         ..listed_issues(&[42], 660)
@@ -1691,6 +1895,24 @@ fn idle_with_work_names_only_work_the_run_can_take() {
     shown.with_queue(super::queue(&mut store, at(661), &seen).unwrap());
     assert_eq!(shown.faults.len(), 1);
     assert!(shown.faults[0].reason.contains("github:o/r#42"));
+    assert_eq!(
+        shown.lanes[0].idle.as_deref(),
+        Some(
+            "1 listed issue has no unit yet: a lane takes one at its next look unless a wait below holds it"
+        ),
+        "count only the issue the run takes"
+    );
+    assert_eq!(
+        shown
+            .queue
+            .next
+            .iter()
+            .flat_map(|next| &next.issues)
+            .map(|issue| issue.number)
+            .collect::<Vec<_>>(),
+        [42],
+        "order only the issues the run takes"
+    );
 
     let docs = Tracker::new(&mut store)
         .add_unit(
@@ -2384,13 +2606,12 @@ fn an_idle_factory_with_nothing_to_take_does_not_look_healthy() {
 }
 
 #[test]
-fn a_queue_is_not_called_dry_when_the_run_is_limited_or_its_work_is_not_all_known() {
+fn a_queue_is_not_called_dry_when_no_lane_claims_or_its_work_is_not_all_known() {
     let db = Db::new();
     let mut store = db.store();
     up_with_lanes(&mut store, 2, 0);
     let dry_now = || with_all_work_listed(&mut db.store(), &[], 700);
-    let unlimited = dry_now();
-    assert!(dry(&unlimited).is_some());
+    assert!(dry(&dry_now()).is_some());
     let silent = |change: &dyn Fn(&mut super::Status)| {
         let mut shown = dry_now();
         change(&mut shown);
@@ -2399,7 +2620,6 @@ fn a_queue_is_not_called_dry_when_the_run_is_limited_or_its_work_is_not_all_know
         assert!(!crate::output::Render::human(&shown).contains("work for the lanes"));
     };
     silent(&|shown| shown.run.as_mut().unwrap().until = Some(at(700)));
-    silent(&|shown| shown.run.as_mut().unwrap().only = vec!["drain".into()]);
     silent(&|shown| shown.lanes.iter_mut().for_each(|lane| lane.running = false));
     silent(&|shown| shown.run = None);
     for seen in [
@@ -2413,6 +2633,93 @@ fn a_queue_is_not_called_dry_when_the_run_is_limited_or_its_work_is_not_all_know
         let queue = super::queue(&mut store, at(700), &seen).unwrap();
         silent(&|shown| shown.queue = queue.clone());
     }
+}
+
+#[test]
+fn a_run_limited_to_a_label_is_short_of_work_under_that_label_whatever_else_is_queued() {
+    let db = Db::new();
+    let mut store = db.store();
+    let labelled = |store: &mut Store, title: &str, label: &str| {
+        let unit = NewUnit {
+            title,
+            kind: "unit",
+            labels: &[label.into()],
+            ..NewUnit::default()
+        };
+        Tracker::new(store).add_unit(&unit, at(0)).unwrap()
+    };
+    for title in ["a", "b", "c"] {
+        labelled(&mut store, title, "docs");
+    }
+    let other = labelled(&mut store, "d", "wf");
+    let up = Up {
+        lanes: Some(2),
+        only: Only::Labels(vec!["docs".into()]),
+        ..Up::default()
+    };
+    Runs::new(&mut store).up(&up, at(1)).unwrap();
+    let claim_docs = |second| {
+        Tracker::new(&mut db.store())
+            .with_labels(tracker::LabelFilter::only(["docs"]))
+            .claim("lane-1", TTL, at(second))
+            .unwrap()
+            .unwrap()
+    };
+    claim_docs(100);
+    let enough = with_all_work_listed(&mut store, &[41, 42], 5000);
+    assert_eq!(enough.queue.runs_dry.unwrap().takeable, 2);
+    assert_eq!(dry(&enough), None);
+    claim_docs(5000);
+    Tracker::new(&mut store)
+        .park(other, "set aside", at(5500))
+        .unwrap();
+    let short = with_all_work_listed(&mut store, &[41, 42], 5600);
+    let fault = dry(&short).unwrap();
+    assert_eq!(
+        fault.since,
+        at(5000),
+        "a unit no lane may take did not shorten the queue when it left"
+    );
+    assert_eq!(
+        fault.reason,
+        "The queue holds 1 takeable unit or issue under the labels this run takes (+docs) for 2 running lanes: approve or add work, or run fewer lanes."
+    );
+    let text = crate::output::Render::human(&short);
+    assert!(
+        text.contains("work for the lanes: 1 takeable unit or issue under the labels this run takes (+docs) for 2 running lanes; at "),
+        "{text}"
+    );
+}
+
+#[test]
+fn finished_work_is_late_with_a_word_on_whether_this_run_keeps_the_stack_lander() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let (unit, _) = passes_and_waits(&mut store, "Repair parser", probe, 10);
+    asked_github(&store, unit, probe, None, 10 + LATE);
+    let mut shown = running_lanes(&mut store, 10 + LATE);
+    shown.no_stack_lander = true;
+    shown.with_queue(shown.queue.clone());
+    let says = |shown: &super::Status, words: &str| {
+        let late = |fault: &&super::Fault| fault.key == "finished_not_landing";
+        let fault = shown.faults.iter().find(late).unwrap();
+        assert!(fault.reason.ends_with(words), "{}", fault.reason);
+    };
+    says(
+        &shown,
+        "This run keeps no stack lander: check that one runs on another machine or was started by hand, and is not stuck.",
+    );
+    let keeps = Up {
+        stack_lander: Some(true),
+        ..Up::default()
+    };
+    Runs::new(&mut store).up(&keeps, at(11)).unwrap();
+    says(
+        &running_lanes(&mut store, 10 + LATE),
+        "This run keeps the stack lander that lands them: check that it is up and not stuck.",
+    );
 }
 
 fn stopping(shown: &mut super::Status, second: i64) -> Option<&super::Fault> {
@@ -2498,7 +2805,7 @@ fn queued_units_no_lane_can_take_do_not_fill_a_short_queue() {
     let mut shown = running_lanes(&mut store, 700);
     let seen = super::QueueSeen {
         lists_all_work: true,
-        listed: vec![listed_issues(&[1, 2], 700)],
+        listed: vec![listed_issues(&[1, 2, 5], 700)],
         held: vec![super::queue::HeldSeen {
             key: lane::issue_key("o/r", 2),
             pull_request: Some(9),
@@ -2510,7 +2817,13 @@ fn queued_units_no_lane_can_take_do_not_fill_a_short_queue() {
         }],
         ..Default::default()
     };
+    std::fs::write(
+        store.state_dir().join(crate::issue_needs::ISSUE_WAITS),
+        r#"["o/r#5 waits on the factory's hold"]"#,
+    )
+    .unwrap();
     shown.with_queue(super::queue(&mut store, at(700), &seen).unwrap());
+    assert_eq!(shown.queue.held_back.len(), 1);
     let queued = shown.queue.queued;
     assert_eq!(
         (

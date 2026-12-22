@@ -347,6 +347,22 @@ pub struct LaneRun<'a> {
     pub holder: &'a str,
 }
 
+pub fn run_every_due(
+    store: &mut Store,
+    scheduled: &[Scheduled],
+    lane: &LaneRun<'_>,
+    clock: &dyn Fn() -> Timestamp,
+    out: Output,
+) -> anyhow::Result<bool> {
+    let mut ran = std::collections::BTreeSet::new();
+    while let Some(name) = run_one_due(store, scheduled, lane, clock, out)? {
+        if !ran.insert(name) {
+            break;
+        }
+    }
+    Ok(!ran.is_empty())
+}
+
 pub fn run_one_due(
     store: &mut Store,
     scheduled: &[Scheduled],
@@ -554,6 +570,44 @@ mod tests {
         assert!(
             check_probes(&[], &[every("probes", minute)]).is_ok(),
             "a factory with no probes may name its own function probes"
+        );
+    }
+
+    #[test]
+    fn a_function_due_again_as_soon_as_it_ends_does_not_keep_the_lane_from_its_unit() {
+        let state = tempfile::tempdir().unwrap();
+        let mut store = crate::commands::open_store(state.path(), crate::now()).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let an_hour_on_each_look = || {
+            asked.set(asked.get() + 1);
+            assert!(asked.get() < 50, "the lane never stops running functions");
+            jiff::Timestamp::UNIX_EPOCH + SignedDuration::from_hours(asked.get())
+        };
+        let minute = SignedDuration::from_mins(1);
+        let lane = super::LaneRun {
+            exe: "true",
+            state_dir: state.path(),
+            root: state.path(),
+            holder: "a",
+        };
+        let ran = super::run_every_due(
+            &mut store,
+            &[every("first", minute), every("second", minute)],
+            &lane,
+            &an_hour_on_each_look,
+            crate::output::Output { json: true },
+        )
+        .unwrap();
+        assert!(ran);
+        let runs: Vec<(String, u32)> = tracker::Schedule::new(&mut store)
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.name, row.run))
+            .collect();
+        assert_eq!(
+            runs,
+            [(String::from("first"), 2), (String::from("second"), 1)]
         );
     }
 }
