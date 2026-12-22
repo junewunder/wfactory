@@ -67,12 +67,12 @@ pub fn attended(conn: &Connection, run: RunId) -> Result<Option<Attended>, Error
         .transpose()
 }
 
-struct LatestRun {
-    id: RunId,
+pub(crate) struct LatestRun {
+    pub(crate) id: RunId,
     open: bool,
 }
 
-fn latest_run(conn: &Connection) -> Result<Option<LatestRun>, Error> {
+pub(crate) fn latest_run(conn: &Connection) -> Result<Option<LatestRun>, Error> {
     Ok(conn
         .query_row(
             "SELECT id, ended_at IS NULL FROM run ORDER BY id DESC LIMIT 1",

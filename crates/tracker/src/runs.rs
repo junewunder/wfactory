@@ -219,6 +219,21 @@ impl Up {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunSpan {
+    pub id: RunId,
+    pub started_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
+    #[serde(skip)]
+    pub next_started_at: Option<Timestamp>,
+}
+
+impl RunSpan {
+    pub fn holds(&self, at: Timestamp) -> bool {
+        at >= self.started_at && self.next_started_at.is_none_or(|next| at < next)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opened {
     pub run: Run,
@@ -258,6 +273,38 @@ impl<'store> Runs<'store> {
 
     pub fn get(&self, id: RunId) -> Result<Run, Error> {
         load(self.store.sql()?, id)?.ok_or(Error::NoSuchRun(id))
+    }
+
+    pub fn latest_span(&self) -> Result<Option<RunSpan>, Error> {
+        crate::attendance::latest_run(self.store.sql()?)?
+            .map(|latest| self.span(latest.id))
+            .transpose()
+    }
+
+    pub fn span(&self, id: RunId) -> Result<RunSpan, Error> {
+        let Run {
+            started_at,
+            ended_at,
+            ..
+        } = self.get(id)?;
+        let next: Option<i64> = self
+            .store
+            .sql()?
+            .query_row(
+                "SELECT id FROM run WHERE id > ?1 ORDER BY id LIMIT 1",
+                params![id.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let next_started_at = next
+            .map(|next| self.get(RunId(next)).map(|run| run.started_at))
+            .transpose()?;
+        Ok(RunSpan {
+            id,
+            started_at,
+            ended_at,
+            next_started_at,
+        })
     }
 
     pub fn resize(

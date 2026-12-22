@@ -22,7 +22,9 @@ mod fence;
 mod gather;
 mod git;
 mod github;
+mod give_back;
 mod hand_off;
+mod ignored_files;
 mod issue_queue;
 mod issues;
 mod journal;
@@ -93,8 +95,8 @@ pub use crate::check::{
     outside_what_it_may_change, verdict_of,
 };
 pub use crate::claude::{
-    BASH_COMMAND_CHARS, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript, LIMIT_PHRASES,
-    LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS,
+    BASH_COMMAND_CHARS, CLAUDE_SIGN_IN_ENV, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript,
+    LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS,
     TRANSCRIPT_EXTENSION, default_projects_dir, limit_ended_by, mcp_config, parse_kept_transcript,
     parse_stream_json, project_dir_name, rate_limits_of, transcript_files,
 };
@@ -120,6 +122,7 @@ pub use crate::github::{
     Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
     Refused, github_file, read_github, refused_for_rate_limit, share_github_file,
 };
+pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_off::HandedOff;
 pub use crate::issue_queue::{
     HoldsFn, IssueListing, IssueQueue, ListedIssues, TITLE_LEFT_OUT, TITLE_UNKNOWN, in_lane_order,
@@ -134,8 +137,8 @@ pub use crate::issues::{
 pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
-    LANDER_SEAT, LEFT_BY_AN_EARLIER_LANDER, Launch, Member, MemberTag, STACK_GATE_TAG,
-    STOPPED_AT_STOP_TIME, stack_gate_tag, unit_scopes_to_land,
+    LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member, MemberTag,
+    STACK_GATE_TAG, STOPPED_AT_STOP_TIME, stack_gate_tag, unit_scopes_to_land,
 };
 pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
@@ -183,10 +186,10 @@ pub use crate::session::{
 pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
-pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV};
+pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
 pub use crate::stack_lander::{
-    DEFAULT_MOST_STACKED, Gated, STACK_LANDER_DIR, STACK_LANDER_STATUS, StackLanded, StackLander,
-    StackRound, ToGate, fence_around,
+    DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, Gated, STACK_LANDER_DIR, STACK_LANDER_STATUS,
+    STACK_LANDER_TREE, StackLanded, StackLander, StackRound, ToGate, fence_around,
 };
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
@@ -208,10 +211,11 @@ pub use crate::tools::{
 };
 pub use crate::unlanded::{Unlanded, unlanded};
 pub use crate::usage::{
-    DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LimitHit, Outage, PROVIDER_OUTAGE_ENDED, Pause, Plan,
-    RateLimits, Reading, SessionRan, USAGE_FILE, USAGE_FILE_ENV, USAGE_LIMIT_ENDED, USAGE_RECHECK,
-    Unserved, Usage, Window, WindowName, read_usage, take_limit_hit, take_outage, take_reading,
-    take_served, usage_file, used_percent,
+    DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LONGEST_OUTAGE_WAIT, LimitHit, Outage, PROVIDER_OUTAGE_ENDED,
+    Pause, Plan, RateLimits, Reading, SIGN_IN_REFUSED_ENDED, SessionRan, SignInRefused, USAGE_FILE,
+    USAGE_FILE_ENV, USAGE_LIMIT_ENDED, USAGE_RECHECK, Unserved, Usage, Window, WindowName,
+    read_usage, take_limit_hit, take_outage, take_reading, take_served, take_sign_in_refused,
+    usage_file, used_percent,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::words::{

@@ -1327,6 +1327,25 @@ fn refuse_to_strand_the_open_run(
     })
 }
 
+pub fn stored_id(conn: &Connection) -> Result<Uuid, Error> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            params![STORE_ID_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match stored {
+        None => Err(Error::NoStoreId),
+        Some(text) => Uuid::parse_str(&text).map_err(|_| Error::Corrupt {
+            table: "meta",
+            id: 0,
+            column: "value",
+            value: text,
+        }),
+    }
+}
+
 fn migrate(
     conn: &mut Connection,
     id_if_new: Uuid,
@@ -1369,22 +1388,7 @@ fn migrate(
             ],
         )?;
     }
-    let stored: Option<String> = tx
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            params![STORE_ID_KEY],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let id = match stored {
-        None => return Err(Error::NoStoreId),
-        Some(text) => Uuid::parse_str(&text).map_err(|_| Error::Corrupt {
-            table: "meta",
-            id: 0,
-            column: "value",
-            value: text,
-        })?,
-    };
+    let id = stored_id(&tx)?;
     tx.commit()?;
     let migrated = found > 0 && !applied.is_empty();
     if migrated {

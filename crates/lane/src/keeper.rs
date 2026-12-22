@@ -19,6 +19,7 @@ pub const FAST_DEATHS_TO_LEAVE_DOWN: usize = 2;
 pub use tracker::{KEEPER_ACTOR, LANDER_SEAT};
 pub const NO_LONGER_WANTED: &str = "the run no longer wants it";
 pub const STACK_GATE_TAG: &str = "stack-lander:";
+pub const LEFT_BY_A_FAILED_ROUND: &str = "the round that started it failed before it ended";
 pub const LEFT_BY_AN_EARLIER_LANDER: &str = "the stack lander that started it is gone";
 pub const STOPPED_AT_STOP_TIME: &str = "the run reached its stop time and its grace period ran out, so the keeper stopped this attempt's work";
 

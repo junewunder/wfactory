@@ -94,6 +94,14 @@ impl<'a> Jobs<'a> {
         &self.prefix
     }
 
+    pub fn store(&self) -> &Store {
+        self.store
+    }
+
+    pub fn disk(&self) -> DiskSpace {
+        DiskSpace::read(self.store, self.os)
+    }
+
     pub fn policy(&self) -> &Policy {
         &self.policy
     }

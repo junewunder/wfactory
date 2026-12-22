@@ -275,6 +275,7 @@ struct Lane<'h> {
     usage_file: Option<PathBuf>,
     build: os::Build,
     owner_program: lane::Program,
+    prepare: Option<lane::Prepare>,
 }
 
 impl<'h> Lane<'h> {
@@ -287,6 +288,7 @@ impl<'h> Lane<'h> {
             usage_file: None,
             build: support::first_build(),
             owner_program: owner_merges,
+            prepare: None,
         }
     }
 
@@ -326,6 +328,7 @@ impl<'h> Lane<'h> {
             setup.settings.queue_cap = cap;
         }
         setup.settings.build = self.build.clone().into();
+        setup.prepare = self.prepare;
         setup.between_polls = Some(&run_probes);
         lane::work(
             &mut setup,
@@ -847,6 +850,60 @@ fn failed_checks_run_a_fix_session_with_the_failing_log_and_the_unit_waits_on_th
     );
     lane.work(Mode::UntilEmpty);
     assert_eq!(support::ref_of(&harness, "refs/wf/pr/t1"), None);
+}
+
+fn links_the_owners_data(tree: &lane::PrepareTree<'_>) -> Result<(), String> {
+    std::fs::write(tree.tree.join("linked"), "the owner's data").map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_unit_whose_build_output_was_given_back_still_runs_a_fix_round_and_lands() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        prepare: Some(links_the_owners_data),
+        ..Lane::new(&harness, &gh)
+    };
+    support::push_elsewhere(&harness.origin, ".gitignore", "target/\nlinked\n");
+    harness.os.set_disk(Ok(os::Disk {
+        free: 15 << 30,
+        total: 1000 << 30,
+    }));
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan {
+        writes: vec![(String::from("target/out"), String::from("built"))],
+        ..SessionPlan::done("hello, world")
+    });
+    lane.work(Mode::UntilEmpty);
+    assert_eq!(unit(&harness, id).state, State::Waiting);
+    let tree = lane::work_tree(&harness.state_dir, id, 1);
+    assert!(tree.join(GREETING).exists());
+    assert!(!tree.join("target").exists() && !tree.join("linked").exists());
+    let first = gh.head_of(1);
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.plan(SessionPlan {
+        copies: vec![(String::from("linked"), String::from("notes.txt"))],
+        ..SessionPlan::writes("target/out", "built again")
+    });
+    harness.clock.advance(EVERY);
+    lane.work(Mode::UntilEmpty);
+    assert_ne!(gh.head_of(1), first);
+    assert_eq!(
+        support::git(
+            &gh.origin,
+            &["show", &format!("{}:notes.txt", gh.branch_of(1))]
+        ),
+        "the owner's data",
+        "the fix session found what the factory's prepare puts in a tree"
+    );
+    gh.owner_merges(1, "--squash");
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, id).attempt, 1);
 }
 
 #[test]

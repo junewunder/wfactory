@@ -17,7 +17,7 @@ use crate::show::{
 };
 use crate::{
     Admission, ForgetError, InstallError, Installed, JobName, JobSpec, Lingering, Memory, Observed,
-    Os, Promised, Service, StartError, Unreachable, systemd_unit_text,
+    Os, Promised, Service, StartError, Unreachable, systemd_unit_env, systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -496,6 +496,22 @@ impl Os for Systemd {
         }
         self.unit_call(&enable, &service.name)?;
         Ok(installed)
+    }
+
+    fn service_env(
+        &self,
+        name: &JobName,
+    ) -> Result<Option<BTreeMap<String, String>>, InstallError> {
+        let path = self.unit_dir()?.join(name.systemd_unit());
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(systemd_unit_env(&text))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(InstallError::File {
+                what: "read",
+                path,
+                why: error.to_string(),
+            }),
+        }
     }
 
     fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {
