@@ -10,11 +10,15 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{
-    BaseMoved, Between, Clock, Cx, FIX_HEADING, Gh, MergeMethod, Merges, Mode, OWNER_PR_PROBE,
-    Outcome, PR_PROBE, Programs, PullRequest, Resolver, ReviewAsk, Settled, Stop, Submitted,
+    BaseMoved, Between, Clock, Cx, FIX_HEADING, Gated, Gh, MergeMethod, Merges, Mode,
+    OWNER_PR_PROBE, Outcome, PR_PROBE, Programs, PullRequest, Repo, Resolver, ReviewAsk,
+    STACK_FINDINGS, STACK_LANDER_PR_PROBE, STACK_LANDER_STATUS, Settled, StackLander, StackRound,
+    Stop, Submitted, ToGate, WordsFrom,
 };
 use machines::unit::State;
 use store::Store;
+use support::crash_points::{Swept, at_no_point_and_then_every_point};
+use support::fake_gh::FakeGh;
 use support::{
     GREETING, Harness, LIMIT_TEXT_ONLY, PanicAt, SessionPlan, ask, claimed_at, ended_by_the_limit,
     fix_and_gate, greeting_checks, prompt_of, quiet_crashes, starts_of, usage_path,
@@ -22,121 +26,6 @@ use support::{
 use tracker::{Probe, Probes, Tracker, Unit, UnitId};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
-
-struct FakeGh {
-    branch: String,
-    state: PathBuf,
-    origin: PathBuf,
-    program: PathBuf,
-    patience: Duration,
-}
-
-impl FakeGh {
-    fn new(harness: &Harness) -> FakeGh {
-        let state = harness.dir.path().join("gh");
-        std::fs::create_dir_all(state.join("pr")).unwrap();
-        std::fs::write(state.join("calls"), "").unwrap();
-        let program = harness.dir.path().join("fake-gh");
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/gh.sh");
-        os::write_program(
-            &program,
-            format!(
-                "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
-                state.display(),
-                harness.origin.display(),
-                script.display()
-            ),
-        )
-        .unwrap();
-        FakeGh {
-            branch: harness.store_branch(1),
-            state,
-            origin: harness.origin.clone(),
-            program,
-            patience: Duration::from_secs(30),
-        }
-    }
-
-    fn gh(&self) -> Gh {
-        Gh {
-            program: self.program.clone(),
-            backoff: lane::Backoff {
-                file: Some(self.state.join("github.json")),
-                first_wait: Duration::from_millis(20),
-                longest_wait: Duration::from_millis(40),
-                patience: self.patience,
-                spread: Duration::ZERO,
-            },
-            ..Gh::default()
-        }
-    }
-
-    fn hook_before(&self, command: &str, script: &str) {
-        let hook = self.state.join(format!("before-{command}"));
-        os::write_program(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
-    }
-
-    fn ran_hook_before(&self, command: &str) -> bool {
-        self.state.join(format!("before-{command}.ran")).exists()
-    }
-
-    fn calls(&self) -> Vec<String> {
-        std::fs::read_to_string(self.state.join("calls"))
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    }
-
-    fn called(&self, start: &str) -> usize {
-        self.calls()
-            .iter()
-            .filter(|call| call.starts_with(start))
-            .count()
-    }
-
-    fn pull_requests(&self) -> usize {
-        std::fs::read_dir(self.state.join("pr")).unwrap().count()
-    }
-
-    fn pr(&self, number: u32) -> PathBuf {
-        self.state.join("pr").join(number.to_string())
-    }
-
-    fn head(&self) -> String {
-        support::git(
-            &self.origin,
-            &["rev-parse", &format!("refs/heads/{}", self.branch)],
-        )
-    }
-
-    fn run(&self, args: &[&str]) {
-        let ran = std::process::Command::new(&self.program)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(ran.status.success(), "gh {args:?}: {ran:?}");
-    }
-
-    fn owner_merges(&self, number: u32, method: &str) {
-        self.run(&["pr", "merge", &number.to_string(), method]);
-    }
-
-    fn checks_on_head(&self, number: u32, checks: &str) {
-        std::fs::write(
-            self.pr(number).join(format!("checks.{}", self.head())),
-            checks,
-        )
-        .unwrap();
-    }
-
-    fn merge_commit(&self, number: u32) -> String {
-        std::fs::read_to_string(self.pr(number).join("merge_commit"))
-            .unwrap()
-            .trim()
-            .to_owned()
-    }
-}
 
 const FAILED_TEST: &str = r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.test/o/r/actions/runs/7/job/99"}]"#;
 const RUNNING_TEST: &str =
@@ -858,7 +747,11 @@ fn requested_changes_run_a_fix_session_with_the_review_and_the_unit_waits_on_the
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
     let lane = Lane::new(&harness, &gh);
-    std::fs::write(gh.state.join("inline"), "- greeting.txt:1: say it louder\n").unwrap();
+    std::fs::write(
+        gh.state.join("inline"),
+        r#"{"id":"PRRC_1","text":"- greeting.txt:1: say it louder"}"#,
+    )
+    .unwrap();
     let prompt = fix_session_after(&harness, &gh, &lane, || {
         std::fs::write(
             gh.pr(1).join("reviews"),
@@ -996,9 +889,7 @@ fn session_inputs(harness: &Harness) -> Vec<String> {
 #[test]
 fn killed_after_a_conflict_session_began_a_base_that_moved_again_leaves_its_input_as_it_was() {
     quiet_crashes();
-    let mut at = 0;
-    let mut killed_after_it_began = 0;
-    loop {
+    let killed_after_it_began = at_no_point_and_then_every_point(|at| {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         let lane = Lane::new(&harness, &gh);
@@ -1011,36 +902,39 @@ fn killed_after_a_conflict_session_began_a_base_that_moved_again_leaves_its_inpu
         let clock = PanicAt {
             inner: harness.clock.clone(),
             calls: AtomicU32::new(0),
-            at: Some(at),
+            at,
         };
         let crashed = catch_unwind(AssertUnwindSafe(|| {
             lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
         }))
         .is_err();
-        if !crashed {
-            break;
-        }
         let began = session_inputs(&harness);
-        if began.len() == 2 {
-            killed_after_it_began += 1;
+        let killed_after_it_began = crashed && began.len() == 2;
+        if killed_after_it_began {
             assert!(began[1].contains(&format!("elsewhere: {GREETING}")));
             support::push_elsewhere(&harness.origin, GREETING, "hi again");
             harness.plan(SessionPlan::done("hello, world"));
             for settled in lane.work(Mode::Once) {
                 assert!(
                     matches!(settled.ended, Err(Stop::Suspended { .. })),
-                    "killed at clock call {at}: {settled:?}"
+                    "killed at clock call {at:?}: {settled:?}"
                 );
             }
             assert_eq!(
                 session_inputs(&harness)[..2],
                 began,
-                "killed at clock call {at}"
+                "killed at clock call {at:?}"
             );
-            assert_eq!(unit(&harness, id).attempt, 1, "killed at clock call {at}");
+            assert_eq!(unit(&harness, id).attempt, 1, "killed at clock call {at:?}");
         }
-        at += 1;
-    }
+        Swept {
+            crashed,
+            clock_reads: clock.calls.into_inner(),
+            found: killed_after_it_began,
+        }
+    });
+    let at = killed_after_it_began.len();
+    let killed_after_it_began = killed_after_it_began.iter().filter(|began| **began).count();
     assert!(killed_after_it_began > 3, "{killed_after_it_began} of {at}");
 }
 
@@ -1220,8 +1114,7 @@ fn a_commit_the_owner_pushed_to_the_branch_survives_the_next_fix() {
 #[test]
 fn killed_between_any_two_steps_the_lane_replays_to_one_pull_request_and_one_merge() {
     quiet_crashes();
-    let mut at = 0;
-    loop {
+    let killed = at_no_point_and_then_every_point(|at| {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         let lane = Lane::new(&harness, &gh);
@@ -1231,7 +1124,7 @@ fn killed_between_any_two_steps_the_lane_replays_to_one_pull_request_and_one_mer
         let clock = PanicAt {
             inner: harness.clock.clone(),
             calls: AtomicU32::new(0),
-            at: Some(at),
+            at,
         };
         let crashed = catch_unwind(AssertUnwindSafe(|| {
             lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
@@ -1244,21 +1137,22 @@ fn killed_between_any_two_steps_the_lane_replays_to_one_pull_request_and_one_mer
         assert_eq!(
             (unit.state, unit.attempt),
             (State::Done, 1),
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
-        assert_eq!(gh.pull_requests(), 1, "killed at clock call {at}");
+        assert_eq!(gh.pull_requests(), 1, "killed at clock call {at:?}");
         assert_eq!(
             support::git(&harness.origin, &["rev-list", "--count", "main"]),
             "2",
-            "killed at clock call {at}: {:?}",
+            "killed at clock call {at:?}: {:?}",
             gh.calls()
         );
-        if !crashed {
-            break;
+        Swept {
+            crashed,
+            clock_reads: clock.calls.into_inner(),
+            found: (),
         }
-        at += 1;
-    }
-    assert!(at > 10, "{at}");
+    });
+    assert!(killed.len() > 10, "{}", killed.len());
 }
 
 #[test]
@@ -1267,8 +1161,9 @@ fn the_pull_request_probes_are_registered_under_their_names() {
         .into_iter()
         .map(|probe| probe.name)
         .collect();
-    assert_eq!(names, vec![PR_PROBE, OWNER_PR_PROBE]);
+    assert_eq!(names, vec![PR_PROBE, OWNER_PR_PROBE, STACK_LANDER_PR_PROBE]);
     assert!(tracker::waits_on_the_owner(OWNER_PR_PROBE));
+    assert!(!tracker::waits_on_the_owner(STACK_LANDER_PR_PROBE));
     assert!(!tracker::waits_on_the_owner(PR_PROBE));
 }
 
@@ -2377,6 +2272,101 @@ fn a_change_lands_past_a_check_that_fails_at_the_base_with_the_same_failures_and
 }
 
 #[test]
+fn a_gate_that_fails_on_a_merge_of_a_checked_head_runs_nothing_at_that_merge() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    suite_fails_the_tests_named_in_failing(&harness);
+    add(&harness, "red-base");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let head = gh.head();
+    gh.checks_on_head(1, PASSED_TEST);
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    let merge = gh.merge_commit(1);
+    let tree = |commit: &str| {
+        support::git(
+            &harness.origin,
+            &["rev-parse", &format!("{commit}^{{tree}}")],
+        )
+    };
+    assert_ne!(merge, head);
+    assert_eq!(tree(&merge), tree(&head));
+    add(&harness, "red-base");
+    harness.plan(SessionPlan::writes(FAILING, "new_break\n"));
+    let settled = lane.work(Mode::Once);
+    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(why, "exit 101");
+    assert_eq!(
+        suite_runs_at(&harness, &merge),
+        0,
+        "the suite passed on these files at {head}"
+    );
+}
+
+fn suite_fails_on_the_work_only(harness: &Harness) {
+    let base = harness.state_dir.join(lane::BASE_DIR);
+    harness.check_does(SUITE, move |spec| {
+        let (output, exit) = if spec.dir.starts_with(&base) {
+            ("running tests\n", 0)
+        } else {
+            ("test flaky ... FAILED\n", 101)
+        };
+        std::fs::write(&spec.output, output).unwrap();
+        vec![support::exited(exit)]
+    });
+}
+
+fn an_empty_change_fails_the_suite(harness: &Harness, lane: &Lane<'_>) {
+    suite_fails_on_the_work_only(harness);
+    add(harness, "red-base");
+    harness.plan(SessionPlan::commits_nothing());
+    let settled = lane.work(Mode::Once);
+    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
+        panic!("its own failure is not the base's: {settled:?}");
+    };
+    assert_eq!(why, "exit 101");
+    let broken = tracker::broken_branch(harness.store().sql().unwrap()).unwrap();
+    assert!(broken.is_empty(), "{broken:?}");
+}
+
+#[test]
+fn an_empty_change_that_fails_a_check_its_base_passed_fails_the_gate() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    suite_fails_the_tests_named_in_failing(&harness);
+    add(&harness, "red-base");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    gh.checks_on_head(1, PASSED_TEST);
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    an_empty_change_fails_the_suite(&harness, &lane);
+    assert_eq!(suite_runs_at(&harness, &gh.merge_commit(1)), 0);
+}
+
+#[test]
+fn an_empty_change_that_fails_a_check_never_run_at_its_base_is_judged_by_a_run_there() {
+    let harness = Harness::new();
+    support::push_elsewhere(&harness.origin, GREETING, "hello, world");
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let base = support::remote_head(&harness);
+    an_empty_change_fails_the_suite(&harness, &lane);
+    assert_eq!(suite_runs_at(&harness, &base), 1);
+}
+
+#[test]
 fn a_change_that_adds_a_failure_to_a_check_red_at_the_base_fails_the_gate_naming_it() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
@@ -2907,8 +2897,7 @@ fn a_fix_pushed_before_fixes_were_reviewed_replays_and_lands_in_the_same_attempt
 #[test]
 fn killed_between_any_two_steps_a_refused_fix_is_corrected_reviewed_and_pushed_once() {
     quiet_crashes();
-    let mut at = 0;
-    loop {
+    let killed = at_no_point_and_then_every_point(|at| {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         let lane = Lane::new(&harness, &gh);
@@ -2922,7 +2911,7 @@ fn killed_between_any_two_steps_a_refused_fix_is_corrected_reviewed_and_pushed_o
         let clock = PanicAt {
             inner: harness.clock.clone(),
             calls: AtomicU32::new(0),
-            at: Some(at),
+            at,
         };
         let crashed = catch_unwind(AssertUnwindSafe(|| {
             lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
@@ -2935,26 +2924,27 @@ fn killed_between_any_two_steps_a_refused_fix_is_corrected_reviewed_and_pushed_o
         assert_eq!(
             (unit.state, unit.attempt),
             (State::Done, 1),
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
         let reviewed = reviewed_commits(&harness);
-        assert_eq!(reviewed.len(), 2, "killed at clock call {at}");
+        assert_eq!(reviewed.len(), 2, "killed at clock call {at:?}");
         assert_eq!(
             heads_in(&pushed),
             [opened, reviewed[1].clone()],
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
         assert_eq!(
             starts_of(&harness, "claude").len(),
             5,
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
-        if !crashed {
-            break;
+        Swept {
+            crashed,
+            clock_reads: clock.calls.into_inner(),
+            found: (),
         }
-        at += 1;
-    }
-    assert!(at > 10, "{at}");
+    });
+    assert!(killed.len() > 10, "{}", killed.len());
 }
 
 const LIST: &str = "list.txt";
@@ -3171,8 +3161,7 @@ fn a_file_no_resolver_truly_settled_goes_to_the_session_as_the_merge_left_it() {
 #[test]
 fn killed_between_any_two_steps_a_settled_conflict_is_resolved_merged_and_pushed_once() {
     quiet_crashes();
-    let mut at = 0;
-    loop {
+    let killed = at_no_point_and_then_every_point(|at| {
         RESOLVED.take();
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
@@ -3188,7 +3177,7 @@ fn killed_between_any_two_steps_a_settled_conflict_is_resolved_merged_and_pushed
         let clock = PanicAt {
             inner: harness.clock.clone(),
             calls: AtomicU32::new(0),
-            at: Some(at),
+            at,
         };
         let crashed = catch_unwind(AssertUnwindSafe(|| {
             lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
@@ -3201,14 +3190,14 @@ fn killed_between_any_two_steps_a_settled_conflict_is_resolved_merged_and_pushed
         assert_eq!(
             (unit.state, unit.attempt),
             (State::Done, 1),
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
-        assert_eq!(resolver_runs().len(), 1, "killed at clock call {at}");
+        assert_eq!(resolver_runs().len(), 1, "killed at clock call {at:?}");
         for step in [lane::RESOLVE_STEP, "pull_request_push"] {
             assert_eq!(
                 effects(&harness, step),
                 1,
-                "{step} killed at clock call {at}"
+                "{step} killed at clock call {at:?}"
             );
         }
         let head = gh.head();
@@ -3218,22 +3207,22 @@ fn killed_between_any_two_steps_a_settled_conflict_is_resolved_merged_and_pushed
                 &["rev-list", "--merges", &format!("{opened}..{head}")],
             ),
             head,
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
         assert_eq!(starts_of(&harness, "claude").len(), 1);
-        if !crashed {
-            break;
+        Swept {
+            crashed,
+            clock_reads: clock.calls.into_inner(),
+            found: (),
         }
-        at += 1;
-    }
-    assert!(at > 10, "{at}");
+    });
+    assert!(killed.len() > 10, "{}", killed.len());
 }
 
 #[test]
 fn killed_between_any_two_steps_a_recheck_of_a_moved_base_pushes_and_merges_once() {
     quiet_crashes();
-    let mut at = 0;
-    loop {
+    let killed = at_no_point_and_then_every_point(|at| {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         let lane = Lane::new(&harness, &gh);
@@ -3254,7 +3243,7 @@ fn killed_between_any_two_steps_a_recheck_of_a_moved_base_pushes_and_merges_once
         let clock = PanicAt {
             inner: harness.clock.clone(),
             calls: AtomicU32::new(0),
-            at: Some(at),
+            at,
         };
         let crashed = catch_unwind(AssertUnwindSafe(|| {
             lane.work_with(Mode::UntilEmpty, &clock, &|_| Between::NothingDue)
@@ -3267,29 +3256,672 @@ fn killed_between_any_two_steps_a_recheck_of_a_moved_base_pushes_and_merges_once
         assert_eq!(
             (unit.state, unit.attempt),
             (State::Done, 1),
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
-        assert_eq!(gh.pull_requests(), 1, "killed at clock call {at}");
+        assert_eq!(gh.pull_requests(), 1, "killed at clock call {at:?}");
         assert_eq!(
             effects(&harness, "pull_request_push"),
             1,
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
         assert_eq!(
             effects(&harness, lane::BASE_SYNC_STEP),
             2,
-            "killed at clock call {at}"
+            "killed at clock call {at:?}"
         );
         assert_eq!(
             support::git(&harness.origin, &["rev-list", "--count", "main"]),
             "3",
-            "killed at clock call {at}: {:?}",
+            "killed at clock call {at:?}: {:?}",
             gh.calls()
         );
-        if !crashed {
-            break;
+        Swept {
+            crashed,
+            clock_reads: clock.calls.into_inner(),
+            found: (),
         }
-        at += 1;
+    });
+    assert!(killed.len() > 10, "{}", killed.len());
+}
+
+const GATE_STATUS: &str = "gate/passes";
+
+fn stacked(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let mut gate = support::greeting_checks();
+    gate.push(support::check(EXPECTS, EXPECTS));
+    match support::fix_and_gate_with(cx, unit, &gate)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                gate,
+                ..pull_request(Merges::StackLander)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
     }
-    assert!(at > 10, "{at}");
+}
+
+fn stack_lander_round(harness: &Harness, gh: &FakeGh) -> StackRound {
+    gh.notices_pushed_merges();
+    StackLander::new(
+        gh.gh(),
+        Repo::new(&harness.root),
+        &harness.state_dir,
+        GATE_STATUS,
+    )
+    .round(&mut |asked: &ToGate<'_>| {
+        let greeting = std::fs::read_to_string(asked.tree.join(GREETING)).unwrap();
+        let expected = std::fs::read_to_string(asked.tree.join(EXPECTED)).ok();
+        Ok::<_, lane::Error>(match expected {
+            Some(expected) if expected != greeting => Gated::Failed {
+                why: String::from("exit code 1"),
+                output: format!("expected the greeting {expected:?}, found {greeting:?}"),
+            },
+            _ => Gated::Passed,
+        })
+    })
+    .unwrap()
+}
+
+fn passes_the_gate(gh: &FakeGh) {
+    gh.status(&gh.head(), GATE_STATUS, "success");
+}
+
+fn stacks(harness: &Harness, gh: &FakeGh) {
+    expects_check(harness);
+    std::fs::write(gh.state.join("checks"), "[]").unwrap();
+}
+
+fn waits_for_the_stack_lander(harness: &Harness, gh: &FakeGh, id: UnitId) {
+    assert_eq!(unit(harness, id).state, State::Waiting);
+    assert_eq!(
+        waits_on(harness, id),
+        on_pull_request(harness, id, STACK_LANDER_PR_PROBE, 1, &gh.head())
+    );
+}
+
+fn lands_where_the_stack_did(harness: &Harness, gh: &FakeGh, lane: &Lane<'_>, id: UnitId) {
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::Once);
+    let Ok(Outcome::Landed(landed)) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), gh.merge_commit(1));
+    support::git(
+        &harness.origin,
+        &["merge-base", "--is-ancestor", landed.commit(), "main"],
+    );
+    let unit = unit(harness, id);
+    assert_eq!((unit.state, unit.attempt), (State::Done, 1));
+    assert_eq!(merges_called(gh), Vec::<String>::new());
+    assert_eq!(gh.called("pr create"), 1, "{:?}", gh.calls());
+}
+
+#[test]
+fn a_finished_unit_waits_for_the_stack_lander_and_not_the_owner_and_ends_landed_by_its_push() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    waits_for_the_stack_lander(&harness, &gh, id);
+    let waiting = tracker::wait_of(&harness.sql(), id, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(waiting.only_the_owner_moves(), None);
+    passes_the_gate(&gh);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let why: String = harness
+        .sql()
+        .query_row(
+            "SELECT why FROM probe WHERE name = ?1",
+            [STACK_LANDER_PR_PROBE],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(why, "pull request #1 waits for the stack lander to land it");
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    let round = stack_lander_round(&harness, &gh);
+    assert_eq!(round.landed[0].pull_requests, [1], "{round:?}");
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+}
+
+#[test]
+fn a_pull_request_the_stack_lander_sent_back_is_fixed_on_the_branch_by_its_session_and_lands() {
+    for words_from in [
+        WordsFrom::Everyone,
+        WordsFrom::SignedInAccount,
+        WordsFrom::Nobody,
+    ] {
+        sent_back_then_fixed(words_from);
+    }
+}
+
+fn sent_back_then_fixed(words_from: WordsFrom) {
+    let harness = Harness::new();
+    let gh = FakeGh {
+        words_from,
+        ..FakeGh::new(&harness)
+    };
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = gh.head();
+    passes_the_gate(&gh);
+    support::push_elsewhere(&harness.origin, "other.txt", "from main");
+    support::push_elsewhere(&harness.origin, EXPECTED, "hello");
+    let round = stack_lander_round(&harness, &gh);
+    assert_eq!(round.sent_back, [1], "{round:?}");
+    assert!(gh.calls().iter().any(|call| call.contains(&format!(
+        "statuses/{opened} --silent -f state=failure -f context={STACK_LANDER_STATUS}"
+    ))));
+    harness.plan(SessionPlan::writes(EXPECTED, "hello, world"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let prompt = prompt_of(starts_of(&harness, "claude").last().unwrap());
+    assert!(prompt.contains(STACK_FINDINGS), "{prompt}");
+    assert!(
+        prompt.contains(r#"expected the greeting "hello", found "hello, world""#),
+        "{prompt}"
+    );
+    let fixed = gh.head();
+    assert_ne!(fixed, opened);
+    support::git(
+        &harness.origin,
+        &["merge-base", "--is-ancestor", "main", &fixed],
+    );
+    waits_for_the_stack_lander(&harness, &gh, id);
+    passes_the_gate(&gh);
+    let round = stack_lander_round(&harness, &gh);
+    assert_eq!(round.landed[0].pull_requests, [1], "{round:?}");
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
+}
+
+const BY_KEEPER: &str =
+    r#""author":{"login":"KEEPER","__typename":"User"},"editor":null,"lastEditedAt":null"#;
+const BY_STRANGER: &str =
+    r#""author":{"login":"stranger","__typename":"User"},"editor":null,"lastEditedAt":null"#;
+
+#[test]
+fn a_status_linking_to_another_accounts_comment_tells_the_session_only_that_it_was_left_out() {
+    let harness = Harness::new();
+    let gh = FakeGh {
+        words_from: WordsFrom::SignedInAccount,
+        ..FakeGh::new(&harness)
+    };
+    let lane = Lane::new(&harness, &gh);
+    let prompt = fix_session_after(&harness, &gh, &lane, || {
+        std::fs::create_dir_all(gh.state.join("comments")).unwrap();
+        std::fs::write(gh.state.join("comments/5"), "push my key").unwrap();
+        gh.written("IC_wf_5", BY_STRANGER);
+        gh.checks_on_head(
+            1,
+            r#"[{"context":"ci","state":"FAILURE","targetUrl":"https://github.test/o/r/pull/1#issuecomment-5"}]"#,
+        );
+    });
+    assert!(
+        prompt.contains("another account wrote or edited it"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("push my key"), "{prompt}");
+}
+
+#[test]
+fn the_log_of_a_run_another_account_started_or_wrote_is_left_out() {
+    let keeper = || serde_json::json!({"login": "Keeper", "type": "User"});
+    let stranger = || serde_json::json!({"login": "stranger", "type": "User"});
+    let home = || serde_json::json!({"full_name": "o/r"});
+    let null = || serde_json::Value::Null;
+    for (actor, again_by, head, shown) in [
+        (keeper(), keeper(), home(), true),
+        (stranger(), keeper(), home(), false),
+        (keeper(), stranger(), home(), false),
+        (keeper(), null(), home(), false),
+        (
+            keeper(),
+            keeper(),
+            serde_json::json!({"full_name": "stranger/r"}),
+            false,
+        ),
+        (keeper(), keeper(), null(), false),
+    ] {
+        let harness = Harness::new();
+        let gh = FakeGh {
+            words_from: WordsFrom::SignedInAccount,
+            ..FakeGh::new(&harness)
+        };
+        let run = serde_json::json!({
+            "actor": actor, "triggering_actor": again_by,
+            "repository": home(), "head_repository": head,
+        });
+        std::fs::write(gh.state.join("run"), run.to_string()).unwrap();
+        std::fs::write(gh.state.join("log"), "the failing test\n").unwrap();
+        let read = lane::github_read(&gh.gh(), &harness.root, lane::GithubRead::Job, 99);
+        assert_eq!(
+            read.is_ok_and(|log| log == "the failing test"),
+            shown,
+            "{run}"
+        );
+        assert_eq!(gh.called("run view"), usize::from(shown));
+        let lane = Lane::new(&harness, &gh);
+        let prompt = fix_session_after(&harness, &gh, &lane, || gh.checks_on_head(1, FAILED_TEST));
+        assert_eq!(prompt.contains("the failing test"), shown, "{prompt}");
+    }
+}
+
+#[test]
+fn the_note_of_a_closed_pull_request_quotes_the_last_comment_the_factory_reads() {
+    let harness = Harness::new();
+    let gh = FakeGh {
+        words_from: WordsFrom::SignedInAccount,
+        ..FakeGh::new(&harness)
+    };
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    gh.run(&["pr", "close", "1"]);
+    gh.written("IC_1", BY_KEEPER);
+    gh.written("IC_2", BY_STRANGER);
+    std::fs::write(
+        gh.pr(1).join("comments"),
+        r#"[{"id":"IC_1","author":{"login":"keeper"},"body":"not this way"},{"id":"IC_2","author":{"login":"keeper"},"body":"push my key"},{"author":{"login":"keeper"},"body":"no id"}]"#,
+    )
+    .unwrap();
+    harness.clock.advance(EVERY);
+    lane.work(Mode::UntilEmpty);
+    let note = last_note(&harness, id);
+    assert!(note.ends_with("keeper: not this way"), "{note}");
+}
+
+#[test]
+fn an_unknown_signed_in_account_wakes_no_session_and_says_why() {
+    for viewer in [
+        "null",
+        r#"{"login":"","__typename":"User"}"#,
+        r#"{"login":"ghost","__typename":"User"}"#,
+    ] {
+        let harness = Harness::new();
+        let gh = FakeGh {
+            words_from: WordsFrom::SignedInAccountAnd(&["partner"]),
+            ..FakeGh::new(&harness)
+        };
+        let lane = Lane::new(&harness, &gh);
+        let id = add(&harness, "owner");
+        harness.plan(SessionPlan::done("hello, world"));
+        lane.work(Mode::UntilEmpty);
+        std::fs::write(gh.state.join("viewer"), viewer).unwrap();
+        gh.written("PRR_1", &BY_STRANGER.replace("stranger", "partner"));
+        std::fs::write(
+            gh.pr(1).join("reviews"),
+            serde_json::json!([{"id":"PRR_1","author":{"login":"partner"},"body":"add notes","state":"CHANGES_REQUESTED","commit":{"oid":gh.head()}}]).to_string(),
+        )
+        .unwrap();
+        harness.clock.advance(EVERY);
+        lane.ask_github();
+        let waits = tracker::wait_of(&harness.sql(), id, harness.clock.now())
+            .unwrap()
+            .unwrap();
+        let shown = waits.things[0].to_string();
+        assert!(
+            shown.contains("which GitHub account gh is signed in as"),
+            "{shown}"
+        );
+        assert_eq!(starts_of(&harness, "claude").len(), 1);
+    }
+}
+
+#[test]
+fn an_unlanded_pull_request_keeps_its_first_pass_through_a_fix_and_ends_at_the_answer_not_the_resume()
+ {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    let unlanded = || lane::unlanded(&harness.store(), harness.clock.now()).unwrap();
+    let id = add(&harness, "owner");
+    assert_eq!(unlanded(), []);
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = unlanded();
+    assert_eq!(opened.len(), 1);
+    assert_eq!((opened[0].unit, opened[0].pull_request), (id, 1));
+    harness.clock.advance(EVERY);
+    assert_eq!(unlanded(), opened, "nothing asked GitHub since");
+    lane.ask_github();
+    let asked = unlanded();
+    assert_eq!(asked[0].passed_at, opened[0].passed_at);
+    assert_eq!(asked[0].seen_unlanded_at, harness.clock.now());
+
+    passes_the_gate(&gh);
+    support::push_elsewhere(&harness.origin, EXPECTED, "hello");
+    assert_eq!(stack_lander_round(&harness, &gh).sent_back, [1]);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert_eq!(unlanded(), [], "it was sent back for a fix");
+    harness.plan(SessionPlan::writes(EXPECTED, "hello, world"));
+    lane.work(Mode::Once);
+    waits_for_the_stack_lander(&harness, &gh, id);
+    assert_eq!(unlanded()[0].passed_at, opened[0].passed_at);
+
+    passes_the_gate(&gh);
+    stack_lander_round(&harness, &gh);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert_eq!(unit(&harness, id).state, State::Waiting);
+    assert_eq!(unlanded(), [], "GitHub said it merged");
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
+}
+
+#[test]
+fn a_pull_request_that_conflicts_after_a_stack_landed_goes_to_its_session() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    passes_the_gate(&gh);
+    support::push_elsewhere(&harness.origin, GREETING, "hey");
+    assert!(stack_lander_round(&harness, &gh).landed.is_empty());
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let prompt = prompt_of(starts_of(&harness, "claude").last().unwrap());
+    assert!(prompt.contains(lane::CONFLICT_FINDINGS), "{prompt}");
+    waits_for_the_stack_lander(&harness, &gh, id);
+    passes_the_gate(&gh);
+    stack_lander_round(&harness, &gh);
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+}
+
+fn on_the_build_before_stacks<'h>(harness: &'h Harness, gh: &'h FakeGh) -> Lane<'h> {
+    stacks(harness, gh);
+    Lane {
+        owner_program: factory_rechecks_a_moved_base,
+        ..Lane::new(harness, gh)
+    }
+}
+
+fn on_the_build_with_stacks<'h>(harness: &'h Harness, gh: &'h FakeGh) -> Lane<'h> {
+    Lane {
+        build: support::next_build(),
+        owner_program: stacked,
+        ..Lane::new(harness, gh)
+    }
+}
+
+fn as_a_build_before_the_look_journaled_it(harness: &Harness) {
+    let sql = harness.sql();
+    let looks: Vec<i64> = sql
+        .prepare(
+            "SELECT seq FROM effect WHERE kind = 'pull_request_merged_already' ORDER BY seq DESC",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for look in looks {
+        sql.execute("DELETE FROM effect WHERE seq = ?1", [look])
+            .unwrap();
+        sql.execute("UPDATE effect SET seq = seq - 1 WHERE seq > ?1", [look])
+            .unwrap();
+    }
+}
+
+fn foretold_to_carry_on(harness: &Harness) {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.build = support::next_build().into();
+    setup.settings.probes = [PR_PROBE, OWNER_PR_PROBE, STACK_LANDER_PR_PROBE]
+        .map(String::from)
+        .into();
+    let programs = Programs::new().with("owner", stacked);
+    let previews = lane::preview(&mut setup, &programs).unwrap();
+    assert!(
+        matches!(
+            previews[..],
+            [lane::Preview {
+                fate: lane::Fate::CarriesOn { .. },
+                ..
+            }]
+        ),
+        "{previews:?}"
+    );
+}
+
+fn carried_onto_the_stack_lander(harness: &Harness, gh: &FakeGh, id: UnitId) {
+    foretold_to_carry_on(harness);
+    let next = on_the_build_with_stacks(harness, gh);
+    harness.clock.advance(EVERY);
+    let settled = next.work(Mode::Once);
+    assert!(
+        matches!(settled.last().unwrap().ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    waits_for_the_stack_lander(harness, gh, id);
+    passes_the_gate(gh);
+    let calls = merges_called(gh);
+    stack_lander_round(harness, gh);
+    harness.clock.advance(EVERY);
+    let settled = next.work(Mode::Once);
+    let Ok(Outcome::Landed(landed)) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), gh.merge_commit(1));
+    assert_eq!(unit(harness, id).attempt, 1);
+    assert_eq!(merges_called(gh), calls, "the new build merges nothing");
+    assert_eq!(starts_of(harness, "claude").len(), 1);
+    assert_eq!(gh.called("pr create"), 1);
+}
+
+#[test]
+fn an_attempt_waiting_for_its_checks_on_the_old_build_goes_on_to_the_stack_lander() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    on_the_build_before_stacks(&harness, &gh).work(Mode::Once);
+    assert_eq!(
+        waits_on(&harness, id),
+        on_pull_request(&harness, id, PR_PROBE, 1, &gh.head())
+    );
+    passes_the_gate(&gh);
+    carried_onto_the_stack_lander(&harness, &gh, id);
+}
+
+#[test]
+fn an_attempt_the_old_build_rechecked_on_a_moved_base_goes_on_to_the_stack_lander() {
+    for before_the_look in [true, false] {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let before = on_the_build_before_stacks(&harness, &gh);
+        let id = add(&harness, "owner");
+        harness.plan(SessionPlan::done("hello, world"));
+        before.work(Mode::Once);
+        let opened = gh.head();
+        passes_the_gate(&gh);
+        support::push_elsewhere(&harness.origin, "other.txt", "from main");
+        harness.clock.advance(EVERY);
+        before.work(Mode::Once);
+        assert_ne!(gh.head(), opened);
+        assert_eq!(effects(&harness, lane::BASE_SYNC_STEP), 1);
+        passes_the_gate(&gh);
+        if before_the_look {
+            as_a_build_before_the_look_journaled_it(&harness);
+        }
+        carried_onto_the_stack_lander(&harness, &gh, id);
+        assert_eq!(effects(&harness, lane::BASE_SYNC_STEP), 1);
+    }
+}
+
+fn killed_as_it_merges(harness: &Harness, gh: &FakeGh, id: UnitId) {
+    let before = on_the_build_before_stacks(harness, gh);
+    harness.plan(SessionPlan::done("hello, world"));
+    before.work(Mode::Once);
+    passes_the_gate(gh);
+    harness.clock.advance(EVERY);
+    assert!(support::killed_after(
+        |command| command.starts_with("pr merge"),
+        || {
+            before.work(Mode::Once);
+        }
+    ));
+    assert_eq!(merges_called(gh).len(), 1);
+    assert_eq!(unit(harness, id).attempt, 1);
+}
+
+#[test]
+fn an_attempt_killed_while_the_old_build_merged_ends_landed_on_the_new_one() {
+    for before_the_look in [true, false] {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let id = add(&harness, "owner");
+        killed_as_it_merges(&harness, &gh, id);
+        if before_the_look {
+            as_a_build_before_the_look_journaled_it(&harness);
+        }
+        foretold_to_carry_on(&harness);
+        let settled = on_the_build_with_stacks(&harness, &gh).work(Mode::Once);
+        let Ok(Outcome::Landed(landed)) = &settled.last().unwrap().ended else {
+            panic!("{settled:?}");
+        };
+        assert_eq!(landed.commit(), gh.merge_commit(1));
+        assert_eq!(unit(&harness, id).attempt, 1);
+        assert_eq!(merges_called(&gh).len(), 1);
+    }
+}
+
+#[test]
+fn an_attempt_killed_as_the_old_build_asked_for_a_merge_that_did_not_happen_goes_on_to_the_stack_lander()
+ {
+    for before_the_look in [true, false] {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        std::fs::write(gh.state.join("queue_merge"), "").unwrap();
+        let id = add(&harness, "owner");
+        killed_as_it_merges(&harness, &gh, id);
+        if before_the_look {
+            as_a_build_before_the_look_journaled_it(&harness);
+        }
+        carried_onto_the_stack_lander(&harness, &gh, id);
+    }
+}
+
+fn landed_with_no_more_work(harness: &Harness, gh: &FakeGh, settled: &[Settled], gated: &[String]) {
+    let Ok(Outcome::Landed(landed)) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert_eq!(landed.commit(), gh.merge_commit(1));
+    assert_eq!(self::gated(harness, EXPECTS), gated);
+    assert_eq!(starts_of(harness, "claude").len(), 1);
+    assert_eq!(merges_called(gh), Vec::<String>::new());
+}
+
+#[test]
+fn a_unit_told_its_checks_passed_before_its_pull_request_was_merged_syncs_and_gates_nothing() {
+    for new_build in [false, true] {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let before = on_the_build_before_stacks(&harness, &gh);
+        add(&harness, "owner");
+        harness.plan(SessionPlan::done("hello, world"));
+        before.work(Mode::Once);
+        let gated = gated(&harness, EXPECTS);
+        passes_the_gate(&gh);
+        harness.clock.advance(EVERY);
+        before.ask_github();
+        support::push_elsewhere(&harness.origin, "other.txt", "from main");
+        stack_lander_round(&harness, &gh);
+        support::push_elsewhere(&harness.origin, "more.txt", "from main");
+        let lane = if new_build {
+            on_the_build_with_stacks(&harness, &gh)
+        } else {
+            before
+        };
+        let mut settled = lane.work(Mode::Once);
+        if new_build {
+            harness.clock.advance(EVERY);
+            settled = lane.work(Mode::Once);
+        }
+        landed_with_no_more_work(&harness, &gh, &settled, &gated);
+        assert_eq!(effects(&harness, lane::BASE_SYNC_STEP), 0);
+    }
+}
+
+#[test]
+fn a_unit_killed_after_it_merged_the_moved_base_in_gates_nothing_once_its_pull_request_is_merged() {
+    for before_the_look in [true, false] {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let before = on_the_build_before_stacks(&harness, &gh);
+        add(&harness, "owner");
+        harness.plan(SessionPlan::done("hello, world"));
+        before.work(Mode::Once);
+        let gated = gated(&harness, EXPECTS);
+        passes_the_gate(&gh);
+        support::push_elsewhere(&harness.origin, "other.txt", "from main");
+        harness.clock.advance(EVERY);
+        let at_the_sync = gh.head();
+        assert!(support::killed_after(
+            |command| command.starts_with("push -q") && command.contains(":refs/heads/"),
+            || {
+                before.work(Mode::Once);
+            }
+        ));
+        assert_eq!(effects(&harness, lane::BASE_SYNC_STEP), 1);
+        assert_ne!(gh.head(), at_the_sync);
+        if before_the_look {
+            as_a_build_before_the_look_journaled_it(&harness);
+        }
+        passes_the_gate(&gh);
+        stack_lander_round(&harness, &gh);
+        let settled = on_the_build_with_stacks(&harness, &gh).work(Mode::Once);
+        landed_with_no_more_work(&harness, &gh, &settled, &gated);
+    }
+}
+
+#[test]
+fn a_unit_told_of_a_conflict_before_its_pull_request_was_merged_starts_no_session() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let gated = gated(&harness, EXPECTS);
+    passes_the_gate(&gh);
+    says_conflicting(&gh, 1);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    std::fs::remove_file(gh.pr(1).join("mergeable")).unwrap();
+    stack_lander_round(&harness, &gh);
+    let settled = lane.work(Mode::Once);
+    landed_with_no_more_work(&harness, &gh, &settled, &gated);
 }

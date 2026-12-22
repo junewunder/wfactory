@@ -14,11 +14,13 @@ use crate::resolver::Resolver;
 use crate::review::{ReviewAsk, Reviewed};
 use crate::session::{Ask, Candidate, Said};
 use crate::wait_on::Wait;
+use crate::words::WordsFrom;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Landed, Outcome, Stop, unit_branch};
 
 pub const PR_PROBE: &str = "pr";
 pub const OWNER_PR_PROBE: &str = "owner-pr";
+pub const STACK_LANDER_PR_PROBE: &str = "stack-lander-pr";
 pub const DEFAULT_GH_LIMIT: Duration = Duration::from_secs(60);
 pub const PUSH_ROUNDS: u32 = 3;
 pub const UNDECIDED_MERGE_TRIES: u32 = 3;
@@ -34,6 +36,7 @@ pub struct Gh {
     pub program: PathBuf,
     pub limit: Duration,
     pub backoff: Backoff,
+    pub words_from: WordsFrom,
 }
 
 impl Default for Gh {
@@ -42,6 +45,7 @@ impl Default for Gh {
             program: PathBuf::from("gh"),
             limit: DEFAULT_GH_LIMIT,
             backoff: Backoff::default(),
+            words_from: WordsFrom::default(),
         }
     }
 }
@@ -90,11 +94,19 @@ impl Gh {
     pub fn view(&self, dir: &Path, number: u64) -> Result<Viewed, Error> {
         let number = number.to_string();
         let shown = self.run(dir, &["pr", "view", &number, "--json", PR_FIELDS])?;
-        serde_json::from_str(&shown).map_err(|error| Error::GhAnswer {
+        let mut viewed: Viewed = serde_json::from_str(&shown).map_err(|error| Error::GhAnswer {
             asked: format!("pr view {number}"),
-            answer: shown,
+            answer: self.answer_in_an_error(&shown),
             why: error.to_string(),
-        })
+        })?;
+        let reviews = viewed.reviews.iter().map(|review| review.id.as_str());
+        let comments = viewed.comments.iter().map(|comment| comment.id.as_str());
+        let trusted = self.trusted(dir, &reviews.chain(comments).collect::<Vec<_>>())?;
+        viewed.reviews.retain(|review| trusted.comment(&review.id));
+        viewed
+            .comments
+            .retain(|comment| trusted.comment(&comment.id));
+        Ok(viewed)
     }
 }
 
@@ -103,13 +115,22 @@ impl Gh {
 pub enum Merges {
     Owner,
     Factory,
+    StackLander,
 }
 
 impl Merges {
+    fn when_opened(self) -> Merges {
+        match self {
+            Merges::StackLander => Merges::Factory,
+            other => other,
+        }
+    }
+
     pub fn probe(self) -> &'static str {
         match self {
             Merges::Owner => OWNER_PR_PROBE,
             Merges::Factory => PR_PROBE,
+            Merges::StackLander => STACK_LANDER_PR_PROBE,
         }
     }
 }
@@ -158,8 +179,11 @@ pub struct PullRequest {
     pub resolvers: Vec<Resolver>,
 }
 
-const PUSH_STEP: &str = "pull_request_push";
 pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
+pub const PULL_REQUEST_SYNC_STEP: &str = "pull_request_sync";
+pub const PULL_REQUEST_PUSH_STEP: &str = "pull_request_push";
+pub const PULL_REQUEST_MERGE_STEP: &str = "pull_request_merge";
+pub const MERGED_ALREADY_STEP: &str = "pull_request_merged_already";
 
 pub const CONFLICT_ROUNDS: u32 = 8;
 
@@ -209,7 +233,7 @@ pub struct CheckState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Standing {
+pub(crate) enum Standing {
     Pending,
     Passed,
     Skipped,
@@ -217,7 +241,7 @@ enum Standing {
 }
 
 impl CheckState {
-    fn standing(&self) -> Standing {
+    pub(crate) fn standing(&self) -> Standing {
         let word = |text: &Option<String>| text.as_deref().unwrap_or_default().to_uppercase();
         if let Some(state) = &self.state {
             return match state.to_uppercase().as_str() {
@@ -253,6 +277,8 @@ impl CheckState {
 #[serde(rename_all = "camelCase")]
 pub struct Review {
     #[serde(default)]
+    pub id: String,
+    #[serde(default)]
     pub author: Option<Author>,
     #[serde(default)]
     pub body: String,
@@ -268,6 +294,8 @@ pub struct Author {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Comment {
+    #[serde(default)]
+    pub id: String,
     #[serde(default)]
     pub author: Option<Author>,
     #[serde(default)]
@@ -293,6 +321,14 @@ pub enum PrSaid {
     ChecksPassed,
 }
 
+impl PrSaid {
+    fn fails_on_the_base(&self) -> bool {
+        matches!(self, PrSaid::ChecksFailed { checks } if checks
+            .iter()
+            .any(|check| check.name == crate::stack_lander::STACK_LANDER_STATUS))
+    }
+}
+
 fn by(author: Option<&Author>) -> String {
     author.map_or_else(|| String::from("someone"), |author| author.login.clone())
 }
@@ -313,7 +349,7 @@ pub fn pr_said(viewed: &Viewed, head: &str, merges: Merges) -> Result<Option<PrS
     Ok(Some(PrSaid::Merged { commit }))
 }
 
-fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Option<PrSaid> {
+pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Option<PrSaid> {
     if viewed.state.eq_ignore_ascii_case("CLOSED") {
         return Some(PrSaid::Closed {
             comment: viewed
@@ -448,13 +484,19 @@ pub fn still_reports_earlier_head(number: u64, reported: &str, pushed: &str) -> 
 }
 
 fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
-    if merges == Merges::Owner {
-        return format!("pull request #{number} is open and not merged yet");
-    }
+    let (once_one_passes, once_all_pass) = match merges {
+        Merges::Owner => return format!("pull request #{number} is open and not merged yet"),
+        Merges::Factory => (
+            "the factory merges once one passes",
+            "the factory merges once all pass",
+        ),
+        Merges::StackLander => (
+            "the stack lander takes it once the gate's status passes",
+            "the stack lander takes it once the gate's status passes",
+        ),
+    };
     if viewed.status_check_rollup.is_empty() {
-        return format!(
-            "no check has reported on pull request #{number}; the factory merges once one passes"
-        );
+        return format!("no check has reported on pull request #{number}; {once_one_passes}");
     }
     if viewed
         .status_check_rollup
@@ -479,9 +521,12 @@ fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
         .collect();
     if !not_passed.is_empty() {
         return format!(
-            "checks on pull request #{number} have not passed yet: {}; the factory merges once all pass",
+            "checks on pull request #{number} have not passed yet: {}; {once_all_pass}",
             not_passed.join(", ")
         );
+    }
+    if merges == Merges::StackLander {
+        return format!("pull request #{number} waits for the stack lander to land it");
     }
     format!(
         "GitHub has not said pull request #{number} merges cleanly yet (mergeable: {}); the factory merges once it does",
@@ -494,7 +539,7 @@ fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
 }
 
 pub fn pull_request_probes(gh: &Gh, dir: &Path, every: SignedDuration) -> Vec<Probe> {
-    [Merges::Factory, Merges::Owner]
+    [Merges::Factory, Merges::Owner, Merges::StackLander]
         .into_iter()
         .map(|merges| {
             let gh = gh.impatient();
@@ -621,6 +666,7 @@ const MERGE_COMMIT_CANNOT_BE_MADE: &str = "the merge commit cannot be cleanly cr
 const BASE_BRANCH_WAS_MODIFIED: &str = "Base branch was modified";
 pub const FIX_HEADING: &str = "## What the pull request needs";
 pub const CONFLICT_FINDINGS: &str = "The pull request's branch conflicts with the branch it lands on. The harness started merging that branch in, and these files hold conflict markers: resolve each one, keeping what both sides meant.";
+pub const STACK_FINDINGS: &str = "The stack lander merged this pull request onto the branch it lands on, and the gate failed on the two together. The harness merged that branch in, so the work tree now holds both: fix what fails there.";
 pub const PUSH_CONFLICT_FINDINGS: &str = "While the last fix was made, commits were pushed to the pull request's branch that conflict with it. The work tree now holds the branch as pushed; make the fix again on top of it. The fix that conflicted is commit";
 pub const REFUSED_FIX_FINDINGS: &str = "A review refused an earlier fix, so the harness has not pushed it. The work tree holds that fix and every change made to it since: correct it there. The review's findings:";
 
@@ -643,7 +689,7 @@ impl Cx<'_> {
             branch: &branch,
             base: &self.repo.branch,
             title: &pull_request.title,
-            merges: pull_request.merges,
+            merges: pull_request.merges.when_opened(),
         };
         let opened: Opened = self.step(PULL_REQUEST_STEP, &input, |cx, in_flight| {
             cx.open_pull_request(workspace, pull_request, in_flight.resuming)
@@ -677,6 +723,9 @@ impl Cx<'_> {
             if findings.is_none()
                 && let Some(pushed) = ungated.take()
             {
+                if let Some(commit) = self.merged_already(&opened, &pushed)? {
+                    return self.landed(&opened, &commit);
+                }
                 match self.gate_pushed(workspace, &pushed, &pull_request.gate)? {
                     Ok(red_at_base) => {
                         self.say_red_at_base(workspace, &opened, &pushed, &red_at_base)?;
@@ -702,11 +751,18 @@ impl Cx<'_> {
                         workspace,
                         &opened,
                         &head,
-                        pull_request.base_moved,
+                        match self.base_moved_by_the_journal(pull_request)? {
+                            Some(base_moved) => base_moved,
+                            None => continue,
+                        },
                     )? {
+                        BaseSeen::MergedAlready { commit } => {
+                            return self.landed(&opened, &commit);
+                        }
                         BaseSeen::Conflicts => Fix::Said(PrSaid::Conflicts),
                         BaseSeen::MergedIn { merged } => {
                             if let BaseMoved::Rechecks { times } = pull_request.base_moved
+                                && pull_request.merges != Merges::StackLander
                                 && rechecks == times
                             {
                                 return Ok(Outcome::Cant {
@@ -719,46 +775,62 @@ impl Cx<'_> {
                             merges = pull_request.merges;
                             continue;
                         }
-                        BaseSeen::Contained => match self.merge(&opened, &head, method)? {
-                            MergeEnded::Merged { commit } => {
-                                return self.landed(&opened, &commit);
-                            }
-                            MergeEnded::Moved { head: moved } => {
-                                head = moved;
-                                continue;
-                            }
-                            MergeEnded::Queued => {
-                                merges = Merges::Owner;
-                                continue;
-                            }
-                            MergeEnded::Conflicts => Fix::Said(PrSaid::Conflicts),
-                            MergeEnded::Undecided { why } => {
-                                undecided += 1;
-                                if undecided == UNDECIDED_MERGE_TRIES {
+                        BaseSeen::Contained
+                            if pull_request.merges == Merges::StackLander
+                                && self.next_step_kind()?.as_deref()
+                                    != Some(PULL_REQUEST_MERGE_STEP) =>
+                        {
+                            continue;
+                        }
+                        BaseSeen::Contained => {
+                            match self.merge(&opened, &head, method, pull_request.merges)? {
+                                MergeEnded::Merged { commit } => {
+                                    return self.landed(&opened, &commit);
+                                }
+                                MergeEnded::Moved { head: moved } => {
+                                    head = moved;
+                                    continue;
+                                }
+                                MergeEnded::Queued => {
+                                    if merges == Merges::Factory {
+                                        merges = Merges::Owner;
+                                    }
+                                    continue;
+                                }
+                                MergeEnded::Conflicts => Fix::Said(PrSaid::Conflicts),
+                                MergeEnded::Undecided { why } => {
+                                    undecided += 1;
+                                    if undecided == UNDECIDED_MERGE_TRIES {
+                                        return Ok(Outcome::Cant {
+                                            why: format!(
+                                                "GitHub refused to merge pull request {} {undecided} times while it had not decided whether the pull request can merge: {why}",
+                                                opened.url
+                                            ),
+                                        });
+                                    }
+                                    continue;
+                                }
+                                MergeEnded::Refused { why } => {
                                     return Ok(Outcome::Cant {
                                         why: format!(
-                                            "GitHub refused to merge pull request {} {undecided} times while it had not decided whether the pull request can merge: {why}",
+                                            "GitHub refused to merge pull request {}: {why}",
                                             opened.url
                                         ),
                                     });
                                 }
-                                continue;
                             }
-                            MergeEnded::Refused { why } => {
-                                return Ok(Outcome::Cant {
-                                    why: format!(
-                                        "GitHub refused to merge pull request {}: {why}",
-                                        opened.url
-                                    ),
-                                });
-                            }
-                        },
+                        }
                     },
                     said => Fix::Said(said),
                 },
             };
-            let merge_base_branch = matches!(said, Fix::Said(PrSaid::Conflicts));
-            if merge_base_branch {
+            if let Some(commit) = self.merged_already(&opened, &head)? {
+                return self.landed(&opened, &commit);
+            }
+            let conflicts_with_the_base = matches!(said, Fix::Said(PrSaid::Conflicts));
+            let fails_on_the_base = matches!(&said, Fix::Said(said) if said.fails_on_the_base());
+            let merge_base_branch = conflicts_with_the_base || fails_on_the_base;
+            if conflicts_with_the_base {
                 if conflicts == pull_request.conflict_rounds {
                     return Ok(Outcome::Cant {
                         why: format!(
@@ -787,7 +859,7 @@ impl Cx<'_> {
                 Some(refused) => Synced::at(refused.tree_at.clone()),
                 None => {
                     let synced: Synced = self.step(
-                        "pull_request_sync",
+                        PULL_REQUEST_SYNC_STEP,
                         &SyncInput {
                             number: opened.number,
                             head: &head,
@@ -819,19 +891,28 @@ impl Cx<'_> {
                     merges = pull_request.merges;
                     continue;
                 }
-                Fix::Said(PrSaid::Conflicts) => format!(
-                    "{CONFLICT_FINDINGS}\n{}",
-                    listed_under_each_file(&synced.conflicted, &synced.base_commits)
-                ),
-                Fix::Said(said) => self.step(
-                    "pull_request_findings",
-                    &FindingsInput {
-                        number: opened.number,
-                        head: &head,
-                        said: &said,
-                    },
-                    |cx, _| cx.findings(workspace, &opened, &head, &said),
-                )?,
+                Fix::Said(PrSaid::Conflicts) => conflict_findings(&synced),
+                Fix::Said(said) => {
+                    let found: String = self.step(
+                        "pull_request_findings",
+                        &FindingsInput {
+                            number: opened.number,
+                            head: &head,
+                            said: &said,
+                        },
+                        |cx, _| cx.findings(workspace, &opened, &head, &said),
+                    )?;
+                    match (fails_on_the_base, synced.conflicted.is_empty()) {
+                        (false, _) => found,
+                        (true, true) => format!("{STACK_FINDINGS}\n\n{found}"),
+                        (true, false) => {
+                            format!(
+                                "{STACK_FINDINGS}\n\n{found}\n\n{}",
+                                conflict_findings(&synced)
+                            )
+                        }
+                    }
+                }
             };
             let ask = Ask {
                 prompt: format!("{}\n\n{FIX_HEADING}\n\n{found}", pull_request.fix.prompt),
@@ -869,7 +950,8 @@ impl Cx<'_> {
                     });
                 }
             };
-            if checked.commit() == synced.head {
+            let merged_the_base_in = fails_on_the_base && synced.head != head;
+            if checked.commit() == synced.head && !merged_the_base_in {
                 return Ok(Outcome::Cant {
                     why: match &refused {
                         Some(refused) => format!(
@@ -927,7 +1009,7 @@ impl Cx<'_> {
             number: opened.number,
             head: commit,
         };
-        Ok(self.next_step_is(PUSH_STEP, &push)? == Some(true))
+        Ok(self.next_step_is(PULL_REQUEST_PUSH_STEP, &push)? == Some(true))
     }
 
     fn say_red_at_base(
@@ -1010,10 +1092,23 @@ impl Cx<'_> {
         head: &str,
         merges: Merges,
     ) -> Result<PrSaid, Stop> {
-        let on = On::Probe {
+        let asks = |merges: Merges| On::Probe {
             name: merges.probe().to_owned(),
             arg: pr_arg(opened.number, head, self.unit.id, self.attempt),
         };
+        let mut on = asks(merges);
+        if merges == Merges::StackLander {
+            for before in [Merges::Factory, Merges::Owner] {
+                let begun = tracker::WaitInput {
+                    on: vec![asks(before)],
+                    wake_on_stalled: false,
+                    give_up_after: None,
+                };
+                if self.next_step_is(tracker::WAIT_STEP, &begun)? == Some(true) {
+                    on = asks(before);
+                }
+            }
+        }
         let woke = self.wait_on(Wait::on([on.clone()]))?;
         match woke.of(&on) {
             Some(Stands::ProbeMet { detail }) => serde_json::from_str(detail).map_err(|error| {
@@ -1098,7 +1193,7 @@ impl Cx<'_> {
             number: opened.number,
             head: commit,
         };
-        let pushed: Pushed = self.step(PUSH_STEP, &input, |cx, in_flight| {
+        let pushed: Pushed = self.step(PULL_REQUEST_PUSH_STEP, &input, |cx, in_flight| {
             Ok(cx.push_branch(workspace, in_flight.resuming, true)?)
         })?;
         match pushed {
@@ -1238,11 +1333,7 @@ impl Cx<'_> {
             if ran.code == Some(0) {
                 return Ok(Pushed::To { head });
             }
-            let refused = ran.stderr.contains("[rejected]")
-                && (ran.stderr.contains("non-fast-forward")
-                    || ran.stderr.contains("fetch first")
-                    || ran.stderr.contains("stale info"));
-            if !refused {
+            if !push_refused_for_a_moved_branch(&ran) {
                 return Err(crate::git::failed(path, &push, &ran).into());
             }
         }
@@ -1299,6 +1390,7 @@ impl Cx<'_> {
         opened: &Opened,
         head: &str,
         method: MergeMethod,
+        merges: Merges,
     ) -> Result<MergeEnded, Stop> {
         let input = MergeInput {
             number: opened.number,
@@ -1306,22 +1398,27 @@ impl Cx<'_> {
             method,
         };
         let root = self.repo.root.clone();
-        self.step("pull_request_merge", &input, |cx, _| {
+        self.step(PULL_REQUEST_MERGE_STEP, &input, |cx, _| {
             let gh = &cx.settings.gh;
             let number = opened.number.to_string();
-            let ran = gh
-                .ran(
-                    &root,
-                    &[
-                        "pr",
-                        "merge",
-                        &number,
-                        method.flag(),
-                        "--match-head-commit",
-                        head,
-                    ],
+            let ran = if merges == Merges::StackLander {
+                None
+            } else {
+                Some(
+                    gh.ran(
+                        &root,
+                        &[
+                            "pr",
+                            "merge",
+                            &number,
+                            method.flag(),
+                            "--match-head-commit",
+                            head,
+                        ],
+                    )
+                    .map_err(Error::from)?,
                 )
-                .map_err(Error::from)?;
+            };
             let viewed = gh.view(&root, opened.number)?;
             let merged = viewed.state.eq_ignore_ascii_case("MERGED");
             if let Some(commit) = viewed
@@ -1331,9 +1428,9 @@ impl Cx<'_> {
             {
                 return Ok(MergeEnded::Merged { commit });
             }
-            if merged || ran.code == Some(0) {
+            let Some(ran) = ran.filter(|ran| !merged && ran.code != Some(0)) else {
                 return Ok(MergeEnded::Queued);
-            }
+            };
             if !viewed.head_ref_oid.is_empty() && viewed.head_ref_oid != head {
                 if behind(&cx.git(), &root, &viewed.head_ref_oid, head) {
                     cx.clock.sleep(STALE_HEAD_PAUSE);
@@ -1360,6 +1457,41 @@ impl Cx<'_> {
         })
     }
 
+    fn merged_already(&mut self, opened: &Opened, head: &str) -> Result<Option<String>, Stop> {
+        let recorded = self.next_step_kind()?;
+        if recorded.is_some_and(|kind| kind != MERGED_ALREADY_STEP) {
+            return Ok(None);
+        }
+        let input = NumberedInput {
+            number: opened.number,
+            head,
+        };
+        let root = self.repo.root.clone();
+        self.step(MERGED_ALREADY_STEP, &input, |cx, _| {
+            let viewed = cx.settings.gh.view(&root, opened.number)?;
+            Ok(viewed
+                .merge_commit
+                .filter(|_| viewed.state.eq_ignore_ascii_case("MERGED"))
+                .map(|merge| merge.oid))
+        })
+    }
+
+    fn base_moved_by_the_journal(
+        &self,
+        pull_request: &PullRequest,
+    ) -> Result<Option<BaseMoved>, Stop> {
+        if pull_request.merges != Merges::StackLander {
+            return Ok(Some(pull_request.base_moved));
+        }
+        Ok(match self.next_step_kind()?.as_deref() {
+            Some(MERGED_ALREADY_STEP | BASE_SYNC_STEP) => {
+                Some(BaseMoved::Rechecks { times: u32::MAX })
+            }
+            Some(PULL_REQUEST_MERGE_STEP) => Some(BaseMoved::MergesAsChecked),
+            _ => None,
+        })
+    }
+
     fn base_before_merge(
         &mut self,
         workspace: &Workspace,
@@ -1370,6 +1502,9 @@ impl Cx<'_> {
         let BaseMoved::Rechecks { .. } = base_moved else {
             return Ok(BaseSeen::Contained);
         };
+        if let Some(commit) = self.merged_already(opened, head)? {
+            return Ok(BaseSeen::MergedAlready { commit });
+        }
         let synced: Synced = self.step(
             BASE_SYNC_STEP,
             &SyncInput {
@@ -1413,17 +1548,23 @@ impl Cx<'_> {
             PrSaid::ChecksFailed { checks } => checks
                 .iter()
                 .map(|check| {
-                    let log = match check.link.as_deref().and_then(job_of_link) {
-                        Some(job) => {
-                            match gh.run(dir, &["run", "view", "--job", job, "--log-failed"]) {
-                                Ok(log) => tail(&log, LOG_TAIL_CHARS),
-                                Err(error @ ToolError::RateLimited { .. }) => {
-                                    return Err(Error::from(error));
-                                }
-                                Err(error) => format!("its log could not be read: {error}"),
-                            }
+                    let link = check.link.as_deref();
+                    let read = if let Some(job) = link.and_then(job_of_link) {
+                        gh.job_log(dir, job).map(|log| tail(&log, LOG_TAIL_CHARS))
+                    } else if let Some(comment) = link.and_then(comment_of_link) {
+                        linked_comment(gh, dir, comment)
+                    } else {
+                        Ok(String::from("no log GitHub Actions can show"))
+                    };
+                    let log = match read {
+                        Ok(log) => log,
+                        Err(error)
+                            if error.is_githubs_rate_limit()
+                                || matches!(error, Error::SignedInUnknown { .. }) =>
+                        {
+                            return Err(error);
                         }
-                        None => String::from("no log GitHub Actions can show"),
+                        Err(error) => format!("its log could not be read: {error}"),
                     };
                     Ok(format!(
                         "### The check {} failed{}\n\n{log}",
@@ -1438,14 +1579,13 @@ impl Cx<'_> {
                 .collect::<Result<Vec<_>, Error>>()?
                 .join("\n\n"),
             PrSaid::ChangesRequested { reviews } => {
-                let path = format!("repos/{{owner}}/{{repo}}/pulls/{}/comments", opened.number);
-                let filter = format!(
-                    ".[] | select(.commit_id == \"{head}\") | \"- \\(.path):\\(.line // .original_line // 0): \\(.body)\""
-                );
-                let inline = match gh.run(dir, &["api", &path, "--jq", &filter]) {
+                let inline = match comments_on_lines(gh, dir, opened.number, head) {
                     Ok(inline) => inline,
-                    Err(error @ ToolError::RateLimited { .. }) => {
-                        return Err(Error::from(error).into());
+                    Err(error)
+                        if error.is_githubs_rate_limit()
+                            || matches!(error, Error::SignedInUnknown { .. }) =>
+                    {
+                        return Err(error.into());
                     }
                     Err(error) => format!("the comments on lines could not be read: {error}"),
                 };
@@ -1462,6 +1602,43 @@ impl Cx<'_> {
             other => format!("{other:?}"),
         })
     }
+}
+
+#[derive(Deserialize)]
+struct Remark {
+    id: String,
+    text: String,
+}
+
+fn linked_comment(gh: &Gh, dir: &Path, comment: &str) -> Result<String, Error> {
+    let path = format!("repos/{{owner}}/{{repo}}/issues/comments/{comment}");
+    let shown = gh.run(dir, &["api", &path, "--jq", "{id: .node_id, text: .body}"])?;
+    let said: Remark = serde_json::from_str(&shown)?;
+    if !gh.trusted(dir, &[&said.id])?.text(&said.id) {
+        return Ok(String::from(
+            "the comment it links to is left out: another account wrote or edited it",
+        ));
+    }
+    Ok(said.text.trim_end().to_owned())
+}
+
+fn comments_on_lines(gh: &Gh, dir: &Path, number: u64, head: &str) -> Result<String, Error> {
+    let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/comments");
+    let filter = format!(
+        ".[] | select(.commit_id == \"{head}\") | {{id: .node_id, text: \"- \\(.path):\\(.line // .original_line // 0): \\(.body)\"}}"
+    );
+    let shown = gh.run(dir, &["api", &path, "--paginate", "--jq", &filter])?;
+    let remarks: Vec<Remark> = serde_json::Deserializer::from_str(&shown)
+        .into_iter()
+        .collect::<Result<_, _>>()?;
+    let ids: Vec<&str> = remarks.iter().map(|remark| remark.id.as_str()).collect();
+    let trusted = gh.trusted(dir, &ids)?;
+    Ok(remarks
+        .iter()
+        .filter(|remark| trusted.comment(&remark.id))
+        .map(|remark| remark.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 enum Fix {
@@ -1491,6 +1668,7 @@ enum BaseSeen {
     Contained,
     MergedIn { merged: String },
     Conflicts,
+    MergedAlready { commit: String },
 }
 
 impl BaseSeen {
@@ -1499,6 +1677,7 @@ impl BaseSeen {
             BaseSeen::Contained => "contained",
             BaseSeen::MergedIn { .. } => "merged_in",
             BaseSeen::Conflicts => "conflicts",
+            BaseSeen::MergedAlready { .. } => "merged_already",
         }
     }
 }
@@ -1516,7 +1695,10 @@ pub(crate) struct Listed {
     pub(crate) url: String,
     #[serde(default)]
     pub(crate) is_draft: bool,
+    is_cross_repository: bool,
 }
+
+pub(crate) const LISTED_FOR_A_BRANCH: &str = "100";
 
 pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Listed>, Error> {
     let listed = gh.run(
@@ -1528,8 +1710,10 @@ pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Liste
             branch,
             "--state",
             "open",
+            "--limit",
+            LISTED_FOR_A_BRANCH,
             "--json",
-            "number,url,isDraft",
+            "number,url,isDraft,isCrossRepository",
         ],
     )?;
     let found: Vec<Listed> = serde_json::from_str(&listed).map_err(|error| Error::GhAnswer {
@@ -1537,7 +1721,7 @@ pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Liste
         answer: listed.clone(),
         why: error.to_string(),
     })?;
-    Ok(found.into_iter().next())
+    Ok(found.into_iter().find(|listed| !listed.is_cross_repository))
 }
 
 pub const PR_REFS: &str = "refs/wf/pr/";
@@ -1697,7 +1881,26 @@ fn job_of_link(link: &str) -> Option<&str> {
     (!job.is_empty() && job.bytes().all(|byte| byte.is_ascii_digit())).then_some(job)
 }
 
-fn tail(text: &str, chars: usize) -> String {
+pub(crate) fn comment_of_link(link: &str) -> Option<&str> {
+    let (_, comment) = link.split_once("#issuecomment-")?;
+    (!comment.is_empty() && comment.bytes().all(|byte| byte.is_ascii_digit())).then_some(comment)
+}
+
+pub(crate) fn push_refused_for_a_moved_branch(ran: &Ran) -> bool {
+    ran.stderr.contains("[rejected]")
+        && ["non-fast-forward", "fetch first", "stale info"]
+            .iter()
+            .any(|why| ran.stderr.contains(why))
+}
+
+fn conflict_findings(synced: &Synced) -> String {
+    format!(
+        "{CONFLICT_FINDINGS}\n{}",
+        listed_under_each_file(&synced.conflicted, &synced.base_commits)
+    )
+}
+
+pub(crate) fn tail(text: &str, chars: usize) -> String {
     let count = text.chars().count();
     if count <= chars {
         return text.to_owned();
@@ -1846,6 +2049,7 @@ mod tests {
             commit: Some(Oid {
                 oid: commit.to_owned(),
             }),
+            ..Review::default()
         };
         let viewed = Viewed {
             reviews: vec![review("old")],

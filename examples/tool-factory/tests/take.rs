@@ -525,6 +525,13 @@ fn a_session_with_no_id_cannot_take_and_a_lapsed_lease_moves_the_unit_on() {
         )),
         "{text}"
     );
+    let noted = factory.factory(&["tracker", "note", &id.to_string(), "looked at the notes"]);
+    assert!(noted.status.success(), "{noted:?}");
+    assert_eq!(
+        mcp.call("run_check", json!({"check": "says_done"})),
+        (true, text),
+        "a note is not why the unit moved on"
+    );
     assert_eq!(factory.unit(id)["state"], "queued");
 }
 

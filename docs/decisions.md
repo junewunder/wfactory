@@ -42,6 +42,10 @@ A release whose error is the store's lock (busy or locked) says nothing about th
 
 An attempt that does not count can repeat forever: a limit misread from a session's output could run the same long session all week. Counting such attempts would make units stuck for faults that say nothing about their work. So a factory may bound a unit's sessions and reviews over every attempt, counted or not. A landing at the ceiling goes stuck too, since putting it back would only meet the ceiling again. Requeueing starts the count again, because the owner has then seen the unit and wants it tried further.
 
+### This factory requeues a passing fault itself, a bounded number of times
+
+Requeueing a unit after a network failure took a model's wake and no judgement. When a fault has passed is a guess that differs by repo, so the rule is this factory's and wf only records who requeued. The count is read from the unit's transitions, since each run of a scheduled function is a new process. It runs from the last requeue by anyone else, not over sticks in a row: a unit that gets further between two failures would otherwise loop all week. Each such requeue also starts the session ceiling's count again, which the bound of three keeps finite.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
@@ -88,9 +92,13 @@ After a laptop's sleep was read as a dead lane: a claim was judged by its lease,
 
 wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--units`, four mechanisms for one question: which units may this lane take. A lane's `--only` and `--not` answer it from a unit's labels, for claiming and resuming alike. A lane that finds only other labels queued says so, rather than reporting an empty queue, so its owner sees work waiting for a lane that does not run. A lane restarted with labels that no longer take a claim it holds hands it back before tidying: kept, it would stay claimed while the lane lives, since a live lane's claim never expires. A changed lane is not a failed attempt, so the unit is queued even on its last one.
 
+### A factory's hold on an issue is asked again at each listing, never stored as a need
+
+A need row outlives the reason it was written for: something must notice that the reason is gone and remove it. The hook's answer is the whole state of its holds, so an issue is free at the first listing where the hook no longer names it. A hook that fails holds nothing. Its reasons only choose a better moment to start, so an error in it may cost a badly timed attempt but must not idle every lane. Blockers are GitHub's and still hold when it fails.
+
 ### The harness never deletes work it has not committed
 
-In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the last one ended. The cost: the landed history keeps those commits.
+In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the earlier ones ended and what the owner wrote. The cost: the landed history keeps those commits.
 
 ### A git lock's age is its file's time against the wall clock
 
@@ -128,6 +136,10 @@ An unrelated failure once bounced a unit three times. The owner merged by hand, 
 
 The lander still protects the branch. A later pass clears the warning even on a candidate because wf seldom checks the branch itself and usually sees the fix first on its candidate.
 
+### A test that passes when run again alone does not fail the gate
+
+Under load the failures kept moving to tests nobody had touched. Each sent good work back for a repair session, and a failed stack is halved and gated again. Fixing them one by one always runs behind. So the gate runs up to three failed tests once more, alone, and passes if they do. It prints each as `flaky test: NAME`, because the cost is that a rare real race passes too, and that line is its only trace. More than three failures, a crashed executable or a failed doc test point at the change, so those are judged by the first run.
+
 ### An issue's writer is picked once, and a review never waits for a plan
 
 A review by the model that wrote the change shares its blind spots. So `WFACTORY_CODEX_MODEL` adds Codex, `WFACTORY_CODEX_SHARE` says how many issues it writes, and the other provider reviews. The pick is journaled and kept for the attempt, because a writer that changed halfway would leave no provider that had not written part of the change to review it. An unlabelled issue moves off a held plan at the pick, while a label is the owner's word and waits. A second look can be weaker, but a finished change held for hours by a spent plan costs more, so the writer's provider reviews and the pull request says it did.
@@ -139,6 +151,14 @@ An owner may want none of Codex's plan spent. Unsetting its model would do that,
 ### This factory pins its Claude model
 
 An alias such as `opus` lets the provider change the model between two sessions of one unit, with no commit to show for it. A quality or usage change then has no cause anyone can find. So the harness names a full model id, and a new model comes in by a pull request. The cost: a better model waits until someone writes it down. wf's own default stays an alias, since a factory that names no worker has asked for no particular model.
+
+### This factory's sessions get the whole shell
+
+Chosen by the owner. In a live run about 30% of shell calls were refused, edit scripts among them, and the gate then ran on files without the edit. A list of prefixes still refused heredocs. What wf does itself is denied in its usual spellings: pushes, `gh pr` and `gh issue` writes, and whole-suite runs, which wf makes wait for room. That guards against a slip and is no boundary: another spelling, `gh api` or a script gets around it with the owner's sign-in. What protects the default branch is wf's lander, which pushes only a commit its own gate passed, and against other pushes only a branch rule on GitHub, which wf does not set. Reviewers stay read-only.
+
+### A test job takes a target, not one job per test file
+
+Nine test files had a job of their own and over a hundred had none, so a session ran the whole gate to debug one test. A job for each would put every name in each session's prompt and in its journaled ask, so a new test file would hand back the units in flight, and a file the session had just written would still have no job. So one job takes a target, and the factory checks it against `cargo metadata` in the session's own work tree before anything starts. The check is a function of the factory, because wf knows nothing of Cargo. Only a whole target is taken: anything wider is the gate's work.
 
 ## Jobs, memory and systemd
 
@@ -198,7 +218,7 @@ The same crate source unpacked at another path is the same input, and a umask di
 
 ### status reads who holds a key from the kernel and takes no lock
 
-A process writing a key holds a lock file, and a process waiting on it either blocks on that lock or, while a lane's step writes the key, holds the key's waiting lock between polls, so `/proc/locks` names them all. Trying the lock instead would take it for a moment and could keep a writer out. A lock is matched by inode and the file being open in that process, because btrfs gives `stat` a device `/proc/locks` does not print. A writer's job is the systemd service in its cgroup. A lane polls, so it records its wait as a row.
+A process writing a key holds a lock file. One waiting on it blocks on that lock or, while a lane's step writes the key, holds the key's waiting lock between polls, so `/proc/locks` names them all. Trying the lock instead would take it for a moment and could keep a writer out. The kernel gives that list a page at a time, and a lock let go between pages hides another, so wf joins several readings. A lock is matched by inode and open file, because btrfs gives `stat` a device the list lacks. A writer's job is the systemd service in its cgroup. A lane polls, so it records its wait as a row.
 
 ### The folder a hit is copied to is the cache's
 
@@ -230,6 +250,10 @@ Since steps named the binary that began them and lanes began keeping builds, "bu
 
 Whether a unit in flight is handed back depends on what the new build's program asks at each step, so only running it can tell, and a second copy of the rule would drift. So `up` runs each claimed or waiting unit's program through the steps a lane replays, on a copy of the state, with an OS that starts nothing, and stops at the first step that would do work; code between steps that would change a tree, the cache or the branch ends it there. An owner's session keeps its own build, so its units are left out. A hand-back loses a session's work, so `up` moves nothing while one would happen unless told `--hand-back`.
 
+### The keeper tries a seat it left down again, after a growing pause
+
+Chosen by the owner on 2026-12-21. A seat that dies fast twice is left down so a broken build does not spin. But a fault from outside, such as a full disk or a stale lock, looks the same, and with nobody there every lane stayed down after it had passed. Trying again only for causes outside the factory would need a list that is never complete. A pause that doubles up to two hours bounds the spinning instead, at about a dozen tries a day, and there is no last try because the cause may outlast any count. A binary the keeper cannot read is not tried: only an install mends that.
+
 ### Nobody moves a long run onto a newer wf build while the owner is away
 
 Chosen by the owner on 2026-12-21. A factory that lands fixes to its own harness does not run them until `up` moves the run, and that move is the risky part: `up` from a new build can hand back every unit in flight, and a build with a store migration cannot be taken back. With nobody watching, a week of inactive fixes costs less than a run that moved itself onto a build that breaks it. So the run keeps its build and the owner moves it on return. Reopen once `up --when-quiet` is settled and a soak has shown that a bad build is survived.
@@ -244,9 +268,13 @@ Designed with the owner, after two machines worked one issue. The store's claim 
 
 In a two-machine run, every issue a blocker graph imported got two drafts: its units were named by the store, so the create-only push never refused either machine, and the draft came 10–13 s after the claim. So the import names a unit by its key, as a plain take does. A generic key keeps the store's name, since only an outside key promises one branch across machines. An older queued unit never claimed has no live branch or saved work, so the next import renames it; a unit once claimed keeps its name, since its trees and saved work are on that branch, and the store refuses the rename.
 
+### Text on GitHub reaches a session only from the accounts the factory names
+
+Anyone can comment on a public repo, and a session acts on what it reads. `Gh::words_from` is the one value every route reads. The library's default is everyone: a factory that lands through other people's reviews would otherwise ignore them without a word. This factory names the signed-in account alone. wf compares the account GitHub reports as writer and as last editor, never an association or a display name. Reading nobody drops the discussion but keeps the signed-in account's own issues and wf's failure comments, which are the task and the gate's output. A label cannot make another account's issue safe, since its author can edit it afterwards, so it is held back until the owner copies it.
+
 ### Lanes share the search for issues and check each claim afresh
 
-Eight idle lanes could spend nineteen searches a minute asking the same question. Keeping one answer for a minute can delay a new issue, so a session asking for a particular issue skips it. A listing only suggests work. The lane still checks the issue before and after claiming it. Each search has its own lock because a refusal during a search needs the machine's GitHub lock. A draft's state takes one REST call from a separate budget. The full probe keeps its GraphQL call because checks, reviews and comments would take several REST calls.
+Eight idle lanes could spend nineteen searches a minute asking the same question. Keeping one answer for a minute can delay a new issue, so a session asking for a particular issue skips it. A listing only suggests work. The lane still checks the issue before and after claiming it. Each search has its own lock because a refusal during a search needs the machine's GitHub lock. A draft's state takes one REST call from a separate budget. The full probe keeps its GraphQL call because checks, reviews and comments would take several REST calls. A search stops at a hundred issues, so a lane also reads prioritized ones past that, or raising them would do nothing.
 
 ### Lanes share the wait for an issue held elsewhere
 
@@ -265,6 +293,26 @@ The markers show the other side's lines but not their purpose, and a wrong guess
 ### A fix is reviewed before it is pushed, and a refused one stays in the tree
 
 The owner chose a review of every fix. After the push would be too late, because GitHub's checks could pass there and the factory would merge what the reviewer refused. The next session corrects the refused fix instead of starting from the pushed head, since the findings are about that fix, and a conflict's resolution would otherwise have to be made again. The cost: the refused commit stays in the branch's history below its correction, as a refused first candidate does. The reviewer is chosen once per landing, so a fix's review can wait for a held plan where the first review would have moved to the other provider.
+
+### Finished pull requests land as one stack
+
+A unit that merges its own pull request must be gated again after every other landing, so ten finished ones cost up to fifty-five gates. One stack costs one. Halving finds a bad one, also when it fails only beside another. The lander keeps no record: GitHub and git say what is finished and what landed. Only a gated commit is pushed, never by force, so a second or restarted lander does no harm.
+
+A failure goes back as a comment and a commit status, because the unit may live on another machine. The status names the comment, so only someone who can write to the repository can wake a session. Nothing goes back while the branch fails by itself.
+
+### The stack lander asks twice before it believes a lone failure
+
+About one gate in fourteen of a live run failed on a flaky test. A lone pull request that flakes would spend a fix session on good work, or never land the change that mends a broken branch, so its first failure is not believed. The second gate costs one gate for each that is really broken. On a broken branch it waits for the next round, since one that mends the branch may land first. A failure of the branch by itself holds for one round only: kept longer, one flake would stop a running lander. While the branch is really broken and finished work waits, that costs one gate a round.
+
+### A stack lander ends itself, and nothing locks out a second machine
+
+A keeper that stopped the stack lander for a new build could not see whether a gate had just passed and its push was still to come, and would throw that gate away. So the lander asks its run between gates and ends itself.
+
+One machine holds one stack lander by a file lock. Across machines there is no lock: a lease needs clocks, and a dead holder would block all landing. Two landers waste gates but cannot land ungated work, since each pushes only what its own gate passed and the slower push is refused.
+
+### Finished work is late by its age, not by a silence in landings
+
+On a live run the pile of finished pull requests grew for hours while no gap between landings reached 45 minutes, so a rule on silence would never have fired. Age from the first pass of the gate also catches a stack lander that never started, died or is stuck, without wf knowing one exists. A recheck or a fix does not restart it, because a pull request sent round and round is the case to see. It is measured to when GitHub was last asked, since a lander can land work while no lane is free to ask. A failed ask counts: while GitHub cannot be asked little lands either, and stuck work must not drop out of sight.
 
 ### A factory's resolver is not taken at its word
 
@@ -285,3 +333,11 @@ A run can need attention precisely because no lane is making progress. Putting s
 ### The chat thread is the overseer, and the background watch is retired
 
 Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a model loop in a user service, and the thread only steered it. Threads that took over never knew their job or how to wake, and the watch's messages never reached the owner. So the thread the owner talks to is the overseer: `overseer_start` and `overseer_take_over` hand it `docs/overseer.md` as its job and a wait command that blocks on every machine's news, which it runs in the background to wake. The `overseer` crate stays, unused by the bridge; removing it is a separate decision.
+
+### Units stuck for one machine-wide cause are one incident
+
+A dropped network or a full disk makes every lane's unit stuck within minutes, and an overseer woken once per unit handles one fault six times. Only causes the whole machine shares are grouped: units whose own work failed need a look each, however close together they fail. The gap is measured from the escalation before, so a long outage stays one incident and the same fault hours later is a new one. A requeued unit that gets stuck again is told again, because otherwise the overseer would take the requeue to have worked.
+
+### A session's server may run an older build than the checkout
+
+A client waits about 30 seconds for its MCP server, and building the factory after a merge takes longer, so most sessions got no tools. A server a few commits behind can do nearly everything the current one can, and it says in its instructions that its code differs, so the session can judge. The checkout's own release build comes first, however old, so that building it is always the way to current tools: cargo leaves the file time of an up-to-date build alone, so picking the newest file would pass it over. A build older than the state's schema cannot open it, so the launcher tries each before it starts one.

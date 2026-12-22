@@ -1,0 +1,319 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+
+use anyhow::Context;
+use jiff::{SignedDuration, Timestamp};
+use jobs::{Job, Jobs, Policy, Request};
+use lane::{
+    Gated, Judged, LEFT_BY_AN_EARLIER_LANDER, NameGuard, RunCheck, STACK_GATE_TAG, StackLander,
+    StackRound, ToGate,
+};
+use machines::Machine;
+use os::Os;
+use store::Store;
+use tracker::{RunId, Runs, STACK_LANDER_ACTOR};
+
+use crate::cli::StackLanderArgs;
+use crate::job::{Asking, ended_by_signal, interrupted_by, start_when_room};
+use crate::output::{Output, Render};
+
+pub const NOT_SET_UP: &str = "this factory lands no stacks: add .stack_lander(gate, status) with the check that gates a stack and the commit status that says a pull request's head passed it, and give its pull requests Merges::StackLander";
+
+#[derive(Debug, Clone)]
+pub struct KeptBy {
+    pub run: RunId,
+    pub build: os::Build,
+}
+
+impl KeptBy {
+    pub fn lets_go(&self, store: &mut Store) -> anyhow::Result<Option<&'static str>> {
+        let run = Runs::new(store).get(self.run)?;
+        Ok(if run.ended_at.is_some() {
+            Some("its run is closed")
+        } else if !run.stack_lander {
+            Some("its run no longer keeps a stack lander")
+        } else if !run.on_build(&self.build) {
+            Some("its run moved to another wf build, which starts it again")
+        } else {
+            None
+        })
+    }
+}
+
+pub fn hold(
+    state_dir: &Path,
+    branch: &str,
+    kept_by: Option<&KeptBy>,
+    store: &mut Store,
+    look_again_after: SignedDuration,
+) -> anyhow::Result<Result<NameGuard, &'static str>> {
+    loop {
+        let taken = match lane::hold_stack_lander(state_dir, branch) {
+            Ok(held) => return Ok(Ok(held)),
+            Err(taken @ lane::Error::StackLanderTaken { .. }) => taken,
+            Err(error) => return Err(error.into()),
+        };
+        let Some(kept_by) = kept_by else {
+            return Err(taken.into());
+        };
+        if let Some(why) = kept_by.lets_go(store)? {
+            return Ok(Err(why));
+        }
+        tracing::warn!(name: "stack_lander.waits_for_another", why = %taken, "stack_lander.waits_for_another");
+        std::thread::sleep(look_again_after.unsigned_abs());
+    }
+}
+
+pub struct GateJobs<'a> {
+    pub store: &'a mut Store,
+    pub os: &'a dyn Os,
+    pub policy: Policy,
+    pub check: &'a RunCheck,
+    pub env: BTreeMap<String, String>,
+    pub output_dir: PathBuf,
+    pub poll: SignedDuration,
+    pub room_poll: SignedDuration,
+    pub clock: &'a dyn Fn() -> Timestamp,
+    pub ended_by: &'a Receiver<i32>,
+    pub ended: Option<i32>,
+    pub kept_by: Option<KeptBy>,
+}
+
+impl GateJobs<'_> {
+    fn jobs(&mut self) -> Jobs<'_> {
+        Jobs::new(self.store, self.os).with_policy(self.policy.clone())
+    }
+
+    fn told_to_stop_within(&mut self, wait: SignedDuration) -> anyhow::Result<bool> {
+        if self.ended.is_none() {
+            match self.ended_by.recv_timeout(wait.unsigned_abs()) {
+                Ok(signal) => self.ended = Some(signal),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    anyhow::bail!("the watch for the signals that stop the stack lander ended")
+                }
+            }
+        }
+        Ok(self.ended.is_some())
+    }
+
+    fn stopped(&mut self, job: &Job, why: &str) -> anyhow::Result<()> {
+        let clock = self.clock;
+        let mut now = job.clone();
+        while !now.state.is_final() {
+            now = if now.state == machines::job::State::Stopping {
+                std::thread::sleep(self.poll.unsigned_abs());
+                self.jobs().observe(job.id, clock())?
+            } else {
+                self.jobs().stop(job.id, STACK_LANDER_ACTOR, why, clock())?
+            };
+        }
+        Ok(())
+    }
+
+    pub fn stop_what_an_earlier_lander_left(&mut self) -> anyhow::Result<()> {
+        for job in self.jobs().tagged_from(STACK_GATE_TAG)? {
+            self.stopped(&job, LEFT_BY_AN_EARLIER_LANDER)?;
+        }
+        Ok(())
+    }
+
+    fn let_go(&mut self) -> anyhow::Result<Option<&'static str>> {
+        match &self.kept_by {
+            Some(kept_by) => kept_by.lets_go(self.store),
+            None => Ok(None),
+        }
+    }
+
+    pub fn gate(&mut self, asked: &ToGate<'_>) -> anyhow::Result<Gated> {
+        let interrupted = |signal| Gated::Stopped {
+            why: interrupted_by(signal),
+        };
+        if self.told_to_stop_within(SignedDuration::ZERO)?
+            && let Some(signal) = self.ended
+        {
+            return Ok(interrupted(signal));
+        }
+        if let Some(why) = self.let_go()? {
+            return Ok(Gated::Stopped {
+                why: String::from(why),
+            });
+        }
+        std::fs::create_dir_all(&self.output_dir)
+            .with_context(|| format!("cannot create {}", self.output_dir.display()))?;
+        let clock = self.clock;
+        let began = clock();
+        let tag = self.kept_by.as_ref().map_or_else(
+            || String::from(STACK_GATE_TAG),
+            |kept_by| lane::stack_gate_tag(kept_by.run),
+        );
+        let request = Request {
+            sandbox: None,
+            command: self.check.command.clone(),
+            dir: asked.tree.to_path_buf(),
+            env: self.env.clone(),
+            output_dir: self.output_dir.clone(),
+            memory_max: self.check.memory_max,
+            memory_needed: self.check.memory_needed,
+            slots: self.check.slots.clone(),
+            stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+            time_limit: Some(self.check.time_limit),
+            tag: Some(format!("{tag}{}:{}", asked.commit, began.as_millisecond())),
+        };
+        let asking = Asking {
+            patience: SignedDuration::MAX,
+            poll: self.room_poll,
+            ended_by: self.ended_by,
+        };
+        let started = start_when_room(&mut self.jobs(), &request, &asking, began, clock)?;
+        let mut job = match started {
+            Ok(job) => job,
+            Err(signal) => {
+                self.ended = Some(signal);
+                return Ok(interrupted(signal));
+            }
+        };
+        while !job.state.is_final() {
+            if self.told_to_stop_within(self.poll)?
+                && let Some(signal) = self.ended
+            {
+                self.stopped(&job, &interrupted_by(signal))?;
+                return Ok(interrupted(signal));
+            }
+            job = self.jobs().observe(job.id, clock())?;
+        }
+        self.judged(&job)
+    }
+
+    fn judged(&self, job: &Job) -> anyhow::Result<Gated> {
+        let Some(ending) = &job.ending else {
+            return Ok(Gated::NoVerdict {
+                why: format!("job {} ended with no ending recorded", job.id),
+            });
+        };
+        let timed_out = jobs::stopped_past_limit(self.store.sql()?, job.id)?.is_some();
+        Ok(
+            match lane::verdict_of(&ending.ended, timed_out, self.check.time_limit) {
+                Judged::Pass => Gated::Passed,
+                Judged::Fail { why, .. } => Gated::Failed {
+                    why: format!("{}: {why}", self.check.name),
+                    output: lane::output_tail(&job.spec.output)?,
+                },
+                Judged::NoVerdict { why } => Gated::NoVerdict { why },
+            },
+        )
+    }
+}
+
+pub fn ended_between_gates(why: &str) -> ExitCode {
+    tracing::info!(name: "stack_lander.let_go", why, "stack_lander.let_go");
+    ExitCode::from(os::LOOK_AGAIN_EXIT)
+}
+
+pub fn land(
+    lander: &mut StackLander,
+    gate: &mut GateJobs<'_>,
+    args: &StackLanderArgs,
+    out: Output,
+) -> anyhow::Result<ExitCode> {
+    gate.stop_what_an_earlier_lander_left()?;
+    let mut said = StackRound::default();
+    loop {
+        let round = lander.round(&mut |asked: &ToGate<'_>| gate.gate(asked));
+        let again = match round {
+            Ok(round) => {
+                if !round.did_nothing() && round != said {
+                    out.show(&round)?;
+                }
+                let again = round.look_again_now();
+                said = round;
+                again
+            }
+            Err(error) if args.once => return Err(error),
+            Err(error) => {
+                tracing::warn!(name: "stack_lander.round_failed", error = %format!("{error:#}"), "stack_lander.round_failed");
+                false
+            }
+        };
+        let wait = if again {
+            SignedDuration::ZERO
+        } else {
+            args.idle
+        };
+        if let Some(signal) = gate.ended {
+            return Ok(ended_by_signal(signal));
+        }
+        if let Some(why) = gate.let_go()? {
+            return Ok(ended_between_gates(why));
+        }
+        if args.once {
+            return Ok(ExitCode::SUCCESS);
+        }
+        if gate.told_to_stop_within(wait)?
+            && let Some(signal) = gate.ended
+        {
+            return Ok(ended_by_signal(signal));
+        }
+    }
+}
+
+fn named(pull_requests: &[u64]) -> String {
+    pull_requests
+        .iter()
+        .map(|number| format!("#{number}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+impl Render for StackRound {
+    fn human(&self) -> String {
+        let mut said: Vec<String> = self
+            .landed
+            .iter()
+            .map(|landed| {
+                format!(
+                    "landed {} at {}",
+                    named(&landed.pull_requests),
+                    landed.commit
+                )
+            })
+            .collect();
+        if !self.sent_back.is_empty() {
+            said.push(format!(
+                "sent back {}, which fail the gate alone",
+                named(&self.sent_back)
+            ));
+        }
+        if !self.fail_with_the_branch.is_empty() {
+            said.push(format!(
+                "the branch fails the gate by itself, so {} were not sent back: the next round gates the branch again, and once more each of these that failed only once. If the branch is really broken, finish a pull request that mends it. One that failed twice is gated again only when it or the branch changes, or when this is started again",
+                named(&self.fail_with_the_branch)
+            ));
+        }
+        for (number, why) in &self.without_a_verdict {
+            said.push(format!(
+                "set #{number} apart, which got no verdict from the gate alone ({why}): it is tried again when its head changes, or once nothing else is finished and the branch has moved"
+            ));
+        }
+        for (number, files) in &self.conflicts {
+            said.push(format!(
+                "left out #{number}, which conflicts in {}",
+                files.join(", ")
+            ));
+        }
+        if self.started_over {
+            said.push(String::from(
+                "the branch or a stacked pull request moved while the gate ran, so it starts over",
+            ));
+        }
+        if let Some(why) = &self.no_verdict {
+            said.push(format!("the gate gave no verdict: {why}"));
+        }
+        said.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests;

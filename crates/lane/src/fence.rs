@@ -6,13 +6,14 @@ use store::Store;
 use tracker::{Claim, Fence, FencePullRequest, Tracker};
 
 use crate::git::{AUTHOR, Git};
-use crate::pull_request::{is_ancestor, open_for};
+use crate::pull_request::{LISTED_FOR_A_BRANCH, is_ancestor, open_for};
 use crate::{Error, Gh, Repo};
 
 pub const YOUNG_CLAIM: SignedDuration = SignedDuration::from_mins(15);
 pub const FENCE_ROUNDS: u32 = 3;
 pub const CLAIM_TRAILER: &str = "Wf-Claim";
 pub const CLAIM_BY_TRAILER: &str = "Wf-Claimed-By";
+const ANOTHER_REPOSITORY: &str = "another repository";
 
 pub(crate) fn start_of(
     git: &Git,
@@ -366,23 +367,78 @@ pub enum Held {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClosingFrom {
+    Branch { head: String, url: String },
+    Fork { url: String },
+    AnotherRepository,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Closing {
     pub number: u64,
-    pub url: String,
-    pub head: String,
+    pub from: ClosingFrom,
     pub opened: Timestamp,
 }
 
 impl Closing {
+    fn viewed(viewed: ClosingViewed, repo: &str, opened: Timestamp) -> Closing {
+        let from = if !is_in(&viewed.url, repo) {
+            ClosingFrom::AnotherRepository
+        } else if viewed.is_cross_repository {
+            ClosingFrom::Fork { url: viewed.url }
+        } else {
+            ClosingFrom::Branch {
+                head: viewed.head_ref_name,
+                url: viewed.url,
+            }
+        };
+        Closing {
+            number: viewed.number,
+            from,
+            opened,
+        }
+    }
+
     pub fn named(&self, now: Timestamp) -> String {
+        let url = self
+            .shown_url()
+            .map_or_else(String::new, |url| format!(" ({url})"));
         format!(
-            "pull request #{} ({}), opened {} ago from {}",
+            "pull request #{}{url}, opened {} ago from {}",
             self.number,
-            self.url,
             age_in_words(now.duration_since(self.opened)),
-            self.head
+            self.shown_head()
         )
     }
+
+    pub(crate) fn shown_url(&self) -> Option<&str> {
+        match &self.from {
+            ClosingFrom::Branch { url, .. } | ClosingFrom::Fork { url } => Some(url),
+            ClosingFrom::AnotherRepository => None,
+        }
+    }
+
+    pub(crate) fn shown_head(&self) -> &str {
+        match &self.from {
+            ClosingFrom::Branch { head, .. } => head,
+            ClosingFrom::Fork { .. } => "a fork",
+            ClosingFrom::AnotherRepository => ANOTHER_REPOSITORY,
+        }
+    }
+
+    pub(crate) fn is_from(&self, branch: &str) -> bool {
+        matches!(&self.from, ClosingFrom::Branch { head, .. } if head == branch)
+    }
+}
+
+fn repository_of(pull_request: &str) -> Option<&str> {
+    let (_, path) = pull_request.split_once("://")?.1.split_once('/')?;
+    let (repository, _) = path.split_once("/pull/")?;
+    Some(repository)
+}
+
+fn is_in(pull_request: &str, repo: &str) -> bool {
+    repository_of(pull_request).is_some_and(|repository| repository.eq_ignore_ascii_case(repo))
 }
 
 pub fn age_in_words(age: SignedDuration) -> String {
@@ -397,8 +453,14 @@ pub fn age_in_words(age: SignedDuration) -> String {
 }
 
 pub fn held_elsewhere(key: &str, closing: &Closing, now: Timestamp) -> String {
+    let way_out = match closing.from {
+        ClosingFrom::AnotherRepository => "look at what the issue's page on GitHub links to",
+        ClosingFrom::Branch { .. } | ClosingFrom::Fork { .. } => {
+            "close that pull request to let the issue go"
+        }
+    };
     format!(
-        "{key} already has an open {} that closes it, so someone is working it: take another issue, or close that pull request to let the issue go",
+        "{key} already has an open {} that closes it, so someone is working it: take another issue, or {way_out}",
         closing.named(now)
     )
 }
@@ -456,6 +518,7 @@ enum PullState {
 #[serde(rename_all = "camelCase")]
 struct ClosedListed {
     number: i64,
+    is_cross_repository: bool,
     created_at: String,
 }
 
@@ -466,6 +529,7 @@ struct ClosingViewed {
     url: String,
     state: String,
     head_ref_name: String,
+    is_cross_repository: bool,
     created_at: String,
 }
 
@@ -515,32 +579,36 @@ impl Site<'_> {
         }
         let mut open = Vec::new();
         for closing in refs.closed_by_pull_requests_references {
-            let asked = format!("pr view {}", closing.url);
-            let shown = self.gh.run(
+            let ours = is_in(&closing.url, repo);
+            let asked = match ours {
+                true => format!("pr view {}", closing.url),
+                false => format!("pr view of one in {ANOTHER_REPOSITORY}"),
+            };
+            let viewed = self.gh.run(
                 &self.repo.root,
                 &[
                     "pr",
                     "view",
                     &closing.url,
                     "--json",
-                    "number,url,state,headRefName,createdAt",
+                    "number,url,state,headRefName,isCrossRepository,createdAt",
                 ],
-            )?;
+            );
+            let shown = match repository_of(&closing.url).filter(|_| !ours) {
+                Some(theirs) => viewed.map_err(|error| error.hiding(theirs, ANOTHER_REPOSITORY))?,
+                None => viewed?,
+            };
+            let unread = self.gh.answer_in_an_error(&shown);
             let viewed: ClosingViewed =
-                serde_json::from_str(&shown).map_err(|error| gh_answer(&asked, &shown, error))?;
+                serde_json::from_str(&shown).map_err(|error| gh_answer(&asked, &unread, error))?;
             if !viewed.state.eq_ignore_ascii_case("OPEN") {
                 continue;
             }
             let opened = viewed
                 .created_at
                 .parse::<Timestamp>()
-                .map_err(|error| gh_answer(&asked, &shown, error))?;
-            open.push(Closing {
-                number: viewed.number,
-                url: viewed.url,
-                head: viewed.head_ref_name,
-                opened,
-            });
+                .map_err(|error| gh_answer(&asked, &unread, error))?;
+            open.push(Closing::viewed(viewed, repo, opened));
         }
         Ok(Looked {
             closed: false,
@@ -691,13 +759,18 @@ impl Site<'_> {
                 branch,
                 "--state",
                 "closed",
+                "--limit",
+                LISTED_FOR_A_BRANCH,
                 "--json",
-                "number,createdAt",
+                "number,createdAt,isCrossRepository",
             ],
         )?;
         let closed: Vec<ClosedListed> =
             serde_json::from_str(&shown).map_err(|error| gh_answer(&asked, &shown, error))?;
-        for listed in closed {
+        for listed in closed
+            .into_iter()
+            .filter(|listed| !listed.is_cross_repository)
+        {
             let opened = listed
                 .created_at
                 .parse::<Timestamp>()
@@ -947,7 +1020,7 @@ impl Site<'_> {
         if let Some(closing) = looked
             .closing
             .iter()
-            .find(|closing| closing.head != fence.branch)
+            .find(|closing| !closing.is_from(&fence.branch))
         {
             return Ok(Held::Lost {
                 why: held_elsewhere(&key, closing, self.now),

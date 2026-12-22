@@ -1,0 +1,467 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use jiff::{SignedDuration, Timestamp};
+use jobs::{Jobs, Policy, Request};
+use lane::{
+    Gated, LEFT_BY_AN_EARLIER_LANDER, RunCheck, STACK_GATE_TAG, StackLander, ToGate, stack_gate_tag,
+};
+use machines::job::State;
+use os::{End, How, Memory, Observed, Scripted};
+use store::Store;
+use tracker::{RunId, Runs, Up};
+use uuid::Uuid;
+
+use super::{GateJobs, KeptBy, NOT_SET_UP, hold, land};
+use crate::cli::StackLanderArgs;
+use crate::output::Output;
+
+const TERM: i32 = 15;
+const COMMIT: &str = "a3f1c5";
+const MOMENT: SignedDuration = SignedDuration::from_millis(1);
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    os: Scripted,
+    check: RunCheck,
+    signals: Sender<i32>,
+    ended_by: Receiver<i32>,
+    kept_by: Option<KeptBy>,
+}
+
+fn ended(how: How) -> Observed {
+    Observed::Ended(End {
+        how,
+        ended_at: None,
+        memory_peak: None,
+        cpu_ns: None,
+        timed_out: false,
+    })
+}
+
+fn running() -> Observed {
+    Observed::Running {
+        pid: 7,
+        memory_in_use: None,
+    }
+}
+
+fn store_in(state_dir: &Path) -> Store {
+    Store::open(&state_dir.join("state.db"), Uuid::from_u128(1)).unwrap()
+}
+
+fn now() -> Timestamp {
+    Timestamp::UNIX_EPOCH
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let (signals, ended_by) = channel();
+        let os = Scripted::new();
+        os.on_stop(|_| Some(ended(How::Signaled { signal: TERM })));
+        Fixture {
+            dir: tempfile::tempdir().unwrap(),
+            os,
+            check: RunCheck {
+                name: String::from("suite"),
+                command: vec![String::from("run-suite")],
+                time_limit: SignedDuration::from_mins(5),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                keyed: None,
+                red_at_base: None,
+            },
+            signals,
+            ended_by,
+            kept_by: None,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn store(&self) -> Store {
+        store_in(self.dir.path())
+    }
+
+    fn jobs<'a>(&'a self, store: &'a mut Store, clock: &'a dyn Fn() -> Timestamp) -> GateJobs<'a> {
+        GateJobs {
+            store,
+            os: &self.os,
+            policy: Policy::default(),
+            check: &self.check,
+            env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
+            output_dir: self.path("jobs"),
+            poll: MOMENT,
+            room_poll: MOMENT,
+            clock,
+            ended_by: &self.ended_by,
+            ended: None,
+            kept_by: self.kept_by.clone(),
+        }
+    }
+
+    fn gate(&self, clock: &dyn Fn() -> Timestamp) -> Gated {
+        self.jobs(&mut self.store(), clock)
+            .gate(&ToGate {
+                tree: self.dir.path(),
+                commit: COMMIT,
+                pull_requests: &[3],
+            })
+            .unwrap()
+    }
+
+    fn lands(&self, gh_says: &str, once: bool) -> anyhow::Result<ExitCode> {
+        let gh = self.path("gh");
+        os::write_program(&gh, format!("#!/bin/sh\necho '{gh_says}'\n")).unwrap();
+        let mut lander = StackLander::new(
+            lane::Gh {
+                program: gh,
+                ..lane::Gh::default()
+            },
+            lane::Repo::new(self.dir.path()),
+            self.dir.path(),
+            "gate",
+        );
+        land(
+            &mut lander,
+            &mut self.jobs(&mut self.store(), &now),
+            &StackLanderArgs {
+                once,
+                idle: SignedDuration::from_mins(5),
+                most: 16,
+                run: None,
+            },
+            Output { json: false },
+        )
+    }
+}
+
+#[test]
+fn a_gate_runs_as_a_job_of_its_check_in_the_stacks_tree() {
+    let fixture = Fixture::new();
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    assert_eq!(fixture.gate(&now), Gated::Passed);
+    let starts = fixture.os.starts();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].command, ["run-suite"]);
+    assert_eq!(starts[0].dir, fixture.dir.path());
+    let mut store = fixture.store();
+    let job = Jobs::new(&mut store, &fixture.os)
+        .tagged_from(STACK_GATE_TAG)
+        .unwrap();
+    assert_eq!(job.len(), 1);
+    assert_eq!(
+        starts[0].time_limit,
+        Some(fixture.check.time_limit.unsigned_abs())
+    );
+}
+
+#[test]
+fn a_gate_that_exits_red_fails_with_the_end_of_its_output() {
+    let fixture = Fixture::new();
+    fixture.os.on_start(|spec| {
+        std::fs::write(&spec.output, "test a ... FAILED\n").unwrap();
+        vec![ended(How::Exited { code: 101 })]
+    });
+    let Gated::Failed { why, output } = fixture.gate(&now) else {
+        panic!("a red gate passed");
+    };
+    assert!(why.starts_with("suite: ") && why.contains("101"), "{why}");
+    assert_eq!(output, "test a ... FAILED\n");
+}
+
+#[test]
+fn a_gate_killed_for_memory_gives_no_verdict() {
+    let fixture = Fixture::new();
+    fixture.os.on_start(|_| vec![ended(How::OutOfMemory)]);
+    assert!(matches!(fixture.gate(&now), Gated::NoVerdict { .. }));
+}
+
+#[test]
+fn a_gate_waits_until_the_machine_has_the_memory_its_check_names() {
+    let mut fixture = Fixture::new();
+    fixture.check.memory_needed = Some(8 << 30);
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    fixture.os.set_available(Memory::Known { bytes: 1 << 30 });
+    let asked = Cell::new(0);
+    let clock = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 3 {
+            assert_eq!(fixture.os.starts().len(), 0);
+            fixture.os.set_available(Memory::Known { bytes: 64 << 30 });
+        }
+        now()
+    };
+    assert_eq!(fixture.gate(&clock), Gated::Passed);
+    assert!(asked.get() >= 3);
+    assert_eq!(fixture.os.starts().len(), 1);
+}
+
+#[test]
+fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
+    let fixture = Fixture::new();
+    let signals = fixture.signals.clone();
+    fixture.os.on_start(move |_| {
+        signals.send(TERM).unwrap();
+        vec![running()]
+    });
+    let mut store = fixture.store();
+    let mut jobs = fixture.jobs(&mut store, &now);
+    let asked = ToGate {
+        tree: fixture.dir.path(),
+        commit: COMMIT,
+        pull_requests: &[3],
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            jobs.gate(&asked).unwrap(),
+            Gated::Stopped {
+                why: crate::job::interrupted_by(TERM)
+            }
+        );
+    }
+    assert_eq!(fixture.os.starts().len(), 1);
+    assert_eq!(fixture.os.stops().len(), 1);
+}
+
+#[test]
+fn a_new_lander_stops_the_gate_a_killed_one_left_running() {
+    let fixture = Fixture::new();
+    fixture.os.on_start(|_| vec![running()]);
+    std::fs::create_dir_all(fixture.path("jobs")).unwrap();
+    for tag in [String::from(STACK_GATE_TAG), stack_gate_tag(RunId(3))] {
+        stops_the_gate_left_under(&fixture, &tag);
+    }
+}
+
+fn stops_the_gate_left_under(fixture: &Fixture, tag: &str) {
+    let mut store = fixture.store();
+    let request = Request {
+        sandbox: None,
+        command: fixture.check.command.clone(),
+        dir: fixture.dir.path().to_path_buf(),
+        env: BTreeMap::new(),
+        output_dir: fixture.path("jobs"),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+        time_limit: None,
+        tag: Some(format!("{tag}{COMMIT}:0")),
+    };
+    let left = Jobs::new(&mut store, &fixture.os)
+        .launch(&request, "stack-lander", now())
+        .unwrap();
+    fixture
+        .jobs(&mut store, &now)
+        .stop_what_an_earlier_lander_left()
+        .unwrap();
+    let (job, moves) = Jobs::new(&mut store, &fixture.os).show(left.id).unwrap();
+    assert_eq!(job.state, State::Stopped);
+    assert!(
+        moves
+            .iter()
+            .any(|moved| moved.note == LEFT_BY_AN_EARLIER_LANDER),
+        "{moves:?}"
+    );
+}
+
+#[test]
+fn once_makes_one_round_and_says_what_failed_it() {
+    assert_eq!(Fixture::new().lands("[]", true).unwrap(), ExitCode::SUCCESS);
+    let failed = Fixture::new().lands("no pull requests here", true);
+    assert!(
+        failed
+            .unwrap_err()
+            .to_string()
+            .contains("no pull requests here")
+    );
+}
+
+#[test]
+fn a_round_that_failed_leaves_the_lander_running_until_a_signal_ends_it() {
+    let fixture = Fixture::new();
+    fixture.signals.send(TERM).unwrap();
+    assert_eq!(
+        fixture.lands("no pull requests here", false).unwrap(),
+        ExitCode::from(143)
+    );
+}
+
+#[test]
+fn a_factory_that_names_no_stack_gate_is_told_what_to_add() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = crate::Factory::new("toy")
+        .land_stacks(
+            &StackLanderArgs {
+                once: true,
+                idle: SignedDuration::from_mins(1),
+                most: 16,
+                run: None,
+            },
+            Path::new(dir.path()),
+            &now,
+            Output { json: false },
+        )
+        .unwrap_err();
+    assert_eq!(refused.to_string(), NOT_SET_UP);
+}
+
+fn build(first: char) -> os::Build {
+    os::Build::parse(&first.to_string().repeat(64)).unwrap()
+}
+
+fn kept_on(store: &mut Store, build: &os::Build) -> KeptBy {
+    let up = Up {
+        lanes: Some(1),
+        stack_lander: Some(true),
+        ..Up::default()
+    };
+    let run = Runs::new(store).up(&up, now()).unwrap().run;
+    move_to(store, build);
+    KeptBy {
+        run: run.id,
+        build: build.clone(),
+    }
+}
+
+fn move_to(store: &mut Store, build: &os::Build) {
+    let run = Runs::new(store).open_run().unwrap().unwrap();
+    Runs::new(store).move_to_build(&run, build, now).unwrap();
+}
+
+#[test]
+fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
+    let fixture = Fixture::new();
+    let kept_by = kept_on(&mut fixture.store(), &build('a'));
+    let run = kept_by.run;
+    let state_dir = fixture.dir.path().to_path_buf();
+    fixture.os.on_start(move |_| {
+        move_to(&mut store_in(&state_dir), &build('b'));
+        vec![running(), ended(How::Exited { code: 0 })]
+    });
+    let mut store = fixture.store();
+    let mut jobs = GateJobs {
+        kept_by: Some(kept_by),
+        ..fixture.jobs(&mut store, &now)
+    };
+    let asked = ToGate {
+        tree: fixture.dir.path(),
+        commit: COMMIT,
+        pull_requests: &[3],
+    };
+    assert_eq!(jobs.gate(&asked).unwrap(), Gated::Passed);
+    assert!(
+        matches!(jobs.gate(&asked).unwrap(), Gated::Stopped { why } if why.contains("another wf build"))
+    );
+    assert_eq!(fixture.os.starts().len(), 1);
+    let tagged = Jobs::new(&mut store, &fixture.os)
+        .tagged_from(&stack_gate_tag(run))
+        .unwrap();
+    assert_eq!(tagged.len(), 1);
+}
+
+#[test]
+fn a_kept_stack_lander_ends_to_be_looked_at_again_once_its_run_moves_gives_it_up_or_closes() {
+    let look_again = ExitCode::from(os::LOOK_AGAIN_EXIT);
+    let changes: [fn(&mut Store); 3] = [
+        |store| move_to(store, &build('b')),
+        |store| {
+            let up = Up {
+                stack_lander: Some(false),
+                ..Up::default()
+            };
+            Runs::new(store).up(&up, now()).unwrap();
+        },
+        |store| {
+            let run = Runs::new(store).down(true, now()).unwrap();
+            assert!(Runs::new(store).close(&run, now).unwrap());
+        },
+    ];
+    for change in changes {
+        let mut fixture = Fixture::new();
+        let kept_by = kept_on(&mut fixture.store(), &build('a'));
+        fixture.kept_by = Some(kept_by.clone());
+        assert_eq!(
+            fixture.lands("[]", true).unwrap(),
+            ExitCode::SUCCESS,
+            "a run that did not change keeps it"
+        );
+        change(&mut fixture.store());
+        assert_eq!(fixture.lands("[]", false).unwrap(), look_again);
+        let _by_hand = lane::hold_stack_lander(fixture.dir.path(), "main").unwrap();
+        let held = hold(
+            fixture.dir.path(),
+            "main",
+            Some(&kept_by),
+            &mut fixture.store(),
+            MOMENT,
+        );
+        assert!(held.unwrap().is_err(), "it need not wait for another first");
+    }
+}
+
+#[test]
+fn a_kept_stack_lander_waits_for_one_started_by_hand_and_one_by_hand_is_refused() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let kept_by = kept_on(&mut store, &build('a'));
+    let state_dir = fixture.dir.path();
+    let by_hand = hold(state_dir, "main", None, &mut store, MOMENT)
+        .unwrap()
+        .unwrap();
+    let refused = hold(state_dir, "main", None, &mut store, MOMENT);
+    assert!(refused.unwrap_err().to_string().contains("already running"));
+    let (waited, waits) = channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut store = store_in(state_dir);
+            let held = hold(state_dir, "main", Some(&kept_by), &mut store, MOMENT);
+            waited.send(held.unwrap().is_ok()).unwrap();
+        });
+        assert!(
+            waits
+                .recv_timeout(std::time::Duration::from_millis(50))
+                .is_err()
+        );
+        drop(by_hand);
+        assert!(waits.recv().unwrap());
+    });
+}
+
+#[test]
+fn the_command_the_keeper_starts_asks_the_run_it_names() {
+    let fixture = Fixture::new();
+    let kept_by = kept_on(&mut fixture.store(), &build('a'));
+    let _by_hand = lane::hold_stack_lander(fixture.dir.path(), "main").unwrap();
+    let ended = crate::Factory::new("toy")
+        .stack_lander(fixture.check.clone(), "gate")
+        .land_stacks(
+            &StackLanderArgs {
+                once: false,
+                idle: MOMENT,
+                most: 16,
+                run: Some(kept_by.run.0),
+            },
+            fixture.dir.path(),
+            &now,
+            Output { json: false },
+        );
+    assert_eq!(
+        ended.unwrap(),
+        ExitCode::from(os::LOOK_AGAIN_EXIT),
+        "the run is on another wf build than this one"
+    );
+}

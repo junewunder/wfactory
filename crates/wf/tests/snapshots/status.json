@@ -32,11 +32,21 @@
     ],
     "stuck": [
       {
+        "incident": null,
         "cause": "unclassified",
         "unit": 2,
         "title": "fix the parser",
         "why": "the grammar is ambiguous",
         "since": "2027-01-15T08:00:03Z",
+        "in_a_row": 1,
+        "tried": [
+          {
+            "event": "note",
+            "actor": "owner",
+            "at": "2027-01-15T08:00:09Z",
+            "note": "read the grammar"
+          }
+        ],
         "waiting": 2,
         "above": [
           {
@@ -52,6 +62,30 @@
             ]
           }
         ]
+      },
+      {
+        "incident": 20,
+        "cause": "network",
+        "unit": 10,
+        "title": "fetch the parser",
+        "why": "no route to host",
+        "since": "2027-01-15T08:00:09Z",
+        "in_a_row": 1,
+        "tried": [],
+        "waiting": 0,
+        "above": []
+      },
+      {
+        "incident": 20,
+        "cause": "network",
+        "unit": 11,
+        "title": "fetch the lexer",
+        "why": "no route to host",
+        "since": "2027-01-15T08:00:09Z",
+        "in_a_row": 1,
+        "tried": [],
+        "waiting": 0,
+        "above": []
       }
     ]
   },
@@ -78,6 +112,7 @@
     "lanes": 1,
     "only": [],
     "kinds": [],
+    "stack_lander": false,
     "until": null,
     "grace": 1200000,
     "ended_at": null,
@@ -85,7 +120,7 @@
     "build": {
       "build": "a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e",
       "since": "2027-01-15T08:00:00Z",
-      "schema": 38
+      "schema": 39
     }
   },
   "lingering": {
@@ -115,6 +150,8 @@
     "left_down": null
   },
   "scope_landers": [],
+  "stack_lander": null,
+  "no_stack_lander": false,
   "may_sleep": [],
   "branch": "main",
   "turns": [
@@ -221,7 +258,7 @@
     "queued": 2,
     "ready_to_land": 2,
     "recalling": 0,
-    "stuck": 1,
+    "stuck": 3,
     "waiting": 2
   },
   "queue": {
@@ -232,6 +269,7 @@
       "stale": 0
     },
     "takeable": [],
+    "next": [],
     "waiting": [
       1,
       3

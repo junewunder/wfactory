@@ -322,7 +322,11 @@ fn kind_report(
                 if let Ok(args) = serde_json::from_str::<Value>(&call.input)
                     && let Some(name) = args[field].as_str()
                 {
-                    requests.count(format!("{tool} {name}"), *session, name);
+                    let shape = match args["target"].as_str() {
+                        Some(target) => format!("{tool} {name} {target}"),
+                        None => format!("{tool} {name}"),
+                    };
+                    requests.count(shape, *session, name);
                 }
             }
             if call.tool == READ_TOOL

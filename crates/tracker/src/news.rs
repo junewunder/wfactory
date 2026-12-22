@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::str::FromStr;
 
@@ -8,11 +9,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, Serializer};
 
 use crate::blocked::{Blocker, WaitGraph};
+use crate::incidents::{Incident, IncidentUnit, incidents};
 use crate::lane_waits::pauses_started;
 use crate::questions::load_question;
 use crate::runs::{LANE_HOLDER_PREFIX, RunId};
 use crate::waits::moving_without_the_owner;
-use crate::{Error, QuestionId, QuestionRef, UnitId};
+use crate::{Cause, Error, QuestionId, QuestionRef, UnitId};
 
 pub const LONG_WAIT: SignedDuration = SignedDuration::from_mins(30);
 pub const SETTLED_AFTER: SignedDuration = SignedDuration::from_secs(5);
@@ -206,6 +208,14 @@ pub struct NewsItem {
     pub lanes: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incident: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Cause>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub units: Option<Vec<IncidentUnit>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_before: Option<u32>,
     pub says: String,
 }
 
@@ -223,6 +233,10 @@ impl NewsItem {
             commit: None,
             lanes: None,
             until: None,
+            incident: None,
+            cause: None,
+            units: None,
+            held_before: None,
             says,
         }
     }
@@ -252,6 +266,8 @@ fn time(table: &'static str, column: &'static str, ms: i64) -> Result<Timestamp,
 fn seat_name(seat: u32, scope: Option<&str>) -> String {
     if seat == LANDER_SEAT || scope.is_some() {
         crate::lander_holder(scope)
+    } else if seat == crate::STACK_LANDER_SEAT {
+        String::from(crate::STACK_LANDER_ACTOR)
     } else {
         format!("{LANE_HOLDER_PREFIX}{seat}")
     }
@@ -286,6 +302,17 @@ struct Landing {
 
 const ATTEMPT_OF_TRANSITION: &str = "json_extract(transition.detail, '$.attempt')";
 
+fn failing_at(commit: &str) -> String {
+    format!(
+        "SELECT check_name, ended_at FROM check_run WHERE commit_id = {commit} AND verdict = 'fail'
+         UNION ALL
+         SELECT json_extract(input, '$.check') AS check_name, ended_at FROM effect
+         WHERE kind = '{}' AND json_extract(input, '$.commit') = {commit}
+           AND json_extract(result, '$.at_base') = 'fail'",
+        crate::AT_BASE_STEP
+    )
+}
+
 fn broken_put_backs(conn: &Connection) -> Result<Vec<PutBack>, Error> {
     let rows: Vec<(i64, i64, i64, String, String)> = conn
         .prepare(&format!(
@@ -302,9 +329,9 @@ fn broken_put_backs(conn: &Connection) -> Result<Vec<PutBack>, Error> {
                FROM transition JOIN unit ON unit.id = transition.subject
                WHERE transition.machine = ?1 AND transition.event = ?2)
              WHERE onto IS NOT NULL AND EXISTS (
-               SELECT 1 FROM check_run WHERE check_run.commit_id = onto AND check_run.verdict = 'fail'
-                 AND check_run.ended_at <= at)
-             ORDER BY id"
+               SELECT 1 FROM ({}) AS failing WHERE failing.ended_at <= at)
+             ORDER BY id",
+            failing_at("onto")
         ))?
         .query_map(
             params![
@@ -438,7 +465,7 @@ fn red_bases(conn: &Connection) -> Result<Vec<RedBase>, Error> {
             ))
         })?
         .collect::<Result<_, _>>()?;
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     rows.into_iter()
         .filter(|(_, _, _, _, check)| seen.insert(check.clone()))
         .map(|(at, unit, title, base, check)| {
@@ -454,7 +481,7 @@ fn red_bases(conn: &Connection) -> Result<Vec<RedBase>, Error> {
 }
 
 fn first_of_each_break(put_backs: &[PutBack]) -> Vec<&PutBack> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     put_backs
         .iter()
         .filter(|put_back| seen.insert(put_back.onto.as_str()))
@@ -601,6 +628,7 @@ pub fn news(
             })
         })
         .collect::<Result<_, Error>>()?;
+    let incidents = incidents(conn)?;
     for moved in moved {
         let usage = limited.contains(&moved.id);
         let event = |event: Event| moved.event == event.to_string();
@@ -609,7 +637,9 @@ pub fn news(
             kinds.push(NewsKind::UsageLimit);
         }
         if event(Event::Escalate) {
-            kinds.push(NewsKind::UnitStuck);
+            if !incidents.iter().any(|incident| incident.holds(moved.id)) {
+                kinds.push(NewsKind::UnitStuck);
+            }
         } else if event(Event::Refuse) {
             kinds.push(NewsKind::Refused);
         } else if event(Event::Release) && !usage {
@@ -624,6 +654,11 @@ pub fn news(
             );
         }
     }
+    items.extend(
+        incidents
+            .iter()
+            .filter_map(|incident| incident_in_window(incident, after, cursor)),
+    );
     items.extend(long_waits(conn, after, cursor)?);
     let left_down: Vec<(i64, u32, String, i64, Option<String>)> = conn
         .prepare(
@@ -670,8 +705,12 @@ pub fn news(
         item.run = Some(RunId(run));
         items.push(item);
     }
-    if (cursor.transition > after.transition || cursor.question > after.question)
-        && let Some(item) = all_wait_on_the_owner(conn, cursor, now)?
+    let moved_to = Cursor {
+        transition: last_move(conn, cursor)?,
+        ..cursor
+    };
+    if (moved_to.transition > after.transition || moved_to.question > after.question)
+        && let Some(item) = all_wait_on_the_owner(conn, moved_to, now)?
     {
         items.push(item);
     }
@@ -681,6 +720,52 @@ pub fn news(
         cursor,
         items,
     })
+}
+
+fn incident_in_window(incident: &Incident, after: Cursor, cursor: Cursor) -> Option<NewsItem> {
+    let mut at = None;
+    let mut joined: Vec<IncidentUnit> = Vec::new();
+    let mut before = BTreeSet::new();
+    for escalation in &incident.escalations {
+        if escalation.id <= after.transition {
+            before.insert(escalation.stuck.unit);
+        } else if escalation.id <= cursor.transition {
+            at.get_or_insert(escalation.at);
+            match joined
+                .iter_mut()
+                .find(|known| known.unit == escalation.stuck.unit)
+            {
+                Some(known) => known.why.clone_from(&escalation.stuck.why),
+                None => joined.push(escalation.stuck.clone()),
+            }
+        }
+    }
+    for again in &joined {
+        before.remove(&again.unit);
+    }
+    let held_before = u32::try_from(before.len()).unwrap_or(u32::MAX);
+    let mut item = NewsItem::new(
+        NewsKind::UnitStuck,
+        at?,
+        incident_in_words(incident.cause, joined.len(), held_before),
+    );
+    item.incident = Some(incident.id);
+    item.cause = Some(incident.cause);
+    item.units = Some(joined);
+    item.held_before = Some(held_before);
+    Some(item)
+}
+
+fn incident_in_words(cause: Cause, joined: usize, held_before: u32) -> String {
+    let units = match joined {
+        1 => String::from("1 unit is"),
+        joined => format!("{joined} units are"),
+    };
+    let since = match held_before {
+        0 => String::new(),
+        before => format!(", after {before} before in the same incident"),
+    };
+    format!("{units} stuck for one machine-wide cause, {cause}{since}")
 }
 
 fn usage_pauses(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<NewsItem>, Error> {
@@ -730,7 +815,7 @@ fn long_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<Ne
                AND suspended.at + ?3 > ?4 AND suspended.at + ?3 <= ?5
                AND NOT EXISTS (SELECT 1 FROM transition AS next
                  WHERE next.machine = ?1 AND next.subject = suspended.subject AND next.id > suspended.id
-                   AND next.at < suspended.at + ?3)
+                   AND next.event != 'note' AND next.at < suspended.at + ?3)
              ORDER BY suspended.id",
         )?
         .query_map(
@@ -775,6 +860,18 @@ fn long_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<Ne
         .collect()
 }
 
+fn last_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM transition WHERE id <= ?1 AND NOT (machine = ?2 AND event = 'note')
+             ORDER BY id DESC LIMIT 1",
+            params![cursor.transition, State::NAME],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
 fn all_wait_on_the_owner(
     conn: &Connection,
     cursor: Cursor,
@@ -808,9 +905,10 @@ fn all_wait_on_the_owner(
 
 pub fn failing_checks(conn: &Connection, commit: &str) -> Result<Vec<String>, Error> {
     Ok(conn
-        .prepare(
-            "SELECT DISTINCT check_name FROM check_run WHERE commit_id = ?1 AND verdict = 'fail' ORDER BY check_name",
-        )?
+        .prepare(&format!(
+            "SELECT DISTINCT check_name FROM ({}) ORDER BY check_name",
+            failing_at("?1")
+        ))?
         .query_map(params![commit], |row| row.get(0))?
         .collect::<Result<_, _>>()?)
 }

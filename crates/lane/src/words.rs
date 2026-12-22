@@ -1,0 +1,413 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{Error, Gh};
+
+pub const NOT_THE_FACTORYS_WORDS: &str = "another account wrote its text or edited it last, and a label does not make that safe to read: copy it into an issue of your own and label that one";
+pub const LEFT_OUT: &str = "leftOut";
+pub(crate) const VIEWER_FIELD: &str = "viewer{login __typename}";
+pub(crate) const WRITTEN_FIELDS: &str =
+    "author{login __typename} editor{login __typename} lastEditedAt";
+const GITHUBS_NAME_FOR_A_DELETED_ACCOUNT: &str = "ghost";
+const BOT_SUFFIX: &str = "[bot]";
+const ASKED_AT_ONCE: usize = 100;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WordsFrom {
+    SignedInAccount,
+    SignedInAccountAnd(&'static [&'static str]),
+    #[default]
+    Everyone,
+    Nobody,
+}
+
+#[derive(Debug, Deserialize)]
+struct Account {
+    login: String,
+    #[serde(rename = "__typename", alias = "type")]
+    kind: String,
+}
+
+#[derive(Deserialize)]
+struct WorkflowRun {
+    #[serde(deserialize_with = "Option::deserialize")]
+    actor: Option<Account>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    triggering_actor: Option<Account>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    head_repository: Option<Repository>,
+    repository: Repository,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+struct Repository {
+    full_name: String,
+}
+
+impl Account {
+    fn name(&self) -> Option<String> {
+        let login = self.login.trim().to_ascii_lowercase();
+        if login.is_empty() || login == GITHUBS_NAME_FOR_A_DELETED_ACCOUNT {
+            return None;
+        }
+        match self.kind.as_str() {
+            "User" => Some(login),
+            "Bot" => Some(format!(
+                "{}{BOT_SUFFIX}",
+                login.strip_suffix(BOT_SUFFIX).unwrap_or(&login)
+            )),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Written {
+    #[serde(deserialize_with = "Option::deserialize")]
+    author: Option<Account>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    editor: Option<Account>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    last_edited_at: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Judge {
+    TrustsAll,
+    Trusts(BTreeSet<String>),
+}
+
+impl Judge {
+    fn trusts_account(&self, account: Option<&Account>) -> bool {
+        match self {
+            Judge::TrustsAll => true,
+            Judge::Trusts(names) => account
+                .and_then(Account::name)
+                .is_some_and(|name| names.contains(&name)),
+        }
+    }
+
+    pub(crate) fn trusts(&self, node: &Value) -> Result<bool, Error> {
+        if matches!(self, Judge::TrustsAll) {
+            return Ok(true);
+        }
+        let written = Written::deserialize(node).map_err(|error| Error::WriterUnknown {
+            why: error.to_string(),
+        })?;
+        let edited = written.editor.is_some() || written.last_edited_at.is_some();
+        Ok(self.trusts_account(written.author.as_ref())
+            && (!edited || self.trusts_account(written.editor.as_ref())))
+    }
+}
+
+impl WordsFrom {
+    pub(crate) fn judge(self, viewer: &Value) -> Result<Judge, Error> {
+        let named: &[&str] = match self {
+            WordsFrom::Everyone => return Ok(Judge::TrustsAll),
+            WordsFrom::SignedInAccount | WordsFrom::Nobody => &[],
+            WordsFrom::SignedInAccountAnd(named) => named,
+        };
+        let signed_in = Account::deserialize(viewer)
+            .map_err(|error| error.to_string())
+            .and_then(|account| {
+                account
+                    .name()
+                    .ok_or_else(|| String::from("GitHub names no account for this sign-in"))
+            })
+            .map_err(|why| Error::SignedInUnknown { why })?;
+        Ok(Judge::Trusts(
+            named
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .chain([signed_in])
+                .collect(),
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trusted {
+    from: WordsFrom,
+    ids: BTreeSet<String>,
+}
+
+impl Trusted {
+    pub fn everything() -> Trusted {
+        Trusted {
+            from: WordsFrom::Everyone,
+            ids: BTreeSet::new(),
+        }
+    }
+
+    pub fn text(&self, id: &str) -> bool {
+        self.from == WordsFrom::Everyone || self.ids.contains(id)
+    }
+
+    pub fn comment(&self, id: &str) -> bool {
+        self.from != WordsFrom::Nobody && self.text(id)
+    }
+}
+
+impl Gh {
+    pub fn trusted(&self, dir: &Path, ids: &[&str]) -> Result<Trusted, Error> {
+        let mut trusted = Trusted {
+            from: self.words_from,
+            ids: BTreeSet::new(),
+        };
+        if self.words_from == WordsFrom::Everyone {
+            return Ok(trusted);
+        }
+        let asked: BTreeSet<&str> = ids.iter().copied().filter(|id| !id.is_empty()).collect();
+        let asked: Vec<&str> = asked.into_iter().collect();
+        for batch in asked.chunks(ASKED_AT_ONCE) {
+            let query = format!(
+                "query=query($ids:[ID!]!){{{VIEWER_FIELD} nodes(ids:$ids){{id ... on Comment{{{WRITTEN_FIELDS}}}}}}}"
+            );
+            let ids: Vec<String> = batch.iter().map(|id| format!("ids[]={id}")).collect();
+            let mut args = vec!["api", "graphql", "-f", &query];
+            args.extend(ids.iter().flat_map(|id| ["-f", id.as_str()]));
+            let answer: Value = serde_json::from_str(&self.run(dir, &args)?)?;
+            let judge = self.words_from.judge(&answer["data"]["viewer"])?;
+            for node in answer["data"]["nodes"].as_array().into_iter().flatten() {
+                if let Some(id) = node["id"].as_str().filter(|id| batch.contains(id))
+                    && judge.trusts(node)?
+                {
+                    trusted.ids.insert(id.to_owned());
+                }
+            }
+        }
+        Ok(trusted)
+    }
+
+    pub(crate) fn job_log(&self, dir: &Path, job: &str) -> Result<String, Error> {
+        if self.words_from != WordsFrom::Everyone && !self.trusts_the_run_of(dir, job)? {
+            return Err(Error::LogLeftOut {
+                job: job.to_owned(),
+            });
+        }
+        Ok(self.run(dir, &["run", "view", "--job", job, "--log-failed"])?)
+    }
+
+    fn trusts_the_run_of(&self, dir: &Path, job: &str) -> Result<bool, Error> {
+        let job = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job}");
+        let run = self.run(dir, &["api", &job, "--jq", ".run_id"])?;
+        let run = format!("repos/{{owner}}/{{repo}}/actions/runs/{run}");
+        let run: WorkflowRun = serde_json::from_str(&self.run(dir, &["api", &run])?)?;
+        if run.head_repository.as_ref() != Some(&run.repository) {
+            return Ok(false);
+        }
+        let query = format!("query={{{VIEWER_FIELD}}}");
+        let answer: Value =
+            serde_json::from_str(&self.run(dir, &["api", "graphql", "-f", &query])?)?;
+        let judge = self.words_from.judge(&answer["data"]["viewer"])?;
+        Ok([run.actor, run.triggering_actor]
+            .iter()
+            .all(|account| judge.trusts_account(account.as_ref())))
+    }
+
+    pub(crate) fn answer_in_an_error(&self, answer: &str) -> String {
+        match self.words_from {
+            WordsFrom::Everyone => answer.to_owned(),
+            _ => format!(
+                "{} bytes, left out since others may have written them",
+                answer.len()
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GithubRead {
+    Issue,
+    Pr,
+    Job,
+}
+
+const SAFE_IN_ANYONES: [&str; 3] = ["number", "state", "url"];
+const DISCUSSION: [&str; 2] = ["comments", "reviews"];
+const ASSIGNEES: &str = "assignees";
+
+pub fn github_read(gh: &Gh, dir: &Path, kind: GithubRead, number: u64) -> Result<String, Error> {
+    let number = number.to_string();
+    let (noun, fields) = match kind {
+        GithubRead::Issue => (
+            "issue",
+            "id,number,title,body,state,url,labels,assignees,comments",
+        ),
+        GithubRead::Pr => (
+            "pr",
+            "id,number,title,body,state,url,headRefOid,reviews,comments,statusCheckRollup",
+        ),
+        GithubRead::Job => return gh.job_log(dir, &number),
+    };
+    let answer = gh.run(dir, &[noun, "view", &number, "--json", fields])?;
+    if gh.words_from == WordsFrom::Everyone {
+        return Ok(answer);
+    }
+    let shown: Value = serde_json::from_str(&answer)?;
+    let id = |item: &Value| item["id"].as_str().unwrap_or_default().to_owned();
+    let said = |list: &str| shown[list].as_array().cloned().unwrap_or_default();
+    let ids: Vec<String> = DISCUSSION
+        .iter()
+        .flat_map(|list| said(list))
+        .map(|item| id(&item))
+        .chain([id(&shown)])
+        .collect();
+    let trusted = gh.trusted(dir, &ids.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let mut left_out = serde_json::Map::new();
+    let mut kept = shown.as_object().cloned().unwrap_or_default();
+    if !trusted.text(&id(&shown)) {
+        kept.retain(|field, _| {
+            SAFE_IN_ANYONES.contains(&field.as_str()) || DISCUSSION.contains(&field.as_str())
+        });
+        left_out.insert(
+            String::from("titleAndBody"),
+            Value::from(NOT_THE_FACTORYS_WORDS),
+        );
+    }
+    if let Some(assignees) = kept.get_mut(ASSIGNEES).and_then(Value::as_array_mut) {
+        for assignee in assignees {
+            *assignee = json!({ "login": assignee["login"] });
+        }
+    }
+    for list in DISCUSSION {
+        if !kept.contains_key(list) {
+            continue;
+        }
+        let all = said(list);
+        let heard: Vec<Value> = all
+            .iter()
+            .filter(|item| trusted.comment(&id(item)))
+            .cloned()
+            .collect();
+        if heard.len() < all.len() {
+            left_out.insert(list.to_owned(), Value::from(all.len() - heard.len()));
+        }
+        kept.insert(list.to_owned(), Value::from(heard));
+    }
+    if !left_out.is_empty() {
+        kept.insert(LEFT_OUT.to_owned(), Value::Object(left_out));
+    }
+    Ok(Value::Object(kept).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::WordsFrom::{Everyone, Nobody, SignedInAccount, SignedInAccountAnd};
+    use super::{Trusted, WordsFrom};
+    use crate::Error;
+
+    fn account(login: &str, kind: &str) -> Value {
+        json!({"login": login, "__typename": kind})
+    }
+
+    fn written(author: Value, editor: Value, last_edited_at: Value) -> Value {
+        json!({"author": author, "editor": editor, "lastEditedAt": last_edited_at})
+    }
+
+    fn trusts(from: WordsFrom, node: &Value) -> bool {
+        from.judge(&account("Keeper", "User"))
+            .unwrap()
+            .trusts(node)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_text_is_trusted_by_the_account_that_wrote_it_and_the_one_that_edited_it_last() {
+        let keeper = || account("kEEPER", "User");
+        let partner = || account("partner", "User");
+        let at = || json!("2026-02-03T04:05:06Z");
+        let and_partner = SignedInAccountAnd(&["Partner", "helper[bot]"]);
+        for (node, alone, with_partner) in [
+            (written(keeper(), Value::Null, Value::Null), true, true),
+            (written(keeper(), keeper(), at()), true, true),
+            (written(partner(), Value::Null, Value::Null), false, true),
+            (written(keeper(), partner(), at()), false, true),
+            (written(partner(), keeper(), at()), false, true),
+            (written(keeper(), Value::Null, at()), false, false),
+            (
+                written(keeper(), account("stranger", "User"), Value::Null),
+                false,
+                false,
+            ),
+            (written(Value::Null, Value::Null, Value::Null), false, false),
+            (
+                written(account("ghost", "User"), Value::Null, Value::Null),
+                false,
+                false,
+            ),
+            (
+                written(account("", "User"), Value::Null, Value::Null),
+                false,
+                false,
+            ),
+            (
+                written(account("keeper", "Bot"), Value::Null, Value::Null),
+                false,
+                false,
+            ),
+            (
+                written(account("keeper", "Mannequin"), Value::Null, Value::Null),
+                false,
+                false,
+            ),
+            (
+                written(account("helper", "Bot"), Value::Null, Value::Null),
+                false,
+                true,
+            ),
+        ] {
+            assert_eq!(trusts(SignedInAccount, &node), alone, "{node}");
+            assert_eq!(trusts(Nobody, &node), alone, "{node}");
+            assert_eq!(trusts(and_partner, &node), with_partner, "{node}");
+            assert!(trusts(Everyone, &node), "{node}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_signed_in_account_and_an_answer_without_a_writer_are_refused() {
+        for viewer in [
+            Value::Null,
+            json!({"login": "keeper"}),
+            account("", "User"),
+            account("Ghost", "User"),
+            account("keeper", "Organization"),
+        ] {
+            for from in [SignedInAccount, SignedInAccountAnd(&["partner"]), Nobody] {
+                assert!(
+                    matches!(from.judge(&viewer), Err(Error::SignedInUnknown { .. })),
+                    "{viewer}"
+                );
+            }
+        }
+        let judge = SignedInAccount.judge(&account("keeper", "User")).unwrap();
+        for field in ["author", "editor", "lastEditedAt"] {
+            let mut node = written(account("keeper", "User"), Value::Null, Value::Null);
+            node.as_object_mut().unwrap().remove(field);
+            assert!(
+                matches!(judge.trusts(&node), Err(Error::WriterUnknown { .. })),
+                "{node}"
+            );
+        }
+    }
+
+    #[test]
+    fn reading_nobody_drops_every_comment_and_keeps_the_signed_in_accounts_own_text() {
+        let trusted = |from| Trusted {
+            from,
+            ids: [String::from("own")].into(),
+        };
+        assert!(trusted(Nobody).text("own") && !trusted(Nobody).comment("own"));
+        assert!(!trusted(Nobody).text("other"));
+        assert!(trusted(SignedInAccount).comment("own"));
+        assert!(!trusted(SignedInAccount).comment("other"));
+        assert!(Trusted::everything().comment("other"));
+    }
+}

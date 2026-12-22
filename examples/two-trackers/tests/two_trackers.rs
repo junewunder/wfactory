@@ -143,6 +143,7 @@ impl World {
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
             .env("WF_FRESH_ISSUES", "1")
             .env(two_trackers::GH_VAR, self.root.join("gh.sh"))
+            .env(two_trackers::POLL_MS_VAR, "100")
             .env(two_trackers::REPO_VAR, REPO);
         if self.root.join("work.sh").exists() {
             command.env(two_trackers::WORK_VAR, self.root.join("work.sh"));

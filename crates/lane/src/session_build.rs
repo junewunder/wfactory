@@ -425,7 +425,7 @@ impl SessionScope {
             &build.keyed,
             &Walls {
                 state_dir: runner.state_dir,
-                checkouts: &checkouts_of(&git, &self.workspace)?,
+                checkouts: &checkouts_of(&git, runner.state_dir, &self.workspace)?,
                 tree: &tree,
                 kept: &kept,
             },

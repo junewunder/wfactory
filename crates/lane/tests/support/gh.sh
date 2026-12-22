@@ -12,9 +12,9 @@ echo "$*" >> "$S/calls"
 command="$1 $2"
 shift 2
 
-url() { echo "https://github.test/o/r/pull/$1"; }
+url() { if [ -f "$S/pr/$1/repository" ]; then echo "https://github.test/$(cat "$S/pr/$1/repository")/pull/$1"; else echo "https://github.test/o/r/pull/$1"; fi; }
 branch_of() { cat "$S/pr/$1/branch"; }
-head_of() { git --git-dir="$O" rev-parse --verify --quiet "refs/heads/$(branch_of "$1")" || true; }
+head_of() { if [ -s "$S/pr/$1/fork" ]; then cat "$S/pr/$1/fork"; return; fi; git --git-dir="$O" rev-parse --verify --quiet "refs/heads/$(branch_of "$1")" || true; }
 mergeable_of() {
     if [ -f "$S/pr/$1/mergeable" ]; then cat "$S/pr/$1/mergeable"; return; fi
     if [ -f "$S/pr/$1/undecided" ]; then rm "$S/pr/$1/undecided"; echo UNKNOWN; return; fi
@@ -25,7 +25,36 @@ mergeable_of() {
     fi
 }
 or_empty() { if [ -f "$1" ]; then cat "$1"; else echo '[]'; fi; }
-checks_of() { if [ -f "$S/pr/$1/checks.$2" ]; then cat "$S/pr/$1/checks.$2"; else or_empty "$S/checks"; fi; }
+checks_of() {
+    if [ -f "$S/pr/$1/checks.$2" ]; then checks=$(cat "$S/pr/$1/checks.$2"); else checks=$(or_empty "$S/checks"); fi
+    checks="${checks#[}"
+    checks="${checks%]}"
+    for status in "$S/statuses/$2"/*; do
+        [ -f "$status" ] || continue
+        checks="${checks:+$checks,}$(cat "$status")"
+    done
+    echo "[$checks]"
+}
+notice_pushed_merges() {
+    [ -f "$S/notices-pushed-merges" ] || return 0
+    for dir in "$S"/pr/*/; do
+        [ -d "$dir" ] || continue
+        [ "$(cat "$dir/state")" = OPEN ] || continue
+        head=$(head_of "$(basename "$dir")")
+        [ -n "$head" ] || continue
+        merge=$(git --git-dir="$O" rev-list --merges --parents refs/heads/main | awk -v head="$head" '$3 == head { print $1 }' | tail -n 1)
+        [ -n "$merge" ] || continue
+        echo "$merge" > "$dir/merge_commit"
+        echo MERGED > "$dir/state"
+    done
+}
+value_of() {
+    name="$1"
+    shift
+    for arg in "$@"; do
+        case "$arg" in "$name="*) printf '%s' "${arg#*=}"; return ;; esac
+    done
+}
 flag() {
     name="$1"
     shift
@@ -34,11 +63,31 @@ flag() {
         shift
     done
 }
+viewer() { if [ -f "$S/viewer" ]; then cat "$S/viewer"; else echo '{"login":"keeper","__typename":"User"}'; fi; }
+json_string() {
+    text="${1//\\/\\\\}"
+    text="${text//\"/\\\"}"
+    text="${text//$'\n'/\\n}"
+    printf '"%s"' "${text//$'\t'/\\t}"
+}
 head_flag() { flag --head "$@"; }
 number_of() { echo "${1##*/}"; }
 now_iso() { if [ -f "$S/now" ]; then cat "$S/now"; else date -u +%Y-%m-%dT%H:%M:%SZ; fi; }
 draft_of() { if [ -f "$S/pr/$1/draft" ]; then echo true; else echo false; fi; }
+fork_of() { if [ -f "$S/pr/$1/fork" ]; then echo true; else echo false; fi; }
+list_open() {
+    out=""
+    for dir in "$S"/pr/*/; do
+        [ -d "$dir" ] || continue
+        [ "$(cat "$dir/state")" = OPEN ] || continue
+        n=$(basename "$dir")
+        head=$(head_of "$n")
+        out="${out:+$out,}{\"number\":$n,\"url\":\"$(url "$n")\",\"title\":\"$(cat "$dir/title")\",\"state\":\"OPEN\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"headRefName\":\"$(cat "$dir/branch")\",\"headRefOid\":\"$head\",\"mergeable\":\"$(mergeable_of "$n")\",\"statusCheckRollup\":$(checks_of "$n" "$head"),\"reviews\":$(or_empty "$dir/reviews")}"
+    done
+    echo "[$out]"
+}
 
+notice_pushed_merges
 case "$command" in
 "pr list")
     if [ -f "$S/empty-lists" ]; then
@@ -46,9 +95,12 @@ case "$command" in
         exit 0
     fi
     branch=$(head_flag "$@")
+    if [ -z "$branch" ]; then
+        list_open
+        exit 0
+    fi
     out=""
-    for dir in "$S"/pr/*/; do
-        [ -d "$dir" ] || continue
+    for dir in $(ls -d "$S"/pr/*/ 2>/dev/null | sort -rV); do
         n=$(basename "$dir")
         if [ "$(cat "$dir/branch")" != "$branch" ]; then continue; fi
         state=$(cat "$dir/state")
@@ -56,7 +108,7 @@ case "$command" in
         if [ "${wanted:-open}" = open ] && [ "$state" != OPEN ]; then continue; fi
         if [ "$wanted" = closed ] && [ "$state" = OPEN ]; then continue; fi
         [ -n "$out" ] && out="$out,"
-        out="$out{\"number\":$n,\"url\":\"$(url "$n")\",\"isDraft\":$(draft_of "$n"),\"createdAt\":\"$(cat "$dir/created" 2>/dev/null || now_iso)\"}"
+        out="$out{\"number\":$n,\"url\":\"$(url "$n")\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"createdAt\":\"$(cat "$dir/created" 2>/dev/null || now_iso)\"}"
     done
     echo "[$out]"
     ;;
@@ -68,7 +120,7 @@ case "$command" in
     }
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
-        if [ "$(cat "$dir/branch")" = "$branch" ] && [ "$(cat "$dir/state")" = OPEN ]; then
+        if [ "$(cat "$dir/branch")" = "$branch" ] && [ "$(cat "$dir/state")" = OPEN ] && [ ! -f "$dir/fork" ]; then
             echo "a pull request for branch \"$branch\" already exists" >&2
             exit 1
         fi
@@ -80,7 +132,9 @@ case "$command" in
     echo OPEN > "$S/pr/$n/state"
     : > "$S/pr/$n/merge_commit"
     flag --body "$@" > "$S/pr/$n/body"
+    flag --title "$@" > "$S/pr/$n/title"
     now_iso > "$S/pr/$n/created"
+    if [ -f "$S/reviews_on_opening" ]; then sed "s/HEAD_OF_IT/$(head_of "$n")/g" "$S/reviews_on_opening" > "$S/pr/$n/reviews"; fi
     for arg in "$@"; do if [ "$arg" = --draft ]; then : > "$S/pr/$n/draft"; fi; done
     url "$n"
     ;;
@@ -99,11 +153,32 @@ case "$command" in
     rm -f "$S/pr/$(number_of "$1")/draft"
     ;;
 "api graphql")
+    case "$*" in
+        *"nodes(ids"*)
+            nodes=""
+            for arg in "$@"; do
+                case "$arg" in "ids[]="*) id="${arg#*=}" ;; *) continue ;; esac
+                if [ -f "$S/written/$id" ]; then
+                    who=$(cat "$S/written/$id")
+                elif [[ "$id" == *_wf_* ]]; then
+                    who="\"author\":$(viewer),\"editor\":null,\"lastEditedAt\":null"
+                else
+                    echo "gh: Could not resolve to a node with the global id of '$id'" >&2
+                    exit 1
+                fi
+                nodes="${nodes:+$nodes,}{\"id\":\"$id\",$who}"
+            done
+            echo "{\"data\":{\"viewer\":$(viewer),\"nodes\":[$nodes]}}"
+            exit 0 ;;
+        *"query={viewer{"*) echo "{\"data\":{\"viewer\":$(viewer)}}"; exit 0 ;;
+    esac
     if [[ "$*" == *--cache* ]]; then cat "$S/listing"; else cat "$S/fresh"; fi ;;
 "issue list")
     or_empty "$S/issues"
     ;;
 "issue view")
+    if [[ "$*" == *"--jq .id"* ]]; then echo "I_$1"; exit 0; fi
+    if [[ "$*" == *body* ]] && [ -f "$S/issue_text" ]; then cat "$S/issue_text"; exit 0; fi
     issue="$1"
     shift
     repo=$(flag --repo "$@")
@@ -130,10 +205,11 @@ case "$command" in
     if [ -f "$d/stale_head" ]; then head=$(cat "$d/stale_head"); rm "$d/stale_head"; fi
     merged=$(cat "$d/merge_commit")
     if [ -n "$merged" ]; then merge_json="{\"oid\":\"$merged\"}"; else merge_json=null; fi
-    printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s,"headRefName":"%s","createdAt":"%s","isDraft":%s}\n' \
+    printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s,"headRefName":"%s","createdAt":"%s","isDraft":%s,"isCrossRepository":%s,"id":"PR_wf_%s","title":%s,"body":%s}\n' \
         "$n" "$(url "$n")" "$(cat "$d/state")" "$merge_json" "$head" "$(mergeable_of "$n")" \
         "$(checks_of "$n" "$head")" "$(or_empty "$d/reviews")" "$(or_empty "$d/comments")" \
-        "$(cat "$d/branch")" "$(cat "$d/created" 2>/dev/null || now_iso)" "$(draft_of "$n")"
+        "$(cat "$d/branch")" "$(cat "$d/created" 2>/dev/null || now_iso)" "$(draft_of "$n")" \
+        "$(fork_of "$n")" "$n" "$(json_string "$(cat "$d/title" 2>/dev/null)")" "$(json_string "$(cat "$d/body" 2>/dev/null)")"
     ;;
 "pr merge")
     n="$1"
@@ -169,24 +245,20 @@ case "$command" in
         exit 1
     fi
     if [ -f "$S/queue_merge" ]; then rm "$S/queue_merge"; echo queued > "$d/queued"; exit 0; fi
-    work=$(mktemp -d)
-    git clone -q "$O" "$work/clone"
-    cd "$work/clone"
-    git config user.name gh
-    git config user.email gh@test
-    git config commit.gpgsign false
-    branch=$(branch_of "$n")
+    main=$(git --git-dir="$O" rev-parse refs/heads/main)
+    branch=$(git --git-dir="$O" rev-parse "refs/heads/$(branch_of "$n")")
+    tree=$(git --git-dir="$O" merge-tree --write-tree "$main" "$branch")
+    parents=(-p "$main")
     if [ "$how" = --squash ]; then
-        git merge -q --squash "origin/$branch" >/dev/null
-        git commit -q -m "squashed pull request $n"
+        if [ "$tree" = "$(git --git-dir="$O" rev-parse "$main^{tree}")" ]; then echo "nothing to commit" >&2; exit 1; fi
+        message="squashed pull request $n"
     else
-        git merge -q --no-ff -m "merge pull request $n" "origin/$branch"
+        parents+=(-p "$branch")
+        message="merge pull request $n"
     fi
-    git push -q origin HEAD:main
-    git rev-parse HEAD > "$d/merge_commit"
+    git --git-dir="$O" -c user.name=gh -c user.email=gh@test commit-tree "$tree" "${parents[@]}" -m "$message" > "$d/merge_commit"
+    git --git-dir="$O" update-ref refs/heads/main "$(cat "$d/merge_commit")" "$main"
     echo MERGED > "$d/state"
-    cd /
-    rm -rf "$work"
     ;;
 "pr close")
     if [ -f "$S/refuse_close" ]; then cat "$S/refuse_close" >&2; exit 1; fi
@@ -195,6 +267,24 @@ case "$command" in
 "run view")
     if [ -f "$S/refuse-log" ]; then cat "$S/refuse-log" >&2; exit 1; fi
     if [ -f "$S/log" ]; then cat "$S/log"; fi
+    ;;
+"api repos/{owner}/{repo}/issues/comments/"*)
+    comment=$(number_of "$command")
+    echo "{\"id\":\"IC_wf_$comment\",\"text\":$(json_string "$(cat "$S/comments/$comment")")}"
+    ;;
+"api repos/{owner}/{repo}/issues/"*/comments)
+    n="${command%/comments}"
+    mkdir -p "$S/comments"
+    comment=$(( 7000 + $(find "$S/comments" -type f | wc -l) ))
+    value_of body "$@" > "$S/comments/$comment"
+    echo "$(url "$(number_of "$n")")#issuecomment-$comment"
+    ;;
+"api repos/{owner}/{repo}/statuses/"*)
+    at="$S/statuses/$(number_of "$command")"
+    context=$(value_of context "$@")
+    mkdir -p "$at"
+    printf '{"__typename":"StatusContext","context":"%s","state":"%s","targetUrl":"%s"}' \
+        "$context" "$(value_of state "$@" | tr '[:lower:]' '[:upper:]')" "$(value_of target_url "$@")" > "$at/${context//\//-}"
     ;;
 "api repos/{owner}/{repo}/pulls/"*/comments*)
     if [ -f "$S/refuse-inline" ]; then cat "$S/refuse-inline" >&2; exit 1; fi
@@ -208,6 +298,13 @@ case "$command" in
         MERGED) echo '{"state":"closed","merged":true}' ;;
         *) exit 1 ;;
     esac
+    ;;
+"api repos/{owner}/{repo}/actions/jobs/"*)
+    echo 7
+    ;;
+"api repos/{owner}/{repo}/actions/runs/"*)
+    if [ -f "$S/run" ]; then cat "$S/run"; exit 0; fi
+    echo "{\"actor\":$(viewer),\"triggering_actor\":$(viewer),\"repository\":{\"full_name\":\"o/r\"},\"head_repository\":{\"full_name\":\"o/r\"}}"
     ;;
 "api rate_limit")
     echo '{}'

@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> kept
+    kept --> down_until_retry: died_fast
+    kept --> down_until_up: build_unread
+    down_until_retry --> retrying: retry
+    down_until_retry --> kept: up
+    retrying --> down_until_retry: died_fast
+    retrying --> down_until_up: build_unread
+    retrying --> kept: outlived
+    retrying --> kept: up
+    down_until_up --> kept: up
