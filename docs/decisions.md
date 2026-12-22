@@ -64,6 +64,12 @@ A worker can edit any file it can reach, so a check in its tree judges the work 
 
 A runner that finds no tests exits 0, so a candidate that leaves the sealed test unbuilt would pass having tested nothing. A check can therefore name the results it must show. One that never appears gives no verdict rather than a fail, because nothing was learned about the work. The sealed files are compared after the command, not before it, because the candidate's code runs inside the check and can rewrite them. A candidate that puts a file back before the end, or prints a result it never earned, is not caught.
 
+### Tests that landed seal a case only when they fail on its base
+
+A landed file that also holds the fix passes every candidate, and so does a test that passed before the work. So the landed files are tried over the base, which must fail and leave at least one result unpassed. Results that passed before stay among the names: a changed test file usually holds old tests, and the work must not break them. A base that does not build counts as failing, since a new test often calls what the work adds.
+
+Sealing does not ask what the case is opened for. It judges no harness, and logging it as an evaluation would mark a held-out case as used.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
