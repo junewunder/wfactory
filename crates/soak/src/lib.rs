@@ -9,6 +9,7 @@ mod promises;
 mod random;
 mod report;
 mod rig;
+mod settled;
 mod solutions;
 
 use std::io::Write;
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use clap::Parser;
 use clap::builder::PossibleValuesParser;
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 
 pub use landed::{Remote, unchecked_landings};
 pub use plan::Plan;
@@ -38,7 +39,7 @@ use rig::Rig;
 #[command(
     bin_name = "cargo xtask soak",
     about = "Run the toy factory with scripted workers for a bounded time and report what became of every unit",
-    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Lists every unit by title then id with its state, its attempts and, when it is not done, the reason status gives. With --faults, prints the fault plan first and each fault as it is injected and undone. After the run, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Then lists the processes, services, unit files, git locks and work trees of done units the run left behind, and removes only the services, their files and its own temporary directory. Exits non-zero on any of those, or when a unit is neither done nor explained. The last line printed is the command that runs the same plan again."
+    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes every fault and, unless the queue drained, waits for the run to settle; then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. With --faults, prints the fault plan first and each fault as it is injected and undone. After the run has stopped, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Then lists the processes, services, unit files, git locks and work trees of done units the run left behind, and removes only the services, their files and its own temporary directory. Exits non-zero on any of those, or when a unit is neither done nor explained. The last line printed is the command that runs the same plan again."
 )]
 pub struct Options {
     #[arg(
@@ -156,10 +157,16 @@ impl Programs {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Clock<'a> {
+    pub elapsing: &'a dyn Fn() -> Instant,
+    pub wall: &'a dyn Fn() -> Timestamp,
+}
+
 pub fn run(
     programs: &Programs,
     options: &Options,
-    clock: &dyn Fn() -> Instant,
+    clock: Clock<'_>,
     out: &mut dyn Write,
 ) -> anyhow::Result<ExitCode> {
     let chosen = options.chosen();
@@ -200,8 +207,8 @@ pub fn run(
     };
     write!(out, "{report}{leftovers}")?;
     writeln!(out, "run this plan again: {rerun}")?;
-    Ok(if report.passes() && leftovers.is_empty() {
-        ExitCode::SUCCESS
+    Ok(if leftovers.is_empty() {
+        report.exit()
     } else {
         ExitCode::FAILURE
     })
@@ -213,7 +220,7 @@ fn soak(
     chosen: &[&str],
     plan: &Plan,
     dir: &Path,
-    clock: &dyn Fn() -> Instant,
+    clock: Clock<'_>,
     out: &mut dyn Write,
 ) -> anyhow::Result<(Report, Leftovers)> {
     let rig = Rig::seed(programs, dir, chosen, &options.held, clock)?;
@@ -230,9 +237,10 @@ fn soak(
         .context("the last faults could not be ended");
     let ended = ended?;
     undone?;
+    let verdict = rig.judged_once_settled(chosen);
     rig.down()?;
-    let leftovers = rig.leftovers()?;
-    Ok((rig.report(ended)?, leftovers))
+    let report = Report::new(ended, verdict?, rig.breaches()?);
+    Ok((report, rig.leftovers()?))
 }
 
 #[cfg(test)]
@@ -328,8 +336,11 @@ mod tests {
     fn a_hold_on_a_function_with_no_unit_is_refused_before_anything_starts() {
         let options = parsed(&["--function", "clamp", "--hold", "roman"]).unwrap();
         let nowhere = Programs::beside(Path::new("/nowhere"));
-        let unread = || panic!("nothing may start");
-        let refused = run(&nowhere, &options, &unread, &mut Vec::new()).unwrap_err();
+        let unread = Clock {
+            elapsing: &|| panic!("nothing may start"),
+            wall: &|| panic!("nothing may start"),
+        };
+        let refused = run(&nowhere, &options, unread, &mut Vec::new()).unwrap_err();
         assert!(
             refused.to_string().contains("add --function roman"),
             "{refused}"

@@ -4,9 +4,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use machines::unit::State;
 use os::{End, How, JobName, Observed, Os};
 
-use crate::report::Unit;
+use crate::rig::Unit;
 
 const PROC: &str = "/proc";
 const NO_SUCH_PROCESS: i32 = 3;
@@ -124,13 +125,17 @@ impl World<'_> {
     }
 
     fn done_work_trees(&self, units: &[Unit]) -> anyhow::Result<Vec<PathBuf>> {
-        let is_done = |id| units.iter().any(|unit| unit.id == id && unit.is_done());
+        let is_done = |id| {
+            units
+                .iter()
+                .any(|unit| unit.id == id && unit.state == State::Done)
+        };
         let mut found = Vec::new();
         for dir in [lane::WORK_DIR, lane::LANDING_DIR, lane::BASE_DIR] {
             for entry in entries(&self.state_dir.join(dir))? {
                 let name = entry.file_name();
                 let unit = name.to_str().and_then(lane::work_tree_of);
-                if unit.is_some_and(|(unit, _)| is_done(unit.0)) {
+                if unit.is_some_and(|(unit, _)| is_done(unit)) {
                     found.push(entry.path());
                 }
             }
@@ -230,6 +235,7 @@ mod tests {
     use std::process::{Child, Command, Stdio};
 
     use os::Scripted;
+    use tracker::UnitId;
 
     use super::*;
 
@@ -290,13 +296,13 @@ mod tests {
                 keeper: &self.keeper,
                 began,
             };
-            let unit = |id, state: &str| Unit {
-                id,
-                title: String::from("Write a"),
-                state: state.to_owned(),
-                attempt: 1,
-            };
-            let units = [unit(1, "done"), unit(2, "queued"), unit(3, "dropped")];
+            let units =
+                [(1, State::Done), (2, State::Queued), (3, State::Dropped)].map(|(id, state)| {
+                    Unit {
+                        id: UnitId(id),
+                        state,
+                    }
+                });
             world.left(&units, &self.os).unwrap()
         }
 

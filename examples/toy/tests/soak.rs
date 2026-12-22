@@ -5,7 +5,8 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use soak::{Options, Programs};
+use jiff::Timestamp;
+use soak::{Clock, Options, Programs};
 
 const BOUND: Duration = Duration::from_secs(120);
 const STALL_MS: i64 = 1000;
@@ -45,6 +46,16 @@ fn session_ms(repo: &Path, unit: i64) -> i64 {
     .unwrap()
 }
 
+fn holder_at_the_first_claim(repo: &Path, unit: i64) -> String {
+    let db = rusqlite::Connection::open(repo.join(".wf/state.db")).unwrap();
+    db.query_row(
+        "SELECT actor FROM transition WHERE machine = 'unit' AND subject = ?1 AND event = 'claim' ORDER BY id LIMIT 1",
+        [unit],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
 fn stdout_of(program: &str, args: &[&str], dir: &Path) -> String {
     let output = Command::new(program)
         .args(args)
@@ -73,8 +84,12 @@ fn services_of(repo: &Path) -> String {
     stdout_of("systemctl", &listed, repo)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test waiting on real services reads their leases on the clock"
+)]
 #[test]
-fn a_held_worker_is_reported_not_done_beside_two_landed_units_one_of_them_stalled_and_nothing_runs_on()
+fn a_held_worker_is_reported_still_moving_beside_two_landed_units_one_of_them_stalled_and_nothing_runs_on()
  {
     let dir = tempfile::tempdir().unwrap();
     let programs = Programs {
@@ -94,20 +109,27 @@ fn a_held_worker_is_reported_not_done_beside_two_landed_units_one_of_them_stalle
         dir.path().to_str().unwrap(),
     ]);
     let repo = dir.path().join("world/repo");
-    let clock = clock_that_passes_the_bound_once_two_units_are_done(&repo);
+    let elapsing = clock_that_passes_the_bound_once_two_units_are_done(&repo);
+    let clock = Clock {
+        elapsing: &elapsing,
+        wall: &Timestamp::now,
+    };
     let mut report = Vec::new();
-    let exit = soak::run(&programs, &options, &clock, &mut report).unwrap();
+    let exit = soak::run(&programs, &options, clock, &mut report).unwrap();
+    let holder = holder_at_the_first_claim(&repo, 2);
     let report = String::from_utf8(report).unwrap();
     assert_eq!(
-        report,
+        report.replace(&holder, "LANE"),
         "faults planned from seed 7, one at a time:\n  \
          1. stalled-worker for 1s once unit 3 has its session step open\n\
          fault 1, stalled-worker: injected\n\
          fault 1, stalled-worker: undone\n\
-         2 of 3 units done, 1 neither done nor explained; stopped when --for had passed\n  \
+         2 of 3 units done, 0 neither done nor explained; stopped when --for had passed\n\
+         done:\n  \
          Write chunks (unit 3): done, attempts 1\n  \
-         Write clamp (unit 2): queued, attempts 1: status gives no reason\n  \
          Write slugify (unit 1): done, attempts 1\n\
+         still moving:\n  \
+         Write clamp (unit 2): claimed, attempts 1: held by LANE, which is live\n\
          every unit had one holder at a time, every state change is in the log, and only checked work landed\n\
          nothing left behind\n\
          run this plan again: cargo xtask soak --for 2m --lanes 3 --seed 7 --function slugify --function clamp --function chunks --hold clamp --faults stalled-worker\n"
@@ -116,7 +138,7 @@ fn a_held_worker_is_reported_not_done_beside_two_landed_units_one_of_them_stalle
     let plan = Options::parse_from(rerun.split(' ')).plan().unwrap();
     assert!(!plan.to_string().is_empty() && report.starts_with(&plan.to_string()));
     assert!(session_ms(&repo, 3) >= STALL_MS, "the stall was not felt");
-    assert_eq!(exit, ExitCode::FAILURE);
+    assert_eq!(exit, ExitCode::SUCCESS);
     assert_eq!(toy::unwritten_on_remote(&repo).unwrap(), ["clamp"]);
     assert_eq!(services_of(&repo), "", "a service outlived the soak");
 }
