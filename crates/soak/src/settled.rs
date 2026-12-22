@@ -23,6 +23,7 @@ pub struct World<'a> {
     pub os: &'a dyn Os,
     pub repo: &'a Path,
     pub on_default_branch: OnDefaultBranch<'a>,
+    pub seeded: &'a [&'a str],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +46,7 @@ pub struct Judged {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Verdict {
     pub units: Vec<Judged>,
+    pub vanished: Vec<String>,
     pub left_down: Vec<String>,
 }
 
@@ -235,6 +237,19 @@ impl Snapshot {
             }
             found.extend(held);
         }
+    }
+
+    fn vanished(&self, seeded: &[&str]) -> Vec<String> {
+        let carried: BTreeSet<&str> = self.units.iter().filter_map(function_of).collect();
+        seeded
+            .iter()
+            .filter(|function| !carried.contains(*function))
+            .map(|function| {
+                format!(
+                    "{function}: the run was seeded with it, and no unit in the store carries it"
+                )
+            })
+            .collect()
     }
 
     fn left_down(&self, wanted: impl Fn(u32) -> bool) -> Vec<(u32, &str)> {
@@ -450,13 +465,21 @@ impl Watch {
                 let member = Member::in_seat(&mut world.store, seat)?;
                 left_down.push(format!("{member} was left down: {why}"));
             }
-            Ok(Verdict { units, left_down })
+            Ok(Verdict {
+                units,
+                vanished: snapshot.vanished(world.seeded),
+                left_down,
+            })
         })
     }
 }
 
+fn function_of(unit: &Unit) -> Option<&str> {
+    unit.payload.get("function").and_then(Value::as_str)
+}
+
 fn landed(unit: &Unit, on_default_branch: OnDefaultBranch<'_>) -> anyhow::Result<Stands> {
-    let Some(function) = unit.payload.get("function").and_then(Value::as_str) else {
+    let Some(function) = function_of(unit) else {
         return Ok(Stands::Done);
     };
     Ok(if on_default_branch(function)? {
@@ -477,7 +500,7 @@ fn last_note(store: &mut Store, unit: UnitId) -> anyhow::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
+    use std::process::{Command, ExitCode};
 
     use jiff::SignedDuration;
     use jobs::Request;
@@ -485,6 +508,7 @@ mod tests {
     use tracker::{Claim, NewUnit, Up, WAIT_STEP};
 
     use super::*;
+    use crate::report::{Ended, Report};
 
     const LEASE: SignedDuration = SignedDuration::from_mins(30);
 
@@ -494,6 +518,7 @@ mod tests {
         os: Scripted,
         now: Timestamp,
         run: tracker::RunId,
+        seeded: Vec<&'static str>,
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
@@ -529,6 +554,7 @@ mod tests {
                 os: Scripted::new(),
                 now,
                 run,
+                seeded: Vec::new(),
             };
             for seat in 0..=lanes {
                 let tag = MemberTag {
@@ -574,7 +600,8 @@ mod tests {
             self.os.set(&job.name, Observed::Absent);
         }
 
-        fn add(&mut self, function: &str) -> UnitId {
+        fn add(&mut self, function: &'static str) -> UnitId {
+            self.seeded.push(function);
             let payload = serde_json::json!({ "function": function });
             Tracker::new(&mut self.store)
                 .add_unit(
@@ -622,6 +649,7 @@ mod tests {
                 os: &self.os,
                 repo: self.dir.path(),
                 on_default_branch: &on_default_branch,
+                seeded: &self.seeded,
             };
             let mut watch = Watch::default();
             watch.look(&mut world, self.now).unwrap();
@@ -631,6 +659,7 @@ mod tests {
 
         fn stands(&self) -> Vec<Stands> {
             let verdict = self.judged_after(|| ());
+            assert!(verdict.vanished.is_empty(), "{verdict:?}");
             verdict.units.into_iter().map(|unit| unit.stands).collect()
         }
     }
@@ -786,6 +815,28 @@ mod tests {
     }
 
     #[test]
+    fn a_seeded_function_no_unit_carries_is_a_breach_beside_a_done_unit_and_in_an_empty_store() {
+        let missing = "clamp: the run was seeded with it, and no unit in the store carries it";
+        for beside_a_done_unit in [true, false] {
+            let mut fixture = Fixture::with_lanes(1);
+            if beside_a_done_unit {
+                fixture.add("landed");
+                let claim = fixture.claim(1);
+                Tracker::new(&mut fixture.store)
+                    .finish(claim.unit.id, claim.attempt, "landed", fixture.now)
+                    .unwrap();
+            }
+            fixture.seeded.push("clamp");
+            let verdict = fixture.judged_after(|| ());
+            assert_eq!(verdict.vanished, [missing]);
+            assert!(verdict.units.iter().all(|unit| unit.stands == Stands::Done));
+            assert_eq!(verdict.units.len(), usize::from(beside_a_done_unit));
+            let report = Report::new(Ended::Drained, verdict);
+            assert_eq!(report.exit(), ExitCode::FAILURE);
+        }
+    }
+
+    #[test]
     fn a_service_the_manager_says_nothing_of_fails_the_check_instead_of_passing_it() {
         let mut fixture = Fixture::with_lanes(1);
         fixture.add("clamp");
@@ -795,6 +846,7 @@ mod tests {
             os: &fixture.os,
             repo: fixture.dir.path(),
             on_default_branch: &|_| Ok(true),
+            seeded: &fixture.seeded,
         };
         let refused = Watch::default().look(&mut world, fixture.now).unwrap_err();
         assert!(refused.to_string().contains("no answer"), "{refused}");

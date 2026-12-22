@@ -33,7 +33,7 @@ use rig::Rig;
 #[command(
     bin_name = "cargo xtask soak",
     about = "Run the toy factory with scripted workers for a bounded time and report what became of every unit",
-    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes every fault and, unless the queue drained, waits for the run to settle; then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, or work its session committed is on no branch. Lists the units of each by title then id, with a lane left down under what needs a person. With --faults, prints the fault plan first and each fault as it is injected and undone. Ends with the command that runs the same plan again. Exits non-zero when a unit is neither done nor explained."
+    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes every fault and, unless the queue drained, waits for the run to settle; then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. With --faults, prints the fault plan first and each fault as it is injected and undone. Ends with the command that runs the same plan again. Exits non-zero when a unit is neither done nor explained."
 )]
 pub struct Options {
     #[arg(
@@ -219,7 +219,7 @@ fn soak(
         .context("the last faults could not be ended");
     let ended = ended?;
     undone?;
-    let verdict = rig.judged_once_settled();
+    let verdict = rig.judged_once_settled(chosen);
     rig.down()?;
     Ok(Report::new(ended, verdict?))
 }

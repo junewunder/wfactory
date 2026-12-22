@@ -125,7 +125,7 @@ impl<'a> Rig<'a> {
         Ok(())
     }
 
-    pub fn judged_once_settled(&self) -> anyhow::Result<Verdict> {
+    pub fn judged_once_settled(&self, seeded: &[&str]) -> anyhow::Result<Verdict> {
         let on_default_branch = |function: &str| self.toy.is_on_the_default_branch(function);
         let os = Systemd::new();
         let mut world = World {
@@ -133,6 +133,7 @@ impl<'a> Rig<'a> {
             os: &os,
             repo: &self.toy.repo,
             on_default_branch: &on_default_branch,
+            seeded,
         };
         let mut watch = Watch::default();
         until(self.clock.elapsing, SETTLE, || {

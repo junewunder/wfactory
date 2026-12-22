@@ -25,6 +25,7 @@ impl Report {
     pub fn unexplained(&self) -> usize {
         self.of(|stands| matches!(stands, Stands::Unexplained(_)))
             .count()
+            + self.verdict.vanished.len()
     }
 
     pub fn exit(&self) -> ExitCode {
@@ -65,7 +66,7 @@ impl fmt::Display for Report {
             f,
             "{} of {} units done, {} neither done nor explained; {}",
             self.of(|stands| *stands == Stands::Done).count(),
-            self.verdict.units.len(),
+            self.verdict.units.len() + self.verdict.vanished.len(),
             self.unexplained(),
             match self.ended {
                 Ended::Drained => "the queue drained",
@@ -87,7 +88,7 @@ impl fmt::Display for Report {
             (
                 "neither done nor explained",
                 |stands| matches!(stands, Stands::Unexplained(_)),
-                &[],
+                &self.verdict.vanished,
             ),
         ];
         for (title, wanted, others) in lists {
@@ -149,12 +150,13 @@ mod tests {
                     Stands::Unexplained(why("lane-1 sat idle")),
                 ),
             ],
+            vanished: vec![why("e: no unit carries it")],
             left_down: vec![why("lane-2 was left down: died twice")],
         };
         let report = Report::new(Ended::TimeUp, verdict);
         assert_eq!(
             report.to_string(),
-            "1 of 4 units done, 1 neither done nor explained; stopped when --for had passed\n\
+            "1 of 5 units done, 2 neither done nor explained; stopped when --for had passed\n\
              done:\n  \
              Write a (unit 9): done, attempts 2\n\
              still moving:\n  \
@@ -163,7 +165,8 @@ mod tests {
              Write b (unit 4): stuck, attempts 3: no route to host\n  \
              lane-2 was left down: died twice\n\
              neither done nor explained:\n  \
-             Write d (unit 2): queued, attempts 0: lane-1 sat idle\n"
+             Write d (unit 2): queued, attempts 0: lane-1 sat idle\n  \
+             e: no unit carries it\n"
         );
         assert_eq!(report.exit(), ExitCode::FAILURE);
     }
@@ -176,6 +179,7 @@ mod tests {
                 unit(1, "Write a", State::Done, 1, Stands::Done),
                 unit(2, "Write b", State::Stuck, 3, stuck),
             ],
+            vanished: Vec::new(),
             left_down: Vec::new(),
         };
         let report = Report::new(Ended::Drained, verdict);
