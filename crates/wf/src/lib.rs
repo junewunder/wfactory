@@ -14,8 +14,11 @@ mod logging;
 mod mcp;
 mod output;
 mod owner_take;
+#[cfg(test)]
+mod page_names;
 pub mod report;
 mod room;
+mod run_copy;
 mod run_image;
 mod schedule;
 mod stack_lander;
@@ -39,7 +42,8 @@ pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::logging::log_path;
 pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope};
-pub use crate::schedule::{CommandFn, EveryFn, PROBES_FUNCTION};
+pub use crate::run_copy::{Holds, RunCopy};
+pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, PROBES_FUNCTION};
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
 pub use anyhow;
 pub use cache::{
@@ -68,8 +72,8 @@ pub use serde_json::{Value, json};
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
     Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, Ensured, FACTORY_ACTOR,
-    LabelFilter, LatestCheck, NewUnit, On, Outside, Parent, PayloadMisfit, QuestionId,
-    QuestionOption, QuestionRef, QueueHeld, Reply, Tracker, Transition, Unit, UnitId,
+    LabelFilter, LatestCheck, NewUnit, NoVerdictRun, On, Outside, Parent, PayloadMisfit,
+    QuestionId, QuestionOption, QuestionRef, QueueHeld, Reply, Tracker, Transition, Unit, UnitId,
 };
 pub use tracker::{EndedAttempt, Tried};
 pub use tracker::{NewsKind, Tier};
@@ -115,11 +119,15 @@ pub fn ensure_unit(state_dir: &Path, key: &str, new: &NewUnit<'_>) -> anyhow::Re
 }
 
 fn exit_code(result: anyhow::Result<ExitCode>) -> ExitCode {
+    exit_code_or(result, ExitCode::FAILURE)
+}
+
+fn exit_code_or(result: anyhow::Result<ExitCode>, on_error: ExitCode) -> ExitCode {
     match result {
         Ok(code) => code,
         Err(error) => {
             output::error(&error);
-            ExitCode::FAILURE
+            on_error
         }
     }
 }

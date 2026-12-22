@@ -1,0 +1,115 @@
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use crate::{
+    Admission, Cores, Disk, ForgetError, JobName, JobSpec, Memory, Observed, Os, Promised,
+    Scripted, StartError, Unreachable,
+};
+
+type Meanwhile<'a> = Box<dyn FnOnce(&Scripted) + 'a>;
+
+pub struct AnotherLooksFirst<'a> {
+    os: &'a Scripted,
+    meanwhile: Mutex<Option<Meanwhile<'a>>>,
+    once: Box<dyn Fn(&JobName) -> bool + 'a>,
+    answers_from_before: bool,
+}
+
+impl<'a> AnotherLooksFirst<'a> {
+    pub fn before(os: &'a Scripted, meanwhile: impl FnOnce(&Scripted) + 'a) -> Self {
+        AnotherLooksFirst {
+            os,
+            meanwhile: Mutex::new(Some(Box::new(meanwhile))),
+            once: Box::new(|_| true),
+            answers_from_before: false,
+        }
+    }
+
+    pub fn after(os: &'a Scripted, meanwhile: impl FnOnce(&Scripted) + 'a) -> Self {
+        AnotherLooksFirst {
+            answers_from_before: true,
+            ..AnotherLooksFirst::before(os, meanwhile)
+        }
+    }
+
+    pub fn once(self, looks_at: impl Fn(&JobName) -> bool + 'a) -> Self {
+        AnotherLooksFirst {
+            once: Box::new(looks_at),
+            ..self
+        }
+    }
+
+    pub fn has_acted(&self) -> bool {
+        self.meanwhile
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+    }
+
+    fn the_other_process_acts(&self, looked_at: &JobName) {
+        if !(self.once)(looked_at) {
+            return;
+        }
+        let meanwhile = self
+            .meanwhile
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile(self.os);
+        }
+    }
+}
+
+impl Os for AnotherLooksFirst<'_> {
+    fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
+        self.os.start(spec)
+    }
+
+    fn observe(&self, name: &JobName) -> Observed {
+        if self.answers_from_before {
+            let seen = self.os.observe(name);
+            self.the_other_process_acts(name);
+            return seen;
+        }
+        self.the_other_process_acts(name);
+        self.os.observe(name)
+    }
+
+    fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.os.stop(name)
+    }
+
+    fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
+        self.os.forget(name, stop_timeout)
+    }
+
+    fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
+        self.os.names(prefix)
+    }
+
+    fn memory_available(&self) -> Memory {
+        self.os.memory_available()
+    }
+
+    fn disk(&self, dir: &Path) -> Result<Disk, String> {
+        self.os.disk(dir)
+    }
+
+    fn cores(&self) -> Cores {
+        self.os.cores()
+    }
+
+    fn memory_held(&self, name: &JobName) -> Memory {
+        self.os.memory_held(name)
+    }
+
+    fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
+        self.os.promised()
+    }
+
+    fn admission(&self) -> Result<Admission, Unreachable> {
+        self.os.admission()
+    }
+}

@@ -1,3 +1,4 @@
+mod active;
 mod arm;
 mod experiment;
 mod goal_commands;
@@ -106,6 +107,7 @@ fn usual_factory() -> Factory {
 
 fn parts(mut factory: Factory) -> Factory {
     factory = offered_to_sessions(factory);
+    factory = active::register(factory);
     factory = cases::register(factory);
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
