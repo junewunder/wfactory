@@ -566,4 +566,35 @@ mod tests {
             assert!(refused.contains(part), "{part}: {refused}");
         }
     }
+
+    #[test]
+    fn the_experiment_step_refuses_a_hand_edit_to_a_running_design() {
+        let root = tempfile::tempdir().unwrap();
+        let records = experiments::Records::of_checkout(root.path());
+        let id = records
+            .create(&experiments::New {
+                name: String::from("Made-up"),
+                question: String::from("Does it help?"),
+                goal: "#12".parse().unwrap(),
+            })
+            .unwrap()
+            .id();
+        let design = experiments::Design {
+            baseline: Some(String::from("no reminder")),
+            change: Some(String::from("one sentence")),
+            session_budget: Some(12),
+            stop_rule: Some(String::from("after two failures")),
+            ..experiments::Design::default()
+        };
+        records.start(id, design).unwrap();
+        check_experiments(root.path()).unwrap();
+        let text = std::fs::read_to_string(records.path(id)).unwrap();
+        let raised = text.replace("session_budget = 12", "session_budget = 99");
+        assert_ne!(raised, text);
+        std::fs::write(records.path(id), raised).unwrap();
+        let refused = check_experiments(root.path()).unwrap_err().to_string();
+        for part in ["Made-up (E-001)", "Reopen it", "replaces it"] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    }
 }

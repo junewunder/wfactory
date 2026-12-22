@@ -3,6 +3,7 @@
 mod closing;
 mod design;
 mod find;
+mod fingerprint;
 mod goal;
 mod id;
 mod plan;

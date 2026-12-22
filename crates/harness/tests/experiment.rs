@@ -646,9 +646,9 @@ fn every_outcome_closes_an_open_or_running_experiment_the_same_way() {
             let checkout = Checkout::new();
             let at = &checkout.main;
             checkout.says(at, &NEW);
-            let path = at.join("experiments/E-001.toml");
-            let text = std::fs::read_to_string(&path).unwrap();
-            std::fs::write(&path, text.replace("\"open\"", &format!("\"{from}\""))).unwrap();
+            if from == "running" {
+                checkout.says(at, &START);
+            }
 
             let closed = checkout.runs(at, &closing_as(&outcome));
             let said = String::from_utf8(closed.stdout).unwrap();
@@ -660,8 +660,14 @@ fn every_outcome_closes_an_open_or_running_experiment_the_same_way() {
             assert_eq!(shown["outcome"], outcome.as_str());
             shown["outcome"] = Value::Null;
             let logged = checkout.json(at, &["log", "--name", "transition"]);
-            let [transition] = logged.as_array().unwrap().as_slice() else {
-                panic!("one transition is logged: {logged}");
+            let closes: Vec<&Value> = logged
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|logged| logged["fields"]["event"] == "close")
+                .collect();
+            let [transition] = closes.as_slice() else {
+                panic!("one close is logged: {logged}");
             };
             endings.push((
                 closed.status.code(),
