@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -714,6 +714,21 @@ fn line(cwd: &'static str, call: (&'static str, Value)) -> Line {
     }
 }
 
+impl Line {
+    fn written(&self) -> String {
+        let (tool, input) = &self.call;
+        let written = json!({
+            "type": "assistant", "sessionId": "same-in-every-file",
+            "cwd": self.cwd, "timestamp": self.at, "isSidechain": self.sidechain,
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "next"},
+                {"type": "tool_use", "id": "toolu", "name": tool, "input": input},
+            ]},
+        });
+        format!("{written}\n")
+    }
+}
+
 impl Transcripts {
     fn new() -> Transcripts {
         let temp = tempfile::tempdir().unwrap();
@@ -731,21 +746,7 @@ impl Transcripts {
     fn session(self, file: &str, lines: &[Line]) -> Transcripts {
         let path = self.temp.path().join("transcripts").join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let text: String = lines
-            .iter()
-            .map(|line| {
-                let (tool, input) = &line.call;
-                let written = json!({
-                    "type": "assistant", "sessionId": "same-in-every-file",
-                    "cwd": line.cwd, "timestamp": line.at, "isSidechain": line.sidechain,
-                    "message": {"role": "assistant", "content": [
-                        {"type": "text", "text": "next"},
-                        {"type": "tool_use", "id": "toolu", "name": tool, "input": input},
-                    ]},
-                });
-                format!("{written}\n")
-            })
-            .collect();
+        let text: String = lines.iter().map(Line::written).collect();
         std::fs::write(path, text).unwrap();
         self
     }
@@ -870,4 +871,216 @@ fn a_folder_with_no_transcript_is_refused_with_where_to_find_one() {
     assert!(!output.status.success());
     let said = String::from_utf8(output.stderr).unwrap();
     assert!(said.contains("~/.claude/projects"), "{said}");
+}
+
+struct Worktrees {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    main: PathBuf,
+}
+
+impl Worktrees {
+    fn new() -> Worktrees {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let main = root.join("site.example");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(root.join("config/projects")).unwrap();
+        let made = Worktrees {
+            _temp: temp,
+            root,
+            main,
+        };
+        made.git(&["init", "-q"]);
+        made.git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        made
+    }
+
+    fn git(&self, args: &[&str]) {
+        let ran = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&self.main)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "git {args:?}: {ran:?}");
+    }
+
+    fn linked(&self, at: &str) -> PathBuf {
+        let tree = self.root.join(at);
+        self.git(&["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+        tree
+    }
+
+    fn folder(&self, worktree: &Path) -> PathBuf {
+        self.root
+            .join("config/projects")
+            .join(lane::project_dir_name(worktree))
+    }
+
+    fn session_in(&self, worktree: &Path) {
+        let folder = self.folder(worktree);
+        std::fs::create_dir_all(&folder).unwrap();
+        let written = line("/w/a", bash("git status")).written();
+        std::fs::write(folder.join("one.jsonl"), written).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_wf"))
+            .args(["report", "tools"])
+            .args(args)
+            .current_dir(&self.root)
+            .env("CLAUDE_CONFIG_DIR", self.root.join("config"))
+            .env_remove("WF_STATE_DIR")
+            .output()
+            .unwrap()
+    }
+
+    fn report(&self, args: &[&str]) -> Value {
+        let output = self.run(&[&["--json"], args].concat());
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn read(&self, worktree: &Path) -> Value {
+        json!({"worktree": worktree, "folder": self.folder(worktree)})
+    }
+}
+
+#[test]
+fn a_checkout_is_read_with_its_worktrees_from_whichever_of_them_is_named() {
+    let trees = Worktrees::new();
+    let linked = trees.linked("linked");
+    let quiet = trees.linked("quiet");
+    let only_notes = trees.linked("only-notes");
+    std::fs::create_dir_all(trees.folder(&only_notes).join("memory")).unwrap();
+    trees.session_in(&trees.main);
+    trees.session_in(&linked);
+    assert!(
+        trees.folder(&trees.main).ends_with(
+            trees
+                .main
+                .to_str()
+                .unwrap()
+                .replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+        ),
+        "a dot in the path is a dash in the folder's name"
+    );
+    std::fs::create_dir_all(trees.main.join("below")).unwrap();
+    for named in ["site.example", "site.example/below", "linked"] {
+        let report = trees.report(&["--checkout", named]);
+        assert_eq!(kind(&report, "transcript")["sessions"], 2, "{named}");
+        assert_eq!(
+            report["checkout"],
+            json!({
+                "read": [trees.read(&trees.main), trees.read(&linked)],
+                "worktrees_without_transcripts": [only_notes, quiet],
+                "worktrees_in_the_state_dir": [],
+            }),
+            "{named}"
+        );
+    }
+    let text = trees.run(&["--checkout", "site.example"]);
+    let text = String::from_utf8(text.stdout).unwrap();
+    for shown in [
+        trees.folder(&trees.main),
+        trees.folder(&linked),
+        quiet,
+        only_notes,
+    ] {
+        assert!(text.contains(shown.to_str().unwrap()), "{shown:?}: {text}");
+    }
+    assert!(
+        !trees.main.join(".wf").exists() && !trees.root.join(".wf").exists(),
+        "Read a checkout's transcripts without making a state directory"
+    );
+}
+
+#[test]
+fn a_work_tree_in_the_state_directory_is_not_read() {
+    let trees = Worktrees::new();
+    let lanes = trees.linked("site.example/.wf/work/unit-1-a1");
+    let elsewhere = trees.linked("state/work/unit-2-a1");
+    for tree in [&trees.main, &lanes, &elsewhere] {
+        trees.session_in(tree);
+    }
+    let by_default = trees.report(&["--checkout", "site.example"]);
+    assert_eq!(
+        by_default["checkout"]["worktrees_in_the_state_dir"],
+        json!([lanes])
+    );
+    assert_eq!(kind(&by_default, "transcript")["sessions"], 2);
+    let named = trees.report(&["--checkout", "site.example", "--state-dir", "state"]);
+    assert_eq!(
+        named["checkout"]["worktrees_in_the_state_dir"],
+        json!([elsewhere])
+    );
+    assert_eq!(kind(&named, "transcript")["sessions"], 2);
+}
+
+#[test]
+fn a_checkout_with_no_transcript_folder_is_refused_with_where_it_looked_and_what_to_pass() {
+    let trees = Worktrees::new();
+    let output = trees.run(&["--checkout", "site.example"]);
+    assert!(!output.status.success());
+    let said = String::from_utf8(output.stderr).unwrap();
+    let projects = trees.root.join("config/projects");
+    assert!(said.contains(projects.to_str().unwrap()), "{said}");
+    assert!(said.contains("--transcripts DIR"), "{said}");
+    let outside = trees.run(&["--checkout", "config"]);
+    assert!(!outside.status.success());
+    let said = String::from_utf8(outside.stderr).unwrap();
+    assert!(said.contains("not in a git checkout"), "{said}");
+}
+
+#[test]
+fn several_transcript_folders_and_a_checkout_are_read_together_and_no_file_twice() {
+    let trees = Worktrees::new();
+    let removed = trees.root.join("removed");
+    let other = trees.root.join("other");
+    for tree in [&trees.main, &removed, &other] {
+        trees.session_in(tree);
+    }
+    let [main, removed, other] =
+        [&trees.main, &removed, &other].map(|tree| trees.folder(tree).display().to_string());
+    let two = trees.report(&["--transcripts", &removed, "--transcripts", &other]);
+    assert_eq!(kind(&two, "transcript")["sessions"], 2);
+    assert_eq!(two.get("checkout"), None);
+    let all = trees.report(&[
+        "--checkout",
+        "site.example",
+        "--transcripts",
+        &removed,
+        "--transcripts",
+        &main,
+    ]);
+    assert_eq!(kind(&all, "transcript")["sessions"], 2);
+}
+
+#[test]
+fn worktrees_of_a_bare_repository_are_read_without_a_main_checkout() {
+    let trees = Worktrees::new();
+    let bare = trees.root.join("bare.git");
+    let tree = trees.root.join("tree");
+    trees.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    trees.git(&[
+        "-C",
+        bare.to_str().unwrap(),
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        tree.to_str().unwrap(),
+    ]);
+    trees.session_in(&tree);
+    let report = trees.report(&["--checkout", "tree"]);
+    assert_eq!(
+        report["checkout"],
+        json!({
+            "read": [trees.read(&tree)],
+            "worktrees_without_transcripts": [],
+            "worktrees_in_the_state_dir": [],
+        })
+    );
 }

@@ -62,7 +62,7 @@ pub fn main_checkout() -> Result<PathBuf, NoMainCheckout> {
     main_checkout_of(Path::new("."))
 }
 
-fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
+pub fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
     let asked = git_lines(
         dir,
         &[
@@ -81,13 +81,8 @@ fn main_checkout_of(dir: &Path) -> Result<PathBuf, NoMainCheckout> {
         return Ok(PathBuf::from(top));
     }
     let store = PathBuf::from(common);
-    Command::new("git")
-        .args(["worktree", "list", "--porcelain", "-z"])
-        .current_dir(dir)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|listed| first_worktree(&listed.stdout))
+    listed_worktrees(dir)
+        .and_then(|listed| first_worktree(&listed))
         .filter(|main| *main != store && holds_its_files(main))
         .ok_or(NoMainCheckout::Unrecorded { store })
 }
@@ -117,14 +112,59 @@ fn holds_its_files(checkout: &Path) -> bool {
         })
 }
 
-fn first_worktree(porcelain: &[u8]) -> Option<PathBuf> {
+fn listed_worktrees(dir: &Path) -> Option<Vec<ListedWorktree>> {
+    Command::new("git")
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .current_dir(dir)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| parse_worktrees(&output.stdout))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ListedWorktree {
+    path: PathBuf,
+    bare: bool,
+}
+
+fn parse_worktrees(porcelain: &[u8]) -> Vec<ListedWorktree> {
     use std::os::unix::ffi::OsStrExt;
-    let mut fields = porcelain.split(|byte| *byte == 0);
-    let path = fields.next()?.strip_prefix(b"worktree ")?;
-    let bare = fields
-        .take_while(|field| !field.is_empty())
-        .any(|field| field == b"bare");
-    (!bare).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+    let mut listed: Vec<ListedWorktree> = Vec::new();
+    for field in porcelain.split(|byte| *byte == 0) {
+        if let Some(path) = field.strip_prefix(b"worktree ") {
+            listed.push(ListedWorktree {
+                path: PathBuf::from(std::ffi::OsStr::from_bytes(path)),
+                bare: false,
+            });
+        } else if field == b"bare"
+            && let Some(last) = listed.last_mut()
+        {
+            last.bare = true;
+        }
+    }
+    listed
+}
+
+fn first_worktree(listed: &[ListedWorktree]) -> Option<PathBuf> {
+    listed
+        .first()
+        .filter(|first| !first.bare)
+        .map(|first| first.path.clone())
+}
+
+pub fn worktrees_of(checkout: &Path) -> Result<Vec<PathBuf>, NoMainCheckout> {
+    let main = match main_checkout_of(checkout) {
+        Ok(main) => Some(main),
+        Err(NoMainCheckout::Unrecorded { .. }) => None,
+        Err(outside) => return Err(outside),
+    };
+    let listed = listed_worktrees(checkout).ok_or(NoMainCheckout::NotInCheckout)?;
+    let first = main.or_else(|| first_worktree(&listed));
+    Ok(first
+        .into_iter()
+        .chain(listed.into_iter().skip(1).map(|linked| linked.path))
+        .collect())
 }
 
 fn git_lines(dir: &Path, args: &[&str]) -> Option<Vec<String>> {
@@ -398,13 +438,13 @@ mod tests {
     #[test]
     fn a_bare_repository_has_no_main_checkout_in_its_worktree_list() {
         assert_eq!(
-            super::first_worktree(b"worktree /store/x.git\0bare\0\0worktree /trees/a\0HEAD 1\0branch refs/heads/a\0\0"),
+            super::first_worktree(&super::parse_worktrees(b"worktree /store/x.git\0bare\0\0worktree /trees/a\0HEAD 1\0branch refs/heads/a\0\0")),
             None
         );
         assert_eq!(
-            super::first_worktree(
+            super::first_worktree(&super::parse_worktrees(
                 b"worktree /repo\0HEAD 1\0branch refs/heads/main\0\0worktree /trees/a\0bare\0\0"
-            ),
+            )),
             Some(std::path::PathBuf::from("/repo"))
         );
     }
