@@ -35,9 +35,23 @@ pub const HOUSE: &[Question] = &[
 const DONE_WHEN: &[&str] = &["done when"];
 const WORDS: RangeInclusive<usize> = 120..=280;
 const FAILS: &str = "fails";
+const FAIL: &str = "fail";
 const OPENERS: &[&str] = &["A", "An", "Any", "One"];
 const RELATIVES: &[&str] = &["that", "which", "whose"];
 const POINTS_AT_THE_ITEM: &[&str] = &["here", "that", "these", "this", "those"];
+const LEADS_TO_WHAT_CATCHES_IT: &[&str] =
+    &["against", "at", "both", "each", "every", "its", "on", "the"];
+const ITEM_NAMES: &[&str] = &["bullet", "bullets", "item", "items"];
+const CHECK_NAMES: &[&str] = &[
+    "assertion",
+    "assertions",
+    "check",
+    "checks",
+    "test",
+    "tests",
+];
+const WORDS_TO_WHAT_CATCHES_IT: usize = 4;
+const CLAUSE_MARKS: &[char] = &[',', ';', ':', '.', '!', '?'];
 const WRONG_BY_NAME: &str = "A change ";
 const TITLE_SEPARATORS: &[&str] = &[": ", " - ", " \u{2013} ", " \u{2014} "];
 
@@ -83,40 +97,88 @@ fn items(section: &Section<'_>) -> Vec<String> {
 
 fn failures_named(item: &str) -> Vec<(Answer, String)> {
     let prose = with_code_masked(item);
-    phrase_starts(&prose, FAILS)
-        .into_iter()
-        .filter_map(|at| {
-            let range = sentence_at(&prose, at);
-            let sentence = item[range.clone()].trim();
-            let says_more = sentence.len() < item.len();
-            let before = prose[range.start..at].trim();
-            let after = prose[at + FAILS.len()..range.end]
-                .trim_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation() && c != '`');
-            let answer = failure_named(before, after, says_more)?;
-            Some((answer, sentence.trim_end_matches(SENTENCE_MARKS).to_owned()))
-        })
-        .collect()
+    let mut named = Vec::new();
+    let mut at = 0;
+    while at < prose.len() {
+        let range = sentence_at(&prose, at);
+        at = range.end;
+        let sentence = item[range.clone()].trim();
+        let says_more = sentence.len() < item.len();
+        if let Some(answer) = failure_named(prose[range].trim(), says_more) {
+            let quote = sentence.trim_end_matches(SENTENCE_MARKS).to_owned();
+            named.push((answer, quote));
+        }
+    }
+    named
 }
 
-fn failure_named(before: &str, after: &str, says_more: bool) -> Option<Answer> {
-    let subject: Vec<&str> = before.split_whitespace().collect();
-    let opens = subject.first().is_some_and(|word| OPENERS.contains(word));
-    let fails_by_description = subject.last().is_some_and(|word| RELATIVES.contains(word));
-    if !opens || fails_by_description {
-        return None;
-    }
-    let points = after
-        .split(|c: char| !c.is_alphanumeric())
+fn failure_named(sentence: &str, says_more: bool) -> Option<Answer> {
+    let opens = words(sentence)
         .next()
-        .is_some_and(|word| POINTS_AT_THE_ITEM.contains(&word));
-    if points || before.starts_with(WRONG_BY_NAME) {
-        (says_more || !after.is_empty()).then_some(Answer::Yes)
-    } else {
-        subject
-            .iter()
-            .any(|word| RELATIVES.contains(word))
-            .then_some(Answer::Unknown)
+        .is_some_and(|word| OPENERS.contains(&word));
+    let failures: Vec<(&str, &str)> = phrase_starts(sentence, FAILS)
+        .into_iter()
+        .map(|at| (&sentence[..at], &sentence[at + FAILS.len()..]))
+        .collect();
+    let names_a_wrong_one = |(before, after): &(&str, &str)| {
+        let by_description = words(before)
+            .last()
+            .is_some_and(|word| RELATIVES.contains(&word));
+        let known = before.starts_with(WRONG_BY_NAME) || caught_by(after) == Some(Answer::Yes);
+        opens && !by_description && known
+    };
+    let wrong: Vec<_> = failures.iter().filter(|f| names_a_wrong_one(f)).collect();
+    if !wrong.is_empty() {
+        let has_a_cause = says_more || wrong.iter().any(|(_, after)| !is_blank(after));
+        return has_a_cause.then_some(Answer::Yes);
     }
+    let is_caught = failures.iter().any(|(_, after)| caught_by(after).is_some())
+        || phrase_starts(sentence, FAIL)
+            .into_iter()
+            .any(|at| caught_by(&sentence[at + FAIL.len()..]).is_some());
+    let may_be_wrong = opens
+        && (words(sentence).any(|word| RELATIVES.contains(&word))
+            || failures.iter().any(|(_, after)| gives_a_reason(after))
+            || ends_a_clause_at_the_item(sentence));
+    (is_caught || may_be_wrong).then_some(Answer::Unknown)
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+fn is_blank(text: &str) -> bool {
+    text.chars()
+        .all(|c| c.is_whitespace() || c.is_ascii_punctuation() && c != '`')
+}
+
+fn caught_by(after: &str) -> Option<Answer> {
+    let clause = after.split(CLAUSE_MARKS).next().unwrap_or_default();
+    let named: Vec<&str> = words(clause).take(WORDS_TO_WHAT_CATCHES_IT).collect();
+    let first = named.first()?;
+    let names = |nouns: &[&str]| {
+        nouns.contains(first)
+            || LEADS_TO_WHAT_CATCHES_IT.contains(first)
+                && named.iter().any(|word| nouns.contains(word))
+    };
+    if POINTS_AT_THE_ITEM.contains(first) || names(ITEM_NAMES) {
+        Some(Answer::Yes)
+    } else {
+        names(CHECK_NAMES).then_some(Answer::Unknown)
+    }
+}
+
+fn gives_a_reason(after: &str) -> bool {
+    !is_blank(after) && (after.starts_with(CLAUSE_MARKS) || words(after).next() == Some("because"))
+}
+
+fn ends_a_clause_at_the_item(sentence: &str) -> bool {
+    sentence.split(CLAUSE_MARKS).any(|clause| {
+        words(clause)
+            .last()
+            .is_some_and(|word| POINTS_AT_THE_ITEM.contains(&word))
+    })
 }
 
 fn gate_named(record: &Assignment) -> Reading {

@@ -435,6 +435,8 @@ fn a_wrong_implementation_is_named_with_what_makes_it_fail() {
         "A change that greets twice fails that assertion.",
         "A change that greets twice fails: the count must be 1.",
         "A change that reads `fn a.b. c` as a name\nfails this test.",
+        "A greeting picked by the time of day or an unsorted table fails the first bullet.",
+        "A greeter with one word for all fails both items above.",
     ] {
         let quoted = item.trim_end_matches('.').replace('\n', " ");
         assert_item_reads(item, Answer::Yes, &quoted);
@@ -447,20 +449,29 @@ fn a_wrong_implementation_is_named_with_what_makes_it_fail() {
 }
 
 #[test]
-fn a_failure_that_may_be_the_wanted_behavior_is_unknown() {
-    assert_item_reads(
+fn a_sentence_that_may_name_a_wrong_implementation_is_unknown() {
+    for item in [
         "A command that cannot read the name fails with its reason.",
-        Answer::Unknown,
-        "A command that cannot read the name fails with its reason",
-    );
+        "A greeter that takes every reader cannot do this: with the host among them, the door stays shut.",
+        "A greeter that waves at the door is quick and is rejected.",
+        "A greeter that waves before the door opens passes without a word, and proves nothing.",
+        "A greeter copied from the door cannot do this, since the door is silent.",
+        "A greeter kept beside an unchanged door fails, because the two are compared.",
+        "A greeter with no table fails the second test.",
+        "Greeting each reader twice fails the first bullet.",
+        "Greeters copied from the door fail the first bullet.",
+        "The door fails this.",
+        "A unit that fails this is greeted again.",
+    ] {
+        assert_item_reads(item, Answer::Unknown, item.trim_end_matches('.'));
+    }
 }
 
 #[test]
 fn a_wanted_failure_or_one_with_no_cause_names_no_wrong_implementation() {
     for item in [
         "A greeting with no name fails with its reason.",
-        "A unit that fails this is greeted again.",
-        "The door fails this.",
+        "A greeting with no name fails with the item it lacks.",
         "A change that greets twice fails.",
         "The words `A change that greets twice fails this` are printed.",
     ] {
