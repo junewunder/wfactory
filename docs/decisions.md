@@ -110,7 +110,7 @@ An owner's session is not a job, so no running job does not mean its git has end
 
 ### A commit taken off the default branch is not landed again by a unit cut from it
 
-A tip the branch had and lost is not the unit's work, however it got into its history. The commit one work tree was cut from cannot say that alone: a later attempt keeps the old branch, and a session may fetch and rebase. So git's log of the tracking branch counts too, which wf's fetches start where a checkout keeps none. Git writes it before anything is rebased, so a crash loses nothing.
+A tip the branch had and lost is not the unit's work, unless the unit was started from it after that, to repair it. The commit one work tree was cut from cannot say this alone: a later attempt keeps the old branch, and a session may fetch and rebase. So git's log of the tracking branch counts too, which wf's fetches start where a checkout keeps none. Git writes it before anything is rebased, so a crash loses nothing.
 
 The cost: a session that rebases by hand across the rewind makes new commits of the drop, and those land. Telling them by author, date and subject would also throw away a drop picked back on purpose.
 

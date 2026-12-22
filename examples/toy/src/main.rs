@@ -614,6 +614,12 @@ fn shared_change_landed(
                     toy::LANDED_ON_THE_TIP
                 ))
             }
+            Rebase::TakenOff { onto, commits } => Err(Outcome::Needs {
+                question: format!(
+                    "Everything the work on {name} holds was taken off the branch, which is now at {onto}: {}. Should it be made again?",
+                    commits.join(", ")
+                ),
+            }),
             Rebase::Conflict { onto } => Err(Outcome::Needs {
                 question: format!(
                     "The work on {name} conflicts with {onto} after the shared change landed as {commit}. How should they be combined?"

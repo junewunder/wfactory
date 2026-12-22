@@ -93,6 +93,7 @@ fn first_claim_in_walk(
 pub(crate) enum Spliced {
     Onto { tip: String, claims_dropped: usize },
     Conflict,
+    TakenOff { commits: Vec<String> },
 }
 
 pub(crate) fn splice(
@@ -193,20 +194,20 @@ pub(crate) fn splice(
         .get(head)
         .cloned()
         .unwrap_or_else(|| onto.to_owned());
+    if !left_behind.is_empty() && tree_of(&tip)? == tree_of(onto)? {
+        return Ok(Spliced::TakenOff {
+            commits: left_behind,
+        });
+    }
     Ok(Spliced::Onto {
         tip,
         claims_dropped,
     })
 }
 
-fn left_behind(
-    git: &Git,
-    dir: &Path,
-    onto: &str,
-    dropped: &[&str],
-) -> Result<std::collections::BTreeSet<String>, Error> {
+fn left_behind(git: &Git, dir: &Path, onto: &str, dropped: &[&str]) -> Result<Vec<String>, Error> {
     if dropped.is_empty() {
-        return Ok(std::collections::BTreeSet::new());
+        return Ok(Vec::new());
     }
     let args = [&["rev-list"], dropped, &["--not", onto]].concat();
     Ok(git.run(dir, &args)?.lines().map(str::to_owned).collect())
@@ -1245,7 +1246,7 @@ mod tests {
                 tip,
                 claims_dropped,
             } => (tip, claims_dropped),
-            Spliced::Conflict => panic!("the splice conflicted"),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -1402,13 +1403,19 @@ mod tests {
         let last = commit(dir, &[("f", "worse")], &[&first], "dropped too");
         let claimed = format!("claim\n\n{CLAIM_TRAILER}: k");
         let claim = commit(dir, &[("f", "bad")], &[&first], &claimed);
-        let merged = commit(dir, &[("f", "worse")], &[&claim, &last], "merged");
-        let (tip, _) = spliced_without(dir, &start, &[last], &merged);
+        let sides = [claim.as_str(), &last];
+        let merged = commit(dir, &[("f", "worse"), ("g", "made")], &sides, "merged");
+        let dropped = [last.clone()];
+        let (tip, _) = spliced_without(dir, &start, &dropped, &merged);
         assert_eq!(
             GIT.run(dir, &["log", "-1", "--format=%P", &tip]).unwrap(),
             start
         );
         assert_eq!(file_at(dir, &tip, "f"), "start");
+        let adds_nothing = commit(dir, &[("f", "worse")], &sides, "kept");
+        let spliced = splice(&GIT, dir, Some("k"), &start, &dropped, &adds_nothing).unwrap();
+        let commits = vec![last, first];
+        assert_eq!(spliced, Spliced::TakenOff { commits });
     }
 
     #[test]

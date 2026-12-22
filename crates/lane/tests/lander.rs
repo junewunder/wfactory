@@ -26,6 +26,27 @@ fn a_candidate_handed_off_before_the_branch_was_rewound_lands_without_the_droppe
     rewind.assert_landed_without_it(&harness, &capture);
 }
 
+#[test]
+fn a_candidate_that_holds_only_what_was_taken_off_the_branch_is_refused_and_not_landed() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let onto = remote_head(&harness);
+    push_elsewhere(&harness.origin, GREETING, "hello, world");
+    let taken_off = remote_head(&harness);
+    let says = SessionPlan::says(lane::Submitted::Done, "already right");
+    let id = hand_off(&harness, says);
+    let rewind = ["update-ref", "refs/heads/main", &onto];
+    support::git(&harness.origin, &rewind);
+    let settled = land(&harness, Mode::Once);
+    assert_eq!(settled[0].outcome_name(), "refused", "{settled:?}");
+    let refusal: Refusal =
+        serde_json::from_value(candidate(&harness, id).refusal.unwrap()).unwrap();
+    assert!(refusal.describe().contains(&taken_off));
+    assert_eq!(remote_head(&harness), onto);
+    let commits = vec![taken_off];
+    assert_eq!(refusal, Refusal::TakenOff { onto, commits });
+}
+
 fn add(harness: &Harness, title: &str) -> UnitId {
     Tracker::new(&mut harness.store())
         .add(

@@ -6,8 +6,8 @@ use lane::{Check, Clock, Cx, Error, Outcome, Stop};
 use machines::unit::State;
 use serde_json::Value;
 use support::{
-    GREETING, Harness, SessionPlan, fix_and_gate_with, git, greeting_checks, push_elsewhere,
-    ref_of, remote_head,
+    DROPPED, GREETING, Harness, Rewind, SessionPlan, captured, exited, fix_and_gate_with,
+    fix_and_land, git, greeting_checks, push_elsewhere, ref_of, remote_file, remote_head,
 };
 use tracker::{NewUnit, Tracker, Unit, UnitId};
 
@@ -195,4 +195,80 @@ fn tidy_deletes_a_start_ref_once_its_unit_is_dropped() {
     let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
     assert_eq!(tidied.deleted_refs, std::slice::from_ref(&pinned));
     assert!(ref_of(&harness, &pinned).is_none());
+}
+
+fn repairs(harness: &Harness, plan: SessionPlan) {
+    harness.check_ends("suite", vec![exited(0)]);
+    let rewind = Rewind::of_a_bad_landing(harness);
+    git(&harness.root, &["fetch", "-q", "origin"]);
+    rewind.now();
+    add_from(harness, &rewind.dropped);
+    harness.plan(plan);
+    let (settled, capture) = captured(|| run_next(harness, fix_and_land));
+    let ended = &settled.ended;
+    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
+    assert!(capture.named("base.rewound").is_empty());
+}
+
+#[test]
+fn a_unit_started_from_a_landing_taken_off_the_branch_lands_it_with_its_own_work() {
+    let harness = Harness::new();
+    repairs(&harness, SessionPlan::done("hello, world"));
+    assert_eq!(remote_file(&harness, DROPPED), "a bad landing");
+    assert_eq!(remote_file(&harness, GREETING), "hello, world");
+}
+
+#[test]
+fn a_unit_started_from_a_landing_taken_off_the_branch_lands_its_repair_of_it() {
+    let harness = Harness::new();
+    let plan = SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes(DROPPED, "repaired")
+    };
+    repairs(&harness, plan);
+    assert_eq!(remote_file(&harness, DROPPED), "repaired");
+}
+
+#[test]
+fn a_unit_started_from_a_landing_taken_off_the_branch_later_lands_without_it() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let rewind = Rewind::of_a_bad_landing(&harness);
+    git(&harness.root, &["fetch", "-q", "origin"]);
+    add_from(&harness, &rewind.dropped);
+    harness.plan(SessionPlan {
+        git_first: vec![rewind.args()],
+        ..SessionPlan::done("hello, world")
+    });
+    let (settled, capture) = captured(|| run_next(&harness, fix_and_land));
+    let ended = &settled.ended;
+    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
+    rewind.assert_landed_without_it(&harness, &capture);
+}
+
+#[test]
+fn a_unit_started_from_an_older_commit_of_the_branch_leaves_a_later_drop_it_merged() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    add_from(&harness, &remote_head(&harness));
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let workspace = Cx::new(&mut setup, &claim).workspace().unwrap();
+    let rewind = Rewind::of_a_bad_landing(&harness);
+    git(&workspace.path, &["pull", "-q", "origin", "main"]);
+    harness.plan(SessionPlan {
+        git_first: vec![rewind.args()],
+        ..SessionPlan::done("hello, world")
+    });
+    let (settled, capture) = captured(|| {
+        lane::run(
+            &mut harness.setup(&mut harness.store(), &harness.worker),
+            fix_and_land,
+            &claim,
+        )
+    });
+    let ended = &settled.ended;
+    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
+    rewind.assert_landed_without_it(&harness, &capture);
 }

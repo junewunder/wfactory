@@ -29,6 +29,7 @@ impl Landed {
 #[serde(tag = "refusal", rename_all = "snake_case")]
 pub enum Refusal {
     Conflict { onto: String },
+    TakenOff { onto: String, commits: Vec<String> },
     Failed(Findings),
     NoVerdict { check: String, why: String },
     KeptMoving { rounds: u32 },
@@ -38,12 +39,19 @@ pub enum Refusal {
 
 impl Refusal {
     pub fn is_verdict_on_the_work(&self) -> bool {
-        matches!(self, Refusal::Conflict { .. } | Refusal::Failed(_))
+        matches!(
+            self,
+            Refusal::Conflict { .. } | Refusal::TakenOff { .. } | Refusal::Failed(_)
+        )
     }
 
     pub fn describe(&self) -> String {
         match self {
             Refusal::Conflict { onto } => format!("the work conflicts with {onto}"),
+            Refusal::TakenOff { onto, commits } => format!(
+                "everything this work holds was taken off the branch, which is now at {onto}: {}. Ask the owner before making it again",
+                commits.join(", ")
+            ),
             Refusal::Failed(findings) => format!(
                 "the landing check {} failed ({})",
                 findings.check, findings.why
@@ -66,6 +74,7 @@ impl Refusal {
     pub fn name(&self) -> &'static str {
         match self {
             Refusal::Conflict { .. } => "conflict",
+            Refusal::TakenOff { .. } => "taken_off",
             Refusal::Failed(_) => "failed",
             Refusal::NoVerdict { .. } => "no_verdict",
             Refusal::KeptMoving { .. } => "kept_moving",
@@ -87,6 +96,10 @@ struct RebaseInput<'a> {
 enum Rebased {
     Conflict {
         onto: String,
+    },
+    TakenOff {
+        onto: String,
+        commits: Vec<String>,
     },
     Onto {
         head: String,
@@ -171,6 +184,7 @@ fn event_of(stop: &Stop) -> Event {
 fn event_of_refusal(refusal: &Refusal) -> Event {
     match refusal {
         Refusal::Conflict { .. } => Event::Conflict,
+        Refusal::TakenOff { .. } => Event::TakenOff,
         Refusal::Failed(_) => Event::Failed,
         Refusal::BranchBroken { .. } => Event::FailsAtTheTipToo,
         Refusal::KeptMoving { .. } => Event::KeptMoving,
@@ -376,6 +390,10 @@ impl Cx<'_> {
             Rebased::Conflict { onto } => {
                 return Ok(Next::Ends(Event::Conflict, Err(Refusal::Conflict { onto })));
             }
+            Rebased::TakenOff { onto, commits } => {
+                let refusal = Refusal::TakenOff { onto, commits };
+                return Ok(Next::Ends(Event::TakenOff, Err(refusal)));
+            }
             Rebased::Onto {
                 head,
                 onto,
@@ -514,38 +532,28 @@ impl Cx<'_> {
         let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         let onto = git.run(path, &["rev-parse", &upstream])?;
         let dropped = self.dropped_under(path, from, &onto)?;
-        let head = match tracker::fence_of(self.store.sql()?, self.unit.id)? {
-            Some(fence) => {
-                let key = crate::fence::fence_key(&fence);
-                let spliced = crate::fence::splice(&git, path, Some(&key), &onto, &dropped, from)?;
-                let Spliced::Onto {
+        let fence = tracker::fence_of(self.store.sql()?, self.unit.id)?;
+        let key = fence.as_ref().map(crate::fence::fence_key);
+        let (head, claims_dropped) =
+            match self.put_onto(path, key.as_deref(), from, &onto, &dropped)? {
+                Spliced::Onto {
                     tip,
                     claims_dropped,
-                } = spliced
-                else {
-                    return Ok(Rebased::Conflict { onto });
-                };
-                if tip != from {
-                    git.run(path, &["reset", "-q", "--hard", &tip])?;
-                }
-                if claims_dropped > 0 {
-                    tracing::info!(
-                        name: "land.claim_dropped",
-                        unit = self.unit.id.0,
-                        attempt = self.attempt,
-                        claim = fence.claim,
-                        from,
-                        head = tip,
-                        "land.claim_dropped"
-                    );
-                }
-                tip
-            }
-            None => match self.put_onto(path, from, &onto, &dropped)? {
-                Some(head) => head,
-                None => return Ok(Rebased::Conflict { onto }),
-            },
-        };
+                } => (tip, claims_dropped),
+                Spliced::Conflict => return Ok(Rebased::Conflict { onto }),
+                Spliced::TakenOff { commits } => return Ok(Rebased::TakenOff { onto, commits }),
+            };
+        if claims_dropped > 0 {
+            tracing::info!(
+                name: "land.claim_dropped",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                claim = fence.map(|fence| fence.claim),
+                from,
+                head,
+                "land.claim_dropped"
+            );
+        }
         let tree_of = |commit: &str| git.run(path, &["rev-parse", &format!("{commit}^{{tree}}")]);
         let between = match since {
             None => None,
@@ -601,6 +609,9 @@ impl Cx<'_> {
         match ran.code {
             Some(0) => return Ok(Some(Pushed::Landed { already: true })),
             Some(1) if resuming && self.recalling() => return Ok(None),
+            Some(1) if resuming && !self.dropped_under(path, commit, onto)?.is_empty() => {
+                return Ok(Some(Pushed::Moved));
+            }
             Some(1) => {}
             _ => return Err(failed(path, &contains, &ran).into()),
         }

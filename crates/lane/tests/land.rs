@@ -95,6 +95,10 @@ fn rebased_by_its_session_onto_a_tip_dropped_later(harness: &Harness) -> (tracke
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     let workspace = Cx::new(&mut setup, &claim).workspace().unwrap();
+    support::git(
+        &workspace.path,
+        &["commit", "-q", "--allow-empty", "-m", "begun"],
+    );
     let rewind = Rewind::of_a_bad_landing(harness);
     support::git(&workspace.path, &["fetch", "-q", "origin"]);
     support::git(&workspace.path, &["rebase", "-q", "origin/main"]);
@@ -116,9 +120,106 @@ fn a_tip_only_the_session_fetched_is_known_as_dropped_when_the_unit_lands_withou
 fn a_tip_only_the_session_fetched_is_known_as_dropped_when_a_program_rebases_without_a_reflog() {
     let harness = Harness::new();
     let (claim, rewind) = rebased_by_its_session_onto_a_tip_dropped_later(&harness);
+    let path = lane::work_tree(&harness.state_dir, claim.unit.id, claim.attempt);
+    std::fs::write(path.join(GREETING), "our greeting").unwrap();
+    support::git(&path, &["commit", "-qam", "our work"]);
     let rebased = replay_rebase(&harness, &claim);
-    let (head, onto) = (rewind.onto.clone(), rewind.onto.clone());
+    let head = support::git(&path, &["rev-parse", "HEAD"]);
+    let onto = support::git(&path, &["rev-parse", "HEAD~2"]);
+    assert_eq!(onto, rewind.onto);
     assert_eq!(rebased, lane::Rebase::Onto { head, onto });
+}
+
+fn landed_then_lost_and_taken_off(harness: &Harness) -> (tracker::Claim, Refusal) {
+    harness.check_ends("suite", vec![exited(0)]);
+    let onto = remote_head(harness);
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let clock = PanicsOncePushed {
+        inner: harness.clock.clone(),
+        origin: harness.origin.clone(),
+        before: onto.clone(),
+        armed: AtomicBool::new(true),
+    };
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        let mut store = harness.store();
+        lane::run(
+            &mut harness.setup_on(&mut store, &harness.worker, &clock),
+            fix_and_land,
+            &claim,
+        )
+    }));
+    assert!(crashed.is_err());
+    let commits = vec![remote_head(harness)];
+    support::git(&harness.origin, &["update-ref", "refs/heads/main", &onto]);
+    (claim, Refusal::TakenOff { onto, commits })
+}
+
+fn refused_with(harness: &Harness, claim: &tracker::Claim, refusal: &Refusal) {
+    let Refusal::TakenOff { onto, .. } = refusal else {
+        panic!("{refusal:?}");
+    };
+    let (ended, capture) = captured(|| ends(harness, claim, fix_and_land));
+    let Ok(Outcome::HandedBack { why }) = &ended else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(*why, format!("{refusal:?}"));
+    assert_eq!(remote_head(harness), *onto);
+    let walked = capture.named("landing.moved");
+    assert_eq!(walked.last().unwrap()["event"], "taken_off");
+}
+
+#[test]
+fn a_landing_taken_off_the_branch_before_its_push_was_recorded_is_not_pushed_again() {
+    let harness = Harness::new();
+    let (claim, refusal) = landed_then_lost_and_taken_off(&harness);
+    refused_with(&harness, &claim, &refusal);
+}
+
+#[test]
+fn an_attempt_that_adds_nothing_to_work_taken_off_the_branch_is_refused_and_not_landed() {
+    let harness = Harness::new();
+    let (_, refusal) = landed_then_lost_and_taken_off(&harness);
+    harness.clock.advance(SignedDuration::from_mins(31));
+    let second = harness.claim_next("lane");
+    assert_eq!(second.attempt, 2);
+    harness.plan(SessionPlan::says(lane::Submitted::Done, "already right"));
+    refused_with(&harness, &second, &refusal);
+    let suites = starts_of(&harness, "suite").len();
+    assert_eq!(suites, 1, "only the first landing checked anything");
+}
+
+#[test]
+fn a_program_that_rebases_work_taken_off_the_branch_is_told_and_keeps_its_tree() {
+    let harness = Harness::new();
+    let (_, refusal) = landed_then_lost_and_taken_off(&harness);
+    harness.clock.advance(SignedDuration::from_mins(31));
+    let second = harness.claim_next("lane");
+    let rebased = replay_rebase(&harness, &second);
+    let Refusal::TakenOff { onto, commits } = refusal else {
+        panic!("{refusal:?}");
+    };
+    let path = lane::work_tree(&harness.state_dir, second.unit.id, second.attempt);
+    assert_eq!(support::git(&path, &["rev-parse", "HEAD"]), commits[0]);
+    assert_eq!(rebased, lane::Rebase::TakenOff { onto, commits });
+}
+
+#[test]
+fn a_replayed_rebase_does_not_take_a_newer_tip_merged_in_since_for_a_dropped_one() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let workspace = interrupt_rebase(&harness, &claim, "shared.txt");
+    let onto = remote_head(&harness);
+    push_elsewhere(&harness.origin, "later.txt", "later");
+    support::git(&workspace.path, &["fetch", "-q", "origin"]);
+    support::git(
+        &workspace.path,
+        &["merge", "-q", "--no-edit", "origin/main"],
+    );
+    let head = support::git(&workspace.path, &["rev-parse", "HEAD"]);
+    let (rebased, capture) = captured(|| replay_rebase(&harness, &claim));
+    assert_eq!(rebased, lane::Rebase::Onto { head, onto });
+    assert!(capture.named("base.rewound").is_empty());
 }
 
 #[test]

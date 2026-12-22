@@ -8,7 +8,8 @@ use crate::{Cx, Error};
 
 const TIPS_ITS_WORK_TREES_WERE_CUT_FROM: &str = "
 SELECT json_extract(result, '$.base') AS tip FROM effect
- WHERE unit = ?1 AND kind IN ('workspace', 'workspace_at_tip') AND tip IS NOT NULL";
+ WHERE unit = ?1 AND kind IN ('workspace', 'workspace_at_tip') AND tip IS NOT NULL
+ ORDER BY attempt, seq";
 
 impl Cx<'_> {
     pub(crate) fn dropped_under(
@@ -25,6 +26,7 @@ impl Cx<'_> {
             .prepare(TIPS_ITS_WORK_TREES_WERE_CUT_FROM)?
             .query_map([self.unit.id.0], |row| row.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
+        let asked_for = self.start_already_off_the_branch(dir, cut_from.first())?;
         tips.extend(cut_from);
         let mut present = vec!["rev-list", "--no-walk", "--ignore-missing", onto];
         present.extend(tips.iter().map(String::as_str));
@@ -35,9 +37,12 @@ impl Cx<'_> {
         if !matches!(ran.code, Some(0 | 1)) {
             return Err(failed(dir, &shared, &ran).into());
         }
+        let now = git.run(dir, &["rev-parse", &self.tracking()])?;
         let mut dropped = Vec::new();
         for tip in ran.stdout.lines() {
-            if !is_ancestor(&git, dir, tip, onto)? {
+            let on_the_branch =
+                is_ancestor(&git, dir, tip, onto)? || is_ancestor(&git, dir, tip, &now)?;
+            if !on_the_branch && asked_for != Some(tip) {
                 tracing::warn!(
                     name: "base.rewound",
                     unit = self.unit.id.0,
@@ -53,9 +58,26 @@ impl Cx<'_> {
         Ok(dropped)
     }
 
+    fn start_already_off_the_branch(
+        &self,
+        dir: &Path,
+        first_cut_from: Option<&String>,
+    ) -> Result<Option<&str>, Error> {
+        let (Some(start), Some(base)) = (self.unit.starts_from.as_deref(), first_cut_from) else {
+            return Ok(None);
+        };
+        let holds_it = ["merge-base", "--is-ancestor", start, base];
+        let still_on = self.git().ran(dir, &holds_it)?.code == Some(0);
+        Ok((!still_on).then_some(start))
+    }
+
+    fn tracking(&self) -> String {
+        format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch)
+    }
+
     fn tips_the_branch_had(&self, dir: &Path) -> Result<BTreeSet<String>, Error> {
         let git = self.git();
-        let tracking = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
+        let tracking = self.tracking();
         let logged = git.run(dir, &["log", "-g", "--format=%H", &tracking, "--"])?;
         let mut tips: BTreeSet<String> = logged.lines().map(str::to_owned).collect();
         let before_the_log = format!("{tracking}@{{{}}}", logged.lines().count());
@@ -69,18 +91,27 @@ impl Cx<'_> {
     pub(crate) fn put_onto(
         &self,
         dir: &Path,
+        key: Option<&str>,
         from: &str,
         onto: &str,
         dropped: &[String],
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<Spliced, Error> {
         let git = self.git();
-        if dropped.is_empty() {
-            return Ok(git.rebase(dir, onto)?);
+        if key.is_none() && dropped.is_empty() {
+            return Ok(match git.rebase(dir, onto)? {
+                Some(tip) => Spliced::Onto {
+                    tip,
+                    claims_dropped: 0,
+                },
+                None => Spliced::Conflict,
+            });
         }
-        let Spliced::Onto { tip, .. } = splice(&git, dir, None, onto, dropped, from)? else {
-            return Ok(None);
-        };
-        git.run(dir, &["reset", "-q", "--hard", &tip])?;
-        Ok(Some(tip))
+        let spliced = splice(&git, dir, key, onto, dropped, from)?;
+        if let Spliced::Onto { tip, .. } = &spliced
+            && tip != from
+        {
+            git.run(dir, &["reset", "-q", "--hard", tip])?;
+        }
+        Ok(spliced)
     }
 }

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::fence::Spliced;
 use crate::git::Git;
 use crate::land::Refusal;
 use crate::work::work_tree_of;
@@ -42,6 +43,7 @@ struct RebaseStart {
 pub enum Rebase {
     Onto { head: String, onto: String },
     Conflict { onto: String },
+    TakenOff { onto: String, commits: Vec<String> },
 }
 
 #[derive(Serialize)]
@@ -183,9 +185,10 @@ impl Cx<'_> {
             if head != start.from || !git.is_clean(path).map_err(Error::from)? {
                 return Err(Error::NotReadyToRebase { path: path.clone() }.into());
             }
-            Ok(match cx.put_onto(path, &head, &onto, &dropped)? {
-                Some(head) => Rebase::Onto { head, onto },
-                None => Rebase::Conflict { onto },
+            Ok(match cx.put_onto(path, None, &head, &onto, &dropped)? {
+                Spliced::Onto { tip, .. } => Rebase::Onto { head: tip, onto },
+                Spliced::Conflict => Rebase::Conflict { onto },
+                Spliced::TakenOff { commits } => Rebase::TakenOff { onto, commits },
             })
         })
     }
