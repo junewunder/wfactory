@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::{
     ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, InstallError, Installed, JobName,
     JobSpec, Lingering, Memory, Observed, Os, Promised, Service, StartError, Unreachable,
-    fence_refusal, systemd_unit_text,
+    fence_refusal, systemd_unit_env, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,7 @@ pub enum Call {
     Cores,
     MemoryHeld(JobName),
     InstallService(Service),
+    ServiceEnv(JobName),
     StartService { name: JobName, restart: bool },
     ManagerAnswers,
     Lingering,
@@ -32,12 +33,16 @@ pub enum Call {
 pub const NOT_SCRIPTED: &str = "the scripted OS was not told";
 
 pub type OnStart = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
+pub type RefusesStart = Arc<dyn Fn(&JobSpec) -> Option<StartError> + Send + Sync>;
+pub type OnDisk = Arc<dyn Fn() -> Result<Disk, String> + Send + Sync>;
 pub type OnStop = Arc<dyn Fn(&JobName) -> Option<Observed> + Send + Sync>;
 
 #[derive(Clone)]
 struct Hooks {
     on_start: Option<OnStart>,
     on_stop: Option<OnStop>,
+    refuses_start: Option<RefusesStart>,
+    on_disk: Option<OnDisk>,
 }
 
 impl Debug for Hooks {
@@ -45,6 +50,8 @@ impl Debug for Hooks {
         f.debug_struct("Hooks")
             .field("on_start", &self.on_start.is_some())
             .field("on_stop", &self.on_stop.is_some())
+            .field("refuses_start", &self.refuses_start.is_some())
+            .field("on_disk", &self.on_disk.is_some())
             .finish()
     }
 }
@@ -88,6 +95,8 @@ impl Default for Script {
             hooks: Hooks {
                 on_start: None,
                 on_stop: None,
+                refuses_start: None,
+                on_disk: None,
             },
         }
     }
@@ -118,6 +127,13 @@ impl Scripted {
         self.script().hooks.on_start = Some(Arc::new(behave));
     }
 
+    pub fn refuse_start(
+        &self,
+        refuses: impl Fn(&JobSpec) -> Option<StartError> + Send + Sync + 'static,
+    ) {
+        self.script().hooks.refuses_start = Some(Arc::new(refuses));
+    }
+
     pub fn on_stop(&self, behave: impl Fn(&JobName) -> Option<Observed> + Send + Sync + 'static) {
         self.script().hooks.on_stop = Some(Arc::new(behave));
     }
@@ -128,6 +144,10 @@ impl Scripted {
 
     pub fn set_disk(&self, disk: Result<Disk, String>) {
         self.script().disk = Some(disk);
+    }
+
+    pub fn on_disk(&self, reads: impl Fn() -> Result<Disk, String> + Send + Sync + 'static) {
+        self.script().hooks.on_disk = Some(Arc::new(reads));
     }
 
     pub fn set_cores(&self, cores: Cores) {
@@ -215,6 +235,14 @@ impl Os for Scripted {
         if let Some(error) = &script.start_error {
             return Err(error.clone());
         }
+        if let Some(error) = script
+            .hooks
+            .refuses_start
+            .as_ref()
+            .and_then(|refuses| refuses(spec))
+        {
+            return Err(error);
+        }
         if spec.sandbox.is_some()
             && let Some(why) = script
                 .sandboxes_refused
@@ -295,6 +323,10 @@ impl Os for Scripted {
     fn disk(&self, dir: &Path) -> Result<Disk, String> {
         let mut script = self.script();
         script.calls.push(Call::Disk(dir.to_owned()));
+        if let Some(reads) = script.hooks.on_disk.clone() {
+            drop(script);
+            return reads();
+        }
         script
             .disk
             .clone()
@@ -323,6 +355,17 @@ impl Os for Scripted {
                 Some(_) => Installed::Changed,
             },
         )
+    }
+
+    fn service_env(
+        &self,
+        name: &JobName,
+    ) -> Result<Option<BTreeMap<String, String>>, InstallError> {
+        let script = self.record(Call::ServiceEnv(name.clone()))?;
+        Ok(script
+            .installed
+            .get(name)
+            .map(|text| systemd_unit_env(text)))
     }
 
     fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {

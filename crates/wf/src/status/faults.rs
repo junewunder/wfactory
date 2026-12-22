@@ -29,6 +29,7 @@ pub(super) struct Evidence {
     pub(super) now: Timestamp,
     pub(super) github_since: Option<Timestamp>,
     pub(super) outage_since: Option<Timestamp>,
+    pub(super) sign_ins_refused: Vec<(lane::Plan, lane::SignInRefused)>,
     quiet_since: Option<Timestamp>,
     low_since: Option<Timestamp>,
     stranded_since: Option<Timestamp>,
@@ -97,6 +98,7 @@ impl Evidence {
             now,
             github_since: None,
             outage_since: None,
+            sign_ins_refused: Vec::new(),
             quiet_since,
             low_since,
             stranded_since,
@@ -213,6 +215,13 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     );
     faults.extend(github(evidence));
     faults.extend(github_outage(evidence));
+    faults.extend(
+        evidence
+            .sign_ins_refused
+            .iter()
+            .filter(|_| status.run.is_some())
+            .map(sign_in_refused),
+    );
     faults.extend(evidence.low_since.map(low_disk));
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
@@ -359,6 +368,20 @@ fn github_outage(evidence: &Evidence) -> Option<Fault> {
         since,
         reason: "GitHub keeps answering with server errors or cannot be reached.".into(),
     })
+}
+
+fn sign_in_refused((plan, refused): &(lane::Plan, lane::SignInRefused)) -> Fault {
+    Fault {
+        key: format!("sign_in:{}", plan.name()),
+        since: refused.since,
+        reason: format!(
+            "{} refuses the sign-in its sessions use ({}): {}. Its lanes try again at least every {} minutes.",
+            plan.name(),
+            refused.why,
+            plan.how_to_sign_in(),
+            lane::LONGEST_OUTAGE_WAIT.as_mins()
+        ),
+    }
 }
 
 fn low_disk(since: Timestamp) -> Fault {

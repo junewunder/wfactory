@@ -27,12 +27,12 @@ fn command(owner_jobs: &[String]) -> Command {
         .subcommand(
             Command::new("list")
                 .about("Rank commands, inline scripts, reads, and check and job requests called more than once")
-                .after_help("Most sessions first, then most units, then most calls. A session is one run of a lane's session or of a reviewer that logged a tool call. A call that repeats a shape within itself counts once, where report tools counts each time. A name is its kind and a hash of its title, so it stays the same from run to run.")
+                .after_help("Most sessions first, then most units, then most calls. A session is one run of a lane's session or of a reviewer. SESSIONS reads as sessions with the friction, of the sessions judged. A session is not judged when calls it ran are missing from the log, when it ran before the log had an event the count reads, or when an input was cut at the limit and nothing in the session matched. Each record and the whole list say how many were not judged and why. The list calls a session judged when every kind of friction could be judged in it. A call that repeats a shape within itself counts once, where report tools counts each time. A name is its kind and a hash of its title, so it stays the same from run to run.\n\nSessions the owner opened are a group of their own at the end: how many started, their calls and refusals by harness tool, and for each owner job the factory offers, the sessions that started it, of those that started, and the times it was started. One such session is one run of the tool server (wf mcp) outside a lane. It counts in the period when the last thing it asked for, or its start, is in it, and then counts whole. When it took a unit, the calls copied from its thread count under that unit in the list above. They include its harness tool calls, so never add the two totals.")
                 .arg(
                     Arg::new("since")
                         .long("since")
                         .value_parser(wf::parse_report_window)
-                        .help("Only tool calls logged this recently, such as 2h or 7d (each day is 24 hours)"),
+                        .help("Only sessions that ended, or for an owner's session last asked for something, this recently, such as 2h or 7d (each day is 24 hours)"),
                 ),
         )
         .subcommand(

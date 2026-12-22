@@ -293,6 +293,9 @@ case "$command" in
     printf '{"__typename":"StatusContext","context":"%s","state":"%s","targetUrl":"%s"}' \
         "$context" "$(value_of state "$@" | tr '[:lower:]' '[:upper:]')" "$(value_of target_url "$@")" > "$at/${context//\//-}"
     ;;
+"api repos/{owner}/{repo}/activity?ref=refs/heads/main&activity_type=force_push&"*)
+    if [ -f "$S/moved_back_from" ]; then cat "$S/moved_back_from"; fi
+    ;;
 "api repos/{owner}/{repo}/pulls/"*/comments*)
     if [ -f "$S/refuse-inline" ]; then cat "$S/refuse-inline" >&2; exit 1; fi
     if [ -f "$S/inline" ]; then cat "$S/inline"; fi

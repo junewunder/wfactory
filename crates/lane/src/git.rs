@@ -103,6 +103,8 @@ pub struct Git<'s> {
     pub(crate) trees_of: Option<TreesOf<'s>>,
 }
 
+pub const GIT_PROTOCOLS_ENV: &str = "GIT_ALLOW_PROTOCOL";
+
 pub const AUTHOR: [&str; 6] = [
     "-c",
     "user.name=wf",

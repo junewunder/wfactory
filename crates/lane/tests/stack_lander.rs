@@ -4,6 +4,7 @@ mod support;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lane::{Gated, Repo, STACK_LANDER_STATUS, StackLander, StackRound, ToGate, WordsFrom};
@@ -165,7 +166,7 @@ impl Stacks {
             .calls()
             .iter()
             .filter(|call| {
-                call.contains("/statuses/")
+                call.starts_with("api repos/{owner}/{repo}/statuses/")
                     && call.contains(&format!("context={STACK_LANDER_STATUS}"))
             })
             .count()
@@ -582,6 +583,221 @@ fn one_the_gate_gives_no_verdict_on_is_set_apart_and_the_rest_land() {
     }
 }
 
+const BUILT: u64 = 1 << 20;
+const REMOVED: &str = "stack_lander.removed_ignored_files";
+
+impl Stacks {
+    fn ignores_its_builds(&self) {
+        support::push_elsewhere(&self.harness.origin, ".gitignore", "target/\n");
+    }
+
+    fn target(&self) -> PathBuf {
+        let lander = self.harness.state_dir.join(lane::STACK_LANDER_DIR);
+        lander.join(lane::STACK_LANDER_TREE).join("target")
+    }
+
+    fn gate_that_builds(&self, asked: &ToGate<'_>) -> Gated {
+        let target = asked.tree.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let built = target.join(format!("build-{}", self.gates()));
+        std::fs::write(&built, vec![7; usize::try_from(BUILT).unwrap()]).unwrap();
+        std::fs::File::open(&built).unwrap().sync_all().unwrap();
+        self.gate(asked)
+    }
+}
+
+fn roomy(_: &Path) -> Result<os::Disk, String> {
+    Ok(os::Disk {
+        free: 500 << 30,
+        total: 1000 << 30,
+    })
+}
+
+fn full(dir: &Path) -> Result<os::Disk, String> {
+    Ok(os::Disk {
+        free: 1 << 30,
+        ..roomy(dir)?
+    })
+}
+
+fn bytes_in(dir: &Path) -> u64 {
+    os::DiskWalk::default().measure(dir).bytes
+}
+
+#[test]
+fn ten_gates_that_each_write_a_new_large_file_leave_the_tree_under_its_bound() {
+    let stacks = Stacks::new();
+    stacks.ignores_its_builds();
+    let bound = 3 * BUILT + BUILT / 2;
+    let mut lander = stacks
+        .lander()
+        .most_ignored_bytes(bound)
+        .reads_disk_with(roomy);
+    let ((), capture) = support::captured(|| {
+        for number in 1..=10 {
+            stacks.finishes(&format!("part-{number}.txt"));
+            lander
+                .round(&mut |asked: &ToGate<'_>| {
+                    assert!(bytes_in(&stacks.target()) <= bound);
+                    Ok::<_, lane::Error>(stacks.gate_that_builds(asked))
+                })
+                .unwrap();
+            stacks.assert_merged(number);
+            let left = bytes_in(&stacks.target());
+            assert!(left <= bound, "{left} bytes after gate {number}");
+        }
+    });
+    assert_eq!(stacks.gates(), 10);
+    let removals = capture.named(REMOVED);
+    assert_eq!(removals.len(), 2, "a build is kept while it fits");
+    for removal in removals {
+        let freed: u64 = removal["bytes_freed"].parse().unwrap();
+        assert!(freed >= 4 * BUILT, "{freed}");
+    }
+}
+
+#[test]
+fn a_new_lander_removes_what_an_earlier_one_left_past_the_bound() {
+    let stacks = Stacks::new();
+    stacks.ignores_its_builds();
+    stacks.finishes("one.txt");
+    let build = |asked: &ToGate<'_>| Ok::<_, lane::Error>(stacks.gate_that_builds(asked));
+    let lander = || stacks.lander().reads_disk_with(roomy);
+    lander().round(&mut { build }).unwrap();
+    assert!(stacks.target().exists());
+    let round = lander()
+        .most_ignored_bytes(BUILT / 2)
+        .round(&mut { build })
+        .unwrap();
+    assert!(round.did_nothing(), "{round:?}");
+    assert!(!stacks.target().exists());
+}
+
+#[test]
+fn a_disk_that_fills_during_a_gate_loses_the_builds_only_once_the_gate_ended() {
+    let stacks = Stacks::new();
+    stacks.ignores_its_builds();
+    stacks.finishes("one.txt");
+    let (full, gating) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let mut lander = stacks.lander().reads_disk_with({
+        let (full, gating) = (full.clone(), gating.clone());
+        move |dir| {
+            assert!(!gating.get(), "the lander looks at its tree during a gate");
+            if full.get() {
+                self::full(dir)
+            } else {
+                roomy(dir)
+            }
+        }
+    });
+    let ((), capture) = support::captured(|| {
+        lander
+            .round(&mut |asked: &ToGate<'_>| {
+                gating.set(true);
+                let gated = stacks.gate_that_builds(asked);
+                full.set(true);
+                assert!(bytes_in(&stacks.target()) >= BUILT);
+                gating.set(false);
+                Ok::<_, lane::Error>(gated)
+            })
+            .unwrap();
+    });
+    stacks.assert_merged(1);
+    assert!(!stacks.target().exists());
+    assert_eq!(capture.named(REMOVED).len(), 1);
+}
+
+#[test]
+fn a_full_disk_is_freed_before_the_first_git_command_that_could_fail_on_it() {
+    for full_at_the_start in [true, false] {
+        let stacks = Stacks::new();
+        stacks.ignores_its_builds();
+        stacks.finishes(BAD);
+        let filled = Rc::new(Cell::new(false));
+        let mut lander = stacks.lander().reads_disk_with({
+            let filled = filled.clone();
+            move |dir| if filled.get() { full(dir) } else { roomy(dir) }
+        });
+        let git_fails_from_now_on = || {
+            assert!(bytes_in(&stacks.target()) >= BUILT);
+            filled.set(true);
+            let nowhere = stacks.harness.dir.path().join("nowhere");
+            support::git(
+                &stacks.harness.root,
+                &["remote", "set-url", "origin", nowhere.to_str().unwrap()],
+            );
+        };
+        if full_at_the_start {
+            let stopped = lander.round(&mut |asked: &ToGate<'_>| {
+                stacks.gate_that_builds(asked);
+                Ok::<_, lane::Error>(Gated::Stopped {
+                    why: String::from("told to stop"),
+                })
+            });
+            assert!(stopped.unwrap().no_verdict.is_some());
+            git_fails_from_now_on();
+        }
+        let round = lander.round(&mut |asked: &ToGate<'_>| {
+            assert!(!full_at_the_start, "the fetch before this gate fails");
+            let gated = stacks.gate_that_builds(asked);
+            git_fails_from_now_on();
+            Ok::<_, lane::Error>(gated)
+        });
+        assert!(round.is_err(), "{round:?}");
+        assert!(!stacks.target().exists(), "{full_at_the_start}");
+    }
+}
+
+#[test]
+fn a_disk_that_fills_while_a_gate_waits_to_start_loses_the_builds_before_it_starts() {
+    let stacks = Stacks::new();
+    stacks.ignores_its_builds();
+    let filled = Rc::new(Cell::new(false));
+    let mut lander = stacks.lander().reads_disk_with({
+        let filled = filled.clone();
+        move |dir| if filled.get() { full(dir) } else { roomy(dir) }
+    });
+    for number in 1..=2 {
+        stacks.finishes(&format!("part-{number}.txt"));
+        lander
+            .round(&mut |asked: &ToGate<'_>| {
+                (asked.free_a_low_disk_before_the_start)();
+                if number == 2 {
+                    assert!(stacks.target().exists(), "a build is kept while it fits");
+                    filled.set(true);
+                    (asked.free_a_low_disk_before_the_start)();
+                    assert!(!stacks.target().exists());
+                }
+                Ok::<_, lane::Error>(stacks.gate_that_builds(asked))
+            })
+            .unwrap();
+        stacks.assert_merged(number);
+    }
+}
+
+#[test]
+fn a_round_whose_gate_was_lost_or_stopped_removes_nothing() {
+    for lost in [true, false] {
+        let stacks = Stacks::new();
+        stacks.ignores_its_builds();
+        stacks.finishes("one.txt");
+        let mut lander = stacks.lander().most_ignored_bytes(0).reads_disk_with(roomy);
+        let round = lander.round(&mut |asked: &ToGate<'_>| {
+            stacks.gate_that_builds(asked);
+            if lost {
+                return Err(lane::Error::StackLanderTaken {
+                    branch: String::from("main"),
+                });
+            }
+            Ok(Gated::Stopped {
+                why: String::from("told to stop"),
+            })
+        });
+        assert_eq!(round.is_err(), lost);
+        assert!(bytes_in(&stacks.target()) >= BUILT);
+    }
+}
+
 #[test]
 fn a_stack_holds_at_most_its_bound() {
     let stacks = Stacks::new();
@@ -684,4 +900,84 @@ fn a_review_by_an_account_the_factory_does_not_read_keeps_no_pull_request_from_l
         .unwrap();
         assert_eq!(!stacks.round().landed.is_empty(), lands, "{words_from:?}");
     }
+}
+
+#[test]
+fn a_pull_request_that_holds_a_dropped_commit_is_told_so_once_and_lands_when_let_through() {
+    let stacks = Stacks::new();
+    let dropped = stacks.pushes("main", "origin/main", "dropped.txt", "a bad landing");
+    let number = stacks.finishes("one.txt");
+    support::moves_the_branch_back(&stacks.harness.origin);
+    std::fs::write(stacks.gh.state.join("moved_back_from"), &dropped).unwrap();
+    let before = stacks.tip();
+    let mut lander = stacks.lander();
+    assert_eq!(stacks.round_of(&mut lander).sent_back, [number]);
+    assert!(stacks.round_of(&mut lander).did_nothing());
+    assert!(stacks.round().did_nothing());
+    assert_eq!((stacks.gates(), stacks.failures_posted()), (0, 1));
+    assert_eq!(stacks.tip(), before);
+    let comments = stacks.comments();
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0].contains(&dropped), "{}", comments[0]);
+    let (_, push) = comments[0].split_once("```sh\ngit ").unwrap();
+    let push = push.split(" &&").next().unwrap();
+    let args: Vec<&str> = push.split(' ').collect();
+    support::git(&stacks.writer, &args);
+    let head = support::git(&stacks.writer, &["rev-parse", "wf/one.txt"]);
+    stacks.gh.status(&head, STACK_LANDER_STATUS, "success");
+    stacks.round_of(&mut lander);
+    stacks.assert_merged(number);
+}
+
+#[test]
+fn a_dropped_tip_that_could_not_be_fetched_holds_the_round_and_is_asked_for_again() {
+    let stacks = Stacks::new();
+    let older = stacks.pushes("main", "origin/main", "older.txt", "a bad landing");
+    let number = stacks.finishes("one.txt");
+    let newer = stacks.pushes("main", "origin/main", "newer.txt", "another");
+    support::moves_the_branch_back(&stacks.harness.origin);
+    support::moves_the_branch_back(&stacks.harness.origin);
+    std::fs::write(stacks.gh.state.join("moved_back_from"), &newer).unwrap();
+    let before = stacks.tip();
+    let scratch = stacks.harness.dir.path();
+    let upload_pack = scratch.join("drops-the-second-connection.sh");
+    std::fs::write(
+        &upload_pack,
+        format!(
+            "cd {} || exit 1\nif mkdir first 2>/dev/null; then exec git-upload-pack \"$@\"; fi\nif mkdir second 2>/dev/null; then echo 'the connection dropped' >&2; exit 1; fi\nexec git-upload-pack \"$@\"\n",
+            scratch.display()
+        ),
+    )
+    .unwrap();
+    let root = &stacks.harness.root;
+    let runs = format!("sh {}", upload_pack.display());
+    support::git(root, &["config", "remote.origin.uploadpack", &runs]);
+    let mut lander = stacks.lander();
+    let failed = lander
+        .round(&mut |asked: &ToGate<'_>| Ok::<_, lane::Error>(stacks.gate(asked)))
+        .unwrap_err()
+        .to_string();
+    assert!(failed.contains("the connection dropped"), "{failed}");
+    assert!(failed.contains(&newer), "{failed}");
+    assert_eq!((stacks.gates(), stacks.comments().len()), (0, 0));
+    assert_eq!(stacks.round_of(&mut lander).sent_back, [number]);
+    assert_eq!((stacks.gates(), stacks.tip()), (0, before));
+    stacks.assert_left(number);
+    let comments = stacks.comments();
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0].contains(&older), "{}", comments[0]);
+}
+
+#[test]
+fn a_dropped_tip_the_remote_no_longer_has_keeps_no_pull_request_from_landing() {
+    let stacks = Stacks::new();
+    let gone = stacks.pushes("main", "origin/main", "gone.txt", "a bad landing");
+    let origin = &stacks.harness.origin;
+    support::moves_the_branch_back(origin);
+    support::git(origin, &["prune", "--expire=now"]);
+    support::git(&stacks.writer, &["fetch", "-q", "origin"]);
+    let number = stacks.finishes("one.txt");
+    std::fs::write(stacks.gh.state.join("moved_back_from"), &gone).unwrap();
+    assert_eq!(stacks.round().landed.len(), 1);
+    stacks.assert_merged(number);
 }

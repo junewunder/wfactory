@@ -200,7 +200,7 @@ impl Woke {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
     pub unit: UnitId,
     pub attempt: u32,
@@ -211,7 +211,7 @@ pub struct Waiting {
     pub things: Vec<Standing>,
     pub over: bool,
     pub gave_up: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread_from_another_build: bool,
 }
 
@@ -240,6 +240,40 @@ impl Waiting {
             })
             .then_some(left)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitingSince {
+    pub unit: UnitId,
+    pub attempt: u32,
+    pub since: Timestamp,
+}
+
+pub fn waiting_since(conn: &Connection) -> Result<Vec<WaitingSince>, Error> {
+    let rows: Vec<(i64, u32, i64)> = conn
+        .prepare(
+            "SELECT unit.id, unit.attempt, max(effect.started_at) AS since
+             FROM unit JOIN effect ON effect.unit = unit.id AND effect.attempt = unit.attempt
+             WHERE unit.state = ?1 AND effect.kind = ?2 AND effect.result IS NULL
+             GROUP BY unit.id ORDER BY since, unit.id",
+        )?
+        .query_map(params![State::Waiting.to_string(), WAIT_STEP], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    rows.into_iter()
+        .map(|(unit, attempt, started_at)| {
+            Ok(WaitingSince {
+                unit: UnitId(unit),
+                attempt,
+                since: Timestamp::from_millisecond(started_at).map_err(|_| Error::Corrupt {
+                    id: UnitId(unit),
+                    column: "effect.started_at",
+                    value: started_at.to_string(),
+                })?,
+            })
+        })
+        .collect()
 }
 
 pub fn wait_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<Option<Waiting>, Error> {

@@ -1,0 +1,40 @@
+{
+  "run": {
+    "id": 2,
+    "started_at": "2023-11-14T22:16:40Z",
+    "ended_at": null
+  },
+  "decisions": [
+    {
+      "at": "2023-11-14T22:16:50Z",
+      "invocation": "command-210",
+      "actor": "overseer-2",
+      "action": "resize",
+      "reason": "two lanes sit idle",
+      "run": 2,
+      "lanes_before": 2,
+      "lanes_after": 3,
+      "until_before": "none",
+      "until_after": "none"
+    },
+    {
+      "at": "2023-11-14T22:17:00Z",
+      "invocation": "command-220",
+      "actor": "overseer-1",
+      "action": "answer",
+      "reason": "nothing calls it\nany more",
+      "title": "Keep the old API?",
+      "question": 1
+    },
+    {
+      "at": "2023-11-14T22:17:10Z",
+      "invocation": "command-230",
+      "actor": "overseer-2",
+      "action": "drop",
+      "reason": "done by hand",
+      "title": "say hello",
+      "unit": 1,
+      "state": "queued"
+    }
+  ]
+}

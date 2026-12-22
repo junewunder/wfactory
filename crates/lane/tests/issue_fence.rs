@@ -744,7 +744,7 @@ const QUOTES_ITS_CLOSING_LINE: &str =
     "Make the greeting say hello, world.\n\n```text\nit has no line Closes o/r#12\n```";
 
 fn work_with_probes(harness: &Harness, fake: &FakeGh, programs: &Programs) -> Vec<Settled> {
-    let probes = lane::pull_request_probes(&fake.gh(), &harness.root, EVERY);
+    let probes = lane::pull_request_probes(&fake.gh(), &Repo::new(&harness.root), EVERY);
     let clock = harness.clock.clone();
     let run_probes = |store: &mut Store| support::ask_probes(store, &probes, &|| clock.now());
     let mut store = harness.store();
@@ -835,10 +835,11 @@ fn a_forks_pull_request_from_a_branch_of_the_units_name_is_never_taken_for_the_u
             let mut store = machine.store();
             let mut setup = harness.setup(&mut store, &harness.worker);
             setup.settings.gh = fake.gh();
-            setup.settings.probes = lane::pull_request_probes(&fake.gh(), &harness.root, EVERY)
-                .into_iter()
-                .map(|probe| probe.name)
-                .collect();
+            setup.settings.probes =
+                lane::pull_request_probes(&fake.gh(), &Repo::new(&harness.root), EVERY)
+                    .into_iter()
+                    .map(|probe| probe.name)
+                    .collect();
             lane::run(&mut setup, lands_by_pull_request, &claim)
         };
         assert!(
@@ -3955,7 +3956,7 @@ fn work_ready_issues(
     programs: &Programs,
     mode: Mode,
 ) -> Vec<Settled> {
-    let probes = lane::pull_request_probes(&fake.gh(), &harness.root, EVERY);
+    let probes = lane::pull_request_probes(&fake.gh(), &Repo::new(&harness.root), EVERY);
     let clock = harness.clock.clone();
     let run_probes = |store: &mut Store| support::ask_probes(store, &probes, &|| clock.now());
     let mut store = harness.store();
@@ -4284,4 +4285,32 @@ fn a_lane_waiting_out_held_issues_looks_again_once_a_queued_unit_is_prioritized(
     assert_eq!([looks_after_a_poll(), looks_after_a_poll()], [1, 1]);
     prioritized(&machine, 71, 5, harness.clock.now());
     assert_eq!([looks_after_a_poll(), looks_after_a_poll()], [2, 2]);
+}
+
+#[test]
+fn the_commands_that_leave_a_dropped_commit_out_keep_the_units_claim_on_its_issue() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let dropped = support::lands_what_will_be_dropped(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    let programs = Programs::new().with(ISSUE_KIND, lands_by_pull_request);
+    work_with_probes(&harness, &fake, &programs);
+    let id = Machine::first(&harness).unit_under(12).unwrap().id;
+    support::moves_the_branch_back(&harness.origin);
+    harness.clock.advance(EVERY);
+    work_with_probes(&harness, &fake, &programs);
+    let why = support::stuck_for(&harness, id, &dropped);
+    support::owner_runs_and_requeues(&harness, id, &why, support::KEEPS_ITS_OWN);
+    harness.plan(SessionPlan::says(lane::Submitted::Done, "already right"));
+    work_with_probes(&harness, &fake, &programs);
+    let unit = Machine::first(&harness).unit_under(12).unwrap();
+    assert_eq!((unit.id, unit.state), (id, State::Waiting));
+    let tip = remote_tip(&harness, &issue_branch(12)).unwrap();
+    assert!(!in_history(&harness, &dropped, &tip));
+    fake.run(&["pr", "merge", "1", "--squash"]);
+    harness.clock.advance(EVERY);
+    work_with_probes(&harness, &fake, &programs);
+    let unit = Machine::first(&harness).unit_under(12).unwrap();
+    assert_eq!(unit.state, State::Done);
+    assert!(!support::remote_holds(&harness, support::DROPPED));
 }

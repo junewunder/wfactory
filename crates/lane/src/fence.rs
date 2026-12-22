@@ -27,7 +27,9 @@ pub(crate) fn start_of(
         let Ok(tip) = git.run(dir, &["rev-parse", "--verify", "--quiet", &candidate]) else {
             continue;
         };
-        if is_ancestor(git, dir, &fence.claim, &tip)? {
+        if is_ancestor(git, dir, &fence.claim, &tip)?
+            || holds_at(git, dir, &fence_key(fence), &fence.claim, &tip)?
+        {
             return Ok(tip);
         }
     }
@@ -287,7 +289,24 @@ pub(crate) fn holds_at(
     claim: &str,
     tip: &str,
 ) -> Result<bool, Error> {
-    Ok(newest_claim(git, dir, key, tip)?.is_some_and(|seen| seen.commit == claim))
+    match newest_claim(git, dir, key, tip)? {
+        Some(seen) => same_claim(git, dir, &seen.commit, claim),
+        None => Ok(false),
+    }
+}
+
+fn same_claim(git: &Git, dir: &Path, seen: &str, claim: &str) -> Result<bool, Error> {
+    if seen == claim {
+        return Ok(true);
+    }
+    let format = format!("--format=%(trailers:key={CLAIM_BY_TRAILER},valueonly)");
+    let taken_by = |commit: &str| -> Result<Option<String>, Error> {
+        let ran = git.ran(dir, &["log", "-1", &format, commit])?;
+        let by = ran.stdout.trim().to_owned();
+        Ok((ran.code == Some(0) && !by.is_empty()).then_some(by))
+    };
+    let by = taken_by(seen)?;
+    Ok(by.is_some() && by == taken_by(claim)?)
 }
 
 pub(crate) fn fence_key(fence: &Fence) -> String {
@@ -716,7 +735,7 @@ impl Site<'_> {
         };
         let newest = newest_claim(&self.git, self.dir(), key, &tip)?;
         if let (Some(fence), Some(seen)) = (ours.fence, &newest)
-            && fence.claim == seen.commit
+            && same_claim(&self.git, self.dir(), &seen.commit, &fence.claim)?
         {
             return Ok(None);
         }

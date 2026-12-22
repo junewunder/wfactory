@@ -1,10 +1,12 @@
+mod close;
 mod list;
 mod new;
+mod plan;
 mod show;
 mod start;
 mod trial;
 
-use experiments::{Record, Records};
+use experiments::{Record, Records, State};
 use wf::anyhow::Result;
 use wf::clap::{self, ArgMatches, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Value, json};
@@ -17,6 +19,8 @@ enum Experiment {
     List(list::List),
     Show(show::Show),
     Start(start::Start),
+    Plan(plan::Plan),
+    Close(close::Close),
     #[command(subcommand)]
     Trial(trial::Trial),
 }
@@ -40,6 +44,8 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         Experiment::List(list) => list.run(hand),
         Experiment::Show(show) => show.run(hand),
         Experiment::Start(start) => start.run(hand),
+        Experiment::Plan(plan) => plan.run(hand),
+        Experiment::Close(close) => close.run(hand),
         Experiment::Trial(trial) => trial.run(hand),
     }
 }
@@ -49,12 +55,11 @@ fn records(hand: &Hand<'_>) -> Result<Records> {
 }
 
 fn line(record: &Record) -> String {
-    format!(
-        "{}  {}  goal {}",
-        record.title(),
-        record.status(),
-        record.goal
-    )
+    let status = match (record.status(), record.outcome) {
+        (State::Closed, Some(outcome)) => format!("{} as {outcome}", State::Closed),
+        (status, _) => status.to_string(),
+    };
+    format!("{}  {status}  goal {}", record.title(), record.goal)
 }
 
 fn as_json(record: &Record) -> Result<Value> {

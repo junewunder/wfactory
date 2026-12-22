@@ -1,4 +1,6 @@
-use super::markdown::{on_one_line, paragraphs, sections, with_code_masked, without_html_comments};
+use super::markdown::{
+    on_one_line, paragraphs, phrase_starts, sections, with_code_masked, without_html_comments,
+};
 use super::phrases::PHRASES;
 use super::places::place;
 use super::prerequisites::prerequisites;
@@ -74,13 +76,10 @@ fn one_change(record: &Assignment) -> Reading {
         .chain(paragraphs(&body).into_iter().map(|text| on_one_line(&text)))
         .filter(|text| {
             let lowercase = with_code_masked(text).to_ascii_lowercase();
-            PHRASES.tracking.iter().any(|phrase| {
-                lowercase.match_indices(phrase).any(|(at, _)| {
-                    let after = &lowercase[at + phrase.len()..];
-                    !lowercase[..at].ends_with(char::is_alphanumeric)
-                        && !after.starts_with(char::is_alphanumeric)
-                })
-            })
+            PHRASES
+                .tracking
+                .iter()
+                .any(|phrase| !phrase_starts(&lowercase, phrase).is_empty())
         })
         .map(|text| quoted(record, text));
     let evidence: Vec<Quote> = open.chain(tracking).collect();

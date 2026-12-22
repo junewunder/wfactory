@@ -182,6 +182,16 @@ pub struct Candidate {
     pub scope: Option<String>,
 }
 
+impl Candidate {
+    pub fn put_backs_with_one_more(&self) -> u32 {
+        self.put_backs.saturating_add(1)
+    }
+
+    pub fn sticks_at_one_more_put_back(&self, max_put_backs: u32) -> bool {
+        self.put_backs_with_one_more() >= max_put_backs
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HandOff {
     pub commit: String,
@@ -205,6 +215,7 @@ pub enum Cause {
     AnotherBuild,
     ProviderLimit,
     ProviderUnreachable,
+    ProviderSignIn,
     StopTime,
     Disk,
     Network,
@@ -219,12 +230,17 @@ pub enum Cause {
 }
 
 impl Cause {
+    pub fn brings_back() -> Cause {
+        Cause::Named(String::from("would bring back a dropped commit"))
+    }
+
     pub fn is_machine_wide(&self) -> bool {
         match self {
             Cause::StoreLock
             | Cause::GithubRateLimit
             | Cause::AnotherBuild
             | Cause::ProviderLimit
+            | Cause::ProviderSignIn
             | Cause::Disk
             | Cause::Network => true,
             Cause::ProviderUnreachable
@@ -248,6 +264,7 @@ impl Display for Cause {
             Cause::AnotherBuild => "another build",
             Cause::ProviderLimit => "provider limit",
             Cause::ProviderUnreachable => "provider unreachable",
+            Cause::ProviderSignIn => "provider sign-in",
             Cause::StopTime => "stop time",
             Cause::Disk => "disk",
             Cause::Network => "network",

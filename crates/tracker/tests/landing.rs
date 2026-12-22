@@ -7,7 +7,7 @@ use machines::unit::{Event, State};
 use serde_json::json;
 use store::Store;
 use tracker::{
-    CandidateId, Claim, Error, HandOff, LanderTakes, QueueHeld, Tracker, Unit, UnitId, Wait,
+    CandidateId, Cause, Claim, Error, HandOff, LanderTakes, QueueHeld, Tracker, Unit, UnitId, Wait,
 };
 use uuid::Uuid;
 
@@ -434,6 +434,28 @@ fn the_previous_candidate_is_the_newest_one_from_a_lower_attempt() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn what_a_unit_was_stuck_for_is_found_since_its_attempt_through_later_stops() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = tracker.add("a", "", "unit", at(0)).unwrap();
+    for (second, cause) in [(1, Cause::brings_back()), (3, Cause::NeedsOwner)] {
+        let claim = claim(&mut tracker, second);
+        tracker
+            .escalate_with_cause(id, claim.attempt, "", cause, at(second))
+            .unwrap();
+        tracker.requeue(id, "", at(second + 1)).unwrap();
+    }
+    let stuck_since = |attempt, cause: &Cause| {
+        tracker::was_stuck_for_since(store.sql().unwrap(), id, attempt, cause).unwrap()
+    };
+    assert!(stuck_since(1, &Cause::brings_back()));
+    assert!(!stuck_since(2, &Cause::brings_back()));
+    assert!(stuck_since(2, &Cause::NeedsOwner));
+    assert!(!stuck_since(1, &Cause::StopTime));
 }
 
 #[test]

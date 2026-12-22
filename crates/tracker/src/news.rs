@@ -14,7 +14,9 @@ use crate::as_of::as_of;
 use crate::blocked::{Blocker, WaitGraph};
 use crate::flaky_tests::told_flaky;
 use crate::incidents::{Incident, IncidentUnit, incidents};
-use crate::lane_waits::pauses_started;
+use crate::lane_waits::{
+    LaneWait, PROGRAM_MISSING_ENDED, paused_for_the_missing_program, pauses_started,
+};
 use crate::questions::load_question;
 use crate::requeues::{RequeueEnds, Requeued, StuckAgain, requeue_ends};
 use crate::runs::{LANE_HOLDER_PREFIX, RunId};
@@ -24,6 +26,7 @@ use crate::{Cause, Error, On, QuestionId, QuestionRef, Stands, UnitId};
 pub const LONG_WAIT: SignedDuration = SignedDuration::from_mins(30);
 pub const SETTLED_AFTER: SignedDuration = SignedDuration::from_secs(5);
 pub const LANDER_SEAT: u32 = 0;
+pub const SIGN_IN_REFUSED: &str = "the provider refuses the sign-in";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +46,7 @@ pub enum NewsKind {
     UsageLimit,
     LongWait,
     UsagePause,
+    SignInRefused,
     RequeueWorked,
     FlakyTest,
 }
@@ -55,7 +59,7 @@ pub enum Tier {
 }
 
 impl NewsKind {
-    pub const ALL: [NewsKind; 17] = [
+    pub const ALL: [NewsKind; 18] = [
         NewsKind::QuestionAsked,
         NewsKind::UnitStuck,
         NewsKind::StuckAgain,
@@ -71,6 +75,7 @@ impl NewsKind {
         NewsKind::UsageLimit,
         NewsKind::LongWait,
         NewsKind::UsagePause,
+        NewsKind::SignInRefused,
         NewsKind::RequeueWorked,
         NewsKind::FlakyTest,
     ];
@@ -92,6 +97,7 @@ impl NewsKind {
             | NewsKind::UsageLimit
             | NewsKind::LongWait
             | NewsKind::UsagePause
+            | NewsKind::SignInRefused
             | NewsKind::RequeueWorked
             | NewsKind::FlakyTest => Tier::Summary,
         }
@@ -114,6 +120,7 @@ impl NewsKind {
             NewsKind::UsageLimit => "usage_limit",
             NewsKind::LongWait => "long_wait",
             NewsKind::UsagePause => "usage_pause",
+            NewsKind::SignInRefused => "sign_in_refused",
             NewsKind::RequeueWorked => "requeue_worked",
             NewsKind::FlakyTest => "flaky_test",
         }
@@ -551,6 +558,58 @@ fn usage_limited(conn: &Connection, usage_limit_ended: &str) -> Result<Vec<i64>,
         .collect::<Result<_, _>>()?)
 }
 
+struct HandedBackUnserved {
+    transition: i64,
+    missing: String,
+}
+
+fn handed_back_for_a_missing_program(conn: &Connection) -> Result<Vec<HandedBackUnserved>, Error> {
+    Ok(conn
+        .prepare(&format!(
+            "SELECT transition.id, attempt_not_counted.why
+             FROM transition JOIN attempt_not_counted
+               ON attempt_not_counted.unit = transition.subject
+              AND attempt_not_counted.attempt = {ATTEMPT_OF_TRANSITION}
+             WHERE transition.machine = ?1 AND transition.event = 'release'
+               AND substr(attempt_not_counted.why, 1, length(?2)) = ?2
+             ORDER BY transition.id"
+        ))?
+        .query_map(params![State::NAME, PROGRAM_MISSING_ENDED], |row| {
+            Ok(HandedBackUnserved {
+                transition: row.get(0)?,
+                missing: row.get(1)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
+fn refused_for_the_sign_in(conn: &Connection) -> Result<Vec<i64>, Error> {
+    Ok(conn
+        .prepare(
+            "SELECT id FROM transition WHERE machine = ?1 AND event = ?2
+               AND json_extract(detail, '$.cause') = 'provider_sign_in'",
+        )?
+        .query_map(params![State::NAME, Event::Release.to_string()], |row| {
+            row.get(0)
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
+fn told_elsewhere(
+    conn: &Connection,
+    unserved: &[HandedBackUnserved],
+    transition: i64,
+    cursor: Cursor,
+) -> Result<bool, Error> {
+    let Some(this) = unserved.iter().find(|back| back.transition == transition) else {
+        return Ok(false);
+    };
+    Ok(unserved
+        .iter()
+        .any(|back| back.transition < transition && back.missing == this.missing)
+        || paused_for_the_missing_program(conn, &this.missing, cursor.at)?)
+}
+
 struct RedBase {
     at: Timestamp,
     unit: UnitId,
@@ -824,6 +883,8 @@ fn read(
         previous = landing.id;
     }
     let limited = usage_limited(conn, usage_limit_ended)?;
+    let unserved = handed_back_for_a_missing_program(conn)?;
+    let not_signed_in = refused_for_the_sign_in(conn)?;
     let moved: Vec<Moved> = conn
         .prepare(
             "SELECT transition.id, transition.subject, unit.title, transition.at, transition.event, transition.note
@@ -875,7 +936,11 @@ fn read(
             }
         } else if event(Event::Refuse) {
             kinds.push(NewsKind::Refused);
-        } else if event(Event::Release) && !usage {
+        } else if event(Event::Release)
+            && !usage
+            && !not_signed_in.contains(&moved.id)
+            && !told_elsewhere(conn, &unserved, moved.id, cursor)?
+        {
             kinds.push(NewsKind::HandedBack);
         } else if event(Event::Finish) && !landed.iter().any(|landing| landing.id == moved.id) {
             kinds.push(NewsKind::Finished);
@@ -923,7 +988,7 @@ fn read(
         item.lane = Some(lane);
         items.push(item);
     }
-    items.extend(usage_pauses(conn, after, cursor)?);
+    items.extend(usage_pauses(conn, &unserved, after, cursor)?);
     items.extend(flaky_tests(conn, after, cursor)?);
     let ended: Vec<(i64, i64)> = conn
         .prepare("SELECT id, ended_at FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
@@ -1055,33 +1120,82 @@ fn incident_in_words(cause: &Cause, joined: usize, held_before: u32) -> String {
     format!("{units} stuck for one machine-wide cause, {cause}{since}")
 }
 
-fn usage_pauses(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<NewsItem>, Error> {
+fn usage_pauses(
+    conn: &Connection,
+    unserved: &[HandedBackUnserved],
+    after: Cursor,
+    cursor: Cursor,
+) -> Result<Vec<NewsItem>, Error> {
     let mut pauses: Vec<(Timestamp, Timestamp, String, Vec<String>)> = Vec::new();
+    let mut refused = BTreeSet::new();
+    let mut items = Vec::new();
     for pause in pauses_started(conn, after.at, cursor.at)? {
+        if let Some(refusal) = sign_in_refusal(&pause.why) {
+            if refused.insert(refusal.to_owned()) && !paused_before(conn, &pause, refusal)? {
+                items.push(NewsItem::new(
+                    NewsKind::SignInRefused,
+                    pause.started_at,
+                    pause.why,
+                ));
+            }
+            continue;
+        }
         let Some(until) = pause.until else {
             continue;
         };
+        let missing = pause.missing_program();
+        let told_before = match missing {
+            Some(missing) => {
+                paused_for_the_missing_program(conn, missing, after.at)?
+                    || unserved
+                        .iter()
+                        .any(|back| back.transition <= after.transition && back.missing == missing)
+            }
+            None => false,
+        };
+        if told_before {
+            continue;
+        }
+        let retried = missing.is_some();
         match pauses
             .iter_mut()
-            .find(|(_, same_until, why, _)| *same_until == until && *why == pause.why)
+            .find(|(_, same_until, why, _)| (retried || *same_until == until) && *why == pause.why)
         {
-            Some((_, _, _, lanes)) => lanes.push(pause.holder),
+            Some((_, last_until, _, lanes)) => {
+                *last_until = until.max(*last_until);
+                if !lanes.contains(&pause.holder) {
+                    lanes.push(pause.holder);
+                }
+            }
             None => pauses.push((pause.started_at, until, pause.why, vec![pause.holder])),
         }
     }
-    Ok(pauses
-        .into_iter()
-        .map(|(at, until, why, lanes)| {
-            let mut item = NewsItem::new(
-                NewsKind::UsagePause,
-                at,
-                paused_in_words(&lanes, until, &why),
-            );
-            item.lanes = Some(lanes);
-            item.until = Some(until);
-            item
-        })
-        .collect())
+    items.extend(pauses.into_iter().map(|(at, until, why, lanes)| {
+        let mut item = NewsItem::new(
+            NewsKind::UsagePause,
+            at,
+            paused_in_words(&lanes, until, &why),
+        );
+        item.lanes = Some(lanes);
+        item.until = Some(until);
+        item
+    }));
+    Ok(items)
+}
+
+fn sign_in_refusal(why: &str) -> Option<&str> {
+    let (_, said) = why.split_once(": ")?;
+    said.starts_with(SIGN_IN_REFUSED)
+        .then(|| why.split_once(" (").map_or(why, |(refusal, _)| refusal))
+}
+
+fn paused_before(conn: &Connection, pause: &LaneWait, refusal: &str) -> Result<bool, Error> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM lane_wait
+         WHERE waits_on = 'usage' AND (started_at, id) < (?1, ?2) AND substr(why, 1, length(?3)) = ?3)",
+        params![pause.started_at.as_millisecond(), pause.id.0, refusal],
+        |row| row.get(0),
+    )?)
 }
 
 fn flaky_tests(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<NewsItem>, Error> {

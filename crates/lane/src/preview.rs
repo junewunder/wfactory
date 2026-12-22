@@ -9,9 +9,12 @@ use os::{
 };
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
-use tracker::{Claim, Tracker, Unit, UnitId};
+use tracker::{Candidate, Claim, LanderTakes, Taken, Tracker, Unit, UnitId};
 
-use crate::{Cx, Error, Programs, Setup, Stop, held_by_a_session};
+use crate::lander::unserved_in_landing;
+use crate::review::REVIEW_STEP;
+use crate::session::SESSION_STEP;
+use crate::{Cx, Desk, Entry, Error, Lander, LanderOf, Programs, Setup, Stop, held_by_a_session};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Reached {
@@ -60,6 +63,10 @@ pub enum Fate {
         step: u32,
         why: String,
     },
+    Diverges {
+        step: u32,
+        why: String,
+    },
     CannotTell {
         step: u32,
         step_kind: String,
@@ -70,13 +77,32 @@ pub enum Fate {
 }
 
 impl Fate {
+    pub(crate) fn is_settled(&self) -> bool {
+        !matches!(self, Fate::CarriesOn { step: None, .. })
+    }
+
     pub fn hands_back(&self) -> bool {
         matches!(self, Fate::HandedBack { .. })
     }
 
-    pub fn holds_up_a_move(&self) -> bool {
-        matches!(self, Fate::HandedBack { .. } | Fate::CannotTell { .. })
+    pub fn diverges(&self) -> bool {
+        matches!(self, Fate::Diverges { .. })
     }
+
+    pub fn holds_up_a_move(&self) -> bool {
+        matches!(
+            self,
+            Fate::HandedBack { .. } | Fate::Diverges { .. } | Fate::CannotTell { .. }
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PutBack {
+    Uncounted,
+    Counted,
+    GetsStuck,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -89,8 +115,22 @@ pub struct Preview {
     pub attempt: u32,
     pub holder: Option<String>,
     pub session_since: Option<Timestamp>,
+    pub session_begun: bool,
+    pub waits_on_owner: bool,
+    pub put_back: Option<PutBack>,
     #[serde(flatten)]
     pub fate: Fate,
+}
+
+impl Preview {
+    pub fn holds_up_a_move(&self) -> bool {
+        self.fate.holds_up_a_move()
+            && match self.state {
+                State::Landing => self.session_begun || self.put_back == Some(PutBack::GetsStuck),
+                State::Recalling => false,
+                _ => true,
+            }
+    }
 }
 
 fn state_as_text<S: serde::Serializer>(state: &State, to: S) -> Result<S::Ok, S::Error> {
@@ -98,18 +138,28 @@ fn state_as_text<S: serde::Serializer>(state: &State, to: S) -> Result<S::Ok, S:
 }
 
 pub const PREVIEW_PANICKED: &str = "its program panicked while it replayed";
+pub const LANDING_PREVIEW_PANICKED: &str = "its lander panicked while it replayed";
 
-pub fn preview(setup: &mut Setup<'_>, programs: &Programs) -> Result<Vec<Preview>, Error> {
+pub fn preview(
+    setup: &mut Setup<'_>,
+    programs: &Programs,
+    lander: Lander,
+) -> Result<Vec<Preview>, Error> {
     let mut in_flight = Vec::new();
     for state in [State::Claimed, State::Waiting] {
         in_flight.extend(Tracker::new(setup.store).list(Some(state))?);
     }
     in_flight.retain(|unit| !unit.holder.as_deref().is_some_and(held_by_a_session));
-    in_flight.sort_by_key(|unit| unit.id);
-    in_flight
-        .into_iter()
-        .map(|unit| preview_one(setup, programs, unit))
-        .collect()
+    let landings = Tracker::new(setup.store).landing(&LanderTakes::Every)?;
+    let mut previews = Vec::new();
+    for unit in in_flight {
+        previews.push(preview_one(setup, programs, unit)?);
+    }
+    for taken in landings {
+        previews.push(preview_landing(setup, lander, taken)?);
+    }
+    previews.sort_by_key(|preview| preview.unit);
+    Ok(previews)
 }
 
 fn preview_one(setup: &mut Setup<'_>, programs: &Programs, unit: Unit) -> Result<Preview, Error> {
@@ -134,10 +184,117 @@ fn preview_one(setup: &mut Setup<'_>, programs: &Programs, unit: Unit) -> Result
         Some(program) => {
             let mut cx = Cx::previewing(setup, &claim);
             let ended = catch_unwind(AssertUnwindSafe(|| program(&mut cx, &claim.unit)));
-            fate_of(&mut cx, ended)
+            let stopped = ended.as_ref().ok().and_then(|ended| ended.as_ref().err());
+            fate_reached(&cx, stopped).unwrap_or_else(|| match &ended {
+                Err(_) => Fate::Stops {
+                    why: String::from(PREVIEW_PANICKED),
+                },
+                Ok(_) => fate_of_end(stopped),
+            })
         }
     };
+    previewed(setup, claim, 0, None, fate)
+}
+
+fn preview_landing(setup: &mut Setup<'_>, lander: Lander, taken: Taken) -> Result<Preview, Error> {
+    let span = tracing::info_span!(
+        "preview",
+        unit = taken.unit.id.0,
+        attempt = taken.candidate.attempt,
+        candidate = taken.candidate.id.0
+    );
+    let _entered = span.enter();
+    let claim = Claim {
+        unit: taken.unit.clone(),
+        attempt: taken.candidate.attempt,
+    };
+    let candidate = taken.candidate.clone();
+    let steps_from = taken.candidate.steps_from.unwrap_or_default();
+    let entry = Entry::of(taken, setup.scopes.as_ref()).and_then(|entry| {
+        let of = LanderOf::chosen(setup.scopes.as_ref(), entry.scope.as_deref())?;
+        Ok((entry, of))
+    });
+    let fate = match entry {
+        Err(error) => Fate::Stops {
+            why: error.to_string(),
+        },
+        Ok((entry, of)) => {
+            let mut desk = Desk::previewing(setup, &of);
+            let ended = catch_unwind(AssertUnwindSafe(|| {
+                lander(&mut desk, std::slice::from_ref(&entry))
+            }));
+            match (desk.into_fate(), ended) {
+                (Some(fate), Ok(_)) => fate,
+                (Some(fate), Err(_)) if fate.is_settled() => fate,
+                (_, Err(_)) => Fate::Stops {
+                    why: String::from(LANDING_PREVIEW_PANICKED),
+                },
+                (None, Ok(_)) => fate_of_end(None),
+            }
+        }
+    };
+    let put_back = put_back_of(setup, &claim, &candidate, &fate)?;
+    previewed(setup, claim, steps_from, put_back, fate)
+}
+
+fn put_back_of(
+    setup: &Setup<'_>,
+    claim: &Claim,
+    candidate: &Candidate,
+    fate: &Fate,
+) -> Result<Option<PutBack>, Error> {
+    if claim.unit.state != State::Landing {
+        return Ok(None);
+    }
+    let diverges = match fate {
+        Fate::HandedBack { .. } => false,
+        Fate::Diverges { .. } => true,
+        Fate::CannotTell { step, .. } => this_build_began_a_step_from(setup, claim, *step)?,
+        Fate::CarriesOn { .. } | Fate::KeepsItsSession { .. } | Fate::Stops { .. } => {
+            return Ok(None);
+        }
+    };
+    let unserved = unserved_in_landing(
+        setup.store.sql()?,
+        claim.unit.id,
+        claim.attempt,
+        candidate.id,
+    );
+    Ok(Some(if !diverges || unserved.is_some() {
+        PutBack::Uncounted
+    } else if candidate.sticks_at_one_more_put_back(setup.settings.max_put_backs) {
+        PutBack::GetsStuck
+    } else {
+        PutBack::Counted
+    }))
+}
+
+fn this_build_began_a_step_from(
+    setup: &Setup<'_>,
+    claim: &Claim,
+    step: u32,
+) -> Result<bool, Error> {
+    let build = setup.settings.build.build()?;
+    Ok(setup.store.sql()?.query_row(
+        "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq >= ?3 AND build = ?4)",
+        params![claim.unit.id.0, claim.attempt, step, build.hex()],
+        |row| row.get(0),
+    )?)
+}
+
+fn previewed(
+    setup: &mut Setup<'_>,
+    claim: Claim,
+    steps_from: u32,
+    put_back: Option<PutBack>,
+    fate: Fate,
+) -> Result<Preview, Error> {
     let session_since = session_since(setup, &claim)?;
+    let session_begun = session_begun(setup, &claim, steps_from)?;
+    let now = setup.clock.now();
+    let waits_on_owner = Tracker::new(setup.store)
+        .wait_of(claim.unit.id, now)?
+        .is_some_and(|waiting| waiting.only_the_owner_moves().is_some());
     tracing::info!(
         name: "preview.unit",
         unit = claim.unit.id.0,
@@ -153,44 +310,51 @@ fn preview_one(setup: &mut Setup<'_>, programs: &Programs, unit: Unit) -> Result
         attempt: claim.attempt,
         holder: claim.unit.holder,
         session_since,
+        session_begun,
+        waits_on_owner,
+        put_back,
         fate,
     })
 }
 
-fn fate_of(cx: &mut Cx<'_>, ended: std::thread::Result<Result<crate::Outcome, Stop>>) -> Fate {
-    if let Some(back) = cx.handed_back.take() {
-        return Fate::HandedBack {
+pub(crate) fn fate_reached(cx: &Cx<'_>, stopped: Option<&Stop>) -> Option<Fate> {
+    if let Some(back) = &cx.handed_back {
+        return Some(Fate::HandedBack {
             step: back.seq(),
             why: back.stop().to_string(),
-        };
+        });
+    }
+    if let Some(stop @ Stop::Diverged { seq, .. }) = stopped {
+        return Some(Fate::Diverges {
+            step: *seq,
+            why: stop.to_string(),
+        });
     }
     if let Some(step) = cx.kept_begun_input {
-        return Fate::KeepsItsSession { step };
+        return Some(Fate::KeepsItsSession { step });
     }
-    if let Some(reached) = cx.previewed.take() {
-        return reached.fate();
-    }
-    match ended {
-        Err(_) => Fate::Stops {
-            why: String::from(PREVIEW_PANICKED),
-        },
-        Ok(Ok(_)) => Fate::CarriesOn {
+    cx.previewed.clone().map(Reached::fate)
+}
+
+pub(crate) fn fate_of_end(stopped: Option<&Stop>) -> Fate {
+    match stopped {
+        None => Fate::CarriesOn {
             step: None,
             step_kind: None,
             begun: false,
         },
-        Ok(Err(Stop::Previewed {
+        Some(Stop::Previewed {
             seq,
             kind,
             journaled,
-        })) => Reached {
-            seq,
-            kind,
+        }) => Reached {
+            seq: *seq,
+            kind: kind.clone(),
             begun: false,
-            journaled,
+            journaled: *journaled,
         }
         .fate(),
-        Ok(Err(stop)) => Fate::Stops {
+        Some(stop) => Fate::Stops {
             why: stop.to_string(),
         },
     }
@@ -215,6 +379,14 @@ fn session_since(setup: &Setup<'_>, claim: &Claim) -> Result<Option<Timestamp>, 
             })
         })
         .transpose()
+}
+
+fn session_begun(setup: &Setup<'_>, claim: &Claim, steps_from: u32) -> Result<bool, Error> {
+    Ok(setup.store.sql()?.query_row(
+        "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2 AND seq >= ?3 AND kind IN (?4, ?5))",
+        params![claim.unit.id.0, claim.attempt, steps_from, SESSION_STEP, REVIEW_STEP],
+        |row| row.get(0),
+    )?)
 }
 
 impl Cx<'_> {

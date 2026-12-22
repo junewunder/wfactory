@@ -2032,10 +2032,43 @@ fn a_factory_on_one_plan_shows_no_providers_and_a_lane_that_holds_a_unit_is_not_
     let text = show(&mut store);
     assert!(
         text.contains(&format!(
-            "waits:\n  lane-2 claims nothing until {until}: claude: 5% is left\n  lane-1 holds Repair parser ({unit}) and starts no session on it until {until}: claude: 5% is left\n"
+            "waits:\n  2 lanes wait until {until}: claude: 5% is left\n    lane-1 holds Repair parser ({unit}) and starts no session on it\n    lane-2 takes no new claim\n"
         )),
         "{text}"
     );
+}
+
+#[test]
+fn lanes_that_wait_for_one_missing_program_name_it_once_whether_or_not_they_hold_a_unit() {
+    let db = Db::new();
+    let mut store = db.store();
+    let why = format!(
+        "{}: agent, missing since 2026-01-01T00:00:00Z",
+        tracker::PROGRAM_MISSING_ENDED
+    );
+    for (title, lane) in [("Repair parser", "lane-1"), ("Repair printer", "lane-2")] {
+        add(&mut store, title, &[], 1);
+        Tracker::new(&mut store)
+            .claim(lane, SignedDuration::from_mins(10), at(2))
+            .unwrap()
+            .unwrap();
+        LaneWaits::new(&mut store)
+            .paused_for_usage(lane, at(600), &why, || at(9))
+            .unwrap();
+    }
+    LaneWaits::new(&mut store)
+        .paused_for_usage("lane-3", at(600), &why, || at(9))
+        .unwrap();
+    let text = crate::output::Render::human(&running_lanes(&mut store, 10));
+    let until = super::clock_time(at(600));
+    assert!(
+        text.contains(&format!(
+            "  3 lanes wait until {until}: {why}\n    lane-1 holds Repair parser"
+        )),
+        "{text}"
+    );
+    assert!(text.contains("    lane-3 takes no new claim\n"), "{text}");
+    assert_eq!(text.matches(&why).count(), 1, "{text}");
 }
 
 fn running_lanes(store: &mut Store, second: i64) -> super::Status {
@@ -3492,4 +3525,54 @@ fn only_a_units_job_that_no_silence_limit_ends_is_called_outlasting() {
             "{kind:?}"
         );
     }
+}
+
+#[test]
+fn a_refused_sign_in_is_one_fault_from_the_first_refusal_until_a_session_is_served() {
+    let db = Db::new();
+    let mut store = db.store();
+    let file = db._dir.path().join("usage.json");
+    let ran = |second: i64| lane::SessionRan {
+        launched_at: at(second),
+        ended_at: at(second),
+        was_served: false,
+    };
+    let faults = |store: &mut Store, second: i64| {
+        let mut shown = running_lanes(store, second);
+        shown.with_sign_ins([lane::Plan::Claude, lane::Plan::Claude], Some(&file));
+        shown
+            .faults
+            .retain(|fault| fault.key.starts_with("sign_in"));
+        shown.faults
+    };
+    lane::take_sign_in_refused(&file, "no token", ran(10), at(10)).unwrap();
+    assert!(faults(&mut store, 11).is_empty(), "no run is open");
+    Runs::new(&mut store)
+        .up(
+            &tracker::Up {
+                lanes: Some(2),
+                ..tracker::Up::default()
+            },
+            at(0),
+        )
+        .unwrap();
+    let first = faults(&mut store, 11);
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        (first[0].key.as_str(), first[0].since),
+        ("sign_in:claude", at(10))
+    );
+    for part in ["claude", "sign-in", "no token", "claude auth login"] {
+        assert!(first[0].reason.contains(part), "{}", first[0].reason);
+    }
+    lane::take_sign_in_refused(&file, "no token", ran(80), at(80)).unwrap();
+    lane::take_outage(&file, "Unable to connect to API", ran(300), at(300)).unwrap();
+    assert_eq!(faults(&mut store, 301), first);
+    assert_eq!(
+        faults(&mut store, 9000),
+        first,
+        "it stands while no lane waits"
+    );
+    lane::take_served(&file, at(9000), at(9000)).unwrap();
+    assert!(faults(&mut store, 9001).is_empty());
 }

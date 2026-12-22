@@ -7,7 +7,7 @@ use store::Store;
 use tracker::Tracker;
 
 #[test]
-fn the_factory_has_the_cost_command_and_prints_its_groups_for_people_and_as_json() {
+fn the_factory_has_the_cost_command_and_prints_its_reports_for_people_and_as_json() {
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("state");
     std::fs::create_dir(&state_dir).unwrap();
@@ -25,7 +25,7 @@ fn the_factory_has_the_cost_command_and_prints_its_groups_for_people_and_as_json
     drop(store);
     let cost = |args: &[&str]| {
         let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
-            .args(["cost", "units"])
+            .arg("cost")
             .args(args)
             .current_dir(dir.path())
             .env("WF_STATE_DIR", &state_dir)
@@ -38,15 +38,20 @@ fn the_factory_has_the_cost_command_and_prints_its_groups_for_people_and_as_json
         assert!(ran.status.success(), "{ran:?}");
         String::from_utf8(ran.stdout).unwrap()
     };
-    let human = cost(&["--since", "7d"]);
+    let human = cost(&["units", "--since", "7d"]);
     assert!(
         human.contains("landed: no units") && human.contains(&format!("Greet the world ({unit})")),
         "{human}"
     );
-    let json: serde_json::Value = serde_json::from_str(&cost(&["--json"])).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&cost(&["units", "--json"])).unwrap();
     let ended = &json["ended_without_landing"];
     assert_eq!(ended["units"][0]["title"], "Greet the world");
     assert_eq!(ended["units"][0]["attempts_counted"], 1);
     assert_eq!(ended["totals"]["total"]["sessions"], 0);
     assert_eq!(json["landed"]["units"], serde_json::json!([]));
+    let human = cost(&["summary", "--since", "7d"]);
+    assert!(human.starts_with("nothing landed since "), "{human}");
+    let json: serde_json::Value = serde_json::from_str(&cost(&["summary", "--json"])).unwrap();
+    assert_eq!(json["spent"]["sessions"], 0);
+    assert!(json.get("per_landed_change").is_none(), "{json}");
 }

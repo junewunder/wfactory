@@ -19,13 +19,14 @@ use crate::room::{RoomShown, process_runs, queue_in_log};
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
-pub const PASSED_THROUGH: [&str; 6] = [
+pub const PASSED_THROUGH: [&str; 7] = [
     "CODEX_HOME",
     "PATH",
     "HOME",
     lane::USAGE_FILE_ENV,
     lane::GITHUB_FILE_ENV,
     lane::FRESH_ISSUES_ENV,
+    lane::GIT_PROTOCOLS_ENV,
 ];
 
 const WAIT_SUCCEEDED: u8 = 0;
@@ -88,6 +89,7 @@ pub fn execute(
                         patience: *patience,
                         poll: *poll,
                         ended_by: &ending_signals()?,
+                        before_each_try: &|| {},
                     };
                     match start_when_room(&mut jobs, &request, &asking, now, clock)? {
                         Ok(job) => job,
@@ -153,6 +155,7 @@ pub struct Asking<'a> {
     pub patience: SignedDuration,
     pub poll: SignedDuration,
     pub ended_by: &'a Receiver<i32>,
+    pub before_each_try: &'a dyn Fn(),
 }
 
 pub const SIGNALS_IGNORED_FIELD: &str = "SigIgn:";
@@ -224,6 +227,7 @@ pub fn start_when_room(
     let mut wait = WaitForRoom::unless(&withdrawn);
     let mut now = began;
     loop {
+        (asking.before_each_try)();
         let no_room = match jobs.launch_or_wait(request, OWNER_ACTOR, &mut wait, now) {
             Ok(job) => return Ok(Ok(job)),
             Err(jobs::Error::NoRoom(no_room)) => no_room,
@@ -235,6 +239,7 @@ pub fn start_when_room(
             }
             Err(other) => return Err(other.into()),
         };
+        lane::give_back_builds_for_room(jobs, &no_room, lane::DEFAULT_GIT_LIMIT);
         let left = asking.patience.saturating_sub(now.duration_since(began));
         if left <= SignedDuration::ZERO {
             wait.leave(&no_room_within_wait(asking.patience), now);

@@ -288,6 +288,7 @@ dependencies = [
  "machines",
  "serde",
  "serde_json",
+ "sha2",
  "strum",
  "tempfile",
  "thiserror",
@@ -1016,12 +1017,20 @@ dependencies = [
  "clap",
  "jiff",
  "jobs",
+ "lane",
+ "logdb",
+ "machines",
  "os",
+ "rusqlite",
  "serde",
  "serde_json",
  "store",
  "tempfile",
  "test-services",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "tracker",
  "uuid",
 ]
 
@@ -1557,6 +1566,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "experiments",
  "machines",
  "os",
  "ra-ap-rustc_lexer",

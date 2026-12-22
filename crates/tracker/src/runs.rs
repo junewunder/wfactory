@@ -149,6 +149,33 @@ pub enum StopTime {
     Clear,
 }
 
+impl StopTime {
+    pub fn passed(self, now: Timestamp) -> Option<Timestamp> {
+        match self {
+            StopTime::At(until) if now >= until => Some(until),
+            StopTime::At(_) | StopTime::Keep | StopTime::Clear => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Waited {
+    pub saw_claiming: Option<RunId>,
+}
+
+impl Waited {
+    pub fn saw(&mut self, open: Option<&Run>, at: Timestamp) {
+        if let Some(run) = open.filter(|run| !run.past_until(at)) {
+            self.saw_claiming = Some(run.id);
+        }
+    }
+
+    pub fn stopped(self, open: Option<&Run>, now: Timestamp) -> Option<RunId> {
+        self.saw_claiming
+            .filter(|_| open.is_none_or(|run| run.past_until(now)))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Only {
     #[default]
@@ -219,6 +246,21 @@ impl Up {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunSpan {
+    pub id: RunId,
+    pub started_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
+    #[serde(skip)]
+    pub next_started_at: Option<Timestamp>,
+}
+
+impl RunSpan {
+    pub fn holds(&self, at: Timestamp) -> bool {
+        at >= self.started_at && self.next_started_at.is_none_or(|next| at < next)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opened {
     pub run: Run,
@@ -260,6 +302,38 @@ impl<'store> Runs<'store> {
         load(self.store.sql()?, id)?.ok_or(Error::NoSuchRun(id))
     }
 
+    pub fn latest_span(&self) -> Result<Option<RunSpan>, Error> {
+        crate::attendance::latest_run(self.store.sql()?)?
+            .map(|latest| self.span(latest.id))
+            .transpose()
+    }
+
+    pub fn span(&self, id: RunId) -> Result<RunSpan, Error> {
+        let Run {
+            started_at,
+            ended_at,
+            ..
+        } = self.get(id)?;
+        let next: Option<i64> = self
+            .store
+            .sql()?
+            .query_row(
+                "SELECT id FROM run WHERE id > ?1 ORDER BY id LIMIT 1",
+                params![id.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let next_started_at = next
+            .map(|next| self.get(RunId(next)).map(|run| run.started_at))
+            .transpose()?;
+        Ok(RunSpan {
+            id,
+            started_at,
+            ended_at,
+            next_started_at,
+        })
+    }
+
     pub fn resize(
         &mut self,
         id: RunId,
@@ -289,13 +363,40 @@ impl<'store> Runs<'store> {
     }
 
     pub fn up(&mut self, up: &Up, now: Timestamp) -> Result<Opened, Error> {
+        self.open_or_change(up, None, || now)
+    }
+
+    pub fn up_after_a_wait(
+        &mut self,
+        up: &Up,
+        waited: Waited,
+        stamp: impl FnOnce() -> Timestamp,
+    ) -> Result<Opened, Error> {
+        self.open_or_change(up, Some(waited), stamp)
+    }
+
+    fn open_or_change(
+        &mut self,
+        up: &Up,
+        waited: Option<Waited>,
+        stamp: impl FnOnce() -> Timestamp,
+    ) -> Result<Opened, Error> {
         if let Only::Labels(only) = &up.only
             && let Some(label) = only.iter().find(|label| !crate::is_label_name(label))
         {
             return Err(Error::BadLabelName(label.clone()));
         }
         let mut change = self.store.change()?;
+        let now = stamp();
         let found = open_run(change.sql())?;
+        if let Some(waited) = waited {
+            if let Some(run) = waited.stopped(found.as_ref(), now) {
+                return Err(Error::RunStoppedInTheWait(run));
+            }
+            if let Some(until) = up.until.passed(now) {
+                return Err(Error::StopTimePassedInTheWait(until));
+            }
+        }
         let undid_down = found.as_ref().is_some_and(|run| run.past_until(now));
         let settings = up.settings(found.as_ref(), now)?;
         let only = serde_json::json!(settings.only).to_string();
@@ -602,8 +703,8 @@ pub fn sessions_since_requeue(conn: &Connection, unit: UnitId) -> Result<u32, Er
         "SELECT count(*) FROM effect WHERE unit = ?1 AND kind IN ('session', 'review') AND attempt > (
            SELECT coalesce(max(json_extract(detail, '$.attempt')), 0) FROM transition
            WHERE machine = 'unit' AND subject = ?1 AND event = 'requeue'
-         )",
-        params![unit.0],
+         ) AND substr(coalesce(json_extract(result, '$.how'), json_extract(result, '$.why'), ''), 1, length(?2)) != ?2",
+        params![unit.0, crate::PROGRAM_MISSING_ENDED],
         |row| row.get(0),
     )?;
     Ok(u32::try_from(started).unwrap_or(u32::MAX))

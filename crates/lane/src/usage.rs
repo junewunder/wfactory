@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use machines::provider::{Event, State};
 use machines::{Illegal, Machine, step};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use strum::{EnumIter, IntoEnumIterator};
-use tracker::Cause;
+use tracker::{Cause, PROGRAM_MISSING_ENDED, SIGN_IN_REFUSED};
 
 use crate::Error;
 
@@ -20,11 +21,14 @@ pub const FIRST_OUTAGE_WAIT: SignedDuration = SignedDuration::from_mins(1);
 pub const LONGEST_OUTAGE_WAIT: SignedDuration = SignedDuration::from_mins(30);
 pub const USAGE_LIMIT_ENDED: &str = "the plan's usage limit ended its session";
 pub const PROVIDER_OUTAGE_ENDED: &str = "the provider could not serve its session";
+pub const SIGN_IN_REFUSED_ENDED: &str = "the provider refused the sign-in of its session";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unserved {
     Limit(String),
     Outage(String),
+    ProgramMissing(String),
+    SignIn(String),
 }
 
 impl Unserved {
@@ -32,13 +36,16 @@ impl Unserved {
         match self {
             Unserved::Limit(words) => (USAGE_LIMIT_ENDED, words),
             Unserved::Outage(words) => (PROVIDER_OUTAGE_ENDED, words),
+            Unserved::ProgramMissing(program) => (PROGRAM_MISSING_ENDED, program),
+            Unserved::SignIn(words) => (SIGN_IN_REFUSED_ENDED, words),
         }
     }
 
     pub fn cause(&self) -> Cause {
         match self {
             Unserved::Limit(_) => Cause::ProviderLimit,
-            Unserved::Outage(_) => Cause::ProviderUnreachable,
+            Unserved::Outage(_) | Unserved::ProgramMissing(_) => Cause::ProviderUnreachable,
+            Unserved::SignIn(_) => Cause::ProviderSignIn,
         }
     }
 
@@ -55,6 +62,8 @@ impl Unserved {
         words(USAGE_LIMIT_ENDED)
             .map(Unserved::Limit)
             .or_else(|| words(PROVIDER_OUTAGE_ENDED).map(Unserved::Outage))
+            .or_else(|| words(PROGRAM_MISSING_ENDED).map(Unserved::ProgramMissing))
+            .or_else(|| words(SIGN_IN_REFUSED_ENDED).map(Unserved::SignIn))
     }
 }
 
@@ -169,6 +178,20 @@ pub struct Outage {
     pub doubles_after: Timestamp,
     pub in_a_row: u32,
     pub why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignInRefused>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInRefused {
+    pub since: Timestamp,
+    pub why: String,
+}
+
+impl Display for SignInRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{SIGN_IN_REFUSED} since {} ({})", self.since, self.why)
+    }
 }
 
 impl Outage {
@@ -259,7 +282,8 @@ impl Usage {
     }
 
     pub fn provider(&self) -> State {
-        match self.outage {
+        match &self.outage {
+            Some(outage) if outage.sign_in.is_some() => State::SignedOut,
             Some(_) => State::Out,
             None => State::INITIAL,
         }
@@ -279,15 +303,31 @@ impl Usage {
             why = outage.as_ref().map(|outage| outage.why.as_str()),
             "provider.moved"
         );
-        self.outage = match to {
-            State::Serving => None,
-            State::Out => outage,
-        };
+        self.outage = outage.filter(|_| to != State::Serving);
         Ok(())
     }
 
     pub fn failed_to_serve(
         &mut self,
+        why: &str,
+        ran: SessionRan,
+        now: Timestamp,
+    ) -> Result<bool, Illegal> {
+        self.not_served(Event::Failed, why, ran, now)
+    }
+
+    pub fn refused_the_sign_in(
+        &mut self,
+        why: &str,
+        ran: SessionRan,
+        now: Timestamp,
+    ) -> Result<bool, Illegal> {
+        self.not_served(Event::SignInRefused, why, ran, now)
+    }
+
+    fn not_served(
+        &mut self,
+        event: Event,
         why: &str,
         ran: SessionRan,
         now: Timestamp,
@@ -314,14 +354,23 @@ impl Usage {
         };
         let at = ran.ended_at;
         let until = at.saturating_add(outage_wait(in_a_row)).unwrap_or(at);
+        let stood = self.outage.as_ref().and_then(|last| last.sign_in.clone());
+        let sign_in = match event {
+            Event::SignInRefused => Some(SignInRefused {
+                since: stood.map_or(at, |stood| stood.since.min(at)),
+                why: why.to_owned(),
+            }),
+            Event::Failed | Event::Served => stood,
+        };
         let outage = Outage {
             at,
             until,
             doubles_after: same_row_from.unwrap_or(until),
             in_a_row,
             why: why.to_owned(),
+            sign_in,
         };
-        self.provider_moved(Event::Failed, Some(outage))?;
+        self.provider_moved(event, Some(outage))?;
         Ok(true)
     }
 
@@ -397,7 +446,10 @@ impl Usage {
             };
             pauses.push(Pause {
                 until: outage.until,
-                why: format!("the provider could not serve {sessions} ({})", outage.why),
+                why: match &outage.sign_in {
+                    Some(refused) => refused.to_string(),
+                    None => format!("the provider could not serve {sessions} ({})", outage.why),
+                },
             });
         }
         pauses.into_iter().max_by_key(|pause| pause.until)
@@ -408,7 +460,7 @@ fn ahead_of(at: Timestamp, now: Timestamp) -> bool {
     at > now.saturating_add(READING_AHEAD).unwrap_or(now)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, EnumIter, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, EnumIter, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Plan {
     Claude,
@@ -421,6 +473,14 @@ impl Plan {
             Self::Claude => "claude",
             Self::Codex => "codex",
         }
+    }
+
+    pub fn how_to_sign_in(self) -> String {
+        let command = match self {
+            Self::Claude => "claude auth login",
+            Self::Codex => "codex login",
+        };
+        format!("run `{command}` as the user the lanes run as")
     }
 
     pub fn file(self, base: &Path) -> PathBuf {
@@ -438,10 +498,16 @@ impl Plan {
         let file = self.file(settings.usage_file.as_ref()?);
         let mut pause = read_usage(&file).pause(now, settings.pause_below)?;
         pause.why = self.names_itself_in(&pause.why);
+        if pause
+            .why
+            .starts_with(&self.names_itself_in(SIGN_IN_REFUSED))
+        {
+            pause.why = format!("{}: {}", pause.why, self.how_to_sign_in());
+        }
         Some(pause)
     }
 
-    fn names_itself_in(self, why: &str) -> String {
+    pub(crate) fn names_itself_in(self, why: &str) -> String {
         format!("{}: {why}", self.name())
     }
 
@@ -468,27 +534,31 @@ pub fn usage_file() -> Option<PathBuf> {
 }
 
 pub fn read_usage(path: &Path) -> Usage {
+    read_kept(path)
+}
+
+pub(crate) fn read_kept<T: Default + DeserializeOwned>(path: &Path) -> T {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) => {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(name: "usage.unreadable", path = %path.display(), why = %error, "usage.unreadable");
             }
-            return Usage::default();
+            return T::default();
         }
     };
     serde_json::from_str(&text).unwrap_or_else(|error| {
         tracing::warn!(name: "usage.unreadable", path = %path.display(), why = %error, "usage.unreadable");
-        Usage::default()
+        T::default()
     })
 }
 
-fn write_usage(path: &Path, usage: &Usage) -> Result<(), Error> {
+fn write_kept(path: &Path, kept: &impl Serialize) -> Result<(), Error> {
     let io = |what: &'static str, path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { what, path, source }
     };
-    let text = serde_json::to_string(usage)?;
+    let text = serde_json::to_string(kept)?;
     let partial = path.with_extension(format!("{}.partial", std::process::id()));
     std::fs::write(&partial, format!("{text}\n")).map_err(io("write", &partial))?;
     std::fs::rename(&partial, path).map_err(io("rename", &partial))?;
@@ -496,6 +566,13 @@ fn write_usage(path: &Path, usage: &Usage) -> Result<(), Error> {
 }
 
 fn change_usage(path: &Path, change: impl FnOnce(&mut Usage) -> bool) -> Result<(), Error> {
+    change_kept(path, change)
+}
+
+pub(crate) fn change_kept<T: Default + DeserializeOwned + Serialize>(
+    path: &Path,
+    change: impl FnOnce(&mut T) -> bool,
+) -> Result<(), Error> {
     let io = |what: &'static str, path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { what, path, source }
@@ -511,9 +588,9 @@ fn change_usage(path: &Path, change: impl FnOnce(&mut Usage) -> bool) -> Result<
         .open(&lock_path)
         .map_err(io("open", &lock_path))?;
     lock.lock().map_err(io("lock", &lock_path))?;
-    let mut usage = read_usage(path);
-    if change(&mut usage) {
-        write_usage(path, &usage)?;
+    let mut kept = read_kept(path);
+    if change(&mut kept) {
+        write_kept(path, &kept)?;
     }
     Ok(())
 }
@@ -558,7 +635,7 @@ pub fn take_limit_hit(path: &Path, why: &str, at: Timestamp, now: Timestamp) -> 
     })
 }
 
-fn legal(changed: Result<bool, Illegal>) -> bool {
+pub(crate) fn legal(changed: Result<bool, Illegal>) -> bool {
     changed.unwrap_or_else(|illegal| {
         tracing::warn!(name: "provider.illegal", why = %illegal, "provider.illegal");
         false
@@ -567,6 +644,17 @@ fn legal(changed: Result<bool, Illegal>) -> bool {
 
 pub fn take_outage(path: &Path, why: &str, ran: SessionRan, now: Timestamp) -> Result<(), Error> {
     change_usage(path, |usage| legal(usage.failed_to_serve(why, ran, now)))
+}
+
+pub fn take_sign_in_refused(
+    path: &Path,
+    why: &str,
+    ran: SessionRan,
+    now: Timestamp,
+) -> Result<(), Error> {
+    change_usage(path, |usage| {
+        legal(usage.refused_the_sign_in(why, ran, now))
+    })
 }
 
 pub fn take_served(path: &Path, since: Timestamp, now: Timestamp) -> Result<(), Error> {
@@ -580,6 +668,7 @@ pub fn take_served(path: &Path, since: Timestamp, now: Timestamp) -> Result<(), 
 mod tests {
     use jiff::{SignedDuration, Timestamp};
 
+    use machines::provider::State;
     use strum::IntoEnumIterator;
 
     use super::{
@@ -742,6 +831,37 @@ mod tests {
             usage.pause(now, 8).unwrap().until,
             now + SignedDuration::from_mins(1)
         );
+    }
+
+    #[test]
+    fn a_refused_sign_in_stands_since_its_first_refusal_through_other_failures_until_one_is_served()
+    {
+        let mut usage = Usage::default();
+        assert!(failed_at_once(&mut usage, at(0)));
+        assert_eq!(usage.provider(), State::Out);
+        let mut now = at(1);
+        for minutes in [2, 4, 8] {
+            let ran = SessionRan {
+                launched_at: now,
+                ended_at: now,
+                was_served: false,
+            };
+            assert!(usage.refused_the_sign_in("no token", ran, now).unwrap());
+            let pause = usage.pause(now, 8).unwrap();
+            assert_eq!(pause.until, now + SignedDuration::from_mins(minutes));
+            assert_eq!(
+                pause.why,
+                format!("{} since {} (no token)", tracker::SIGN_IN_REFUSED, at(1))
+            );
+            now = pause.until;
+        }
+        assert!(failed_at_once(&mut usage, now));
+        assert_eq!(usage.provider(), State::SignedOut);
+        let refused = usage.outage.as_ref().unwrap().sign_in.clone().unwrap();
+        assert_eq!((refused.since, refused.why.as_str()), (at(1), "no token"));
+        now = usage.pause(now, 8).unwrap().until;
+        assert!(usage.served(now, now).unwrap());
+        assert_eq!(usage.provider(), State::Serving);
     }
 
     #[test]

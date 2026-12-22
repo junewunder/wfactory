@@ -4,9 +4,22 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
 
-use experiments::{Design, Event, New, Outcome, Record, Records, Relation, State};
+use experiments::{Closing, Design, Event, New, Outcome, Record, Records, Relation, State};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+const PARENT: &str = r##"id = "E-002"
+name = "Made-up sign"
+status = "open"
+goal = "made/up#12"
+question = "Does a made-up sign help?"
+"##;
+
+const CONCLUSION: &str = r##"outcome = "refuted"
+learned = ["it did not help", "it was read"]
+uncertain = "whether two help"
+next = "try two"
+"##;
 
 const EVERY_KEY: &str = r##"id = "E-001"
 name = "Made-up reminder"
@@ -80,6 +93,13 @@ impl Checkout {
     }
 }
 
+fn concludes(record: &mut Record) {
+    record.outcome = Some(Outcome::Refuted);
+    record.learned = vec!["it did not help".into(), "it was read".into()];
+    record.uncertain = Some("whether two help".into());
+    record.next = Some("try two".into());
+}
+
 fn designed() -> Design {
     Design {
         baseline: Some(String::from("no reminder")),
@@ -87,6 +107,15 @@ fn designed() -> Design {
         session_budget: Some(12),
         stop_rule: Some(String::from("stop after two failures")),
         ..Design::default()
+    }
+}
+
+fn closing() -> Closing {
+    Closing {
+        outcome: String::from("refuted"),
+        learned: vec![String::from("it did not help")],
+        uncertain: String::from("whether two help"),
+        next: String::from("try two"),
     }
 }
 
@@ -123,7 +152,6 @@ fn records_are_numbered_from_one_and_a_new_one_follows_the_highest() {
     assert_eq!(first.title(), "First (E-001)");
     assert_eq!(first.status(), State::Open);
     assert_eq!(checkout.creates("Second").title(), "Second (E-002)");
-    std::fs::remove_file(checkout.records.path(first.id())).unwrap();
     let third = checkout.creates("Third");
     assert_eq!(third.id().to_string(), "E-003");
     assert_eq!(checkout.records.read(third.id()).unwrap(), third);
@@ -173,21 +201,24 @@ fn a_blank_field_or_a_name_over_two_lines_is_refused_and_writes_nothing() {
 #[test]
 fn every_key_is_read_and_written_back_as_it_was() {
     let checkout = Checkout::new();
-    let path = checkout.holds("E-001.toml", EVERY_KEY);
-    let read = checkout.records.all().unwrap().remove(0);
-    assert_eq!(read.outcome, Some(Outcome::Refuted));
+    checkout.holds("E-002.toml", PARENT);
+    let running = EVERY_KEY
+        .replace("\"closed\"", "\"running\"")
+        .replace(CONCLUSION, "");
+    let path = checkout.holds("E-001.toml", &running);
+    let mut read = checkout.records.all().unwrap().remove(0);
     let parent = read.parent.clone().unwrap();
     assert_eq!(parent.relation, Relation::Contradicts);
     assert_eq!(
         read.arms.clone().unwrap().max_cases_flipped_to_fail,
         Some(1)
     );
-    let reopened = checkout.records.transition(read, Event::Reopen).unwrap();
+    concludes(&mut read);
+    let closed = checkout.records.transition(read, Event::Close).unwrap();
     let written = std::fs::read_to_string(path).unwrap();
-    let expected = EVERY_KEY.replace("\"closed\"", "\"open\"");
     let table = |text: &str| text.parse::<toml::Table>().unwrap();
-    assert_eq!(table(&written), table(&expected));
-    assert_eq!(checkout.records.all().unwrap(), [reopened]);
+    assert_eq!(table(&written), table(EVERY_KEY));
+    assert_eq!(checkout.records.all().unwrap()[0], closed);
 }
 
 #[test]
@@ -251,7 +282,24 @@ fn a_transition_is_written_and_logged_once_and_a_refused_one_is_neither() {
         let running = checkout.records.start(open.id(), designed()).unwrap();
         assert_eq!(running.status(), State::Running);
         assert_eq!(checkout.records.read(open.id()).unwrap(), running);
-        checkout.records.transition(running, Event::Close).unwrap();
+        let designed = std::fs::read(&path).unwrap();
+        let mut half_said = running.clone();
+        half_said.outcome = Some(Outcome::Refuted);
+        half_said.learned = vec![String::from("it did not help"), String::from(" ")];
+        half_said.next = Some(String::from("try two"));
+        for (record, flags) in [
+            (running, "--outcome, --learned, --uncertain, --next:"),
+            (half_said, "blank: --learned, --uncertain:"),
+        ] {
+            let unsaid = checkout
+                .records
+                .transition(record, Event::Close)
+                .unwrap_err()
+                .to_string();
+            assert!(unsaid.contains(flags), "{flags}: {unsaid}");
+            assert_eq!(std::fs::read(&path).unwrap(), designed);
+        }
+        checkout.records.close(open.id(), &closing()).unwrap();
         let before = std::fs::read(&path).unwrap();
         let refused = checkout
             .records
@@ -345,7 +393,11 @@ fn a_blank_or_zero_field_is_as_good_as_missing_in_a_flag_and_in_the_file() {
 #[test]
 fn a_flag_changes_its_own_field_of_the_arms_and_keeps_the_rest() {
     let checkout = Checkout::new();
-    checkout.holds("E-001.toml", &EVERY_KEY.replace("\"closed\"", "\"open\""));
+    checkout.holds("E-002.toml", PARENT);
+    let open = EVERY_KEY
+        .replace("\"closed\"", "\"open\"")
+        .replace(CONCLUSION, "");
+    checkout.holds("E-001.toml", &open);
     let mut expected = checkout.records.all().unwrap().remove(0);
     let started = checkout
         .records

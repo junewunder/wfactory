@@ -3,7 +3,7 @@
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use store::Store;
-use tracker::{Error, Only, Runs, StopTime, StopsClaiming, Tracker, Up, Wait};
+use tracker::{Error, Only, Runs, StopTime, StopsClaiming, Tracker, Up, Wait, Waited};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_mins(30);
@@ -597,5 +597,54 @@ fn a_seat_left_down_until_up_is_never_tried_again_and_no_try_is_told_past_the_st
         runs.get(id).unwrap().next_try(2, at(4)),
         None,
         "the run stops a minute before its pause ends"
+    );
+}
+
+#[test]
+fn up_after_a_wait_leaves_alone_a_run_that_stopped_since_the_last_look() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let lanes = Up {
+        lanes: Some(1),
+        ..Up::default()
+    };
+    let run = runs.up(&lanes, at(0)).unwrap().run;
+    let mut waited = Waited::default();
+    waited.saw(Some(&run), at(1));
+    let clears = Up {
+        until: StopTime::Clear,
+        ..lanes.clone()
+    };
+    assert!(
+        !runs.up_after_a_wait(&clears, waited, || at(2)).unwrap().new,
+        "a run still claiming is changed"
+    );
+    let down = runs.down(false, at(3)).unwrap();
+    for up in [&lanes, &clears] {
+        assert!(matches!(
+            runs.up_after_a_wait(up, waited, || at(3)),
+            Err(Error::RunStoppedInTheWait(id)) if id == run.id
+        ));
+        assert_eq!(runs.open_run().unwrap().as_ref(), Some(&down));
+    }
+    assert!(runs.close(&down, || at(4)).unwrap());
+    assert!(matches!(
+        runs.up_after_a_wait(&lanes, waited, || at(5)),
+        Err(Error::RunStoppedInTheWait(_))
+    ));
+    let ends = Up {
+        until: StopTime::At(at(6)),
+        ..lanes.clone()
+    };
+    assert!(matches!(
+        runs.up_after_a_wait(&ends, Waited::default(), || at(6)),
+        Err(Error::StopTimePassedInTheWait(until)) if until == at(6)
+    ));
+    assert_eq!(runs.open_run().unwrap(), None);
+    assert!(
+        runs.up_after_a_wait(&lanes, Waited::default(), || at(7))
+            .unwrap()
+            .new,
+        "with no run open when it was asked, up opens one"
     );
 }

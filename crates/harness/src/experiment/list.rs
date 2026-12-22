@@ -3,7 +3,7 @@ use wf::clap::{self, Args};
 use wf::{Hand, Value};
 
 #[derive(Args)]
-#[command(about = "List this checkout's experiments with their status and goal")]
+#[command(about = "List this checkout's experiments with their status, outcome and goal")]
 pub struct List {}
 
 impl List {

@@ -44,15 +44,53 @@ pub struct Units {
     pub ended_without_landing: Group,
 }
 
-struct Row {
-    unit: UnitId,
-    title: String,
-    state: String,
-    attempt: u32,
+pub(crate) struct Row {
+    pub unit: UnitId,
+    pub title: String,
+    pub state: String,
+    pub attempt: u32,
     entered_state_at: Option<i64>,
 }
 
-fn open(state: &Path) -> anyhow::Result<Connection> {
+impl Row {
+    pub(crate) fn state(&self) -> anyhow::Result<UnitState> {
+        self.state.parse().with_context(|| {
+            format!(
+                "{} ({}) is in no state wf knows: {}",
+                self.title, self.unit, self.state
+            )
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Landed,
+    InFlight,
+    EndedWithoutLanding,
+}
+
+impl Place {
+    pub(crate) fn of(state: UnitState, landed: bool) -> Place {
+        if landed {
+            Place::Landed
+        } else if in_flight(state) {
+            Place::InFlight
+        } else {
+            Place::EndedWithoutLanding
+        }
+    }
+}
+
+pub(crate) fn open(state_dir: &Path) -> anyhow::Result<(Connection, logdb::Reader)> {
+    let (log, state) = (state_dir.join(LOG), state_dir.join(STATE));
+    let conn = open_journal(&state)?;
+    let reader = logdb::Reader::open(&log, Some(&state))
+        .with_context(|| format!("cannot read the log at {}", log.display()))?;
+    Ok((conn, reader))
+}
+
+fn open_journal(state: &Path) -> anyhow::Result<Connection> {
     let open = || {
         let mut conn = Connection::open_with_flags(state, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_handler(Some(os::retry_while_busy))?;
@@ -61,7 +99,7 @@ fn open(state: &Path) -> anyhow::Result<Connection> {
     open().with_context(|| format!("cannot read the journal at {}", state.display()))
 }
 
-fn attempted(conn: &Connection) -> anyhow::Result<Vec<Row>> {
+pub(crate) fn attempted(conn: &Connection) -> anyhow::Result<Vec<Row>> {
     Ok(conn
         .prepare(
             "SELECT id, title, state, attempt,
@@ -94,38 +132,28 @@ fn in_flight(state: UnitState) -> bool {
 }
 
 pub fn units(state_dir: &Path, since: Option<Timestamp>) -> anyhow::Result<Units> {
-    let (log, state) = (state_dir.join(LOG), state_dir.join(STATE));
-    let conn = open(&state)?;
+    let (conn, reader) = open(state_dir)?;
     let rows = attempted(&conn)?;
     let landed_at: HashMap<UnitId, Timestamp> = tracker::landed_since(&conn, Timestamp::MIN)?
         .into_iter()
         .map(|landed| (landed.unit, landed.at))
         .collect();
-    let reader = logdb::Reader::open(&log, Some(&state))
-        .with_context(|| format!("cannot read the log at {}", log.display()))?;
     let mut used = sessions::by_unit(&reader)?;
     let mut units = Units {
         since,
         ..Units::default()
     };
     for row in rows {
-        let state: UnitState = row.state.parse().with_context(|| {
-            format!(
-                "{} ({}) is in no state wf knows: {}",
-                row.title, row.unit, row.state
-            )
-        })?;
         let landed_at = landed_at.get(&row.unit).copied();
-        let (group, ended_at) = if landed_at.is_some() {
-            (&mut units.landed, landed_at)
-        } else if in_flight(state) {
-            (&mut units.in_flight, None)
-        } else {
-            let ended_at = row
-                .entered_state_at
-                .map(Timestamp::from_millisecond)
-                .transpose()?;
-            (&mut units.ended_without_landing, ended_at)
+        let (group, ended_at) = match Place::of(row.state()?, landed_at.is_some()) {
+            Place::Landed => (&mut units.landed, landed_at),
+            Place::InFlight => (&mut units.in_flight, None),
+            Place::EndedWithoutLanding => (
+                &mut units.ended_without_landing,
+                row.entered_state_at
+                    .map(Timestamp::from_millisecond)
+                    .transpose()?,
+            ),
         };
         if ended_at.zip(since).is_some_and(|(at, since)| at < since) {
             continue;
