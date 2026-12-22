@@ -372,7 +372,7 @@ impl Server<'_> {
         let result = match method {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": self.tool_list() })),
+            "tools/list" => Ok(self.offer_tools()),
             "tools/call" => self.call(&params),
             other => Err(RpcError {
                 code: METHOD_NOT_FOUND,
@@ -411,6 +411,45 @@ impl Server<'_> {
             ),
             Served::Owner(owner) => owner.instructions.clone(),
         }
+    }
+
+    fn offer_tools(&self) -> Value {
+        let tools = self.tool_list();
+        let names: Value = tools.iter().map(|tool| tool["name"].clone()).collect();
+        let tools = Value::from(tools);
+        let tool_bytes = tools.to_string().len();
+        let instruction_bytes = self.instructions().len();
+        let (build, build_unread) = match os::Build::running() {
+            Ok(build) => (Some(build.hex().to_owned()), None),
+            Err(error) => (None, Some(error.to_string())),
+        };
+        match &self.session {
+            Served::Lane(scope) => tracing::info!(
+                name: "tools.offered",
+                unit = scope.unit.id.0,
+                attempt = scope.attempt,
+                effect = scope.effect,
+                kind = scope.submitter.kind(),
+                tools = %names,
+                tool_bytes,
+                instruction_bytes,
+                build,
+                build_unread,
+                "tools.offered"
+            ),
+            Served::Owner(owner) => tracing::info!(
+                name: "tools.offered",
+                owner_session = owner.scope.server,
+                kind = Submitter::Session.kind(),
+                tools = %names,
+                tool_bytes,
+                instruction_bytes,
+                build,
+                build_unread,
+                "tools.offered"
+            ),
+        }
+        json!({ "tools": tools })
     }
 
     fn tool_list(&self) -> Vec<Value> {

@@ -1,0 +1,22 @@
+[package]
+name = "goals"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+store.workspace = true
+tracing.workspace = true
+tracker.workspace = true
+uuid.workspace = true
+wf.workspace = true
+
+[dev-dependencies]
+os.workspace = true
+tempfile.workspace = true

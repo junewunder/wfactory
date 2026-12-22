@@ -1,4 +1,5 @@
 mod arm;
+mod goal_commands;
 mod intake;
 mod lists;
 mod lock;
@@ -15,11 +16,11 @@ use std::process::{Command, ExitCode};
 use wf::{
     Ask, Candidate, Cause, Check, Checked, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef,
     MergeMethod, Merges, Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said,
-    SignedDuration, Stop, Unit, Verdict, WordsFrom, Workspace,
+    SignedDuration, Stop, Unit, UnitId, Verdict, WordsFrom, Workspace,
 };
 
 use crate::arm::{Arm, Session, Task};
-use crate::intake::{Assignment, RAW_FIELDS};
+use crate::intake::{ASSOCIATION_QUERY, Assignment, RAW_FIELDS, marked};
 use crate::providers::{Attempt, CodexShare};
 use crate::red_base::RedBase;
 use crate::trial::Trial;
@@ -92,6 +93,7 @@ fn usual_factory() -> Factory {
 fn parts(mut factory: Factory) -> Factory {
     factory = focused_jobs(factory);
     factory = cases::register(factory);
+    factory = goal_commands::register(factory);
     factory
 }
 
@@ -144,9 +146,19 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
     .and_then(|answer| {
         Assignment {
             red_base: red_base.clone(),
-            ..Assignment::from_raw(&answer, at.number, |ids| {
-                gh.trusted(root, ids).map_err(|error| error.to_string())
-            })?
+            ..Assignment::from_raw(
+                &answer,
+                at.number,
+                |ids| gh.trusted(root, ids).map_err(|error| error.to_string()),
+                |id| {
+                    let id = format!("id={id}");
+                    gh.run(
+                        root,
+                        &["api", "graphql", "-f", ASSOCIATION_QUERY, "-f", &id],
+                    )
+                    .map_err(|error| error.to_string())
+                },
+            )?
         }
         .to_json()
     })
@@ -218,6 +230,7 @@ fn review(at: &IssueRef, issue: &Gathered) -> ReviewAsk {
 }
 
 fn pull_request(
+    unit: UnitId,
     title: String,
     report: String,
     repo: &str,
@@ -231,7 +244,7 @@ fn pull_request(
     };
     Ok(PullRequest {
         title,
-        body: report,
+        body: marked(&report, unit),
         merges: Merges::StackLander,
         method: MergeMethod::Merge,
         fix,
@@ -353,6 +366,7 @@ fn maintain_with(
         previous: None,
     });
     let pr = pull_request(
+        cx.unit(),
         unit.title.clone(),
         attempt.body(report),
         &at.repo,
@@ -627,7 +641,7 @@ mod tests {
             .ok_or_else(|| wf::anyhow::anyhow!("Keep the arm units get by default"))?;
         let asks = |task| {
             current.ask(Session {
-                unit: wf::UnitId(1),
+                unit: UnitId(1),
                 attempt: 1,
                 task,
                 picked_worker: None,
@@ -637,6 +651,7 @@ mod tests {
         };
         let opened = |red_base: &RedBase| {
             pull_request(
+                UnitId(68),
                 "change".into(),
                 "report".into(),
                 &at.repo,
@@ -646,6 +661,11 @@ mod tests {
             )
         };
         let pr = opened(&RedBase::Strict)?;
+        assert_eq!(
+            pr.body,
+            marked("report", UnitId(68)),
+            "Mark the report, or a worker's words posted under the owner's login read as the owner's"
+        );
         let compare = RedBase::read(Some("compare")).map_err(wf::anyhow::Error::msg)?;
         assert!(matches!(
             gate(&compare).red_at_base,

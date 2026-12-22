@@ -288,6 +288,10 @@ In a two-machine run, every issue a blocker graph imported got two drafts: its u
 
 Anyone can comment on a public repo, and a session acts on what it reads. `Gh::words_from` is the one value every route reads. The library's default is everyone: a factory that lands through other people's reviews would otherwise ignore them without a word. This factory names the signed-in account alone. wf compares the account GitHub reports as writer and as last editor, never an association or a display name. Reading nobody drops the discussion but keeps the signed-in account's own issues and wf's failure comments, which are the task and the gate's output. A label cannot make another account's issue safe, since its author can edit it afterwards, so it is held back until the owner copies it.
 
+### The factory marks what it writes, and the mark outranks the account
+
+The factory posts under the owner's login, so neither the login nor the association tells a worker's suggestion from the owner's request. A gathered text is the factory's if it carries the factory's mark, and only then the owner's by association. Anyone can copy the mark, but that only gives up a claim to be the owner. The mark counts on a line of its own, so an owner who quotes it in a sentence keeps their voice.
+
 ### Lanes share the search for issues and check each claim afresh
 
 Eight idle lanes could spend nineteen searches a minute asking the same question. Keeping one answer for a minute can delay a new issue, so a session asking for a particular issue skips it. A listing only suggests work. The lane still checks the issue before and after claiming it. Each search has its own lock because a refusal during a search needs the machine's GitHub lock. A draft's state takes one REST call from a separate budget. The full probe keeps its GraphQL call because checks, reviews and comments would take several REST calls. A search stops at a hundred issues, so a lane also reads prioritized ones past that, or raising them would do nothing.
