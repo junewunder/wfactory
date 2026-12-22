@@ -60,6 +60,7 @@ mod tests {
     use super::*;
 
     const HARNESS: &str = "crates/harness/Cargo.toml";
+    const PINNED: &str = "name = \"anchor\"\nversion = \"1.0.0\"\n";
     const LEFT: &str = "left = { path = \"../left\" }\n";
     const RIGHT: &str = "right = { path = \"../right\" }\n";
 
@@ -80,28 +81,25 @@ mod tests {
                 ".cargo/config.toml",
                 "[source.crates-io]\nreplace-with = \"vendored\"\n[source.vendored]\ndirectory = \"vendor\"\n",
             )?;
-            for version in ["1.0.0", "1.1.0"] {
-                let vendored = format!("vendor/pinned-{version}");
-                conflict.package(&vendored, "pinned", version, "")?;
-                conflict.write(
-                    &format!("{vendored}/.cargo-checksum.json"),
-                    "{\"files\":{}}",
-                )?;
-            }
-            conflict.package("crates/harness", "harness", "0.1.0", "pinned = \"1\"\n")?;
+            conflict.package("crates/harness", "harness", "0.1.0", "anchor = \"1\"\n")?;
             conflict.git(&["init", "-q", "-b", "base"])?;
             conflict.git(&["config", "core.autocrlf", "false"])?;
+            conflict.vendors_anchor("1.0.0")?;
             conflict.cargo(&["generate-lockfile", "--offline"])?;
-            conflict.cargo(&["update", "pinned", "--precise", "1.0.0", "--offline"])?;
+            conflict.vendors_anchor("1.1.0")?;
             conflict.commit()?;
             conflict.git(&["switch", "-qc", "pr"])?;
             conflict.adds("left", left)?;
             conflict.git(&["switch", "-q", "base"])?;
             conflict.adds("right", right)?;
+            ensure!(
+                conflict.read(LOCK)?.contains(PINNED),
+                "the base branch must pin the older anchor before the resolver runs"
+            );
             conflict.git(&["switch", "-q", "pr"])?;
             ensure!(
                 conflict.git(&["merge", "-q", "base"]).is_err(),
-                "the two branches must conflict"
+                "the two branches must conflict: name no package that sorts between left and right"
             );
             Ok(conflict)
         }
@@ -123,6 +121,15 @@ mod tests {
                 &format!(
                     "[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2024\"\n\n[dependencies]\n{dependencies}"
                 ),
+            )
+        }
+
+        fn vendors_anchor(&self, version: &str) -> Result<()> {
+            let vendored = format!("vendor/anchor-{version}");
+            self.package(&vendored, "anchor", version, "")?;
+            self.write(
+                &format!("{vendored}/.cargo-checksum.json"),
+                "{\"files\":{}}",
             )
         }
 
@@ -187,7 +194,7 @@ mod tests {
                 );
             }
             assert!(
-                staged.contains("name = \"pinned\"\nversion = \"1.0.0\"\n"),
+                staged.contains(PINNED),
                 "keep the version the base branch pinned: {staged}"
             );
             Ok(())
