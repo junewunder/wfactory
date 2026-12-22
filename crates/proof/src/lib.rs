@@ -1,12 +1,17 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod base_tests;
 mod borrowed;
 mod command;
 mod git;
+mod old_tests;
+mod results;
+mod rust_tests;
 mod with_base;
 
 use clap::{ArgMatches, Command};
 
+pub use base_tests::{BaseTests, Report, base_tests};
 pub use command::{HeldSignals, Ran, run_to_its_end};
 pub use git::POINTS_GIT_ELSEWHERE;
 pub use with_base::{WithBase, with_base};
@@ -16,10 +21,16 @@ struct Verb {
     run: fn(&ArgMatches) -> anyhow::Result<u8>,
 }
 
-const VERBS: &[Verb] = &[Verb {
-    command: with_base::command,
-    run: with_base::run,
-}];
+const VERBS: &[Verb] = &[
+    Verb {
+        command: with_base::command,
+        run: with_base::run,
+    },
+    Verb {
+        command: base_tests::command,
+        run: base_tests::run,
+    },
+];
 
 pub fn command() -> Command {
     Command::new("proof")

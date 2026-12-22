@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, bail};
 
+use crate::command::HeldSignals;
 use crate::git;
 
 const SUBMODULE: &str = "160000";
@@ -53,15 +54,21 @@ impl Tree {
         })
     }
 
+    pub fn top(&self) -> &Path {
+        &self.top
+    }
+
     pub fn candidate(&self) -> &str {
         &self.candidate
     }
 
     pub fn borrows(self, dir: &Path, base: &str, paths: &[OsString]) -> anyhow::Result<Borrowed> {
-        let differences = Differences::between(dir, base, paths)?;
         let mut absent_before = BTreeSet::new();
-        for path in &differences.only_in_base {
-            absent_before.extend(self.room_for(path, &differences.only_in_candidate)?);
+        if !paths.is_empty() {
+            let differences = Differences::between(dir, base, paths)?;
+            for path in &differences.only_in_base {
+                absent_before.extend(self.room_for(path, &differences.only_in_candidate)?);
+            }
         }
         Ok(Borrowed {
             tree: self,
@@ -110,7 +117,32 @@ impl Tree {
 }
 
 impl Borrowed {
+    pub fn while_changed<T>(
+        &self,
+        work: impl FnOnce(&mut HeldSignals) -> anyhow::Result<T>,
+        shown: impl FnOnce(&T) -> String,
+    ) -> anyhow::Result<T> {
+        let mut signals = HeldSignals::hold()?;
+        let ran = work(&mut signals);
+        let put_back = self.put_back();
+        let how = match &ran {
+            Ok(done) => shown(done),
+            Err(error) => format!("{error:#}"),
+        };
+        tracing::debug!(name: "proof.put_back", ran = how, put_back = put_back.is_ok(), "proof.put_back");
+        put_back.with_context(|| {
+            format!(
+                "could not put the tree back at the candidate {} (before that, {how})",
+                self.tree.candidate
+            )
+        })?;
+        ran
+    }
+
     pub fn write(&self, dir: &Path, base: &str, paths: &[OsString]) -> anyhow::Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
         git::done(
             dir,
             &[
@@ -125,7 +157,7 @@ impl Borrowed {
         )
     }
 
-    pub fn put_back(&self) -> anyhow::Result<()> {
+    fn put_back(&self) -> anyhow::Result<()> {
         let Tree {
             top,
             candidate,

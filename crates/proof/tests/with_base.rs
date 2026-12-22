@@ -1,100 +1,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::BTreeMap;
+mod support;
+
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::time::Duration;
 
 use proof::{WithBase, with_base};
+use support::Fixture;
 
 const AFTER_THE_LATE_WRITE: Duration = Duration::from_millis(1500);
 const LISTS_FILES: &str = "for f in $(git ls-files); do echo \"$f=$(cat $f)\"; done > \"$OUT\"";
 
-struct Fixture {
-    dir: tempfile::TempDir,
-}
-
 impl Fixture {
-    fn new(base: &[(&str, &str)], candidate: &[(&str, &str)]) -> Fixture {
-        let fixture = Fixture {
-            dir: tempfile::tempdir().unwrap(),
-        };
-        std::fs::create_dir(fixture.root()).unwrap();
-        fixture.git(&["init", "-q", "-b", "main"]);
-        fixture.commits("base", base);
-        fixture.git(&["tag", "base"]);
-        fixture.commits("candidate", candidate);
-        fixture
-    }
-
-    fn root(&self) -> PathBuf {
-        self.dir.path().join("repo")
-    }
-
-    fn git(&self, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .args([
-                "-c",
-                "user.name=test",
-                "-c",
-                "user.email=test@localhost",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(self.root())
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    }
-
-    fn commits(&self, message: &str, files: &[(&str, &str)]) {
-        self.git(&["rm", "-rq", "--ignore-unmatch", "."]);
-        for (path, content) in files {
-            self.writes(path, content);
-        }
-        self.git(&["add", "-A"]);
-        self.git(&["commit", "-q", "-m", message]);
-    }
-
-    fn writes(&self, path: &str, content: &str) {
-        let path = self.root().join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, content).unwrap();
-    }
-
-    fn everything(&self) -> BTreeMap<PathBuf, String> {
-        let mut found = BTreeMap::new();
-        let mut directories = vec![self.root()];
-        while let Some(directory) = directories.pop() {
-            for entry in std::fs::read_dir(directory).unwrap() {
-                let path = entry.unwrap().path();
-                let shown = path.strip_prefix(self.root()).unwrap().to_path_buf();
-                if shown == Path::new(".git") {
-                    continue;
-                }
-                if path.is_dir() {
-                    found.insert(shown, String::from("directory"));
-                    directories.push(path);
-                } else {
-                    found.insert(shown, std::fs::read_to_string(&path).unwrap());
-                }
-            }
-        }
-        found
-    }
-
-    fn state(&self) -> (BTreeMap<PathBuf, String>, String, String, String) {
-        (
-            self.everything(),
-            self.git(&["ls-files", "-s", "-v"]),
-            self.git(&["rev-parse", "HEAD"]),
-            self.git(&["status", "--porcelain", "--untracked-files=all"]),
-        )
-    }
-
     fn runs_in(&self, dir: &Path, paths: &[&str], script: &str) -> anyhow::Result<u8> {
         let out = self.dir.path().join("out");
         let script = format!("OUT='{}'\n{script}", out.display());

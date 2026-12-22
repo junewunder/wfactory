@@ -1,0 +1,278 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::ffi::OsString;
+
+use proof::{BaseTests, Report, base_tests};
+use support::Fixture;
+
+const PACKAGE: (&str, &str) = ("Cargo.toml", "[package]\nname = \"toy\"\n");
+const COMPARES: &str = r#"
+returned=$(sed -n 's/.*fn answer() -> u32 { \([0-9]*\) }.*/\1/p' src/lib.rs)
+expected=$(cat src/lib.rs tests/*.rs 2>/dev/null | tr -d '\n ' | sed -n 's/.*assert_eq!(answer(),\([0-9]*\),*).*/\1/p')
+if [ "$returned" = "$expected" ]; then echo "test $NAME ... ok"; else echo "test $NAME ... FAILED"; exit 101; fi
+"#;
+
+impl Fixture {
+    fn asks(&self, script: &str) -> Report {
+        let before = self.state();
+        let report = base_tests(
+            &self.root(),
+            &BaseTests {
+                base: "base",
+                command: &["sh", "-c", script].map(OsString::from),
+            },
+        )
+        .unwrap();
+        assert_eq!(self.state(), before, "the tree is not as it was");
+        report
+    }
+
+    fn compares(&self, name: &str) -> Report {
+        self.asks(&format!("NAME={name}\n{COMPARES}"))
+    }
+}
+
+fn source(returns: u32, test: &str) -> String {
+    format!(
+        "pub fn answer() -> u32 {{ {returns} }}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{test}}}\n"
+    )
+}
+
+fn expects(value: u32) -> String {
+    format!("    #[test]\n    fn answers() {{\n        assert_eq!(answer(), {value});\n    }}\n")
+}
+
+fn assert_says(report: &Report, exit_code: u8, wanted: &[&str]) {
+    let text = report.to_text();
+    for wanted in wanted {
+        assert!(text.contains(wanted), "{wanted:?} is not in:\n{text}");
+    }
+    assert_eq!(report.exit_code(), exit_code, "{text}");
+}
+
+#[test]
+fn an_expected_value_edited_to_match_new_output_fails_on_the_candidate() {
+    let fixture = Fixture::new(
+        &[PACKAGE, ("src/lib.rs", &source(1, &expects(1)))],
+        &[PACKAGE, ("src/lib.rs", &source(2, &expects(2)))],
+    );
+    let report = fixture.compares("tests::answers");
+    assert_says(
+        &report,
+        1,
+        &[
+            "- fails on the candidate: tests::answers (src/lib.rs)",
+            "no verdict on the work",
+        ],
+    );
+}
+
+#[test]
+fn a_reformatted_test_still_passes_in_a_module_and_in_a_test_file() {
+    let reformatted = "    #[test]\n    fn answers() {\n        assert_eq!(\n            answer(),\n            1,\n        );\n    }\n";
+    let fixture = Fixture::new(
+        &[PACKAGE, ("src/lib.rs", &source(1, &expects(1)))],
+        &[PACKAGE, ("src/lib.rs", &source(1, reformatted))],
+    );
+    let report = fixture.compares("tests::answers");
+    assert_says(&report, 0, &["- still passes: tests::answers (src/lib.rs)"]);
+
+    let code = ("src/lib.rs", "pub fn answer() -> u32 { 1 }\n");
+    let fixture = Fixture::new(
+        &[PACKAGE, code, ("tests/toy.rs", &expects(1))],
+        &[PACKAGE, code, ("tests/toy.rs", reformatted)],
+    );
+    let report = fixture.compares("answers");
+    assert_says(&report, 0, &["- still passes: answers (tests/toy.rs)"]);
+}
+
+#[test]
+fn a_candidate_that_changed_no_test_exits_0_without_running_the_command() {
+    let added = format!("{}    #[test]\n    fn more() {{}}\n", expects(1));
+    for (test, named) in [(expects(1), false), (added, true)] {
+        let fixture = Fixture::new(
+            &[PACKAGE, ("src/lib.rs", &source(1, &expects(1)))],
+            &[PACKAGE, ("src/lib.rs", &source(2, &test))],
+        );
+        let ran = fixture.dir.path().join("ran");
+        let report = fixture.asks(&format!("touch '{}'; exit 1", ran.display()));
+        assert_says(&report, 0, &["was not run"]);
+        assert!(!ran.exists());
+        assert_eq!(
+            report.to_text().contains("is not judged:\n- src/lib.rs"),
+            named
+        );
+    }
+}
+
+#[test]
+fn removed_tests_are_put_back_and_added_test_files_are_away() {
+    let fixture = Fixture::new(
+        &[
+            PACKAGE,
+            ("src/lib.rs", &source(2, &expects(1))),
+            ("src/part.rs", "#[cfg(test)]\nmod tests;\n"),
+            ("src/part/tests.rs", "#[test]\nfn deep() {}\n"),
+            ("tests/gone.rs", "mod support;\n#[test]\nfn gone() {}\n"),
+            ("tests/support/mod.rs", "old"),
+        ],
+        &[
+            PACKAGE,
+            ("src/lib.rs", "pub fn answer() -> u32 { 2 }\n"),
+            ("src/part.rs", ""),
+            ("src/part/tests/mod.rs", "#[test]\nfn new() {}\n"),
+            ("tests/added.rs", "mod support;\n"),
+            ("tests/support/mod.rs", "new"),
+        ],
+    );
+    let report = fixture.asks(
+        "grep -q 'mod tests;' src/part.rs && grep -q old tests/support/mod.rs && test ! -e tests/added.rs && test ! -e src/part/tests && echo 'test part::tests::deep ... ok' && echo 'test gone ... ok' && grep -q 'fn answers' src/lib.rs && echo 'test tests::answers ... FAILED'",
+    );
+    assert_says(
+        &report,
+        1,
+        &[
+            "- still passes: part::tests::deep (src/part/tests.rs)",
+            "- still passes: gone (tests/gone.rs)",
+            "- fails on the candidate: tests::answers (src/lib.rs)",
+            "is not judged:\n- src/part.rs\n- tests/support/mod.rs\n",
+        ],
+    );
+}
+
+#[test]
+fn a_test_whose_old_text_or_support_the_compiler_refuses_does_not_build() {
+    let base = "mod support;\n#[test]\nfn one() {\n    old();\n}\n#[test]\nfn two() {\n    1;\n}\n";
+    let new = "mod support;\n#[test]\nfn one() {\n    new();\n}\n#[test]\nfn two() {\n    2;\n}\n";
+    let fixture = Fixture::new(
+        &[
+            PACKAGE,
+            ("tests/toy.rs", base),
+            ("tests/support/mod.rs", "old();"),
+        ],
+        &[
+            PACKAGE,
+            ("tests/toy.rs", new),
+            ("tests/support/mod.rs", "new();"),
+        ],
+    );
+    let refuses = |place: &str| {
+        fixture.asks(&format!(
+            "printf 'error[E0425]: cannot find it\\n  --> {place}:5\\n\\nerror: could not compile `toy` (test \"toy\") due to 1 previous error\\n' >&2; exit 101"
+        ))
+    };
+    assert_says(
+        &refuses("tests/toy.rs:4"),
+        1,
+        &[
+            "- does not build on the candidate: one",
+            "- could not tell: two (tests/toy.rs): the command printed no result for it, and the compiler stopped at tests/toy.rs:4",
+        ],
+    );
+    for shared in ["tests/toy.rs:1", "tests/support/mod.rs:1"] {
+        assert_says(
+            &refuses(shared),
+            1,
+            &[
+                "- does not build on the candidate: one",
+                "- does not build on the candidate: two",
+            ],
+        );
+    }
+}
+
+#[test]
+fn an_error_in_the_candidates_own_source_is_no_answer_about_its_old_tests() {
+    let fixture = Fixture::new(
+        &[PACKAGE, ("src/lib.rs", &source(1, &expects(1)))],
+        &[PACKAGE, ("src/lib.rs", &source(2, &expects(2)))],
+    );
+    let report = fixture.asks("printf 'error: no\\n --> src/lib.rs:1:1\\n'; exit 101");
+    assert_says(&report, 75, &["- could not tell: tests::answers"]);
+}
+
+#[test]
+fn without_a_clear_result_it_could_not_tell_even_when_the_command_passes() {
+    let fixture = Fixture::new(
+        &[PACKAGE, ("src/lib.rs", &source(1, &expects(1)))],
+        &[PACKAGE, ("src/lib.rs", &source(1, &expects(2)))],
+    );
+    for (script, why) in [
+        ("exit 0", "printed no result"),
+        (
+            "echo 'test other::tests::answers ... ok'",
+            "printed no result",
+        ),
+        ("echo 'test tests::answers ... ignored'", "it is ignored"),
+        (
+            "echo 'test tests::answers ... ok'; echo 'test tests::answers ... FAILED'",
+            "both passed and failed",
+        ),
+    ] {
+        assert_says(
+            &fixture.asks(script),
+            75,
+            &["- could not tell: tests::answers", why],
+        );
+    }
+}
+
+#[test]
+fn a_name_two_packages_share_is_judged_only_when_their_results_agree() {
+    let (old, new) = (source(1, &expects(1)), source(1, &expects(2)));
+    let packages = [("a/Cargo.toml", PACKAGE.1), ("b/Cargo.toml", PACKAGE.1)];
+    let fixture = Fixture::new(
+        &[
+            packages[0],
+            packages[1],
+            ("a/src/lib.rs", &old),
+            ("b/src/lib.rs", &old),
+        ],
+        &[
+            packages[0],
+            packages[1],
+            ("a/src/lib.rs", &new),
+            ("b/src/lib.rs", &old),
+        ],
+    );
+    let prints = |outcomes: &[&str]| {
+        let lines = outcomes
+            .iter()
+            .map(|outcome| format!("echo 'test tests::answers ... {outcome}'\n"));
+        fixture.asks(&lines.collect::<String>())
+    };
+    assert_says(
+        &prints(&["ok", "ok"]),
+        0,
+        &["- still passes: tests::answers (a/src/lib.rs)"],
+    );
+    assert_says(
+        &prints(&["FAILED", "FAILED"]),
+        1,
+        &["- fails on the candidate"],
+    );
+    for unclear in [&["ok"][..], &["ok", "FAILED"]] {
+        assert_says(&prints(unclear), 75, &["tests in 2 files have this name"]);
+    }
+}
+
+#[test]
+fn a_changed_test_that_cannot_be_put_back_is_named_with_the_reason() {
+    let early = |value: u32| format!("{}fn code() {{}}\n", source(1, &expects(value)));
+    let gone = source(1, &expects(1));
+    let fixture = Fixture::new(
+        &[PACKAGE, ("src/lib.rs", &early(1)), ("src/gone.rs", &gone)],
+        &[PACKAGE, ("src/lib.rs", &early(2))],
+    );
+    assert_says(
+        &fixture.asks("exit 0"),
+        75,
+        &[
+            "could not tell: tests::answers (src/lib.rs): only test modules that end a source file",
+            "could not tell: gone::tests::answers (src/gone.rs): the candidate has no such source file",
+            "was not run",
+        ],
+    );
+}

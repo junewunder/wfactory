@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::io::{Read, Seek};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -50,11 +51,8 @@ pub fn status_of(
     command: &[OsString],
     signals: &mut HeldSignals,
 ) -> anyhow::Result<u8> {
-    let Some((program, args)) = command.split_first() else {
-        bail!("there is no command to run: give one after --");
-    };
-    let mut asked = Command::new(program);
-    asked.args(args).current_dir(dir);
+    let asked = asked_in(dir, command)?;
+    let program = asked.get_program().to_owned();
     let status = run_to_its_end(asked, None, signals)?.status;
     match status.code().map(u8::try_from) {
         Some(Ok(code)) => Ok(code),
@@ -63,6 +61,34 @@ pub fn status_of(
             program.display()
         ),
     }
+}
+
+pub fn output_of(
+    dir: &Path,
+    command: &[OsString],
+    signals: &mut HeldSignals,
+) -> anyhow::Result<(ExitStatus, Vec<u8>)> {
+    let mut asked = asked_in(dir, command)?;
+    let mut kept = tempfile::tempfile().context("cannot make a file for the command's output")?;
+    asked
+        .stdout(kept.try_clone()?)
+        .stderr(kept.try_clone()?)
+        .env("CARGO_TERM_COLOR", "never");
+    let status = run_to_its_end(asked, None, signals)?.status;
+    let mut output = Vec::new();
+    kept.rewind()
+        .and_then(|()| kept.read_to_end(&mut output))
+        .context("cannot read the command's output")?;
+    Ok((status, output))
+}
+
+fn asked_in(dir: &Path, command: &[OsString]) -> anyhow::Result<Command> {
+    let Some((program, args)) = command.split_first() else {
+        bail!("there is no command to run: give one after --");
+    };
+    let mut asked = Command::new(program);
+    asked.args(args).current_dir(dir);
+    Ok(asked)
 }
 
 pub fn run_to_its_end(
