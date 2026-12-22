@@ -330,6 +330,14 @@ Since steps named the binary that began them and lanes began keeping builds, "bu
 
 Whether a unit in flight is handed back depends on what the new build's program asks at each step, so only running it can tell, and a second copy of the rule would drift. So `up` runs each claimed or waiting unit's program through the steps a lane replays, on a copy of the state, with an OS that starts nothing, and stops at the first step that would do work; code between steps that would change a tree, the cache or the branch ends it there. An owner's session keeps its own build, so its units are left out. A hand-back loses a session's work, so `up` moves nothing while one would happen unless told `--hand-back`.
 
+### `up --when-quiet` takes a length, and a unit waiting for the owner blocks it
+
+Chosen by the overseer on 2026-12-22, acting for the owner, who has not ruled on it. Lanes may never all be quiet at once, so the wait needs a limit, and naming it each time leaves wf no limit to pick. A unit that waits for the owner's answer may outlast any limit, but moving past it would lose its session's work without `--hand-back`, so it is waited for and named. An `up` typed after `down` takes the down back, but one typed before a stop and still waiting was never meant to, so a run that stops during the wait stays stopped.
+
+### A landing that a move puts back is listed, and blocks only when it loses work or gets stuck
+
+`up` replays a landing through the factory's lander, as it does a unit's program. Put back, the landing runs its checks again, which costs time but no work of a session or review, so waiting for it would hold the lanes for little. A factory's own lander may run a session or a review, and then the move would lose that work as a hand-back does. A landing that diverges is put back counted, and at its last put-back it goes stuck and needs the owner, so that one blocks too.
+
 ### `up` refuses to change an open run's settings unless told which
 
 Settings come from the shell that runs `up`, so one that lacks them would change the run without anyone meaning to, and units in flight would diverge. Keeping the old value in silence would hide a change someone did mean. So `up` refuses and names each, and `--change-setting` takes names, so agreeing to one change agrees to no other. A variable the run never had cannot be lost by the wrong shell, so it needs no name; it is still previewed, because it can make a unit diverge too.

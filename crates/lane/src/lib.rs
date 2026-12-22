@@ -153,7 +153,10 @@ pub use crate::measure::Measured;
 pub use crate::observe::OBSERVE_STEP;
 pub use crate::owner::OwnerScope;
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
-pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview};
+pub use crate::preview::{
+    Fate, LANDING_PREVIEW_PANICKED, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, PutBack,
+    preview,
+};
 pub use crate::pull_request::{
     AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,
     CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING, FailedCheck, Gh, MergeMethod, MergedFiles,
@@ -611,6 +614,14 @@ impl<'a> Cx<'a> {
             previewing: false,
             previewed: None,
             kept_begun_input: None,
+        }
+    }
+
+    fn previewing_a_landing(setup: &'a mut Setup<'_>, entry: &Entry, lander: &LanderOf) -> Cx<'a> {
+        Cx {
+            os: &crate::preview::RefusesEveryChange,
+            previewing: true,
+            ..Cx::landing(setup, entry, lander)
         }
     }
 
