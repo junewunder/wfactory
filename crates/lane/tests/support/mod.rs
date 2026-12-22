@@ -1,12 +1,13 @@
 #![allow(dead_code)]
 
 pub mod fake_gh;
+mod seeded;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
@@ -54,6 +55,8 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
             "commit.gpgsign=false",
             "-c",
             "init.defaultBranch=main",
+            "-c",
+            "maintenance.auto=false",
         ])
         .args(args)
         .current_dir(dir)
@@ -230,26 +233,17 @@ pub struct Harness {
     pub reviews: Arc<Mutex<VecDeque<SessionPlan>>>,
     pub checks: Arc<Mutex<BTreeMap<String, CheckBehaviour>>>,
     pub check_answers: Arc<Mutex<Vec<lane::CheckRun>>>,
+    store_made: Once,
 }
 
 impl Harness {
     pub fn new() -> Harness {
         let dir = tempfile::tempdir().unwrap();
-        let origin = dir.path().join("origin.git");
-        let root = dir.path().join("factory");
-        let seed = dir.path().join("seed");
+        let origin = dir.path().join(seeded::ORIGIN);
+        let root = dir.path().join(seeded::FACTORY);
         let state_dir = dir.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
-        git(dir.path(), &["init", "-q", "--bare", "origin.git"]);
-        git(dir.path(), &["init", "-q", "seed"]);
-        std::fs::write(seed.join(GREETING), "hello").unwrap();
-        git(&seed, &["add", "-A"]);
-        git(&seed, &["commit", "-q", "-m", "seed"]);
-        git(&seed, &["push", "-q", origin.to_str().unwrap(), "main"]);
-        git(
-            dir.path(),
-            &["clone", "-q", origin.to_str().unwrap(), "factory"],
-        );
+        seeded::repositories_in(dir.path());
         let db = state_dir.join("state.db");
         let projects_dir = Some(dir.path().join(CLAUDE_PROJECTS));
         let harness = Harness {
@@ -268,12 +262,18 @@ impl Harness {
             reviews: Arc::new(Mutex::new(VecDeque::new())),
             checks: Arc::new(Mutex::new(BTreeMap::new())),
             check_answers: Arc::new(Mutex::new(Vec::new())),
+            store_made: Once::new(),
         };
         harness.behave();
         harness
     }
 
     pub fn store(&self) -> Store {
+        self.store_made.call_once(|| {
+            if !self.db.exists() {
+                seeded::store_at(&self.db);
+            }
+        });
         Store::open(&self.db, Uuid::from_u128(STORE_ID)).unwrap()
     }
 

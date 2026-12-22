@@ -31,6 +31,10 @@ fn add_from(harness: &Harness, starts_from: &str) -> UnitId {
 
 fn older_branch(harness: &Harness) -> String {
     let seed = harness.dir.path().join("seed");
+    git(
+        harness.dir.path(),
+        &["clone", "-q", harness.origin.to_str().unwrap(), "seed"],
+    );
     git(&seed, &["checkout", "-q", "-b", "older"]);
     std::fs::write(seed.join(NOTES), "begun elsewhere").unwrap();
     git(&seed, &["add", "-A"]);
