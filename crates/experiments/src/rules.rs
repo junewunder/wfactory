@@ -24,9 +24,11 @@ impl Tree<'_> {
         let mut expected = Id::FIRST;
         let mut gaps = Vec::new();
         for &id in self.files {
-            if id != expected {
+            if let Some(last) = id.previous().filter(|last| *last >= expected) {
                 gaps.push(Problem::Gap {
                     path: self.at.path(expected),
+                    first: expected,
+                    last,
                     before: id,
                 });
             }

@@ -22,9 +22,14 @@ pub enum Problem {
         why: Box<toml::de::Error>,
     },
     #[error(
-        "{} is missing while {before} exists: ids run from {} with no gap, so restore a deleted record and close it as abandoned, or give {before} the missing id if there never was one", path.display(), Id::FIRST
+        "{}{} missing while {before} exists: ids run from {} with no gap, so restore each deleted record and close it as abandoned, or give {before} the id {first} if there never was one", path.display(), through(*first, *last), Id::FIRST
     )]
-    Gap { path: PathBuf, before: Id },
+    Gap {
+        path: PathBuf,
+        first: Id,
+        last: Id,
+        before: Id,
+    },
     #[error(
         "{} has or had the name {name:?}, which {first} has or had too: give it a name no other experiment has used, ignoring case", path.display()
     )]
@@ -61,6 +66,14 @@ pub enum Problem {
 #[derive(Debug, thiserror::Error)]
 #[error("{}", lines(.0))]
 pub struct Problems(pub Vec<Problem>);
+
+fn through(first: Id, last: Id) -> String {
+    if first == last {
+        String::from(" is")
+    } else {
+        format!(" to {last}.toml are")
+    }
+}
 
 fn chain(ids: &[Id]) -> String {
     let ids: Vec<String> = ids.iter().map(Id::to_string).collect();

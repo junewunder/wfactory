@@ -101,12 +101,28 @@ fn a_gap_is_refused_wherever_it_is_with_advice_to_close_as_abandoned() {
             ("E-003", open("E-003", "Three", "")),
         ],
         "E-002",
-        &["is missing while E-003 exists", "close it as abandoned"],
+        &[
+            "E-002.toml is missing while E-003 exists",
+            "close it as abandoned",
+            "give E-003 the id E-002",
+        ],
+    );
+    refused(
+        &[
+            ("E-001", open("E-001", "One", "")),
+            ("E-004", open("E-004", "Four", "")),
+        ],
+        "E-002",
+        &[
+            "E-002.toml to E-003.toml are missing while E-004 exists",
+            "restore each deleted record",
+            "give E-004 the id E-002",
+        ],
     );
     refused(
         &[("E-4294967295", open("E-4294967295", "Last", ""))],
         "E-001",
-        &["is missing"],
+        &["E-001.toml to E-4294967294.toml are missing"],
     );
 }
 
