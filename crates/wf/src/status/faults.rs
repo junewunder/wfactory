@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use store::Store;
 use tracker::Run;
 
+use super::queue::LaneClaims;
 use super::{NeedsTheOwner, RoomLine, Status};
 
 const IDLE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
@@ -28,6 +29,7 @@ pub(super) struct Evidence {
     left_down: Vec<(lane::Member, tracker::LeftDown)>,
     unlanded: Vec<lane::Unlanded>,
     left_the_queue: Vec<Timestamp>,
+    pub(super) lane_claims: Option<LaneClaims>,
 }
 
 impl Evidence {
@@ -41,6 +43,7 @@ impl Evidence {
         let mut quiet_since = None;
         let mut unlanded = Vec::new();
         let mut left_the_queue = Vec::new();
+        let mut lane_claims = None;
         if let Some(run) = run {
             for (&seat, down) in &run.left_down {
                 let member = lane::Member::in_seat(store, seat)?;
@@ -57,6 +60,7 @@ impl Evidence {
             unlanded = lane::unlanded(store, now)?;
             unlanded.retain(|unit| unit.seen_unlanded_at >= run.started_at);
             left_the_queue = left_the_queue_since(store, run)?;
+            lane_claims = Some(LaneClaims::in_run(store, run, now)?);
         }
         let stranded = owner.stranded_run.as_ref().map(|s| s.run.0);
         let previous = if owner.low_disk || stranded.is_some() {
@@ -90,6 +94,7 @@ impl Evidence {
             left_down,
             unlanded,
             left_the_queue,
+            lane_claims,
         })
     }
 }
@@ -229,10 +234,16 @@ fn finished_not_landing(evidence: &Evidence) -> Option<Fault> {
 
 fn queue_short(status: &Status) -> Option<Fault> {
     let evidence = &status.evidence;
-    let upped_at = status.run.as_ref()?.upped_at;
+    let run = status.run.as_ref()?;
     let work = status.work_for_lanes()?;
-    let missing = work.lanes.checked_sub(work.takeable + 1)?;
-    let since = *evidence.left_the_queue.get(missing).unwrap_or(&upped_at);
+    let missing = work.lanes.checked_sub(work.dry.takeable + 1)?;
+    if run.until.is_some_and(|stop| !work.dry.before(stop)) {
+        return None;
+    }
+    let since = *evidence
+        .left_the_queue
+        .get(missing)
+        .unwrap_or(&run.upped_at);
     (evidence.now.duration_since(since) >= SHORT_QUEUE_LIMIT).then(|| Fault {
         key: "queue_short".into(),
         since,

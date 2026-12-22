@@ -274,7 +274,7 @@ A failure goes back as a comment and a commit status, because the unit may live 
 
 ### Finished work is late by its age, not by a silence in landings
 
-On a live run the pile of finished pull requests grew for hours while no gap between landings reached 45 minutes, so a rule on silence would never have fired. Age from the first pass of the gate also catches a stack lander that never started, died or is stuck, without wf knowing one exists. A recheck or a fix does not restart it, because a pull request sent round and round is the case to see. The age is measured to when GitHub was last asked, since a lander can land work while every lane is too busy to ask. That makes the fault late sometimes and seldom false.
+On a live run the pile of finished pull requests grew for hours while no gap between landings reached 45 minutes, so a rule on silence would never have fired. Age from the first pass of the gate also catches a stack lander that never started, died or is stuck, without wf knowing one exists. A recheck or a fix does not restart it, because a pull request sent round and round is the case to see. It is measured to when GitHub was last asked, since a lander can land work while no lane is free to ask. A failed ask counts: while GitHub cannot be asked little lands either, and stuck work must not drop out of sight.
 
 ### A factory's resolver is not taken at its word
 

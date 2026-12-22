@@ -2414,3 +2414,149 @@ fn a_queue_is_not_called_dry_when_the_run_is_limited_or_its_work_is_not_all_know
         silent(&|shown| shown.queue = queue.clone());
     }
 }
+
+fn stopping(shown: &mut super::Status, second: i64) -> Option<&super::Fault> {
+    shown.run.as_mut().unwrap().until = Some(at(second));
+    shown.with_queue(shown.queue.clone());
+    dry(shown)
+}
+
+#[test]
+fn the_queue_runs_dry_at_the_rate_lanes_claimed_in_the_last_six_hours_of_the_run() {
+    let db = Db::new();
+    let mut store = db.store();
+    for n in 0..12 {
+        add(&mut store, &format!("task {n}"), &[], 0);
+    }
+    claim(&mut store, 1);
+    up_with_lanes(&mut store, 3, 10);
+    for second in [1000, 2000, 3000, 4000] {
+        claim(&mut store, second);
+    }
+    Tracker::new(&mut store)
+        .claim("owner-session", TTL, at(5000))
+        .unwrap()
+        .unwrap();
+    let shown = with_all_work_listed(&mut store, &[41, 42], 10 + 2 * 3600);
+    let runs_dry = shown.queue.runs_dry.unwrap();
+    assert_eq!((runs_dry.takeable, runs_dry.claimed_an_hour), (8, 2.0));
+    assert_eq!(runs_dry.at, Some(at(10 + 6 * 3600)));
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains("work for the lanes: 8 takeable units and issues for 3 running lanes; at 2.0 claimed an hour the last goes at "),
+        "{text}"
+    );
+    let later = with_all_work_listed(&mut store, &[41, 42], 3000 + 6 * 3600);
+    let two_claims = later.queue.runs_dry.unwrap();
+    assert_eq!(two_claims.claimed_an_hour, 2.0 / 6.0);
+    let quiet = with_all_work_listed(&mut store, &[41, 42], 4001 + 6 * 3600);
+    let none = quiet.queue.runs_dry.unwrap();
+    assert_eq!(
+        (none.takeable, none.claimed_an_hour, none.at),
+        (8, 0.0, None)
+    );
+    assert!(
+        crate::output::Render::human(&quiet)
+            .contains("8 takeable units and issues for 3 running lanes\n")
+    );
+}
+
+#[test]
+fn a_short_queue_is_no_fault_when_the_run_stops_before_it_would_empty() {
+    let db = Db::new();
+    let mut store = db.store();
+    add(&mut store, "a", &[], 0);
+    up_with_lanes(&mut store, 3, 0);
+    let one = |issues: &[u64], second| with_all_work_listed(&mut db.store(), issues, second);
+    assert!(dry(&one(&[], 700)).is_some());
+    assert_eq!(dry(&one(&[41, 42, 43, 44], 700)), None);
+    assert_eq!(stopping(&mut one(&[], 700), 700 + 3600), None);
+
+    claim(&mut store, 1000);
+    let hour = 3600;
+    assert_eq!(stopping(&mut one(&[41], 2 * hour), 3 * hour), None);
+    assert_eq!(stopping(&mut one(&[41], 2 * hour), 4 * hour), None);
+    let empties_first = stopping(&mut one(&[41], 2 * hour), 4 * hour + 1).is_some();
+    assert!(
+        empties_first,
+        "one unit lasts two hours at one in two hours"
+    );
+    let empty_now = stopping(&mut one(&[], 2 * hour), 3 * hour).is_some();
+    assert!(empty_now, "nothing is left and an hour is");
+}
+
+#[test]
+fn queued_units_no_lane_can_take_do_not_fill_a_short_queue() {
+    let db = Db::new();
+    let mut store = db.store();
+    let takeable = issue_unit(&mut store, 1, &[], 0);
+    issue_unit(&mut store, 2, &[], 0);
+    issue_unit(&mut store, 3, &[], 0);
+    add(&mut store, "waits on task 1", &[On::Unit(takeable)], 0);
+    add(&mut store, "waits on task 1 too", &[On::Unit(takeable)], 0);
+    up_with_lanes(&mut store, 3, 0);
+    let mut shown = running_lanes(&mut store, 700);
+    let seen = super::QueueSeen {
+        lists_all_work: true,
+        listed: vec![listed_issues(&[1, 2], 700)],
+        held: vec![super::queue::HeldSeen {
+            key: lane::issue_key("o/r", 2),
+            pull_request: Some(9),
+            url: None,
+            head: None,
+            why: None,
+            by: String::from("lane-1"),
+            at: at(600),
+        }],
+        ..Default::default()
+    };
+    shown.with_queue(super::queue(&mut store, at(700), &seen).unwrap());
+    let queued = shown.queue.queued;
+    assert_eq!(
+        (
+            queued.takeable,
+            queued.waiting,
+            queued.held_elsewhere,
+            queued.stale
+        ),
+        (1, 2, 1, 1)
+    );
+    assert_eq!(
+        dry(&shown).unwrap().reason,
+        "The queue holds 1 takeable unit or issue for 3 running lanes: approve or add work, or run fewer lanes."
+    );
+}
+
+#[test]
+fn a_removed_lane_still_ending_its_unit_needs_no_more_work() {
+    let db = Db::new();
+    let mut store = db.store();
+    up_with_lanes(&mut store, 5, 0);
+    let lowered_to = |lanes, issues: &[u64]| {
+        let mut shown = with_all_work_listed(&mut db.store(), issues, 700);
+        assert!(dry(&shown).is_some());
+        shown.run.as_mut().unwrap().lanes = lanes;
+        shown.with_queue(shown.queue.clone());
+        assert_eq!(shown.lanes.iter().filter(|lane| lane.running).count(), 5);
+        shown
+    };
+    assert_eq!(dry(&lowered_to(2, &[1, 2, 3])), None);
+    let short = lowered_to(2, &[1]);
+    assert!(dry(&short).unwrap().reason.contains("for 2 running lanes"));
+}
+
+#[test]
+fn finished_work_is_late_while_github_cannot_be_asked() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let (unit, _) = passes_and_waits(&mut store, "Repair parser", probe, 10);
+    asked_github(&store, unit, probe, None, 10 + LATE);
+    store
+        .sql()
+        .unwrap()
+        .execute("UPDATE probe SET error = 'not signed in'", [])
+        .unwrap();
+    assert_eq!(not_landing(&mut store, 10 + LATE).unwrap().since, at(10));
+}

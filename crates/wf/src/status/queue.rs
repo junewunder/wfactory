@@ -12,6 +12,7 @@ use super::clock_time;
 use crate::logging::log_path;
 
 pub const HELD_SEEN_WITHIN: SignedDuration = SignedDuration::from_hours(1);
+pub const CLAIMS_COUNTED_OVER: SignedDuration = SignedDuration::from_hours(6);
 pub const LISTING_KEPT_FOR_STATUS: SignedDuration = lane::HELD_ELSEWHERE_RELOOK;
 
 #[derive(Debug, Clone)]
@@ -102,7 +103,58 @@ pub struct ListedLine {
     pub complete: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LaneClaims {
+    pub(super) claims: u32,
+    pub(super) over: SignedDuration,
+}
+
+impl LaneClaims {
+    pub(super) fn in_run(
+        store: &Store,
+        run: &tracker::Run,
+        now: Timestamp,
+    ) -> anyhow::Result<LaneClaims> {
+        let since = run.started_at.max(now - CLAIMS_COUNTED_OVER);
+        Ok(LaneClaims {
+            claims: tracker::lane_claims_since(store.sql()?, since)?,
+            over: now.duration_since(since),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+pub struct RunsDry {
+    pub takeable: usize,
+    pub claimed_an_hour: f64,
+    pub at: Option<Timestamp>,
+}
+
+impl RunsDry {
+    pub(super) fn at_the_rate_of(lanes: LaneClaims, takeable: usize, now: Timestamp) -> RunsDry {
+        let hours = lanes.over.as_secs_f64() / 3600.0;
+        let claimed_an_hour = if hours > 0.0 {
+            f64::from(lanes.claims) / hours
+        } else {
+            0.0
+        };
+        let lasts = SignedDuration::try_from_secs_f64(takeable as f64 / claimed_an_hour * 3600.0);
+        RunsDry {
+            takeable,
+            claimed_an_hour,
+            at: lasts
+                .ok()
+                .filter(|_| claimed_an_hour > 0.0)
+                .and_then(|lasts| now.checked_add(lasts).ok()),
+        }
+    }
+
+    pub(super) fn before(&self, stop: Timestamp) -> bool {
+        self.takeable == 0 || self.at.is_some_and(|at| at < stop)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Queue {
     pub queued: QueuedCounts,
     pub takeable: Vec<TakeableLine>,
@@ -113,6 +165,8 @@ pub struct Queue {
     pub held_back: Vec<HeldBackLine>,
     pub listed: Vec<ListedLine>,
     pub unknown: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs_dry: Option<RunsDry>,
     #[serde(skip)]
     pub(super) lists_all_work: bool,
 }

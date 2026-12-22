@@ -25,7 +25,7 @@ mod queue;
 
 pub use faults::Fault;
 
-pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, held_in_log, queue};
+pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, RunsDry, held_in_log, queue};
 
 pub const NEWS_POLL: SignedDuration = SignedDuration::from_secs(2);
 
@@ -366,16 +366,30 @@ impl Status {
 
     fn work_for_lanes(&self) -> Option<WorkForLanes> {
         let run = self.run.as_ref()?;
-        let limited =
-            run.ended_at.is_some() || run.past_until(self.evidence.now) || !run.only.is_empty();
-        let lanes = self.lanes.iter().filter(|lane| lane.running).count();
-        (self.queue.lists_all_work && !limited && lanes > 0).then(|| WorkForLanes {
-            takeable: self.queue.takeable.len() + self.queue.new.len(),
-            lanes,
-        })
+        let lanes = self
+            .lanes
+            .iter()
+            .filter(|lane| lane.running)
+            .filter_map(|lane| tracker::lane_of_holder(&lane.lane))
+            .filter(|lane| run.stops_claiming(*lane, self.evidence.now).is_none())
+            .count();
+        let dry = self.queue.runs_dry.filter(|_| lanes > 0)?;
+        Some(WorkForLanes { dry, lanes })
     }
 
-    pub fn with_queue(&mut self, queue: Queue) {
+    fn runs_dry(&self, queue: &Queue) -> Option<RunsDry> {
+        let now = self.evidence.now;
+        let run = self.run.as_ref()?;
+        let limited = run.ended_at.is_some() || run.past_until(now) || !run.only.is_empty();
+        let takeable = queue.takeable.len() + queue.new.len();
+        self.evidence
+            .lane_claims
+            .filter(|_| queue.lists_all_work && !limited)
+            .map(|claims| RunsDry::at_the_rate_of(claims, takeable, now))
+    }
+
+    pub fn with_queue(&mut self, mut queue: Queue) {
+        queue.runs_dry = self.runs_dry(&queue);
         let idle = queue.idle_because();
         for lane in &mut self.lanes {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
@@ -386,13 +400,13 @@ impl Status {
 }
 
 struct WorkForLanes {
-    takeable: usize,
+    dry: RunsDry,
     lanes: usize,
 }
 
 impl WorkForLanes {
     fn units_and_issues(&self) -> String {
-        match self.takeable {
+        match self.dry.takeable {
             0 => String::from("no takeable unit or issue"),
             1 => String::from("1 takeable unit or issue"),
             n => format!("{n} takeable units and issues"),
@@ -403,6 +417,18 @@ impl WorkForLanes {
         match self.lanes {
             1 => String::from("1 running lane"),
             n => format!("{n} running lanes"),
+        }
+    }
+
+    fn lasts(&self) -> String {
+        let rate = self.dry.claimed_an_hour;
+        match self.dry.at {
+            Some(at) if self.dry.takeable > 0 => format!(
+                "; at {rate:.1} claimed an hour the last goes at {}",
+                at.to_zoned_datetime(TimeZone::system())
+                    .strftime("%Y-%m-%d %H:%M")
+            ),
+            _ => String::new(),
         }
     }
 }
@@ -580,9 +606,10 @@ impl Render for Status {
         }
         if let Some(work) = self.work_for_lanes() {
             text.push_str(&format!(
-                "work for the lanes: {} for {}\n",
+                "work for the lanes: {} for {}{}\n",
                 work.units_and_issues(),
-                work.running_lanes()
+                work.running_lanes(),
+                work.lasts()
             ));
         }
         self.queue.human(&mut text);
