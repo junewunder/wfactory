@@ -6,6 +6,7 @@ use machines::unit::{Event, State};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
+use crate::incidents::{Incident, incidents};
 use crate::questions::load_question;
 use crate::types::as_text;
 use crate::wait_input::{WaitRow, open_waits};
@@ -158,6 +159,7 @@ impl WaitGraph {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StuckUnit {
+    pub incident: Option<i64>,
     pub cause: Cause,
     pub unit: UnitId,
     pub title: String,
@@ -181,13 +183,20 @@ pub fn stuck_units(conn: &Connection) -> Result<Vec<StuckUnit>, Error> {
         .prepare("SELECT id, title FROM unit WHERE state = 'stuck' ORDER BY id")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
+    let incidents = incidents(conn)?;
     ids.into_iter()
-        .map(|(id, title)| stuck_unit(conn, UnitId(id), title))
+        .map(|(id, title)| stuck_unit(conn, &incidents, UnitId(id), title))
         .collect()
 }
 
-fn stuck_unit(conn: &Connection, unit: UnitId, title: String) -> Result<StuckUnit, Error> {
+fn stuck_unit(
+    conn: &Connection,
+    incidents: &[Incident],
+    unit: UnitId,
+    title: String,
+) -> Result<StuckUnit, Error> {
     let mut stuck = StuckUnit {
+        incident: None,
         cause: Cause::default(),
         unit,
         title,
@@ -198,7 +207,7 @@ fn stuck_unit(conn: &Connection, unit: UnitId, title: String) -> Result<StuckUni
     };
     let mut after_this_stick = Vec::new();
     let mut newest_first = conn.prepare(
-        "SELECT event, at, actor, note, detail -> '$.cause' FROM transition
+        "SELECT event, at, actor, note, detail -> '$.cause', id FROM transition
          WHERE machine = ?1 AND subject = ?2
            AND event IN ('escalate', 'requeue', 'note', 'hand_off', 'finish', 'land')
          ORDER BY id DESC",
@@ -216,6 +225,11 @@ fn stuck_unit(conn: &Connection, unit: UnitId, title: String) -> Result<StuckUni
                     .transpose()?
                     .unwrap_or_default();
                 if stuck.in_a_row == 0 {
+                    let transition = row.get(5)?;
+                    stuck.incident = incidents
+                        .iter()
+                        .find(|incident| incident.holds(transition))
+                        .map(|incident| incident.id);
                     stuck.cause = cause;
                     stuck.why = row.get(3)?;
                     stuck.since = at;

@@ -5,6 +5,7 @@ use jobs::Ended;
 use serde::{Deserialize, Serialize};
 
 use crate::check::{RunCheck, output_tail};
+use crate::session::shell_join;
 use crate::tools::past_its_limit;
 use crate::wait::{Launch, Waited, run_ms};
 use crate::workspace::Workspace;
@@ -20,6 +21,21 @@ pub struct Run {
     pub memory_needed: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<String>,
+}
+
+impl Run {
+    pub(crate) fn with_args(&self, more: &[String]) -> Run {
+        let mut run = self.clone();
+        if !more.is_empty() {
+            run.name = format!("{} {}", self.name, shell_join(more));
+            run.command.extend_from_slice(more);
+        }
+        run
+    }
+
+    pub(crate) fn as_started(&self, command: &[String]) -> Run {
+        self.with_args(command.strip_prefix(&*self.command).unwrap_or_default())
+    }
 }
 
 impl From<&RunCheck> for Run {
@@ -222,6 +238,25 @@ mod tests {
                 "{ended} timed out {timed_out}"
             );
         }
+    }
+
+    #[test]
+    fn a_run_given_more_arguments_is_named_by_them_and_found_again_by_its_command() {
+        let test = Run {
+            name: String::from("test"),
+            command: ["cargo", "test"].map(String::from).into(),
+            time_limit: SignedDuration::from_mins(5),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        };
+        assert_eq!(test.with_args(&[]), test);
+        let one = test.with_args(&["-p", "lane"].map(String::from));
+        assert_eq!(one.name, "test -p lane");
+        assert_eq!(one.command, ["cargo", "test", "-p", "lane"]);
+        assert_eq!(test.as_started(&one.command), one);
+        assert_eq!(test.as_started(&test.command), test);
+        assert_eq!(test.as_started(&["make"].map(String::from)), test);
     }
 
     #[test]

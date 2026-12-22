@@ -230,3 +230,37 @@ fn a_job_taken_over_is_matched_to_its_own_offer_when_two_offers_share_a_command(
     let (short, already_running) = started("serve");
     assert!(!already_running && short != long);
 }
+
+#[test]
+fn a_job_on_a_target_is_known_by_the_server_that_takes_it_over_and_another_target_starts_beside_it()
+{
+    let harness = Harness::new();
+    for command in ["serve docs", "serve site"] {
+        harness.check_ends(
+            command,
+            vec![Observed::Running {
+                pid: 9,
+                memory_in_use: None,
+            }],
+        );
+    }
+    let start_on = |scope: &OwnerScope, target: &str| {
+        with_runner(&harness, |runner| {
+            scope
+                .start_job_with(runner, "serve", &[target.to_owned()], SignedDuration::ZERO)
+                .unwrap()
+        })
+    };
+    let docs = start_on(&server(&harness, true), "docs").job().unwrap();
+    let replaced = server(&harness, true);
+    assert_eq!(
+        start_on(&replaced, "docs"),
+        JobStart::Started {
+            name: String::from("serve docs"),
+            job: docs,
+            already_running: true,
+        }
+    );
+    assert_ne!(start_on(&replaced, "site").job(), Some(docs));
+    assert!(reaches(&harness, &replaced, docs));
+}

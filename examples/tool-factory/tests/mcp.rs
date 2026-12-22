@@ -980,3 +980,67 @@ fn a_session_starts_a_job_looks_in_on_it_and_submits_waits_on_it_only_if_it_star
         Some((String::from("waits"), String::from("I will read the sweep")))
     );
 }
+
+#[test]
+fn a_job_that_takes_a_target_runs_on_the_one_named_and_starts_nothing_without_a_good_one() {
+    let session = Session::new();
+    let count = Run {
+        name: String::from("count_in"),
+        command: ["wc", "-l"].map(String::from).into(),
+        ..shell_job("", "", SignedDuration::from_mins(1))
+    };
+    let plain = shell_job("sweep", "true", SignedDuration::from_mins(1));
+    session.open_step_starting(3, vec![plain.clone()]);
+    session.open_step_starting(4, vec![count, plain]);
+    let start_job = |mcp: &mut Mcp| {
+        mcp.request("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "start_job")
+            .unwrap()["inputSchema"]["properties"]
+            .clone()
+    };
+    assert_eq!(start_job(&mut session.mcp(3))["target"], Value::Null);
+    let mut mcp = session.mcp(4);
+    let described = start_job(&mut mcp)["target"]["description"].to_string();
+    assert!(
+        described.contains("count_in needs one: a file in the work tree"),
+        "{described}"
+    );
+    for (arguments, why) in [
+        (
+            json!({"name": "count_in"}),
+            "the job count_in needs a target: a file in the work tree",
+        ),
+        (
+            json!({"name": "count_in", "target": "gone.txt"}),
+            "gone.txt is no file here",
+        ),
+        (
+            json!({"name": "sweep", "target": "notes.txt"}),
+            "the job sweep takes no target: call start_job with its name alone",
+        ),
+    ] {
+        assert_eq!(mcp.call("start_job", arguments), (true, String::from(why)));
+    }
+    assert!(jobs(&session.state_dir).is_empty());
+    let (refused, started) = mcp.call(
+        "start_job",
+        json!({"name": "count_in", "target": "notes.txt"}),
+    );
+    assert!(!refused, "{started}");
+    assert!(
+        started.starts_with("started the job count_in notes.txt as job "),
+        "{started}"
+    );
+    let id = jobs(&session.state_dir)[0]["id"].as_i64().unwrap();
+    let (_, ended) = mcp.call("job", json!({"id": id, "wait_seconds": 60}));
+    assert!(
+        ended.starts_with(&format!(
+            "the job count_in notes.txt (job {id}) succeeded (exit 0)"
+        )),
+        "{ended}"
+    );
+    assert!(ended.ends_with("3 notes.txt\n"), "{ended}");
+}

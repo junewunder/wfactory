@@ -23,6 +23,7 @@ pub struct FactoryKnows<'a> {
     pub branch: Option<&'a str>,
     pub probes: Option<&'a [String]>,
     pub drafts: Option<&'a lane::Drafts>,
+    pub issue_kinds: &'a [String],
 }
 
 pub fn execute(
@@ -37,6 +38,7 @@ pub fn execute(
         branch: factory_branch,
         probes,
         drafts,
+        issue_kinds,
     } = *factory;
     let now = clock();
     let shown = match command {
@@ -116,7 +118,9 @@ pub fn execute(
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),
-        Command::Tracker(command) => execute_tracker(command, state_dir, now, probes, drafts, out),
+        Command::Tracker(command) => {
+            execute_tracker(command, state_dir, now, probes, drafts, issue_kinds, out)
+        }
         Command::Submit {
             outcome,
             report,
@@ -178,6 +182,7 @@ fn execute_tracker(
     now: Timestamp,
     probes: Option<&[String]>,
     drafts: Option<&lane::Drafts>,
+    issue_kinds: &[String],
     out: Output,
 ) -> anyhow::Result<()> {
     match command {
@@ -248,7 +253,7 @@ fn execute_tracker(
         TrackerCommand::List { state, labels } => {
             let (units, needs, waits, left_running) = tracker(state_dir, now, |tracker| {
                 Ok((
-                    tracker.list_labelled(*state, labels)?,
+                    lane::in_lane_order(tracker.list_labelled(*state, labels)?, issue_kinds),
                     tracker.all_needs(now)?,
                     tracker.waits(now)?,
                     tracker.left_running()?,

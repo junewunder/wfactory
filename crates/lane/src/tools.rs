@@ -11,6 +11,7 @@ use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Unit, UnitId};
 
+use crate::already_passed::already_passed;
 use crate::check::{
     Judged, RunCheck, fenced_verdict, limit_ms, memory_cap, output_tail, verdict_of,
 };
@@ -323,6 +324,12 @@ pub struct RunAsk {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckRun {
+    AlreadyPassed {
+        check: String,
+        unit: UnitId,
+        job: Option<JobId>,
+        at: Timestamp,
+    },
     Ended {
         check: String,
         job: JobId,
@@ -378,6 +385,17 @@ fn whole_seconds(duration: SignedDuration) -> SignedDuration {
 impl CheckRun {
     pub fn in_words(&self) -> String {
         match self {
+            CheckRun::AlreadyPassed {
+                check,
+                unit,
+                job,
+                at,
+            } => {
+                let job = job.map_or_else(String::new, |job| format!(", as job {job}"));
+                format!(
+                    "the check {check} was not run: it already passed on exactly these files, for unit {unit} at {at}{job}. To check a change, edit first, then call run_check again. To run it on these files anyway, call run_check with restart. The gate may still run it after you submit."
+                )
+            }
             CheckRun::Ended {
                 check,
                 judged,
@@ -448,6 +466,7 @@ impl CheckRun {
 
     pub fn verdict(&self) -> &'static str {
         match self {
+            CheckRun::AlreadyPassed { .. } => "already_passed",
             CheckRun::Ended { judged, .. } => match judged {
                 Judged::Pass => "pass",
                 Judged::Fail { .. } => "fail",
@@ -552,6 +571,25 @@ impl SessionScope {
                     check: index,
                     run: last_run + 1,
                 };
+                let started_on = match &check.keyed {
+                    Some(_) => None,
+                    None => self.tree_if_read(&tag.to_string()),
+                };
+                if !ask.restart
+                    && let Some(tree) = &started_on
+                    && let Some(earlier) = already_passed(runner.store, check, tree)?
+                {
+                    self.still_open(runner.store)?;
+                    return Ok(self.answered(
+                        CheckRun::AlreadyPassed {
+                            check: check.name.clone(),
+                            unit: earlier.unit,
+                            job: earlier.job,
+                            at: earlier.at,
+                        },
+                        unanswered,
+                    ));
+                }
                 let placed = match self.builds_for(runner, check, budget)? {
                     Ready::Placed(placed) => placed,
                     Ready::Answer(answer) => return Ok(self.answered(answer, unanswered)),
@@ -596,10 +634,6 @@ impl SessionScope {
                         }
                     }
                     None => None,
-                };
-                let started_on = match own_tree {
-                    Some(_) => None,
-                    None => self.tree_if_read(&tag.to_string()),
                 };
                 match self.start_run(
                     runner,
@@ -740,7 +774,8 @@ impl SessionScope {
                 unanswered.open.remove(job);
                 unanswered.ran.remove(job);
             }
-            CheckRun::WaitingForRoom { .. }
+            CheckRun::AlreadyPassed { .. }
+            | CheckRun::WaitingForRoom { .. }
             | CheckRun::WaitingForKept { .. }
             | CheckRun::Building { .. }
             | CheckRun::WaitingForBuild { .. }
@@ -750,13 +785,15 @@ impl SessionScope {
             CheckRun::Ended { job, .. }
             | CheckRun::Running { job, .. }
             | CheckRun::Building { job, .. } => Some(job.0),
+            CheckRun::AlreadyPassed { job, .. } => job.map(|job| job.0),
             CheckRun::WaitingForBuild { by, .. } => by.job().map(|job| job.0),
             CheckRun::WaitingForRoom { .. }
             | CheckRun::WaitingForKept { .. }
             | CheckRun::NotRun { .. } => None,
         };
         let check = match &answer {
-            CheckRun::Ended { check, .. }
+            CheckRun::AlreadyPassed { check, .. }
+            | CheckRun::Ended { check, .. }
             | CheckRun::Running { check, .. }
             | CheckRun::WaitingForRoom { check, .. }
             | CheckRun::WaitingForKept { check, .. }
