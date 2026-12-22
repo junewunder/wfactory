@@ -248,6 +248,30 @@ fn a_correction_is_kept_on_a_goal_without_units_and_outlives_the_log() {
 }
 
 #[test]
+fn a_correction_reaches_a_second_goal_only_when_told_to_and_closes_on_each_when_it_is_seen() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let corrects = ["goals", "correct", "1", "--misunderstood", "Not Fridays"];
+    for (also, says) in [("1", "--also names #1"), ("2", "Release on Fridays (#1)")] {
+        let refused = checkout.refuses(&[&corrects[..], &["--also", also]].concat());
+        assert!(refused.contains(says), "{refused}");
+        assert!(checkout.events(1).is_empty());
+    }
+    let said = checkout.says(&[&corrects[..], &["--also", "4"]].concat());
+    assert!(said.contains("extended to goal #4"), "{said}");
+    let from = |goal: u64| checkout.goal(goal)["corrections"][0]["extended_from"].clone();
+    assert_eq!((from(1), from(4)), (Value::Null, json!(1)));
+    let words = checkout.says(&["goals", "list"]);
+    assert_eq!(words.matches("extended from goal #1").count(), 1, "{words}");
+
+    checkout.says(&["goals", "seen", "1"]);
+    assert_eq!(checkout.goal(1)["corrections"], json!([]));
+    assert_eq!(from(4), json!(1));
+    checkout.says(&["goals", "seen", "4"]);
+    assert_eq!(checkout.goal(4)["corrections"], json!([]));
+}
+
+#[test]
 fn an_issue_landing_after_the_goal_was_seen_makes_it_not_seen_again() {
     let checkout = Checkout::new();
     checkout.says(&["goals", "refresh"]);

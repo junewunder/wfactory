@@ -34,6 +34,7 @@ pub struct Trial<'a> {
     pub repository: &'a Path,
     pub base: &'a str,
     pub assignment: &'a Path,
+    pub arm: Option<&'a str>,
     pub world: &'a Path,
     pub caller_env: BTreeMap<OsString, OsString>,
 }
@@ -67,6 +68,7 @@ struct Shown {
 #[derive(Deserialize)]
 struct ShownUnit {
     state: String,
+    attempt: u32,
 }
 
 #[derive(Deserialize)]
@@ -136,7 +138,7 @@ impl Trial<'_> {
     }
 
     fn work(&self, world: &World) -> anyhow::Result<TrialEnded> {
-        let payload = json!({"assignment": world.assignment}).to_string();
+        let payload = json!({"assignment": world.assignment, "arm": self.arm}).to_string();
         let Added { id } = self.answer(
             world,
             &[
@@ -152,14 +154,14 @@ impl Trial<'_> {
         )?;
         let id = id.to_string();
         loop {
-            self.said(world, &["lane", "--name", LANE, "--until-empty"])?;
+            self.said(world, &["lane", "--name", LANE, "--once"])?;
             let shown: Shown = self.answer(world, &["tracker", "show", &id])?;
             let state: UnitState = shown
                 .unit
                 .state
                 .parse()
                 .with_context(|| format!("no unit state is called {:?}", shown.unit.state))?;
-            if a_lane_moves_it_on(state, shown.waiting.as_ref()) {
+            if a_lane_moves_it_on(state, shown.unit.attempt, shown.waiting.as_ref()) {
                 tracing::info!(name: "trial.lane_again", state = %state, "trial.lane_again");
                 continue;
             }
@@ -211,9 +213,10 @@ impl Trial<'_> {
     }
 }
 
-fn a_lane_moves_it_on(state: UnitState, waiting: Option<&Waiting>) -> bool {
+fn a_lane_moves_it_on(state: UnitState, attempt: u32, waiting: Option<&Waiting>) -> bool {
     match state {
-        UnitState::Queued | UnitState::Claimed => true,
+        UnitState::Queued => attempt == 0,
+        UnitState::Claimed => true,
         UnitState::Waiting => {
             waiting.is_some_and(|waiting| waiting.only_the_owner_moves().is_none())
         }

@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use wf::anyhow::{self, Context};
 use wf::{Gh, Timestamp, Trusted};
 
+use crate::grouped::goal_in_the_same_repo;
+
 pub const LISTING_FILE: &str = "goals.json";
 const FIELDS: &str = "id,number,title,body,state,url,parent";
 
@@ -99,6 +101,15 @@ impl Listing {
 
     pub fn complete(&self) -> bool {
         self.issues.len() < self.limit
+    }
+
+    pub fn goal_of(&self, issue_url: &str) -> Option<u64> {
+        let issue = self.issues.iter().find(|issue| issue.url == issue_url)?;
+        let parent = issue.parent.as_ref();
+        goal_in_the_same_repo(
+            (issue.number, &issue.url),
+            parent.map(|parent| (parent.number, parent.url.as_str())),
+        )
     }
 
     pub fn keep(&self, state_dir: &Path) -> anyhow::Result<()> {

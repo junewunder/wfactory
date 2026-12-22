@@ -1,5 +1,7 @@
+use std::collections::BTreeSet;
+
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 
 use crate::probes::ProbeColumns;
 use crate::questions::question_id;
@@ -75,8 +77,22 @@ impl Tracker<'_> {
     }
 
     pub fn on_its_way(&self, now: Timestamp) -> Result<u32, Error> {
-        let moving = moving_without_the_owner(self.store.sql()?, now)?;
-        Ok(u32::try_from(moving.len()).unwrap_or(u32::MAX))
+        Ok(u32::try_from(self.moving(now)?.len()).unwrap_or(u32::MAX))
+    }
+
+    pub fn moving(&self, now: Timestamp) -> Result<BTreeSet<UnitId>, Error> {
+        moving_without_the_owner(self.store.sql()?, now)
+    }
+
+    pub fn claimable(&self, now: Timestamp) -> Result<BTreeSet<UnitId>, Error> {
+        Ok(self
+            .store
+            .sql()?
+            .prepare(&format!("SELECT id FROM unit WHERE {CLAIMABLE}"))?
+            .query_map(named_params! {":now": now.as_millisecond()}, |row| {
+                row.get(0).map(UnitId)
+            })?
+            .collect::<Result<_, _>>()?)
     }
 }
 

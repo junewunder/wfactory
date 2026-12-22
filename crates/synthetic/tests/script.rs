@@ -109,7 +109,7 @@ impl World {
                 Kind::SameFile { with, .. } | Kind::Breaks { with } => {
                     Some((change, self.script.change(with).unwrap()))
                 }
-                Kind::Independent | Kind::Chained { .. } => None,
+                Kind::Independent | Kind::Chained { .. } | Kind::Crowd { .. } => None,
             })
             .collect()
     }
@@ -286,6 +286,36 @@ fn a_conflicting_pair_conflicts_and_settles_to_a_tree_with_both() {
 }
 
 #[test]
+fn a_crowd_conflicts_two_by_two_and_the_check_passes_with_either_side_lost() {
+    for seed in SEEDS {
+        let world = World::of(&Plan {
+            seed,
+            crowds: vec![3],
+            ..Plan::default()
+        });
+        world.commit_each_on_its_own_branch();
+        let crowd = world.script.changes();
+        for (one, other) in [(0, 1), (1, 2), (2, 0)].map(|(a, b)| (&crowd[a], &crowd[b])) {
+            assert_eq!(paths(one), paths(other));
+            world.passes_alone(one);
+            assert!(!world.merge(&other.id).passed);
+            assert!(!world.check().passed, "the check took conflict markers");
+            for (side, kept, lost) in [("--ours", one, other), ("--theirs", other, one)] {
+                world.git(&["checkout", side, "--", paths(one)[0]]);
+                world.assert_passes(&format!("with {} lost", lost.id));
+                assert!(kept.is_held_by(world.tree()).unwrap());
+                assert!(!lost.is_held_by(world.tree()).unwrap());
+            }
+            one.apply(world.tree()).unwrap();
+            world.assert_passes("with both");
+            assert!(one.is_held_by(world.tree()).unwrap());
+            assert!(other.is_held_by(world.tree()).unwrap());
+            world.git(&["merge", "--abort"]);
+        }
+    }
+}
+
+#[test]
 fn settle_refuses_two_changes_that_do_not_conflict() {
     let world = World::of(&Plan {
         merging_pairs: 1,
@@ -324,8 +354,9 @@ fn only_the_named_pairs_and_chains_of_a_mixed_script_affect_each_other() {
             conflicting_pairs: 2,
             chain_lengths: vec![3, 2],
             breaking_pairs: 2,
+            crowds: vec![3],
         });
-        assert_eq!(world.script.changes().len(), 21);
+        assert_eq!(world.script.changes().len(), 24);
         world.commit_each_on_its_own_branch();
         let mut merged: Vec<&ChangeId> = Vec::new();
         for change in world.script.changes() {
@@ -335,6 +366,7 @@ fn only_the_named_pairs_and_chains_of_a_mixed_script_affect_each_other() {
                     with,
                     meeting: Meeting::Conflicts,
                 } => merged.contains(&with),
+                Kind::Crowd { with } => with.iter().any(|other| merged.contains(&other)),
                 _ => false,
             };
             if !clashes {
@@ -343,7 +375,7 @@ fn only_the_named_pairs_and_chains_of_a_mixed_script_affect_each_other() {
                 merged.push(&change.id);
             }
         }
-        assert_eq!(merged.len(), 17);
+        assert_eq!(merged.len(), 18);
     }
 }
 
@@ -355,6 +387,7 @@ fn commits_of(seed: u64) -> Vec<String> {
         conflicting_pairs: 1,
         chain_lengths: vec![2],
         breaking_pairs: 1,
+        crowds: vec![2],
     });
     let mut commits = vec![world.base()];
     for change in world.script.changes() {
