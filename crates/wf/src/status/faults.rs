@@ -8,7 +8,7 @@ use super::{NeedsTheOwner, RoomLine, Status};
 const IDLE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const ROOM_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const LANDING_LIMIT: SignedDuration = SignedDuration::from_mins(45);
-const DRY_LIMIT: SignedDuration = SignedDuration::from_mins(10);
+const SHORT_QUEUE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const GITHUB_LIMIT: SignedDuration = SignedDuration::from_hours(1);
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -148,7 +148,7 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
     faults.extend(finished_not_landing(evidence));
-    faults.extend(queue_running_dry(status));
+    faults.extend(queue_short(status));
     faults
 }
 
@@ -227,14 +227,14 @@ fn finished_not_landing(evidence: &Evidence) -> Option<Fault> {
     })
 }
 
-fn queue_running_dry(status: &Status) -> Option<Fault> {
+fn queue_short(status: &Status) -> Option<Fault> {
     let evidence = &status.evidence;
     let upped_at = status.run.as_ref()?.upped_at;
     let work = status.work_for_lanes()?;
     let missing = work.lanes.checked_sub(work.takeable + 1)?;
     let since = *evidence.left_the_queue.get(missing).unwrap_or(&upped_at);
-    (evidence.now.duration_since(since) >= DRY_LIMIT).then(|| Fault {
-        key: "queue_running_dry".into(),
+    (evidence.now.duration_since(since) >= SHORT_QUEUE_LIMIT).then(|| Fault {
+        key: "queue_short".into(),
         since,
         reason: format!(
             "The queue holds {} for {}: approve or add work, or run fewer lanes.",

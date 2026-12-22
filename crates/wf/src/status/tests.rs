@@ -2337,10 +2337,7 @@ fn with_all_work_listed(store: &mut Store, issues: &[u64], second: i64) -> super
 }
 
 fn dry(shown: &super::Status) -> Option<&super::Fault> {
-    shown
-        .faults
-        .iter()
-        .find(|fault| fault.key == "queue_running_dry")
+    shown.faults.iter().find(|fault| fault.key == "queue_short")
 }
 
 #[test]
