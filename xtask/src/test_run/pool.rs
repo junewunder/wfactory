@@ -71,19 +71,22 @@ pub fn run_all<'a>(
                     ended.push(ran);
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    let running: Vec<&str> = waiting
-                        .iter()
-                        .take(taken.load(Ordering::Relaxed))
-                        .filter(|begun| ended.iter().all(|ran| ran.executable != **begun))
-                        .map(|begun| begun.title.as_str())
-                        .collect();
-                    say(&format!("still running: {}\n", running.join(", ")));
+                    let begun = waiting.iter().take(taken.load(Ordering::Relaxed));
+                    say(&still_running(begun.copied(), &ended));
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
     });
     ended
+}
+
+fn still_running<'a>(begun: impl Iterator<Item = &'a Executable>, ended: &[Ran<'_>]) -> String {
+    let titles: Vec<&str> = begun
+        .filter(|executable| ended.iter().all(|ran| ran.executable != *executable))
+        .map(|executable| executable.title.as_str())
+        .collect();
+    format!("still running: {}\n", titles.join(", "))
 }
 
 fn told(ran: &Ran<'_>) -> String {
@@ -182,6 +185,27 @@ mod tests {
         assert_eq!(
             [1, 2, 4, 16, 24, 64].map(shape),
             [(1, 1), (1, 2), (2, 2), (8, 2), (8, 3), (8, 8)]
+        );
+    }
+
+    #[test]
+    fn a_long_silence_names_only_what_has_begun_and_not_ended() {
+        let [ended, running] = ["tests/ended.rs", "tests/running.rs"].map(|title| Executable {
+            path: title.into(),
+            source: title.into(),
+            manifest: "Cargo.toml".into(),
+            title: title.into(),
+            programs: Vec::new(),
+        });
+        let ran = Ran {
+            executable: &ended,
+            ended: Ended::Passed,
+            output: String::new(),
+        };
+        assert_eq!(
+            still_running([&ended, &running].into_iter(), &[ran]),
+            "still running: tests/running.rs\n",
+            "a gate killed at its time limit must show which test hung"
         );
     }
 
