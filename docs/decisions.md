@@ -148,6 +148,14 @@ An owner may want none of Codex's plan spent. Unsetting its model would do that,
 
 An alias such as `opus` lets the provider change the model between two sessions of one unit, with no commit to show for it. A quality or usage change then has no cause anyone can find. So the harness names a full model id, and a new model comes in by a pull request. The cost: a better model waits until someone writes it down. wf's own default stays an alias, since a factory that names no worker has asked for no particular model.
 
+### This factory's sessions may run only the shell commands their rules order
+
+A session under Claude Code is refused any shell command that changes something and is not allowed by name. The rules ordered `cargo fmt` and nothing allowed it, so most sessions were refused it, some after they had already started the gate. The list now holds what the rules order, and a test keeps the two the same. The whole shell would also let edit scripts through, but issue text is untrusted, a session holds the owner's signed-in `gh` and `git`, and a denied prefix does not stop a script. The list is no sandbox: a session can already run code through its checks. Widening it to the whole shell is the owner's decision.
+
+### A test job takes a target, not one job per test file
+
+Nine test files had a job of their own and over a hundred had none, so a session ran the whole gate to debug one test. A job for each would put every name in each session's prompt and in its journaled ask, so a new test file would hand back the units in flight, and a file the session had just written would still have no job. So one job takes a target, and the factory checks it against `cargo metadata` in the session's own work tree before anything starts. The check is a function of the factory, because wf knows nothing of Cargo. Only a whole target is taken: anything wider is the gate's work.
+
 ## Jobs, memory and systemd
 
 ### A unit of work has jobs; systemd's unit is a service

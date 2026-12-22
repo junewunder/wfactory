@@ -48,7 +48,7 @@ pub use crate::branches::{
     BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
     branch_in_store, branch_of, branch_owners, branch_tag,
 };
-pub use crate::checks::{CheckVerdict, CommitTree, LatestCheck};
+pub use crate::checks::{CheckVerdict, CommitTree, LatestCheck, VerdictRun};
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };

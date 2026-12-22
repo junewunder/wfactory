@@ -122,23 +122,39 @@ impl OwnerScope {
         !job.state.is_final() && job.state != State::Stopping
     }
 
-    fn offer_of(&self, tag: &OwnerJobTag, job: &Job) -> Option<(usize, &Run)> {
-        let at_its_offer = self.may_start.get(tag.offered);
-        if tag.server == self.server
-            || at_its_offer.is_some_and(|run| run.command == job.spec.command)
-        {
-            return at_its_offer.map(|run| (tag.offered, run));
-        }
-        self.may_start
-            .iter()
-            .enumerate()
-            .find(|(_, run)| run.command == job.spec.command)
+    fn offer_of(&self, tag: &OwnerJobTag, job: &Job) -> Option<(usize, Run)> {
+        let command = &job.spec.command;
+        let at_its_offer = |fits: &dyn Fn(&Run) -> bool| {
+            self.may_start
+                .get(tag.offered)
+                .is_some_and(fits)
+                .then_some(tag.offered)
+        };
+        let the_same = |run: &Run| run.command == *command;
+        let offered = if tag.server == self.server {
+            tag.offered
+        } else {
+            at_its_offer(&the_same)
+                .or_else(|| self.may_start.iter().position(the_same))
+                .or_else(|| at_its_offer(&|run| command.starts_with(&run.command)))?
+        };
+        Some((offered, self.may_start.get(offered)?.as_started(command)))
     }
 
     pub fn start_job(
         &self,
         runner: &mut CheckRunner<'_>,
         name: &str,
+        wait_for_room: SignedDuration,
+    ) -> Result<JobStart, Error> {
+        self.start_job_with(runner, name, &[], wait_for_room)
+    }
+
+    pub fn start_job_with(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        name: &str,
+        more_args: &[String],
         wait_for_room: SignedDuration,
     ) -> Result<JobStart, Error> {
         let Some((offered, run)) = self
@@ -152,6 +168,7 @@ impl OwnerScope {
                 names: self.job_names().join(", "),
             });
         };
+        let run = run.with_args(more_args);
         let span = tracing::info_span!(
             "start_job",
             owner_session = self.server,
@@ -165,6 +182,9 @@ impl OwnerScope {
             }
             if tag.server == self.server {
                 last_run = last_run.max(tag.run);
+            }
+            if job.spec.command != run.command {
+                continue;
             }
             let job = Jobs::new(runner.store, runner.os).observe(job.id, runner.clock.now())?;
             if OwnerScope::live(&job) {
@@ -183,7 +203,7 @@ impl OwnerScope {
             limit_ms: i64::try_from(run.time_limit.as_millis()).unwrap_or(i64::MAX),
         };
         let budget = Budget::start(runner.clock, wait_for_room);
-        Ok(match self.launch(runner, run, tag.to_string(), budget)? {
+        Ok(match self.launch(runner, &run, tag.to_string(), budget)? {
             Ok(job) => {
                 tracing::info!(
                     name: "job.started_by_owner_session",
@@ -288,7 +308,7 @@ impl OwnerScope {
             return Err(not_ours());
         };
         let run = match self.offer_of(tag, job) {
-            Some((_, run)) => run.clone(),
+            Some((_, run)) => run,
             None => Run {
                 name: job.spec.command.join(" "),
                 command: job.spec.command.clone(),

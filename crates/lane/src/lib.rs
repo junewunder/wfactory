@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod add_unit;
+mod already_passed;
 mod ask_owner;
 mod base_commits;
 mod blame;
