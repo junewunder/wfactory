@@ -1,6 +1,6 @@
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use tracker::GATE_BASE_STEP;
+use tracker::{CommitTree, GATE_BASE_STEP, Tracker};
 
 use crate::check::{CheckRecord, FailureNames, Findings, Judged, RedAtBase, RunCheck};
 use crate::keyed::{KeyOf, Keyed};
@@ -105,19 +105,25 @@ impl Cx<'_> {
                     .optional()?
             }
             None => {
-                let command = serde_json::Value::from(run.command.clone()).to_string();
-                self.store
-                    .sql()?
-                    .query_row(
-                        "SELECT effect.result FROM check_run JOIN effect ON effect.id = check_run.effect
-                         WHERE check_run.check_name = ?1 AND check_run.commit_id = ?3
-                           AND check_run.verdict IN ('pass', 'fail')
-                           AND json_extract(effect.input, '$.command') = json(?2)
-                         ORDER BY check_run.ended_at DESC, check_run.effect DESC LIMIT 1",
-                        params![run.name, command, base],
+                let tree = self.tree_of(base)?;
+                let at = CommitTree {
+                    commit: base,
+                    tree: &tree,
+                };
+                let step = Tracker::new(&mut *self.store).verdict_step_at(
+                    &run.name,
+                    &run.command,
+                    at,
+                    Some(self.unit.id),
+                )?;
+                match step {
+                    Some(effect) => self.store.sql()?.query_row(
+                        "SELECT result FROM effect WHERE id = ?1",
+                        params![effect],
                         |row| row.get(0),
-                    )
-                    .optional()?
+                    )?,
+                    None => None,
+                }
             }
         };
         let Some(result) = result else {

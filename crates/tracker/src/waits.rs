@@ -737,6 +737,15 @@ impl Tracker<'_> {
         wait_of(self.store.sql()?, id, now)
     }
 
+    pub fn any_waiting(&self) -> Result<bool, Error> {
+        let (only, not) = label_params(&self.labels);
+        Ok(self.store.sql()?.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM unit WHERE state = 'waiting' AND {TAKEN})"),
+            named_params! {":only": only, ":not": not},
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn waits(&self, now: Timestamp) -> Result<Vec<Waiting>, Error> {
         waiting_taken(self.store.sql()?, "[]", "[]", now)
     }

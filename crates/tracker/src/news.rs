@@ -286,6 +286,17 @@ struct Landing {
 
 const ATTEMPT_OF_TRANSITION: &str = "json_extract(transition.detail, '$.attempt')";
 
+fn failing_at(commit: &str) -> String {
+    format!(
+        "SELECT check_name, ended_at FROM check_run WHERE commit_id = {commit} AND verdict = 'fail'
+         UNION ALL
+         SELECT json_extract(input, '$.check') AS check_name, ended_at FROM effect
+         WHERE kind = '{}' AND json_extract(input, '$.commit') = {commit}
+           AND json_extract(result, '$.at_base') = 'fail'",
+        crate::AT_BASE_STEP
+    )
+}
+
 fn broken_put_backs(conn: &Connection) -> Result<Vec<PutBack>, Error> {
     let rows: Vec<(i64, i64, i64, String, String)> = conn
         .prepare(&format!(
@@ -302,9 +313,9 @@ fn broken_put_backs(conn: &Connection) -> Result<Vec<PutBack>, Error> {
                FROM transition JOIN unit ON unit.id = transition.subject
                WHERE transition.machine = ?1 AND transition.event = ?2)
              WHERE onto IS NOT NULL AND EXISTS (
-               SELECT 1 FROM check_run WHERE check_run.commit_id = onto AND check_run.verdict = 'fail'
-                 AND check_run.ended_at <= at)
-             ORDER BY id"
+               SELECT 1 FROM ({}) AS failing WHERE failing.ended_at <= at)
+             ORDER BY id",
+            failing_at("onto")
         ))?
         .query_map(
             params![
@@ -662,7 +673,10 @@ pub fn news(
         let mut item = NewsItem::new(
             NewsKind::RunEnded,
             time("run", "ended_at", at)?,
-            format!("run {run} ended"),
+            match crate::left::read(conn, RunId(run))? {
+                Some(left) => format!("run {run} ended. {left}"),
+                None => format!("run {run} ended"),
+            },
         );
         item.run = Some(RunId(run));
         items.push(item);
@@ -821,9 +835,10 @@ fn all_wait_on_the_owner(
 
 pub fn failing_checks(conn: &Connection, commit: &str) -> Result<Vec<String>, Error> {
     Ok(conn
-        .prepare(
-            "SELECT DISTINCT check_name FROM check_run WHERE commit_id = ?1 AND verdict = 'fail' ORDER BY check_name",
-        )?
+        .prepare(&format!(
+            "SELECT DISTINCT check_name FROM ({}) ORDER BY check_name",
+            failing_at("?1")
+        ))?
         .query_map(params![commit], |row| row.get(0))?
         .collect::<Result<_, _>>()?)
 }

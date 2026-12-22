@@ -432,6 +432,44 @@ fn every_kind_of_news_is_read_from_the_state_in_its_tier() {
 }
 
 #[test]
+fn a_runs_end_counts_what_it_left_and_says_the_same_once_the_units_move_on() {
+    let db = Db::new();
+    let mut store = db.store();
+    let up = Up {
+        lanes: Some(1),
+        ..Up::default()
+    };
+    Runs::new(&mut store).up(&up, at(0)).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    handed(&mut tracker, "land me", 1);
+    add(&mut tracker, "fix the parser", &[], 2);
+    let stuck = claim(&mut tracker, 2);
+    tracker
+        .escalate(stuck.unit.id, stuck.attempt, "needs the owner", at(3))
+        .unwrap();
+    add(&mut tracker, "rename the module", &[], 4);
+    let after = Cursor::now(store.sql().unwrap(), Cursor::START, at(10)).unwrap();
+    let down = Runs::new(&mut store).down(true, at(10)).unwrap();
+    assert!(Runs::new(&mut store).close(&down, || at(10)).unwrap());
+    let says = |store: &Store| -> Vec<String> {
+        news(store.sql().unwrap(), after, at(100), USAGE)
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|item| item.kind == NewsKind::RunEnded)
+            .map(|item| item.says)
+            .collect()
+    };
+    let left = [format!(
+        "run {} ended. It left 1 ready to land, 1 stuck, 1 queued and 0 waiting",
+        down.id
+    )];
+    assert_eq!(says(&store), left);
+    claim(&mut Tracker::new(&mut store), 20);
+    assert_eq!(says(&store), left);
+}
+
+#[test]
 fn every_unit_left_waiting_on_the_owner_is_told_once_something_moved() {
     let db = Db::new();
     let mut store = db.store();
@@ -636,6 +674,46 @@ fn a_second_break_after_a_mend_is_told_though_the_same_candidate_meets_it() {
         tracker::broken_branch(store.sql().unwrap()).unwrap()[0].commit,
         "t3"
     );
+}
+
+#[test]
+fn a_put_back_whose_base_is_known_to_fail_from_the_same_files_elsewhere_is_a_break() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let (waiting, candidate) = handed(&mut tracker, "wait out the break", 0);
+    tracker
+        .take(at(1), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
+    ended_effect(
+        &mut store,
+        waiting,
+        1,
+        "rebase",
+        "{}",
+        &json!({ "rebase": "onto", "head": "h", "onto": "merge", "changed": true }).to_string(),
+        1,
+    );
+    ended_effect(
+        &mut store,
+        waiting,
+        1,
+        tracker::AT_BASE_STEP,
+        &json!({ "check": "tests", "command": ["tests"], "commit": "merge" }).to_string(),
+        &json!({ "at_base": "fail" }).to_string(),
+        1,
+    );
+    Tracker::new(&mut store)
+        .put_back_on_broken_base(waiting, candidate, "merge", "broken", at(1))
+        .unwrap();
+    assert_eq!(
+        breaks(&store, Cursor::START, 30),
+        [(NewsKind::BranchBroken, Some(String::from("merge")))]
+    );
+    let broken = tracker::broken_branch(store.sql().unwrap()).unwrap();
+    assert_eq!(broken[0].commit, "merge");
+    assert_eq!(broken[0].failing, ["tests"]);
 }
 
 #[test]

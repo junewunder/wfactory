@@ -1576,7 +1576,7 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
     assert_eq!(queue.waiting, [held_back]);
     assert_eq!(
         queue.idle_because(),
-        "nothing to take: 1 waiting on prerequisites, 1 listed issue held back by its blockers"
+        "nothing to take: 1 waiting on prerequisites, 1 listed issue held back"
     );
     let mut text = String::new();
     queue.human(&mut text);
