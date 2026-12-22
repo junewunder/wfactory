@@ -47,6 +47,13 @@ pub struct SessionTool {
     pub call: ToolFn,
 }
 
+#[derive(Debug, Clone)]
+pub struct JobTarget {
+    pub job: String,
+    pub description: String,
+    pub args: fn(&Path, &str) -> Result<Vec<String>, String>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Checkout<'a> {
     pub root: &'a Path,
@@ -127,6 +134,7 @@ pub struct Server<'a> {
     pub os: &'a dyn Os,
     pub clock: &'a dyn Clock,
     pub tools: &'a [SessionTool],
+    pub job_targets: &'a [JobTarget],
     pub passed_env: BTreeMap<String, String>,
     pub memory_reserve: u64,
     pub machine_file: Option<PathBuf>,
@@ -171,6 +179,8 @@ struct SubmitArgs {
 #[serde(deny_unknown_fields)]
 struct StartJobArgs {
     name: String,
+    #[serde(default)]
+    target: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -443,6 +453,7 @@ impl Server<'_> {
                     listed_runs(&owner.scope.may_start)
                 ),
                 owner.scope.job_names(),
+                self.job_targets,
             ));
             tools.push(job_tool(
                 "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
@@ -472,23 +483,13 @@ impl Server<'_> {
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
             }),
             past_answers_tool(),
-            json!({
-                "name": START_JOB_TOOL,
-                "description": format!(
+            named_job_tool(
+                format!(
                     "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, and this session's own when the session ends.{own_jobs}"
                 ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "name": {
-                            "type": "string",
-                            "description": "Which job to start"
-                        }
-                    },
-                    "required": ["name"],
-                    "additionalProperties": false
-                }
-            }),
+                json!({ "type": "string", "description": "Which job to start" }),
+                self.job_targets,
+            ),
             job_tool(
                 "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
             ),
@@ -593,6 +594,7 @@ impl Server<'_> {
                     listed_runs(&scope.ask.may_start)
                 ),
                 scope.job_names(),
+                self.job_targets,
             ));
             tools.push(job_tool(
                 "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
@@ -944,8 +946,19 @@ impl Server<'_> {
             Ok(args) => args,
             Err(error) => return Answer::refused(format!("{shape}: {error}")),
         };
-        if let Some(held) = held.filter(|held| held.job_names().contains(&args.name.as_str())) {
-            return match held.start_job(&mut self.runner(), &args.name, DEFAULT_CHECK_WAIT) {
+        let held = held.filter(|held| held.job_names().contains(&args.name.as_str()));
+        let dir = match (&held, &self.session) {
+            (Some(scope), _) => &scope.workspace,
+            (None, Served::Lane(scope)) => &scope.workspace,
+            (None, Served::Owner(owner)) => &owner.scope.checkout,
+        };
+        let more = match target_args(self.job_targets, &args, dir) {
+            Ok(more) => more,
+            Err(why) => return Answer::refused(why),
+        };
+        let (name, wait) = (&args.name, DEFAULT_CHECK_WAIT);
+        if let Some(held) = held {
+            return match held.start_job_with(&mut self.runner(), name, &more, wait) {
                 Ok(started) => Answer::ok(started.in_taken_unit_words()),
                 Err(error) => Answer::refused(error.to_string()),
             };
@@ -954,12 +967,12 @@ impl Server<'_> {
             Served::Lane(scope) => {
                 let scope = scope.clone();
                 scope
-                    .start_job(&mut self.runner(), &args.name, DEFAULT_CHECK_WAIT)
+                    .start_job_with(&mut self.runner(), name, &more, wait)
                     .map(|started| started.in_words())
             }
             Served::Owner(owner) => {
                 let scope = owner.scope.clone();
-                let started = scope.start_job(&mut self.runner(), &args.name, DEFAULT_CHECK_WAIT);
+                let started = scope.start_job_with(&mut self.runner(), name, &more, wait);
                 if let Ok(lane::JobStart::Started { name, job, .. }) = &started {
                     self.remember_started(name, *job);
                 }
@@ -1464,23 +1477,61 @@ fn run_check_tool(checks: &str, names: Option<Vec<&str>>) -> Value {
     })
 }
 
-fn start_job_tool(description: String, names: Vec<&str>) -> Value {
-    json!({
+fn start_job_tool(description: String, names: Vec<&str>, targets: &[JobTarget]) -> Value {
+    let offered: Vec<JobTarget> = targets
+        .iter()
+        .filter(|target| names.contains(&target.job.as_str()))
+        .cloned()
+        .collect();
+    named_job_tool(
+        description,
+        json!({ "type": "string", "enum": names, "description": "Which job to start" }),
+        &offered,
+    )
+}
+
+fn named_job_tool(description: String, name: Value, targets: &[JobTarget]) -> Value {
+    let mut tool = json!({
         "name": START_JOB_TOOL,
         "description": description,
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "enum": names,
-                    "description": "Which job to start"
-                }
-            },
+            "properties": { "name": name },
             "required": ["name"],
             "additionalProperties": false
         }
-    })
+    });
+    if !targets.is_empty() {
+        let described: Vec<String> = targets
+            .iter()
+            .map(|target| format!("{} needs one: {}.", target.job, target.description))
+            .collect();
+        tool["inputSchema"]["properties"]["target"] = json!({
+            "type": "string",
+            "description": format!("What the job runs on. {} Any other job takes none.", described.join(" "))
+        });
+    }
+    tool
+}
+
+fn target_args(
+    targets: &[JobTarget],
+    args: &StartJobArgs,
+    dir: &Path,
+) -> Result<Vec<String>, String> {
+    let takes = targets.iter().find(|takes| takes.job == args.name);
+    match (takes, &args.target) {
+        (None, None) => Ok(Vec::new()),
+        (None, Some(_)) => Err(format!(
+            "the job {} takes no target: call start_job with its name alone",
+            args.name
+        )),
+        (Some(takes), None) => Err(format!(
+            "the job {} needs a target: {}",
+            args.name, takes.description
+        )),
+        (Some(takes), Some(target)) => (takes.args)(dir, target),
+    }
 }
 
 fn job_tool(description: &str) -> Value {

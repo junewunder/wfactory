@@ -18,7 +18,7 @@ use crate::cli::{
 };
 use crate::commands::open_store;
 use crate::hand::Hand;
-use crate::mcp::{OwnerSession, Served, Server, SessionTool, check_tool_names};
+use crate::mcp::{JobTarget, OwnerSession, Served, Server, SessionTool, check_tool_names};
 use crate::output::{self, Output, Render};
 use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Runs, Scheduled};
 use crate::up::Upped;
@@ -65,6 +65,7 @@ pub struct Factory {
     tools: Vec<SessionTool>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
+    job_targets: Vec<JobTarget>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
     memory_reserve: u64,
@@ -108,6 +109,7 @@ impl Factory {
             tools: Vec::new(),
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
+            job_targets: Vec::new(),
             env: Vec::new(),
             prepare: None,
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
@@ -399,6 +401,11 @@ impl Factory {
 
     pub fn owner_job(mut self, run: lane::Run) -> Factory {
         self.owner_jobs.push(run);
+        self
+    }
+
+    pub fn job_target(mut self, target: JobTarget) -> Factory {
+        self.job_targets.push(target);
         self
     }
 
@@ -1007,6 +1014,7 @@ impl Factory {
             os: &os,
             clock: &clock,
             tools: &self.tools,
+            job_targets: &self.job_targets,
             passed_env: self.passed_env(),
             memory_reserve: settings.memory_reserve,
             machine_file: settings.machine_file.clone(),

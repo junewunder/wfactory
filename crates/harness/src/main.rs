@@ -2,6 +2,7 @@ mod intake;
 mod lists;
 mod lock;
 mod providers;
+mod test_target;
 mod worker;
 
 use std::path::Path;
@@ -21,7 +22,7 @@ const KIND: &str = "issue";
 const GATE_STATUS: &str = "wfactory/xtask";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
-const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with `cargo xtask machines` and make a separate intermediate commit of the Machine and diagram, with `git add` and `git commit`, before implementation. Use the shell to explore. For focused tests, builds and Clippy, pass the listed name to start_job and its returned id to job. Let wf wait for room. Format Rust changes with `cargo fmt --all`, or one file with `rustfmt --edition 2024`, before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Leave pushes, PR updates and merging to wf.";
+const RULES: &str = "Read AGENTS.md before editing. For a new stateful component, generate the diagram with `cargo xtask machines` and make a separate intermediate commit of the Machine and diagram, with `git add` and `git commit`, before implementation. Use the shell to explore. To run one test file, call start_job with test and a target such as -p lane --test check_runs, for any package and test file, also one you just wrote. For a build or Clippy, call it with build or clippy. Pass the returned id to job. Let wf wait for room. Format Rust changes with `cargo fmt --all`, or one file with `rustfmt --edition 2024`, before the gate. Run xtask_check at every commit with run_check inside a claim or start_job outside one. Leave pushes, PR updates and merging to wf.";
 
 fn main() -> ExitCode {
     let share = match CodexShare::from_env() {
@@ -57,20 +58,15 @@ fn parts(mut factory: Factory) -> Factory {
 }
 
 fn focused_jobs(factory: Factory) -> Factory {
-    cargo_jobs().into_iter().fold(factory, Factory::owner_job)
+    cargo_jobs()
+        .into_iter()
+        .fold(factory, Factory::owner_job)
+        .job_target(test_target::job_target())
 }
 
 fn cargo_jobs() -> Vec<Run> {
     [
-        ("lane_lib", "test -p lane --lib"),
-        ("wf_lib", "test -p wf --lib"),
-        ("issue_fence", "test -p lane --test issue_fence"),
-        ("two_trackers", "test -p two-trackers --test two_trackers"),
-        ("pull_request", "test -p lane --test pull_request"),
-        ("check_runs", "test -p lane --test check_runs"),
-        ("owner_take", "test -p tool-factory --test take"),
-        ("session_tools", "test -p tool-factory --test mcp"),
-        ("toy_tests", "test -p toy --test toy"),
+        (test_target::TEST_JOB, "test"),
         ("build", "build --workspace --all-targets"),
         ("clippy", "clippy --workspace --all-targets -- -D warnings"),
     ]
@@ -360,29 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn focused_jobs_name_real_test_targets() -> wf::anyhow::Result<()> {
-        let metadata = Command::new(env!("CARGO"))
-            .args(["metadata", "--no-deps", "--format-version", "1"])
-            .output()?;
-        wf::anyhow::ensure!(
-            metadata.status.success(),
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&metadata.stderr)
-        );
-        let workspace: serde_json::Value = serde_json::from_slice(&metadata.stdout)?;
-        let mut targets = std::collections::BTreeSet::new();
-        for package in workspace["packages"].as_array().into_iter().flatten() {
-            let Some(name) = package["name"].as_str() else {
-                continue;
-            };
-            for target in package["targets"].as_array().into_iter().flatten() {
-                match (target["kind"][0].as_str(), target["name"].as_str()) {
-                    (Some("lib"), _) => targets.insert((name, None)),
-                    (Some("test"), Some(test)) => targets.insert((name, Some(test))),
-                    _ => continue,
-                };
-            }
-        }
+    fn focused_jobs_have_names_of_their_own_and_the_test_job_takes_a_target() {
         let mut names = std::collections::BTreeSet::from([check().name]);
         for job in cargo_jobs() {
             assert!(
@@ -390,20 +364,11 @@ mod tests {
                 "Give {} a unique job name distinct from the gate",
                 job.name
             );
-            let words: Vec<_> = job.command.iter().map(String::as_str).collect();
-            let target = match words.as_slice() {
-                ["cargo", "test", "-p", package, "--lib"] => (*package, None),
-                ["cargo", "test", "-p", package, "--test", test] => (*package, Some(*test)),
-                _ => continue,
-            };
-            assert!(
-                targets.contains(&target),
-                "Update {} in cargo_jobs to an existing Cargo test target. No target matches {}",
-                job.name,
-                words.join(" ")
-            );
         }
-        Ok(())
+        assert!(
+            names.contains(&test_target::job_target().job),
+            "Offer the job whose target test_target checks, or a session cannot run one test file"
+        );
     }
 
     fn names_one_model(id: &str) -> bool {

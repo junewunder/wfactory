@@ -35,7 +35,7 @@ pub use crate::checks::ChecksAt;
 pub use crate::commands::PLAIN_WF_RUNS_NO_PROBES;
 pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use crate::hand::Hand;
-pub use crate::mcp::{Checkout, SessionTool, ToolFn, ToolScope};
+pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope};
 pub use crate::schedule::{CommandFn, EveryFn, PROBES_FUNCTION};
 pub use anyhow;
 pub use cache::{

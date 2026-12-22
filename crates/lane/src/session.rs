@@ -1203,7 +1203,7 @@ impl<'a> Cx<'a> {
             .ok_or_else(corrupt)?;
         let run = may_start.get(tag.offered).ok_or_else(corrupt)?;
         Ok(Started {
-            name: run.name.clone(),
+            name: run.as_started(&found.spec.command).name,
             job,
             time_limit: run.time_limit,
             output: found.spec.output.clone(),
