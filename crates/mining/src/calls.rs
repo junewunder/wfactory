@@ -5,6 +5,8 @@ use anyhow::Context;
 use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
+use crate::owners::OwnerSessions;
+
 pub struct StateLog {
     pub(crate) reader: logdb::Reader,
     state_dir: PathBuf,
@@ -41,6 +43,7 @@ pub struct Calls {
     pub owner_jobs: Vec<String>,
     pub state_dir: PathBuf,
     pub home: Option<PathBuf>,
+    pub owner_sessions: OwnerSessions,
 }
 
 impl StateLog {
@@ -73,6 +76,7 @@ impl StateLog {
             state_dir: std::path::absolute(&self.state_dir)
                 .with_context(|| format!("cannot make {} absolute", self.state_dir.display()))?,
             home: std::env::home_dir(),
+            owner_sessions: self.owner_sessions(since_micros, owner_jobs)?,
         })
     }
 

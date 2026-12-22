@@ -725,3 +725,217 @@ fn spelled(command: &str, fixture: &Fixture, state: &str) -> String {
         .replace("{root}", &fixture.root.path().display().to_string())
         .replace("{state}", state)
 }
+
+struct Owner<'a>(&'a str);
+
+impl Owner<'_> {
+    fn started(&self) {
+        tracing::info!(
+            name: "mcp.owner_session_started",
+            owner_session = self.0,
+            "mcp.owner_session_started"
+        );
+    }
+
+    fn called(&self, tool: &str, refused: bool) {
+        tracing::info!(
+            name: "tool.called",
+            owner_session = self.0,
+            tool,
+            refused,
+            "tool.called"
+        );
+    }
+
+    fn started_job(&self, run: &str, job: i64) {
+        self.called(lane::START_JOB_TOOL, false);
+        tracing::info!(
+            name: "job.started_by_owner_session",
+            owner_session = self.0,
+            run,
+            job,
+            "job.started_by_owner_session"
+        );
+    }
+
+    fn copied_to_unit(&self, unit: i64, commands: &[&str]) {
+        let _session = tracing::info_span!("owner_session", owner_session = self.0).entered();
+        let _step = tracing::info_span!("step", unit).entered();
+        for (n, command) in commands.iter().enumerate() {
+            tracing::debug!(
+                name: "session.tool",
+                unit,
+                attempt = 1,
+                thread = "t",
+                n,
+                tool = "Bash",
+                input = command,
+                "session.tool"
+            );
+        }
+        tracing::info!(
+            name: "session.ended",
+            unit,
+            attempt = 1,
+            thread = "t",
+            tool_calls = commands.len(),
+            "session.ended"
+        );
+    }
+}
+
+impl Fixture {
+    fn found_with_owner_jobs(&self, since_micros: Option<i64>) -> FrictionList {
+        self.found_offering(&["lane_lib", "clippy"], since_micros)
+    }
+
+    fn found_offering(&self, jobs: &[&str], since_micros: Option<i64>) -> FrictionList {
+        let jobs: Vec<_> = jobs.iter().copied().map(String::from).collect();
+        let log = StateLog::open(&self.state_dir).unwrap();
+        friction(&log.calls(since_micros, &jobs).unwrap())
+    }
+}
+
+fn two_owner_sessions() -> Fixture {
+    Fixture::with_units(&["one"]).writes(|| {
+        let (starts_jobs, reads) = (Owner("a"), Owner("b"));
+        starts_jobs.started();
+        reads.started();
+        starts_jobs.started_job("lane_lib", 1);
+        reads.called(lane::GITHUB_READ_TOOL, false);
+        reads.called(lane::GITHUB_READ_TOOL, true);
+        starts_jobs.started_job("lane_lib", 2);
+    })
+}
+
+#[test]
+fn an_owner_job_counts_the_owner_sessions_that_started_it_out_of_those_started() {
+    let owners = two_owner_sessions()
+        .found_with_owner_jobs(None)
+        .owner_sessions;
+    assert_eq!(
+        owners.sessions_started, 2,
+        "Key owner sessions by owner_session: they have no unit, attempt or job"
+    );
+    let jobs: Vec<_> = owners
+        .jobs
+        .iter()
+        .map(|job| (job.job.as_str(), job.sessions, job.starts))
+        .collect();
+    assert_eq!(jobs, [("lane_lib", 1, 2), ("clippy", 0, 0)]);
+    let tools: Vec<_> = owners
+        .tools
+        .iter()
+        .map(|tool| (tool.tool.as_str(), tool.sessions, tool.calls, tool.refused))
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            (lane::GITHUB_READ_TOOL, 1, 2, 1),
+            (lane::START_JOB_TOOL, 1, 2, 0)
+        ]
+    );
+}
+
+#[test]
+fn a_job_started_with_a_target_counts_under_the_longest_offered_name_it_starts_with() {
+    let owners = Fixture::with_units(&["one"])
+        .writes(|| {
+            let (targets, slow) = (Owner("a"), Owner("b"));
+            targets.started_job("lane_lib", 1);
+            targets.started_job("lane_lib -p mining --test friction", 2);
+            targets.started_job("lane_lib -p lane --lib", 3);
+            slow.started_job("lane_lib_slow", 4);
+            slow.started_job("lane_lib_slow -p lane --lib", 5);
+            slow.started_job("lane_lib all -p lane", 6);
+        })
+        .found_offering(&["lane_lib", "lane_lib_slow", "lane_lib all"], None)
+        .owner_sessions;
+    let jobs: Vec<_> = owners
+        .jobs
+        .iter()
+        .map(|job| (job.job.as_str(), job.sessions, job.starts))
+        .collect();
+    assert_eq!(
+        jobs,
+        [
+            ("lane_lib", 1, 3),
+            ("lane_lib_slow", 1, 2),
+            ("lane_lib all", 1, 1)
+        ],
+        "Match a logged run to the offered job it names: a target follows the name after a space"
+    );
+}
+
+#[test]
+fn a_period_with_owner_sessions_and_no_lane_session_prints_the_group() {
+    let fixture = two_owner_sessions();
+    assert_eq!(
+        fixture.found_with_owner_jobs(None).human(),
+        "no lane or reviewer sessions in this period
+
+owner sessions started: 2
+  harness tool calls: 4
+SESSIONS  CALLS  REFUSED  HARNESS TOOL
+1 of 2    2      1        github_read
+1 of 2    2      0        start_job
+SESSIONS  STARTS  OWNER JOB
+1 of 2    2       lane_lib
+0 of 2    0       clippy"
+    );
+    assert_eq!(
+        fixture.found_with_owner_jobs(Some(i64::MAX)).human(),
+        "no sessions in this period"
+    );
+}
+
+#[test]
+fn an_owner_session_in_the_period_counts_whole_and_one_silent_since_before_it_does_not() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
+    let fixture = Fixture::with_units(&["one"]).writes(|| {
+        let (silent, goes_on) = (Owner("a"), Owner("b"));
+        goes_on.started_job("lane_lib", 1);
+        silent.called(lane::GITHUB_READ_TOOL, false);
+        pause();
+        goes_on.called(lane::JOB_TOOL, false);
+    });
+    let log = logdb::Reader::open(&wf::log_path(&fixture.state_dir), None).unwrap();
+    let last = log.query("SELECT MAX(at) FROM event").unwrap().rows[0][0].as_i64();
+    let owners = fixture.found_with_owner_jobs(last).owner_sessions;
+    assert_eq!((owners.sessions_started, owners.harness_tool_calls), (1, 2));
+    assert_eq!((owners.jobs[0].sessions, owners.jobs[0].starts), (1, 1));
+}
+
+#[test]
+fn calls_copied_from_an_owner_session_stay_with_its_unit_and_apart_from_its_harness_tool_calls() {
+    let found = Fixture::with_units(&["one"])
+        .log(&[(1, 10, vec![bash("git status")])])
+        .writes(|| {
+            let owner = Owner("a");
+            owner.started();
+            owner.called(lane::TAKE_TOOL, false);
+            owner.copied_to_unit(1, &["just check", "just check", "ls"]);
+            owner.called(lane::SUBMIT_TOOL, false);
+        })
+        .found_with_owner_jobs(None);
+    let check = titled(&found, Kind::Command, "just check");
+    assert_eq!((check.sessions, check.units, check.calls), (1, 1, 2));
+    assert_eq!(found.coverage.sessions_examined, 2);
+    let owners = &found.owner_sessions;
+    assert_eq!(
+        (
+            owners.sessions_started,
+            owners.harness_tool_calls,
+            owners.calls_copied_to_units
+        ),
+        (1, 2, 3),
+        "Never add the calls copied to a unit to the harness tool calls: they hold the same calls"
+    );
+    let human = found.human();
+    for line in [
+        "  harness tool calls: 2\n",
+        "  calls copied to the units they took, counted there and not here: 3\n",
+    ] {
+        assert!(human.contains(line), "{human}");
+    }
+}

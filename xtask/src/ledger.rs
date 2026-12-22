@@ -28,6 +28,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "Only checked work lands, on the commit the checks ran on",
     },
     Promise {
+        name: "no-dropped-commit-comes-back",
+        opening: "A unit that holds a commit the default branch once had and no longer has does not land",
+    },
+    Promise {
         name: "a-check-runs-once",
         opening: "A check runs once on the same files for a unit",
     },
