@@ -2,7 +2,8 @@ use machines::Machine;
 use machines::unit::State;
 use rusqlite::{Connection, params};
 
-use crate::{Error, LabelChange, Tracker, Unit, UnitId, is_label_name, load};
+use crate::acting::{Stood, UnitStood, log_owner_action};
+use crate::{Error, LabelChange, OwnerAction, Tracker, Unit, UnitId, is_label_name, load};
 
 impl Tracker<'_> {
     pub fn label(&mut self, id: UnitId, changes: &[LabelChange]) -> Result<Unit, Error> {
@@ -39,8 +40,10 @@ impl Tracker<'_> {
     }
 
     pub fn prioritize(&mut self, id: UnitId, priority: i64) -> Result<Unit, Error> {
+        let acting = self.acting.clone();
         let change = self.begin()?;
         let before = load(change.sql(), id)?;
+        let stood = UnitStood::read(change.sql(), id)?;
         change.sql().execute(
             "UPDATE unit SET priority = ?1 WHERE id = ?2",
             params![priority, id.0],
@@ -53,6 +56,12 @@ impl Tracker<'_> {
             from = before.priority,
             to = priority,
             "unit.prioritized"
+        );
+        log_owner_action(
+            acting.name(),
+            OwnerAction::Prioritize,
+            acting.reason(),
+            &Stood::Unit(&stood),
         );
         Ok(Unit { priority, ..before })
     }

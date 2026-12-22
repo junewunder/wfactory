@@ -8,8 +8,8 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use store::Store;
 use tracker::{
-    Candidate, Child, Claim, Ensured, Need, Needed, NewQuestion, NewUnit, On, Parent, Question,
-    Settled, Standing, Tracker, Transition, Unit, UnitId, Wait, Waiting as UnitWait,
+    Acting, Candidate, Child, Claim, Ensured, Need, Needed, NewQuestion, NewUnit, On, Parent,
+    Question, Settled, Standing, Tracker, Transition, Unit, UnitId, Wait, Waiting as UnitWait,
 };
 
 use crate::cli::{Command, QuestionCommand, ReportCommand, TrackerCommand};
@@ -32,14 +32,9 @@ pub fn execute(
     clock: &dyn Fn() -> Timestamp,
     memory_reserve: u64,
     factory: &FactoryKnows<'_>,
+    acting: &Acting,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
-    let FactoryKnows {
-        branch: factory_branch,
-        probes,
-        drafts,
-        issue_kinds,
-    } = *factory;
     let now = clock();
     let shown = match command {
         Command::Job(job) => {
@@ -51,7 +46,7 @@ pub fn execute(
             )?;
             let rev = match at {
                 Some(rev) => rev.clone(),
-                None => crate::checks::default_at(&root, factory_branch)?,
+                None => crate::checks::default_at(&root, factory.branch)?,
             };
             let mut store = open_store(state_dir, now)?;
             out.show(&crate::checks::checks_at(&mut store, &root, &rev)?)
@@ -118,9 +113,7 @@ pub fn execute(
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),
-        Command::Tracker(command) => {
-            execute_tracker(command, state_dir, now, probes, drafts, issue_kinds, out)
-        }
+        Command::Tracker(command) => execute_tracker(command, state_dir, now, factory, acting, out),
         Command::Submit {
             outcome,
             report,
@@ -180,11 +173,16 @@ fn execute_tracker(
     command: &TrackerCommand,
     state_dir: &Path,
     now: Timestamp,
-    probes: Option<&[String]>,
-    drafts: Option<&lane::Drafts>,
-    issue_kinds: &[String],
+    factory: &FactoryKnows<'_>,
+    acting: &Acting,
     out: Output,
 ) -> anyhow::Result<()> {
+    let FactoryKnows {
+        probes,
+        drafts,
+        issue_kinds,
+        ..
+    } = *factory;
     match command {
         TrackerCommand::Add {
             title,
@@ -245,11 +243,11 @@ fn execute_tracker(
                 tracker.label(UnitId(*id), changes)
             })?))
         }
-        TrackerCommand::Prioritize { id, priority } => {
-            out.show(&Reprioritized(tracker(state_dir, now, |tracker| {
+        TrackerCommand::Prioritize { id, priority, .. } => out.show(&Reprioritized(
+            acting_tracker(state_dir, now, acting, |tracker| {
                 tracker.prioritize(UnitId(*id), *priority)
-            })?))
-        }
+            })?,
+        )),
         TrackerCommand::List { state, labels } => {
             let (units, needs, waits, left_running) = tracker(state_dir, now, |tracker| {
                 Ok((
@@ -342,14 +340,18 @@ fn execute_tracker(
             question,
             key,
             note,
-        } => out.show(&Resolved(tracker(state_dir, now, |tracker| {
-            tracker.answer(question, key.as_deref(), note, now)
-        })?)),
-        TrackerCommand::Withdraw { question, note } => {
-            out.show(&Resolved(tracker(state_dir, now, |tracker| {
-                tracker.withdraw(question, note, now)
-            })?))
-        }
+        } => out.show(&Resolved(acting_tracker(
+            state_dir,
+            now,
+            acting,
+            |tracker| tracker.answer(question, key.as_deref(), note, now),
+        )?)),
+        TrackerCommand::Withdraw { question, note } => out.show(&Resolved(acting_tracker(
+            state_dir,
+            now,
+            acting,
+            |tracker| tracker.withdraw(question, note, now),
+        )?)),
         TrackerCommand::Claim { holder, ttl } => {
             let mut store = open_store(state_dir, now)?;
             lane::expire_claims_of_gone_holders(
@@ -388,7 +390,7 @@ fn execute_tracker(
             tracker.escalate(UnitId(*id), *attempt, reason, now)
         })?)),
         TrackerCommand::Requeue { id, note } => {
-            out.show(&Moved(tracker(state_dir, now, |tracker| {
+            out.show(&Moved(acting_tracker(state_dir, now, acting, |tracker| {
                 tracker.requeue(UnitId(*id), note, now)
             })?))
         }
@@ -398,23 +400,25 @@ fn execute_tracker(
             out.show(&Moved(noted))
         }
         TrackerCommand::Recall { id, note } => {
-            out.show(&Moved(tracker(state_dir, now, |tracker| {
+            out.show(&Moved(acting_tracker(state_dir, now, acting, |tracker| {
                 tracker.recall(UnitId(*id), note, now)
             })?))
         }
-        TrackerCommand::Park { id, note } => out.show(&tracker(state_dir, now, |tracker| {
-            let unit = tracker.park(UnitId(*id), note, now)?;
-            LeftOpen::of(tracker, unit)
-        })?),
+        TrackerCommand::Park { id, note } => {
+            out.show(&acting_tracker(state_dir, now, acting, |tracker| {
+                let unit = tracker.park(UnitId(*id), note, now)?;
+                LeftOpen::of(tracker, unit)
+            })?)
+        }
         TrackerCommand::Unpark { id, note } => {
-            out.show(&Moved(tracker(state_dir, now, |tracker| {
+            out.show(&Moved(acting_tracker(state_dir, now, acting, |tracker| {
                 tracker.unpark(UnitId(*id), note, now)
             })?))
         }
         TrackerCommand::Drop { id, note } => {
             let mut store = open_store(state_dir, now)?;
             let mut left = {
-                let mut tracker = Tracker::new(&mut store);
+                let mut tracker = Tracker::new(&mut store).acting(acting);
                 let unit = tracker.drop_unit(UnitId(*id), note, now)?;
                 LeftOpen::of(&tracker, unit)?
             };
@@ -483,8 +487,17 @@ fn tracker<T>(
     now: Timestamp,
     work: impl FnOnce(&mut Tracker<'_>) -> Result<T, tracker::Error>,
 ) -> anyhow::Result<T> {
+    acting_tracker(state_dir, now, &Acting::default(), work)
+}
+
+fn acting_tracker<T>(
+    state_dir: &Path,
+    now: Timestamp,
+    acting: &Acting,
+    work: impl FnOnce(&mut Tracker<'_>) -> Result<T, tracker::Error>,
+) -> anyhow::Result<T> {
     let mut store = open_store(state_dir, now)?;
-    Ok(work(&mut Tracker::new(&mut store))?)
+    Ok(work(&mut Tracker::new(&mut store).acting(acting))?)
 }
 
 #[derive(Debug, Serialize)]

@@ -1163,6 +1163,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "store",
+ "strum",
  "tempfile",
  "thiserror",
  "tracing",

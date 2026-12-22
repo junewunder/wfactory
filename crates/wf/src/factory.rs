@@ -22,7 +22,7 @@ use crate::mcp::{JobTarget, OwnerSession, Served, Server, SessionTool, check_too
 use crate::output::{self, Output, Render};
 use crate::schedule::{CommandFn, EveryFn, LaneRun, OwnCommand, RunLine, Runs, Scheduled};
 use crate::up::Upped;
-use tracker::Tracker;
+use tracker::{Acting, Tracker};
 
 pub const DEFAULT_MODEL: &str = "opus";
 pub const SESSION_LOCK_TRIES: u32 = 15;
@@ -45,6 +45,24 @@ fn hold_session_lock(state_dir: &Path, holder: &str) -> Result<lane::NameGuard, 
             Err(error) => return Err(error.to_string()),
         }
     }
+}
+
+fn resize(
+    run: i64,
+    (from, to): (u32, u32),
+    acting: &Acting,
+    state_dir: &Path,
+    clock: &dyn Fn() -> Timestamp,
+    out: Output,
+) -> anyhow::Result<ExitCode> {
+    let now = clock();
+    let mut store = open_store(state_dir, now)?;
+    let resized =
+        tracker::Runs::new(&mut store)
+            .acting(acting)
+            .resize(tracker::RunId(run), from, to, now)?;
+    out.show(&crate::up::Resized(resized))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 pub struct Factory {
@@ -552,6 +570,9 @@ impl Factory {
                 Ok(global) => global,
                 Err(error) => error.exit(),
             };
+            if let Err(refused) = global.acting(None) {
+                return crate::exit_code(Err(refused));
+            }
             return crate::exit_code(crate::run(&global, "factory", |state_dir, clock, out| {
                 self.own_command(own, sub, state_dir, clock, out)
             }));
@@ -559,6 +580,10 @@ impl Factory {
         let cli = match FactoryCli::from_arg_matches(&matches) {
             Ok(cli) => cli,
             Err(error) => error.exit(),
+        };
+        let acting = match cli.acting() {
+            Ok(acting) => acting,
+            Err(refused) => return crate::exit_code(Err(refused)),
         };
         let ran = match &cli.command {
             FactoryCommand::Wf(command) => {
@@ -582,6 +607,7 @@ impl Factory {
                             drafts: drafts.as_ref(),
                             issue_kinds: &self.issue_kinds(),
                         },
+                        &acting,
                         out,
                     )
                 })
@@ -629,25 +655,16 @@ impl Factory {
                 })
             }
             FactoryCommand::Up(args) => crate::run(&cli.global, "up", |state_dir, clock, out| {
-                self.up(args, state_dir, clock, out)
+                self.up(args, &acting, state_dir, clock, out)
             }),
-            FactoryCommand::Resize { run, from, to } => {
+            FactoryCommand::Resize { run, from, to, .. } => {
                 crate::run(&cli.global, "resize", |state_dir, clock, out| {
-                    let now = clock();
-                    let mut store = open_store(state_dir, now)?;
-                    let resized = tracker::Runs::new(&mut store).resize(
-                        tracker::RunId(*run),
-                        *from,
-                        *to,
-                        now,
-                    )?;
-                    out.show(&crate::up::Resized(resized))?;
-                    Ok(ExitCode::SUCCESS)
+                    resize(*run, (*from, *to), &acting, state_dir, clock, out)
                 })
             }
             FactoryCommand::Down(args) => {
                 crate::run(&cli.global, "down", |state_dir, clock, out| {
-                    self.down(args, state_dir, clock, out)
+                    self.down(&crate::up::systemd(), args, &acting, state_dir, clock, out)
                 })
             }
             FactoryCommand::Status(args) => {
@@ -1488,6 +1505,7 @@ impl Factory {
     fn up(
         &self,
         args: &UpArgs,
+        acting: &Acting,
         state_dir: &Path,
         clock: &dyn Fn() -> Timestamp,
         out: Output,
@@ -1510,7 +1528,7 @@ impl Factory {
             anyhow::bail!(refused);
         }
         let os = crate::up::systemd();
-        match self.up_on(&os, &root, &exe, args, state_dir, clock)? {
+        match self.up_on(&os, (&root, &exe), args, acting, state_dir, clock)? {
             Upped::Opened(line) => out.show(&*line)?,
             Upped::Previewed(line) => out.show(&line)?,
             Upped::HeldUp(line) => {
@@ -1526,9 +1544,9 @@ impl Factory {
     fn up_on(
         &self,
         os: &dyn Os,
-        root: &Path,
-        exe: &Path,
+        (root, exe): (&Path, &Path),
         args: &UpArgs,
+        acting: &Acting,
         state_dir: &Path,
         clock: &dyn Fn() -> Timestamp,
     ) -> anyhow::Result<Upped> {
@@ -1582,7 +1600,7 @@ impl Factory {
         }
         let by_kind = !args.kind.is_empty();
         let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
-        let opened = tracker::Runs::new(&mut store).up(
+        let opened = tracker::Runs::new(&mut store).acting(acting).up(
             &tracker::Up {
                 lanes: if by_kind {
                     Some(u32::try_from(kinds.len())?)
@@ -1681,15 +1699,18 @@ impl Factory {
 
     fn down(
         &self,
+        os: &dyn Os,
         args: &DownArgs,
+        acting: &Acting,
         state_dir: &Path,
         clock: &dyn Fn() -> Timestamp,
         out: Output,
     ) -> anyhow::Result<ExitCode> {
         std::fs::create_dir_all(state_dir)?;
         let mut store = open_store(state_dir, clock())?;
-        let run = tracker::Runs::new(&mut store).down(args.now, clock())?;
-        let os = crate::up::systemd();
+        let run = tracker::Runs::new(&mut store)
+            .acting(acting)
+            .down(args.now, clock())?;
         let name = crate::up::keeper_name(&store)?;
         if let Err(error) = os.start_service(&name, false) {
             tracing::warn!(name: "down.keeper_not_started", why = %error, "down.keeper_not_started");
@@ -1900,6 +1921,9 @@ impl Render for SettledLine {
 mod words_tests;
 
 #[cfg(test)]
+mod owner_act_tests;
+
+#[cfg(test)]
 mod tests {
     use std::path::Path;
 
@@ -1927,9 +1951,9 @@ mod tests {
         };
         let upped = factory.up_on(
             os,
-            dir,
-            Path::new("/bin/f"),
+            (dir, Path::new("/bin/f")),
             &args,
+            &tracker::Acting::default(),
             &dir.join("state"),
             &|| jiff::Timestamp::UNIX_EPOCH,
         );
