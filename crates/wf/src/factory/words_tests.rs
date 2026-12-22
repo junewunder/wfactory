@@ -116,6 +116,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         os: &os,
         clock: &crate::SystemClock,
         tools: &[],
+        job_targets: &[],
         passed_env: std::collections::BTreeMap::new(),
         memory_reserve: 0,
         machine_file: None,

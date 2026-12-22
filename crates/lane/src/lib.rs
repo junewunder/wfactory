@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod add_unit;
+mod already_passed;
 mod ask_owner;
 mod base_commits;
 mod blame;
@@ -115,7 +116,8 @@ pub use crate::github::{
 };
 pub use crate::hand_off::HandedOff;
 pub use crate::issue_queue::{
-    HoldsFn, IssueListing, IssueQueue, ListedIssues, TITLE_LEFT_OUT, TITLE_UNKNOWN,
+    HoldsFn, IssueListing, IssueQueue, ListedIssues, TITLE_LEFT_OUT, TITLE_UNKNOWN, in_lane_order,
+    issue_order,
 };
 pub use crate::issues::{
     Assignee, BRANCH_HELD_ELSEWHERE_EVENT, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX,

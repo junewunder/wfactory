@@ -486,6 +486,172 @@ fn a_call_after_the_session_step_ended_is_refused_and_starts_nothing() {
     assert!(harness.os.starts().is_empty());
 }
 
+fn checked_out(harness: &Harness, claim: &Claim) -> std::path::PathBuf {
+    let tree = work_tree(&harness.state_dir, claim.unit.id, claim.attempt);
+    let path = tree.to_string_lossy();
+    support::git(
+        &harness.root,
+        &["worktree", "add", "-q", "--detach", &path, "HEAD"],
+    );
+    tree
+}
+
+const BROKEN: &str = "broken.txt";
+const STOPPED: &str = "stopped.txt";
+
+struct Tried {
+    harness: Harness,
+    ask: Ask,
+}
+
+impl Tried {
+    fn new() -> Tried {
+        let harness = Harness::new();
+        harness.check_does("suite", |spec| {
+            let outside = |file: &str| spec.dir.with_file_name(file).exists();
+            vec![if outside(STOPPED) {
+                support::ended(os::How::Signaled { signal: 9 })
+            } else {
+                exited(i32::from(outside(BROKEN)))
+            }]
+        });
+        let ask = asked(vec![check("tests", "suite", SignedDuration::from_mins(30))]);
+        Tried { harness, ask }
+    }
+
+    fn session(&self, title: &str) -> (Claim, i64, std::path::PathBuf) {
+        let claim = self.harness.claim(title);
+        let tree = checked_out(&self.harness, &claim);
+        let effect = open_session(&self.harness, &claim, &self.ask);
+        (claim, effect, tree)
+    }
+
+    fn calls(
+        &self,
+        (claim, effect, _): &(Claim, i64, std::path::PathBuf),
+        restart: bool,
+    ) -> CheckRun {
+        self.harness.clock.advance(SignedDuration::from_secs(1));
+        let ask = RunAsk {
+            restart,
+            ..wait("tests", 540)
+        };
+        run(&self.harness, claim, *effect, &ask, &mut Unanswered::new()).unwrap()
+    }
+
+    fn gate_step_ended(&self, claim: &Claim, command: &str, tree: &str, verdict: &str) {
+        self.harness.clock.advance(SignedDuration::from_secs(1));
+        let input = serde_json::json!({ "name": "tests", "command": [command], "commit": "c1" });
+        let result =
+            serde_json::json!({ "check": "tests", "tree": tree, "verdict": verdict, "job": 77 });
+        let sql = self.harness.sql();
+        sql.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+             SELECT ?1, ?2, COALESCE(MAX(seq) + 1, 0), 'check', ?3, 0 FROM effect WHERE unit = ?1 AND attempt = ?2",
+            rusqlite::params![claim.unit.id.0, claim.attempt, input.to_string()],
+        )
+        .unwrap();
+        sql.execute(
+            "UPDATE effect SET result = ?1, ended_at = ?2 WHERE id = ?3",
+            rusqlite::params![
+                result.to_string(),
+                self.harness.clock.now().as_millisecond(),
+                sql.last_insert_rowid()
+            ],
+        )
+        .unwrap();
+    }
+
+    fn jobs(&self) -> usize {
+        starts_of(&self.harness, "suite").len()
+    }
+}
+
+#[test]
+fn a_check_that_passed_on_these_files_is_not_run_again_unless_asked_to_restart() {
+    let tried = Tried::new();
+    let first = tried.session("fix the greeting");
+    let passed = tried.calls(&first, false);
+    assert_eq!(passed.verdict(), "pass", "{passed:?}");
+    let job = runs(&tried.harness)[0].id;
+    let second = tried.session("fix the farewell");
+    for session in [&first, &second] {
+        let (again, capture) = captured(|| tried.calls(session, false));
+        assert!(
+            matches!(&again, CheckRun::AlreadyPassed { unit, job: Some(named), .. } if *unit == first.0.unit.id && *named == job),
+            "a pass by any unit on the same files answers and names its run: {again:?}"
+        );
+        assert!(
+            again.in_words().contains("with restart"),
+            "{}",
+            again.in_words()
+        );
+        let logged = capture.named("check.tried");
+        assert_eq!(
+            logged[0].get("verdict").map(String::as_str),
+            Some("already_passed")
+        );
+        assert_eq!(logged[0].get("job"), Some(&job.0.to_string()));
+    }
+    assert_eq!(tried.jobs(), 1);
+    assert_eq!(tried.calls(&second, true).verdict(), "pass");
+    assert_eq!(tried.jobs(), 2, "restart runs it anyway");
+}
+
+#[test]
+fn an_edit_or_a_failure_or_no_verdict_on_these_files_leaves_the_check_to_run() {
+    let tried = Tried::new();
+    let session = tried.session("fix the greeting");
+    let tree = session.2.clone();
+    assert_eq!(tried.calls(&session, false).verdict(), "pass");
+    std::fs::write(tree.join("notes.txt"), "an edit on the commit that passed").unwrap();
+    std::fs::write(tree.with_file_name(STOPPED), "").unwrap();
+    assert_eq!(tried.calls(&session, false).verdict(), "no_verdict");
+    std::fs::remove_file(tree.with_file_name(STOPPED)).unwrap();
+    std::fs::write(tree.with_file_name(BROKEN), "").unwrap();
+    assert_eq!(tried.calls(&session, false).verdict(), "fail");
+    assert_eq!(tried.calls(&session, false).verdict(), "fail");
+    std::fs::remove_file(tree.with_file_name(BROKEN)).unwrap();
+    assert_eq!(tried.calls(&session, false).verdict(), "pass");
+    assert_eq!(tried.calls(&session, false).verdict(), "already_passed");
+    std::fs::write(tree.with_file_name(STOPPED), "").unwrap();
+    assert_eq!(tried.calls(&session, true).verdict(), "no_verdict");
+    assert_eq!(
+        tried.calls(&session, false).verdict(),
+        "already_passed",
+        "a run with no verdict hides no pass"
+    );
+    std::fs::remove_file(tree.with_file_name(STOPPED)).unwrap();
+    std::fs::write(tree.with_file_name(BROKEN), "").unwrap();
+    assert_eq!(tried.calls(&session, true).verdict(), "fail");
+    assert_eq!(
+        tried.calls(&session, false).verdict(),
+        "fail",
+        "the latest verdict on these files wins"
+    );
+}
+
+#[test]
+fn a_gate_steps_pass_on_these_files_answers_a_session_and_a_later_failure_of_it_does_not() {
+    let tried = Tried::new();
+    let judged = tried.harness.claim("landed earlier");
+    let session = tried.session("fix the greeting");
+    let files = support::git(&session.2, &["rev-parse", "HEAD^{tree}"]);
+    tried.gate_step_ended(&judged, "another suite", &files, "pass");
+    tried.gate_step_ended(&judged, "suite", "other files", "pass");
+    assert_eq!(tried.calls(&session, false).verdict(), "pass");
+    tried.gate_step_ended(&judged, "suite", &files, "fail");
+    assert_eq!(tried.calls(&session, false).verdict(), "pass");
+    assert_eq!(tried.jobs(), 2);
+    tried.gate_step_ended(&judged, "suite", &files, "pass");
+    let answer = tried.calls(&session, false);
+    assert!(
+        matches!(&answer, CheckRun::AlreadyPassed { unit, job: Some(jobs::JobId(77)), .. } if *unit == judged.unit.id),
+        "{answer:?}"
+    );
+    assert_eq!(tried.jobs(), 2);
+}
+
 type Act = Box<dyn Fn(&Harness, &Claim, i64, &mut Unanswered) + Send + Sync>;
 
 struct Timeline {
