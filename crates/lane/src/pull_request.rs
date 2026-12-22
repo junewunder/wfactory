@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
-use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Probe, Stands, UnitId};
+use tracker::{Cause, On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Probe, Stands, UnitId};
 
 use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_under_way};
 use crate::check::{Check, Checked, RedAtBase, Verdict};
@@ -767,9 +767,10 @@ impl Cx<'_> {
                                 && pull_request.merges != Merges::StackLander
                                 && rechecks == times
                             {
-                                return Ok(Outcome::Cant {
-                                    why: base_kept_moving(&opened.url, &self.repo.branch, rechecks),
-                                });
+                                return Ok(self.give_up(
+                                    Cause::BaseKeptMoving,
+                                    base_kept_moving(&opened.url, &self.repo.branch, rechecks),
+                                ));
                             }
                             rechecks += 1;
                             head = self.push_fix(workspace, &opened, &merged, &mut findings)?;
@@ -834,18 +835,20 @@ impl Cx<'_> {
             let merge_base_branch = conflicts_with_the_base || fails_on_the_base;
             if conflicts_with_the_base {
                 if conflicts == pull_request.conflict_rounds {
-                    return Ok(Outcome::Cant {
-                        why: format!(
+                    return Ok(self.give_up(
+                        Cause::ConflictRounds,
+                        format!(
                             "pull request {} still conflicts with {} after merging it in {conflicts} times: the base branch keeps moving into the same files, so land what conflicts with it first",
                             opened.url, self.repo.branch
                         ),
-                    });
+                    ));
                 }
                 conflicts += 1;
             } else {
                 if fixes == pull_request.rounds {
-                    return Ok(Outcome::Cant {
-                        why: format!(
+                    return Ok(self.give_up(
+                        Cause::FixRounds,
+                        format!(
                             "pull request {} still needs fixing after {fixes} rounds{}",
                             opened.url,
                             refused
@@ -853,7 +856,7 @@ impl Cx<'_> {
                                 .map(RefusedFix::left_unpushed)
                                 .unwrap_or_default()
                         ),
-                    });
+                    ));
                 }
                 fixes += 1;
             }

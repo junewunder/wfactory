@@ -14,7 +14,7 @@ mod logging;
 mod mcp;
 mod output;
 mod owner_take;
-mod report;
+pub mod report;
 mod room;
 mod run_image;
 mod schedule;
@@ -32,9 +32,11 @@ use crate::cli::{Cli, Global};
 use crate::output::Output;
 
 pub use crate::checks::ChecksAt;
-pub use crate::commands::PLAIN_WF_RUNS_NO_PROBES;
+pub use crate::cli::parse_report_window;
+pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};
 pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use crate::hand::Hand;
+pub use crate::logging::log_path;
 pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope};
 pub use crate::schedule::{CommandFn, EveryFn, PROBES_FUNCTION};
 pub use anyhow;
@@ -73,6 +75,10 @@ pub use tracker::{ProbeFn, Probing};
 
 pub fn plain_main() -> ExitCode {
     let cli = Cli::parse();
+    let acting = match cli.acting() {
+        Ok(acting) => acting,
+        Err(refused) => return exit_code(Err(refused)),
+    };
     exit_code(run(
         &cli.global,
         cli.command.name(),
@@ -83,6 +89,7 @@ pub fn plain_main() -> ExitCode {
                 clock,
                 jobs::DEFAULT_MEMORY_RESERVE,
                 &commands::FactoryKnows::default(),
+                &acting,
                 out,
             )
         },

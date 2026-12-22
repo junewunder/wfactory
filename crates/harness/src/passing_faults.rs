@@ -41,7 +41,7 @@ fn due(transitions: &[Transition], now: Timestamp) -> Option<String> {
         .iter()
         .rfind(|moved| moved.event != UnitEvent::Note)
         .filter(|last| last.to == UnitState::Stuck)?;
-    let fault = passing(stuck.cause)?;
+    let fault = passing(&stuck.cause)?;
     let requeued = requeued_by_factory(transitions);
     if requeued >= MOST_REQUEUES {
         return None;
@@ -64,7 +64,7 @@ fn requeued_by_factory(transitions: &[Transition]) -> usize {
         .count()
 }
 
-fn passing(cause: Cause) -> Option<&'static str> {
+fn passing(cause: &Cause) -> Option<&'static str> {
     match cause {
         Cause::Network => Some("a network failure"),
         Cause::GithubRateLimit => Some("GitHub's rate limit"),
@@ -75,6 +75,11 @@ fn passing(cause: Cause) -> Option<&'static str> {
         | Cause::StopTime
         | Cause::Disk
         | Cause::Harness
+        | Cause::FixRounds
+        | Cause::ConflictRounds
+        | Cause::BaseKeptMoving
+        | Cause::NeedsOwner
+        | Cause::Named(_)
         | Cause::Unclassified => None,
     }
 }
@@ -246,7 +251,7 @@ mod tests {
             (Cause::Unclassified, false),
         ] {
             let queue = Queue::new();
-            queue.sticks(cause, 0);
+            queue.sticks(cause.clone(), 0);
             assert_eq!(queue.requeues_at(100_000), requeued, "{cause:?}");
         }
     }

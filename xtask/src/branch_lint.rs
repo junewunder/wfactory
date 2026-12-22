@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use crate::files;
+
 pub const NAMERS: [&str; 3] = [
     "crates/tracker/src/branches.rs",
     "crates/lane/src/old_spelling.rs",
@@ -29,23 +31,11 @@ pub fn built_names(source: &str) -> Vec<(usize, &'static str)> {
     found
 }
 
-fn is_source(relative: &Path) -> bool {
-    let mut parts = relative.components().map(|part| part.as_os_str());
-    matches!(
-        (
-            parts.next().and_then(|top| top.to_str()),
-            parts.next(),
-            parts.next().and_then(|dir| dir.to_str())
-        ),
-        (Some("crates" | "examples"), Some(_), Some("src"))
-    )
-}
-
 pub fn scan(root: &Path, files: &[PathBuf]) -> anyhow::Result<Vec<BuiltAt>> {
     let mut found = Vec::new();
     for path in files {
         let relative = path.strip_prefix(root).unwrap_or(path);
-        if !is_source(relative) || NAMERS.iter().any(|namer| relative == Path::new(namer)) {
+        if !files::is_source(relative) || NAMERS.iter().any(|namer| relative == Path::new(namer)) {
             continue;
         }
         let source = std::fs::read_to_string(path)?;
@@ -62,9 +52,7 @@ pub fn scan(root: &Path, files: &[PathBuf]) -> anyhow::Result<Vec<BuiltAt>> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
-    use super::{built_names, is_source};
+    use super::built_names;
 
     #[test]
     fn a_branch_name_built_by_hand_is_found() {
@@ -77,13 +65,5 @@ mod tests {
             vec![(1, "\"wf/{")]
         );
         assert!(built_names("const FILE: &str = \"wf/machine.toml\";").is_empty());
-    }
-
-    #[test]
-    fn only_crate_and_example_sources_are_read() {
-        assert!(is_source(Path::new("crates/lane/src/run.rs")));
-        assert!(is_source(Path::new("examples/toy/src/lib.rs")));
-        assert!(!is_source(Path::new("crates/lane/tests/run.rs")));
-        assert!(!is_source(Path::new("xtask/src/branch_lint.rs")));
     }
 }
