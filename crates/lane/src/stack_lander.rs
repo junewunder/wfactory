@@ -14,6 +14,7 @@ use crate::{Error, Gh, Merges, Repo};
 pub const STACK_LANDER_STATUS: &str = "wf/stack-lander";
 pub const STACK_LANDER_DIR: &str = "stack-lander";
 pub const DEFAULT_MOST_STACKED: usize = 16;
+const FAILURES_BELIEVED_ALONE: usize = 2;
 const TREE: &str = "tree";
 const LISTED_AT_MOST: &str = "200";
 const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable,statusCheckRollup,reviews";
@@ -106,6 +107,11 @@ struct Stack {
     files: String,
 }
 
+struct Failures {
+    last: Gated,
+    times: usize,
+}
+
 enum Base {
     Passes,
     Fails,
@@ -122,7 +128,7 @@ pub struct StackLander {
     most: usize,
     home: Option<PathBuf>,
     passed: BTreeSet<String>,
-    failed: BTreeMap<String, Gated>,
+    failed: BTreeMap<String, Failures>,
     sent_back: BTreeSet<(u64, String)>,
     set_apart: BTreeMap<(u64, String), String>,
 }
@@ -196,7 +202,7 @@ impl StackLander {
                 self.git
                     .restore(&self.tree(), &stack.commit)
                     .map_err(Error::from)?;
-                gated = self.gated_anew(&stack, gate)?;
+                gated = self.gated(&stack, gate)?;
                 if gated == Gated::Passed {
                     if self.landed(&stack, &mut round)? {
                         continue;
@@ -457,13 +463,23 @@ impl StackLander {
         stack: &Stack,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Gated, E> {
-        if let Some(known) = self.failed.get(&stack.files) {
+        let believed_after = if stack.on.len() == 1 {
+            FAILURES_BELIEVED_ALONE
+        } else {
+            1
+        };
+        if let Some(known) = self.failed.get(&stack.files)
+            && known.times >= believed_after
+        {
             tracing::info!(name: "stack_lander.failed_before", pull_requests = ?numbers(&stack.on), commit = stack.commit, files = stack.files, "stack_lander.failed_before");
-            return Ok(known.clone());
+            return Ok(known.last.clone());
         }
         let gated = self.gated_anew(stack, gate)?;
         if matches!(gated, Gated::Failed { .. }) {
-            self.failed.insert(stack.files.clone(), gated.clone());
+            let times = self.failed.get(&stack.files).map_or(0, |known| known.times) + 1;
+            let last = gated.clone();
+            self.failed
+                .insert(stack.files.clone(), Failures { last, times });
         }
         Ok(gated)
     }

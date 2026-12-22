@@ -221,7 +221,7 @@ impl Render for StackRound {
         }
         if !self.fail_with_the_branch.is_empty() {
             said.push(format!(
-                "the branch fails the gate by itself, so {} were not sent back: the next round gates the branch again, so land a pull request that mends it unless the gate failed for a passing reason",
+                "the branch fails the gate by itself, so {} were not sent back: the next round gates the branch again, and once more each of these that failed only once. If the branch is really broken, finish a pull request that mends it. One that failed twice is gated again only when it or the branch changes, or when this is started again",
                 named(&self.fail_with_the_branch)
             ));
         }

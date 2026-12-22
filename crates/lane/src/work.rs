@@ -1169,6 +1169,10 @@ fn lock_free(path: PathBuf) -> Result<bool, Error> {
             });
         }
     };
+    unheld(file, path)
+}
+
+fn unheld(file: File, path: PathBuf) -> Result<bool, Error> {
     match file.try_lock_shared() {
         Ok(()) => {
             drop(NameGuard { file, path });
@@ -1303,6 +1307,20 @@ mod tests {
             super::holder_gone(dir.path(), "night").unwrap(),
             "unlock the name when the guard drops even if a child still has the file open"
         );
+        drop(inherited);
+    }
+
+    #[test]
+    fn a_probe_of_a_name_releases_the_lock_even_with_an_inherited_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("night.lock");
+        let probed = std::fs::File::create(&path).unwrap();
+        let inherited = probed.try_clone().unwrap();
+        assert!(super::unheld(probed, path.clone()).unwrap());
+        std::fs::File::open(&path)
+            .unwrap()
+            .try_lock()
+            .expect("unlock the name when the probe ends even if a child still has the file open");
         drop(inherited);
     }
 

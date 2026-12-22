@@ -356,7 +356,13 @@ fn a_branch_that_fails_the_gate_by_itself_sends_nothing_back_and_takes_what_mend
     stacks.round_of(&mut lander);
     assert_eq!(
         stacks.gates(),
-        5,
+        7,
+        "the next round gates the branch and each lone failure once more"
+    );
+    stacks.round_of(&mut lander);
+    assert_eq!(
+        stacks.gates(),
+        8,
         "a later round gates only the branch again"
     );
     assert_eq!(stacks.gated.borrow().last(), Some(&stacks.tip()));
@@ -376,6 +382,35 @@ fn one_that_flakes_alone_lands_when_its_gate_passes_the_second_time() {
     assert_eq!(stacks.failures_posted(), 0);
     assert_eq!(stacks.gates(), 3);
     stacks.assert_merged(1);
+}
+
+#[test]
+fn one_that_mends_the_branch_and_flakes_once_lands_in_the_next_round() {
+    let stacks = Stacks::new();
+    stacks.fails.set(|tree| !tree.join("mends.txt").exists());
+    stacks.flaky_gates.set(&[1]);
+    stacks.finishes("mends.txt");
+    let mut lander = stacks.lander();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.fail_with_the_branch, [1], "{round:?}");
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(stacks.failures_posted(), 0);
+    assert_eq!(stacks.gates(), 3);
+    stacks.assert_merged(1);
+}
+
+#[test]
+fn a_flake_of_the_branch_alone_shields_a_bad_one_for_one_round() {
+    let stacks = Stacks::new();
+    stacks.flaky_gates.set(&[2]);
+    stacks.finishes(BAD);
+    let mut lander = stacks.lander();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.fail_with_the_branch, [1], "{round:?}");
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.sent_back, [1], "{round:?}");
+    assert_eq!(stacks.gates(), 4, "twice for it and twice for the branch");
 }
 
 #[test]
