@@ -583,3 +583,7 @@ A client waits about 30 seconds for its MCP server, and building the factory aft
 ### Attention is counted over accepted issues, those corrected first among them
 
 Most corrections come after an issue lands. If an issue corrected before the owner saw it again did not count as accepted, its correction would count nowhere and the cost would look lower than it was. So an accepted issue is one whose goal the owner has seen since it landed, and whether it was corrected first is the other measure's question.
+
+### A gate pass is paired with its review by the order of an attempt's steps
+
+A failed gate may run again at the merge base under the same check name, and that run can pass. Counting it would give the change a pass it never had. A gate that fails only as the base does is recorded as failed, yet the work goes on to review. Leaving it out would hide what its reviewer found. The verdict alone tells neither apart, but the steps around it do.
