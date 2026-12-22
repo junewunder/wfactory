@@ -90,7 +90,8 @@ fn a_held_worker_is_reported_not_done_beside_two_landed_units_and_nothing_runs_o
         "2 of 3 units done, 1 neither done nor explained; stopped when --for had passed\n  \
          Write chunks (unit 3): done, attempts 1\n  \
          Write clamp (unit 2): queued, attempts 1: status gives no reason\n  \
-         Write slugify (unit 1): done, attempts 1\n"
+         Write slugify (unit 1): done, attempts 1\n\
+         every unit had one holder at a time, and every state change is in the log\n"
     );
     assert_eq!(exit, ExitCode::FAILURE);
     assert_eq!(toy::unwritten_on_remote(&repo).unwrap(), ["clamp"]);

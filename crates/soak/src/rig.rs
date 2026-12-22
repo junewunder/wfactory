@@ -8,6 +8,7 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use test_services::{OwnedServices, own_services};
 
 use crate::Programs;
+use crate::promises::breaches;
 use crate::report::{Ended, Report, Status, Unit};
 use crate::solutions::SOLUTIONS;
 
@@ -84,7 +85,9 @@ impl<'a> Rig<'a> {
     }
 
     pub fn report(&self, ended: Ended) -> anyhow::Result<Report> {
-        Ok(Report::new(ended, self.toy.units()?, self.toy.status()?))
+        let (units, status) = (self.toy.units()?, self.toy.status()?);
+        let breaches = breaches(&self.toy.state_dir())?;
+        Ok(Report::new(ended, units, status, breaches))
     }
 }
 
@@ -123,8 +126,12 @@ impl Toy {
         self.json(&["status"])
     }
 
+    fn state_dir(&self) -> PathBuf {
+        self.repo.join(".wf")
+    }
+
     fn own_its_services(&self) -> anyhow::Result<OwnedServices> {
-        let db = self.repo.join(".wf").join("state.db");
+        let db = self.state_dir().join("state.db");
         ensure!(db.is_file(), "the toy made no store at {}", db.display());
         let id = store::Store::open(&db, uuid::Uuid::nil())?.id();
         let jobs = jobs::name_prefix(&id.to_string());
