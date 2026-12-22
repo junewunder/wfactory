@@ -12,6 +12,8 @@ use crate::session::Candidate;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
+pub(crate) const LANDING_REBASE_STEP: &str = "rebase";
+
 pub const LAND_ROUNDS: u32 = 3;
 pub const MOVED_WITHOUT_LANDING_CHECK: &str = "the branch moved and no landing check was given";
 
@@ -372,7 +374,7 @@ impl Cx<'_> {
             None
         };
         rounds.rounds += 1;
-        let rebased: Rebased = self.step("rebase", &input, |cx, in_flight| {
+        let rebased: Rebased = self.step(LANDING_REBASE_STEP, &input, |cx, in_flight| {
             if in_flight.resuming {
                 cx.undo_rebase(workspace, &from)?;
             }

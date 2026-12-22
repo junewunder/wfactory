@@ -395,6 +395,15 @@ pub(crate) struct SessionRecord {
     pub(crate) owner: Option<Box<Conversation>>,
 }
 
+impl SessionRecord {
+    pub(crate) fn work(&self) -> Option<&str> {
+        match &self.said {
+            SaidRecord::Done { commit, .. } => Some(commit),
+            _ => self.kept.as_deref(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PreviousAttempt {
     pub attempt: u32,
@@ -407,10 +416,7 @@ pub struct PreviousAttempt {
 
 impl PreviousAttempt {
     fn of(attempt: u32, record: SessionRecord, before: BeforeAttempt) -> PreviousAttempt {
-        let kept = match &record.said {
-            SaidRecord::Done { commit, .. } => Some(commit.clone()),
-            _ => record.kept,
-        };
+        let kept = record.work().map(String::from);
         PreviousAttempt {
             attempt,
             said: record.said.name(),

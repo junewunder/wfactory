@@ -35,6 +35,7 @@ mod lander_of;
 mod measure;
 mod observe;
 mod old_spelling;
+mod on_no_branch;
 mod owner;
 mod owner_check;
 mod preview;
@@ -151,6 +152,7 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::observe::OBSERVE_STEP;
+pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::owner::OwnerScope;
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
 pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview};

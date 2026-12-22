@@ -505,3 +505,33 @@ fn a_claim_cannot_start_a_rebase_over_uncommitted_work() {
     ));
     assert_eq!(std::fs::read_to_string(file).unwrap(), "uncommitted");
 }
+
+fn lost_work(harness: &Harness) -> Vec<String> {
+    let store = store::Store::open_to_read(&harness.db).unwrap();
+    lane::sessions_work_on_no_branch(&store, &harness.root, tracker::UnitId(1)).unwrap()
+}
+
+#[test]
+fn a_sessions_commit_is_on_no_branch_only_once_neither_it_nor_its_rebased_form_is_on_one() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let lane::Said::Done { candidate, .. } =
+        cx.session(&workspace, &support::ask("fix it")).unwrap()
+    else {
+        panic!("not done");
+    };
+    assert_eq!(lost_work(&harness), Vec::<String>::new());
+    push_elsewhere(&harness.origin, "other.txt", "from elsewhere");
+    let lane::Rebase::Onto { head, .. } = cx.rebase_onto_tip(&workspace).unwrap() else {
+        panic!("the rebase conflicted");
+    };
+    assert_ne!(head, candidate.commit());
+    assert_eq!(lost_work(&harness), Vec::<String>::new());
+    support::git(&workspace.path, &["reset", "-q", "--hard", &workspace.base]);
+    assert_eq!(lost_work(&harness), [candidate.commit()]);
+}
