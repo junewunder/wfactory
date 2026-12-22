@@ -14,6 +14,8 @@ mod logging;
 mod mcp;
 mod output;
 mod owner_take;
+#[cfg(test)]
+mod page_names;
 pub mod report;
 mod room;
 mod run_copy;
