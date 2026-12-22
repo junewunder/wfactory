@@ -658,7 +658,7 @@ pub struct Watched {
 #[derive(Debug)]
 struct Quiet {
     until: Timestamp,
-    queued: Vec<i64>,
+    queued: Vec<(i64, i64)>,
     kind: String,
     labels: tracker::LabelFilter,
 }

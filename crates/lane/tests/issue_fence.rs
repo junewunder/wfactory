@@ -3460,3 +3460,131 @@ fn two_machines_importing_one_blocker_graph_open_one_draft_per_issue_before_and_
         .collect();
     assert!(per_machine.is_empty(), "{per_machine:?}");
 }
+
+const READY_QUEUE: lane::IssueQueue = lane::IssueQueue {
+    kind: ISSUE_KIND,
+    label: READY,
+    repository: |_| Ok(String::from(REPO)),
+    prerequisites: None,
+};
+
+fn ready_on_github(fake: &FakeGh, listed: &[u64], blocked: &[u64], unlisted: &[u64]) {
+    list_on_github(fake, listed);
+    let records: serde_json::Map<String, serde_json::Value> = listed
+        .iter()
+        .chain(unlisted)
+        .map(|number| {
+            let blockers: Vec<serde_json::Value> = blocked
+                .iter()
+                .filter(|blocked| *blocked == number)
+                .map(|_| {
+                    serde_json::json!({
+                        "number": 900, "state": "OPEN", "stateReason": null,
+                        "repository": {"nameWithOwner": REPO}
+                    })
+                })
+                .collect();
+            let record = serde_json::json!({
+                "number": number, "title": format!("issue {number}"), "state": "OPEN",
+                "labels": {"nodes": [{"name": READY}]},
+                "blockedBy": {"totalCount": blockers.len(), "nodes": blockers}
+            });
+            (format!("i{number}"), record)
+        })
+        .collect();
+    let answer = serde_json::json!({"data": {"repository": records}}).to_string();
+    for file in ["listing", "fresh"] {
+        std::fs::write(fake.state.join(file), &answer).unwrap();
+    }
+}
+
+fn prioritized(machine: &Machine, number: u64, priority: i64, now: Timestamp) {
+    let mut store = machine.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = tracker
+        .ensure_outside(
+            &key(number),
+            &tracker::NewUnit {
+                title: &format!("issue {number}"),
+                kind: ISSUE_KIND,
+                labels: &[READY.to_owned()],
+                ..tracker::NewUnit::default()
+            },
+            now,
+        )
+        .unwrap()
+        .id();
+    tracker.prioritize(id, priority).unwrap();
+}
+
+fn taken_in_order(harness: &Harness, fake: &FakeGh) -> Vec<String> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
+    let mut taken = Vec::new();
+    for _ in 0..3 {
+        for settled in lane::work(&mut setup, &just_works(), Mode::Once).unwrap() {
+            let (unit, _) = Tracker::new(setup.store).show(settled.unit).unwrap();
+            taken.push(unit.key.unwrap());
+        }
+    }
+    taken
+}
+
+#[test]
+fn a_lane_takes_issues_by_their_units_priority_then_by_number() {
+    for (priorities, order) in [
+        (vec![], [71, 72, 73]),
+        (vec![(73, 0), (72, 0), (71, 0)], [71, 72, 73]),
+        (vec![(71, 0), (72, 0), (73, 10)], [73, 71, 72]),
+        (vec![(71, -1)], [72, 73, 71]),
+    ] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        ready_on_github(&fake, &[71, 72, 73], &[], &[]);
+        for (number, priority) in &priorities {
+            prioritized(
+                &Machine::first(&harness),
+                *number,
+                *priority,
+                harness.clock.now(),
+            );
+        }
+        assert_eq!(
+            taken_in_order(&harness, &fake),
+            order.map(key),
+            "with priorities {priorities:?}"
+        );
+    }
+}
+
+#[test]
+fn a_prioritized_issue_that_is_blocked_or_held_elsewhere_is_passed_over() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let now = harness.clock.now();
+    ready_on_github(&fake, &[71, 72, 73], &[73], &[]);
+    hand_run_pull_request(&harness, &fake, 72);
+    prioritized(&machine, 73, 10, now);
+    prioritized(&machine, 72, 5, now);
+    assert_eq!(taken_in_order(&harness, &fake), [key(71)]);
+}
+
+#[test]
+fn a_prioritized_issue_past_the_listing_limit_is_still_taken_first() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let now = harness.clock.now();
+    let full: Vec<u64> = (1..=u64::from(lane::ISSUE_LIST_LIMIT)).collect();
+    ready_on_github(&fake, &full, &[], &[500]);
+    prioritized(&machine, 500, 10, now);
+    prioritized(&machine, 501, 20, now);
+    assert_eq!(
+        taken_in_order(&harness, &fake),
+        [key(500), key(1), key(2)],
+        "#501 cannot be read on GitHub and keeps no other issue back"
+    );
+}

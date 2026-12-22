@@ -112,7 +112,7 @@ pub use crate::github::{
     Refused, github_file, read_github, refused_for_rate_limit, share_github_file,
 };
 pub use crate::hand_off::HandedOff;
-pub use crate::issue_queue::{IssueListing, IssueQueue};
+pub use crate::issue_queue::{IssueListing, IssueQueue, in_lane_order, issue_order};
 pub use crate::issues::{
     Assignee, BRANCH_HELD_ELSEWHERE_EVENT, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX,
     HELD_ELSEWHERE_EVENT, HELD_ELSEWHERE_RELOOK, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS,

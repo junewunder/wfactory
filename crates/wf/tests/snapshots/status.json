@@ -232,6 +232,7 @@
       "stale": 0
     },
     "takeable": [],
+    "next": [],
     "waiting": [
       1,
       3

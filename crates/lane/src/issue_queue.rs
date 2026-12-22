@@ -1,11 +1,57 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use machines::unit::State;
 use serde::Deserialize;
-use tracker::Outside;
+use store::Store;
+use tracker::{Outside, Tracker, Unit};
 
 use crate::issues::issue_of_key;
-use crate::{FRESH_ISSUES_ENV, Issue, Issues, Take, TakeFailed, Took};
+use crate::{FRESH_ISSUES_ENV, ISSUE_LIST_LIMIT, Issue, Issues, Take, TakeFailed, Took};
+
+pub fn issue_order(priority: i64, number: u64) -> (Reverse<i64>, u64) {
+    (Reverse(priority), number)
+}
+
+pub fn in_lane_order(units: Vec<Unit>, issue_kinds: &[String]) -> Vec<Unit> {
+    let issue_of = |unit: &Unit| {
+        issue_kinds
+            .contains(&unit.kind)
+            .then(|| unit.key.as_deref().and_then(issue_of_key))
+            .flatten()
+    };
+    let mut issues: Vec<_> = units
+        .iter()
+        .filter_map(|unit| {
+            let at = issue_of(unit)?;
+            Some((
+                (Reverse(unit.priority), at.repo, at.number, unit.id),
+                unit.clone(),
+            ))
+        })
+        .collect();
+    issues.sort_by(|(one, _), (other, _)| one.cmp(other));
+    let mut issues = issues.into_iter().map(|(_, unit)| unit);
+    units
+        .into_iter()
+        .map(|unit| match issue_of(&unit) {
+            Some(_) => issues.next().unwrap_or(unit),
+            None => unit,
+        })
+        .collect()
+}
+
+fn queued_priorities(store: &mut Store, repo: &str) -> Result<BTreeMap<u64, i64>, tracker::Error> {
+    Ok(Tracker::new(store)
+        .list(Some(State::Queued))?
+        .into_iter()
+        .filter_map(|unit| {
+            let at = issue_of_key(unit.key.as_deref()?)?;
+            (at.repo == repo).then_some((at.number, unit.priority))
+        })
+        .collect())
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct IssueQueue {
@@ -85,13 +131,67 @@ impl IssueQueue {
     }
 
     pub fn listing(&self, issues: &Issues) -> Result<IssueListing, TakeFailed> {
+        self.read(issues, &self.numbers(issues)?, false)
+    }
+
+    fn numbers(&self, issues: &Issues) -> Result<Vec<u64>, TakeFailed> {
         let mut numbers: Vec<_> = issues
             .list(&self.search())?
             .iter()
             .map(|i| i.number)
             .collect();
         numbers.sort_unstable();
-        self.read(issues, &numbers, false)
+        Ok(numbers)
+    }
+
+    fn listing_by_priority(
+        &self,
+        issues: &Issues,
+        priorities: &BTreeMap<u64, i64>,
+    ) -> Result<IssueListing, TakeFailed> {
+        let numbers = self.numbers(issues)?;
+        let mut listing = self.read(issues, &numbers, false)?;
+        if numbers.len() >= ISSUE_LIST_LIMIT as usize {
+            let past_the_limit: Vec<u64> = priorities
+                .iter()
+                .filter(|(number, priority)| **priority > 0 && !numbers.contains(number))
+                .map(|(number, _)| *number)
+                .collect();
+            self.read_each_it_can(issues, &past_the_limit, &mut listing)?;
+        }
+        listing.open.sort_by_key(|issue| {
+            let priority = priorities.get(&issue.number).copied().unwrap_or_default();
+            issue_order(priority, issue.number)
+        });
+        Ok(listing)
+    }
+
+    fn read_each_it_can(
+        &self,
+        issues: &Issues,
+        numbers: &[u64],
+        listing: &mut IssueListing,
+    ) -> Result<(), TakeFailed> {
+        match (self.read(issues, numbers, false), numbers) {
+            (Ok(more), _) => {
+                listing.open.extend(more.open);
+                listing.graph.extend(more.graph);
+                listing.holds.extend(more.holds);
+            }
+            (Err(TakeFailed::Tracker(why)), [number]) => tracing::warn!(
+                name: "issue.prioritized_unread",
+                issue = number,
+                why,
+                "issue.prioritized_unread"
+            ),
+            (Err(TakeFailed::Tracker(_)), _) => {
+                for number in numbers {
+                    self.read_each_it_can(issues, std::slice::from_ref(number), listing)?;
+                }
+            }
+            (Err(error), _) => return Err(error),
+        }
+        Ok(())
     }
 
     fn read(
@@ -227,7 +327,8 @@ impl IssueQueue {
             };
             vec![self.verify(&issues, at.number)?]
         } else {
-            let listing = self.listing(&issues)?;
+            let priorities = queued_priorities(take.store, &repo)?;
+            let listing = self.listing_by_priority(&issues, &priorities)?;
             listing
                 .open
                 .into_iter()

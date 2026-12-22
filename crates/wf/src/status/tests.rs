@@ -1405,6 +1405,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
                 at: at(7),
             },
         ],
+        issue_kinds: Vec::new(),
     };
     let queue = super::queue(&mut store, at(9), &seen).unwrap();
     assert_eq!(
@@ -1510,6 +1511,68 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
     assert_eq!(json["queue"]["queued"]["stale"], json!(2));
     assert_eq!(json["lanes"][0]["idle"], json!(shown.lanes[0].idle));
     assert!(json["lanes"][1].get("idle").is_none());
+}
+
+#[test]
+fn status_shows_issues_in_the_order_lanes_take_them() {
+    let db = Db::new();
+    let mut store = db.store();
+    let third = issue_unit(&mut store, 3, &[], 1);
+    let second = issue_unit(&mut store, 2, &[], 2);
+    let ninth = issue_unit(&mut store, 9, &[], 3);
+    let first = issue_unit(&mut store, 1, &[], 4);
+    let mut tracker = Tracker::new(&mut store);
+    tracker.prioritize(ninth, 10).unwrap();
+    tracker.prioritize(first, -1).unwrap();
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(&[1, 2, 3, 4, 9], 8)],
+        issue_kinds: vec![String::from("issue")],
+        ..super::QueueSeen::default()
+    };
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    assert_eq!(
+        queue
+            .takeable
+            .iter()
+            .map(|line| line.unit)
+            .collect::<Vec<_>>(),
+        [ninth, second, third, first]
+    );
+    let mut text = String::new();
+    queue.human(&mut text);
+    let order = format!(
+        "  lanes take o/r issues labelled wf in this order: #9 (unit {ninth}, priority 10), #2 (unit {second}), #3 (unit {third}), #4, #1 (unit {first}, priority -1)\n"
+    );
+    assert!(text.contains(&order), "{text}");
+}
+
+#[test]
+fn tracker_list_orders_a_factorys_issue_units_by_number_and_leaves_the_rest_in_place() {
+    let db = Db::new();
+    let mut store = db.store();
+    let third = issue_unit(&mut store, 3, &[], 1);
+    let plain = Tracker::new(&mut store)
+        .add("plain", "", "chore", at(2))
+        .unwrap();
+    let second = issue_unit(&mut store, 2, &[], 3);
+    let ninth = issue_unit(&mut store, 9, &[], 4);
+    Tracker::new(&mut store).prioritize(ninth, 10).unwrap();
+    let mut listed = |issue_kinds: &[String]| -> Vec<UnitId> {
+        let units = Tracker::new(&mut store).list(None).unwrap();
+        lane::in_lane_order(units, issue_kinds)
+            .into_iter()
+            .map(|unit| unit.id)
+            .collect()
+    };
+    assert_eq!(
+        listed(&[String::from("issue")]),
+        [ninth, second, plain, third]
+    );
+    assert_eq!(
+        listed(&[]),
+        [ninth, third, plain, second],
+        "without an issue lane the queue goes by age"
+    );
 }
 
 #[test]
