@@ -456,7 +456,7 @@ pub fn ask_github(
     if said.is_none() {
         let lost = git
             .run(dir, &["fetch", "-q", &repo.remote])
-            .and_then(|_| lost_in(&git, dir, repo, &viewed.head_ref_name, head, Vec::new()));
+            .and_then(|_| lost_in(&git, dir, repo, &viewed.head_ref_name, &[head], Vec::new()));
         said = lost
             .map_err(|error| error.to_string())?
             .map(|_| PrSaid::HoldsLostCommits);
@@ -795,6 +795,7 @@ impl Cx<'_> {
         let mut undecided = 0;
         let mut rechecks = 0;
         let mut refused: Option<RefusedFix> = None;
+        let mut unpushed_fix: Option<String> = None;
         let method = pull_request.method;
         let whole_gate = [&pull_request.gate[..], &pull_request.after_review].concat();
         let mut findings: Option<String> = opened
@@ -918,7 +919,7 @@ impl Cx<'_> {
                 return self.landed(&opened, &commit, gated.as_deref());
             }
             if matches!(said, Fix::Said(PrSaid::HoldsLostCommits)) {
-                self.refuse_if_the_pull_request_brings_back(workspace, &head)?;
+                self.refuse_if_the_pull_request_brings_back(workspace, &head, None)?;
                 return Ok(Outcome::HandedBack {
                     why: format!(
                         "pull request {} held commits {} dropped when wf looked, and no longer does or was let through since: the next attempt waits on it afresh",
@@ -931,7 +932,7 @@ impl Cx<'_> {
             let merge_base_branch = conflicts_with_the_base || fails_on_the_base;
             if conflicts_with_the_base {
                 if conflicts == pull_request.conflict_rounds {
-                    self.refuse_if_the_pull_request_brings_back(workspace, &head)?;
+                    self.refuse_if_the_pull_request_brings_back(workspace, &head, None)?;
                     return Ok(self.give_up(
                         Cause::ConflictRounds,
                         format!(
@@ -943,7 +944,11 @@ impl Cx<'_> {
                 conflicts += 1;
             } else {
                 if fixes == pull_request.rounds {
-                    self.refuse_if_the_pull_request_brings_back(workspace, &head)?;
+                    self.refuse_if_the_pull_request_brings_back(
+                        workspace,
+                        &head,
+                        unpushed_fix.as_deref(),
+                    )?;
                     return Ok(self.give_up(
                         Cause::FixRounds,
                         format!(
@@ -1033,6 +1038,7 @@ impl Cx<'_> {
                     });
                 }
             };
+            unpushed_fix = Some(candidate.commit().to_owned());
             let checked = match self.gate_fix(workspace, &candidate, &pull_request.gate)? {
                 Ok(checked) => checked,
                 Err(Gated::Fails(mut found)) => {
@@ -1099,6 +1105,7 @@ impl Cx<'_> {
                 }
             }
             head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
+            unpushed_fix = None;
             if head == checked.commit() {
                 if findings.is_none() && !whole_gate.is_empty() {
                     gated = Some(head.clone());
@@ -1484,6 +1491,7 @@ impl Cx<'_> {
         &self,
         workspace: &Workspace,
         head: &str,
+        unpushed_fix: Option<&str>,
     ) -> Result<(), Error> {
         let git = self.git();
         let path = &workspace.path;
@@ -1491,7 +1499,12 @@ impl Cx<'_> {
         let branch = self.pull_request_branch()?;
         let theirs = fetch_branch(&git, path, remote, &branch, &pr_ref(self.unit.id))?;
         git.run(path, &["fetch", "-q", remote])?;
-        self.refuse_to_bring_back(path, theirs.as_deref().unwrap_or(head))
+        let pushed = theirs.as_deref().unwrap_or(head);
+        let unpushed_fix = match unpushed_fix {
+            Some(fix) if !is_ancestor(&git, path, fix, pushed)? => Some(fix),
+            _ => None,
+        };
+        self.refuse_to_bring_back_keeping(path, pushed, unpushed_fix)
     }
 
     fn sync(&self, workspace: &Workspace, merge_base_branch: bool) -> Result<Synced, Error> {

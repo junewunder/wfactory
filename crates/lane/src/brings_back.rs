@@ -20,7 +20,7 @@ pub(crate) fn lost_in(
     dir: &Path,
     repo: &Repo,
     branch: &str,
-    head: &str,
+    heads: &[&str],
     also_once: Vec<String>,
 ) -> Result<Option<Lost>, ToolError> {
     let tracking = format!("refs/remotes/{}/{}", repo.remote, repo.branch);
@@ -32,12 +32,18 @@ pub(crate) fn lost_in(
     let dropped = git.bytes(dir, &args, Some(once.join("\n").as_bytes()))?;
     let dropped = String::from_utf8_lossy(&dropped);
     let mut dropped: HashSet<&str> = dropped.lines().collect();
-    let commit = format!("{head}^{{commit}}");
-    if dropped.is_empty() || git.ran(dir, &["cat-file", "-e", &commit])?.code != Some(0) {
+    if dropped.is_empty() {
         return Ok(None);
     }
+    for head in heads {
+        let commit = format!("{head}^{{commit}}");
+        if git.ran(dir, &["cat-file", "-e", &commit])?.code != Some(0) {
+            return Ok(None);
+        }
+    }
     let not_tip = format!("^{tip}");
-    let args = ["rev-list", "--topo-order", "--parents", head, &not_tip];
+    let mut args = vec!["rev-list", "--topo-order", "--parents", &not_tip];
+    args.extend(heads);
     let held = git.run(dir, &args)?;
     let lost_of = |dropped: &HashSet<&str>| -> Vec<Vec<&str>> {
         held.lines()
@@ -64,7 +70,7 @@ pub(crate) fn lost_in(
     let newest = lost.iter().map(|ids| ids[0]);
     Ok(Some(Lost {
         named,
-        let_through: format!("{head}:{LET_THROUGH_REFS}{branch}/{tip}"),
+        let_through: format!("{}:{LET_THROUGH_REFS}{branch}/{tip}", heads[0]),
         newest: newest
             .filter(|commit| !under_another.contains(commit))
             .map(str::to_owned)
@@ -106,6 +112,16 @@ fn let_through(
 
 impl Cx<'_> {
     pub(crate) fn refuse_to_bring_back(&self, dir: &Path, head: &str) -> Result<(), Error> {
+        self.refuse_to_bring_back_keeping(dir, head, None)
+    }
+
+    pub(crate) fn refuse_to_bring_back_keeping(
+        &self,
+        dir: &Path,
+        head: &str,
+        unpushed_fix: Option<&str>,
+    ) -> Result<(), Error> {
+        let heads: Vec<&str> = unpushed_fix.into_iter().chain([head]).collect();
         let git = self.git();
         let Repo {
             root,
@@ -122,7 +138,7 @@ impl Cx<'_> {
             )?
             .query_map([self.unit.id.0], |row| row.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
-        let Some(lost) = lost_in(&git, dir, self.repo, &branch, head, bases)? else {
+        let Some(lost) = lost_in(&git, dir, self.repo, &branch, &heads, bases)? else {
             return Ok(());
         };
         tracing::warn!(
@@ -154,10 +170,14 @@ impl Cx<'_> {
         } else {
             (String::new(), String::new())
         };
+        let picked = heads.join(" ");
+        let fix_kept = unpushed_fix
+            .map(|fix| format!(" The unit's last fix, {fix}, was never pushed, because a review refused it or a check failed on it. These commands keep it and push it with the rest."))
+            .unwrap_or_default();
         Err(Error::BringsBack {
             why: format!(
-                "{onto} was moved back, and this unit's work at {head} still holds commits it dropped, so landing it would bring them back. Nothing landed. The commits:\n{}\n\nTo keep only the unit's own work, run these and requeue the unit. Merge commits are left out, so look over the result:\ngit -C {root} fetch {remote} &&\ngit -C {root} worktree add --detach {tree} {remote}/{onto} &&\ngit -C {tree} cherry-pick --keep-redundant-commits --no-merges --topo-order {head} '^{remote}/{onto}'{without} &&\ngit -C {root} branch -f {branch} \"$(git -C {tree} rev-parse HEAD)\" &&\n{push}git -C {root} worktree remove {tree}\n\nTo land the dropped commits with this unit after all, run this and requeue it. It covers these commits for this unit and nothing dropped later:\ngit -C {root} push {remote} {}{clear_the_status}",
-                lost.named, lost.let_through
+                "{onto} was moved back, and this unit's work at {} still holds commits it dropped, so landing it would bring them back. Nothing landed. The commits:\n{}\n\nTo keep only the unit's own work, run these and requeue the unit.{fix_kept} Merge commits are left out, so look over the result:\ngit -C {root} fetch {remote} &&\ngit -C {root} worktree add --detach {tree} {remote}/{onto} &&\ngit -C {tree} cherry-pick --keep-redundant-commits --no-merges --topo-order {picked} '^{remote}/{onto}'{without} &&\ngit -C {root} branch -f {branch} \"$(git -C {tree} rev-parse HEAD)\" &&\n{push}git -C {root} worktree remove {tree}\n\nTo land the dropped commits with this unit after all, run this and requeue it. It covers these commits for this unit and nothing dropped later:\ngit -C {root} push {remote} {}{clear_the_status}",
+                heads[0], lost.named, lost.let_through
             ),
         })
     }

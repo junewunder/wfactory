@@ -1343,7 +1343,7 @@ fn no_unit_is_claimed_while_the_cap_is_held_by_the_landers_queue_and_open_pull_r
     assert_eq!(unit(&harness, third).state, State::Queued);
 }
 
-fn the_owner_pushes_to_the_branch(harness: &Harness, gh: &FakeGh) -> String {
+fn the_owner_commits_on_the_branch(harness: &Harness, gh: &FakeGh) -> PathBuf {
     let owners = harness.dir.path().join("owners");
     support::git(
         harness.dir.path(),
@@ -1359,6 +1359,11 @@ fn the_owner_pushes_to_the_branch(harness: &Harness, gh: &FakeGh) -> String {
     std::fs::write(owners.join("owner.txt"), "the owner's touch").unwrap();
     support::git(&owners, &["add", "-A"]);
     support::git(&owners, &["commit", "-q", "-m", "the owner's commit"]);
+    owners
+}
+
+fn the_owner_pushes_to_the_branch(harness: &Harness, gh: &FakeGh) -> String {
+    let owners = the_owner_commits_on_the_branch(harness, gh);
     support::git(&owners, &["push", "-q", "origin", &gh.branch]);
     gh.head()
 }
@@ -4653,4 +4658,92 @@ fn a_unit_let_through_after_github_was_asked_is_handed_back_and_lands_without_a_
     lane.work(Mode::Once);
     assert_eq!(unit(&harness, id).state, State::Done);
     assert!(support::remote_holds(&harness, support::DROPPED));
+}
+
+fn with_one_reviewed_round(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                rounds: 1,
+                review: Some(fix_review()),
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn keeps_a_fix_never_pushed_when_the_branch_moves_back(
+    fix: (&str, &str),
+    refused_by_review: bool,
+    owner_pushes_too: bool,
+) {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: with_one_reviewed_round,
+        ..Lane::new(&harness, &gh)
+    };
+    let dropped = support::lands_what_will_be_dropped(&harness);
+    let id = add(&harness, "owner");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    let args = |args: &[&str]| args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+    let origin = harness.origin.to_str().unwrap();
+    let mut while_it_works = vec![args(&[
+        "--git-dir",
+        origin,
+        "update-ref",
+        "refs/heads/main",
+        "main~1",
+    ])];
+    if owner_pushes_too {
+        let owners = the_owner_commits_on_the_branch(&harness, &gh);
+        let owners = owners.to_str().unwrap();
+        while_it_works.push(args(&["-C", owners, "push", "-q", "origin", &gh.branch]));
+    }
+    harness.plan(SessionPlan {
+        git_first: while_it_works,
+        ..SessionPlan::writes(fix.0, fix.1)
+    });
+    if refused_by_review {
+        harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    }
+    lane.work(Mode::Once);
+    assert_eq!(gh.head() == opened, !owner_pushes_too);
+    let why = support::stuck_for(&harness, id, &dropped);
+    assert!(why.contains("was never pushed"), "{why}");
+    support::owner_runs_and_requeues(&harness, id, &why, support::KEEPS_ITS_OWN);
+    let branch = harness.store_branch(1);
+    let kept = |file: &str| support::git(&harness.root, &["show", &format!("{branch}:{file}")]);
+    assert_eq!(kept(fix.0), fix.1);
+    if owner_pushes_too {
+        assert_eq!(kept("owner.txt"), "the owner's touch");
+    }
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    assert_eq!(unit(&harness, id).state, State::Done);
+    assert!(!support::remote_holds(&harness, support::DROPPED));
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    if fix.0 != GREETING {
+        assert_eq!(support::remote_file(&harness, fix.0), fix.1);
+    }
+}
+
+#[test]
+fn a_fix_a_review_refused_in_the_last_round_is_kept_by_the_commands_when_the_branch_moves_back() {
+    for owner_pushes_too in [false, true] {
+        keeps_a_fix_never_pushed_when_the_branch_moves_back(
+            ("notes.txt", "refused"),
+            true,
+            owner_pushes_too,
+        );
+    }
+}
+
+#[test]
+fn a_fix_that_failed_the_gate_in_the_last_round_is_kept_by_the_commands_when_the_branch_moves_back()
+{
+    keeps_a_fix_never_pushed_when_the_branch_moves_back((GREETING, "hello, wrld"), false, false);
 }

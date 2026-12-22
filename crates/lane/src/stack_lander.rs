@@ -484,7 +484,7 @@ impl StackLander {
                 &tree,
                 &self.repo,
                 &one.head_ref_name,
-                one.head(),
+                &[one.head()],
                 moved_back_from.clone(),
             )?;
             if let Some(lost) = lost {
