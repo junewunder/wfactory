@@ -36,6 +36,10 @@ The plan is what a rerun can repeat, so it must not change with a dependency: a 
 
 Otherwise a rerun could inject them in another order. The units they strike rise along the plan, since lanes take units about in that order and a fault waiting on a late unit would let the earlier ones pass. A fault can still miss its moment, and the run then says it was never injected. A scripted worker waits until the rig has looked at the store twice since the worker started: without that, a worker that takes milliseconds could finish between two looks.
 
+### A soak judges its units only by what stood for the whole settle time
+
+The keeper looks for a killed lane every 2 seconds, and the lane then needs a look or two of its own. Judged the moment its bound passes, a run in recovery would read as a loss. So the check looks many times over 10 seconds, and an idle lane, a lapsed claim with its holder gone or a commit on no branch counts only if every look saw it. A lease lasts 30 minutes, too long to wait out, so a claim whose lease still runs is listed as still moving. The check reads the store itself, since `toy status` records jobs it finds ended and would change what is judged.
+
 ### A soak proves a landing from its own attempt's checks after the last rebase
 
 The branch can move until the last rebase, so an earlier pass may be on a commit that never landed. For a lander's candidate, each landing check it was handed off with must have passed there; with none, each gate check. A lane landing its own work leaves no list, so its checks after the rebase count, or the gate's when it ran none. The push step says where a landing begins, so a stray commit beneath it is not taken for the unit's. A push cut off before it was recorded is no breach while its attempt can still record it. A scope's checks are not in the store, so a soak refuses to judge its landings.

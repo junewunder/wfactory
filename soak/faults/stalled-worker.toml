@@ -7,4 +7,4 @@ rig_fault = "stalled-worker"
 
 [[tests]]
 file = "examples/toy/tests/soak.rs"
-function = "a_held_worker_is_reported_not_done_beside_two_landed_units_one_of_them_stalled_and_nothing_runs_on"
+function = "a_held_worker_is_reported_still_moving_beside_two_landed_units_one_of_them_stalled_and_nothing_runs_on"
