@@ -94,8 +94,9 @@ impl StateLog {
 
 impl Calls {
     pub fn in_work_tree(&self, call: &Call, path: &str) -> String {
-        let workspace = self.workspaces.get(&call.session.key).map(PathBuf::as_path);
-        wf::report::relative(path, workspace)
+        let of_the_run = self.workspaces.get(&call.session.key);
+        let workspace = of_the_run.or_else(|| self.workspaces.get(&call.logged.session));
+        wf::report::relative(path, workspace.map(PathBuf::as_path))
     }
 }
 

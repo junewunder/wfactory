@@ -240,7 +240,7 @@ fn a_period_without_sessions_says_so() {
     assert_eq!(later.human(), "no sessions in this period");
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Spelled {
     Unit,
     Task,
@@ -252,6 +252,7 @@ struct Partial {
     job: i64,
     ran: Option<usize>,
     logged: Vec<&'static str>,
+    read_in_work_tree: Vec<&'static str>,
 }
 
 impl Fixture {
@@ -268,6 +269,7 @@ impl Fixture {
     }
 
     fn log_partial(self, spelled: Spelled, sessions: &[Partial]) -> Fixture {
+        let state = self.state.path().to_path_buf();
         self.writes(|| {
             for session in sessions {
                 let (unit, task) = match spelled {
@@ -287,7 +289,16 @@ impl Fixture {
                     tool_calls = session.ran,
                     "session.ended"
                 );
-                for (n, command) in session.logged.iter().enumerate() {
+                let tree = lane::work_tree(&state, tracker::UnitId(session.unit), 1);
+                let commands = session
+                    .logged
+                    .iter()
+                    .map(|command| ("Bash", String::from(*command)));
+                let reads = session.read_in_work_tree.iter().map(|path| {
+                    let (_, input) = read(tree.join(path).to_str().unwrap());
+                    ("Read", input.to_string())
+                });
+                for (n, (tool, input)) in commands.chain(reads).enumerate() {
                     tracing::debug!(
                         name: "session.tool",
                         unit,
@@ -295,8 +306,8 @@ impl Fixture {
                         attempt = 1,
                         job = job_of_a_call,
                         n,
-                        tool = "Bash",
-                        input = *command,
+                        tool,
+                        input,
                         "session.tool"
                     );
                 }
@@ -312,24 +323,28 @@ fn two_complete_and_two_incomplete() -> Vec<Partial> {
             job: 10,
             ran: Some(2),
             logged: vec!["just check", "just check"],
+            read_in_work_tree: vec![],
         },
         Partial {
             unit: 1,
             job: 11,
             ran: Some(1),
             logged: vec!["git status"],
+            read_in_work_tree: vec![],
         },
         Partial {
             unit: 2,
             job: 12,
             ran: Some(5),
             logged: vec!["ls", "just check", "pwd"],
+            read_in_work_tree: vec![],
         },
         Partial {
             unit: 2,
             job: 13,
             ran: None,
             logged: vec!["ls"],
+            read_in_work_tree: vec![],
         },
     ]
 }
@@ -406,6 +421,38 @@ fn a_log_that_spells_a_unit_task_gives_the_same_counts() {
 }
 
 #[test]
+fn a_file_read_in_the_work_trees_of_two_units_is_one_read_however_the_log_spells_them() {
+    let reading = |unit, job| Partial {
+        unit,
+        job,
+        ran: Some(1),
+        logged: vec![],
+        read_in_work_tree: vec!["src/a.rs"],
+    };
+    for spelled in [
+        Spelled::Unit,
+        Spelled::Task,
+        Spelled::TaskWithoutTheJobOfACall,
+    ] {
+        let found = Fixture::with_units(&["one", "two"])
+            .log_partial(spelled, &[reading(1, 10), reading(2, 11)])
+            .found();
+        assert_eq!(found.friction.len(), 1, "{spelled:?}: {found:#?}");
+        let file = titled(&found, Kind::Read, "src/a.rs");
+        assert_eq!(
+            (
+                file.sessions,
+                file.units,
+                file.calls,
+                file.coverage.sessions_judged
+            ),
+            (2, 2, 2, 2),
+            "{spelled:?}"
+        );
+    }
+}
+
+#[test]
 fn a_session_older_than_the_first_row_of_an_event_is_not_judged_and_the_event_is_named() {
     let found = Fixture::with_units(&["one"])
         .log_partial(
@@ -415,6 +462,7 @@ fn a_session_older_than_the_first_row_of_an_event_is_not_judged_and_the_event_is
                 job: 9,
                 ran: Some(2),
                 logged: vec![],
+                read_in_work_tree: vec![],
             }],
         )
         .log(&[(1, 10, vec![bash("git status"); 2])])
