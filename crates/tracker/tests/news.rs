@@ -861,7 +861,12 @@ fn a_left_down_lander_is_named_by_its_holder_so_a_scope_lander_by_its_scope() {
     let zelda = tracker::ScopeSeats::new(&mut store)
         .seat_of("zelda")
         .unwrap();
-    for (seat, second) in [(1, 1), (tracker::LANDER_SEAT, 2), (zelda, 3)] {
+    for (seat, second) in [
+        (1, 1),
+        (tracker::LANDER_SEAT, 2),
+        (zelda, 3),
+        (tracker::STACK_LANDER_SEAT, 4),
+    ] {
         Runs::new(&mut store)
             .leave_down(run.id, seat, "it died twice", || at(second))
             .unwrap();
@@ -888,6 +893,10 @@ fn a_left_down_lander_is_named_by_its_holder_so_a_scope_lander_by_its_scope() {
             (
                 Some(String::from("lander.zelda")),
                 String::from("lander.zelda is left down: it died twice")
+            ),
+            (
+                Some(String::from("stack-lander")),
+                String::from("stack-lander is left down: it died twice")
             ),
         ]
     );
