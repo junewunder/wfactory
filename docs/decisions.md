@@ -272,6 +272,10 @@ A unit that merges its own pull request must be gated again after every other la
 
 A failure goes back as a comment and a commit status, because the unit may live on another machine. The status names the comment, so only someone who can write to the repository can wake a session. Nothing goes back while the branch fails by itself.
 
+### The stack lander asks twice before it believes a lone failure
+
+About one gate in fourteen of a live run failed on a flaky test. A lone pull request that flakes would spend a fix session on good work, so its gate runs once more before it goes back, at the cost of one gate for each that is really broken. A failure of the branch by itself holds for one round only. Kept longer, one flake there would leave a running lander landing nothing until someone restarted it. While the branch is really broken and finished work waits, that costs one gate a round.
+
 ### A factory's resolver is not taken at its word
 
 A conflict goes to a session only for the files the factory's resolvers did not settle first. A resolver is a function because a factory is Rust already and can run a command from it. wf takes from a resolver only what it staged for the files it was handed, without markers: its word alone could push a half-made merge.

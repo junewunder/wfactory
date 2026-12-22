@@ -221,7 +221,7 @@ impl Render for StackRound {
         }
         if !self.fail_with_the_branch.is_empty() {
             said.push(format!(
-                "the branch fails the gate by itself, so {} were not sent back: land a pull request that mends it, or start this again if the gate failed for a passing reason",
+                "the branch fails the gate by itself, so {} were not sent back: the next round gates the branch again, so land a pull request that mends it unless the gate failed for a passing reason",
                 named(&self.fail_with_the_branch)
             ));
         }
