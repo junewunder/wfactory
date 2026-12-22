@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const UNFORMATTED_GAP: &str = "  ";
 
@@ -93,16 +93,7 @@ pub fn start_of_open_item(text: &str) -> Option<usize> {
     let mut start = text.len();
     let mut at = after_last_item;
     for line in text[after_last_item..].split_inclusive('\n') {
-        let opens = line.trim_start();
-        let opens = opens.strip_prefix("pub").unwrap_or(opens);
-        let opens = match opens
-            .strip_prefix('(')
-            .and_then(|rest| rest.split_once(')'))
-        {
-            Some((_, rest)) => rest,
-            None => opens,
-        };
-        if opens.trim_start().starts_with("use ") {
+        if after_visibility(line).starts_with("use ") {
             start = at;
         }
         at += line.len();
@@ -117,6 +108,58 @@ pub fn start_of_open_item(text: &str) -> Option<usize> {
         }
     }
     Some(start)
+}
+
+fn after_visibility(line: &str) -> &str {
+    let line = line.trim_start();
+    let line = line.strip_prefix("pub").unwrap_or(line);
+    match line.strip_prefix('(').and_then(|rest| rest.split_once(')')) {
+        Some((_, rest)) => rest,
+        None => line,
+    }
+    .trim_start()
+}
+
+pub fn hold_in_whole_file(merged: &str, [base, ancestor, pr]: [&str; 3]) -> bool {
+    let [Some(merged), Some(base), Some(ancestor), Some(pr)] =
+        [merged, base, ancestor, pr].map(times_in_file)
+    else {
+        return false;
+    };
+    let names: BTreeSet<_> = [&merged, &base, &ancestor, &pr]
+        .into_iter()
+        .flat_map(BTreeMap::keys)
+        .collect();
+    names.into_iter().all(|name| {
+        let [merged, base, ancestor, pr] =
+            [&merged, &base, &ancestor, &pr].map(|side| side.get(name).copied().unwrap_or(0));
+        merged == if base == ancestor { pr } else { base }
+            && (base == ancestor || pr == ancestor || base == pr)
+    })
+}
+
+fn times_in_file(text: &str) -> Option<BTreeMap<(Heading, Path), usize>> {
+    let mut times = BTreeMap::new();
+    let mut attributes = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let start = attributes.take().unwrap_or(at);
+        let declares = after_visibility(line);
+        if line.trim_start().starts_with("#[") {
+            attributes = Some(start);
+        } else if declares.starts_with("use ")
+            || declares.starts_with("mod ") && line.trim_end().ends_with(';')
+        {
+            let end = at + text[at..].find(';')?;
+            for item in items(&text[start..=end])? {
+                for path in item.paths {
+                    *times.entry((item.heading.clone(), path)).or_default() += 1;
+                }
+            }
+        }
+        at += line.len();
+    }
+    Some(times)
 }
 
 impl Item {
