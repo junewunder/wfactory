@@ -6,6 +6,7 @@ use lane::{Cx, Outcome, Stop};
 use os::{Call, Scripted};
 use tracker::{Runs, Tracker, Unit};
 
+use super::tests::Sleeps;
 use super::{Factory, open_store};
 use crate::cli::{FactoryCli, FactoryCommand};
 use crate::output::Render;
@@ -94,6 +95,12 @@ impl World {
             .unwrap();
     }
 
+    fn finishes_the_unit(&self, now: Timestamp) {
+        Tracker::new(&mut self.store())
+            .finish(tracker::UnitId(1), 1, "", now)
+            .unwrap();
+    }
+
     fn can_no_longer_be_copied(&self) {
         let store = self.store();
         let sql = store.sql().unwrap();
@@ -109,6 +116,10 @@ impl World {
     }
 
     fn up(&self, factory: &Factory, words: &[&str]) -> Said {
+        self.up_sleeping(factory, words, &|_| panic!("up waited unasked"))
+    }
+
+    fn up_sleeping(&self, factory: &Factory, words: &[&str], on_sleep: &dyn Fn(Timestamp)) -> Said {
         let cli = FactoryCli::try_parse_from(["toy", "up"].iter().chain(words)).unwrap();
         let FactoryCommand::Up(args) = cli.command else {
             panic!("up parses as up");
@@ -119,7 +130,10 @@ impl World {
             &args,
             &tracker::Acting::default(),
             &self.dir.path().join("state"),
-            &now,
+            &Sleeps {
+                now: std::cell::Cell::new(now()),
+                on_sleep,
+            },
         );
         match upped {
             Ok(Upped::Opened(line)) => Said::Opened(line.human()),
@@ -214,6 +228,58 @@ fn a_change_that_diverges_a_unit_on_the_same_build_is_held_up_until_told_to_hand
 }
 
 #[test]
+fn up_when_quiet_waits_for_a_unit_a_changed_setting_would_make_diverge() {
+    let world = World::with_a_run_on_this_build();
+    world.claims_a_unit_whose_first_step_was("writer");
+    let added = with_model("one").env("TOY_NEW", "x");
+    let sleeps = std::cell::Cell::new(0);
+    let said = world.up_sleeping(&added, &["--when-quiet", "2h"], &|now| {
+        sleeps.set(sleeps.get() + 1);
+        if sleeps.get() == 2 {
+            world.finishes_the_unit(now);
+        }
+    });
+    let Said::Opened(said) = said else {
+        panic!("the change goes through once the unit is out of the way");
+    };
+    assert!(said.contains("TOY_NEW: unset in the run"), "{said}");
+    assert_eq!(sleeps.get(), 2);
+}
+
+#[test]
+fn up_when_quiet_refuses_to_take_back_a_setting_another_up_changed_while_it_waited() {
+    let world = World::with_a_run_on_this_build();
+    world.claims_a_unit_whose_first_step_was("writer");
+    let added = with_model("one").env("TOY_NEW", "x");
+    let said = world.up_sleeping(&added, &["--when-quiet", "2h"], &|now| {
+        let named = ["--change-setting", MODEL, "--hand-back"];
+        assert!(matches!(
+            world.up(&with_model("two"), &named),
+            Said::Opened(_)
+        ));
+        world.finishes_the_unit(now);
+    });
+    let Said::Refused(why) = said else {
+        panic!("up took back a setting nobody named");
+    };
+    assert!(
+        why.contains("TOY_MODEL: \"two\" in the run, \"one\" now"),
+        "{why}"
+    );
+}
+
+#[test]
+fn up_when_quiet_refuses_a_setting_nobody_named_before_it_waits() {
+    let world = World::with_a_run_on_this_build();
+    world.claims_a_unit_whose_first_step_was("writer");
+    let said = world.unchanged_by(|| world.up(&plain(), &["--when-quiet", "2h"]));
+    let Said::Refused(why) = said else {
+        panic!("up changed a setting nobody named");
+    };
+    assert!(why.contains("--change-setting TOY_MODEL"), "{why}");
+}
+
+#[test]
 fn a_dry_run_lists_the_settings_that_would_change_and_how_to_keep_them() {
     let world = World::with_a_run_on_this_build();
     let preview = |factory: &Factory, words: &[&str]| {
@@ -294,12 +360,14 @@ fn a_state_that_cannot_be_copied_still_guards_the_settings_and_hand_back_goes_on
         unsettled.contains("env TOY_MODEL=one toy up"),
         "{unsettled}"
     );
-    let unknown = refused(&with_model("one"), &[]);
-    assert!(unknown.contains(crate::up::PREVIEW_FAILED), "{unknown}");
-    assert!(
-        unknown.contains("cannot read a copy of the state"),
-        "{unknown}"
-    );
+    for words in [&[][..], &["--when-quiet", "8h"]] {
+        let unknown = refused(&with_model("one"), words);
+        assert!(unknown.contains(crate::up::PREVIEW_FAILED), "{unknown}");
+        assert!(
+            unknown.contains("cannot read a copy of the state"),
+            "{unknown}"
+        );
+    }
     let Said::Opened(said) = world.up(&plain(), &["--change-setting", MODEL, "--hand-back"]) else {
         panic!("--hand-back goes on without knowing");
     };

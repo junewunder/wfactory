@@ -536,6 +536,25 @@ fn sessions_the_limit_keeps_ending_make_a_unit_stuck_at_the_ceiling_and_a_requeu
 }
 
 #[test]
+fn a_unit_requeued_with_its_attempts_used_up_still_goes_stuck_at_the_session_ceiling() {
+    let harness = Harness::new();
+    let unit = add(&harness, "draft");
+    for _ in 1..=3 {
+        harness.plan(SessionPlan::ends(vec![exited(1)]));
+    }
+    assert_eq!(work(&harness, None, 3, session_only).len(), 3);
+    Tracker::new(&mut harness.store())
+        .requeue(unit, "try again", harness.clock.now())
+        .unwrap();
+    plan_limit_endings(&harness, 4);
+    let settled = work_up_to(&harness, 4, session_only);
+    assert_eq!(settled.len(), 5, "{settled:?}");
+    assert_eq!(settled[4].outcome_name(), "sessions_used_up");
+    let (found, _) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!((found.state, found.attempt), (State::Stuck, 8));
+}
+
+#[test]
 fn a_review_counts_and_an_attempt_at_the_ceiling_replays_what_its_journal_holds() {
     let harness = Harness::new();
     let claim = harness.claim("greet");

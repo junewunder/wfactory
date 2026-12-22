@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use tracker::{Cause, On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Probe, Stands, UnitId};
 
 use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_under_way};
+use crate::brings_back::lost_in;
 use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
@@ -16,7 +17,7 @@ use crate::session::{Ask, Candidate, Said};
 use crate::wait_on::Wait;
 use crate::words::WordsFrom;
 use crate::workspace::Workspace;
-use crate::{Cx, Error, Landed, Outcome, Stop, unit_branch};
+use crate::{Cx, Error, Landed, Outcome, Repo, Stop, unit_branch};
 
 pub const PR_PROBE: &str = "pr";
 pub const OWNER_PR_PROBE: &str = "owner-pr";
@@ -30,8 +31,7 @@ pub const STALE_HEAD_PAUSE: SignedDuration = SignedDuration::from_secs(10);
 pub const AFTER_REVIEW_TRIES: u32 = 3;
 pub const AFTER_REVIEW_PAUSE: SignedDuration = SignedDuration::from_secs(10);
 pub const LOG_TAIL_CHARS: usize = 8 * 1024;
-pub const PR_FIELDS: &str =
-    "number,url,state,mergeCommit,headRefOid,mergeable,statusCheckRollup,reviews,comments";
+pub const PR_FIELDS: &str = "number,url,state,mergeCommit,headRefName,headRefOid,mergeable,statusCheckRollup,reviews,comments";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gh {
@@ -206,6 +206,8 @@ pub struct Viewed {
     #[serde(default)]
     pub merge_commit: Option<Oid>,
     #[serde(default)]
+    pub head_ref_name: String,
+    #[serde(default)]
     pub head_ref_oid: String,
     #[serde(default)]
     pub mergeable: String,
@@ -328,6 +330,7 @@ pub enum PrSaid {
     ChecksFailed { checks: Vec<FailedCheck> },
     ChangesRequested { reviews: Vec<String> },
     ChecksPassed,
+    HoldsLostCommits,
 }
 
 impl PrSaid {
@@ -449,16 +452,25 @@ pub fn parse_pr_arg(arg: &str) -> Result<(u64, &str), String> {
 
 pub fn ask_github(
     gh: &Gh,
-    dir: &Path,
+    repo: &Repo,
     arg: &str,
     merges: Merges,
 ) -> Result<tracker::Probing, String> {
     let (number, head) = parse_pr_arg(arg)?;
+    let dir = &repo.root;
+    let git = crate::git::Git::limited_to(gh.limit);
     let viewed = gh.view(dir, number).map_err(|error| error.to_string())?;
-    match pr_said(&viewed, head, merges)? {
-        Some(PrSaid::Moved { head: reported })
-            if behind(&crate::git::Git::limited_to(gh.limit), dir, &reported, head) =>
-        {
+    let mut said = pr_said(&viewed, head, merges)?;
+    if said.is_none() {
+        let lost = git
+            .run(dir, &["fetch", "-q", &repo.remote])
+            .and_then(|_| lost_in(&git, dir, repo, &viewed.head_ref_name, &[head], Vec::new()));
+        said = lost
+            .map_err(|error| error.to_string())?
+            .map(|_| PrSaid::HoldsLostCommits);
+    }
+    match said {
+        Some(PrSaid::Moved { head: reported }) if behind(&git, dir, &reported, head) => {
             Ok(tracker::Probing::NotYet {
                 why: still_reports_earlier_head(number, &reported, head),
             })
@@ -547,14 +559,14 @@ fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
     )
 }
 
-pub fn pull_request_probes(gh: &Gh, dir: &Path, every: SignedDuration) -> Vec<Probe> {
+pub fn pull_request_probes(gh: &Gh, repo: &Repo, every: SignedDuration) -> Vec<Probe> {
     [Merges::Factory, Merges::Owner, Merges::StackLander]
         .into_iter()
         .map(|merges| {
             let gh = gh.impatient();
-            let dir = dir.to_path_buf();
+            let repo = repo.clone();
             Probe::new(merges.probe(), every, move |arg| {
-                ask_github(&gh, &dir, arg, merges)
+                ask_github(&gh, &repo, arg, merges)
             })
         })
         .collect()
@@ -820,6 +832,7 @@ impl Cx<'_> {
         let mut undecided = 0;
         let mut rechecks = 0;
         let mut refused: Option<RefusedFix> = None;
+        let mut unpushed_fix: Option<String> = None;
         let method = pull_request.method;
         let mut findings: Option<String> = opened
             .redo
@@ -941,11 +954,21 @@ impl Cx<'_> {
             if let Some(commit) = self.merged_already(&opened, &head)? {
                 return self.landed(&opened, &commit, gated.as_deref());
             }
+            if matches!(said, Fix::Said(PrSaid::HoldsLostCommits)) {
+                self.refuse_if_the_pull_request_brings_back(workspace, &head, None)?;
+                return Ok(Outcome::HandedBack {
+                    why: format!(
+                        "pull request {} held commits {} dropped when wf looked, and no longer does or was let through since: the next attempt waits on it afresh",
+                        opened.url, self.repo.branch
+                    ),
+                });
+            }
             let conflicts_with_the_base = matches!(said, Fix::Said(PrSaid::Conflicts));
             let fails_on_the_base = matches!(&said, Fix::Said(said) if said.fails_on_the_base());
             let merge_base_branch = conflicts_with_the_base || fails_on_the_base;
             if conflicts_with_the_base {
                 if conflicts == pull_request.conflict_rounds {
+                    self.refuse_if_the_pull_request_brings_back(workspace, &head, None)?;
                     return Ok(self.give_up(
                         Cause::ConflictRounds,
                         format!(
@@ -957,6 +980,11 @@ impl Cx<'_> {
                 conflicts += 1;
             } else {
                 if fixes == pull_request.rounds {
+                    self.refuse_if_the_pull_request_brings_back(
+                        workspace,
+                        &head,
+                        unpushed_fix.as_deref(),
+                    )?;
                     return Ok(self.give_up(
                         Cause::FixRounds,
                         format!(
@@ -1046,6 +1074,7 @@ impl Cx<'_> {
                     });
                 }
             };
+            unpushed_fix = Some(candidate.commit().to_owned());
             let checked = match self.gate_fix(workspace, &candidate, &pull_request.gate)? {
                 Ok(checked) => checked,
                 Err(Gated::Fails(mut found)) => {
@@ -1115,6 +1144,7 @@ impl Cx<'_> {
                 Err(Gated::HandsBack(outcome)) => return Ok(outcome),
             }
             head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
+            unpushed_fix = None;
             if head == checked.commit() {
                 if findings.is_none() && pull_request.has_checks() {
                     gated = Some(head.clone());
@@ -1528,6 +1558,8 @@ impl Cx<'_> {
                 }
             }
             let head = git.head(path)?;
+            git.run(path, &["fetch", "-q", remote])?;
+            self.refuse_to_bring_back(path, &head)?;
             let refspec = format!("{head}:refs/heads/{branch}");
             let lease = format!(
                 "--force-with-lease=refs/heads/{branch}:{}",
@@ -1552,6 +1584,26 @@ impl Cx<'_> {
         })
     }
 
+    fn refuse_if_the_pull_request_brings_back(
+        &self,
+        workspace: &Workspace,
+        head: &str,
+        unpushed_fix: Option<&str>,
+    ) -> Result<(), Error> {
+        let git = self.git();
+        let path = &workspace.path;
+        let remote = self.repo.remote.as_str();
+        let branch = self.pull_request_branch()?;
+        let theirs = fetch_branch(&git, path, remote, &branch, &pr_ref(self.unit.id))?;
+        git.run(path, &["fetch", "-q", remote])?;
+        let pushed = theirs.as_deref().unwrap_or(head);
+        let unpushed_fix = match unpushed_fix {
+            Some(fix) if !is_ancestor(&git, path, fix, pushed)? => Some(fix),
+            _ => None,
+        };
+        self.refuse_to_bring_back_keeping(path, pushed, unpushed_fix)
+    }
+
     fn sync(&self, workspace: &Workspace, merge_base_branch: bool) -> Result<Synced, Error> {
         let git = self.git();
         let path = &workspace.path;
@@ -1570,10 +1622,11 @@ impl Cx<'_> {
         }
         git.run(path, &["clean", "-q", "-f", "-d"])?;
         let head = git.head(path)?;
+        git.run(path, &["fetch", "-q", remote])?;
+        self.refuse_to_bring_back(path, &head)?;
         if !merge_base_branch {
             return Ok(Synced::at(head));
         }
-        git.run(path, &["fetch", "-q", remote])?;
         let upstream = format!("{remote}/{}", self.repo.branch);
         let mut args: Vec<&str> = AUTHOR.to_vec();
         args.extend(["merge", "-q", "--no-edit", &upstream]);
@@ -1610,6 +1663,20 @@ impl Cx<'_> {
         self.step(PULL_REQUEST_MERGE_STEP, &input, |cx, _| {
             let gh = &cx.settings.gh;
             let number = opened.number.to_string();
+            cx.git()
+                .run(&root, &["fetch", "-q", &cx.repo.remote])
+                .map_err(Error::from)?;
+            let (branch, mirror) = (cx.pull_request_branch()?, pr_ref(cx.unit.id));
+            let git = cx.git();
+            let theirs = fetch_branch(&git, &root, &cx.repo.remote, &branch, &mirror)
+                .map_err(Error::from)?;
+            let newest = match &theirs {
+                Some(theirs) if is_ancestor(&git, &root, head, theirs).map_err(Error::from)? => {
+                    theirs
+                }
+                _ => head,
+            };
+            cx.refuse_to_bring_back(&root, newest)?;
             let ran = if merges == Merges::StackLander {
                 None
             } else {

@@ -1,5 +1,56 @@
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use crate::{JobSpec, StartError};
+
+pub const NOT_EXECUTED_EXIT: i32 = 203;
+pub const NO_EXECUTABLE_FOUND: &str = "Failed to find executable";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FoundProgram {
+    Runnable,
+    NotExecutable(PathBuf),
+    Nowhere,
+}
+
+pub fn find_program(program: &Path, path: Option<&str>) -> FoundProgram {
+    let candidates: Vec<PathBuf> = if program.as_os_str().as_encoded_bytes().contains(&b'/') {
+        vec![program.to_owned()]
+    } else {
+        path.unwrap_or_default()
+            .split(':')
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| Path::new(dir).join(program))
+            .collect()
+    };
+    let mut not_executable = None;
+    for candidate in candidates {
+        let Ok(metadata) = std::fs::metadata(&candidate) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        if metadata.permissions().mode() & 0o111 != 0 {
+            return FoundProgram::Runnable;
+        }
+        not_executable.get_or_insert(candidate);
+    }
+    not_executable.map_or(FoundProgram::Nowhere, FoundProgram::NotExecutable)
+}
+
+pub fn missing_program(spec: &JobSpec, error: &StartError) -> Option<String> {
+    let StartError::Refused { message, .. } = error else {
+        return None;
+    };
+    let launched = PathBuf::from(spec.command_in_dir().into_iter().next()?);
+    let own_path = std::env::var("PATH").ok();
+    let path = spec.env.get("PATH").or(own_path.as_ref());
+    let gone = message.contains(&format!("{NO_EXECUTABLE_FOUND} {}", launched.display()))
+        || find_program(&launched, path.map(String::as_str)) != FoundProgram::Runnable;
+    gone.then(|| spec.command.first().cloned()).flatten()
+}
 
 pub fn write_program(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     write_program_with_mode(path, contents, 0o755)

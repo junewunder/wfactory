@@ -136,6 +136,14 @@ pub enum Error {
     NobodyAttends { run: crate::RunId, name: String },
     #[error("no run is open, so up needs --lanes N to start one")]
     FirstUpNeedsLanes,
+    #[error(
+        "run {0} stopped while up waited: its stop time passed or someone ran down, so up moved nothing and the run stays stopped. To start it again, run up again"
+    )]
+    RunStoppedInTheWait(crate::RunId),
+    #[error(
+        "the stop time {0} passed before up could move the lanes, so up moved nothing. Run up again with a later --until"
+    )]
+    StopTimePassedInTheWait(jiff::Timestamp),
     #[error("run {id}: column {column} holds {value:?}, which is not a valid value")]
     CorruptRun {
         id: crate::RunId,

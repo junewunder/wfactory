@@ -22,6 +22,22 @@ fn now() -> Timestamp {
     Timestamp::from_second(1_800_000_000).unwrap()
 }
 
+struct Stands;
+
+impl lane::Clock for Stands {
+    fn now(&self) -> Timestamp {
+        now()
+    }
+
+    fn awake(&self) -> SignedDuration {
+        SignedDuration::ZERO
+    }
+
+    fn sleep(&self, _: SignedDuration) {
+        panic!("up waited unasked");
+    }
+}
+
 fn words(action: OwnerAction) -> &'static [&'static str] {
     match action {
         OwnerAction::Requeue => &["tracker", "requeue", "1"],
@@ -133,7 +149,7 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
     let ended = match &cli.command {
         FactoryCommand::Up(args) => {
             let exe = Path::new("/bin/f");
-            factory.up_on(&os, (dir, exe), args, &acting, &state_dir, &now)?;
+            factory.up_on(&os, (dir, exe), args, &acting, &state_dir, &Stands)?;
             ExitCode::SUCCESS
         }
         FactoryCommand::Down(args) => factory.down(&os, args, &acting, &state_dir, &now, out)?,
@@ -151,7 +167,15 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn every_callsite_stays_interesting() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+    });
+}
+
 fn logged(dir: &Path, words: &[&str]) -> (anyhow::Result<()>, Vec<Value>) {
+    every_callsite_stays_interesting();
     let log = dir.join("log.db");
     let (layer, guard) =
         logdb::open(&log, String::from("test"), |error| panic!("{error}")).unwrap();

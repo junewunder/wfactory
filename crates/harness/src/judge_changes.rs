@@ -1,0 +1,373 @@
+use std::path::Path;
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+pub const GATHERED: &str = "judge-changes.txt";
+pub const OBSERVED: &str = "judge_changes";
+pub const NONE: &str = "none";
+
+const JUDGE_PATHS: [&str; 10] = [
+    ":(top,glob)xtask/**",
+    ":(top,glob).cargo/**",
+    ":(top,glob)**/Cargo.toml",
+    ":(top,glob)**/clippy.toml",
+    ":(top,glob)**/.clippy.toml",
+    ":(top,glob)**/rustfmt.toml",
+    ":(top,glob)**/.rustfmt.toml",
+    ":(top,glob)rust-toolchain",
+    ":(top,glob)rust-toolchain.toml",
+    ":(top,glob)**/tests/snapshots/**",
+];
+const RUST_FILES: &str = ":(top,glob)**/*.rs";
+const LETS_A_LINT_PASS: [&str; 4] = ["#[allow(", "#[expect(", "#![allow(", "#![expect("];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JudgeChanges {
+    since: String,
+    commit: String,
+    paths: Vec<String>,
+    lints_let_pass: Vec<AddedLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AddedLine {
+    path: String,
+    line: usize,
+    text: String,
+}
+
+impl JudgeChanges {
+    pub fn between(tree: &Path, since: &str, commit: &str) -> Result<JudgeChanges, String> {
+        let listed = diff(tree, &["--name-only"], since, commit, &JUDGE_PATHS)?;
+        let patch = diff(
+            tree,
+            &[
+                "--unified=0",
+                "--inter-hunk-context=0",
+                "--text",
+                "--src-prefix=",
+                "--dst-prefix=",
+            ],
+            since,
+            commit,
+            &[RUST_FILES],
+        )?;
+        Ok(JudgeChanges {
+            since: since.to_owned(),
+            commit: commit.to_owned(),
+            paths: listed.lines().map(String::from).collect(),
+            lints_let_pass: added_lines(&patch)?
+                .into_iter()
+                .filter(|added| {
+                    LETS_A_LINT_PASS
+                        .iter()
+                        .any(|attribute| added.text.contains(attribute))
+                })
+                .collect(),
+        })
+    }
+
+    pub fn to_text(&self) -> String {
+        let lints = self
+            .lints_let_pass
+            .iter()
+            .map(|added| format!("{}:{}: {}", added.path, added.line, added.text.trim()))
+            .collect::<Vec<_>>();
+        format!(
+            "What commit {} changed in what judges it since {}, where it meets the branch it lands on. It covers no later commit.\n\nFiles that judge it:\n{}\n\nAdded lines that allow or expect a lint:\n{}\n",
+            self.commit,
+            self.since,
+            listed_or_none(&self.paths),
+            listed_or_none(&lints)
+        )
+    }
+}
+
+fn listed_or_none(items: &[String]) -> String {
+    if items.is_empty() {
+        return NONE.to_owned();
+    }
+    items
+        .iter()
+        .map(|item| format!("- {item}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn added_lines(patch: &str) -> Result<Vec<AddedLine>, String> {
+    let mut added = Vec::new();
+    let mut path = String::new();
+    let mut lines = patch.split('\n');
+    while let Some(line) = lines.next() {
+        if let Some(named) = line.strip_prefix("+++ ") {
+            path = named.trim_end_matches('\t').to_owned();
+        }
+        let Some(header) = line.strip_prefix("@@ ") else {
+            continue;
+        };
+        let hunk =
+            Hunk::read(header).ok_or_else(|| format!("cannot read git's hunk header {line:?}"))?;
+        let mut number = hunk.first_added;
+        for changed in lines.by_ref().take(hunk.removed) {
+            if !changed.starts_with('-') {
+                return Err(format!("git's hunk {line:?} holds {changed:?} too early"));
+            }
+        }
+        while number < hunk.first_added + hunk.added {
+            match lines.next() {
+                Some(unended) if unended.starts_with('\\') => {}
+                Some(changed) if changed.starts_with('+') => {
+                    added.push(AddedLine {
+                        path: path.clone(),
+                        line: number,
+                        text: changed[1..].to_owned(),
+                    });
+                    number += 1;
+                }
+                other => return Err(format!("git's hunk {line:?} ends early at {other:?}")),
+            }
+        }
+    }
+    Ok(added)
+}
+
+struct Hunk {
+    removed: usize,
+    first_added: usize,
+    added: usize,
+}
+
+impl Hunk {
+    fn read(header: &str) -> Option<Hunk> {
+        let mut ranges = header.split(' ');
+        let (_, removed) = range(ranges.next()?.strip_prefix('-')?)?;
+        let (first_added, added) = range(ranges.next()?.strip_prefix('+')?)?;
+        Some(Hunk {
+            removed,
+            first_added,
+            added,
+        })
+    }
+}
+
+fn range(text: &str) -> Option<(usize, usize)> {
+    match text.split_once(',') {
+        Some((first, count)) => Some((first.parse().ok()?, count.parse().ok()?)),
+        None => Some((text.parse().ok()?, 1)),
+    }
+}
+
+fn diff(
+    tree: &Path,
+    shown_as: &[&str],
+    since: &str,
+    commit: &str,
+    paths: &[&str],
+) -> Result<String, String> {
+    let output = Command::new("git")
+        .current_dir(tree)
+        .args(["-c", "core.quotePath=false", "diff"])
+        .args(["--no-renames", "--no-color", "--no-ext-diff"])
+        .args(["--no-textconv", "--no-relative"])
+        .args(shown_as)
+        .args([since, commit, "--"])
+        .args(paths)
+        .output()
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git cannot compare {since} with {commit}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use wf::anyhow::{Error, Result, ensure};
+
+    use super::*;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        base: String,
+    }
+
+    impl Fixture {
+        fn new() -> Result<Fixture> {
+            let mut fixture = Fixture {
+                dir: tempfile::tempdir()?,
+                base: String::new(),
+            };
+            fixture.git(&["init", "-q", "-b", "main"])?;
+            fixture.base = fixture.commits(&[
+                ("xtask/src/main.rs", "fn main() {}\n"),
+                ("crates/lane/src/lib.rs", "fn lane() {}\n"),
+            ])?;
+            fixture.git(&["switch", "-qc", "candidate"])?;
+            Ok(fixture)
+        }
+
+        fn git(&self, args: &[&str]) -> Result<String> {
+            let output = Command::new("git")
+                .current_dir(self.dir.path())
+                .args(["-c", "user.name=test"])
+                .args(["-c", "user.email=test@example.invalid"])
+                .args(args)
+                .output()?;
+            ensure!(output.status.success(), "git {args:?}: {output:?}");
+            Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+        }
+
+        fn commits(&self, files: &[(&str, &str)]) -> Result<String> {
+            for (file, content) in files {
+                let path = self.dir.path().join(file);
+                std::fs::create_dir_all(path.parent().unwrap_or(self.dir.path()))?;
+                std::fs::write(path, content)?;
+            }
+            self.git(&["add", "-A"])?;
+            self.git(&["commit", "-qm", "change"])?;
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        fn changes(&self, commit: &str) -> Result<JudgeChanges> {
+            JudgeChanges::between(self.dir.path(), &self.base, commit).map_err(Error::msg)
+        }
+
+        fn lints(&self, commit: &str) -> Result<Vec<String>> {
+            Ok(self
+                .changes(commit)?
+                .lints_let_pass
+                .iter()
+                .map(|added| format!("{}:{}:{}", added.path, added.line, added.text))
+                .collect())
+        }
+    }
+
+    #[test]
+    fn every_kind_of_judge_file_is_listed_and_no_other() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let judges = [
+            ".cargo/config.toml",
+            "Cargo.toml",
+            "clippy.toml",
+            "crates/lane/Cargo.toml",
+            "crates/lane/clippy.toml",
+            "crates/wf/tests/snapshots/status.json",
+            "rust-toolchain.toml",
+            "rustfmt.toml",
+            "xtask/src/main.rs",
+            "xtask/src/nested/lint.rs",
+        ];
+        let others = ["README.md", "crates/lane/src/lib.rs", "crates/xtask/src.rs"];
+        let all: Vec<(&str, &str)> = judges
+            .iter()
+            .chain(&others)
+            .map(|file| (*file, "changed\n"))
+            .collect();
+        let commit = fixture.commits(&all)?;
+        assert_eq!(fixture.changes(&commit)?.paths, judges);
+        fixture.git(&["rm", "-q", "xtask/src/main.rs"])?;
+        let removed = fixture.commits(&[])?;
+        assert!(
+            fixture
+                .changes(&removed)?
+                .paths
+                .contains(&String::from("xtask/src/main.rs")),
+            "List a judge file the candidate deleted"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_added_lines_that_let_a_lint_pass_are_listed_with_where_they_are() -> Result<()> {
+        let mut fixture = Fixture::new()?;
+        let old = "#[allow(dead_code)]\nfn old() {}\n";
+        fixture.base = fixture.commits(&[("crates/a/src/lib.rs", old)])?;
+        let commit = fixture.commits(&[
+            (
+                "crates/a/src/lib.rs",
+                "#![allow(unused)]\n#[allow(dead_code)]\nfn old() {}\n#[expect(\n    dead_code\n)]\nfn new() {}",
+            ),
+            (
+                "crates/a/src/with space.rs",
+                "++ not a header\n#[allow(dead_code)]\n",
+            ),
+            ("notes.md", "#[allow(dead_code)]\n"),
+        ])?;
+        assert_eq!(
+            fixture.lints(&commit)?,
+            [
+                "crates/a/src/lib.rs:1:#![allow(unused)]",
+                "crates/a/src/lib.rs:4:#[expect(",
+                "crates/a/src/with space.rs:2:#[allow(dead_code)]",
+            ]
+        );
+        let kept = fixture.commits(&[("crates/a/src/lib.rs", "fn old() {}\n")])?;
+        assert_eq!(
+            fixture.lints(&kept)?,
+            ["crates/a/src/with space.rs:2:#[allow(dead_code)]"],
+            "Leave out an attribute the candidate removed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn neither_the_candidates_attributes_nor_the_owners_git_settings_hide_a_line() -> Result<()> {
+        let fixture = Fixture::new()?;
+        for (setting, value) in [
+            ("diff.noprefix", "true"),
+            ("diff.context", "5"),
+            ("diff.external", "false"),
+            ("color.ui", "always"),
+        ] {
+            fixture.git(&["config", setting, value])?;
+        }
+        let commit = fixture.commits(&[
+            (".gitattributes", "*.rs binary\n"),
+            (
+                "crates/lane/src/lib.rs",
+                "fn lane() {}\n#[allow(dead_code)]\nfn more() {}\n",
+            ),
+        ])?;
+        assert_eq!(
+            fixture.lints(&commit)?,
+            ["crates/lane/src/lib.rs:2:#[allow(dead_code)]"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_judge_file_changed_before_the_last_commit_is_listed_and_the_landing_branchs_own_is_not()
+    -> Result<()> {
+        let fixture = Fixture::new()?;
+        fixture.commits(&[("xtask/src/main.rs", "fn main() { }\n")])?;
+        fixture.git(&["switch", "-q", "main"])?;
+        fixture.commits(&[("clippy.toml", "\n")])?;
+        fixture.git(&["switch", "-q", "candidate"])?;
+        fixture.git(&["merge", "-q", "--no-edit", "main"])?;
+        let last = fixture.commits(&[("crates/lane/src/lib.rs", "fn lane() { }\n")])?;
+        fixture.git(&["update-ref", "refs/remotes/origin/main", "main"])?;
+        let since = lane::Repo::new(fixture.dir.path()).own_changes_start(&fixture.base, &last)?;
+        let changes =
+            JudgeChanges::between(fixture.dir.path(), &since, &last).map_err(Error::msg)?;
+        assert_eq!(changes.paths, ["xtask/src/main.rs"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_candidate_that_changed_nothing_that_judges_it_reads_none_for_each_list() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let commit = fixture.commits(&[("crates/lane/src/lib.rs", "fn lane() { }\n")])?;
+        let text = fixture.changes(&commit)?.to_text();
+        assert!(
+            text.ends_with(
+                "Files that judge it:\nnone\n\nAdded lines that allow or expect a lint:\nnone\n"
+            ),
+            "{text}"
+        );
+        Ok(())
+    }
+}

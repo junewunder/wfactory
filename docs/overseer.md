@@ -51,7 +51,7 @@ You leave these to the owner: anything that changes the run's scope (new kinds o
 The owner's availability changes how you deliver news, never whether you act. Asleep or away, you still act. You just hold non-urgent questions for the end-of-run report.
 
 Two moves cost earlier runs the most:
-- **Moving the fleet onto a new build.** `up` from a newly installed build can hand back every unit in flight. Run `up --dry-run` first, and move only when it hands nothing back, or when the owner agrees.
+- **Moving the fleet onto a new build.** `up` from a newly installed build can hand back every unit in flight. Run `up --dry-run` first, and move only when it hands nothing back, or when the owner agrees. `up --when-quiet 2h` waits for that moment itself.
 - **Working in the main checkout during a run.** The run's lanes and tools are built from it. Leave it on its branch and build nothing there. Test changes in another checkout.
 
 ## Talking to the owner
