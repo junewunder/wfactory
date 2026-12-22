@@ -25,7 +25,7 @@ struct VariableUse {
     at: Range<usize>,
 }
 
-type Variables = BTreeMap<String, String>;
+pub type Variables = BTreeMap<String, String>;
 
 impl Word {
     fn expanded(&self, variables: &Variables) -> String {
@@ -957,11 +957,7 @@ pub struct Ran {
     pub read_from: Vec<String>,
 }
 
-pub fn everything_ran(pipelines: &[Pipeline]) -> Vec<Ran> {
-    ran_with(pipelines, Variables::new())
-}
-
-fn ran_with(pipelines: &[Pipeline], mut variables: Variables) -> Vec<Ran> {
+pub fn everything_ran(pipelines: &[Pipeline], mut variables: Variables) -> Vec<Ran> {
     let mut everything = Vec::new();
     for simple in pipelines.iter().flat_map(|pipeline| &pipeline.commands) {
         let (ran, assigned) = simple.ran(&variables);
@@ -969,10 +965,13 @@ fn ran_with(pipelines: &[Pipeline], mut variables: Variables) -> Vec<Ran> {
         let only_assigns = ran.is_none();
         everything.extend(ran);
         for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
-            everything.extend(ran_with(&self::pipelines(substitution), variables.clone()));
+            everything.extend(everything_ran(
+                &self::pipelines(substitution),
+                variables.clone(),
+            ));
         }
         if let Some(script) = script {
-            everything.extend(ran_with(&self::pipelines(&script), assigned.clone()));
+            everything.extend(everything_ran(&self::pipelines(&script), assigned.clone()));
         }
         if only_assigns {
             variables = assigned;
@@ -1325,7 +1324,7 @@ mod tests {
     #[test]
     fn what_ran_is_found_behind_keywords_wrappers_shells_and_substitutions() {
         let ran = |command: &str| {
-            super::everything_ran(&pipelines(command))
+            super::everything_ran(&pipelines(command), super::Variables::new())
                 .into_iter()
                 .map(|ran| ran.program)
                 .collect::<Vec<_>>()
@@ -1373,7 +1372,7 @@ mod tests {
     #[test]
     fn a_variable_set_earlier_in_the_call_is_put_in_where_the_shell_would() {
         let args = |command: &str| {
-            super::everything_ran(&pipelines(command))
+            super::everything_ran(&pipelines(command), super::Variables::new())
                 .into_iter()
                 .flat_map(|ran| ran.args.into_iter().chain(ran.read_from))
                 .collect::<Vec<_>>()

@@ -153,6 +153,13 @@ fn a_sleep_for_a_server_or_with_no_look_next_is_not_counted() {
         vec![bash("out=/state/jobs/5.out; sleep 30; grep '$out' notes")],
         vec![bash("sleep 2 && cat src/jobs/mod.rs target/a.out")],
         vec![bash("sleep 2; echo job show jobs/5.out")],
+        vec![bash("sleep 2; echo $WF_STATE_DIR/jobs")],
+        vec![bash("sleep 2; grep '$WF_STATE_DIR/jobs' notes")],
+        vec![bash("sleep 2; ls $WF_STATE_DIR")],
+        vec![bash(
+            "WF_STATE_DIR=/elsewhere; sleep 2; ls $WF_STATE_DIR/jobs",
+        )],
+        vec![bash("cd /elsewhere && sleep 2 && ls ../../jobs")],
         vec![bash("sleep 2 && /opt/toy job start -- make")],
     ] {
         assert_eq!(loops(&calls), 0, "{calls:?}");
@@ -164,6 +171,8 @@ fn a_look_at_a_job_in_the_shell_or_at_its_output_is_counted_once_per_call() {
     let state = state();
     let output = state.path().join("jobs/5.out");
     let output = output.display();
+    let up_from_home = "../".repeat(std::env::home_dir().unwrap().components().count() - 1);
+    let jobs_from_home = format!("{up_from_home}.{}/jobs", state.path().display());
     for calls in [
         vec![bash(&format!("sleep 30 && tail {output}"))],
         vec![bash(&format!("sleep 30 && tail -n 5 {output}")), job()],
@@ -185,6 +194,16 @@ fn a_look_at_a_job_in_the_shell_or_at_its_output_is_counted_once_per_call() {
             "out={output}; while [ -z \"$(tail -1 \"$out\")\" ]; do sleep 5; done"
         ))],
         vec![bash("sleep 30; ls -t ../../jobs | head -1")],
+        vec![bash("cd \"$WF_STATE_DIR/jobs\" && sleep 30 && tail 5.out")],
+        vec![bash("sleep 30; ls -t \"$WF_STATE_DIR/jobs\" | head -1")],
+        vec![
+            bash("sleep 30"),
+            bash("grep -rl FAILED ${WF_STATE_DIR}/jobs"),
+        ],
+        vec![bash("bash -c 'sleep 30; ls $WF_STATE_DIR/jobs'")],
+        vec![bash("cd $WF_STATE_DIR && sleep 30 && ls -t jobs")],
+        vec![bash(&format!("sleep 30; ls $HOME/{jobs_from_home}"))],
+        vec![bash(&format!("sleep 30; ls ~/{jobs_from_home}"))],
         vec![bash("sleep 30; cd /elsewhere && tail jobs/*.out")],
         vec![bash("sleep 30 && /opt/toy --json job show 5")],
         vec![bash("sleep 30; cargo run -q -p toy -- job list")],

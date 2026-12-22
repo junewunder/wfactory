@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use wf::report::READ_TOOL;
@@ -14,10 +14,11 @@ const LOOKING_TOOLS: [&str; 2] = [lane::RUN_CHECK_TOOL, lane::JOB_TOOL];
 const LOOKING_JOB_COMMANDS: [&str; 5] = ["list", "show", "observe", "wait", "room"];
 const ASKS_A_SERVER: [&str; 2] = ["curl", "wget"];
 const ONLY_PRINTS: [&str; 2] = ["echo", "printf"];
+const CHANGES_DIRECTORY: [&str; 2] = ["cd", "pushd"];
 const GREP_TOOL: &str = "Grep";
 
 pub(crate) fn is_loop(calls: &Calls, call: &Call, next: Option<&Call>) -> bool {
-    let ran = everything_ran(&call.pipelines_besides_submit);
+    let ran = ran_by(calls, call);
     let runs = |programs: &[&str]| {
         ran.iter()
             .any(|command| programs.contains(&command.program.as_str()))
@@ -27,23 +28,39 @@ pub(crate) fn is_loop(calls: &Calls, call: &Call, next: Option<&Call>) -> bool {
             || (!runs(&ASKS_A_SERVER) && next.is_some_and(|next| looks(calls, next))))
 }
 
+fn ran_by(calls: &Calls, call: &Call) -> Vec<Ran> {
+    everything_ran(
+        &call.pipelines_besides_submit,
+        calls.variables_given_to_the_shell(),
+    )
+}
+
 fn looks(calls: &Calls, call: &Call) -> bool {
     let tool = call.logged.tool.as_str();
+    let started_in = calls.directory(call).unwrap_or(Path::new(""));
     LOOKING_TOOLS
         .iter()
         .any(|looking| lane::served_name(looking) == tool)
-        || path_looked_at(call).is_some_and(|path| is_job_output(calls, call, &path))
-        || everything_ran(&call.pipelines_besides_submit)
-            .iter()
-            .any(|command| {
-                is_job_command(command)
-                    || (!ONLY_PRINTS.contains(&command.program.as_str())
-                        && command
-                            .args
-                            .iter()
-                            .chain(&command.read_from)
-                            .any(|path| is_job_output(calls, call, path)))
-            })
+        || path_looked_at(call).is_some_and(|path| is_job_output(calls, started_in, &path))
+        || shell_looks(calls, started_in, &ran_by(calls, call))
+}
+
+fn shell_looks(calls: &Calls, started_in: &Path, ran: &[Ran]) -> bool {
+    let mut directory = started_in.to_path_buf();
+    ran.iter().any(|command| {
+        let names_job_output = !ONLY_PRINTS.contains(&command.program.as_str())
+            && command
+                .args
+                .iter()
+                .chain(&command.read_from)
+                .any(|path| is_job_output(calls, &directory, path));
+        if CHANGES_DIRECTORY.contains(&command.program.as_str())
+            && let Some(target) = command.args.iter().find(|arg| !arg.starts_with('-'))
+        {
+            directory = full_path(calls, &directory, target);
+        }
+        is_job_command(command) || names_job_output
+    })
 }
 
 fn path_looked_at(call: &Call) -> Option<String> {
@@ -76,19 +93,22 @@ fn is_job_command(command: &Ran) -> bool {
             .is_some_and(|asked| LOOKING_JOB_COMMANDS.contains(&asked.as_str()))
 }
 
-fn is_job_output(calls: &Calls, call: &Call, path: &str) -> bool {
-    let path = Path::new(path);
-    let named_as_one = path.extension().is_some_and(|extension| extension == "out")
-        && path
+fn is_job_output(calls: &Calls, directory: &Path, path: &str) -> bool {
+    let written = Path::new(path);
+    let named_as_one = written
+        .extension()
+        .is_some_and(|extension| extension == "out")
+        && written
             .parent()
             .and_then(Path::file_name)
             .is_some_and(|directory| directory == lane::JOBS_DIR);
-    let in_jobs_dir = || {
-        let full = match calls.directory(call) {
-            Some(directory) => directory.join(path),
-            None => path.to_path_buf(),
-        };
-        resolved(&full).starts_with(jobs_directory_of(calls))
-    };
-    named_as_one || in_jobs_dir()
+    named_as_one || full_path(calls, directory, path).starts_with(jobs_directory_of(calls))
+}
+
+fn full_path(calls: &Calls, directory: &Path, path: &str) -> PathBuf {
+    let below_home = Path::new(path).strip_prefix("~").ok();
+    resolved(&match (below_home, &calls.home) {
+        (Some(below), Some(home)) => home.join(below),
+        _ => directory.join(path),
+    })
 }

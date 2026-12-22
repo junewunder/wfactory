@@ -1,13 +1,11 @@
-use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use wf::report::shell::Pipeline;
+use wf::report::shell::{Pipeline, Variables};
 
-use crate::calls::{Call, Calls};
+use crate::calls::{Call, Calls, HOME};
 
 pub const DETOUR: &str = "jobs-directory-search";
 
-const HOME: &str = "HOME";
 const GLOB: [char; 3] = ['*', '?', '['];
 
 pub fn is_searched_by(calls: &Calls, call: &Call) -> bool {
@@ -18,28 +16,20 @@ pub fn is_searched_by(calls: &Calls, call: &Call) -> bool {
 struct Shell {
     jobs_directory: PathBuf,
     may_be_in: Vec<PathBuf>,
-    variables: HashMap<String, String>,
+    variables: Variables,
 }
 
 impl Shell {
     fn starting(calls: &Calls, call: &Call) -> Shell {
-        let state_dir = &calls.state_dir;
-        let mut variables = HashMap::from([(
-            String::from(lane::WF_STATE_DIR),
-            state_dir.display().to_string(),
-        )]);
-        if let Some(home) = &calls.home {
-            variables.insert(String::from(HOME), home.display().to_string());
-        }
         Shell {
             jobs_directory: jobs_directory_of(calls),
             may_be_in: calls
                 .directory(call)
                 .into_iter()
-                .chain(state_dir.parent())
+                .chain(calls.state_dir.parent())
                 .map(Path::to_path_buf)
                 .collect(),
-            variables,
+            variables: calls.variables_given_to_the_shell(),
         }
     }
 

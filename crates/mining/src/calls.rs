@@ -2,11 +2,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
+use wf::report::shell::{Pipeline, SubmitCommand, Variables, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
 use crate::looks::LookedInOn;
 use crate::owners::OwnerSessions;
+
+pub(crate) const HOME: &str = "HOME";
 
 pub struct StateLog {
     pub(crate) reader: logdb::Reader,
@@ -113,6 +115,16 @@ impl Calls {
         of_the_run
             .map(PathBuf::as_path)
             .or_else(|| call.logged.directory(&self.workspaces))
+    }
+
+    pub(crate) fn variables_given_to_the_shell(&self) -> Variables {
+        let state_dir = Some((lane::WF_STATE_DIR, &self.state_dir));
+        let home = self.home.as_ref().map(|home| (HOME, home));
+        state_dir
+            .into_iter()
+            .chain(home)
+            .map(|(name, path)| (name.to_owned(), path.display().to_string()))
+            .collect()
     }
 
     pub fn in_work_tree(&self, call: &Call, path: &str) -> String {
