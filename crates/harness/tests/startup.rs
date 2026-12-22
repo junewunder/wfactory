@@ -69,6 +69,7 @@ impl Checkout {
             .env_remove("WFACTORY_CODEX_MODEL")
             .env_remove("WFACTORY_CODEX_SHARE")
             .env_remove("WFACTORY_CODEX_REVIEWS")
+            .env_remove("WFACTORY_RED_BASE")
             .env("PATH", self.at().join("bin"))
             .env("WF_USAGE_FILE", self.at().join("usage.json"))
             .env("WF_GITHUB_FILE", self.at().join("github.json"))
@@ -120,6 +121,44 @@ fn a_share_without_a_model_or_outside_a_percentage_is_refused_at_startup() {
         outside.contains("a whole number from 0 to 100"),
         "{outside}"
     );
+}
+
+#[test]
+fn a_red_base_setting_that_is_neither_strict_nor_compare_is_refused_at_startup() {
+    let checkout = Checkout::new();
+    for known in ["strict", "compare"] {
+        let up = checkout.previews_up(&[("WFACTORY_RED_BASE", known)]);
+        assert!(up.status.success(), "{up:?}");
+    }
+    let other = refusal(&checkout.previews_up(&[("WFACTORY_RED_BASE", "lenient")]));
+    assert!(
+        other.contains("set it to strict") && other.contains("or compare"),
+        "{other}"
+    );
+}
+
+#[test]
+fn the_red_base_mode_the_factory_starts_with_is_the_one_its_lanes_are_given() {
+    let checkout = Checkout::new();
+    let seen = checkout.at().join("given-to-lanes");
+    let tells = format!(
+        "#!/bin/sh\necho \"$WFACTORY_RED_BASE\" > '{}'\n",
+        seen.display()
+    );
+    os::write_program(checkout.at().join("bin/gh"), tells).unwrap();
+    for (env, given) in [
+        (&[][..], "strict\n"),
+        (&[("WFACTORY_RED_BASE", "strict")], "strict\n"),
+        (&[("WFACTORY_RED_BASE", "compare")], "compare\n"),
+    ] {
+        let up = checkout.previews_up(env);
+        assert!(up.status.success(), "{up:?}");
+        assert_eq!(
+            std::fs::read_to_string(&seen).unwrap(),
+            given,
+            "gh is asked for the sign-in with the lanes' own environment"
+        );
+    }
 }
 
 #[test]

@@ -377,6 +377,15 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_test_keeps_no_later_step_from_running() {
+        assert_eq!(
+            STEPS.last().map(|step| step.name),
+            Some("tests"),
+            "Keep the tests last in STEPS: a factory started with WFACTORY_RED_BASE=compare passes a change over failed tests its merge base fails too, and a step after them would not have run"
+        );
+    }
+
+    #[test]
     fn every_failed_lint_is_reported_at_once_and_no_build_starts() {
         let (error, built) = ran(&[
             Step::reads("docs lint", fails_a_lint),
