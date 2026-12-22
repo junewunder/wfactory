@@ -314,6 +314,10 @@ Since steps named the binary that began them and lanes began keeping builds, "bu
 
 Whether a unit in flight is handed back depends on what the new build's program asks at each step, so only running it can tell, and a second copy of the rule would drift. So `up` runs each claimed or waiting unit's program through the steps a lane replays, on a copy of the state, with an OS that starts nothing, and stops at the first step that would do work; code between steps that would change a tree, the cache or the branch ends it there. An owner's session keeps its own build, so its units are left out. A hand-back loses a session's work, so `up` moves nothing while one would happen unless told `--hand-back`.
 
+### `up` refuses to change an open run's settings unless told which
+
+Settings come from the shell that runs `up`, so one that lacks them would change the run without anyone meaning to, and units in flight would diverge. Keeping the old value in silence would hide a change someone did mean. So `up` refuses and names each, and `--change-setting` takes names, so agreeing to one change agrees to no other. A variable the run never had cannot be lost by the wrong shell, so it needs no name; it is still previewed, because it can make a unit diverge too.
+
 ### The keeper tries a seat it left down again, after a growing pause
 
 Chosen by the owner on 2026-12-21. A seat that dies fast twice is left down so a broken build does not spin. But a fault from outside, such as a full disk or a stale lock, looks the same, and with nobody there every lane stayed down after it had passed. Trying again only for causes outside the factory would need a list that is never complete. A pause that doubles up to two hours bounds the spinning instead, at about a dozen tries a day, and there is no last try because the cause may outlast any count. A binary the keeper cannot read is not tried: only an install mends that.
