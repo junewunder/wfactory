@@ -2,7 +2,7 @@
 
 mod arms;
 #[path = "../../../lane/tests/support/mod.rs"]
-mod support;
+pub(crate) mod support;
 mod words;
 
 use std::cell::{Cell, RefCell};

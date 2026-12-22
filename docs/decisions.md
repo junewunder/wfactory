@@ -50,6 +50,10 @@ An attempt that does not count can repeat forever: a limit misread from a sessio
 
 Requeueing a unit after a network failure took a model's wake and no judgement. When a fault has passed is a guess that differs by repo, so the rule is this factory's and wf only records who requeued. The count is read from the unit's transitions, since each run of a scheduled function is a new process. It runs from the last requeue by anyone else, not over sticks in a row: a unit that gets further between two failures would otherwise loop all week. Each such requeue also starts the session ceiling's count again, which the bound of three keeps finite.
 
+### An experiment is a tracked file, not a row in the store
+
+What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
@@ -143,6 +147,10 @@ The lander still protects the branch. A later pass clears the warning even on a 
 ### Only a complete list of failed tests is compared with the merge base
 
 `WFACTORY_RED_BASE=compare` passes a change whose failed tests all fail at its merge base too. That is honest only if nothing else can hide behind them. So the gate runs its tests last, and it writes `failed test: FILE: NAME` only when such lines are the whole list. A lint, a build error, a crash or a failed doc test names nothing, and stays strict: lints are quick to fix, and a crash hides the tests after it. A flaky test that passed alone is not listed. The gate of a stack stays strict, so a change passed this way lands once the branch is mended.
+
+### A red tip holds new issues, and the factory fetches only to see it move
+
+An issue taken on a broken branch meets failures before it has changed a line. Only the tip counts: an earlier red commit says nothing of the branch now and would hold for good. The hold starts no gate, so one unit may start on a new tip that is red too. With every lane held nothing else need fetch, so a scheduled function does while the tip is red, or a repair merged elsewhere would never be seen. `strict` holds nothing, since one flake on a change that alters no file would stop every lane. The cost: with `compare` a flake at the tip holds the queue until the branch moves or a gate passes there.
 
 ### An attempt keeps the red-base mode it began with
 

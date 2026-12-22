@@ -43,6 +43,15 @@ impl Hand<'_> {
         crate::checks::checks_at(self.store, &root, rev)
     }
 
+    pub fn failed_at(
+        &mut self,
+        rev: &str,
+        check: &lane::RunCheck,
+    ) -> anyhow::Result<Option<lane::FailedAt>> {
+        let root = self.root()?.to_path_buf();
+        Ok(lane::failed_at(self.store.sql()?, &root, rev, check)?)
+    }
+
     pub fn say(&self, text: &str) -> anyhow::Result<()> {
         self.out.show(&Said {
             said: text.to_owned(),
