@@ -460,6 +460,13 @@ impl Factory {
         self
     }
 
+    fn plans(&self) -> impl Iterator<Item = lane::Plan> {
+        self.worker
+            .plan()
+            .into_iter()
+            .chain(self.named_workers.values().filter_map(|w| w.plan()))
+    }
+
     pub fn named_worker(
         mut self,
         name: &str,
@@ -705,6 +712,7 @@ impl Factory {
                     }
                     let seen = self.queue_seen(state_dir, now);
                     shown.with_queue(crate::status::queue(&mut store, now, &seen)?);
+                    shown.waits.with_plans(self.plans());
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
                 })
@@ -739,11 +747,7 @@ impl Factory {
                 let file = lane::usage_file().context(
                     "the usage file is under HOME, which is not set: set HOME or WF_USAGE_FILE",
                 )?;
-                let mut plans = self
-                    .worker
-                    .plan()
-                    .into_iter()
-                    .chain(self.named_workers.values().filter_map(|w| w.plan()));
+                let mut plans = self.plans();
                 let first = plans.next();
                 let now = clock();
                 let show = |plan: lane::Plan| {
