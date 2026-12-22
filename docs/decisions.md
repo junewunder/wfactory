@@ -120,6 +120,8 @@ A session that rebases by hand across the rewind makes new commits of the drop, 
 
 When a lane dies between its push and the record of it, and that landing is taken off the branch, the next attempt lands only what it adds, and only the log says the rest is missing.
 
+The gate on what a unit may change, the reviewer's diff and a pull request still show the drop as the unit's own. Hiding it there would let a pull request bring it back unseen, so that waits until a pull request leaves the drop out.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree

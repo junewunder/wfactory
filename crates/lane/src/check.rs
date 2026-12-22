@@ -703,17 +703,11 @@ impl Cx<'_> {
         let root = &self.repo.root;
         let tracking = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
         let tip = git.ran(root, &["rev-parse", "--verify", "--quiet", &tracking])?;
-        let (upstream, dropped) = match tip.code {
-            Some(0) => {
-                let upstream = tip.stdout.trim().to_owned();
-                let dropped = self.dropped_under(root, commit, &upstream)?;
-                (upstream, dropped)
-            }
-            _ => (base.to_owned(), Vec::new()),
+        let upstream = match tip.code {
+            Some(0) => tip.stdout.trim().to_owned(),
+            _ => base.to_owned(),
         };
-        let mut meets = vec!["merge-base", commit, &upstream];
-        meets.extend(dropped.iter().map(String::as_str));
-        Ok(git.run(root, &meets)?)
+        Ok(git.run(root, &["merge-base", &upstream, commit])?)
     }
 
     fn run_check(

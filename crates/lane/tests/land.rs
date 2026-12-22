@@ -282,54 +282,6 @@ fn a_conflict_from_leaving_two_drops_behind_names_a_way_that_leaves_both() {
     assert!(said.contains("`git reset --hard tip`"), "{said}");
 }
 
-fn fix_within_greeting_and_land(
-    cx: &mut Cx<'_>,
-    unit: &tracker::Unit,
-) -> Result<Outcome, lane::Stop> {
-    match support::fix_and_gate_with(cx, unit, &support::gate_within_greeting())? {
-        Ok((workspace, checked)) => {
-            let landed = cx.land(&workspace, checked, &landing_checks())?;
-            Ok(support::outcome_of_land(landed))
-        }
-        Err(outcome) => Ok(outcome),
-    }
-}
-
-#[test]
-fn a_gate_on_what_may_change_does_not_count_a_drop_its_session_fetched_as_the_units() {
-    let harness = Harness::new();
-    harness.check_ends("suite", vec![exited(0)]);
-    let rewind = Rewind::of_a_bad_landing(&harness);
-    let claim = harness.claim("fix the greeting");
-    harness.plan(SessionPlan {
-        git_first: vec![
-            rewind.args(),
-            ["fetch", "-q", "origin"].map(String::from).to_vec(),
-        ],
-        ..SessionPlan::done("hello, world")
-    });
-    let (ended, capture) = captured(|| ends(&harness, &claim, fix_within_greeting_and_land));
-    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
-    rewind.assert_landed_without_it(&harness, &capture);
-}
-
-#[test]
-fn a_gate_on_what_may_change_does_not_count_a_drop_an_earlier_attempt_was_cut_from() {
-    let harness = Harness::new();
-    harness.check_ends("suite", vec![exited(0)]);
-    let rewind = Rewind::of_a_bad_landing(&harness);
-    let first = harness.claim("fix the greeting");
-    harness.plan(SessionPlan::done("hello"));
-    let ended = ends(&harness, &first, fix_within_greeting_and_land);
-    assert!(matches!(ended, Ok(Outcome::HandedBack { .. })), "{ended:?}");
-    rewind.now();
-    let second = harness.claim_next("lane");
-    harness.plan(SessionPlan::done("hello, world"));
-    let (ended, capture) = captured(|| ends(&harness, &second, fix_within_greeting_and_land));
-    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
-    rewind.assert_landed_without_it(&harness, &capture);
-}
-
 #[test]
 fn a_program_that_rebases_work_taken_off_the_branch_is_told_and_keeps_its_tree() {
     let harness = Harness::new();
