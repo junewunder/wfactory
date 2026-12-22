@@ -1,7 +1,7 @@
 fault = "GitHub says a pull request merged as a commit that is not on the base"
 promises = ["only-checked-work-lands"]
 recovers = "alone"
-why = "The lane fetches the base and looks for the commit a few times within the attempt, and the unit lands once the commit is there. If it is still missing, the attempt ends without landing and counts. A later attempt lists only open pull requests, so it does not look for that merge again: it opens another pull request, or a unit that holds an issue is set aside for a person."
+why = "The lane fetches the base and looks for the commit a few times within the attempt, and the unit lands once the commit is there. If it is still missing, the attempt ends without landing and counts. A later attempt lists only open pull requests, so it does not look for that merge again: it opens another pull request, or a unit that holds an issue is set aside for a person, or dropped if its branch is gone from the remote."
 not_shown = "What happens to the unit after an attempt gave up on the commit."
 
 [[tests]]
