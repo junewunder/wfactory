@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use jiff::{SignedDuration, Timestamp};
+use jobs::JobId;
 use lane::{
     ByKey, DEFAULT_CHECK_WAIT, Gh, Handing, Handover, LaneKind, MAX_CHECK_WAIT, Pause, Plan,
     Prompted, Repo, SessionScope, Settings, Submitted, Submitter, TAKE_TOOL,
@@ -21,6 +22,7 @@ pub const TAKE_A_UNIT_FIRST: &str =
 pub const HANDED_BACK_BY_THE_OWNERS_SESSION: &str =
     "the owner's session handed it back, which says nothing about the work";
 pub const NOT_OFFERED_TO_THE_OWNER: &str = "is not offered to an owner's session: ask the owner in the thread, and to walk away from the unit, submit hands_back";
+pub const WAITS_ENDS_NO_OWNERS_SESSION: &str = "waits is not offered to an owner's session: a unit's job is stopped when you submit. Keep this session open, follow the job with the `job` tool until it ends, then submit done";
 
 pub struct Taking {
     pub holder: Option<String>,
@@ -63,6 +65,17 @@ struct OwnersSubmitArgs {
     report: String,
     #[serde(default)]
     wait_seconds: Option<u64>,
+    #[serde(default)]
+    job: Option<Value>,
+}
+
+fn job_named(value: &Value) -> Option<JobId> {
+    match value {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+    .map(JobId)
 }
 
 enum Named {
@@ -541,14 +554,25 @@ impl Server<'_> {
             Err(text) => return Answer::refused(text),
         };
         let outcome = match Submitted::from_stored(&args.outcome) {
-            Some(outcome @ (Submitted::Done | Submitted::Cant | Submitted::HandsBack)) => outcome,
-            Some(Submitted::Needs | Submitted::Waits) => {
+            Some(
+                outcome @ (Submitted::Done
+                | Submitted::Cant
+                | Submitted::HandsBack
+                | Submitted::Waits),
+            ) => outcome,
+            Some(Submitted::Needs) => {
                 return Answer::refused(format!("{} {NOT_OFFERED_TO_THE_OWNER}", args.outcome));
             }
             _ => {
                 return Answer::refused(format!("{shape}: {:?} is not an outcome", args.outcome));
             }
         };
+        if outcome != Submitted::Waits && args.job.is_some() {
+            return Answer::refused(format!(
+                "{shape}: {} takes no job, so submit it without one",
+                outcome.stored()
+            ));
+        }
         let claim = match self.hold() {
             Ok(Some(claim)) => claim,
             Ok(None) => return Answer::refused(format!("submit {}", self.no_unit_words())),
@@ -558,6 +582,9 @@ impl Server<'_> {
             Ok(scope) => scope,
             Err(text) => return Answer::refused(text),
         };
+        if outcome == Submitted::Waits {
+            return Answer::refused(self.why_no_waits(&scope, args.job.as_ref()));
+        }
         if outcome == Submitted::Done {
             match tree_changes(&scope.workspace) {
                 Ok(changes) if changes.is_empty() => {}
@@ -593,6 +620,35 @@ impl Server<'_> {
             return Answer::refused(error.to_string());
         }
         Answer::ok(self.progress(&claim, wait, Some(scope.effect)))
+    }
+
+    fn why_no_waits(&mut self, scope: &SessionScope, named: Option<&Value>) -> String {
+        if let Some(job) = named.and_then(job_named) {
+            let mut unanswered = std::mem::take(&mut self.unanswered);
+            let now =
+                scope.how_a_job_of_any_prompt_stands(&mut self.runner(), job, &mut unanswered);
+            self.unanswered = unanswered;
+            match now {
+                Ok(now) => {
+                    return format!("{WAITS_ENDS_NO_OWNERS_SESSION}. Now {now}");
+                }
+                Err(lane::Error::NotStartedBySession { .. }) => {}
+                Err(error) => {
+                    return format!(
+                        "{WAITS_ENDS_NO_OWNERS_SESSION}. How job {job} stands could not be read: {error}"
+                    );
+                }
+            }
+        }
+        let here = format!("for unit {} at attempt {}", scope.unit.id, scope.attempt);
+        let not_its_own = named.map_or_else(String::new, |named| {
+            format!(" Job {named} is not one this session started {here}.")
+        });
+        let started = match scope.jobs_of_every_prompt(&self.store) {
+            Ok(started) => format!("The jobs this session started {here}: {started}."),
+            Err(error) => format!("The jobs this session started could not be read: {error}"),
+        };
+        format!("{WAITS_ENDS_NO_OWNERS_SESSION}.{not_its_own} {started}")
     }
 }
 
