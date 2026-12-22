@@ -16,7 +16,7 @@ pub const LARGEST_KEPT: usize = 20;
 pub const LARGEST_SHOWN: usize = 5;
 
 const UNIT_TREES: [&str; 3] = [lane::WORK_DIR, lane::LANDING_DIR, lane::BASE_DIR];
-const OTHER_TREES: [&str; 3] = [lane::KEPT_DIR, lane::KEYED_DIR, lane::STACK_LANDER_DIR];
+const OTHER_TREES: [&str; 2] = [lane::KEPT_DIR, lane::KEYED_DIR];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
@@ -114,6 +114,8 @@ pub struct Reading {
     pub total: DiskUse,
     pub work_trees: Area,
     pub other_trees: Area,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_lander_tree: Option<Item>,
     pub cache_entries: Area,
     pub unfinished_cache_entries: Area,
     pub job_output: Area,
@@ -142,6 +144,14 @@ impl Reading {
         let work_trees = Area::measure(&mut walk, state_dir, &UNIT_TREES, of_unit);
         let other_trees =
             Area::measure(&mut walk, state_dir, &OTHER_TREES, unnamed).only_the_largest();
+        let path = format!("{}/{}", lane::STACK_LANDER_DIR, lane::STACK_LANDER_TREE);
+        let tree = state_dir.join(&path);
+        let stack_lander_tree = tree.is_dir().then(|| Item {
+            path,
+            unit: None,
+            name: None,
+            used: walk.measure(&tree),
+        });
         let cache_entries = Area::measure(
             &mut walk,
             state_dir,
@@ -171,6 +181,9 @@ impl Reading {
         ] {
             total.add(&area.used);
         }
+        if let Some(tree) = &stack_lander_tree {
+            total.add(&tree.used);
+        }
         tracing::info!(
             name: "status.disk_measured",
             bytes = total.bytes,
@@ -183,6 +196,7 @@ impl Reading {
             total,
             work_trees,
             other_trees,
+            stack_lander_tree,
             cache_entries,
             unfinished_cache_entries,
             job_output,
@@ -316,6 +330,9 @@ impl DiskUsage {
         }
         kept.other_trees
             .human(&mut text, "trees kept between units", LARGEST_SHOWN);
+        if let Some(tree) = &kept.stack_lander_tree {
+            text.push_str(&format!("  the stack lander's tree in {}\n", tree.line()));
+        }
         kept.cache_entries
             .human(&mut text, "cache entries", LARGEST_SHOWN);
         kept.unfinished_cache_entries
@@ -393,6 +410,38 @@ mod tests {
         let shown = DiskUsage::last(dir.path(), Timestamp::UNIX_EPOCH);
         assert!(matches!(shown, DiskUsage::Unknown { .. }), "{shown:?}");
         assert!(shown.human().contains("unknown (cannot read"));
+    }
+
+    #[test]
+    fn the_stack_landers_tree_is_listed_beside_any_number_of_larger_trees() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store(dir.path());
+        for kept in 0..=LARGEST_KEPT {
+            let tree = dir.path().join(lane::KEPT_DIR).join(kept.to_string());
+            std::fs::create_dir_all(&tree).unwrap();
+            std::fs::write(tree.join("built"), vec![1; 1 << 16]).unwrap();
+        }
+        let before = DiskUsage::measured_now(&mut store, Timestamp::UNIX_EPOCH).unwrap();
+        assert!(!before.human().contains("stack lander"));
+        let target = dir.path().join("stack-lander/tree/target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("built"), vec![1; 1 << 12]).unwrap();
+        let after = DiskUsage::measured_now(&mut store, Timestamp::UNIX_EPOCH).unwrap();
+        assert!(
+            after
+                .human()
+                .contains("  the stack lander's tree in stack-lander/tree: 1 MiB\n"),
+            "{}",
+            after.human()
+        );
+        let (DiskUsage::Measured { kept: before, .. }, DiskUsage::Measured { kept: after, .. }) =
+            (before, after)
+        else {
+            panic!("both were just measured");
+        };
+        let tree = after.stack_lander_tree.unwrap().used.bytes;
+        assert!(tree >= 1 << 12);
+        assert_eq!(after.total.bytes, before.total.bytes + tree);
     }
 
     #[test]

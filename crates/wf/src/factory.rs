@@ -112,6 +112,7 @@ pub struct Factory {
     requires: Vec<String>,
     needs_github_sign_in: bool,
     stack_lander: Option<(lane::RunCheck, String)>,
+    stack_lander_keeps: u64,
 }
 
 impl Factory {
@@ -160,6 +161,7 @@ impl Factory {
             requires: Vec::new(),
             needs_github_sign_in: false,
             stack_lander: None,
+            stack_lander_keeps: lane::DEFAULT_MOST_IGNORED_BYTES,
         }
     }
 
@@ -428,6 +430,11 @@ impl Factory {
 
     pub fn stack_lander(mut self, gate: lane::RunCheck, gate_status: &str) -> Factory {
         self.stack_lander = Some((gate, gate_status.to_owned()));
+        self
+    }
+
+    pub fn stack_lander_keeps_at_most(mut self, ignored_bytes: u64) -> Factory {
+        self.stack_lander_keeps = ignored_bytes;
         self
     }
 
@@ -1600,6 +1607,7 @@ impl Factory {
         let mut lander =
             lane::StackLander::new(self.gh.clone(), self.repo(root), &state_dir, gate_status)
                 .most(args.most)
+                .most_ignored_bytes(self.stack_lander_keeps)
                 .home(std::env::var_os("HOME").map(std::path::PathBuf::from));
         let ended_by = crate::job::ending_signals()?;
         let mut gate = crate::stack_lander::GateJobs {
@@ -1634,6 +1642,7 @@ impl Factory {
             clock,
             ended_by,
             ended: None,
+            round_failed: false,
             kept_by: None,
         }
     }
