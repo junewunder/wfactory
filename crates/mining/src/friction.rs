@@ -6,6 +6,9 @@ use wf::report::one_line;
 
 use crate::calls::{Call, Calls, Session};
 use crate::detectors::DETECTORS;
+use crate::judged::{
+    Coverage, Findings, UnjudgedSession, of_the_list, session_in_words, unjudged_in_words,
+};
 
 pub const MAX_EXAMPLES: usize = 5;
 
@@ -48,26 +51,54 @@ pub struct Friction {
     pub sessions: usize,
     pub units: usize,
     pub calls: usize,
-    pub sessions_examined: usize,
+    #[serde(flatten)]
+    pub coverage: Coverage,
     pub examples: Vec<Example>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FrictionList {
-    pub sessions_examined: usize,
+    #[serde(flatten)]
+    pub coverage: Coverage,
     pub friction: Vec<Friction>,
+    pub unjudged: Vec<UnjudgedSession>,
 }
 
 pub fn friction(calls: &Calls) -> FrictionList {
-    let mut friction: Vec<Friction> = DETECTORS.iter().flat_map(|detect| detect(calls)).collect();
+    let findings: Vec<Findings<'_>> = DETECTORS
+        .iter()
+        .map(|detector| Findings::of(detector, calls))
+        .collect();
+    let examined = calls.sessions.len();
+    let mut friction: Vec<Friction> = findings
+        .iter()
+        .flat_map(|found| {
+            found
+                .by_shape
+                .iter()
+                .filter(|(_, behind)| behind.len() > 1)
+                .map(|(shape, behind)| {
+                    let coverage = found.coverage(behind, examined);
+                    Friction::new(
+                        found.kind,
+                        shape.clone(),
+                        behind,
+                        coverage,
+                        &calls.unit_titles,
+                    )
+                })
+        })
+        .collect();
     friction.sort_by(|a, b| {
         (b.sessions, b.units, b.calls)
             .cmp(&(a.sessions, a.units, a.calls))
             .then_with(|| (&a.title, a.kind).cmp(&(&b.title, b.kind)))
     });
+    let (coverage, unjudged) = of_the_list(calls, &findings);
     FrictionList {
-        sessions_examined: calls.sessions(),
+        coverage,
         friction,
+        unjudged,
     }
 }
 
@@ -103,7 +134,7 @@ impl Friction {
         kind: Kind,
         shape: String,
         behind: &[&Call],
-        sessions_examined: usize,
+        coverage: Coverage,
         unit_titles: &HashMap<i64, String>,
     ) -> Friction {
         let sessions: BTreeSet<Session> = behind.iter().map(|call| call.session).collect();
@@ -115,7 +146,7 @@ impl Friction {
             sessions: sessions.len(),
             units: units.len(),
             calls: behind.len(),
-            sessions_examined,
+            coverage,
             examples: one_per_session_first(behind)
                 .into_iter()
                 .map(|call| Example {
@@ -135,9 +166,10 @@ impl Friction {
         let mut lines = vec![
             format!("{} ({})", self.title, self.name),
             format!(
-                "sessions: {} of {} examined, units: {}, calls: {}",
-                self.sessions, self.sessions_examined, self.units, self.calls
+                "sessions: {} of {} judged, units: {}, calls: {}",
+                self.sessions, self.coverage.sessions_judged, self.units, self.calls
             ),
+            self.coverage.human(),
             String::from("examples:"),
         ];
         lines.extend(self.examples.iter().map(Example::human));
@@ -147,15 +179,14 @@ impl Friction {
 
 impl Example {
     fn human(&self) -> String {
-        let title = self.unit_title.as_deref().unwrap_or("no unit in the store");
-        let job = self
-            .job
-            .map(|job| format!(", job {job}"))
-            .unwrap_or_default();
         format!(
-            "  {title} (unit {}), attempt {}{job}, call {}\n    {}: {}",
-            self.unit,
-            self.attempt,
+            "  {}, call {}\n    {}: {}",
+            session_in_words(
+                self.unit_title.as_deref(),
+                self.unit,
+                self.attempt,
+                self.job
+            ),
             self.n,
             self.tool,
             one_line(&self.input)
@@ -169,20 +200,31 @@ impl FrictionList {
     }
 
     pub fn human(&self) -> String {
-        let examined = format!("sessions examined: {}", self.sessions_examined);
+        if self.coverage.sessions_examined == 0 {
+            return String::from("no sessions in this period");
+        }
+        let mut sections = vec![self.coverage.human(), self.table()];
+        sections.extend(unjudged_in_words(&self.unjudged));
+        sections.join("\n")
+    }
+
+    fn table(&self) -> String {
         if self.friction.is_empty() {
-            return format!("{examined}\nnothing recurs");
+            return String::from("nothing recurs in the sessions judged");
         }
         let mut rows = vec![["SESSIONS", "UNITS", "CALLS", "TITLE", "NAME"].map(String::from)];
         rows.extend(self.friction.iter().map(|friction| {
             [
-                friction.sessions.to_string(),
+                format!(
+                    "{} of {}",
+                    friction.sessions, friction.coverage.sessions_judged
+                ),
                 friction.units.to_string(),
                 friction.calls.to_string(),
                 one_line(&friction.title),
                 friction.name.clone(),
             ]
         }));
-        format!("{examined}\n{}", wf::table(&rows))
+        wf::table(&rows)
     }
 }

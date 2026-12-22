@@ -54,6 +54,8 @@ impl Step {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoggedCall {
+    pub event: i64,
+    pub at_micros: i64,
     pub session: SessionKey,
     pub step: Step,
     pub n: i64,
@@ -61,10 +63,34 @@ pub struct LoggedCall {
     pub input: String,
 }
 
+impl LoggedCall {
+    pub fn input_reached_limit(&self) -> bool {
+        let chars = self.input.chars().count();
+        let logged_before_commands_kept_more = self.session.job.is_none();
+        match self.tool.as_str() {
+            BASH_TOOL => {
+                chars == lane::BASH_COMMAND_CHARS
+                    || (logged_before_commands_kept_more && chars == lane::TOOL_INPUT_CHARS)
+            }
+            _ => chars == lane::TOOL_INPUT_CHARS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoggedEnd {
+    pub event: i64,
+    pub at_micros: i64,
+    pub session: SessionKey,
+    pub step: Step,
+    pub tool_calls: Option<usize>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Sources {
     pub providers: HashMap<SessionKey, String>,
     pub calls: Vec<LoggedCall>,
+    pub ends: Vec<LoggedEnd>,
     pub kinds: HashMap<i64, String>,
     pub workspaces: HashMap<SessionKey, PathBuf>,
     pub submit_commands: HashMap<SessionKey, String>,
@@ -460,6 +486,7 @@ pub fn load(
         ..logdb::Filter::default()
     };
     let mut calls: Vec<LoggedCall> = Vec::new();
+    let mut ends: Vec<LoggedEnd> = Vec::new();
     let mut workspaces: HashMap<SessionKey, PathBuf> = HashMap::new();
     let mut providers = HashMap::new();
     let mut submit_commands = HashMap::new();
@@ -470,6 +497,8 @@ pub fn load(
                 .into_iter()
                 .filter_map(|row| {
                     Some(LoggedCall {
+                        event: row.id,
+                        at_micros: row.at_micros,
                         session: session_of(&row.fields)?,
                         step,
                         n: integer(&row.fields, "n")?,
@@ -482,6 +511,17 @@ pub fn load(
             let Some(session) = session_of(&row.fields) else {
                 continue;
             };
+            let no_reviewer_ran = step == Step::Review && session.job.is_none();
+            if !no_reviewer_ran {
+                ends.push(LoggedEnd {
+                    event: row.id,
+                    at_micros: row.at_micros,
+                    session,
+                    step,
+                    tool_calls: integer(&row.fields, "tool_calls")
+                        .and_then(|calls| usize::try_from(calls).ok()),
+                });
+            }
             let provider = text(&row.fields, "provider");
             if !provider.is_empty() {
                 providers.insert(session, provider);
@@ -517,6 +557,7 @@ pub fn load(
     Ok(Sources {
         providers,
         calls,
+        ends,
         kinds,
         workspaces,
         submit_commands,
@@ -687,5 +728,31 @@ mod tests {
             (session.unit, session.attempt, session.job),
             (3, 1, Some(7))
         );
+    }
+
+    #[test]
+    fn an_input_is_cut_at_the_limit_of_its_tool_and_of_the_build_that_logged_it() {
+        let reached = |tool: &str, job, chars| {
+            super::LoggedCall {
+                event: 1,
+                at_micros: 0,
+                session: super::SessionKey {
+                    unit: 1,
+                    attempt: 1,
+                    job,
+                },
+                step: super::Step::Session,
+                n: 0,
+                tool: tool.to_owned(),
+                input: "é".repeat(chars),
+            }
+            .input_reached_limit()
+        };
+        assert!(reached("Bash", Some(7), lane::BASH_COMMAND_CHARS));
+        assert!(!reached("Bash", Some(7), lane::TOOL_INPUT_CHARS));
+        assert!(reached("Bash", None, lane::BASH_COMMAND_CHARS));
+        assert!(reached("Bash", None, lane::TOOL_INPUT_CHARS));
+        assert!(reached("Read", Some(7), lane::TOOL_INPUT_CHARS));
+        assert!(!reached("Read", Some(7), lane::TOOL_INPUT_CHARS - 1));
     }
 }

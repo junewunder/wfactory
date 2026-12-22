@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use mining::{Friction, FrictionList, Kind, MAX_EXAMPLES, StateLog, friction};
+use mining::{
+    Friction, FrictionList, Kind, MAX_EXAMPLES, NotJudged, Reason, StateLog, UnjudgedSession,
+    friction,
+};
 use serde_json::{Value, json};
 use tracing_subscriber::layer::SubscriberExt;
 
@@ -35,13 +38,7 @@ impl Fixture {
     }
 
     fn log(self, sessions: &[(i64, i64, Vec<ToolCall>)]) -> Fixture {
-        let (layer, guard) = logdb::open(
-            &wf::log_path(self.state.path()),
-            String::from("fixture"),
-            |error| panic!("{error}"),
-        )
-        .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        self.writes(|| {
             for (unit, job, calls) in sessions {
                 let transcript: Vec<String> = calls
                     .iter()
@@ -63,9 +60,7 @@ impl Fixture {
                     transcript: &lane::parse_stream_json(&transcript.join("\n")),
                 });
             }
-        });
-        drop(guard);
-        self
+        })
     }
 
     fn found(&self) -> FrictionList {
@@ -99,7 +94,7 @@ fn three_sessions_of_two_units_rank_above_one_session_calling_twenty_times() {
                 friction.sessions,
                 friction.units,
                 friction.calls,
-                friction.sessions_examined,
+                friction.coverage.sessions_examined,
             )
         })
         .collect();
@@ -196,7 +191,7 @@ fn every_kind_is_found_and_counted_as_report_tools_counts_it() {
     let report = wf::report::tools_report(&sources, None, usize::MAX);
     assert_eq!(report.kinds.len(), 1);
     let tools = &report.kinds[0];
-    assert_eq!(found.sessions_examined, tools.sessions);
+    assert_eq!(found.coverage.sessions_examined, tools.sessions);
     let reported: BTreeMap<(Kind, &str), (usize, usize)> = [
         (Kind::Command, &tools.commands),
         (Kind::InlineScript, &tools.inline_scripts),
@@ -235,10 +230,291 @@ fn a_name_is_the_kind_and_eight_hex_digits_of_the_title_alone() {
 }
 
 #[test]
-fn a_log_without_calls_says_nothing_recurs() {
+fn a_period_without_sessions_says_so() {
     let fixture = Fixture::with_units(&["one"]).log(&[]);
+    assert_eq!(fixture.found().human(), "no sessions in this period");
+
+    let fixture = fixture.log(&[(1, 10, vec![bash("git status"); 2])]);
+    let log = StateLog::open(fixture.state.path()).unwrap();
+    let later = friction(&log.calls(Some(i64::MAX), &[]).unwrap());
+    assert_eq!(later.human(), "no sessions in this period");
+}
+
+#[derive(Clone, Copy)]
+enum Spelled {
+    Unit,
+    Task,
+    TaskWithoutTheJobOfACall,
+}
+
+struct Partial {
+    unit: i64,
+    job: i64,
+    ran: Option<usize>,
+    logged: Vec<&'static str>,
+}
+
+impl Fixture {
+    fn writes(self, write: impl FnOnce()) -> Fixture {
+        let (layer, guard) = logdb::open(
+            &wf::log_path(self.state.path()),
+            String::from("fixture"),
+            |error| panic!("{error}"),
+        )
+        .unwrap();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), write);
+        drop(guard);
+        self
+    }
+
+    fn log_partial(self, spelled: Spelled, sessions: &[Partial]) -> Fixture {
+        self.writes(|| {
+            for session in sessions {
+                let (unit, task) = match spelled {
+                    Spelled::Unit => (Some(session.unit), None),
+                    Spelled::Task | Spelled::TaskWithoutTheJobOfACall => (None, Some(session.unit)),
+                };
+                let job_of_a_call = match spelled {
+                    Spelled::Unit | Spelled::Task => Some(session.job),
+                    Spelled::TaskWithoutTheJobOfACall => None,
+                };
+                tracing::info!(
+                    name: "session.ended",
+                    unit,
+                    task,
+                    attempt = 1,
+                    job = session.job,
+                    tool_calls = session.ran,
+                    "session.ended"
+                );
+                for (n, command) in session.logged.iter().enumerate() {
+                    tracing::debug!(
+                        name: "session.tool",
+                        unit,
+                        task,
+                        attempt = 1,
+                        job = job_of_a_call,
+                        n,
+                        tool = "Bash",
+                        input = *command,
+                        "session.tool"
+                    );
+                }
+            }
+        })
+    }
+}
+
+fn two_complete_and_two_incomplete() -> Vec<Partial> {
+    vec![
+        Partial {
+            unit: 1,
+            job: 10,
+            ran: Some(2),
+            logged: vec!["just check", "just check"],
+        },
+        Partial {
+            unit: 1,
+            job: 11,
+            ran: Some(1),
+            logged: vec!["git status"],
+        },
+        Partial {
+            unit: 2,
+            job: 12,
+            ran: Some(5),
+            logged: vec!["ls", "just check", "pwd"],
+        },
+        Partial {
+            unit: 2,
+            job: 13,
+            ran: None,
+            logged: vec!["ls"],
+        },
+    ]
+}
+
+#[test]
+fn a_detour_in_one_of_two_complete_sessions_reads_one_of_two_beside_incomplete_ones() {
+    let found = Fixture::with_units(&["one", "two"])
+        .log_partial(Spelled::Unit, &two_complete_and_two_incomplete())
+        .found();
+    let missing = [NotJudged {
+        reason: Reason::CallsMissing,
+        sessions: 2,
+    }];
+    let check = titled(&found, Kind::Command, "just check");
+    for coverage in [&check.coverage, &found.coverage] {
+        assert_eq!(
+            (coverage.sessions_examined, coverage.sessions_judged),
+            (4, 2)
+        );
+        assert_eq!(coverage.not_judged, missing);
+    }
+    assert_eq!((check.sessions, check.calls), (1, 2));
+    assert!(
+        check
+            .human()
+            .contains("sessions: 1 of 2 judged, units: 1, calls: 2"),
+        "{}",
+        check.human()
+    );
+    assert!(found.human().contains("\n1 of 2 "), "{}", found.human());
+}
+
+#[test]
+fn a_session_with_fewer_rows_than_calls_is_listed_as_missing_calls() {
+    let found = Fixture::with_units(&["one", "two"])
+        .log_partial(Spelled::Unit, &two_complete_and_two_incomplete())
+        .found();
+    let every_kind = vec![Kind::Command, Kind::InlineScript, Kind::Read, Kind::Request];
+    let unjudged = |job, calls_logged, calls_ran| UnjudgedSession {
+        unit_title: Some(String::from("two")),
+        unit: 2,
+        attempt: 1,
+        job: Some(job),
+        step: wf::report::Step::Session,
+        reason: Reason::CallsMissing,
+        calls_logged,
+        calls_ran,
+        not_judged_by: every_kind.clone(),
+    };
     assert_eq!(
-        fixture.found().human(),
-        "sessions examined: 0\nnothing recurs"
+        found.unjudged,
+        [unjudged(12, 3, Some(5)), unjudged(13, 1, None)]
+    );
+    assert!(
+        found
+            .human()
+            .contains("two (unit 2), attempt 1, job 12: calls missing; 3 of 5 calls logged"),
+        "{}",
+        found.human()
+    );
+}
+
+#[test]
+fn a_log_that_spells_a_unit_task_gives_the_same_counts() {
+    let found = |spelled| {
+        Fixture::with_units(&["one", "two"])
+            .log_partial(spelled, &two_complete_and_two_incomplete())
+            .found()
+    };
+    let current = found(Spelled::Unit);
+    assert_eq!(current.friction.len(), 1);
+    assert_eq!(found(Spelled::Task), current);
+    assert_eq!(found(Spelled::TaskWithoutTheJobOfACall), current);
+}
+
+#[test]
+fn a_session_older_than_the_first_row_of_an_event_is_not_judged_and_the_event_is_named() {
+    let found = Fixture::with_units(&["one"])
+        .log_partial(
+            Spelled::Unit,
+            &[Partial {
+                unit: 1,
+                job: 9,
+                ran: Some(2),
+                logged: vec![],
+            }],
+        )
+        .log(&[(1, 10, vec![bash("git status"); 2])])
+        .found();
+    let not_yet = Reason::EventNotYetWritten {
+        event: String::from("session.tool"),
+    };
+    let status = titled(&found, Kind::Command, "git status");
+    for coverage in [&status.coverage, &found.coverage] {
+        assert_eq!(
+            (coverage.sessions_examined, coverage.sessions_judged),
+            (2, 1)
+        );
+        assert_eq!(
+            coverage.not_judged,
+            [NotJudged {
+                reason: not_yet.clone(),
+                sessions: 1
+            }]
+        );
+    }
+    assert_eq!(found.unjudged[0].reason, not_yet);
+    let human = found.human();
+    assert!(
+        human.contains("session.tool not yet written when the session ran"),
+        "{human}"
+    );
+}
+
+#[test]
+fn a_cut_input_leaves_a_session_unjudged_only_where_nothing_matched() {
+    let long = format!(
+        "git status && echo {}",
+        "x".repeat(lane::BASH_COMMAND_CHARS)
+    );
+    let edit = (
+        String::from("Edit"),
+        json!({"file_path": "/w/a.rs", "new_string": "x".repeat(lane::TOOL_INPUT_CHARS)}),
+    );
+    let found = Fixture::with_units(&["one"])
+        .log(&[
+            (1, 10, vec![bash("git status"), bash("just check")]),
+            (1, 11, vec![bash(&long)]),
+            (1, 12, vec![bash("just check"), edit]),
+        ])
+        .found();
+    let cut = [NotJudged {
+        reason: Reason::InputCut,
+        sessions: 1,
+    }];
+    let status = titled(&found, Kind::Command, "git status");
+    assert_eq!((status.sessions, status.coverage.sessions_judged), (2, 3));
+    assert_eq!(status.coverage.not_judged, []);
+    let check = titled(&found, Kind::Command, "just check");
+    assert_eq!((check.sessions, check.coverage.sessions_judged), (2, 2));
+    assert_eq!(check.coverage.not_judged, cut);
+
+    assert_eq!(found.coverage.not_judged, cut);
+    assert_eq!(found.unjudged[0].job, Some(11));
+    assert_eq!(
+        found.unjudged[0].not_judged_by,
+        [Kind::InlineScript, Kind::Read]
+    );
+}
+
+#[test]
+fn a_thread_logs_its_calls_before_its_end_and_each_take_is_a_session_of_its_own() {
+    let found = Fixture::with_units(&["one"])
+        .writes(|| {
+            for (ran, logged) in [(2, 2), (3, 1)] {
+                for n in 0..logged {
+                    tracing::debug!(
+                        name: "session.tool",
+                        unit = 1,
+                        attempt = 1,
+                        thread = "t",
+                        n,
+                        tool = "Bash",
+                        input = "git status",
+                        "session.tool"
+                    );
+                }
+                tracing::info!(
+                    name: "session.ended",
+                    unit = 1,
+                    attempt = 1,
+                    thread = "t",
+                    tool_calls = ran,
+                    "session.ended"
+                );
+            }
+        })
+        .found();
+    let status = titled(&found, Kind::Command, "git status");
+    assert_eq!((status.sessions, status.calls), (1, 2));
+    assert_eq!(
+        (
+            status.coverage.sessions_examined,
+            status.coverage.sessions_judged
+        ),
+        (2, 1)
     );
 }
