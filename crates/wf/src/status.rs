@@ -417,6 +417,28 @@ pub struct GithubLine {
 }
 
 impl GithubLine {
+    fn of(refused: &lane::Refused) -> GithubLine {
+        GithubLine {
+            refused_at: refused.at,
+            until: refused.until,
+            refusals: refused.refusals,
+            why: refused.why.clone(),
+        }
+    }
+
+    fn outage(&self) -> String {
+        format!(
+            "GitHub could not be reached or answered with a server error at {} ({}): no lane or lander on this machine takes work until {}, and the attempts it ended do not count ({})\n",
+            clock_time(self.refused_at),
+            self.why,
+            clock_time(self.until),
+            match self.refusals {
+                1 => String::from("1 failure"),
+                n => format!("{n} failures in a row, each making the wait longer up to its limit"),
+            }
+        )
+    }
+
     fn line(&self) -> String {
         format!(
             "GitHub refused a gh call for its rate limit at {} ({}): lanes and probes on this machine make no gh call until {}, so a lane that takes GitHub issues is idle until then, not out of work ({} in a row)\n",
@@ -437,6 +459,8 @@ pub struct Status {
     pub on_another_build: Option<OnAnotherBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github: Option<GithubLine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_outage: Option<GithubLine>,
     pub needs_the_owner: NeedsTheOwner,
     pub disk: jobs::DiskSpace,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -474,12 +498,14 @@ impl Status {
         self.evidence.github_since = calls
             .unanswered_refusal(now)
             .map(|last| last.first_at.unwrap_or(last.at));
-        self.github = calls.backing_off(now).map(|refused| GithubLine {
-            refused_at: refused.at,
-            until: refused.until,
-            refusals: refused.refusals,
-            why: refused.why.clone(),
-        });
+        self.github = calls.backing_off(now).map(GithubLine::of);
+        let outage = file
+            .map(|file| lane::read_github(&lane::outage_file(file)))
+            .unwrap_or_default();
+        self.evidence.outage_since = outage
+            .unanswered_refusal(now)
+            .map(|last| last.first_at.unwrap_or(last.at));
+        self.github_outage = outage.backing_off(now).map(GithubLine::of);
         self.faults = faults::standing(self);
     }
 
@@ -681,6 +707,9 @@ impl Render for Status {
         });
         if let Some(github) = &self.github {
             text.push_str(&github.line());
+        }
+        if let Some(outage) = &self.github_outage {
+            text.push_str(&outage.outage());
         }
         text.push_str(
             if owner.stranded_run.is_none()
@@ -1277,6 +1306,7 @@ pub fn status(
         mcp_json: None,
         on_another_build,
         github: None,
+        github_outage: None,
         needs_the_owner,
         disk,
         disk_usage: None,

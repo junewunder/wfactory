@@ -223,6 +223,10 @@ pub fn land_queue(
                 }
             }
             record_pause(setup, None);
+            if let Some(wait) = crate::outage::wait(setup, now) {
+                setup.clock.sleep(wait);
+                continue;
+            }
             let tip = if Tracker::new(setup.store)
                 .broken_bases_waiting(&takes)?
                 .is_empty()
@@ -426,6 +430,9 @@ fn settle_after_stopping(
     ended: Landing,
     stopped: Result<(), String>,
 ) -> LanderSettled {
+    if let Err(Stop::Broken(error)) = &ended {
+        crate::outage::began_if_unanswered(setup, error);
+    }
     let now = setup.clock.now();
     let unserved = match &ended {
         Ok(Ok(_) | Err(Refusal::BranchBroken { .. }))

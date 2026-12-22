@@ -1,0 +1,241 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+use jiff::SignedDuration;
+use lane::{Clock, Cx, Gh, Issue, Issues, LaneKind, Mode, Outcome, Programs, Stop, Took};
+use machines::unit::State;
+use support::Harness;
+use support::fake_gh::FakeGh;
+use tracker::{Cause, LabelFilter, Tracker, Unit, Wait};
+
+const REPO: &str = "o/r";
+const KIND: &str = "issue";
+const BAD_GATEWAY: &str = "HTTP 502: Bad Gateway (https://api.github.com/graphql)";
+
+fn issue(number: u64) -> Issue {
+    Issue {
+        number,
+        title: format!("issue {number}"),
+        body: String::new(),
+        state: String::from("OPEN"),
+        url: format!("https://github.test/{REPO}/issues/{number}"),
+        labels: Vec::new(),
+        assignees: Vec::new(),
+    }
+}
+
+fn github(harness: &Harness, issues: u64) -> FakeGh {
+    let fake = FakeGh::new(harness);
+    let listed: Vec<Issue> = (1..=issues).map(issue).collect();
+    std::fs::write(
+        fake.state.join("issues"),
+        serde_json::to_string(&listed).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(fake.state.join("now"), harness.clock.now().to_string()).unwrap();
+    fake
+}
+
+fn gh_of(fake: &FakeGh) -> Gh {
+    let mut gh = fake.gh();
+    gh.backoff.first_wait = lane::FIRST_WAIT;
+    gh.backoff.longest_wait = lane::LONGEST_WAIT;
+    gh
+}
+
+fn gh_that_creates_no_pull_request(harness: &Harness, fake: &FakeGh) -> Gh {
+    let program = harness.dir.path().join("failing-gh");
+    os::write_program(
+        &program,
+        format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = 'pr create' ] && [ ! -e '{}' ]; then echo '{BAD_GATEWAY}' >&2; exit 1; fi\nexec '{}' \"$@\"\n",
+            fake.state.join("back").display(),
+            fake.program.display()
+        ),
+    )
+    .unwrap();
+    Gh {
+        program,
+        ..gh_of(fake)
+    }
+}
+
+fn listed_issues(gh: &Gh) -> LaneKind {
+    let gh = gh.clone();
+    LaneKind::new("issues", move |take| {
+        let queued = take.queued(&LabelFilter::default())?;
+        if let Took::Claimed(_) = queued {
+            return Ok(queued);
+        }
+        let issues = Issues::new(&gh, take.checkout(), REPO);
+        let listed = issues.list("")?;
+        let took =
+            issues.take_first(take, listed.iter().map(|issue| issues.outside(issue, KIND)))?;
+        Ok(match took {
+            Took::Nothing(Wait::Empty) => queued,
+            took => took,
+        })
+    })
+}
+
+fn works(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    cx.workspace()?;
+    Ok(Outcome::Finished {
+        note: String::from("worked"),
+    })
+}
+
+fn lane_works_once(harness: &Harness, gh: &Gh, holder: &str) -> Vec<lane::Settled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = holder.to_owned();
+    setup.settings.gh = gh.clone();
+    setup.kind = Some(listed_issues(gh));
+    lane::work(&mut setup, &Programs::new().with(KIND, works), Mode::Once).unwrap()
+}
+
+fn units(harness: &Harness) -> Vec<Unit> {
+    Tracker::new(&mut harness.store()).list(None).unwrap()
+}
+
+fn counted(harness: &Harness, unit: &Unit) -> u32 {
+    tracker::counted_attempts(harness.store().sql().unwrap(), unit.id, unit.attempt).unwrap()
+}
+
+#[test]
+fn eight_listed_issues_are_all_takeable_after_ten_minutes_in_which_no_pull_request_can_be_made() {
+    let harness = Harness::new();
+    let fake = github(&harness, 8);
+    let gh = gh_that_creates_no_pull_request(&harness, &fake);
+    let began = harness.clock.now();
+    let since = || harness.clock.now().duration_since(began);
+    let (_, log) = support::captured(|| {
+        for holder in ["lane-1", "lane-2"].iter().cycle() {
+            if since() >= SignedDuration::from_mins(10) {
+                break;
+            }
+            lane_works_once(&harness, &gh, holder);
+        }
+    });
+    let waits = log.named("github.unanswered");
+    let in_a_row: Vec<&str> = waits.iter().map(|wait| wait["in_a_row"].as_str()).collect();
+    assert_eq!(
+        in_a_row,
+        ["1", "2", "3", "4", "5"],
+        "the lanes share a wait of 1, 2, 4, 8 and then 8 minutes again: {waits:?}"
+    );
+    for unit in units(&harness) {
+        assert_eq!(unit.state, State::Queued, "{unit:?}");
+        assert_eq!(counted(&harness, &unit), 0, "{unit:?}");
+    }
+    std::fs::write(fake.state.join("back"), "").unwrap();
+    for _ in 0..8 {
+        lane_works_once(&harness, &gh, "lane-1");
+    }
+    let done = units(&harness);
+    assert_eq!(done.len(), 8);
+    assert!(
+        done.iter().all(|unit| unit.state == State::Done),
+        "{done:?}"
+    );
+    let known = lane::read_github(&lane::outage_file(gh.backoff.file.as_ref().unwrap()));
+    assert_eq!(known.state, machines::github::State::Answering);
+}
+
+#[test]
+fn an_attempt_that_cannot_make_its_pull_request_ends_as_network_and_does_not_count() {
+    let harness = Harness::new();
+    let fake = github(&harness, 1);
+    let gh = gh_that_creates_no_pull_request(&harness, &fake);
+    assert!(lane_works_once(&harness, &gh, "lane-1").is_empty());
+    let settled = lane_works_once(&harness, &gh, "lane-1");
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::Broken(error)) if error.to_string().contains(BAD_GATEWAY)),
+        "{settled:?}"
+    );
+    let unit = &units(&harness)[0];
+    let (_, transitions) = Tracker::new(&mut harness.store()).show(unit.id).unwrap();
+    let last = transitions.last().unwrap();
+    assert_eq!((last.to, &last.cause), (State::Queued, &Cause::Network));
+    assert_eq!((unit.attempt, counted(&harness, unit)), (2, 0));
+}
+
+fn a_server_that_is_down() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for asked in listener.incoming() {
+            let mut asked = asked.unwrap();
+            let _ = asked.read(&mut [0; 4096]);
+            let _ = asked.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    format!("http://{at}/o/r.git")
+}
+
+fn nothing_listens() -> String {
+    let at = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    format!("http://{at}/o/r.git")
+}
+
+#[test]
+fn a_push_of_the_claim_that_reaches_no_working_server_ends_as_network_and_does_not_count() {
+    for (url, says) in [
+        (a_server_that_is_down(), "503"),
+        (nothing_listens(), "connect to"),
+    ] {
+        let harness = Harness::new();
+        let fake = github(&harness, 1);
+        let gh = gh_of(&fake);
+        support::git(
+            &harness.root,
+            &["remote", "set-url", "--push", "origin", &url],
+        );
+        lane_works_once(&harness, &gh, "lane-1");
+        let settled = lane_works_once(&harness, &gh, "lane-1");
+        let Err(Stop::Broken(error)) = &settled[0].ended else {
+            panic!("{settled:?}");
+        };
+        assert!(error.to_string().contains(says), "{error}");
+        let unit = &units(&harness)[0];
+        let (_, transitions) = Tracker::new(&mut harness.store()).show(unit.id).unwrap();
+        assert_eq!(transitions.last().unwrap().cause, Cause::Network);
+        assert_eq!(unit.state, State::Queued);
+        assert_eq!(counted(&harness, unit), 0);
+    }
+}
+
+#[test]
+fn a_push_of_the_claim_a_hook_refuses_counts_says_the_hooks_words_and_begins_no_wait() {
+    let harness = Harness::new();
+    let fake = github(&harness, 1);
+    let gh = gh_of(&fake);
+    os::write_program(
+        harness.origin.join("hooks").join("pre-receive"),
+        "#!/bin/sh\necho 'branches named wf are closed: HTTP 502' >&2\nexit 1\n",
+    )
+    .unwrap();
+    lane_works_once(&harness, &gh, "lane-1");
+    let settled = lane_works_once(&harness, &gh, "lane-1");
+    let Err(Stop::Broken(error)) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert!(
+        error.to_string().contains("branches named wf are closed"),
+        "{error}"
+    );
+    let unit = &units(&harness)[0];
+    let (_, transitions) = Tracker::new(&mut harness.store()).show(unit.id).unwrap();
+    assert_eq!(transitions.last().unwrap().cause, Cause::Harness);
+    assert_eq!(counted(&harness, unit), 1);
+    assert!(!lane::outage_file(gh.backoff.file.as_ref().unwrap()).exists());
+}

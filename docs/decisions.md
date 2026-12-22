@@ -392,6 +392,10 @@ A conflict goes to a session only for the files the factory's resolvers did not 
 
 GitHub refused calls with most of the hourly budget left. Each refusal ended an attempt, and units went stuck, one with its pull request merged. A refusal says nothing about the work, so every gh call wf makes goes through one function that knows a refusal by its words and records it in a file the machine's factories share. No call is made until the wait ends: a minute, doubling to 8, or a spent hourly limit's reset. A take, a probe and a draft's closing skip theirs. A unit's program waits in place up to 15 minutes, and an attempt the limit still ended is not counted. The cost: a limit that never clears shows only in status.
 
+### An outage of GitHub stops claims, not calls
+
+GitHub can answer listings while it fails every push, so a lane that took the next unit at once spent the whole queue in seconds. A call that works therefore does not end the wait: only an attempt that began after it and got through does. The calls themselves go on, since work in flight may need only the part that still answers. A push the remote refuses in its own words still counts, because a hook or a branch rule does not pass by itself, and a hook may print any words, so only the reason git gives for the refusal is read.
+
 ### A provider that cannot serve pauses its lanes
 
 Chosen by the owner over requeueing the units: at seconds a session, a short outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from it costs an attempt, cheaper than pausing every lane. Codex without a network never fails, so five minutes of only its reconnect events count too. It tries about once a minute, so a two-minute gap means it got through. Only a session launched after the last failure's wait doubles the next, so lanes that fail together count once. An older one repeats the same wait.

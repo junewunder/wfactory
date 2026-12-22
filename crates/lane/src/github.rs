@@ -283,14 +283,14 @@ impl Backoff {
             .or_else(|| SHARED_FILE.get().and_then(|shared| shared.as_deref()))
     }
 
-    fn known(&self, own: &GithubCalls) -> GithubCalls {
+    pub(crate) fn known(&self, own: &GithubCalls) -> GithubCalls {
         match self.file() {
             Some(path) => read_github(path),
             None => own.clone(),
         }
     }
 
-    fn change<T>(
+    pub(crate) fn change<T>(
         &self,
         own: &mut GithubCalls,
         change: impl FnOnce(&mut GithubCalls) -> Result<T, Illegal>,

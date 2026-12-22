@@ -36,13 +36,13 @@ impl FakeGithub {
     }
 
     fn offline(dir: &Path) -> Self {
+        Self::saying(dir, "error connecting to api.github.com")
+    }
+
+    fn saying(dir: &Path, said: &str) -> Self {
         let github = Self::new(dir);
         let program = github.dir.join("gh");
-        os::write_program(
-            &program,
-            "#!/bin/sh\necho 'error connecting to api.github.com' >&2\nexit 1\n",
-        )
-        .unwrap();
+        os::write_program(&program, format!("#!/bin/sh\necho '{said}' >&2\nexit 1\n")).unwrap();
         github
     }
 
@@ -452,28 +452,36 @@ fn a_handled_network_error_does_not_classify_the_closures_own_words() {
 }
 
 #[test]
-fn a_network_failure_in_gather_still_explains_the_escalation_on_replay() {
-    let harness = Harness::new();
-    let github = FakeGithub::offline(harness.dir.path());
-    add(&harness, &github);
-    let claim = harness.claim_next("lane");
-    let mut store = harness.store();
-    let mut setup = harness.setup(&mut store, &harness.worker);
-    let error = gather_from_github(&mut Cx::new(&mut setup, &claim), &claim.unit).unwrap_err();
-    assert!(matches!(
-        error,
-        Stop::GatherFailed {
-            cause: tracker::Cause::Network,
-            ..
-        }
-    ));
-    let reason = error.to_string();
-    assert!(reason.starts_with("gathering pr failed: reading the pull request: "));
-    std::fs::remove_file(github.dir.join("gh")).unwrap();
-    let settled = lane::run(&mut setup, gather_from_github, &claim);
-    assert_eq!(settled.settle, lane::Settle::Escalate { reason });
-    let stuck = tracker::stuck_units(store.sql().unwrap()).unwrap();
-    assert_eq!(stuck[0].cause, tracker::Cause::Network);
+fn a_gather_github_leaves_unanswered_is_neither_journaled_as_a_failure_nor_counted() {
+    for said in [
+        "error connecting to api.github.com",
+        "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+    ] {
+        let harness = Harness::new();
+        let github = FakeGithub::saying(harness.dir.path(), said);
+        let id = add(&harness, &github);
+        let claim = harness.claim_next("lane");
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.max_attempts = 1;
+        let settled = lane::run(&mut setup, gather_from_github, &claim);
+        assert!(
+            matches!(&settled.ended, Err(Stop::Broken(error)) if error.unanswered().as_deref() == Some(said)),
+            "pass the failure through gather: {settled:?}"
+        );
+        assert_eq!(harness.unit(&claim).state, State::Queued);
+        let (_, transitions) = Tracker::new(&mut store).show(id).unwrap();
+        assert_eq!(transitions.last().unwrap().cause, tracker::Cause::Network);
+        assert_eq!(
+            tracker::counted_attempts(store.sql().unwrap(), id, 1).unwrap(),
+            0
+        );
+        assert!(
+            support::effects(&harness)
+                .iter()
+                .any(|(_, _, kind, finished)| kind == "gather" && !finished)
+        );
+    }
 }
 
 #[test]

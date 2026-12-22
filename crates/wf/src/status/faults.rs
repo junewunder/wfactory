@@ -28,6 +28,7 @@ pub struct Fault {
 pub(super) struct Evidence {
     pub(super) now: Timestamp,
     pub(super) github_since: Option<Timestamp>,
+    pub(super) outage_since: Option<Timestamp>,
     quiet_since: Option<Timestamp>,
     low_since: Option<Timestamp>,
     stranded_since: Option<Timestamp>,
@@ -95,6 +96,7 @@ impl Evidence {
         Ok(Self {
             now,
             github_since: None,
+            outage_since: None,
             quiet_since,
             low_since,
             stranded_since,
@@ -210,6 +212,7 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
             .filter_map(|wait| room(wait, evidence.now)),
     );
     faults.extend(github(evidence));
+    faults.extend(github_outage(evidence));
     faults.extend(evidence.low_since.map(low_disk));
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
@@ -227,6 +230,7 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
         || run.past_until(now)
         || now.duration_since(since) < IDLE_LIMIT
         || status.evidence.github_since.is_some()
+        || status.evidence.outage_since.is_some()
         || status.waits.paused.iter().any(|pause| {
             pause.until > now
                 || status
@@ -345,6 +349,15 @@ fn github(evidence: &Evidence) -> Option<Fault> {
         key: "github".into(),
         since,
         reason: "GitHub is refusing calls because of its rate limit.".into(),
+    })
+}
+
+fn github_outage(evidence: &Evidence) -> Option<Fault> {
+    let since = evidence.outage_since?;
+    (evidence.now.duration_since(since) >= GITHUB_LIMIT).then(|| Fault {
+        key: "github_outage".into(),
+        since,
+        reason: "GitHub keeps answering with server errors or cannot be reached.".into(),
     })
 }
 

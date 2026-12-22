@@ -673,6 +673,7 @@ pub fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Se
 pub struct Watched {
     pub(crate) started: BTreeMap<JobId, crate::Stopwatch>,
     passed_over: PassedOver,
+    pub(crate) outage: crate::GithubCalls,
     quiet: Option<Quiet>,
     grace: crate::keeper::GraceWatch,
 }
@@ -796,6 +797,10 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Mode::Forever { .. } => continue,
                 Mode::Once | Mode::UntilEmpty => return Ok(settled),
             }
+        }
+        if let Some(wait) = crate::outage::wait(setup, now) {
+            poll_after(setup, wait);
+            continue;
         }
         let too_long = match &run {
             Some(run) => too_long_kinds(setup, programs, run, now)?,
@@ -994,6 +999,17 @@ fn take_next(
                 why,
                 "lane.take_waits_out_github"
             );
+            return Ok((Err(Wait::Empty), None));
+        }
+        Err(TakeFailed::Unanswered { said, why }) => {
+            tracing::warn!(
+                name: "lane.take_failed",
+                holder = setup.settings.holder,
+                kind = kind.name(),
+                error = why,
+                "lane.take_failed"
+            );
+            crate::outage::began(setup, &said);
             return Ok((Err(Wait::Empty), None));
         }
         Err(TakeFailed::Tracker(error)) => {

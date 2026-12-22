@@ -33,6 +33,7 @@ mod lander_of;
 mod measure;
 mod observe;
 mod old_spelling;
+mod outage;
 mod owner;
 mod owner_check;
 mod preview;
@@ -147,6 +148,7 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
 pub use crate::observe::OBSERVE_STEP;
+pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
 pub use crate::preview::{Fate, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, preview};

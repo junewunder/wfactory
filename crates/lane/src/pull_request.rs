@@ -27,6 +27,7 @@ pub const UNDECIDED_MERGE_TRIES: u32 = 3;
 const MERGE_BASE_LOOKS: u32 = 3;
 const MERGE_BASE_PAUSE: SignedDuration = SignedDuration::from_secs(5);
 pub const STALE_HEAD_PAUSE: SignedDuration = SignedDuration::from_secs(10);
+pub const UNANSWERED_MERGE_PAUSE: SignedDuration = SignedDuration::from_secs(10);
 pub const AFTER_REVIEW_TRIES: u32 = 3;
 pub const AFTER_REVIEW_PAUSE: SignedDuration = SignedDuration::from_secs(10);
 pub const LOG_TAIL_CHARS: usize = 8 * 1024;
@@ -735,6 +736,7 @@ enum Gated {
 
 #[derive(Clone, Copy)]
 enum Gating {
+    Reviewed,
     Fix,
     PushedHead,
 }
@@ -742,6 +744,7 @@ enum Gating {
 impl Gating {
     fn fails(self, commit: &str, failed: &Findings) -> Gated {
         let subject = match self {
+            Gating::Reviewed => format!("The reviewed commit {commit}"),
             Gating::Fix => String::from("The fix"),
             Gating::PushedHead => format!("The head the harness pushed, {commit},"),
         };
@@ -753,6 +756,7 @@ impl Gating {
 
     fn no_verdict(self, commit: &str, check: &str, why: &str) -> Gated {
         let subject = match self {
+            Gating::Reviewed => format!("the reviewed commit {commit}"),
             Gating::Fix => String::from("the fix"),
             Gating::PushedHead => format!("the head the harness pushed, {commit}"),
         };
@@ -915,6 +919,13 @@ impl Cx<'_> {
                                 MergeEnded::Undecided { why } => {
                                     undecided += 1;
                                     if undecided == UNDECIDED_MERGE_TRIES {
+                                        if let Some(why) = crate::outage::unanswered_in(&why) {
+                                            return Err(Error::Unanswered {
+                                                asked: format!("gh pr merge {}", opened.number),
+                                                why,
+                                            }
+                                            .into());
+                                        }
                                         return Ok(Outcome::Cant {
                                             why: format!(
                                                 "GitHub refused to merge pull request {} {undecided} times while it had not decided whether the pull request can merge: {why}",
@@ -1147,6 +1158,20 @@ impl Cx<'_> {
         })
     }
 
+    pub fn check_reviewed(
+        &mut self,
+        workspace: &Workspace,
+        candidate: &Candidate,
+        checks: &[Check],
+    ) -> Result<Option<Outcome>, Stop> {
+        let ended = self.check_after_review(workspace, candidate, checks, Gating::Reviewed)?;
+        Ok(match ended {
+            Ok(_) => None,
+            Err(Gated::HandsBack(outcome)) => Some(outcome),
+            Err(Gated::Fails(why)) => Some(Outcome::HandedBack { why }),
+        })
+    }
+
     fn check_after_review(
         &mut self,
         workspace: &Workspace,
@@ -1185,6 +1210,13 @@ impl Cx<'_> {
                 "pull_request.after_review_failed"
             );
             if tries == AFTER_REVIEW_TRIES {
+                if let Some(why) = crate::outage::unanswered_in(&failed.output_tail) {
+                    return Err(Error::Unanswered {
+                        asked: format!("the check {}", failed.check),
+                        why,
+                    }
+                    .into());
+                }
                 return Ok(Err(Gated::HandsBack(Outcome::HandedBack {
                     why: format!(
                         "the check {}, which runs after the review, failed {tries} times on {commit}, which says nothing about the change ({}):\n{}",
@@ -1657,6 +1689,10 @@ impl Cx<'_> {
                 return Ok(MergeEnded::Conflicts);
             }
             let why = ran.stderr.trim().to_owned();
+            if crate::outage::unanswered_in(&why).is_some() {
+                cx.clock.sleep(UNANSWERED_MERGE_PAUSE);
+                return Ok(MergeEnded::Undecided { why });
+            }
             if !viewed.mergeable.eq_ignore_ascii_case("MERGEABLE")
                 || why.contains(BASE_BRANCH_WAS_MODIFIED)
             {

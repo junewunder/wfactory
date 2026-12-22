@@ -25,7 +25,7 @@ use std::process::{Command, ExitCode};
 use wf::{
     Ask, Candidate, Cause, Check, Checked, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef,
     MergeMethod, Merges, Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said,
-    SignedDuration, Stop, ToolError, Unit, UnitId, Verdict, WordsFrom, Workspace,
+    SignedDuration, Stop, Unit, UnitId, Verdict, WordsFrom, Workspace,
 };
 
 use crate::arm::{Arm, Session, Task};
@@ -213,7 +213,7 @@ fn read_parent(gh: &Gh, root: &Path, parent: &LinkedIssue) -> Result<ParentAnswe
         &["issue", "view", &parent.url, "--json", PARENT_FIELDS],
     ) {
         Ok(answer) => Ok(ParentAnswer::Answered(answer)),
-        Err(refused @ ToolError::RateLimited { .. }) => Err(refused.to_string()),
+        Err(refused) if refused.says_nothing_about_the_work() => Err(refused.to_string()),
         Err(error) => Ok(ParentAnswer::Unread {
             why: error.to_string(),
         }),
@@ -492,15 +492,9 @@ fn maintain_with(
         NO_NEW_FAILURES
     };
     let status = post_status(&at.repo, description);
-    match cx.check(&workspace, &candidate, &[Check::Run(status)])? {
-        Verdict::Pass(_) => cx.land_by_pull_request(&workspace, checked, &pr),
-        Verdict::Fail(failure) => Ok(Outcome::HandedBack {
-            why: format!(
-                "Could not publish the gate result: {}\n{}",
-                failure.why, failure.output_tail
-            ),
-        }),
-        Verdict::NoVerdict { why, .. } => Ok(Outcome::HandedBack { why }),
+    match cx.check_reviewed(&workspace, &candidate, &[Check::Run(status)])? {
+        None => cx.land_by_pull_request(&workspace, checked, &pr),
+        Some(ended) => Ok(ended),
     }
 }
 

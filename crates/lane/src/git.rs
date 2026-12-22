@@ -50,6 +50,24 @@ impl ToolError {
         matches!(self, ToolError::Failed { stderr, .. } if held_by_another_git(stderr))
     }
 
+    pub fn unanswered(&self) -> Option<String> {
+        match self {
+            ToolError::Failed {
+                program,
+                args,
+                stderr,
+                ..
+            } if program != "git" || crate::outage::asks_a_remote(args) => {
+                crate::outage::unanswered_in(stderr)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn says_nothing_about_the_work(&self) -> bool {
+        matches!(self, ToolError::RateLimited { .. }) || self.unanswered().is_some()
+    }
+
     pub(crate) fn hiding(mut self, name: &str, shown: &str) -> ToolError {
         match &mut self {
             ToolError::Spawn { args, .. }

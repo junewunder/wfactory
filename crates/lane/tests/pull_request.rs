@@ -1631,6 +1631,31 @@ fn a_merge_github_refuses_leaves_the_unit_stuck_with_githubs_reason() {
 }
 
 #[test]
+fn a_merge_that_met_a_server_error_is_asked_again_and_lands_with_no_new_session() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    let refusal = gh.state.join("refuse_merge");
+    std::fs::write(&refusal, "HTTP 502: Bad Gateway").unwrap();
+    let calls = gh.state.join("calls");
+    harness.clock.on_sleep(move |_| {
+        if std::fs::read_to_string(&calls)
+            .unwrap()
+            .contains("pr merge")
+        {
+            let _ = std::fs::remove_file(&refusal);
+        }
+    });
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert!(gh.called("pr merge") >= 2, "{:?}", gh.calls());
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+}
+
+#[test]
 fn a_merge_github_refuses_because_the_base_moved_into_a_conflict_lands_after_one_sync() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
@@ -3313,12 +3338,16 @@ fn a_status_posted_after_the_review_never_says_a_refused_fix_passed() {
 const POST_FAULT: &str = "could not reach the status host";
 
 fn posting_fails_the_first(harness: &Harness, failures: u32) -> Arc<AtomicU32> {
+    posting_says(harness, failures, POST_FAULT)
+}
+
+fn posting_says(harness: &Harness, failures: u32, said: &'static str) -> Arc<AtomicU32> {
     let posts = Arc::new(AtomicU32::new(0));
     let counted = posts.clone();
     harness.check_does(POSTS_STATUS, move |spec| {
         let before = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if before < failures {
-            std::fs::write(&spec.output, POST_FAULT).unwrap();
+            std::fs::write(&spec.output, said).unwrap();
             vec![support::exited(1)]
         } else {
             vec![support::exited(0)]
@@ -3388,6 +3417,37 @@ fn a_status_that_keeps_failing_to_post_hands_the_unit_back_with_its_output_and_k
         support::git(&harness.root, &["branch", "--contains", fix]),
         "",
         "the reviewed fix {fix} stays in the unit's work for the next attempt"
+    );
+}
+
+#[test]
+fn a_status_github_leaves_unanswered_every_time_ends_the_attempt_without_counting_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let posts = posting_says(&harness, u32::MAX, "gh: Bad Gateway (HTTP 502)");
+    let lane = Lane {
+        owner_program: posts_after_the_review,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+    lane.ask_github();
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::Broken(error)) if error.unanswered().is_some()),
+        "{settled:?}"
+    );
+    assert_eq!(
+        posts.load(std::sync::atomic::Ordering::SeqCst),
+        lane::AFTER_REVIEW_TRIES
+    );
+    let found = unit(&harness, id);
+    assert_eq!(found.state, State::Queued);
+    assert_eq!(
+        tracker::counted_attempts(harness.store().sql().unwrap(), id, found.attempt).unwrap(),
+        0
     );
 }
 
