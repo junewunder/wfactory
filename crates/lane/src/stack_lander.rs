@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use jobs::DiskSpace;
+use os::Disk;
 use serde::{Deserialize, Serialize};
 
 use crate::git::{AUTHOR, Git};
+use crate::ignored_files::IgnoredFiles;
 use crate::pull_request::{
     LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
     push_refused_for_a_moved_branch, said_of_open, tail, unmerged,
@@ -14,8 +17,9 @@ use crate::{Error, Gh, Merges, Repo};
 pub const STACK_LANDER_STATUS: &str = "wf/stack-lander";
 pub const STACK_LANDER_DIR: &str = "stack-lander";
 pub const DEFAULT_MOST_STACKED: usize = 16;
+pub const DEFAULT_MOST_IGNORED_BYTES: u64 = 40 << 30;
 const FAILURES_BELIEVED_ALONE: usize = 2;
-const TREE: &str = "tree";
+pub const STACK_LANDER_TREE: &str = "tree";
 const LISTED_AT_MOST: &str = "200";
 const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable,statusCheckRollup,reviews";
 
@@ -119,6 +123,8 @@ enum Base {
     NoVerdict { why: String },
 }
 
+type ReadDisk = Box<dyn Fn(&Path) -> Result<Disk, String>>;
+
 pub struct StackLander {
     gh: Gh,
     repo: Repo,
@@ -126,6 +132,9 @@ pub struct StackLander {
     state_dir: PathBuf,
     gate_status: String,
     most: usize,
+    most_ignored_bytes: u64,
+    read_disk: ReadDisk,
+    unmeasured_since_a_gate: bool,
     home: Option<PathBuf>,
     passed: BTreeSet<String>,
     failed: BTreeMap<String, Failures>,
@@ -142,6 +151,9 @@ impl StackLander {
             state_dir: state_dir.to_path_buf(),
             gate_status: gate_status.to_owned(),
             most: DEFAULT_MOST_STACKED,
+            most_ignored_bytes: DEFAULT_MOST_IGNORED_BYTES,
+            read_disk: Box::new(Disk::read),
+            unmeasured_since_a_gate: true,
             home: None,
             passed: BTreeSet::new(),
             failed: BTreeMap::new(),
@@ -152,6 +164,19 @@ impl StackLander {
 
     pub fn most(mut self, most: usize) -> StackLander {
         self.most = most;
+        self
+    }
+
+    pub fn most_ignored_bytes(mut self, bytes: u64) -> StackLander {
+        self.most_ignored_bytes = bytes;
+        self
+    }
+
+    pub fn reads_disk_with(
+        mut self,
+        read: impl Fn(&Path) -> Result<Disk, String> + 'static,
+    ) -> StackLander {
+        self.read_disk = Box::new(read);
         self
     }
 
@@ -182,7 +207,7 @@ impl StackLander {
             }
             if let Gated::Stopped { why } = gated {
                 round.no_verdict = Some(why);
-                break;
+                return Ok(round);
             }
             if stack.on.len() > 1 {
                 let second = stack.on.split_off(stack.on.len() / 2);
@@ -211,7 +236,7 @@ impl StackLander {
                 }
                 if let Gated::Stopped { why } = gated {
                     round.no_verdict = Some(why);
-                    break;
+                    return Ok(round);
                 }
             }
             for one in &stack.on {
@@ -248,6 +273,7 @@ impl StackLander {
                 }
             }
         }
+        self.keep_the_tree_within_its_bound();
         Ok(round)
     }
 
@@ -344,7 +370,9 @@ impl StackLander {
     }
 
     fn tree(&self) -> PathBuf {
-        self.state_dir.join(STACK_LANDER_DIR).join(TREE)
+        self.state_dir
+            .join(STACK_LANDER_DIR)
+            .join(STACK_LANDER_TREE)
     }
 
     fn is_a_work_tree(&self, tree: &Path) -> Result<bool, Error> {
@@ -373,6 +401,32 @@ impl StackLander {
         }
         self.git.restore(&tree, &base)?;
         Ok((tree, base))
+    }
+
+    fn keep_the_tree_within_its_bound(&mut self) {
+        if let Err(why) = self.remove_ignored_files_past_the_bound() {
+            tracing::warn!(name: "stack_lander.ignored_files_not_removed", why = %why, "stack_lander.ignored_files_not_removed");
+        }
+    }
+
+    fn remove_ignored_files_past_the_bound(&mut self) -> Result<(), Error> {
+        let low_on_disk =
+            (self.read_disk)(&self.state_dir).is_ok_and(|disk| DiskSpace::from(disk).needs_owner());
+        let unmeasured = std::mem::take(&mut self.unmeasured_since_a_gate);
+        let tree = self.tree();
+        if !(low_on_disk || unmeasured) || !self.is_a_work_tree(&tree)? {
+            return Ok(());
+        }
+        let ignored = IgnoredFiles::of(&self.git, &tree)?;
+        if ignored.is_empty() || !(low_on_disk || ignored.bytes() > self.most_ignored_bytes) {
+            return Ok(());
+        }
+        let removed = ignored.remove();
+        tracing::info!(name: "stack_lander.removed_ignored_files", bytes_freed = removed.bytes_freed, low_on_disk, most_ignored_bytes = self.most_ignored_bytes, "stack_lander.removed_ignored_files");
+        if let Some(why) = removed.failed {
+            tracing::warn!(name: "stack_lander.ignored_files_not_removed", why, "stack_lander.ignored_files_not_removed");
+        }
+        Ok(())
     }
 
     fn remove_the_lock_a_killed_git_left(&self, tree: &Path) -> Result<(), Error> {
@@ -497,11 +551,13 @@ impl StackLander {
         stack: &Stack,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Gated, E> {
+        self.keep_the_tree_within_its_bound();
         let pull_requests = numbers(&stack.on);
         let span = tracing::info_span!("stack_lander.gate", pull_requests = ?pull_requests, commit = stack.commit, base = stack.base);
         let _entered = span.enter();
         tracing::info!(name: "stack_lander.gating", pull_requests = ?pull_requests, commit = stack.commit, "stack_lander.gating");
         let tree = self.tree();
+        self.unmeasured_since_a_gate = true;
         let gated = gate(&ToGate {
             tree: &tree,
             commit: &stack.commit,

@@ -4,6 +4,7 @@ mod support;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lane::{Gated, Repo, STACK_LANDER_STATUS, StackLander, StackRound, ToGate, WordsFrom};
@@ -582,6 +583,149 @@ fn one_the_gate_gives_no_verdict_on_is_set_apart_and_the_rest_land() {
         let round = lander.round(&mut { gate }).unwrap();
         assert_eq!(round.landed[0].pull_requests, [9], "{round:?}");
         assert_eq!(stacks.gates(), gates + 1);
+    }
+}
+
+const BUILT: u64 = 1 << 20;
+const REMOVED: &str = "stack_lander.removed_ignored_files";
+
+impl Stacks {
+    fn ignores_its_builds(&self) {
+        support::push_elsewhere(&self.harness.origin, ".gitignore", "target/\n");
+    }
+
+    fn target(&self) -> PathBuf {
+        let lander = self.harness.state_dir.join(lane::STACK_LANDER_DIR);
+        lander.join(lane::STACK_LANDER_TREE).join("target")
+    }
+
+    fn gate_that_builds(&self, asked: &ToGate<'_>) -> Gated {
+        let target = asked.tree.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let built = target.join(format!("build-{}", self.gates()));
+        std::fs::write(&built, vec![7; usize::try_from(BUILT).unwrap()]).unwrap();
+        std::fs::File::open(&built).unwrap().sync_all().unwrap();
+        self.gate(asked)
+    }
+}
+
+fn roomy(_: &Path) -> Result<os::Disk, String> {
+    Ok(os::Disk {
+        free: 500 << 30,
+        total: 1000 << 30,
+    })
+}
+
+fn bytes_in(dir: &Path) -> u64 {
+    os::DiskWalk::default().measure(dir).bytes
+}
+
+#[test]
+fn ten_gates_that_each_write_a_new_large_file_leave_the_tree_under_its_bound() {
+    let stacks = Stacks::new();
+    stacks.ignores_its_builds();
+    let bound = 3 * BUILT + BUILT / 2;
+    let mut lander = stacks
+        .lander()
+        .most_ignored_bytes(bound)
+        .reads_disk_with(roomy);
+    let ((), capture) = support::captured(|| {
+        for number in 1..=10 {
+            stacks.finishes(&format!("part-{number}.txt"));
+            lander
+                .round(&mut |asked: &ToGate<'_>| {
+                    assert!(bytes_in(&stacks.target()) <= bound);
+                    Ok::<_, lane::Error>(stacks.gate_that_builds(asked))
+                })
+                .unwrap();
+            stacks.assert_merged(number);
+            let left = bytes_in(&stacks.target());
+            assert!(left <= bound, "{left} bytes after gate {number}");
+        }
+    });
+    assert_eq!(stacks.gates(), 10);
+    let removals = capture.named(REMOVED);
+    assert_eq!(removals.len(), 2, "a build is kept while it fits");
+    for removal in removals {
+        let freed: u64 = removal["bytes_freed"].parse().unwrap();
+        assert!(freed >= 4 * BUILT, "{freed}");
+    }
+}
+
+#[test]
+fn a_new_lander_removes_what_an_earlier_one_left_past_the_bound() {
+    let stacks = Stacks::new();
+    stacks.ignores_its_builds();
+    stacks.finishes("one.txt");
+    let build = |asked: &ToGate<'_>| Ok::<_, lane::Error>(stacks.gate_that_builds(asked));
+    let lander = || stacks.lander().reads_disk_with(roomy);
+    lander().round(&mut { build }).unwrap();
+    assert!(stacks.target().exists());
+    let round = lander()
+        .most_ignored_bytes(BUILT / 2)
+        .round(&mut { build })
+        .unwrap();
+    assert!(round.did_nothing(), "{round:?}");
+    assert!(!stacks.target().exists());
+}
+
+#[test]
+fn a_disk_that_fills_during_a_gate_loses_the_builds_only_once_the_gate_ended() {
+    let stacks = Stacks::new();
+    stacks.ignores_its_builds();
+    stacks.finishes("one.txt");
+    let (full, gating) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let mut lander = stacks.lander().reads_disk_with({
+        let (full, gating) = (full.clone(), gating.clone());
+        move |dir| {
+            assert!(!gating.get(), "the lander looks at its tree during a gate");
+            if full.get() {
+                Ok(os::Disk {
+                    free: 1 << 30,
+                    ..roomy(dir)?
+                })
+            } else {
+                roomy(dir)
+            }
+        }
+    });
+    let ((), capture) = support::captured(|| {
+        lander
+            .round(&mut |asked: &ToGate<'_>| {
+                gating.set(true);
+                let gated = stacks.gate_that_builds(asked);
+                full.set(true);
+                assert!(bytes_in(&stacks.target()) >= BUILT);
+                gating.set(false);
+                Ok::<_, lane::Error>(gated)
+            })
+            .unwrap();
+    });
+    stacks.assert_merged(1);
+    assert!(!stacks.target().exists());
+    assert_eq!(capture.named(REMOVED).len(), 1);
+}
+
+#[test]
+fn a_round_whose_gate_was_lost_or_stopped_removes_nothing() {
+    for lost in [true, false] {
+        let stacks = Stacks::new();
+        stacks.ignores_its_builds();
+        stacks.finishes("one.txt");
+        let mut lander = stacks.lander().most_ignored_bytes(0).reads_disk_with(roomy);
+        let round = lander.round(&mut |asked: &ToGate<'_>| {
+            stacks.gate_that_builds(asked);
+            if lost {
+                return Err(lane::Error::StackLanderTaken {
+                    branch: String::from("main"),
+                });
+            }
+            Ok(Gated::Stopped {
+                why: String::from("told to stop"),
+            })
+        });
+        assert_eq!(round.is_err(), lost);
+        assert!(bytes_in(&stacks.target()) >= BUILT);
     }
 }
 

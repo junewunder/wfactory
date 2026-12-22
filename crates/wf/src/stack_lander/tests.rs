@@ -9,7 +9,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Jobs, Policy, Request};
 use lane::{
-    Gated, LEFT_BY_AN_EARLIER_LANDER, RunCheck, STACK_GATE_TAG, StackLander, ToGate, stack_gate_tag,
+    Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, RunCheck, STACK_GATE_TAG,
+    StackLander, ToGate, stack_gate_tag,
 };
 use machines::job::State;
 use os::{AnotherLooksFirst, End, How, Memory, Observed, Scripted};
@@ -104,6 +105,7 @@ impl Fixture {
             clock,
             ended_by: &self.ended_by,
             ended: None,
+            round_failed: false,
             kept_by: self.kept_by.clone(),
         }
     }
@@ -118,10 +120,10 @@ impl Fixture {
             .unwrap()
     }
 
-    fn lands(&self, gh_says: &str, once: bool) -> anyhow::Result<ExitCode> {
+    fn lander(&self, gh_says: &str) -> StackLander {
         let gh = self.path("gh");
         os::write_program(&gh, format!("#!/bin/sh\necho '{gh_says}'\n")).unwrap();
-        let mut lander = StackLander::new(
+        StackLander::new(
             lane::Gh {
                 program: gh,
                 ..lane::Gh::default()
@@ -129,9 +131,12 @@ impl Fixture {
             lane::Repo::new(self.dir.path()),
             self.dir.path(),
             "gate",
-        );
+        )
+    }
+
+    fn lands(&self, gh_says: &str, once: bool) -> anyhow::Result<ExitCode> {
         land(
-            &mut lander,
+            &mut self.lander(gh_says),
             &mut self.jobs(&mut self.store(), &now),
             &StackLanderArgs {
                 once,
@@ -294,6 +299,28 @@ fn a_new_lander_stops_the_gate_a_killed_one_left_running() {
 
 fn stops_the_gate_left_under(fixture: &Fixture, tag: &str) {
     let mut store = fixture.store();
+    let left = gate_left_under(fixture, &mut store, tag);
+    fixture
+        .jobs(&mut store, &now)
+        .stop_every_gate(LEFT_BY_AN_EARLIER_LANDER)
+        .unwrap();
+    assert_stopped(fixture, &mut store, left, LEFT_BY_AN_EARLIER_LANDER);
+}
+
+#[test]
+fn a_gate_that_outlived_its_failed_round_is_stopped_before_the_next_round_touches_the_tree() {
+    let fixture = Fixture::new();
+    fixture.os.on_start(|_| vec![running()]);
+    std::fs::create_dir_all(fixture.path("jobs")).unwrap();
+    let (mut store, mut other_store) = (fixture.store(), fixture.store());
+    let mut jobs = fixture.jobs(&mut store, &now);
+    assert!(jobs.round(&mut fixture.lander("not json")).is_err());
+    let left = gate_left_under(&fixture, &mut other_store, STACK_GATE_TAG);
+    assert!(jobs.round(&mut fixture.lander("[]")).unwrap().did_nothing());
+    assert_stopped(&fixture, &mut other_store, left, LEFT_BY_A_FAILED_ROUND);
+}
+
+fn gate_left_under(fixture: &Fixture, store: &mut Store, tag: &str) -> jobs::JobId {
     let request = Request {
         sandbox: None,
         command: fixture.check.command.clone(),
@@ -307,21 +334,16 @@ fn stops_the_gate_left_under(fixture: &Fixture, tag: &str) {
         time_limit: None,
         tag: Some(format!("{tag}{COMMIT}:0")),
     };
-    let left = Jobs::new(&mut store, &fixture.os)
+    Jobs::new(store, &fixture.os)
         .launch(&request, "stack-lander", now())
-        .unwrap();
-    fixture
-        .jobs(&mut store, &now)
-        .stop_what_an_earlier_lander_left()
-        .unwrap();
-    let (job, moves) = Jobs::new(&mut store, &fixture.os).show(left.id).unwrap();
+        .unwrap()
+        .id
+}
+
+fn assert_stopped(fixture: &Fixture, store: &mut Store, gate: jobs::JobId, why: &str) {
+    let (job, moves) = Jobs::new(store, &fixture.os).show(gate).unwrap();
     assert_eq!(job.state, State::Stopped);
-    assert!(
-        moves
-            .iter()
-            .any(|moved| moved.note == LEFT_BY_AN_EARLIER_LANDER),
-        "{moves:?}"
-    );
+    assert!(moves.iter().any(|moved| moved.note == why), "{moves:?}");
 }
 
 #[test]

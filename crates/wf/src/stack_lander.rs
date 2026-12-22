@@ -7,8 +7,8 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, Jobs, Policy, Request};
 use lane::{
-    Gated, Judged, LEFT_BY_AN_EARLIER_LANDER, NameGuard, RunCheck, STACK_GATE_TAG, StackLander,
-    StackRound, ToGate,
+    Gated, Judged, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NameGuard, RunCheck,
+    STACK_GATE_TAG, StackLander, StackRound, ToGate,
 };
 use machines::Machine;
 use os::Os;
@@ -78,6 +78,7 @@ pub struct GateJobs<'a> {
     pub clock: &'a dyn Fn() -> Timestamp,
     pub ended_by: &'a Receiver<i32>,
     pub ended: Option<i32>,
+    pub round_failed: bool,
     pub kept_by: Option<KeptBy>,
 }
 
@@ -115,9 +116,9 @@ impl GateJobs<'_> {
         Ok(())
     }
 
-    pub fn stop_what_an_earlier_lander_left(&mut self) -> anyhow::Result<()> {
+    pub fn stop_every_gate(&mut self, why: &str) -> anyhow::Result<()> {
         for job in self.jobs().tagged_from(STACK_GATE_TAG)? {
-            self.stopped(&job, LEFT_BY_AN_EARLIER_LANDER)?;
+            self.stopped(&job, why)?;
         }
         Ok(())
     }
@@ -189,6 +190,16 @@ impl GateJobs<'_> {
         self.judged(&job)
     }
 
+    pub fn round(&mut self, lander: &mut StackLander) -> anyhow::Result<StackRound> {
+        if self.round_failed {
+            self.stop_every_gate(LEFT_BY_A_FAILED_ROUND)?;
+        }
+        self.round_failed = true;
+        let round = lander.round(&mut |asked: &ToGate<'_>| self.gate(asked))?;
+        self.round_failed = false;
+        Ok(round)
+    }
+
     fn judged(&self, job: &Job) -> anyhow::Result<Gated> {
         let Some(ending) = &job.ending else {
             return Ok(Gated::NoVerdict {
@@ -220,10 +231,10 @@ pub fn land(
     args: &StackLanderArgs,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
-    gate.stop_what_an_earlier_lander_left()?;
+    gate.stop_every_gate(LEFT_BY_AN_EARLIER_LANDER)?;
     let mut said = StackRound::default();
     loop {
-        let round = lander.round(&mut |asked: &ToGate<'_>| gate.gate(asked));
+        let round = gate.round(lander);
         let again = match round {
             Ok(round) => {
                 if !round.did_nothing() && round != said {
