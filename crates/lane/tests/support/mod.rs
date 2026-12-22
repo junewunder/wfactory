@@ -217,6 +217,14 @@ pub fn claimed_at(harness: &Harness, unit: tracker::UnitId) -> Vec<Timestamp> {
     times_of(harness, unit, "claim")
 }
 
+pub const NO_UPKEEP_WHILE_A_TEST_READS: &str = "[receive]
+\tautogc = false
+[gc]
+\tauto = 0
+[maintenance]
+\tauto = false
+";
+
 pub struct Harness {
     pub dir: tempfile::TempDir,
     pub origin: PathBuf,
@@ -241,6 +249,9 @@ impl Harness {
         let state_dir = dir.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
         git(dir.path(), &["init", "-q", "--bare", "origin.git"]);
+        let config = origin.join("config");
+        let settings = std::fs::read_to_string(&config).unwrap() + NO_UPKEEP_WHILE_A_TEST_READS;
+        std::fs::write(&config, settings).unwrap();
         git(dir.path(), &["init", "-q", "seed"]);
         std::fs::write(seed.join(GREETING), "hello").unwrap();
         git(&seed, &["add", "-A"]);
