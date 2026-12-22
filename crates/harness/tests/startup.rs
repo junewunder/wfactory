@@ -138,6 +138,30 @@ fn a_red_base_setting_that_is_neither_strict_nor_compare_is_refused_at_startup()
 }
 
 #[test]
+fn the_red_base_mode_the_factory_starts_with_is_the_one_its_lanes_are_given() {
+    let checkout = Checkout::new();
+    let seen = checkout.at().join("given-to-lanes");
+    let tells = format!(
+        "#!/bin/sh\necho \"$WFACTORY_RED_BASE\" > '{}'\n",
+        seen.display()
+    );
+    os::write_program(checkout.at().join("bin/gh"), tells).unwrap();
+    for (env, given) in [
+        (&[][..], "strict\n"),
+        (&[("WFACTORY_RED_BASE", "strict")], "strict\n"),
+        (&[("WFACTORY_RED_BASE", "compare")], "compare\n"),
+    ] {
+        let up = checkout.previews_up(env);
+        assert!(up.status.success(), "{up:?}");
+        assert_eq!(
+            std::fs::read_to_string(&seen).unwrap(),
+            given,
+            "gh is asked for the sign-in with the lanes' own environment"
+        );
+    }
+}
+
+#[test]
 fn reviews_are_on_or_off_and_need_a_model() {
     let checkout = Checkout::new();
     checkout.installs("codex");

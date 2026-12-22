@@ -11,9 +11,9 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use wf::{
-    Ask, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges, Outcome,
-    PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop, Unit,
-    Verdict, WordsFrom,
+    Ask, Cause, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges,
+    Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop,
+    Unit, Verdict, WordsFrom, Workspace,
 };
 
 use crate::intake::{Assignment, RAW_FIELDS};
@@ -108,7 +108,7 @@ fn github() -> Gh {
     }
 }
 
-fn assignment(gh: &Gh, root: &Path, at: &IssueRef) -> Result<String, String> {
+fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result<String, String> {
     gh.run(
         root,
         &[
@@ -123,9 +123,12 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef) -> Result<String, String> {
     )
     .map_err(|error| error.to_string())
     .and_then(|answer| {
-        Assignment::from_raw(&answer, |ids| {
-            gh.trusted(root, ids).map_err(|error| error.to_string())
-        })?
+        Assignment {
+            red_base: red_base.clone(),
+            ..Assignment::from_raw(&answer, |ids| {
+                gh.trusted(root, ids).map_err(|error| error.to_string())
+            })?
+        }
         .to_json()
     })
     .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
@@ -294,6 +297,16 @@ fn started_before(attempt: u32) -> String {
     )
 }
 
+fn began_with(workspace: &Workspace, issue: &Gathered) -> Result<RedBase, Stop> {
+    Assignment::read(&workspace.path.join(issue.relative_path()))
+        .map(|gathered| gathered.red_base)
+        .map_err(|why| Stop::GatherFailed {
+            name: ASSIGNMENT.into(),
+            why,
+            cause: Cause::Unclassified,
+        })
+}
+
 fn maintain_with(
     cx: &mut Cx<'_>,
     unit: &Unit,
@@ -304,8 +317,9 @@ fn maintain_with(
     let workspace = cx.workspace()?;
     let at: IssueRef = unit.payload()?;
     let issue = cx.gather(&workspace, ASSIGNMENT, |tree| {
-        assignment(gh, &tree.path, &at)
+        assignment(gh, &tree.path, &at, red_base)
     })?;
+    let red_base = &began_with(&workspace, &issue)?;
     let mut previous = match cx.previous_attempt()? {
         Some(previous) => Some(cx.gather(&workspace, PREVIOUS, |_| {
             serde_json::to_string_pretty(&previous)

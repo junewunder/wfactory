@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::red_base::RedBase;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use wf::{NOT_THE_FACTORYS_WORDS, Timestamp, Trusted};
@@ -25,6 +26,8 @@ pub struct Assignment {
     pub comments_left_out: usize,
     #[serde(default)]
     pub linked_issues_left_out: usize,
+    #[serde(default, skip_serializing_if = "RedBase::is_strict")]
+    pub red_base: RedBase,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +137,7 @@ impl Assignment {
             comments: raw.comments.into_iter().map(Comment::from).collect(),
             comments_left_out,
             linked_issues_left_out,
+            red_base: RedBase::Strict,
         })
     }
 

@@ -518,12 +518,31 @@ fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_say
 
 const FAILING: &str = "failing.txt";
 
+fn compare() -> RedBase {
+    RedBase::read(Some("compare")).unwrap()
+}
+
 fn sessions_to_land_over_a_base_failing_a(
+    red_base: RedBase,
+    planned: Vec<SessionPlan>,
+) -> (usize, Vec<&'static str>) {
+    sessions_to_land_when_the_mode_becomes(red_base.clone(), red_base, planned)
+}
+
+fn sessions_to_land_when_the_mode_becomes(
+    later: RedBase,
     red_base: RedBase,
     planned: Vec<SessionPlan>,
 ) -> (usize, Vec<&'static str>) {
     RED_BASE.set(red_base);
     let factory = Factory::new(&[], None);
+    for description in STATUSES {
+        let later = later.clone();
+        factory.harness.check_does(&posts(description), move |_| {
+            RED_BASE.set(later.clone());
+            vec![exited(0)]
+        });
+    }
     factory.harness.check_does(GATE, |spec| {
         let failing = std::fs::read_to_string(spec.dir.join(FAILING)).unwrap_or_default();
         let output: String = failing
@@ -557,7 +576,6 @@ fn sessions_to_land_over_a_base_failing_a(
 
 #[test]
 fn only_a_factory_started_to_compare_spends_no_repair_on_a_test_the_base_fails_too() {
-    let compare = || RedBase::read(Some("compare")).unwrap();
     assert_eq!(
         sessions_to_land_over_a_base_failing_a(compare(), vec![wrote(), passes()]),
         (2, vec![crate::NO_NEW_FAILURES]),
@@ -588,6 +606,28 @@ fn only_a_factory_started_to_compare_spends_no_repair_on_a_test_the_base_fails_t
         sessions_to_land_over_a_base_failing_a(compare(), vec![breaks_b, mends_b, passes()]),
         (3, vec![crate::NO_NEW_FAILURES]),
         "a failure the unit adds is still sent back"
+    );
+}
+
+#[test]
+fn an_attempt_begun_strict_replays_strict_once_the_factory_compares() {
+    assert_eq!(
+        sessions_to_land_when_the_mode_becomes(
+            compare(),
+            RedBase::Strict,
+            vec![wrote(), SessionPlan::writes(FAILING, ""), passes()]
+        ),
+        (3, vec![crate::GATE_PASSED]),
+        "its journal holds the repair of a failed gate, where compare would ask for the merge base"
+    );
+}
+
+#[test]
+fn an_attempt_begun_to_compare_still_compares_once_the_factory_is_strict() {
+    assert_eq!(
+        sessions_to_land_when_the_mode_becomes(RedBase::Strict, compare(), vec![wrote(), passes()]),
+        (2, vec![crate::NO_NEW_FAILURES]),
+        "its journal holds the gate at the merge base, where strict would ask for a repair"
     );
 }
 

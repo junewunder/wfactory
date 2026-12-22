@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use wf::{Factory, FailureNames, WhenRedAtBase};
 
 pub const RED_BASE: &str = "WFACTORY_RED_BASE";
@@ -6,8 +7,10 @@ const STRICT: &str = "strict";
 const COMPARE: &str = "compare";
 const FAILED_TESTS: &str = r"^failed test: (.+)$";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RedBase {
+    #[default]
     Strict,
     Compare(FailureNames),
 }
@@ -28,6 +31,10 @@ impl RedBase {
                 "{RED_BASE} is {other:?}: set it to {STRICT} for the gate to fail whenever cargo xtask check does, or {COMPARE} for it to pass a change whose failing tests all fail at its merge base too"
             )),
         }
+    }
+
+    pub fn is_strict(&self) -> bool {
+        *self == RedBase::Strict
     }
 
     pub fn register(&self, factory: Factory) -> Factory {
@@ -98,7 +105,7 @@ mod tests {
             "xtask check: tests\nerror: could not compile `made` (test \"up\") due to 1 previous error\nError: tests: the tests do not build\n",
             "Diff in /w/src/lib.rs:1:\n-fn  a() {}\n+fn a() {}\nError: cargo fmt: cargo fmt found unformatted code: run cargo fmt --all\n",
             "xtask check: comment lint\nsrc/lib.rs:1\nError: comment lint: say it in code\n",
-            "test a ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\nError: tests: 2 failed:\none/tests/one.rs: a\nkilled/tests/killed.rs: signal: 9 (SIGKILL)\n",
+            "test a ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n    failed test: one/tests/one.rs: quoted\nError: tests: 2 failed:\none/tests/one.rs: a\nkilled/tests/killed.rs: signal: 9 (SIGKILL)\n",
         ] {
             assert_eq!(named(output)?, Vec::<String>::new(), "{output}");
         }

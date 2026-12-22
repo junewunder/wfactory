@@ -138,11 +138,15 @@ The lander still protects the branch. A later pass clears the warning even on a 
 
 ### Only a complete list of failed tests is compared with the merge base
 
-`WFACTORY_RED_BASE=compare` passes a change whose failed tests all fail at its merge base too. That is honest only if nothing else can hide behind them. So the gate runs its tests last, and it writes `failed test: FILE: NAME` only when such lines are the whole list. A lint, a build error, a crash or a failed doc test names nothing, and stays strict: lints are quick to fix, and a crash hides the tests after it. A flaky test that passed alone is not listed. The gate of a stack stays strict, so a change passed this way lands once the branch is mended. Sessions keep the plain check, so changing the mode starts no session over.
+`WFACTORY_RED_BASE=compare` passes a change whose failed tests all fail at its merge base too. That is honest only if nothing else can hide behind them. So the gate runs its tests last, and it writes `failed test: FILE: NAME` only when such lines are the whole list. A lint, a build error, a crash or a failed doc test names nothing, and stays strict: lints are quick to fix, and a crash hides the tests after it. A flaky test that passed alone is not listed. The gate of a stack stays strict, so a change passed this way lands once the branch is mended.
+
+### An attempt keeps the red-base mode it began with
+
+The owner turns `WFACTORY_RED_BASE=compare` on when the branch is already red and units are repairing it. Their journals hold a repair where the new mode would ask for the merge base, so reading the setting on each replay would stop exactly those attempts. The mode is kept with the issue gathered at an attempt's start, and `strict` is written as nothing, so an attempt begun before the setting existed replays as strict. A step of its own would have made every such attempt diverge. The cost: a unit already repairing goes on until its next attempt.
 
 ### A status that may stand on a red commit says so
 
-With `WFACTORY_RED_BASE=compare` the gate can pass a commit that `cargo xtask check` fails, and its status must not call that commit passed. The first head's status goes by its own result. The later heads of a pull request are gated by a list fixed before they exist, so with `compare` their status always says they may be red. The cost: change the mode while a pull request has such a head and its unit stops as diverged, for the owner to requeue.
+With `WFACTORY_RED_BASE=compare` the gate can pass a commit that `cargo xtask check` fails, and its status must not call that commit passed. The first head's status goes by its own result. The later heads of a pull request are gated by a list fixed before they exist, so with `compare` their status always says they may be red.
 
 ### A test that passes when run again alone does not fail the gate
 

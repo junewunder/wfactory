@@ -25,11 +25,35 @@ fn run_in(root: &Path, shape: &Shape, say: &mut dyn FnMut(&str)) -> anyhow::Resu
         shape.at_once,
         shape.threads
     ));
-    let mut ran = pool::run_all(&executables, shape, say);
-    let (docs, output) = pool::output_of(&mut crate::cargo(root, &DOC_TESTS), root)?;
+    run_them(root, &executables, shape, say, || {
+        let (docs, output) = pool::output_of(&mut crate::cargo(root, &DOC_TESTS), root)?;
+        Ok((docs.success(), output))
+    })
+}
+
+fn run_them(
+    root: &Path,
+    executables: &[Executable],
+    shape: &Shape,
+    say: &mut dyn FnMut(&str),
+    docs: impl FnOnce() -> anyhow::Result<(bool, String)>,
+) -> anyhow::Result<()> {
+    let say = &mut |text: &str| say(&set_apart_from_the_list(text));
+    let mut ran = pool::run_all(executables, shape, say);
+    let (docs_passed, output) = docs()?;
     say(&output);
-    rerun::forgive_what_passes_alone(&mut ran, docs.success(), say);
-    judge(root, &ran, docs.success(), say)
+    rerun::forgive_what_passes_alone(&mut ran, docs_passed, say);
+    judge(root, &ran, docs_passed, say)
+}
+
+fn set_apart_from_the_list(printed: &str) -> String {
+    printed
+        .split_inclusive('\n')
+        .flat_map(|line| {
+            let quotes_the_list = line.starts_with(LISTED_WHOLE);
+            [if quotes_the_list { "    " } else { "" }, line]
+        })
+        .collect()
 }
 
 fn judge(
@@ -159,10 +183,13 @@ mod tests {
             docs_passed: bool,
         ) -> (anyhow::Result<()>, String) {
             let mut said = String::new();
-            let mut say = |text: &str| said.push_str(text);
-            let mut ran = pool::run_all(&self.executables, shape, &mut say);
-            rerun::forgive_what_passes_alone(&mut ran, docs_passed, &mut say);
-            let judged = judge(self.root.path(), &ran, docs_passed, &mut say);
+            let judged = run_them(
+                self.root.path(),
+                &self.executables,
+                shape,
+                &mut |text| said.push_str(text),
+                || Ok((docs_passed, String::new())),
+            );
             (judged, said)
         }
 
@@ -244,6 +271,25 @@ mod tests {
         assert!(
             !listed(one().judged_beside_docs(&TWO_AT_ONCE, false)),
             "a factory that compares with the merge base lands a change whose listed tests all fail there, so a list that leaves something out would hide it"
+        );
+    }
+
+    #[test]
+    fn a_test_that_quotes_a_listed_failure_cannot_stand_in_for_a_crash_beside_it() {
+        let quotes = "echo 'failed test: q/tests/q.rs: quoted'";
+        let programs = Programs::new()
+            .with("passes", &format!("{quotes}\n"))
+            .with(
+                "fails",
+                &format!("{quotes}\n{}", failing(&["a"], FAILS_ALONE)),
+            )
+            .with("killed", &format!("{quotes}\nkill -KILL $$\n"));
+        let (judged, said) = programs.judged(&TWO_AT_ONCE);
+        let printed = format!("{said}Error: {}", judged.unwrap_err());
+        assert_eq!(printed.matches("q/tests/q.rs: quoted").count(), 3, "{said}");
+        assert!(
+            printed.lines().all(|line| !line.starts_with(LISTED_WHOLE)),
+            "WFACTORY_RED_BASE=compare reads each line that starts with the marker as a failed test, so only the list may start one: {printed}"
         );
     }
 
