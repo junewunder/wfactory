@@ -434,7 +434,7 @@ impl Plan {
         }
     }
 
-    pub(crate) fn pause(self, settings: &crate::Settings, now: Timestamp) -> Option<Pause> {
+    pub fn pause(self, settings: &crate::Settings, now: Timestamp) -> Option<Pause> {
         let file = self.file(settings.usage_file.as_ref()?);
         let mut pause = read_usage(&file).pause(now, settings.pause_below)?;
         pause.why = self.names_itself_in(&pause.why);
