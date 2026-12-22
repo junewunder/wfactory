@@ -20,7 +20,7 @@ fn command() -> Command {
         .subcommand(
             Command::new("collect")
                 .about("Keep each message typed after a session's first tool call, with the calls just before it")
-                .after_help("Reads Claude Code's transcripts and writes only to follow-ups/ in the state directory, one JSON record a line. Nothing runs this on a schedule and nothing reads the records into a prompt. A session's first typed message is its request and is left out. So are headless sessions, subagents and messages marked as sent by a program. Collecting again adds only what is new, and keeps the records of transcripts since deleted.")
+                .after_help("Reads Claude Code's transcripts and writes only to follow-ups/ in the state directory, one JSON record a line. Nothing runs this on a schedule and nothing reads the records into a prompt. What was typed before a session's first tool call is its request and is left out. So are headless sessions, subagents and messages marked as sent by a program. Collecting again adds only what is new, and keeps the records of transcripts since deleted.")
                 .arg(
                     Arg::new(TRANSCRIPTS)
                         .long(TRANSCRIPTS)

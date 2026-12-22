@@ -177,6 +177,17 @@ fn a_message_before_the_first_call_is_no_follow_up() {
 }
 
 #[test]
+fn the_first_message_a_person_types_in_a_session_a_program_opened_is_a_follow_up() {
+    let session = Session::new("opened")
+        .typed(
+            "[T3 Code: the agent in T3 thread \"x\" sent this message, not the user.]\n\nbuild it",
+        )
+        .call("ls")
+        .typed("no, use the other module");
+    assert_eq!(texts_of(session), ["no, use the other module"]);
+}
+
+#[test]
 fn a_reply_claude_code_wrote_itself_does_not_end_the_interruption() {
     let interrupted = |name| {
         Session::started(name).user(json!([
@@ -282,6 +293,7 @@ fn what_a_program_put_in_the_session_is_not_typed() {
             message("a lane's next step", json!({"entrypoint": "sdk-cli"})),
         )
         .typed("[T3 Code: the agent in T3 thread \"x\" sent this message, not the user.]\n\ngo on")
+        .typed("Delegated task node:delegated-task:1 completed.")
         .typed("<task-notification>\n<task-id>1</task-id>")
         .typed("<command-name>/compact</command-name>")
         .typed("<local-command-stdout>Compacted</local-command-stdout>")

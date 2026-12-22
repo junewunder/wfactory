@@ -36,7 +36,6 @@ pub struct Transcript {
 struct SoFar {
     follow_ups: Vec<FollowUp>,
     last_calls: VecDeque<Call>,
-    request_seen: bool,
     interrupted: bool,
 }
 
@@ -90,8 +89,7 @@ impl SoFar {
 
     fn typed(&mut self, head: Head, text: String) {
         let interrupted = std::mem::take(&mut self.interrupted);
-        let is_the_request = !std::mem::replace(&mut self.request_seen, true);
-        if is_the_request || self.last_calls.is_empty() {
+        if self.last_calls.is_empty() {
             return;
         }
         self.follow_ups.push(FollowUp {

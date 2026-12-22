@@ -13,8 +13,9 @@ const INTERRUPTED: [&str; 2] = [
 const REFUSED: &str = "The user doesn't want to proceed with this tool use.";
 const REFUSED_SAYING: &str = "To tell you how to proceed, the user said:\n";
 const ADDED_BESIDE_A_MESSAGE: [&str; 2] = ["<system-reminder>", "<ide_"];
-const SENT_BY_A_PROGRAM: [&str; 6] = [
+const SENT_BY_A_PROGRAM: [&str; 7] = [
     "[T3 Code: ",
+    "Delegated task node:",
     "<task-notification>",
     "<teammate-message",
     "<local-command-",
