@@ -1884,6 +1884,7 @@ mod tests {
             label: "l",
             repository: |_| Ok(String::from("o/r")),
             prerequisites: None,
+            holds: None,
         };
         for factory in [
             plain().issue_lane("issues", queue),

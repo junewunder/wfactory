@@ -1,11 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use rusqlite::Connection;
 use serde::Deserialize;
+use store::Store;
 use tracker::Outside;
 
 use crate::issues::issue_of_key;
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Take, TakeFailed, Took};
+
+pub struct ListedIssues<'a> {
+    pub open: &'a [Issue],
+    pub checkout: &'a Path,
+    pub state_dir: &'a Path,
+    pub store: &'a Connection,
+}
+
+pub type HoldsFn = fn(&ListedIssues<'_>) -> Result<BTreeMap<u64, String>, String>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct IssueQueue {
@@ -13,12 +24,14 @@ pub struct IssueQueue {
     pub label: &'static str,
     pub repository: fn(&Path) -> Result<String, String>,
     pub prerequisites: Option<fn(&str) -> BTreeSet<u64>>,
+    pub holds: Option<HoldsFn>,
 }
 
 pub struct IssueListing {
     pub open: Vec<Issue>,
     pub graph: BTreeMap<u64, BTreeSet<u64>>,
     pub holds: BTreeMap<u64, Vec<String>>,
+    pub factory_holds: BTreeMap<u64, String>,
 }
 
 #[derive(Deserialize)]
@@ -84,14 +97,49 @@ impl IssueQueue {
         format!("label:{} sort:created-asc", self.label)
     }
 
-    pub fn listing(&self, issues: &Issues) -> Result<IssueListing, TakeFailed> {
+    pub fn listing(&self, issues: &Issues, store: &Store) -> Result<IssueListing, TakeFailed> {
         let mut numbers: Vec<_> = issues
             .list(&self.search())?
             .iter()
             .map(|i| i.number)
             .collect();
         numbers.sort_unstable();
-        self.read(issues, &numbers, false)
+        let mut listing = self.read(issues, &numbers, false)?;
+        listing.factory_holds = self.held_by_factory(issues, store, &listing.open)?;
+        Ok(listing)
+    }
+
+    fn held_by_factory(
+        &self,
+        issues: &Issues,
+        store: &Store,
+        open: &[Issue],
+    ) -> Result<BTreeMap<u64, String>, TakeFailed> {
+        let Some(holds) = self.holds else {
+            return Ok(BTreeMap::new());
+        };
+        let listed = ListedIssues {
+            open,
+            checkout: &issues.dir,
+            state_dir: store.state_dir(),
+            store: store.sql().map_err(tracker::Error::from)?,
+        };
+        match holds(&listed) {
+            Ok(mut held) => {
+                held.retain(|number, _| open.iter().any(|issue| issue.number == *number));
+                Ok(held)
+            }
+            Err(why) => {
+                tracing::warn!(
+                    name: "issue.holds_failed",
+                    kind = self.kind,
+                    label = self.label,
+                    why,
+                    "issue.holds_failed"
+                );
+                Ok(BTreeMap::new())
+            }
+        }
     }
 
     fn read(
@@ -104,6 +152,7 @@ impl IssueQueue {
             open: Vec::new(),
             graph: BTreeMap::new(),
             holds: BTreeMap::new(),
+            factory_holds: BTreeMap::new(),
         };
         let (owner, name) = issues
             .repo()
@@ -227,12 +276,14 @@ impl IssueQueue {
             };
             vec![self.verify(&issues, at.number)?]
         } else {
-            let listing = self.listing(&issues)?;
+            let listing = self.listing(&issues, take.store)?;
             listing
                 .open
                 .into_iter()
                 .filter(|i| {
-                    listing.graph[&i.number].is_empty() && !listing.holds.contains_key(&i.number)
+                    listing.graph[&i.number].is_empty()
+                        && !listing.holds.contains_key(&i.number)
+                        && !listing.factory_holds.contains_key(&i.number)
                 })
                 .collect()
         };
