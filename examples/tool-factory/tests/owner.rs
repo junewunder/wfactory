@@ -309,6 +309,7 @@ fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_
         "job",
         "count_lines",
         "count_words",
+        "show_file",
         "github_read",
     ];
     assert_eq!(names(&mut mcp), offered);

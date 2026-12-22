@@ -12,7 +12,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracker::{Claim, Tracker, UnitId};
 
-use crate::mcp::{Answer, Served, Server};
+use crate::mcp::{Served, Server};
+use crate::tool_answer::Answer;
 
 pub const NO_SESSION_ID: &str = "take needs to know which session this is, to hold the unit for it and find it again after a restart, and neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set in this server's environment: start the server from T3 Code or Claude Code";
 pub const TAKE_A_UNIT_FIRST: &str =
