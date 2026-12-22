@@ -4,12 +4,15 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use cases::{ASSIGNMENT_DIR, CASES_DIR, Field, GIVEN_FILE, Given, REPO_DIR, given, materialize};
+use cases::{
+    ASSIGNMENT_DIR, CASES_DIR, Field, GIVEN_FILE, Given, REPO_DIR, Use, materialize, show,
+};
 use jiff::{SignedDuration, Timestamp};
 use lane::{Ask, ClaudeCode, Cx, Repo, Run, Settings, Setup, VirtualClock, WorkerChoice};
 use os::{End, How, Observed};
 use serde_json::{Value, json};
 use store::Store;
+use tracing_subscriber::layer::SubscriberExt;
 use tracker::{Claim, NewUnit, Tracker};
 
 const ID: &str = "greet-the-world";
@@ -215,14 +218,47 @@ impl Fixture {
 
     fn describes(&self, attempt: u32, base: &str, landed: &str) {
         let text = format!(
-            "title = \"{TITLE}\"\nunit = \"{KEY}\"\nattempt = {attempt}\nbase = \"{base}\"\nlanded = \"{landed}\"\nsplit = \"development\"\n"
+            "title = \"{TITLE}\"\nunit = \"{KEY}\"\ngoal = \"{KEY}\"\nattempt = {attempt}\nbase = \"{base}\"\nlanded = \"{landed}\"\nsplit = \"development\"\n"
         );
         std::fs::write(self.root.join(CASES_DIR).join(format!("{ID}.toml")), text).unwrap();
     }
 
     fn given(&self) -> Given {
-        materialize(&self.root, &self.state_dir, ID).unwrap();
-        given(&self.state_dir, ID).unwrap()
+        materialize(&self.root, &self.state_dir, ID, Use::Development).unwrap();
+        self.shows(Use::Development).unwrap()
+    }
+
+    fn shows(&self, purpose: Use) -> Result<Given, String> {
+        show(&self.root, &self.state_dir, ID, purpose)
+            .map(|shown| shown.given)
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    fn holds_out_the_case(&self) {
+        let path = self.root.join(CASES_DIR).join(format!("{ID}.toml"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let held_out = text.replace("split = \"development\"", "split = \"held-out\"");
+        assert_ne!(held_out, text);
+        std::fs::write(path, held_out).unwrap();
+    }
+
+    fn openings_logged_by(&self, work: impl FnOnce()) -> Vec<Value> {
+        let log = self.dir.path().join("log.db");
+        let (layer, guard) =
+            logdb::open(&log, String::from("fixture"), |error| panic!("{error}")).unwrap();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), work);
+        drop(guard);
+        logdb::Reader::open(&log, None)
+            .unwrap()
+            .events(&logdb::Filter {
+                name: Some(String::from("case.opened")),
+                limit: 100,
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|event| event.fields)
+            .collect()
     }
 
     fn case(&self) -> PathBuf {
@@ -241,7 +277,7 @@ impl Fixture {
 
     fn refused(&self) -> String {
         let before = self.written_in_state();
-        let error = materialize(&self.root, &self.state_dir, ID).unwrap_err();
+        let error = materialize(&self.root, &self.state_dir, ID, Use::Development).unwrap_err();
         let said = format!("{error:#}");
         assert!(said.contains(&format!("{TITLE} ({ID})")), "{said}");
         assert_eq!(self.written_in_state(), before, "a refusal writes nothing");
@@ -267,7 +303,7 @@ fn a_case_holds_the_files_as_journaled_and_a_repository_at_the_base_without_the_
     fixture.works(&claim, &[("issue.json", ISSUE), ("rules.md", RULES)]);
     let landed = fixture.lands();
     fixture.describes(1, &fixture.base, &landed);
-    let made = materialize(&fixture.root, &fixture.state_dir, ID).unwrap();
+    let made = materialize(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap();
     assert_eq!(made.at, fixture.case());
     let journaled = BTreeMap::from([
         (String::from("issue.json"), ISSUE.as_bytes().to_vec()),
@@ -317,7 +353,7 @@ fn a_case_already_written_is_not_overwritten() {
     let fixture = Fixture::new();
     fixture.works(&fixture.claims(None), &[("issue.json", ISSUE)]);
     fixture.describes(1, &fixture.base, &fixture.lands());
-    materialize(&fixture.root, &fixture.state_dir, ID).unwrap();
+    materialize(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap();
     let notes = fixture.case().join("notes");
     std::fs::write(&notes, "kept").unwrap();
     assert!(fixture.refused().contains("already exists"));
@@ -394,7 +430,7 @@ fn a_base_git_no_longer_has_is_refused() {
     let other = fixture.dir.path().join("other");
     git(fixture.dir.path(), &["init", "-q", "other"]);
     std::fs::rename(fixture.root.join(CASES_DIR), other.join(CASES_DIR)).unwrap();
-    let error = materialize(&other, &fixture.state_dir, ID).unwrap_err();
+    let error = materialize(&other, &fixture.state_dir, ID, Use::Development).unwrap_err();
     let said = format!("{error:#}");
     assert!(
         said.contains(&format!("{TITLE} ({ID})")) && said.contains("git has no commit"),
@@ -451,7 +487,7 @@ fn an_empty_claim_commit_on_the_base_still_counts_as_starting_there() {
     git(&fixture.root, &["checkout", "-q", "main"]);
     fixture.works(&claim, &[("issue.json", ISSUE)]);
     fixture.describes(1, &fixture.base, &fixture.lands());
-    let made = materialize(&fixture.root, &fixture.state_dir, ID).unwrap();
+    let made = materialize(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap();
     assert_eq!(
         git(&made.at.join(REPO_DIR), &["rev-parse", "HEAD"]),
         fixture.base
@@ -470,7 +506,7 @@ fn a_key_used_again_is_told_apart_by_the_base() {
     fixture.works(&again, &[("issue.json", "asked again")]);
     let landed = commit(&fixture.root, "hello again");
     fixture.describes(1, &next_base, &landed);
-    let made = materialize(&fixture.root, &fixture.state_dir, ID).unwrap();
+    let made = materialize(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap();
     assert_eq!(
         std::fs::read_to_string(made.at.join(ASSIGNMENT_DIR).join("issue.json")).unwrap(),
         "asked again"
@@ -587,9 +623,62 @@ fn a_session_step_that_lacks_even_the_usual_fields_is_not_read_through_the_types
 #[test]
 fn a_case_with_no_record_says_how_to_get_one() {
     let fixture = Fixture::new();
-    let said = given(&fixture.state_dir, ID).unwrap_err().to_string();
-    assert!(said.contains("run case materialize"), "{said}");
+    fixture.describes(1, &fixture.base, &fixture.base);
+    let said = fixture.shows(Use::Development).unwrap_err();
+    let command = format!("case materialize {ID} --use development");
+    assert!(said.contains(&format!("run {command} first")), "{said}");
     std::fs::create_dir_all(fixture.case()).unwrap();
-    let said = given(&fixture.state_dir, ID).unwrap_err().to_string();
-    assert!(said.contains("remove it and run"), "{said}");
+    let said = fixture.shows(Use::Development).unwrap_err();
+    assert!(
+        said.contains(&format!("remove it and run {command} again")),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_held_out_case_is_refused_to_development_and_each_evaluation_of_it_is_logged_once() {
+    let fixture = Fixture::new();
+    fixture.works(&fixture.claims(None), &[("issue.json", ISSUE)]);
+    fixture.describes(1, &fixture.base, &fixture.lands());
+    fixture.holds_out_the_case();
+    let opened = fixture.openings_logged_by(|| {
+        let said = fixture.refused();
+        assert!(said.contains("is held out"), "{said}");
+        assert!(!fixture.state_dir.join(CASES_DIR).exists());
+    });
+    assert_eq!(opened, Vec::<serde_json::Value>::new());
+    let opened = fixture.openings_logged_by(|| {
+        let made = materialize(&fixture.root, &fixture.state_dir, ID, Use::Evaluation).unwrap();
+        assert_eq!(made.at, fixture.case());
+        assert_eq!(made.split, "held-out");
+    });
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert_eq!(opened[0]["case"], ID);
+    assert_eq!(opened[0]["title"], TITLE);
+    assert_eq!(opened[0]["use"], "evaluation");
+}
+
+#[test]
+fn what_a_held_out_case_was_given_is_refused_to_development_and_shown_to_an_evaluation() {
+    let fixture = Fixture::new();
+    fixture.works_in_sessions(
+        &fixture.claims(None),
+        &[("issue.json", ISSUE)],
+        &[ask(PROMPT)],
+    );
+    fixture.describes(1, &fixture.base, &fixture.lands());
+    fixture.holds_out_the_case();
+    materialize(&fixture.root, &fixture.state_dir, ID, Use::Evaluation).unwrap();
+    let opened = fixture.openings_logged_by(|| {
+        let said = fixture.shows(Use::Development).unwrap_err();
+        assert!(said.contains("is held out"), "{said}");
+        assert!(!said.contains(PROMPT), "{said}");
+    });
+    assert_eq!(opened, Vec::<Value>::new());
+    let opened = fixture.openings_logged_by(|| {
+        let given = fixture.shows(Use::Evaluation).unwrap();
+        assert_eq!(known(&given.prompt), PROMPT);
+    });
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert_eq!(opened[0]["use"], "evaluation");
 }

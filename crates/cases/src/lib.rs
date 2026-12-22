@@ -5,6 +5,7 @@ mod journal;
 mod manifest;
 mod materialize;
 mod show;
+mod split;
 
 use std::process::ExitCode;
 
@@ -14,7 +15,8 @@ use wf::{ExitCodeFn, Factory, Hand};
 pub use check::{Candidate, Checked, check};
 pub use given::{Field, GIVEN_FILE, Given};
 pub use materialize::{ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize};
-pub use show::given;
+pub use show::{Shown, show};
+pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
 
 struct Verb {
     command: fn() -> Command,

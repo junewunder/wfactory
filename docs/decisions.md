@@ -36,6 +36,10 @@ A case replays a past assignment, and the commit that landed is its answer. A wo
 
 Read through today's types and defaults, a job list nobody journaled looks like an empty one, and a statement drawn from rules the record left out looks invented. So the record of what a session was given copies the journaled fields as they are and gives a reason for each one that is missing.
 
+### Opening a case says what for, and the opening is what is logged
+
+A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.
+
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.

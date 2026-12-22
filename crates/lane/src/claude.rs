@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -15,6 +16,7 @@ pub const BASH_COMMAND_CHARS: usize = 2000;
 pub const ALLOWED_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
 pub const READ_TOOLS: [&str; 3] = ["Read", "Glob", "Grep"];
 pub const PROJECTS_DIR: &str = "projects";
+pub const TRANSCRIPT_EXTENSION: &str = "jsonl";
 pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 pub const LIMIT_WORDS_CHARS: usize = 300;
 pub const LIMIT_PHRASES: [&str; 5] = [
@@ -450,6 +452,105 @@ impl Tokens {
     }
 }
 
+fn tool_calls_on(line: &Value) -> impl Iterator<Item = ToolCall> {
+    let blocks = line["message"]["content"].as_array().into_iter().flatten();
+    blocks
+        .filter(|block| block["type"] == "tool_use")
+        .map(|block| {
+            let name = block["name"].as_str().unwrap_or_default().to_owned();
+            let input = match (name.as_str(), block["input"]["command"].as_str()) {
+                ("Bash", Some(command)) => command.chars().take(BASH_COMMAND_CHARS).collect(),
+                _ => block["input"]
+                    .to_string()
+                    .chars()
+                    .take(TOOL_INPUT_CHARS)
+                    .collect(),
+            };
+            ToolCall { name, input }
+        })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptCall {
+    pub call: ToolCall,
+    pub at: Option<Timestamp>,
+    pub cwd: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeptTranscript {
+    pub calls: Vec<KeptCall>,
+    pub by_subagent: bool,
+}
+
+pub fn parse_kept_transcript(text: &str) -> KeptTranscript {
+    let mut kept = KeptTranscript::default();
+    let mut by_the_session_itself = false;
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if value["type"] != "assistant" {
+            continue;
+        }
+        let at = value["timestamp"].as_str().and_then(|at| at.parse().ok());
+        let cwd = value["cwd"].as_str().map(PathBuf::from);
+        let calls_before = kept.calls.len();
+        kept.calls
+            .extend(tool_calls_on(&value).map(|call| KeptCall {
+                call,
+                at,
+                cwd: cwd.clone(),
+            }));
+        if kept.calls.len() > calls_before && value["isSidechain"] != true {
+            by_the_session_itself = true;
+        }
+    }
+    kept.by_subagent = !kept.calls.is_empty() && !by_the_session_itself;
+    kept
+}
+
+pub fn transcript_files(top: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut folders = vec![top.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let cannot_list = |error: std::io::Error| {
+            std::io::Error::new(
+                error.kind(),
+                format!(
+                    "cannot list the transcripts in {}: {error}",
+                    folder.display()
+                ),
+            )
+        };
+        for entry in std::fs::read_dir(&folder).map_err(cannot_list)? {
+            let entry = entry.map_err(cannot_list)?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(cannot_list)?;
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|found| found == TRANSCRIPT_EXTENSION)
+            {
+                found.push(path);
+            }
+        }
+    }
+    if found.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "no .{TRANSCRIPT_EXTENSION} transcript is under {}: name a folder under ~/.claude/projects",
+                top.display()
+            ),
+        ));
+    }
+    found.sort();
+    Ok(found)
+}
+
 pub fn parse_stream_json(text: &str) -> Transcript {
     let mut transcript = Transcript::default();
     let mut session_total = None;
@@ -486,21 +587,7 @@ pub fn parse_stream_json(text: &str) -> Transcript {
                 {
                     by_message.insert(id.to_owned(), tokens);
                 }
-                let blocks = value["message"]["content"].as_array().into_iter().flatten();
-                for block in blocks.filter(|block| block["type"] == "tool_use") {
-                    let name = block["name"].as_str().unwrap_or_default().to_owned();
-                    let input = match (name.as_str(), block["input"]["command"].as_str()) {
-                        ("Bash", Some(command)) => {
-                            command.chars().take(BASH_COMMAND_CHARS).collect()
-                        }
-                        _ => block["input"]
-                            .to_string()
-                            .chars()
-                            .take(TOOL_INPUT_CHARS)
-                            .collect(),
-                    };
-                    transcript.tools.push(ToolCall { name, input });
-                }
+                transcript.tools.extend(tool_calls_on(&value));
             }
             Some("result") => {
                 transcript.cost_micro_usd = value["total_cost_usd"]
@@ -535,8 +622,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        ClaudeCode, PermissionMode, follow_tool_calls, limit_ended_by, parse_stream_json,
-        rate_limits_of,
+        ClaudeCode, PermissionMode, follow_tool_calls, limit_ended_by, parse_kept_transcript,
+        parse_stream_json, rate_limits_of,
     };
     use crate::check::RunCheck;
     use crate::session::{SessionEnv, SessionStart, ToolCall, Worker, WorkerChoice};
@@ -694,6 +781,40 @@ mod tests {
                 .input
                 .starts_with(r#"{"file_path":"a.rs","new_string":"xxx"#)
         );
+    }
+
+    #[test]
+    fn a_kept_transcript_gives_each_call_with_its_lines_time_and_directory() {
+        let line = |sidechain: bool, cwd: &str| {
+            serde_json::json!({
+                "type": "assistant", "isSidechain": sidechain, "cwd": cwd,
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {"content": [
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}
+                ]}
+            })
+            .to_string()
+        };
+        let kept = parse_kept_transcript(&format!(
+            "{}\ncut off {{\n{}\n",
+            line(false, "/w/a"),
+            line(true, "/w/b")
+        ));
+        assert_eq!(
+            kept.calls[0].at,
+            Some("2026-01-02T03:04:05.678Z".parse().unwrap())
+        );
+        let directories: Vec<_> = kept.calls.iter().map(|call| call.cwd.clone()).collect();
+        assert_eq!(
+            directories,
+            [Some(PathBuf::from("/w/a")), Some(PathBuf::from("/w/b"))]
+        );
+        assert!(
+            !kept.by_subagent,
+            "the session itself made one of the calls"
+        );
+        assert!(parse_kept_transcript(&line(true, "/w/b")).by_subagent);
+        assert!(!parse_kept_transcript("").by_subagent);
     }
 
     #[test]

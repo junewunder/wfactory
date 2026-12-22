@@ -6,6 +6,7 @@ use wf::clap::{Arg, ArgMatches, Command};
 use wf::{Hand, json};
 
 use crate::manifest::Manifest;
+use crate::split::Use;
 use crate::{GIVEN_FILE, git, journal};
 
 pub const CASES_DIR: &str = "cases";
@@ -25,8 +26,9 @@ pub struct Materialized {
 pub(crate) fn command() -> Command {
     Command::new("materialize")
         .about("Write a case under the state directory: the files its worker was given, what its session was offered and a repository at its base revision")
-        .long_about("Write the case cases/<id>.toml names to cases/<id>/ under the state directory: assignment/ holds each file the attempt gathered, as the journal has it, given.json says what its first session was given, and repo/ is a git repository of its own at the base revision, without the landed one. In given.json a field the journal does not hold is unknown, with the reason. It refuses, writing nothing, when the journal or git cannot give exactly that.\n\nThe file has title, unit (the unit's key), attempt, base and landed (full commit ids), split (development or held-out) and, for case check, a table sealed_check.")
+        .long_about("Write the case cases/<id>.toml names to cases/<id>/ under the state directory: assignment/ holds each file the attempt gathered, as the journal has it, given.json says what its first session was given, and repo/ is a git repository of its own at the base revision, without the landed one. In given.json a field the journal does not hold is unknown, with the reason. It refuses, writing nothing, when the journal or git cannot give exactly that.\n\nThe file has title, unit (the unit's key), goal (the key of the issue's parent, or the unit's own key when the issue has none), attempt, base and landed (full commit ids), split (development or held-out) and, for case check, a table sealed_check. Cases of one goal share a split.")
         .arg(id())
+        .arg(Use::arg())
 }
 
 pub(crate) fn id() -> Arg {
@@ -37,7 +39,7 @@ pub(crate) fn id() -> Arg {
 
 pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
     let id = matches.get_one::<String>(ID).context("name a case")?;
-    let made = materialize(hand.root()?, hand.state_dir(), id)?;
+    let made = materialize(hand.root()?, hand.state_dir(), id, Use::asked(matches)?)?;
     hand.show(
         &format!("{} ({id}) is at {}", made.title, made.at.display()),
         &json!({
@@ -51,8 +53,13 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn materialize(root: &Path, state_dir: &Path, id: &str) -> anyhow::Result<Materialized> {
-    let manifest = Manifest::read(root, id)?;
+pub fn materialize(
+    root: &Path,
+    state_dir: &Path,
+    id: &str,
+    purpose: Use,
+) -> anyhow::Result<Materialized> {
+    let manifest = Manifest::open(root, id, purpose)?;
     let span = tracing::info_span!(
         "case",
         case = id,
