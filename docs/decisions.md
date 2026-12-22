@@ -68,7 +68,7 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 
 ### An experiment is a tracked file, not a row in the store
 
-What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber.
+What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber. A gap in the ids is refused because a deleted experiment looks like one nobody tried; one given up is closed as abandoned instead.
 
 ### A trial record stays in the state directory
 

@@ -20,7 +20,12 @@ impl Id {
 
     #[must_use]
     pub fn next(self) -> Id {
-        Id(self.0 + 1)
+        Id(self.0.saturating_add(1))
+    }
+
+    #[must_use]
+    pub fn previous(self) -> Option<Id> {
+        self.0.checked_sub(1).map(Id).filter(|id| *id >= Id::FIRST)
     }
 }
 
@@ -65,6 +70,8 @@ mod tests {
         assert_eq!(Id::FIRST.to_string(), "E-001");
         let last_of_three: Id = "E-999".parse().unwrap();
         assert_eq!(last_of_three.next().to_string(), "E-1000");
+        assert_eq!(last_of_three.next().previous(), Some(last_of_three));
+        assert_eq!(Id::FIRST.previous(), None);
         assert!(last_of_three < "E-1000".parse().unwrap());
         for other in ["E-1", "E-0001", "e-001", "E-000", "E-+01", "001", "E-"] {
             let refused = other.parse::<Id>().unwrap_err().to_string();
