@@ -35,6 +35,7 @@ pub struct HeldSeen {
 
 #[derive(Debug, Clone, Default)]
 pub struct QueueSeen {
+    pub lists_all_work: bool,
     pub listed: Vec<Listed>,
     pub unknown: Vec<String>,
     pub held: Vec<HeldSeen>,
@@ -112,6 +113,8 @@ pub struct Queue {
     pub held_back: Vec<HeldBackLine>,
     pub listed: Vec<ListedLine>,
     pub unknown: Vec<String>,
+    #[serde(skip)]
+    pub(super) lists_all_work: bool,
 }
 
 fn counted(count: usize, one: &str, many: &str) -> String {
@@ -383,6 +386,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     }
     shown.stale.sort_by_key(|stale| stale.unit);
     shown.unknown.extend(seen.unknown.iter().cloned());
+    shown.lists_all_work = seen.lists_all_work && shown.unknown.is_empty();
     Ok(shown)
 }
 

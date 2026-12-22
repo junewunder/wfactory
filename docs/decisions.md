@@ -272,6 +272,10 @@ A unit that merges its own pull request must be gated again after every other la
 
 A failure goes back as a comment and a commit status, because the unit may live on another machine. The status names the comment, so only someone who can write to the repository can wake a session. Nothing goes back while the branch fails by itself.
 
+### Finished work is late by its age, not by a silence in landings
+
+On a live run the pile of finished pull requests grew for hours while no gap between landings reached 45 minutes, so a rule on silence would never have fired. Age from the first pass of the gate also catches a stack lander that never started, died or is stuck, without wf knowing one exists. A recheck or a fix does not restart it, because a pull request sent round and round is the case to see. The age is measured to when GitHub was last asked, since a lander can land work while every lane is too busy to ask. That makes the fault late sometimes and seldom false.
+
 ### A factory's resolver is not taken at its word
 
 A conflict goes to a session only for the files the factory's resolvers did not settle first. A resolver is a function because a factory is Rust already and can run a command from it. wf takes from a resolver only what it staged for the files it was handed, without markers: its word alone could push a half-made merge.

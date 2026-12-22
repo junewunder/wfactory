@@ -224,7 +224,10 @@ impl Factory {
     }
 
     fn queue_seen(&self, state_dir: &std::path::Path, now: Timestamp) -> crate::status::QueueSeen {
-        let mut seen = crate::status::QueueSeen::default();
+        let mut seen = crate::status::QueueSeen {
+            lists_all_work: self.lane_kinds().iter().all(lane::LaneKind::work_is_listed),
+            ..Default::default()
+        };
         match crate::status::held_in_log(state_dir, now) {
             Ok(held) => seen.held = held,
             Err(why) => seen.unknown.push(why),
@@ -1834,6 +1837,29 @@ mod tests {
         let mut store =
             crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH).unwrap();
         tracker::Runs::new(&mut store).open_run().unwrap()
+    }
+
+    #[test]
+    fn status_knows_all_work_only_when_no_lane_takes_from_a_tracker_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = lane::IssueQueue {
+            repository: |_| Err(String::from("no repository")),
+            label: "ready",
+            kind: "issue",
+            prerequisites: None,
+            holds: None,
+        };
+        let knows = |factory: &Factory| {
+            factory
+                .queue_seen(dir.path(), jiff::Timestamp::UNIX_EPOCH)
+                .lists_all_work
+        };
+        assert!(knows(&Factory::new("f")));
+        let issues = Factory::new("f").issue_lane("issues", queue);
+        assert!(knows(&issues));
+        assert!(!knows(&issues.lane("board", |_| {
+            Ok(lane::Took::Nothing(tracker::Wait::Empty))
+        })));
     }
 
     #[test]

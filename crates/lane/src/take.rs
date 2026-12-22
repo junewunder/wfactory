@@ -51,6 +51,7 @@ pub struct LaneKind {
     name: String,
     take: TakeFn,
     issues: Option<crate::IssueQueue>,
+    takes_any_queued_unit: bool,
 }
 
 impl LaneKind {
@@ -62,6 +63,7 @@ impl LaneKind {
             name: name.to_owned(),
             take: Arc::new(take),
             issues: None,
+            takes_any_queued_unit: false,
         }
     }
 
@@ -108,7 +110,14 @@ impl LaneKind {
     }
 
     pub fn queue() -> LaneKind {
-        LaneKind::new(QUEUE_KIND, |take| take.queued(&LabelFilter::default()))
+        LaneKind {
+            takes_any_queued_unit: true,
+            ..LaneKind::new(QUEUE_KIND, |take| take.queued(&LabelFilter::default()))
+        }
+    }
+
+    pub fn work_is_listed(&self) -> bool {
+        self.takes_any_queued_unit || self.issues.is_some()
     }
 
     pub fn name(&self) -> &str {

@@ -364,6 +364,17 @@ impl Status {
             .chain(&self.scope_landers)
     }
 
+    fn work_for_lanes(&self) -> Option<WorkForLanes> {
+        let run = self.run.as_ref()?;
+        let limited =
+            run.ended_at.is_some() || run.past_until(self.evidence.now) || !run.only.is_empty();
+        let lanes = self.lanes.iter().filter(|lane| lane.running).count();
+        (self.queue.lists_all_work && !limited && lanes > 0).then(|| WorkForLanes {
+            takeable: self.queue.takeable.len() + self.queue.new.len(),
+            lanes,
+        })
+    }
+
     pub fn with_queue(&mut self, queue: Queue) {
         let idle = queue.idle_because();
         for lane in &mut self.lanes {
@@ -371,6 +382,28 @@ impl Status {
         }
         self.queue = queue;
         self.faults = faults::standing(self);
+    }
+}
+
+struct WorkForLanes {
+    takeable: usize,
+    lanes: usize,
+}
+
+impl WorkForLanes {
+    fn units_and_issues(&self) -> String {
+        match self.takeable {
+            0 => String::from("no takeable unit or issue"),
+            1 => String::from("1 takeable unit or issue"),
+            n => format!("{n} takeable units and issues"),
+        }
+    }
+
+    fn running_lanes(&self) -> String {
+        match self.lanes {
+            1 => String::from("1 running lane"),
+            n => format!("{n} running lanes"),
+        }
     }
 }
 
@@ -544,6 +577,13 @@ impl Render for Status {
                 ));
             }
             text.push('\n');
+        }
+        if let Some(work) = self.work_for_lanes() {
+            text.push_str(&format!(
+                "work for the lanes: {} for {}\n",
+                work.units_and_issues(),
+                work.running_lanes()
+            ));
         }
         self.queue.human(&mut text);
         let waits = &self.waits;
