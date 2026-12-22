@@ -32,6 +32,14 @@ A record that named only a file would stay green after its test was renamed or d
 
 A case replays a past assignment, and the commit that landed is its answer. A work tree of the factory's repository, or a clone that borrows its objects, can read that commit by its id, so a case gets a repository holding only the base and its history. A case the journal cannot give whole is refused, never filled from the unit's body or GitHub: today's discussion may tell how the work went.
 
+### What a case's journal lacks is `unknown`
+
+Read through today's types and defaults, a job list nobody journaled looks like an empty one, and a statement drawn from rules the record left out looks invented. So the record of what a session was given copies the journaled fields as they are and gives a reason for each one that is missing.
+
+### Opening a case says what for, and the opening is what is logged
+
+A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.
+
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.
@@ -60,7 +68,7 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 
 ### An experiment is a tracked file, not a row in the store
 
-What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber.
+What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber. A gap in the ids is refused because a deleted experiment looks like one nobody tried; one given up is closed as abandoned instead.
 
 ### A trial record stays in the state directory
 
@@ -246,6 +254,10 @@ A job that will not stop may still write in its attempt's work tree, so the next
 
 A server cannot tell a dead session from a quiet one, and a `claude -p` inside a thread has the thread's ids, so only the lock says whose jobs are whose: one server per session holds it, the thread's server takes it at start and keeps it, and a `claude -p` beside it is refused. The holder takes over the session's live jobs; a server without it reaches only its own. The cost: the lock is taken only at start, so a `claude -p` whose server starts between the thread's server ending and its replacement starting holds the thread's jobs, and stops them when it ends.
 
+### Whoever waits for disk space frees it
+
+Under the refusal floor every lane can be stuck waiting to start a job, so `tidy` alone would never run, and the gate that would land the finished units waits too. So each wait for disk space gives their build output back itself. The work tree lock and a second look at the unit's state keep it out of a unit that just resumed. A resumed unit takes that lock before its program runs. A note in the work tree's git directory tells it to run `prepare` again; it goes with the tree and needs no migration. Files from a `place` step are kept, because a replay does not place them again.
+
 ## Cache keys and files
 
 ### The cache is a crate of its own, below the lanes
@@ -290,6 +302,10 @@ The older wf build refuses the store a newer one migrated. A wf build without on
 
 Two units once took the same schema version, because each wrote the next number in its own SQL. A new migration holds no number, so when two branches each add one, whichever lands second keeps both entries and changes nothing in its own. Its version is final only once it lands. A store migrated by a wf build from an unlanded branch may therefore count another migration under the same number, and the landed build would skip one of them. Never run such a build on a store that is to be kept.
 
+### Opening the store never migrates it under a run on another wf build
+
+A session trying its own branch's build once could end the run, and if that branch had not landed, no build on the default branch could open the store again. So the refusal is what `Store::open` does, and a factory's own code that opens the store gets it too. `up` asks for the other way by name, and only after it has checked its arguments, because an `up` that migrated and then failed would strand the run as well. A run that names no wf build counts as another's: only an older build could have opened it on an older store.
+
 ### wf's messages call the binary a wf build, and a kept build is the only build they name
 
 Since steps named the binary that began them and lanes began keeping builds, "build" meant both in what wf says to a person: "another build" could be the binary or a kept output. Chosen by the owner: the kept build keeps the plain word, because a factory's author declares and names it, and the binary is always "wf build" in status, `up`, the keeper's reasons, tool answers, hand-backs and errors. A message about a kept build names it, "the build out", so neither reading is left to guess. Identifiers, columns and log event names keep `build` for both.
@@ -301,6 +317,10 @@ Since steps named the binary that began them and lanes began keeping builds, "bu
 ### `up` replays what is in flight before it moves the lanes, and stops on a hand-back
 
 Whether a unit in flight is handed back depends on what the new build's program asks at each step, so only running it can tell, and a second copy of the rule would drift. So `up` runs each claimed or waiting unit's program through the steps a lane replays, on a copy of the state, with an OS that starts nothing, and stops at the first step that would do work; code between steps that would change a tree, the cache or the branch ends it there. An owner's session keeps its own build, so its units are left out. A hand-back loses a session's work, so `up` moves nothing while one would happen unless told `--hand-back`.
+
+### `up` refuses to change an open run's settings unless told which
+
+Settings come from the shell that runs `up`, so one that lacks them would change the run without anyone meaning to, and units in flight would diverge. Keeping the old value in silence would hide a change someone did mean. So `up` refuses and names each, and `--change-setting` takes names, so agreeing to one change agrees to no other. A variable the run never had cannot be lost by the wrong shell, so it needs no name; it is still previewed, because it can make a unit diverge too.
 
 ### The keeper tries a seat it left down again, after a growing pause
 

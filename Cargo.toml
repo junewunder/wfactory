@@ -49,6 +49,7 @@ store = { path = "crates/store" }
 strum = { version = "0.28.0", features = ["derive"] }
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing"] }
 tempfile = "3.27.0"
+synthetic = { path = "crates/synthetic" }
 test-services = { path = "crates/test-services" }
 thiserror = "2.0.21"
 tracker = { path = "crates/tracker" }
@@ -60,7 +61,8 @@ wait-timeout = "0.2.1"
 wf = { path = "crates/wf" }
 
 [profile.dev]
-debug = "line-tables-only"
+debug = false
+strip = "debuginfo"
 
 [profile.dev.package.sha2]
 opt-level = 3

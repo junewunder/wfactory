@@ -4,6 +4,7 @@ mod support;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lane::{Gated, Repo, STACK_LANDER_STATUS, StackLander, StackRound, ToGate, WordsFrom};
@@ -56,25 +57,25 @@ impl Stacks {
         support::git(&self.writer, &["rev-parse", "HEAD"])
     }
 
-    fn opens(&self, branch: &str, file: &str, content: &str) -> (u32, String) {
+    fn opens(&self, branch: &str, file: &str, content: &str) -> (u64, String) {
         let head = self.pushes(branch, "origin/main", file, content);
         self.gh.run(&[
             "pr", "create", "--base", "main", "--head", branch, "--title", file, "--body", "",
         ]);
-        (u32::try_from(self.gh.pull_requests()).unwrap(), head)
+        (u64::try_from(self.gh.pull_requests().len()).unwrap(), head)
     }
 
-    fn finishes(&self, file: &str) -> u32 {
+    fn finishes(&self, file: &str) -> u64 {
         self.finishes_with(file, "text")
     }
 
-    fn finishes_with(&self, file: &str, content: &str) -> u32 {
+    fn finishes_with(&self, file: &str, content: &str) -> u64 {
         let (number, head) = self.opens(&format!("wf/{file}"), file, content);
         self.gh.status(&head, GATE, "success");
         number
     }
 
-    fn finishes_eight(&self, bad: Option<u32>) {
+    fn finishes_eight(&self, bad: Option<u64>) {
         for number in 1..=8 {
             let file = if bad == Some(number) {
                 String::from(BAD)
@@ -87,7 +88,7 @@ impl Stacks {
 
     fn lander(&self) -> StackLander {
         StackLander::new(
-            self.gh.gh(),
+            self.gh.shared(),
             Repo::new(&self.harness.root),
             &self.harness.state_dir,
             GATE,
@@ -131,7 +132,7 @@ impl Stacks {
         support::remote_head(&self.harness)
     }
 
-    fn times_landed(&self, number: u32) -> usize {
+    fn times_landed(&self, number: u64) -> usize {
         support::git(
             &self.harness.origin,
             &["log", "--first-parent", "--format=%s", "main"],
@@ -141,7 +142,7 @@ impl Stacks {
         .count()
     }
 
-    fn assert_merged(&self, number: u32) {
+    fn assert_merged(&self, number: u64) {
         assert_eq!(self.gh.state_of(number), "MERGED", "pull request {number}");
         assert_eq!(self.times_landed(number), 1, "pull request {number}");
         support::git(
@@ -155,7 +156,7 @@ impl Stacks {
         );
     }
 
-    fn assert_left(&self, number: u32) {
+    fn assert_left(&self, number: u64) {
         assert_eq!(self.gh.state_of(number), "OPEN", "pull request {number}");
         assert_eq!(self.times_landed(number), 0, "pull request {number}");
     }
@@ -205,7 +206,7 @@ fn one_bad_pull_request_among_eight_goes_back_with_the_output_and_the_seven_land
         let mut lander = stacks.lander();
         let round = stacks.round_of(&mut lander);
         assert!(stacks.gates() <= 8, "{} gates", stacks.gates());
-        assert_eq!(round.sent_back, [u64::from(bad)]);
+        assert_eq!(round.sent_back, [bad]);
         for number in (1..=8).filter(|number| *number != bad) {
             stacks.assert_merged(number);
         }
@@ -354,7 +355,7 @@ fn only_a_finished_pull_request_of_the_factory_lands() {
     assert_eq!(stacks.tip(), before);
     let finished = stacks.finishes("finished.txt");
     let round = stacks.round();
-    assert_eq!(round.landed[0].pull_requests, [u64::from(finished)]);
+    assert_eq!(round.landed[0].pull_requests, [finished]);
     for number in 1..finished {
         stacks.assert_left(number);
     }
@@ -564,10 +565,7 @@ fn one_the_gate_gives_no_verdict_on_is_set_apart_and_the_rest_land() {
         };
         let mut lander = stacks.lander();
         let round = lander.round(&mut { gate }).unwrap();
-        assert_eq!(
-            round.without_a_verdict[&u64::from(heavy)],
-            "killed for memory"
-        );
+        assert_eq!(round.without_a_verdict[&heavy], "killed for memory");
         assert_eq!(round.no_verdict, None);
         for number in (1..=8).filter(|number| *number != heavy) {
             stacks.assert_merged(number);
@@ -582,6 +580,221 @@ fn one_the_gate_gives_no_verdict_on_is_set_apart_and_the_rest_land() {
         let round = lander.round(&mut { gate }).unwrap();
         assert_eq!(round.landed[0].pull_requests, [9], "{round:?}");
         assert_eq!(stacks.gates(), gates + 1);
+    }
+}
+
+const BUILT: u64 = 1 << 20;
+const REMOVED: &str = "stack_lander.removed_ignored_files";
+
+impl Stacks {
+    fn ignores_its_builds(&self) {
+        support::push_elsewhere(&self.harness.origin, ".gitignore", "target/\n");
+    }
+
+    fn target(&self) -> PathBuf {
+        let lander = self.harness.state_dir.join(lane::STACK_LANDER_DIR);
+        lander.join(lane::STACK_LANDER_TREE).join("target")
+    }
+
+    fn gate_that_builds(&self, asked: &ToGate<'_>) -> Gated {
+        let target = asked.tree.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let built = target.join(format!("build-{}", self.gates()));
+        std::fs::write(&built, vec![7; usize::try_from(BUILT).unwrap()]).unwrap();
+        std::fs::File::open(&built).unwrap().sync_all().unwrap();
+        self.gate(asked)
+    }
+}
+
+fn roomy(_: &Path) -> Result<os::Disk, String> {
+    Ok(os::Disk {
+        free: 500 << 30,
+        total: 1000 << 30,
+    })
+}
+
+fn full(dir: &Path) -> Result<os::Disk, String> {
+    Ok(os::Disk {
+        free: 1 << 30,
+        ..roomy(dir)?
+    })
+}
+
+fn bytes_in(dir: &Path) -> u64 {
+    os::DiskWalk::default().measure(dir).bytes
+}
+
+#[test]
+fn ten_gates_that_each_write_a_new_large_file_leave_the_tree_under_its_bound() {
+    let stacks = Stacks::new();
+    stacks.ignores_its_builds();
+    let bound = 3 * BUILT + BUILT / 2;
+    let mut lander = stacks
+        .lander()
+        .most_ignored_bytes(bound)
+        .reads_disk_with(roomy);
+    let ((), capture) = support::captured(|| {
+        for number in 1..=10 {
+            stacks.finishes(&format!("part-{number}.txt"));
+            lander
+                .round(&mut |asked: &ToGate<'_>| {
+                    assert!(bytes_in(&stacks.target()) <= bound);
+                    Ok::<_, lane::Error>(stacks.gate_that_builds(asked))
+                })
+                .unwrap();
+            stacks.assert_merged(number);
+            let left = bytes_in(&stacks.target());
+            assert!(left <= bound, "{left} bytes after gate {number}");
+        }
+    });
+    assert_eq!(stacks.gates(), 10);
+    let removals = capture.named(REMOVED);
+    assert_eq!(removals.len(), 2, "a build is kept while it fits");
+    for removal in removals {
+        let freed: u64 = removal["bytes_freed"].parse().unwrap();
+        assert!(freed >= 4 * BUILT, "{freed}");
+    }
+}
+
+#[test]
+fn a_new_lander_removes_what_an_earlier_one_left_past_the_bound() {
+    let stacks = Stacks::new();
+    stacks.ignores_its_builds();
+    stacks.finishes("one.txt");
+    let build = |asked: &ToGate<'_>| Ok::<_, lane::Error>(stacks.gate_that_builds(asked));
+    let lander = || stacks.lander().reads_disk_with(roomy);
+    lander().round(&mut { build }).unwrap();
+    assert!(stacks.target().exists());
+    let round = lander()
+        .most_ignored_bytes(BUILT / 2)
+        .round(&mut { build })
+        .unwrap();
+    assert!(round.did_nothing(), "{round:?}");
+    assert!(!stacks.target().exists());
+}
+
+#[test]
+fn a_disk_that_fills_during_a_gate_loses_the_builds_only_once_the_gate_ended() {
+    let stacks = Stacks::new();
+    stacks.ignores_its_builds();
+    stacks.finishes("one.txt");
+    let (full, gating) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let mut lander = stacks.lander().reads_disk_with({
+        let (full, gating) = (full.clone(), gating.clone());
+        move |dir| {
+            assert!(!gating.get(), "the lander looks at its tree during a gate");
+            if full.get() {
+                self::full(dir)
+            } else {
+                roomy(dir)
+            }
+        }
+    });
+    let ((), capture) = support::captured(|| {
+        lander
+            .round(&mut |asked: &ToGate<'_>| {
+                gating.set(true);
+                let gated = stacks.gate_that_builds(asked);
+                full.set(true);
+                assert!(bytes_in(&stacks.target()) >= BUILT);
+                gating.set(false);
+                Ok::<_, lane::Error>(gated)
+            })
+            .unwrap();
+    });
+    stacks.assert_merged(1);
+    assert!(!stacks.target().exists());
+    assert_eq!(capture.named(REMOVED).len(), 1);
+}
+
+#[test]
+fn a_full_disk_is_freed_before_the_first_git_command_that_could_fail_on_it() {
+    for full_at_the_start in [true, false] {
+        let stacks = Stacks::new();
+        stacks.ignores_its_builds();
+        stacks.finishes(BAD);
+        let filled = Rc::new(Cell::new(false));
+        let mut lander = stacks.lander().reads_disk_with({
+            let filled = filled.clone();
+            move |dir| if filled.get() { full(dir) } else { roomy(dir) }
+        });
+        let git_fails_from_now_on = || {
+            assert!(bytes_in(&stacks.target()) >= BUILT);
+            filled.set(true);
+            let nowhere = stacks.harness.dir.path().join("nowhere");
+            support::git(
+                &stacks.harness.root,
+                &["remote", "set-url", "origin", nowhere.to_str().unwrap()],
+            );
+        };
+        if full_at_the_start {
+            let stopped = lander.round(&mut |asked: &ToGate<'_>| {
+                stacks.gate_that_builds(asked);
+                Ok::<_, lane::Error>(Gated::Stopped {
+                    why: String::from("told to stop"),
+                })
+            });
+            assert!(stopped.unwrap().no_verdict.is_some());
+            git_fails_from_now_on();
+        }
+        let round = lander.round(&mut |asked: &ToGate<'_>| {
+            assert!(!full_at_the_start, "the fetch before this gate fails");
+            let gated = stacks.gate_that_builds(asked);
+            git_fails_from_now_on();
+            Ok::<_, lane::Error>(gated)
+        });
+        assert!(round.is_err(), "{round:?}");
+        assert!(!stacks.target().exists(), "{full_at_the_start}");
+    }
+}
+
+#[test]
+fn a_disk_that_fills_while_a_gate_waits_to_start_loses_the_builds_before_it_starts() {
+    let stacks = Stacks::new();
+    stacks.ignores_its_builds();
+    let filled = Rc::new(Cell::new(false));
+    let mut lander = stacks.lander().reads_disk_with({
+        let filled = filled.clone();
+        move |dir| if filled.get() { full(dir) } else { roomy(dir) }
+    });
+    for number in 1..=2 {
+        stacks.finishes(&format!("part-{number}.txt"));
+        lander
+            .round(&mut |asked: &ToGate<'_>| {
+                (asked.free_a_low_disk_before_the_start)();
+                if number == 2 {
+                    assert!(stacks.target().exists(), "a build is kept while it fits");
+                    filled.set(true);
+                    (asked.free_a_low_disk_before_the_start)();
+                    assert!(!stacks.target().exists());
+                }
+                Ok::<_, lane::Error>(stacks.gate_that_builds(asked))
+            })
+            .unwrap();
+        stacks.assert_merged(number);
+    }
+}
+
+#[test]
+fn a_round_whose_gate_was_lost_or_stopped_removes_nothing() {
+    for lost in [true, false] {
+        let stacks = Stacks::new();
+        stacks.ignores_its_builds();
+        stacks.finishes("one.txt");
+        let mut lander = stacks.lander().most_ignored_bytes(0).reads_disk_with(roomy);
+        let round = lander.round(&mut |asked: &ToGate<'_>| {
+            stacks.gate_that_builds(asked);
+            if lost {
+                return Err(lane::Error::StackLanderTaken {
+                    branch: String::from("main"),
+                });
+            }
+            Ok(Gated::Stopped {
+                why: String::from("told to stop"),
+            })
+        });
+        assert_eq!(round.is_err(), lost);
+        assert!(bytes_in(&stacks.target()) >= BUILT);
     }
 }
 

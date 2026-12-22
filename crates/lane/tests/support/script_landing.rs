@@ -1,0 +1,349 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+
+use jiff::{SignedDuration, Timestamp};
+use lane::{
+    BaseMoved, Between, Clock, Cx, MergeMethod, Merges, Mode, Outcome, Programs, PullRequest, Stop,
+    Submitted, VirtualClock,
+};
+use machines::unit::State;
+use os::{JobSpec, Observed};
+use store::Store;
+use synthetic::{CHECK, Change, ChangeId, Edit, Kind, Meeting, Repository, Script};
+use tracker::{Tracker, Unit, UnitId};
+
+use crate::support::fake_gh::FakeGh;
+use crate::support::{self, Harness, SessionPlan, exited, git};
+
+const KIND: &str = "change";
+const POLL: SignedDuration = SignedDuration::from_millis(5);
+const LONGEST_SLEEP: SignedDuration = SignedDuration::from_mins(15);
+const MORE_RECHECKS_THAN_ANY_SCRIPT_HAS_CHANGES: u32 = 1000;
+const PASSED: &str =
+    r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"}]"#;
+
+struct SharedByLanes {
+    inner: Arc<VirtualClock>,
+}
+
+impl Clock for SharedByLanes {
+    fn now(&self) -> Timestamp {
+        self.inner.now()
+    }
+
+    fn awake(&self) -> SignedDuration {
+        self.inner.awake()
+    }
+
+    fn sleep(&self, duration: SignedDuration) {
+        assert!(
+            self.awake() < LONGEST_SLEEP,
+            "the lanes slept {LONGEST_SLEEP:#} between them: a unit waits on something the driver never brings about"
+        );
+        std::thread::sleep(duration.unsigned_abs());
+        self.inner.advance(duration);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    pub unit: UnitId,
+    pub state: State,
+    pub attempt: u32,
+    pub note: String,
+}
+
+pub struct Landing {
+    pub harness: Harness,
+    pub gh: FakeGh,
+    pub script: Arc<Script>,
+    pub repository: Repository,
+    pub ended: BTreeMap<ChangeId, Ended>,
+    pub asked: Vec<String>,
+}
+
+pub fn works_its_change(script: &Script, change: &Change, tree: &Path) -> SessionPlan {
+    let worked = match &change.kind {
+        _ if !merge_under_way(tree) => change.apply(tree),
+        Kind::SameFile {
+            with,
+            meeting: Meeting::Conflicts,
+        } => script.settle(tree, &change.id, with),
+        kind => {
+            let why = format!("the script settles no conflict of {}: {kind:?}", change.id);
+            return SessionPlan::says(Submitted::Cant, &why);
+        }
+    };
+    match worked {
+        Ok(()) => SessionPlan::says(Submitted::Done, &change.title),
+        Err(error) => SessionPlan::says(Submitted::Cant, &error.to_string()),
+    }
+}
+
+fn merge_under_way(tree: &Path) -> bool {
+    Command::new("git")
+        .args(["rev-parse", "--quiet", "--verify", "MERGE_HEAD"])
+        .current_dir(tree)
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+fn lands(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let gate = vec![support::check("check", &CHECK.join(" "))];
+    match support::fix_and_gate_with(cx, unit, &gate)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                title: unit.title.clone(),
+                body: unit.body.clone(),
+                merges: Merges::Factory,
+                method: MergeMethod::Merge,
+                fix: support::ask("Fix what the pull request needs."),
+                review: None,
+                gate,
+                after_review: Vec::new(),
+                rounds: 3,
+                base_moved: BaseMoved::Rechecks {
+                    times: MORE_RECHECKS_THAN_ANY_SCRIPT_HAS_CHANGES,
+                },
+                conflict_rounds: lane::CONFLICT_ROUNDS,
+                resolvers: Vec::new(),
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn runs_for_real(spec: &JobSpec) -> Vec<Observed> {
+    let ran = Command::new(&spec.command[0])
+        .args(&spec.command[1..])
+        .current_dir(&spec.dir)
+        .output()
+        .unwrap();
+    std::fs::write(&spec.output, [ran.stdout, ran.stderr].concat()).unwrap();
+    vec![exited(ran.status.code().unwrap())]
+}
+
+pub fn land(script: Script, lanes: usize) -> Landing {
+    land_with(script, lanes, works_its_change)
+}
+
+pub fn land_with(
+    script: Script,
+    lanes: usize,
+    session: impl Fn(&Script, &Change, &Path) -> SessionPlan + Send + Sync + 'static,
+) -> Landing {
+    let dir = tempfile::tempdir().unwrap();
+    let repository = script.create_repository_in(dir.path()).unwrap();
+    let harness =
+        Harness::with_repositories(dir, repository.remote.clone(), repository.clone.clone());
+    let gh = FakeGh::new(&harness);
+    std::fs::write(gh.state.join("checks"), PASSED).unwrap();
+    harness.check_does(&CHECK.join(" "), runs_for_real);
+
+    let script = Arc::new(script);
+    let units: BTreeMap<UnitId, ChangeId> = script
+        .changes()
+        .iter()
+        .map(|change| {
+            let unit = Tracker::new(&mut harness.store())
+                .add(&change.title, change.id.as_str(), KIND, harness.clock.now())
+                .unwrap();
+            (unit, change.id.clone())
+        })
+        .collect();
+    let change_of = units.clone();
+    let scripted = script.clone();
+    harness.sessions_know_their_unit(move |unit, spec| {
+        let change = scripted.change(&change_of[&unit]).unwrap();
+        session(&scripted, change, &spec.dir)
+    });
+
+    let clock = SharedByLanes {
+        inner: harness.clock.clone(),
+    };
+    std::thread::scope(|scope| {
+        for lane in 1..=lanes {
+            let (harness, gh, clock) = (&harness, &gh, &clock);
+            scope.spawn(move || works_until_empty(harness, gh, clock, &format!("lane-{lane}")));
+        }
+    });
+
+    let mut store = harness.store();
+    let ended = units
+        .into_iter()
+        .map(|(id, change)| {
+            let (unit, history) = Tracker::new(&mut store).show(id).unwrap();
+            let ended = Ended {
+                unit: id,
+                state: unit.state,
+                attempt: unit.attempt,
+                note: history.last().unwrap().note.clone(),
+            };
+            (change, ended)
+        })
+        .collect();
+    let asked = gh.calls();
+    Landing {
+        harness,
+        gh,
+        script,
+        repository,
+        ended,
+        asked,
+    }
+}
+
+fn works_until_empty(harness: &Harness, gh: &FakeGh, clock: &SharedByLanes, holder: &str) {
+    let probes = lane::pull_request_probes(&gh.shared(), &harness.root, POLL);
+    let run_probes =
+        |store: &mut Store| -> Between { support::ask_probes(store, &probes, &|| clock.now()) };
+    let mut store = harness.store();
+    let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
+    setup.settings.holder = holder.to_owned();
+    setup.settings.gh = gh.shared();
+    setup.settings.probes = probes.iter().map(|probe| probe.name.clone()).collect();
+    setup.settings.poll = POLL;
+    setup.between_polls = Some(&run_probes);
+    lane::work(
+        &mut setup,
+        &Programs::new().with(KIND, lands),
+        Mode::UntilEmpty,
+    )
+    .unwrap();
+}
+
+type ChangedLines = BTreeMap<String, Vec<String>>;
+
+fn lines_changed_by(change: &Change) -> ChangedLines {
+    let mut changed = ChangedLines::new();
+    for edit in &change.edits {
+        let lines = changed.entry(edit.path().to_owned()).or_default();
+        match edit {
+            Edit::Write { text, .. } => lines.extend(text.lines().map(|line| format!("+{line}"))),
+            Edit::ReplaceLine { old, new, .. } => {
+                lines.extend([format!("-{old}"), format!("+{new}")]);
+            }
+            Edit::AppendLine { line, .. } => lines.push(format!("+{line}")),
+        }
+    }
+    changed
+}
+
+impl Landing {
+    pub fn commits_on_the_default_branch(&self) -> Vec<String> {
+        let range = format!("{}..{}", self.repository.base_commit, synthetic::BRANCH);
+        let listed = git(
+            &self.harness.origin,
+            &["rev-list", "--first-parent", "--reverse", &range],
+        );
+        std::iter::once(self.repository.base_commit.clone())
+            .chain(listed.lines().map(String::from))
+            .collect()
+    }
+
+    pub fn pull_requests_of(&self, change: &ChangeId) -> Vec<u64> {
+        let unit = self.ended[change].unit;
+        self.gh.on_branch(&self.harness.store_branch(unit.0))
+    }
+
+    pub fn merge_commit_of(&self, change: &ChangeId) -> String {
+        let numbers = self.pull_requests_of(change);
+        let [number] = numbers[..] else {
+            panic!("{change} opened {numbers:?}, not one pull request");
+        };
+        assert_eq!(self.gh.state_of(number), "MERGED", "{change}'s #{number}");
+        self.gh.merge_commit(number)
+    }
+
+    fn lines_merged_at(&self, commit: &str) -> ChangedLines {
+        let origin = &self.harness.origin;
+        let before = format!("{commit}^1");
+        let compare = |options: &[&str]| {
+            let args = [&["diff-tree", "-r", "--no-renames"], options].concat();
+            git(origin, &args)
+        };
+        compare(&["--name-only", &before, commit])
+            .lines()
+            .map(|path| {
+                let patch = compare(&["-p", "--unified=0", &before, commit, "--", path]);
+                let lines = patch
+                    .lines()
+                    .skip_while(|line| !line.starts_with("@@"))
+                    .filter(|line| line.starts_with(['+', '-']))
+                    .map(String::from)
+                    .collect();
+                (path.to_owned(), lines)
+            })
+            .collect()
+    }
+
+    pub fn merged_as_another_change(&self) -> Vec<ChangeId> {
+        self.script
+            .changes()
+            .iter()
+            .filter(|change| {
+                self.lines_merged_at(&self.merge_commit_of(&change.id)) != lines_changed_by(change)
+            })
+            .map(|change| change.id.clone())
+            .collect()
+    }
+
+    pub fn assert_every_change_landed_once(&self) {
+        for (change, ended) in &self.ended {
+            assert_eq!(
+                (ended.state, ended.attempt),
+                (State::Done, 1),
+                "{change}: {ended:?}"
+            );
+        }
+        let mut merged: Vec<String> = self
+            .script
+            .changes()
+            .iter()
+            .map(|change| self.merge_commit_of(&change.id))
+            .collect();
+        merged.sort_unstable();
+        let mut landed = self.commits_on_the_default_branch().split_off(1);
+        landed.sort_unstable();
+        assert_eq!(landed, merged, "one merge on the default branch per change");
+    }
+
+    pub fn times_asked_to_merge(&self, change: &ChangeId) -> usize {
+        self.pull_requests_of(change)
+            .into_iter()
+            .map(|number| {
+                let asks = format!("pr merge {number} ");
+                self.asked
+                    .iter()
+                    .filter(|call| call.starts_with(&asks))
+                    .count()
+            })
+            .sum()
+    }
+
+    pub fn assert_the_check_passes_at_every_commit(&self) {
+        let dir = self.harness.dir.path();
+        let origin = self.harness.origin.to_str().unwrap();
+        git(dir, &["clone", "-q", origin, "walked"]);
+        let tree = dir.join("walked");
+        for commit in self.commits_on_the_default_branch() {
+            git(&tree, &["checkout", "-q", "--detach", &commit]);
+            let ran = Command::new(CHECK[0])
+                .args(&CHECK[1..])
+                .current_dir(&tree)
+                .output()
+                .unwrap();
+            assert!(
+                ran.status.success(),
+                "the check fails at {commit} on the default branch: {}",
+                String::from_utf8_lossy(&ran.stdout)
+            );
+        }
+    }
+}

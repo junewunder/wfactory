@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use experiments::{Arm, Ending, Event, Id, New, Records, Trial, Trials, Usage, Verdict, Worker};
+use experiments::{
+    Arm, Ending, Event, Id, New, Outcome, Records, Trial, Trials, Usage, Verdict, Worker,
+};
 use serde_json::{Map, Value, json};
 
 type Change = fn(&mut Trial);
@@ -23,14 +25,24 @@ impl World {
         }
     }
 
-    fn experiment(&self, events: &[Event]) -> Id {
+    fn experiment(&self, name: &str, events: &[Event]) -> Id {
         let new = New {
-            name: String::from("Made-up reminder"),
+            name: name.to_owned(),
             question: String::from("Does it help?"),
             goal: "#12".parse().unwrap(),
         };
         let mut record = self.records.create(&new).unwrap();
+        record.baseline = Some(String::from("no reminder"));
+        record.change = Some(String::from("one reminding sentence"));
+        record.session_budget = Some(12.try_into().unwrap());
+        record.stop_rule = Some(String::from("stop after two failures"));
         for event in events {
+            if *event == Event::Close {
+                record.outcome = Some(Outcome::Refuted);
+                record.learned = vec![String::from("it did not help")];
+                record.uncertain = Some(String::from("whether two help"));
+                record.next = Some(String::from("try two"));
+            }
             record = self.records.transition(record, *event).unwrap();
         }
         record.id()
@@ -110,7 +122,7 @@ fn trial(experiment: Option<Id>, repeat: u32) -> Trial {
 #[test]
 fn trials_read_back_equal_in_the_order_they_were_appended() {
     let world = World::new();
-    let id = world.experiment(&[Event::Start]);
+    let id = world.experiment("Made-up reminder", &[Event::Start]);
     let mut second = trial(Some(id), 2);
     second.case_fingerprint = None;
     second.verdict = Verdict::NoVerdict {
@@ -166,12 +178,12 @@ fn an_experiment_that_is_unknown_or_not_running_takes_no_trial() {
     for part in ["E-009", "does not have", "experiment start"] {
         assert!(refused.contains(part), "{part}: {refused}");
     }
-    let open = world.experiment(&[]);
+    let open = world.experiment("Made-up reminder", &[]);
     assert_eq!(
         world.refuses(&trial(Some(open), 1)),
         "Made-up reminder (E-001) is open, and only a running experiment takes trials: run experiment start E-001, then add the trial again"
     );
-    let closed = world.experiment(&[Event::Start, Event::Close]);
+    let closed = world.experiment("Made-up nudge", &[Event::Start, Event::Close]);
     let refused = world.refuses(&trial(Some(closed), 1));
     assert!(
         refused.contains("is closed") && refused.contains("reopen it, run experiment start E-002"),
@@ -182,7 +194,7 @@ fn an_experiment_that_is_unknown_or_not_running_takes_no_trial() {
 #[test]
 fn a_repeat_already_recorded_is_refused_naming_the_next_free_one() {
     let world = World::new();
-    let id = world.experiment(&[Event::Start]);
+    let id = world.experiment("Made-up reminder", &[Event::Start]);
     for repeat in [1, 2, 4] {
         world.appends(&trial(Some(id), repeat));
     }
@@ -198,7 +210,7 @@ fn a_repeat_already_recorded_is_refused_naming_the_next_free_one() {
 #[test]
 fn another_case_arm_fingerprint_or_experiment_has_repeats_of_its_own() {
     let world = World::new();
-    let id = world.experiment(&[Event::Start]);
+    let id = world.experiment("Made-up reminder", &[Event::Start]);
     let first = trial(Some(id), 1);
     let changes: [Change; 3] = [
         |trial| trial.case.push('2'),
@@ -211,14 +223,17 @@ fn another_case_arm_fingerprint_or_experiment_has_repeats_of_its_own() {
         change(&mut other);
         world.appends(&other);
     }
-    world.appends(&trial(Some(world.experiment(&[Event::Start])), 1));
+    world.appends(&trial(
+        Some(world.experiment("Made-up nudge", &[Event::Start])),
+        1,
+    ));
     assert_eq!(world.trials.of_experiment(id).unwrap().len(), 4);
 }
 
 #[test]
 fn of_the_same_repeat_appended_at_once_only_one_is_recorded() {
     let world = World::new();
-    let id = world.experiment(&[Event::Start]);
+    let id = world.experiment("Made-up reminder", &[Event::Start]);
     let recorded = std::thread::scope(|scope| {
         let appends: Vec<_> = (0..8)
             .map(|_| scope.spawn(|| world.trials.append(&trial(Some(id), 1), &world.records)))

@@ -1,0 +1,268 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use serde::Serialize;
+use wf::report::Step;
+
+use crate::calls::{Call, Calls, Session, SessionCalls};
+use crate::detectors::Detector;
+use crate::friction::Kind;
+
+const MAX_NAMED: usize = 5;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(tag = "reason", rename_all = "kebab-case")]
+pub enum Reason {
+    CallsMissing,
+    InputCut,
+    EventNotYetWritten { event: String },
+}
+
+impl Reason {
+    fn human(&self) -> String {
+        match self {
+            Reason::CallsMissing => String::from("calls missing"),
+            Reason::InputCut => String::from("input cut at the limit, with no match"),
+            Reason::EventNotYetWritten { event } => {
+                format!("{event} not yet written when the session ran")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NotJudged {
+    #[serde(flatten)]
+    pub reason: Reason,
+    pub sessions: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Coverage {
+    pub sessions_examined: usize,
+    pub sessions_judged: usize,
+    pub not_judged: Vec<NotJudged>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnjudgedSession {
+    pub unit_title: Option<String>,
+    pub unit: Option<i64>,
+    pub attempt: Option<i64>,
+    pub job: Option<i64>,
+    pub step: Step,
+    #[serde(flatten)]
+    pub reason: Reason,
+    pub calls_logged: usize,
+    pub calls_ran: Option<usize>,
+    pub not_judged_by: Vec<Kind>,
+}
+
+pub(crate) struct Findings<'a> {
+    pub kind: Kind,
+    pub by_shape: BTreeMap<String, Vec<&'a Call>>,
+    unreadable: BTreeMap<Session, Reason>,
+    cut: BTreeSet<Session>,
+    matched: BTreeSet<Session>,
+}
+
+fn unreadable(detector: &Detector, session: &SessionCalls, calls: &Calls) -> Option<Reason> {
+    let unwritten = (detector.reads_events)(session.session.step)
+        .into_iter()
+        .find(|event| {
+            calls
+                .first_logged_micros
+                .get(*event)
+                .is_none_or(|first| session.last_at_micros < *first)
+        });
+    if let Some(event) = unwritten {
+        return Some(Reason::EventNotYetWritten {
+            event: event.to_owned(),
+        });
+    }
+    session
+        .calls_ran
+        .is_none_or(|ran| session.calls.len() < ran)
+        .then_some(Reason::CallsMissing)
+}
+
+impl<'a> Findings<'a> {
+    pub fn of(detector: &Detector, calls: &'a Calls) -> Findings<'a> {
+        let mut found = Findings {
+            kind: detector.kind,
+            by_shape: BTreeMap::new(),
+            unreadable: BTreeMap::new(),
+            cut: BTreeSet::new(),
+            matched: BTreeSet::new(),
+        };
+        for session in &calls.sessions {
+            if let Some(reason) = unreadable(detector, session, calls) {
+                found.unreadable.insert(session.session, reason);
+                continue;
+            }
+            for call in &session.calls {
+                if (detector.reads_tool)(&call.logged.tool) && call.logged.input_reached_limit() {
+                    found.cut.insert(session.session);
+                }
+                let shapes: BTreeSet<String> =
+                    (detector.shapes_of)(calls, call).into_iter().collect();
+                for shape in shapes {
+                    found.matched.insert(session.session);
+                    found.by_shape.entry(shape).or_default().push(call);
+                }
+            }
+        }
+        found
+    }
+
+    fn not_judged(&self, matched: &BTreeSet<Session>) -> BTreeMap<Session, Reason> {
+        let cut = self
+            .cut
+            .difference(matched)
+            .map(|session| (*session, Reason::InputCut));
+        self.unreadable.clone().into_iter().chain(cut).collect()
+    }
+
+    pub fn coverage(&self, behind: &[&Call], examined: usize) -> Coverage {
+        let matched = behind.iter().map(|call| call.session).collect();
+        let not_judged = self.not_judged(&matched);
+        Coverage::new(examined, not_judged.len(), not_judged.values())
+    }
+}
+
+impl Coverage {
+    fn new<'a>(
+        examined: usize,
+        not_judged: usize,
+        reasons: impl Iterator<Item = &'a Reason>,
+    ) -> Coverage {
+        let mut by_reason: BTreeMap<&Reason, usize> = BTreeMap::new();
+        for reason in reasons {
+            *by_reason.entry(reason).or_default() += 1;
+        }
+        Coverage {
+            sessions_examined: examined,
+            sessions_judged: examined - not_judged,
+            not_judged: by_reason
+                .into_iter()
+                .map(|(reason, sessions)| NotJudged {
+                    reason: reason.clone(),
+                    sessions,
+                })
+                .collect(),
+        }
+    }
+
+    pub fn human(&self) -> String {
+        let mut lines = vec![format!(
+            "sessions examined: {}, judged: {}, not judged: {}",
+            self.sessions_examined,
+            self.sessions_judged,
+            self.sessions_examined - self.sessions_judged
+        )];
+        lines.extend(
+            self.not_judged
+                .iter()
+                .map(|not| format!("  {}: {}", not.reason.human(), not.sessions)),
+        );
+        lines.join("\n")
+    }
+}
+
+pub(crate) fn of_the_list(
+    calls: &Calls,
+    findings: &[Findings<'_>],
+) -> (Coverage, Vec<UnjudgedSession>) {
+    let mut by_session: BTreeMap<(Session, Reason), Vec<Kind>> = BTreeMap::new();
+    for found in findings {
+        for not in found.not_judged(&found.matched) {
+            by_session.entry(not).or_default().push(found.kind);
+        }
+    }
+    let sessions: BTreeSet<Session> = by_session.keys().map(|(session, _)| *session).collect();
+    let coverage = Coverage::new(
+        calls.sessions.len(),
+        sessions.len(),
+        by_session.keys().map(|(_, reason)| reason),
+    );
+    let logged: HashMap<Session, &SessionCalls> = calls
+        .sessions
+        .iter()
+        .map(|session| (session.session, session))
+        .collect();
+    let unjudged = by_session
+        .into_iter()
+        .map(|((session, reason), not_judged_by)| {
+            let of_session = logged.get(&session);
+            UnjudgedSession {
+                unit_title: session
+                    .key
+                    .unit()
+                    .and_then(|unit| calls.unit_titles.get(&unit).cloned()),
+                unit: session.key.unit(),
+                attempt: session.key.attempt(),
+                job: session.key.job(),
+                step: session.step,
+                reason,
+                calls_logged: of_session.map_or(0, |session| session.calls.len()),
+                calls_ran: of_session.and_then(|session| session.calls_ran),
+                not_judged_by,
+            }
+        })
+        .collect();
+    (coverage, unjudged)
+}
+
+impl UnjudgedSession {
+    fn human(&self) -> String {
+        let session = session_in_words(
+            self.unit_title.as_deref(),
+            self.unit,
+            self.attempt,
+            self.job,
+        );
+        let ran = self
+            .calls_ran
+            .map_or_else(|| String::from("an unknown number"), |ran| ran.to_string());
+        let kinds: Vec<&str> = self
+            .not_judged_by
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect();
+        format!(
+            "  {session}: {}; {} of {ran} calls logged; not judged for {}",
+            self.reason.human(),
+            self.calls_logged,
+            kinds.join(", ")
+        )
+    }
+}
+
+pub(crate) fn session_in_words(
+    title: Option<&str>,
+    unit: Option<i64>,
+    attempt: Option<i64>,
+    job: Option<i64>,
+) -> String {
+    let unit = match unit {
+        Some(unit) => format!("{} (unit {unit})", title.unwrap_or("no unit in the store")),
+        None => String::from("a session in no unit"),
+    };
+    let attempt = attempt
+        .map(|attempt| format!(", attempt {attempt}"))
+        .unwrap_or_default();
+    let job = job.map(|job| format!(", job {job}")).unwrap_or_default();
+    format!("{unit}{attempt}{job}")
+}
+
+pub(crate) fn unjudged_in_words(unjudged: &[UnjudgedSession]) -> Option<String> {
+    if unjudged.is_empty() {
+        return None;
+    }
+    let mut lines = vec![String::from("sessions not judged by every detector:")];
+    lines.extend(unjudged.iter().take(MAX_NAMED).map(UnjudgedSession::human));
+    let left = unjudged.len().saturating_sub(MAX_NAMED);
+    if left > 0 {
+        lines.push(format!("  and {left} more, which --json lists"));
+    }
+    Some(lines.join("\n"))
+}

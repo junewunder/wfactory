@@ -57,7 +57,7 @@ pub use crate::run::{call_began, version_of, version_on_path};
 pub use crate::scripted::{Call, NOT_SCRIPTED, OnStart, OnStop, Scripted};
 pub use crate::service::{
     InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS, Service,
-    WAIT_FOR_OWNER_EXIT, systemd_unit_text,
+    WAIT_FOR_OWNER_EXIT, systemd_unit_env, systemd_unit_text,
 };
 pub use crate::show::{
     HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
@@ -200,6 +200,14 @@ pub trait Os {
     fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
         Err(InstallError::Unreachable(Unreachable {
             why: format!("{SERVICES_UNSUPPORTED}: cannot install {}", service.name),
+        }))
+    }
+    fn service_env(
+        &self,
+        name: &JobName,
+    ) -> Result<Option<BTreeMap<String, String>>, InstallError> {
+        Err(InstallError::Unreachable(Unreachable {
+            why: format!("{SERVICES_UNSUPPORTED}: cannot read {name}"),
         }))
     }
     fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {

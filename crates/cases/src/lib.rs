@@ -1,8 +1,11 @@
 mod check;
 mod git;
+mod given;
 mod journal;
 mod manifest;
 mod materialize;
+mod show;
+mod split;
 mod trial;
 
 use std::process::ExitCode;
@@ -11,7 +14,10 @@ use wf::clap::{ArgMatches, Command};
 use wf::{ExitCodeFn, Factory, Hand};
 
 pub use check::{Candidate, Checked, check};
+pub use given::{Field, GIVEN_FILE, Given};
 pub use materialize::{ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize};
+pub use show::{Shown, show};
+pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
 pub use trial::{Trial, TrialEnded};
 
 struct Verb {
@@ -23,6 +29,10 @@ const VERBS: &[Verb] = &[
     Verb {
         command: materialize::command,
         run: materialize::run,
+    },
+    Verb {
+        command: show::command,
+        run: show::run,
     },
     Verb {
         command: check::command,

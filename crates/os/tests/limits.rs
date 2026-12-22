@@ -207,7 +207,12 @@ fn a_changed_unit_whose_reload_failed_is_reloaded_on_the_next_install() {
         .with_runtime_systemd_unit_dir(&units);
     let first = service("/bin/first", dir.path());
     let second = service("/bin/second", dir.path());
+    assert_eq!(os.service_env(&first.name).unwrap(), None);
     assert_eq!(os.install_service(&first).unwrap(), Installed::New);
+    assert_eq!(
+        os.service_env(&first.name).unwrap(),
+        Some(first.env.clone())
+    );
     std::fs::write(&fail_once, "").unwrap();
     assert!(os.install_service(&second).is_err());
     let unit = std::fs::read_to_string(units.join(first.name.systemd_unit())).unwrap();

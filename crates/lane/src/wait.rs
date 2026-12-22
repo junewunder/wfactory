@@ -14,6 +14,7 @@ use tracker::{LaneWaitId, LaneWaits, RoomWait, Tracker, WaitsOn};
 use crate::check::RunCheck;
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
+use crate::give_back::give_back_builds_for_room;
 use crate::session::{ProviderLink, Worker};
 use crate::session_jobs::{live_session_jobs, stop_session_jobs};
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
@@ -260,6 +261,11 @@ impl Cx<'_> {
                     if wait.logged_at() == Some(now) {
                         self.record_room_wait(&mut row, &no_room);
                     }
+                    give_back_builds_for_room(
+                        &Jobs::new(self.store, self.os),
+                        &no_room,
+                        self.settings.git_limit,
+                    );
                     if let Err(stop) = self.keep_lease(now) {
                         wait.leave(&stop.to_string(), self.clock.now());
                         break Err(stop);
