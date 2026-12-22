@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use machines::unit::State;
 use rusqlite::Connection;
 use serde::Deserialize;
 use store::Store;
-use tracker::Outside;
+use tracker::{Outside, Tracker, Wait};
 
 use crate::issues::issue_of_key;
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Take, TakeFailed, Took};
@@ -271,9 +272,9 @@ impl IssueQueue {
     pub(crate) fn take(&self, take: &mut Take<'_>) -> Result<Took, TakeFailed> {
         let repo = (self.repository)(take.checkout())?;
         let issues = Issues::new(take.gh, take.checkout(), &repo);
-        let candidates = if let Some(key) = take.only_key {
+        let candidates: Vec<Issue> = if let Some(key) = take.only_key {
             let Some(at) = issue_of_key(key).filter(|at| at.repo == repo) else {
-                return Ok(Took::Nothing(tracker::Wait::Empty));
+                return Ok(Took::Nothing(Wait::Empty));
             };
             vec![self.verify(&issues, at.number)?]
         } else {
@@ -288,14 +289,39 @@ impl IssueQueue {
                 })
                 .collect()
         };
-        issues.take_first_checked(
-            take,
-            candidates.iter().map(|i| Outside {
-                labels: vec![self.label.into()],
-                ..issues.outside(i, self.kind)
-            }),
-            Some(self),
-        )
+        let (offered, under_other_labels) = self.offered(take, &issues, &candidates)?;
+        let took = issues.take_first_checked(take, offered, Some(self))?;
+        if under_other_labels > 0 && took == Took::Nothing(Wait::Empty) {
+            return Ok(Took::Nothing(Wait::OnlyOtherLabels {
+                queued: under_other_labels,
+            }));
+        }
+        Ok(took)
+    }
+
+    fn offered(
+        &self,
+        take: &mut Take<'_>,
+        issues: &Issues,
+        candidates: &[Issue],
+    ) -> Result<(Vec<Outside>, u32), TakeFailed> {
+        let mut offered = Vec::new();
+        let mut under_other_labels = 0;
+        for issue in candidates {
+            let mut outside = issues.outside(issue, self.kind);
+            let unit = match crate::unit_with_key(take.store, &outside.key)? {
+                Some(id) => Some(Tracker::new(take.store).show(id)?.0),
+                None => None,
+            };
+            let claimable = unit.as_ref().is_none_or(|unit| unit.state == State::Queued);
+            outside.labels = unit.map_or_else(|| vec![self.label.to_owned()], |unit| unit.labels);
+            if take.labels.takes(&outside.labels) {
+                offered.push(outside);
+            } else if claimable {
+                under_other_labels += 1;
+            }
+        }
+        Ok((offered, under_other_labels))
     }
 }
 

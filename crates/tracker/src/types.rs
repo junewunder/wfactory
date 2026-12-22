@@ -338,7 +338,7 @@ impl Display for Wait {
             ),
             Wait::OnlyOtherLabels { queued } => write!(
                 f,
-                "{queued} units are queued, none with labels this lane takes: a lane with other --only or --not works them"
+                "{queued} queued units or listed issues, none with labels this lane takes: a lane with other --only or --not works them"
             ),
             Wait::Waiting {
                 moving: 0,

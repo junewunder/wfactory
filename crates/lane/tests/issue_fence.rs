@@ -3662,3 +3662,141 @@ fn two_machines_importing_one_blocker_graph_open_one_draft_per_issue_before_and_
         .collect();
     assert!(per_machine.is_empty(), "{per_machine:?}");
 }
+
+const DRAIN: &str = "drain";
+
+fn list_ready_issue(fake: &FakeGh, number: u64) {
+    list_on_github(fake, &[number]);
+    let mut record = serde_json::to_value(issue(number)).unwrap();
+    record["labels"] = serde_json::json!({"nodes": [{"name": READY}]});
+    record["blockedBy"] = serde_json::json!({"totalCount": 0, "nodes": []});
+    let mut repository = serde_json::Map::new();
+    repository.insert(format!("i{number}"), record);
+    let answer = serde_json::json!({"data": {"repository": repository}}).to_string();
+    for file in ["listing", "fresh"] {
+        std::fs::write(fake.state.join(file), &answer).unwrap();
+    }
+}
+
+fn work_ready_issues(
+    harness: &Harness,
+    fake: &FakeGh,
+    labels: LabelFilter,
+    programs: &Programs,
+    mode: Mode,
+) -> Vec<Settled> {
+    let probes = lane::pull_request_probes(&fake.gh(), &harness.root, EVERY);
+    let clock = harness.clock.clone();
+    let run_probes = |store: &mut Store| support::ask_probes(store, &probes, &|| clock.now());
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.settings.probes = probes.iter().map(|probe| probe.name.clone()).collect();
+    setup.settings.poll = EVERY;
+    setup.settings.labels = labels;
+    setup.between_polls = Some(&run_probes);
+    setup.kind = Some(LaneKind::issues(
+        "issues",
+        lane::IssueQueue {
+            kind: ISSUE_KIND,
+            label: READY,
+            repository: |_| Ok(REPO.into()),
+            prerequisites: None,
+            holds: None,
+        },
+    ));
+    lane::work(&mut setup, programs, mode).unwrap()
+}
+
+fn add_label(harness: &Harness, id: UnitId, label: &str) {
+    Tracker::new(&mut harness.store())
+        .label(id, &[tracker::LabelChange::Add(label.to_owned())])
+        .unwrap();
+}
+
+#[test]
+fn a_lane_limited_to_a_label_waits_beside_a_listed_issue_and_finishes_its_unit_once_merged() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    let programs = Programs::new().with(ISSUE_KIND, lands_by_pull_request);
+    let everything = LabelFilter::default;
+    let drain = || LabelFilter::only([DRAIN]);
+    list_ready_issue(&fake, 12);
+    let settled = work_ready_issues(&harness, &fake, everything(), &programs, Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    add_label(&harness, machine.unit_under(12).unwrap().id, DRAIN);
+    list_ready_issue(&fake, 13);
+
+    for mode in [Mode::Once, Mode::UntilEmpty] {
+        let settled = work_ready_issues(&harness, &fake, drain(), &programs, mode);
+        assert!(settled.is_empty(), "{mode:?}: {settled:?}");
+    }
+
+    let looks = Arc::new(std::sync::Mutex::new(0));
+    let counted = Arc::clone(&looks);
+    let db = harness.db.clone();
+    let program = fake.program.clone();
+    harness.clock.on_sleep(move |_| {
+        let mut looks = counted.lock().unwrap();
+        *looks += 1;
+        let mut store = Store::open(&db, Uuid::from_u128(support::STORE_ID)).unwrap();
+        let units = Tracker::new(&mut store).list(None).unwrap();
+        assert_eq!(units.len(), 1, "the listed issue got a unit: {units:?}");
+        if *looks <= 3 {
+            assert_eq!(units[0].state, State::Waiting, "look {looks}");
+        }
+        if *looks == 3 {
+            let merged = std::process::Command::new(&program)
+                .args(["pr", "merge", "1", "--squash"])
+                .status()
+                .unwrap();
+            assert!(merged.success());
+        }
+        if units[0].state == State::Done || *looks == 10 {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    support::quiet_crashes();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        work_ready_issues(
+            &harness,
+            &fake,
+            drain(),
+            &programs,
+            Mode::Forever { idle: EVERY },
+        )
+    }));
+    harness.clock.clear_on_sleep();
+    assert!(ended.is_err(), "the lane stopped on its own: {ended:?}");
+    assert_eq!(machine.unit_under(12).unwrap().state, State::Done);
+    assert!(machine.unit_under(13).is_none());
+
+    let settled = work_ready_issues(&harness, &fake, everything(), &just_works(), Mode::Once);
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(machine.unit_under(13).unwrap().state, State::Done);
+}
+
+#[test]
+fn an_issue_lane_judges_a_queued_unit_by_the_units_own_labels() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let id = unfenced_unit_handed_back(&harness, 12).unit.id;
+    list_ready_issue(&fake, 12);
+    let worked =
+        |labels| work_ready_issues(&harness, &fake, labels, &just_works(), Mode::Once).len();
+    add_label(&harness, id, READY);
+    assert_eq!(worked(LabelFilter::only([DRAIN])), 0);
+    add_label(&harness, id, DRAIN);
+    assert_eq!(worked(LabelFilter::not([DRAIN])), 0);
+    assert_eq!(
+        Machine::first(&harness).unit_under(12).unwrap().attempt,
+        1,
+        "a refused unit is never claimed"
+    );
+    assert_eq!(worked(LabelFilter::only([DRAIN])), 1);
+}
