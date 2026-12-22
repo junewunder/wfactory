@@ -393,7 +393,7 @@ impl Launched {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         os::write_program(
             &path,
-            format!("#!/bin/sh\n{probed}\nread -r line\necho \"{at} $* heard $line\"\n"),
+            format!("#!/bin/sh\n{probed}\nread -r line\ncase $0 in */.git/*) exit 1;; esac\necho \"{at} $* heard $line\"\n"),
         )
         .unwrap();
         let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000)
@@ -440,23 +440,39 @@ const RELEASE: &str = "target/release/gbaa-factory";
 const CRATES_RELEASE: &str = "harness/target/release/gbaa-factory";
 
 #[test]
-fn the_launcher_starts_the_newest_build_without_cargo() {
+fn the_launcher_starts_a_runs_copy_or_a_release_build_without_cargo() {
     let launched = Launched::new();
-    launched.built(RELEASE, OPENS, 2);
-    launched.built(RUNS_COPY, OPENS, 1);
     let heard = |at: &str| (format!("{at} mcp heard hello\n"), String::new());
+    launched.built(RUNS_COPY, OPENS, 0);
     assert_eq!(launched.starts(&launched.main()), heard(RUNS_COPY));
-    launched.built(CRATES_RELEASE, OPENS, 0);
+    launched.built(RELEASE, OPENS, 2);
+    assert_eq!(launched.starts(&launched.main()), heard(RELEASE));
+    launched.built(CRATES_RELEASE, OPENS, 1);
     assert_eq!(launched.starts(&launched.main()), heard(CRATES_RELEASE));
+}
+
+#[test]
+fn the_launcher_starts_a_worktrees_own_build_though_the_main_checkouts_files_are_newer() {
+    let launched = Launched::new();
+    launched.built(RELEASE, OPENS, 1);
+    launched.built(RUNS_COPY, OPENS, 0);
+    launched.git(&["worktree", "add", "-q", "../tree"]);
+    launched.built("../tree/target/release/gbaa-factory", OPENS, 9);
+    let (said, cargo) = launched.starts(&launched.dir.path().join("tree"));
+    assert_eq!(
+        said,
+        "../tree/target/release/gbaa-factory mcp heard hello\n"
+    );
+    assert_eq!(cargo, "");
 }
 
 #[test]
 fn the_launcher_passes_over_a_build_that_cannot_open_the_state() {
     let launched = Launched::new();
-    launched.built(RUNS_COPY, CANNOT_OPEN, 0);
-    launched.built(RELEASE, OPENS, 1);
+    launched.built(RELEASE, CANNOT_OPEN, 0);
+    launched.built(RUNS_COPY, OPENS, 1);
     let (said, _) = launched.starts(&launched.main());
-    assert_eq!(said, format!("{RELEASE} mcp heard hello\n"));
+    assert_eq!(said, format!("{RUNS_COPY} mcp heard hello\n"));
 }
 
 #[test]
@@ -512,10 +528,10 @@ fn this_repos_own_mcp_json_and_launcher_are_the_ones_install_writes() {
 }
 
 #[test]
-fn a_server_says_when_its_code_is_not_the_checkouts() {
+fn a_server_says_when_its_commits_code_is_not_the_checkouts() {
     let launched = Launched::new();
     let main = launched.main();
-    let said = |revision: &str| gbaa().other_code_than(&main, revision, None);
+    let said = |revision: &str| gbaa().other_code_than(&main, revision, &main.join(RELEASE));
     std::fs::write(main.join("notes.md"), "words\n").unwrap();
     launched.git(&["add", "."]);
     launched.git(&["commit", "-q", "-m", "words only"]);
@@ -527,15 +543,52 @@ fn a_server_says_when_its_code_is_not_the_checkouts() {
         differs.contains("cargo build --release --manifest-path harness/Cargo.toml"),
         "{differs}"
     );
-    let manifest = main.join("harness/Cargo.toml");
-    let written = manifest.metadata().unwrap().modified().unwrap();
-    let minute = std::time::Duration::from_secs(60);
-    let of_another_repo =
-        |built_at| gbaa().other_code_than(&main, "a commit of another repo", Some(built_at));
-    assert_eq!(of_another_repo(written + minute), None);
-    let older = of_another_repo(written - minute).unwrap();
-    assert!(
-        older.contains("written after this server was built"),
-        "{older}"
+}
+
+#[test]
+fn a_server_of_another_repo_goes_by_where_and_when_it_was_built() {
+    let launched = Launched::new();
+    let main = launched.main();
+    let tree = launched.dir.path().join("tree");
+    let release = main.join(RELEASE);
+    let said =
+        |checkout: &Path, exe: &Path| gbaa().other_code_than(checkout, "a commit of wf's", exe);
+    let written = |file: &Path, minute: u64| {
+        std::fs::File::open(file)
+            .unwrap()
+            .set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000 + 60 * minute),
+            )
+            .unwrap();
+    };
+    let late = |said: Option<String>| {
+        said.unwrap()
+            .contains("written after this server was built")
+    };
+    launched.built(RELEASE, OPENS, 0);
+    written(&release, 1);
+    written(&main.join("harness/Cargo.toml"), 0);
+    launched.git(&["worktree", "add", "-q", "../tree"]);
+    assert_eq!(said(&main, &release), None);
+    assert_eq!(
+        said(&tree, &release),
+        None,
+        "a new worktree's files are newer than the build of the same code"
     );
+
+    written(&main.join("harness/Cargo.toml"), 2);
+    assert!(late(said(&main, &release)));
+    assert!(late(said(&tree, &release)));
+    written(&main.join("harness/Cargo.toml"), 0);
+
+    std::fs::write(tree.join("harness/Cargo.toml"), "[package]\n").unwrap();
+    written(&tree.join("harness/Cargo.toml"), 0);
+    let elsewhere = said(&tree, &release).unwrap();
+    assert!(
+        elsewhere.contains("differs from the main checkout's"),
+        "{elsewhere}"
+    );
+    let own = "../tree/target/release/gbaa-factory";
+    launched.built(own, OPENS, 0);
+    assert_eq!(said(&tree, &tree.join(RELEASE)), None);
 }

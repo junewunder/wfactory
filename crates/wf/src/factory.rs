@@ -1239,11 +1239,11 @@ impl Factory {
             (Some(started_as), _) => started_as.to_string_lossy().into_owned(),
             (None, _) => self.name.clone(),
         };
-        let built_at = os::executable()
-            .ok()
-            .and_then(|exe| exe.metadata().ok()?.modified().ok());
         let other_code = install
-            .and_then(|install| install.other_code_than(&checkout, store::WFACTORY_REV, built_at));
+            .zip(os::executable().ok())
+            .and_then(|(install, exe)| {
+                install.other_code_than(&checkout, store::WFACTORY_REV, &exe)
+            });
         let holder = lane::SessionIds::of(|name| std::env::var(name).ok()).holder();
         let session_lock = holder
             .as_deref()

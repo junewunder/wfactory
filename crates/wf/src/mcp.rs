@@ -1616,6 +1616,20 @@ mod tests {
     }
 
     #[test]
+    fn an_owners_session_reads_second_that_its_server_is_of_other_code() {
+        let said = owner_instructions(&OwnerRules {
+            factory: "plain",
+            state_dir: Path::new("/repo/.wf"),
+            command: "plain",
+            jobs: &[],
+            ground_rules: &[],
+            takes: super::Takes::NoPrograms,
+            other_code: Some(String::from("This server is of other code.")),
+        });
+        assert_eq!(said.lines().nth(1), Some("This server is of other code."));
+    }
+
+    #[test]
     fn a_start_with_some_variables_names_the_ones_missing() {
         assert_eq!(
             some_variables_missing(true, true, false),

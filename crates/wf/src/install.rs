@@ -151,12 +151,17 @@ impl Install {
         format!(
             "#!/bin/sh\n\
              {LAUNCHER_MARK} {name}\n\
-             # Starts the newest wf build here that can open the state, because a client gives up on\n\
-             # its server sooner than cargo builds one. With none, it builds: the build goes on when\n\
-             # the client gives up, so the next session finds it.\n\
-             main=$(git rev-parse --path-format=absolute --git-common-dir)/..\n\
+             # Starts a build that is there, because a client gives up on its server sooner than cargo\n\
+             # builds one: this checkout's release build, else the main checkout's, else a run's copy,\n\
+             # passing over any that cannot open the state. With none, it builds: the build goes on\n\
+             # when the client gives up, so the next session finds it.\n\
+             main=$(cd \"$(git rev-parse --path-format=absolute --git-common-dir)/..\" && pwd)\n\
              IFS='\n'\n\
-             for built in $(ls -t \"$main\"/.wf/run/*/{bin} {of_main} {of_this} 2>/dev/null); do\n  \
+             for built in $(\n  \
+             ls -t {of_this} 2>/dev/null\n  \
+             ls -t {of_main} 2>/dev/null\n  \
+             ls -t \"$main\"/.wf/run/*/{bin} 2>/dev/null\n\
+             ); do\n  \
              \"$built\" job list </dev/null >/dev/null 2>&1 && exec \"$built\" mcp\n\
              done\n\
              cargo build -q --release --manifest-path {manifest} --bin {bin} </dev/null >&2\n\
@@ -306,36 +311,63 @@ impl Install {
 const BUILT_OF: [&str; 3] = ["*.rs", "*.toml", "Cargo.lock"];
 
 impl Install {
-    pub fn other_code_than(
-        &self,
-        checkout: &Path,
-        revision: &str,
-        built_at: Option<SystemTime>,
-    ) -> Option<String> {
-        let compared = Command::new("git")
-            .args(["diff", "--quiet", revision, "--"])
-            .args(BUILT_OF)
-            .current_dir(checkout)
-            .stderr(Stdio::null())
-            .status()
-            .ok()
-            .and_then(|status| status.code());
-        let what = match compared {
-            Some(0) => return None,
-            Some(1) => format!(
+    pub fn other_code_than(&self, checkout: &Path, revision: &str, exe: &Path) -> Option<String> {
+        let built_here = exe.starts_with(checkout);
+        let what = match differs_from(checkout, revision) {
+            Some(false) => return None,
+            Some(true) => format!(
                 "This server was built from commit {}, and the code in this checkout differs from it",
                 revision.get(..12).unwrap_or(revision)
             ),
-            _ if code_changed_at(checkout) > built_at => {
-                String::from("Code in this checkout was written after this server was built")
+            None if !built_here && differs_from(checkout, "main-worktree/HEAD") == Some(true) => {
+                String::from(
+                    "This server was not built in this checkout, whose code differs from the main checkout's",
+                )
             }
-            _ => return None,
+            None => {
+                let built_in = if built_here {
+                    checkout.to_owned()
+                } else {
+                    main_of(checkout)?
+                };
+                let built_at = exe.metadata().ok()?.modified().ok()?;
+                if code_changed_at(&built_in)? <= built_at {
+                    return None;
+                }
+                String::from("The code was written after this server was built")
+            }
         };
         Some(format!(
-            "{what}, so its tools and commands may lack what changed. A session started after `cargo build --release --manifest-path {} --bin {}` gets this checkout's.",
+            "{what}, so its tools and commands may lack what changed. A session started after `cargo build --release --manifest-path {} --bin {}` gets this checkout's, if that build can open the state.",
             self.manifest, self.bin
         ))
     }
+}
+
+fn differs_from(checkout: &Path, revision: &str) -> Option<bool> {
+    let compared = Command::new("git")
+        .args(["diff", "--quiet", revision, "--"])
+        .args(BUILT_OF)
+        .current_dir(checkout)
+        .stderr(Stdio::null())
+        .status()
+        .ok()?;
+    match compared.code() {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    }
+}
+
+fn main_of(checkout: &Path) -> Option<PathBuf> {
+    let asked = Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(checkout)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let git_dir = String::from_utf8(asked.stdout).ok()?;
+    Path::new(git_dir.trim_end()).parent().map(Path::to_owned)
 }
 
 fn code_changed_at(checkout: &Path) -> Option<SystemTime> {
