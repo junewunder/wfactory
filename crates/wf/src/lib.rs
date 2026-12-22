@@ -23,7 +23,7 @@ mod status;
 mod up;
 mod usage;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -132,20 +132,51 @@ fn exit_code(result: anyhow::Result<ExitCode>) -> ExitCode {
     }
 }
 
+struct Underway {
+    state_dir: PathBuf,
+    now: Timestamp,
+    _log: logging::LogGuard,
+}
+
+fn start(global: &Global) -> anyhow::Result<Underway> {
+    os::read_executable_at_start();
+    let state_dir = logging::resolve_state_dir(global.state_dir.as_deref())?;
+    let now = now();
+    let invocation = uuid_v7(now).to_string();
+    let log = logging::init(&state_dir, global.verbosity(), &invocation)?;
+    Ok(Underway {
+        state_dir,
+        now,
+        _log: log,
+    })
+}
+
 fn run(
     global: &Global,
     command: &'static str,
     execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
 ) -> anyhow::Result<ExitCode> {
-    os::read_executable_at_start();
-    let state_dir = logging::resolve_state_dir(global.state_dir.as_deref())?;
-    let now = now();
-    let invocation = uuid_v7(now).to_string();
-    let _log = logging::init(&state_dir, global.verbosity(), &invocation)?;
+    run_underway(&start(global)?, global, command, execute)
+}
+
+fn run_factory_command(
+    global: &Global,
+    execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
+) -> anyhow::Result<ExitCode> {
+    let underway = start(global).map_err(ExitWith::CouldNotRun)?;
+    run_underway(&underway, global, "factory", execute)
+}
+
+fn run_underway(
+    underway: &Underway,
+    global: &Global,
+    command: &'static str,
+    execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
+) -> anyhow::Result<ExitCode> {
     let span = tracing::info_span!("cmd", command);
     let result = span.in_scope(|| {
         let out = Output { json: global.json };
-        let result = execute(&state_dir, &clock_after(now), out);
+        let result = execute(&underway.state_dir, &clock_after(underway.now), out);
         match &result {
             Ok(code) => {
                 tracing::debug!(name: "cmd.end", ok = true, exit = format!("{code:?}"), "cmd.end");

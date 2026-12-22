@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use proof::{WithBase, with_base};
 
+const AFTER_THE_LATE_WRITE: Duration = Duration::from_millis(1500);
 const LISTS_FILES: &str = "for f in $(git ls-files); do echo \"$f=$(cat $f)\"; done > \"$OUT\"";
 
 struct Fixture {
@@ -240,6 +242,23 @@ fn a_command_that_cannot_start_or_dies_of_a_signal_has_no_status_and_the_tree_is
     );
     assert!(format!("{:#}", absent.unwrap_err()).contains("cannot start ./absent"));
     assert_eq!(fixture.state(), before);
+}
+
+#[test]
+fn a_process_the_command_leaves_behind_is_ended_before_the_tree_is_put_back() {
+    let fixture = Fixture::new(&[("a", "old")], &[("a", "new")]);
+    let before = fixture.state();
+    for (ends, status) in [
+        ("exit 0", Some(0)),
+        ("exit 3", Some(3)),
+        ("kill -9 $$", None),
+    ] {
+        let script = format!("(trap '' TERM; sleep 1; echo late > a) >/dev/null 2>&1 & {ends}");
+        assert_eq!(fixture.runs(&["a"], &script).ok(), status);
+        assert_eq!(fixture.state(), before);
+        std::thread::sleep(AFTER_THE_LATE_WRITE);
+        assert_eq!(fixture.state(), before, "a process outlived {ends}");
+    }
 }
 
 #[test]

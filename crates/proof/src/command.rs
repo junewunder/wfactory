@@ -1,11 +1,12 @@
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use wait_timeout::ChildExt;
@@ -13,6 +14,8 @@ use wait_timeout::ChildExt;
 use crate::git::POINTS_GIT_ELSEWHERE;
 
 const LOOKS_FOR_SIGNALS_EVERY: Duration = Duration::from_millis(50);
+const LOOKS_FOR_THE_GROUPS_END_EVERY: Duration = Duration::from_millis(5);
+const LOOKS_FOR_THE_GROUPS_END: u32 = 2000;
 const A_GROUP_OF_ITS_OWN: i32 = 0;
 
 pub struct HeldSignals(Signals);
@@ -62,18 +65,12 @@ pub fn status_of(
         .with_context(|| format!("cannot start {shown}"))?;
     let group = Pid::from_child(&child);
     let mut interrupted = None;
-    let status = loop {
-        if let Some(status) = child
-            .wait_timeout(LOOKS_FOR_SIGNALS_EVERY)
-            .with_context(|| format!("cannot wait for {shown}"))?
-        {
-            break status;
-        }
-        for signal in signals.arrived() {
-            let _ = kill_process_group(group, signal);
-            interrupted = Some(signal);
-        }
-    };
+    let waited = wait(&mut child, group, signals, &mut interrupted);
+    let ended = end_group(&mut child, group);
+    let status = waited.with_context(|| format!("cannot wait for {shown}"))?;
+    ended.with_context(|| {
+        format!("{shown} ended with {status}, but processes it started could not be ended")
+    })?;
     if let Some(signal) = interrupted.or_else(|| signals.arrived().pop()) {
         bail!("{signal:?} interrupted {shown}, which ended with {status}");
     }
@@ -81,4 +78,36 @@ pub fn status_of(
         Some(Ok(code)) => Ok(code),
         _ => bail!("{shown} ended with {status}, which is no exit status to pass on"),
     }
+}
+
+fn wait(
+    child: &mut Child,
+    group: Pid,
+    signals: &mut HeldSignals,
+    interrupted: &mut Option<Signal>,
+) -> std::io::Result<ExitStatus> {
+    loop {
+        if let Some(status) = child.wait_timeout(LOOKS_FOR_SIGNALS_EVERY)? {
+            return Ok(status);
+        }
+        for signal in signals.arrived() {
+            let _ = kill_process_group(group, signal);
+            *interrupted = Some(signal);
+        }
+    }
+}
+
+fn end_group(child: &mut Child, group: Pid) -> anyhow::Result<()> {
+    let _ = kill_process_group(group, Signal::KILL);
+    for _ in 0..LOOKS_FOR_THE_GROUPS_END {
+        let _ = child.try_wait();
+        if test_kill_process_group(group) == Err(Errno::SRCH) {
+            return Ok(());
+        }
+        std::thread::sleep(LOOKS_FOR_THE_GROUPS_END_EVERY);
+    }
+    bail!(
+        "process group {} is still there after SIGKILL, so it may yet write to the tree: end it, then check the tree with git status",
+        group.as_raw_nonzero()
+    )
 }

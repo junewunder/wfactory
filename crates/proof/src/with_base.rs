@@ -21,7 +21,7 @@ pub struct WithBase<'a> {
 pub fn command() -> Command {
     Command::new("with-base")
         .about("Run a command on the candidate with some paths as they were at the base, then put the tree back")
-        .long_about("Run a command on the checked-out candidate with some paths as they were at the base, then put the tree and index back, also when the command fails.\n\nThe tree must be clean. A named path the base lacks does not exist while the command runs. HEAD stays at the candidate. Afterwards, whatever the command changed or added is undone too, except in files git ignores, such as build output.\n\nExits with the command's status, or with 75 when there is no answer: an unknown revision, a tree that is not clean or could not be put back, or a command that could not start or was ended by a signal.")
+        .long_about("Run a command on the checked-out candidate with some paths as they were at the base, then put the tree and index back, also when the command fails.\n\nThe tree must be clean. A named path the base lacks does not exist while the command runs. HEAD stays at the candidate. Afterwards, whatever the command changed or added is undone too, except in files git ignores, such as build output. Processes the command leaves running in its process group are killed before the tree is put back.\n\nExits with the command's status, or with 75 when there is no answer: an unknown revision, a tree that is not clean or could not be put back, a process left running that could not be killed, or a command that could not start or was ended by a signal.")
         .arg(
             Arg::new(BASE)
                 .long(BASE)

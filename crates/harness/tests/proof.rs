@@ -10,6 +10,7 @@ use support::{git, wfactory};
 
 const NO_VERDICT: i32 = 75;
 const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(20);
+const AFTER_THE_LATE_WRITE: Duration = Duration::from_millis(1500);
 const LOOKS: u32 = 1500;
 
 struct Candidate {
@@ -102,6 +103,39 @@ fn an_unknown_revision_a_dirty_tree_and_a_state_that_cannot_open_give_no_verdict
     assert_eq!(broken.status.code(), Some(NO_VERDICT), "{broken:?}");
     candidate.assert_put_back();
 
+    let state = candidate.dir.path().join("file");
+    std::fs::write(&state, "").unwrap();
+    let not_a_directory = candidate
+        .with_base("base", "echo ran")
+        .env("WF_STATE_DIR", &state)
+        .output()
+        .unwrap();
+    assert_eq!(
+        not_a_directory.status.code(),
+        Some(NO_VERDICT),
+        "{not_a_directory:?}"
+    );
+    assert!(not_a_directory.stdout.is_empty());
+    candidate.assert_put_back();
+
+    let bare = candidate.dir.path().join("bare");
+    let linked = candidate.dir.path().join("linked");
+    let (bare_shown, linked_shown) = (bare.to_str().unwrap(), linked.to_str().unwrap());
+    git(
+        &candidate.repo(),
+        &["clone", "-q", "--bare", ".", bare_shown],
+    );
+    git(&bare, &["worktree", "add", "-q", linked_shown, "main"]);
+    let unrecorded = candidate
+        .with_base("base", "echo ran")
+        .current_dir(&linked)
+        .env_remove("WF_STATE_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(unrecorded.status.code(), Some(NO_VERDICT), "{unrecorded:?}");
+    assert!(unrecorded.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&unrecorded.stderr).contains("--state-dir"));
+
     let edited = candidate.repo().join("other");
     std::fs::write(&edited, "mine\n").unwrap();
     std::fs::write(candidate.repo().join("untracked"), "mine\n").unwrap();
@@ -118,7 +152,10 @@ fn an_unknown_revision_a_dirty_tree_and_a_state_that_cannot_open_give_no_verdict
 fn a_run_told_to_stop_ends_its_command_and_puts_the_tree_back() {
     let candidate = Candidate::new();
     let started = candidate.dir.path().join("started");
-    let script = format!("touch '{}'; sleep 600", started.display());
+    let script = format!(
+        "(trap '' TERM; touch '{}'; sleep 1; echo late > named) >/dev/null 2>&1 & sleep 600",
+        started.display()
+    );
     let mut running = candidate
         .with_base("base", &script)
         .stdout(Stdio::null())
@@ -138,5 +175,7 @@ fn a_run_told_to_stop_ends_its_command_and_puts_the_tree_back() {
         .unwrap();
     assert!(told.success());
     assert_eq!(running.wait().unwrap().code(), Some(NO_VERDICT));
+    candidate.assert_put_back();
+    std::thread::sleep(AFTER_THE_LATE_WRITE);
     candidate.assert_put_back();
 }
