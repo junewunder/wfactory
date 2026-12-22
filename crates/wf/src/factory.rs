@@ -478,7 +478,7 @@ impl Factory {
         if let Some(every) = self.pull_requests_every {
             probes.extend(lane::pull_request_probes(
                 &self.gh,
-                std::path::Path::new("."),
+                &self.repo(std::path::PathBuf::from(".")),
                 every,
             ));
         }

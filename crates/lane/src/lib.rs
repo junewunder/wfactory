@@ -5,6 +5,7 @@ mod already_passed;
 mod ask_owner;
 mod base_commits;
 mod blame;
+mod brings_back;
 mod build;
 mod cache_entry;
 mod check;

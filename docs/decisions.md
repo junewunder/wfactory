@@ -412,7 +412,11 @@ A failure goes back as a comment and a commit status, because the unit may live 
 
 A plain push refuses a branch that moved forward but takes one that moved back, so a commit the owner took off the branch during a gate came back with the stack. So the push names the tip it expects, and a move either way costs that gate.
 
-This does not cover a pull request whose own history holds the dropped commit. It still lands and brings the commit back, because its head and the tip look the same as when the commit is simply its own work. Telling them apart takes a record of what the branch once held. A unit's own landing needs the same, so that belongs in one rule for every way to land.
+This covers only a move during the gate. A pull request whose own history holds the dropped commit is stopped by the rule below.
+
+### A commit taken off the branch is stopped, not removed
+
+Chosen by the owner. Leaving dropped commits out by itself took 1,300 lines and kept losing work. The owner moves a branch back rarely and on purpose, so wf stops and says what to run. A stack lander may never have fetched the dropped tip, so it asks GitHub's record of force pushes; a base carried in the pull request would miss a commit merged in later. The owner's leave is a ref on the remote, which every machine can read. Its name holds the branch and the tip, so it covers nothing dropped later. A claim is known by who took it as well, because removing the commits below a claim rewrites it.
 
 ### The stack lander asks twice before it believes a lone failure
 

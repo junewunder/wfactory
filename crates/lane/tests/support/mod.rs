@@ -1346,3 +1346,55 @@ impl Harness {
 pub fn path_only() -> BTreeMap<String, String> {
     BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))])
 }
+
+pub const DROPPED: &str = "dropped.txt";
+
+pub fn lands_what_will_be_dropped(harness: &Harness) -> String {
+    push_elsewhere(&harness.origin, DROPPED, "a bad landing");
+    remote_head(harness)
+}
+
+pub fn moves_the_branch_back(origin: &Path) {
+    git(origin, &["update-ref", "refs/heads/main", "main~1"]);
+}
+
+pub fn remote_holds(harness: &Harness, file: &str) -> bool {
+    git(&harness.origin, &["ls-tree", "--name-only", "main"])
+        .lines()
+        .any(|name| name == file)
+}
+
+pub fn stuck_for(harness: &Harness, id: tracker::UnitId, dropped: &str) -> String {
+    let (unit, events) = Tracker::new(&mut harness.store()).show(id).unwrap();
+    let why = events.last().unwrap().note.clone();
+    assert_eq!(unit.state.to_string(), "stuck", "{why}");
+    assert!(why.contains(dropped), "{why}");
+    assert!(!remote_holds(harness, DROPPED));
+    why
+}
+
+pub fn owner_runs(why: &str, after: &str) -> (String, std::process::Output) {
+    let (_, commands) = why.split_once(after).unwrap();
+    let commands = commands.split("\n\n").next().unwrap();
+    let ran = Command::new("sh")
+        .args(["-ec", commands])
+        .envs([
+            ("GIT_COMMITTER_NAME", "owner"),
+            ("GIT_COMMITTER_EMAIL", "o@localhost"),
+        ])
+        .output()
+        .unwrap();
+    (commands.to_owned(), ran)
+}
+
+pub fn owner_runs_and_requeues(harness: &Harness, id: tracker::UnitId, why: &str, after: &str) {
+    let (commands, ran) = owner_runs(why, after);
+    assert!(ran.status.success(), "{commands}\n{ran:?}");
+    Tracker::new(&mut harness.store())
+        .requeue(id, "ran the commands", harness.clock.now())
+        .unwrap();
+}
+
+pub const KEEPS_ITS_OWN: &str = "look over the result:\n";
+pub const ADDS_WHAT_WAS_PUSHED_SINCE: &str = "and finish, run these and requeue the unit:\n";
+pub const LETS_THROUGH: &str = "nothing dropped later:\n";
