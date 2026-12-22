@@ -320,7 +320,7 @@ GitHub refused calls with most of the hourly budget left. Each refusal ended an 
 
 ### A provider that cannot serve pauses its lanes
 
-Chosen by the owner over requeueing the units. An overloaded provider ends a session in seconds, so fifteen minutes of outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from the list costs an attempt, which is cheaper than pausing every lane for a broken build. Only a session launched after the wait doubles the next one, so lanes that fail together count once. An older session that fails later starts the same wait again, and one that ended well before the wait was over does not end the row.
+Chosen by the owner over requeueing the units: at seconds a session, fifteen minutes of outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from the list costs an attempt, which is cheaper than pausing every lane for a broken build. Codex printing only reconnect lines is not covered. Only a session launched after the wait the last failure set doubles the next one, so lanes that fail together count once. An older one that fails later repeats the same wait without putting off that doubling.
 
 ### A refused gh job hands the attempt back
 

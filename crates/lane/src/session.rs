@@ -327,9 +327,12 @@ impl Worked {
         if self.ended_well() {
             Some(ended_at)
         } else {
-            (self.submitted.is_some() || !self.transcript.tools.is_empty())
-                .then_some(self.waited.job.launched_at)
+            self.used_a_tool().then_some(self.waited.job.launched_at)
         }
+    }
+
+    fn used_a_tool(&self) -> bool {
+        self.submitted.is_some() || !self.transcript.tools.is_empty()
     }
 
     pub fn ended_well(&self) -> bool {
@@ -994,6 +997,7 @@ impl<'a> Cx<'a> {
             let ran = SessionRan {
                 launched_at: worked.waited.job.launched_at,
                 ended_at,
+                was_served: worked.used_a_tool(),
             };
             self.not_served(worker.plan(), unserved, ran, now)?;
         } else if let Some(since) = worked.served_since(ended_at) {

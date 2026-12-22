@@ -23,6 +23,9 @@ const ITS_OWN_ERROR: &str = r#"{"type":"assistant","message":{"content":[{"type"
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"API Error: Overloaded, connection refused","is_error":true}]}}
 {"type":"result","subtype":"error_during_execution","is_error":true,"result":"the build failed"}
 "#;
+const SERVED_THEN_DROPPED: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"greeting.txt"}}]}}
+{"type":"result","subtype":"success","is_error":true,"result":"API Error: Stream idle timeout - partial response received"}
+"#;
 const CODEX_AT_CAPACITY: &str = r#"{"type":"turn.started"}
 {"type":"turn.failed","error":{"message":"Selected model is at capacity. Please try a different model."}}
 "#;
@@ -119,6 +122,21 @@ fn an_overloaded_provider_costs_no_attempt_and_each_outage_in_a_row_doubles_the_
 }
 
 #[test]
+fn sessions_served_and_then_dropped_each_wait_a_minute_and_cost_no_attempt() {
+    let harness = Harness::new();
+    let unit = add(&harness, "greet");
+    harness.plan(ended_by_the_limit("half a draft", OVERLOADED));
+    harness.plan(ended_by_the_limit("half a draft", OVERLOADED));
+    for _ in 0..3 {
+        harness.plan(ended_by_the_limit("half a draft", SERVED_THEN_DROPPED));
+    }
+    harness.plan(SessionPlan::done("hello, world"));
+    work_until_done(&harness, unit);
+    assert_waited(&claimed_at(&harness, unit), &[1, 2, 1, 1, 1]);
+    assert_eq!(counted(&harness, unit, 6), 1, "only the last session");
+}
+
+#[test]
 fn a_session_that_printed_a_provider_failure_and_ended_in_its_own_error_costs_its_attempt() {
     let harness = Harness::new();
     let unit = add(&harness, "greet");
@@ -190,6 +208,7 @@ impl Worker for AnotherLaneFailedMeanwhile<'_> {
         let ran = SessionRan {
             launched_at: failed,
             ended_at: failed,
+            was_served: false,
         };
         lane::take_outage(&usage_path(self.harness), "another lane's", ran, now).unwrap();
         self.inner.read(output)

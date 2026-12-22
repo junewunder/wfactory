@@ -157,14 +157,22 @@ pub struct LimitHit {
 pub struct Outage {
     pub at: Timestamp,
     pub until: Timestamp,
+    pub doubles_after: Timestamp,
     pub in_a_row: u32,
     pub why: String,
+}
+
+impl Outage {
+    fn was_waited_out_at(&self, at: Timestamp) -> bool {
+        at >= self.doubles_after
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionRan {
     pub launched_at: Timestamp,
     pub ended_at: Timestamp,
+    pub was_served: bool,
 }
 
 fn outage_wait(in_a_row: u32) -> SignedDuration {
@@ -275,20 +283,32 @@ impl Usage {
         ran: SessionRan,
         now: Timestamp,
     ) -> Result<bool, Illegal> {
+        if ran.was_served
+            && let Some(outage) = &self.outage
+            && outage.was_waited_out_at(ran.launched_at)
+        {
+            self.provider_moved(Event::Served, None)?;
+        }
         let before = self
             .outage
             .as_ref()
             .filter(|outage| !ahead_of(outage.at, now));
-        let in_a_row = match before {
-            None => 1,
-            Some(outage) if ran.launched_at >= outage.until => outage.in_a_row.saturating_add(1),
-            Some(outage) if ran.ended_at >= outage.until => outage.in_a_row,
+        let (in_a_row, same_row_from) = match before {
+            None => (1, None),
+            Some(outage) if outage.was_waited_out_at(ran.launched_at) => {
+                (outage.in_a_row.saturating_add(1), None)
+            }
+            Some(outage) if ran.ended_at >= outage.until => {
+                (outage.in_a_row, Some(outage.doubles_after))
+            }
             Some(_) => return Ok(false),
         };
         let at = ran.ended_at;
+        let until = at.saturating_add(outage_wait(in_a_row)).unwrap_or(at);
         let outage = Outage {
             at,
-            until: at.saturating_add(outage_wait(in_a_row)).unwrap_or(at),
+            until,
+            doubles_after: same_row_from.unwrap_or(until),
             in_a_row,
             why: why.to_owned(),
         };
@@ -297,10 +317,9 @@ impl Usage {
     }
 
     pub fn served(&mut self, since: Timestamp, now: Timestamp) -> Result<bool, Illegal> {
-        let waited_out = self
-            .outage
-            .as_ref()
-            .is_some_and(|outage| since >= outage.until || ahead_of(outage.at, now));
+        let waited_out = self.outage.as_ref().is_some_and(|outage| {
+            ahead_of(outage.at, now) || (outage.was_waited_out_at(since) && since >= outage.at)
+        });
         if waited_out {
             self.provider_moved(Event::Served, None)?;
         }
@@ -656,6 +675,7 @@ mod tests {
         let ran = SessionRan {
             launched_at: now,
             ended_at: now,
+            was_served: false,
         };
         usage.failed_to_serve("overloaded", ran, now).unwrap()
     }
@@ -690,6 +710,7 @@ mod tests {
             let ran = SessionRan {
                 launched_at: at(5),
                 ended_at,
+                was_served: false,
             };
             usage
                 .failed_to_serve("another lane's", ran, ended_at)
@@ -708,12 +729,102 @@ mod tests {
     }
 
     #[test]
+    fn staggered_lanes_whose_sessions_fail_slowly_still_reach_the_longest_wait() {
+        let fails_after = SignedDuration::from_secs(180);
+        for (lanes, offset) in [(1, 0), (2, 90), (3, 60), (8, 20)] {
+            let mut usage = Usage::default();
+            let mut wakes: Vec<Timestamp> = (0..lanes)
+                .map(|lane| at(0) + SignedDuration::from_secs(lane * offset))
+                .collect();
+            let mut running: Vec<Timestamp> = Vec::new();
+            let mut sessions = 0;
+            for second in 0..4 * 60 * 60 {
+                let now = at(0) + SignedDuration::from_secs(second);
+                let (ended, still): (Vec<_>, Vec<_>) = running
+                    .into_iter()
+                    .partition(|launched_at| now >= *launched_at + fails_after);
+                running = still;
+                for launched_at in ended {
+                    let ran = SessionRan {
+                        launched_at,
+                        ended_at: now,
+                        was_served: false,
+                    };
+                    usage.failed_to_serve("overloaded", ran, now).unwrap();
+                    wakes.push(now);
+                }
+                let pause = usage.pause(now, 8);
+                wakes.retain(|wake| {
+                    let launches = *wake <= now && pause.is_none();
+                    if launches {
+                        running.push(now);
+                        sessions += 1;
+                    }
+                    !launches
+                });
+            }
+            let outage = usage.outage.unwrap();
+            assert_eq!(
+                outage.until,
+                outage.at + SignedDuration::from_mins(30),
+                "{lanes} lanes: {outage:?}"
+            );
+            assert!(
+                outage.in_a_row >= 10 && sessions <= 12 * lanes,
+                "{lanes} lanes ran {sessions} sessions: {outage:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_that_was_served_and_then_dropped_starts_a_new_row() {
+        let mut usage = Usage::default();
+        let drops = |usage: &mut Usage, launched_at: Timestamp, ended_at: Timestamp| {
+            let ran = SessionRan {
+                launched_at,
+                ended_at,
+                was_served: true,
+            };
+            usage
+                .failed_to_serve("stream idle timeout", ran, ended_at)
+                .unwrap();
+            let outage = usage.outage.clone().unwrap();
+            (outage.in_a_row, outage.until)
+        };
+        assert!(failed_at_once(&mut usage, at(0)));
+        assert!(failed_at_once(&mut usage, at(1)));
+        assert_eq!(
+            drops(&mut usage, at(0), at(4)),
+            (2, at(6)),
+            "it may have been served only before the outage"
+        );
+        assert_eq!(drops(&mut usage, at(6), at(10)), (1, at(11)));
+        assert_eq!(drops(&mut usage, at(11), at(20)), (1, at(21)));
+        assert!(failed_at_once(&mut usage, at(21)));
+        assert_eq!(usage.outage.unwrap().in_a_row, 2);
+    }
+
+    #[test]
     fn a_session_known_served_only_before_the_wait_ended_does_not_end_the_outage() {
         let mut usage = Usage::default();
         assert!(failed_at_once(&mut usage, at(10)));
         assert!(!usage.served(at(5), at(12)).unwrap());
         assert!(usage.outage.is_some());
-        assert!(usage.served(at(12), at(12)).unwrap());
+        let failed_late = SessionRan {
+            launched_at: at(5),
+            ended_at: at(13),
+            was_served: false,
+        };
+        assert!(
+            usage
+                .failed_to_serve("another lane's", failed_late, at(13))
+                .unwrap()
+        );
+        assert!(
+            !usage.served(at(12), at(13)).unwrap(),
+            "the last failure came after it"
+        );
+        assert!(usage.served(at(13), at(13)).unwrap());
         assert_eq!(usage.outage, None);
     }
 

@@ -22,11 +22,12 @@ pub const LIMIT_PHRASES: [&str; 5] = [
     "rate_limit",
     "hit your limit",
 ];
-pub const OUTAGE_OPENINGS: [&str; 20] = [
+pub const OUTAGE_OPENINGS: [&str; 21] = [
     "overloaded",
     "repeated 529",
     "server error mid-response",
     "unable to connect to api",
+    "connection to the api was lost (",
     "connection refused — ",
     "can't reach the api server — ",
     "no internet route — ",
@@ -868,6 +869,7 @@ mod tests {
             "API Error: Repeated 529 Overloaded errors. The API is at capacity.",
             "API Error: Overloaded",
             "API Error: Connection lost mid-response. The response above may be incomplete.",
+            "API Error: Connection to the API was lost (ECONNRESET). This is usually temporary — try again.",
             "Unable to connect to API (ECONNREFUSED)",
             "Connection refused — a firewall or proxy may be blocking it (ConnectionRefused)",
             "Can't reach the API server — check your internet or DNS (ENOTFOUND)",

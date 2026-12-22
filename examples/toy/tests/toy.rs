@@ -1070,7 +1070,7 @@ fn usage_names_the_provider_that_cannot_serve_why_and_when_the_wait_ends() {
     let toy = Toy::new(&[]);
     let until = "2100-01-01T05:00:00Z";
     let outage = serde_json::json!({
-        "at": "2026-01-01T00:00:00Z", "until": until, "in_a_row": 3, "why": "API Error: Overloaded",
+        "at": "2026-01-01T00:00:00Z", "until": until, "doubles_after": until, "in_a_row": 3, "why": "API Error: Overloaded",
     });
     std::fs::write(
         toy.root.join("usage.json"),
