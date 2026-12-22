@@ -2,6 +2,7 @@
 
 mod added;
 mod ahead;
+mod before_attempt;
 mod blocked;
 mod branch_turns;
 mod branches;
@@ -41,6 +42,7 @@ use crate::lander_takes::TAKES;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
+pub use crate::before_attempt::{BeforeAttempt, EndedAttempt, before_attempt};
 pub use crate::blocked::{Above, Blocker, StuckUnit, Tried, WaitGraph, WaitsBy, stuck_units};
 pub use crate::branch_turns::{BranchTurns, Turn, TurnAsked, TurnId};
 pub use crate::branches::{
@@ -1018,13 +1020,7 @@ impl<'store> Tracker<'store> {
 
     pub fn show(&self, id: UnitId) -> Result<(Unit, Vec<Transition>), Error> {
         let unit = load(self.store.sql()?, id)?;
-        let transitions = self
-            .store
-            .transitions(State::NAME, id.0)?
-            .into_iter()
-            .map(|row| typed_transition(id, row))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((unit, transitions))
+        Ok((unit, transitions_of(self.store.sql()?, id)?))
     }
 }
 
@@ -1557,6 +1553,13 @@ impl UnitRow {
             priority: self.priority,
         })
     }
+}
+
+pub(crate) fn transitions_of(conn: &Connection, id: UnitId) -> Result<Vec<Transition>, Error> {
+    store::transitions(conn, State::NAME, id.0)?
+        .into_iter()
+        .map(|row| typed_transition(id, row))
+        .collect()
 }
 
 fn typed_transition(unit: UnitId, row: store::Transition) -> Result<Transition, Error> {

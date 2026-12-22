@@ -5,9 +5,9 @@ use machines::unit::Event;
 use serde_json::json;
 use store::Store;
 use tracker::{
-    Above, Blocker, Cause, Claim, Cursor, Error, HandOff, LanderTakes, NewQuestion, NewUnit,
-    NewsKind, OWNER_ACTOR, On, Only, QuestionRef, Runs, Stands, StopTime, StuckUnit, Tier, Tracker,
-    Tried, UnitId, Up, WaitGraph, WaitInput, WaitsBy, news, stuck_units,
+    Above, BeforeAttempt, Blocker, Cause, Claim, Cursor, Error, HandOff, LanderTakes, NewQuestion,
+    NewUnit, NewsKind, OWNER_ACTOR, On, Only, QuestionRef, Runs, Stands, StopTime, StuckUnit, Tier,
+    Tracker, Tried, UnitId, Up, WaitGraph, WaitInput, WaitsBy, before_attempt, news, stuck_units,
 };
 use uuid::Uuid;
 
@@ -571,6 +571,103 @@ fn a_unit_stuck_again_for_one_cause_shows_how_often_and_what_was_tried_until_it_
     let found = stuck_units(store.sql().unwrap()).unwrap();
     assert_eq!((found[0].in_a_row, found[0].since), (1, at(14)));
     assert!(found[0].tried.is_empty(), "{:?}", found[0].tried);
+}
+
+fn told_before(store: &Store, unit: UnitId, attempt: u32) -> (Vec<(u32, String)>, Vec<Tried>) {
+    let before = before_attempt(store.sql().unwrap(), unit, attempt).unwrap();
+    let ended = before.ended.into_iter();
+    (
+        ended.map(|ended| (ended.attempt, ended.why)).collect(),
+        before.owner_said,
+    )
+}
+
+#[test]
+fn an_attempt_is_told_the_last_findings_and_the_owners_notes_past_attempts_that_judged_nothing() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = add(&mut tracker, "say hello", &[], 0);
+    stick(&mut tracker, Cause::Unclassified, "say it louder", 1);
+    tracker.requeue(id, "use capitals", at(2)).unwrap();
+    let stopped = claim(&mut tracker, 3);
+    tracker
+        .release_with_cause(id, stopped.attempt, "stopped", Cause::StopTime, at(4))
+        .unwrap();
+    stick(&mut tracker, Cause::Network, "no route", 5);
+    tracker.requeue(id, "by the factory", at(6)).unwrap();
+    store
+        .sql()
+        .unwrap()
+        .execute(
+            "UPDATE transition SET actor = 'factory' WHERE note = 'by the factory'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        before_attempt(store.sql().unwrap(), id, 1).unwrap(),
+        BeforeAttempt::default()
+    );
+    let told = (
+        vec![
+            (1, String::from("say it louder")),
+            (2, String::from("stopped")),
+            (3, String::from("no route")),
+        ],
+        vec![tried(Event::Requeue, "use capitals", 2)],
+    );
+    assert_eq!(told_before(&store, id, 4), told);
+
+    let fourth = claim(&mut Tracker::new(&mut store), 7);
+    wait_in_session(&mut store, &fourth, vec![On::Time(at(100))], 8);
+    let mut tracker = Tracker::new(&mut store);
+    tracker.park(id, "wait for the choir", at(9)).unwrap();
+    tracker.unpark(id, "", at(10)).unwrap();
+    assert_eq!(
+        told_before(&store, id, 4),
+        told,
+        "nothing written once the attempt began changes what it is told"
+    );
+    let mut tracker = Tracker::new(&mut store);
+    stick(&mut tracker, Cause::Unclassified, "now it is too loud", 11);
+    tracker.park(id, "ask the choir", at(12)).unwrap();
+    tracker.unpark(id, "they want it quiet", at(13)).unwrap();
+    assert_eq!(
+        told_before(&store, id, 6),
+        (
+            vec![(5, String::from("now it is too loud"))],
+            vec![
+                tried(Event::Park, "ask the choir", 12),
+                tried(Event::Unpark, "they want it quiet", 13),
+            ]
+        ),
+        "an attempt that judged the work leaves only what came after it to tell"
+    );
+}
+
+#[test]
+fn a_refused_unit_is_told_the_refusal_and_nothing_from_before_its_hand_off() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = add(&mut tracker, "say hello", &[], 0);
+    stick(&mut tracker, Cause::Unclassified, "say it louder", 1);
+    tracker.requeue(id, "use capitals", at(2)).unwrap();
+    let claimed = claim(&mut tracker, 3);
+    let (_, candidate) = tracker
+        .hand_off(id, claimed.attempt, &hand_off_of("c1"), at(4))
+        .unwrap();
+    tracker
+        .take(at(5), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
+    tracker
+        .refuse(id, candidate, &json!({}), "the tests fail on main", at(6))
+        .unwrap();
+    assert_eq!(
+        told_before(&store, id, 3),
+        (vec![(2, String::from("the tests fail on main"))], vec![])
+    );
 }
 
 #[test]

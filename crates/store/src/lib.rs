@@ -219,17 +219,24 @@ impl Store {
     }
 
     pub fn transitions(&self, machine: &str, subject: i64) -> Result<Vec<Transition>, Error> {
-        self.sql()?
-            .prepare(
-                "SELECT id, machine, subject, at, from_state, event, to_state, actor, note, detail
-                 FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id",
-            )?
-            .query_map(params![machine, subject], TransitionRow::read)?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(TransitionRow::into_transition)
-            .collect()
+        transitions(self.sql()?, machine, subject)
     }
+}
+
+pub fn transitions(
+    conn: &Connection,
+    machine: &str,
+    subject: i64,
+) -> Result<Vec<Transition>, Error> {
+    conn.prepare(
+        "SELECT id, machine, subject, at, from_state, event, to_state, actor, note, detail
+         FROM transition WHERE machine = ?1 AND subject = ?2 ORDER BY id",
+    )?
+    .query_map(params![machine, subject], TransitionRow::read)?
+    .collect::<Result<Vec<_>, _>>()?
+    .into_iter()
+    .map(TransitionRow::into_transition)
+    .collect()
 }
 
 pub fn told_build(conn: &Connection) -> Result<Option<String>, Error> {

@@ -21,7 +21,7 @@ use crate::work::SessionJobTag;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 use jobs::JobId;
-use tracker::QuestionId;
+use tracker::{BeforeAttempt, EndedAttempt, QuestionId, Tried};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
@@ -379,16 +379,18 @@ pub(crate) struct SessionRecord {
     pub(crate) owner: Option<Box<Conversation>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PreviousAttempt {
     pub attempt: u32,
     pub said: &'static str,
     pub text: String,
     pub kept: Option<String>,
+    pub ended: Vec<EndedAttempt>,
+    pub owner_said: Vec<Tried>,
 }
 
 impl PreviousAttempt {
-    fn of(attempt: u32, record: SessionRecord) -> PreviousAttempt {
+    fn of(attempt: u32, record: SessionRecord, before: BeforeAttempt) -> PreviousAttempt {
         let kept = match &record.said {
             SaidRecord::Done { commit, .. } => Some(commit.clone()),
             _ => record.kept,
@@ -398,6 +400,8 @@ impl PreviousAttempt {
             said: record.said.name(),
             text: record.said.text().to_owned(),
             kept,
+            ended: before.ended,
+            owner_said: before.owner_said,
         }
     }
 }
@@ -716,6 +720,11 @@ impl<'a> Cx<'a> {
     }
 
     pub fn previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop> {
+        let Some(last) = self.attempt.checked_sub(1).filter(|last| *last > 0) else {
+            return Ok(None);
+        };
+        let before = tracker::before_attempt(self.store.sql()?, self.unit.id, self.attempt)
+            .map_err(Error::from)?;
         let ended: Vec<(i64, u32, String, Option<String>)> = self
             .store
             .sql()?
@@ -741,10 +750,17 @@ impl<'a> Cx<'a> {
                 &self.settings.build,
             )?;
             if let Some(record) = record {
-                return Ok(Some(PreviousAttempt::of(attempt, record)));
+                return Ok(Some(PreviousAttempt::of(attempt, record, before)));
             }
         }
-        Ok(None)
+        Ok(Some(PreviousAttempt {
+            attempt: last,
+            said: "no_session",
+            text: String::new(),
+            kept: None,
+            ended: before.ended,
+            owner_said: before.owner_said,
+        }))
     }
 
     fn run_session(

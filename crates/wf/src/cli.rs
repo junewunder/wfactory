@@ -694,7 +694,11 @@ pub enum TrackerCommand {
     Requeue {
         #[arg(help = "The unit's id")]
         id: i64,
-        #[arg(long, default_value = "", help = "Why it goes back")]
+        #[arg(
+            long,
+            default_value = "",
+            help = "Why it goes back and what to do differently: Cx::previous_attempt gives it to the next attempt's program"
+        )]
         note: String,
     },
     #[command(
@@ -733,7 +737,11 @@ pub enum TrackerCommand {
     Unpark {
         #[arg(help = "The unit's id")]
         id: i64,
-        #[arg(long, default_value = "", help = "Why it goes back")]
+        #[arg(
+            long,
+            default_value = "",
+            help = "Why it goes back and what to do differently: Cx::previous_attempt gives it to the next attempt's program"
+        )]
         note: String,
     },
     #[command(about = "Owner: drop a queued, stuck, parked or waiting-to-land unit for good")]

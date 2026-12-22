@@ -66,6 +66,7 @@ pub use tracker::{
     NewUnit, On, Outside, Parent, PayloadMisfit, QuestionId, QuestionOption, QuestionRef, Reply,
     Tracker, Unit, UnitId,
 };
+pub use tracker::{EndedAttempt, Tried};
 pub use tracker::{NewsKind, Tier};
 pub use tracker::{ProbeFn, Probing};
 
