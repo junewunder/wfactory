@@ -200,9 +200,10 @@ pub use crate::tools::{
 };
 pub use crate::unlanded::{Unlanded, unlanded};
 pub use crate::usage::{
-    DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LimitHit, Pause, Plan, RateLimits, Reading, USAGE_FILE,
-    USAGE_FILE_ENV, USAGE_LIMIT_ENDED, USAGE_RECHECK, Usage, Window, WindowName, read_usage,
-    take_limit_hit, take_reading, usage_file, used_percent,
+    DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LimitHit, Outage, PROVIDER_OUTAGE_ENDED, Pause, Plan,
+    RateLimits, Reading, SessionRan, USAGE_FILE, USAGE_FILE_ENV, USAGE_LIMIT_ENDED, USAGE_RECHECK,
+    Unserved, Usage, Window, WindowName, read_usage, take_limit_hit, take_outage, take_reading,
+    take_served, usage_file, used_percent,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::words::{

@@ -1838,6 +1838,22 @@ fn a_unit_is_checked_only_against_the_listing_of_its_own_label() {
     );
 }
 
+#[test]
+fn status_names_the_provider_that_cannot_serve_why_and_when_its_lanes_claim_again() {
+    let db = Db::new();
+    let mut store = db.store();
+    let why = "codex: the provider could not serve a session (at capacity)";
+    LaneWaits::new(&mut store)
+        .paused_for_usage("lane-1", at(69), why, || at(9))
+        .unwrap();
+    let text = crate::output::Render::human(&running_lanes(&mut store, 10));
+    let until = super::clock_time(at(69));
+    assert!(
+        text.contains(&format!("lane-1 claims nothing until {until}: {why}\n")),
+        "{text}"
+    );
+}
+
 fn running_lanes(store: &mut Store, second: i64) -> super::Status {
     let mut shown = status(
         store,

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use lane::{LimitHit, Usage, WindowName};
+use lane::{LimitHit, Outage, Usage, WindowName};
 use serde::Serialize;
 
 use crate::output::Render;
@@ -30,6 +30,7 @@ pub struct UsageShown {
     pub file: PathBuf,
     pub windows: Vec<WindowLine>,
     pub limit_hit: Option<LimitHit>,
+    pub outage: Option<Outage>,
     pub pause_below: u32,
     pub paused: Option<PausedLine>,
 }
@@ -69,6 +70,7 @@ pub fn shown(
         file: file.to_path_buf(),
         windows,
         limit_hit: usage.limit_hit,
+        outage: usage.outage,
         pause_below,
         paused,
     }
@@ -108,6 +110,15 @@ impl Render for UsageShown {
                 "last session ended by the limit: {} ({})\n",
                 local(hit.at, "%a %H:%M"),
                 hit.why
+            ));
+        }
+        if let Some(outage) = &self.outage {
+            text.push_str(&format!(
+                "last session the provider could not serve: {}, {} in a row, waited out until {} ({})\n",
+                local(outage.at, "%a %H:%M"),
+                outage.in_a_row,
+                local(outage.until, "%a %H:%M"),
+                outage.why
             ));
         }
         match &self.paused {

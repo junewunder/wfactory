@@ -674,6 +674,37 @@ fn failed_checks_run_a_fix_session_with_the_failing_log_and_the_unit_waits_on_th
 }
 
 #[test]
+fn a_fix_session_the_provider_could_not_serve_keeps_its_half_fix_off_the_pull_request() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let usage = usage_path(&harness);
+    let mut lane = Lane::new(&harness, &gh);
+    lane.usage_file = Some(usage.clone());
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    let opened_at = gh.head();
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.plan(ended_by_the_limit(
+        "half a fix",
+        r#"{"type":"result","is_error":true,"api_error_status":529,"result":"API Error: Overloaded"}"#,
+    ));
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::CalledOff { why }) if why.starts_with(lane::PROVIDER_OUTAGE_ENDED)),
+        "{settled:?}"
+    );
+    let found = unit(&harness, id);
+    assert_eq!((found.state, found.attempt), (State::Queued, 1));
+    assert_eq!(tracker::counted_attempts(&harness.sql(), id, 1).unwrap(), 0);
+    assert_eq!(gh.head(), opened_at, "the half fix was pushed");
+    assert_eq!(lane::read_usage(&usage).outage.unwrap().in_a_row, 1);
+    assert!(lane.work(Mode::Once).is_empty(), "the lane waits a minute");
+}
+
+#[test]
 fn a_fix_session_the_limit_ended_keeps_its_half_fix_off_the_pull_request_and_costs_no_attempt() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
