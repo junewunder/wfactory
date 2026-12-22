@@ -92,6 +92,7 @@ machines! {
     pub mod draft_close;
     pub mod seat;
     pub mod provider;
+    pub mod experiment;
 }
 
 #[cfg(test)]
