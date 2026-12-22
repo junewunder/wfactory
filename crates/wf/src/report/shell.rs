@@ -682,6 +682,13 @@ impl Simple {
         &words[skip..]
     }
 
+    pub fn program_and_arguments_after_keywords(&self) -> Vec<&str> {
+        self.after_keywords()
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect()
+    }
+
     pub fn paths_named(&self) -> Vec<String> {
         let Some((program, args)) = self.after_keywords().split_first() else {
             return Vec::new();
