@@ -126,6 +126,10 @@ A second attempt starts from what the first left and what ended it, so it is no 
 
 The answer sits in the case's file because a worker that could read it would have no reason to ask. It is given once: after a second question the trial would measure how well one answer happens to fit whatever is asked. When the options lack the recorded one, nothing is chosen for the owner. A worker that got no answer did nothing wrong the check could judge, so there is no verdict; a unit that used up its waits gets none either. Work done after filing the question counts as changed, since `ask_owner` asks for it. The answer is noted before it is given, so a runner that dies in between neither repeats it nor loses what had changed.
 
+### A recorded trial keeps its commit in the repository it was made in
+
+A few dozen trials kept whole would fill the disk the lanes need. A verdict nobody can check again is worth little, so the handed-in commit outlives its work tree under a ref in the trial's own repository, with every checked-out file gone. A ref in the factory's checkout would cost less, but it puts one trial's answer where later sessions can read it. A bundle or a repository that borrows the checkout's objects stops resolving when that history is pruned. The cost is one copy of the base's history per trial. A trial without a record stays whole, because its work trees are what it would resume from.
+
 ### A trial's name is where it is kept
 
 A trial's sessions are the dear part, and its own factory loses none when the runner dies. So experiment, case, arm and repeat name one directory, and a runner that finds a unit there works it on instead of paying again. The unit is noted only once added, before any lane runs, so a directory without the note cost no session and is made afresh. One with the note but no readable state did cost sessions: starting over in silence would hide that, and a fail would charge the arm for the loss, so it gives no verdict. Trials outside any experiment count repeats too, since otherwise trying again could not be told from going on.

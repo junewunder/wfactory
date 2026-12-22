@@ -1,6 +1,7 @@
 mod asked;
 mod check;
 mod cut;
+mod evidence;
 mod git;
 mod given;
 mod journal;
@@ -9,6 +10,7 @@ mod manifest;
 mod materialize;
 mod named_results;
 mod relay;
+mod removal;
 mod seal;
 mod show;
 mod split;
@@ -23,6 +25,7 @@ use wf::{ExitCodeFn, Factory, Hand};
 pub use asked::{Asked, RecordedAnswer, Reply};
 pub use check::{Candidate, Checked, check};
 pub use cut::{Cut, CutCase, cut};
+pub use evidence::keep_only_evidence;
 pub use given::{Field, GIVEN_FILE, Given};
 pub use known::{known_title, recorded_answer, refuse_held_out};
 pub use materialize::{
