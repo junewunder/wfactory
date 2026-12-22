@@ -1,3 +1,4 @@
+pub mod decisions;
 pub mod shell;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

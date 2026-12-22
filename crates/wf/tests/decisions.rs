@@ -1,0 +1,236 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use jiff::Timestamp;
+use rusqlite::{Connection, params};
+use serde_json::Value;
+use store::Store;
+use tracing_subscriber::layer::SubscriberExt;
+use tracker::{Acting, NewQuestion, OWNER_ACTOR, QuestionId, QuestionRef, Runs, Tracker, Up};
+
+const FIRST: &str = "overseer-1";
+const SECOND: &str = "overseer-2";
+const START: i64 = 1_700_000_000;
+
+fn at(second: i64) -> Timestamp {
+    Timestamp::from_second(START + second).unwrap()
+}
+
+struct Fixture {
+    temp: tempfile::TempDir,
+    store: Store,
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let temp = tempfile::tempdir().unwrap();
+        wf::add_unit(temp.path(), "say hello", "", "unit").unwrap();
+        wf::add_unit(temp.path(), "say goodbye", "", "unit").unwrap();
+        let store = Store::open(
+            &temp.path().join("state.db"),
+            wf::uuid_v7(Timestamp::UNIX_EPOCH),
+        )
+        .unwrap();
+        Fixture { temp, store }
+    }
+
+    fn act(&mut self, second: i64, by: &str, why: &str, act: impl FnOnce(&mut Store, &Acting)) {
+        let log = self.temp.path().join("log.db");
+        let (layer, guard) =
+            logdb::open(&log, format!("command-{second}"), |error| panic!("{error}")).unwrap();
+        let acting = Acting::new(by, why).unwrap();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            act(&mut self.store, &acting);
+        });
+        drop(guard);
+        Connection::open(&log)
+            .unwrap()
+            .execute(
+                "UPDATE event SET at = ?1 WHERE invocation = ?2",
+                params![at(second).as_microsecond(), format!("command-{second}")],
+            )
+            .unwrap();
+    }
+
+    fn up(&mut self, second: i64, by: &str, why: &str) {
+        let up = Up {
+            lanes: Some(2),
+            ..Up::default()
+        };
+        self.act(second, by, why, |store, acting| {
+            Runs::new(store).acting(acting).up(&up, at(second)).unwrap();
+        });
+    }
+
+    fn close(&mut self, second: i64) {
+        let mut runs = Runs::new(&mut self.store);
+        let open = runs.open_run().unwrap().unwrap();
+        assert!(runs.close(&open, || at(second)).unwrap());
+    }
+
+    fn prioritize(&mut self, second: i64, by: &str, why: &str) {
+        self.act(second, by, why, |store, acting| {
+            Tracker::new(store)
+                .acting(acting)
+                .prioritize(tracker::UnitId(2), second)
+                .unwrap();
+        });
+    }
+
+    fn two_runs() -> Fixture {
+        let mut fixture = Fixture::new();
+        let question = NewQuestion {
+            title: "Keep the old API?",
+            detail: "",
+            name: None,
+            options: &[],
+            default: None,
+            asked_by: None,
+            blocks: &[],
+        };
+        Tracker::new(&mut fixture.store)
+            .add_question(&question, at(0))
+            .unwrap();
+        fixture.up(0, OWNER_ACTOR, "");
+        fixture.prioritize(10, FIRST, "it blocks the most");
+        fixture.close(100);
+        fixture.prioritize(150, FIRST, "after the end");
+        fixture.up(200, OWNER_ACTOR, "");
+        fixture.act(210, SECOND, "two lanes sit idle", |store, acting| {
+            let mut runs = Runs::new(store).acting(acting);
+            let run = runs.open_run().unwrap().unwrap();
+            runs.resize(run.id, 2, 3, at(210)).unwrap();
+        });
+        fixture.act(220, FIRST, "nothing calls it\nany more", |store, acting| {
+            Tracker::new(store)
+                .acting(acting)
+                .answer(
+                    &QuestionRef::Id(QuestionId(1)),
+                    None,
+                    acting.reason(),
+                    at(220),
+                )
+                .unwrap();
+        });
+        fixture.prioritize(225, OWNER_ACTOR, "mine");
+        fixture.act(230, SECOND, "done by hand", |store, acting| {
+            Tracker::new(store)
+                .acting(acting)
+                .drop_unit(tracker::UnitId(1), acting.reason(), at(230))
+                .unwrap();
+        });
+        fixture
+    }
+
+    fn said(&self, args: &[&str]) -> String {
+        let output = wf(self.temp.path(), args);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn whys(&self, args: &[&str]) -> Vec<String> {
+        let shown: Value = serde_json::from_str(&self.said(&[args, &["--json"]].concat())).unwrap();
+        shown["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|decision| decision["reason"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+fn wf(state_dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_wf"))
+        .args(args)
+        .env("WF_STATE_DIR", state_dir)
+        .output()
+        .unwrap()
+}
+
+const LATEST: &str = "\
+TIME                  WHO         ACTION  ON                         WHY
+2023-11-14T22:16:50Z  overseer-2  resize  lanes 2 to 3 (run 2)       two lanes sit idle
+2023-11-14T22:17:00Z  overseer-1  answer  \"Keep the old API?\" (q:1)  nothing calls it ⏎ any more
+2023-11-14T22:17:10Z  overseer-2  drop    \"say hello\" (unit 1)       done by hand
+";
+
+#[test]
+fn the_latest_runs_decisions_are_listed_in_order_whether_or_not_it_is_open() {
+    let mut fixture = Fixture::two_runs();
+    assert_eq!(fixture.said(&["report", "decisions"]), LATEST);
+    fixture.close(300);
+    assert_eq!(fixture.said(&["report", "decisions"]), LATEST);
+}
+
+#[test]
+fn a_run_an_actor_and_the_owners_own_can_be_asked_for() {
+    let fixture = Fixture::two_runs();
+    let decisions = ["report", "decisions"];
+    let with = |more: &[&str]| fixture.whys(&[&decisions, more].concat());
+    assert_eq!(
+        with(&["--run", "1"]),
+        ["it blocks the most", "after the end"]
+    );
+    assert_eq!(
+        with(&["--by", SECOND]),
+        ["two lanes sit idle", "done by hand"]
+    );
+    assert_eq!(
+        fixture.whys(&["--by", SECOND, "report", "decisions"]),
+        ["two lanes sit idle", "done by hand"],
+        "--by before the command is not the name of who runs it"
+    );
+    assert_eq!(with(&["--by", OWNER_ACTOR]), ["", "mine"]);
+    assert_eq!(
+        with(&["--all"]),
+        [
+            "",
+            "two lanes sit idle",
+            "nothing calls it\nany more",
+            "mine",
+            "done by hand"
+        ]
+    );
+}
+
+#[test]
+fn a_run_with_nothing_decided_for_the_owner_says_so() {
+    let mut fixture = Fixture::new();
+    let decisions = ["report", "decisions"];
+    assert_eq!(
+        fixture.said(&decisions),
+        "no run has started, so no decision was made for the owner in one\n"
+    );
+    fixture.up(0, OWNER_ACTOR, "");
+    assert_eq!(
+        fixture.said(&decisions),
+        "no decision was made for the owner in run 1\n"
+    );
+    assert_eq!(
+        fixture.said(&["report", "decisions", "--by", SECOND]),
+        "no decision was made for the owner by overseer-2 in run 1\n"
+    );
+    let refused = wf(fixture.temp.path(), &["report", "decisions", "--run", "9"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains('9'));
+}
+
+#[test]
+fn decisions_json_keeps_its_documented_shape() {
+    let fixture = Fixture::two_runs();
+    let shown: Value =
+        serde_json::from_str(&fixture.said(&["--json", "report", "decisions"])).unwrap();
+    let shown = format!("{}\n", serde_json::to_string_pretty(&shown).unwrap());
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/decisions.json");
+    if std::env::var_os("WF_UPDATE_SNAPSHOTS").is_some() {
+        std::fs::write(&path, &shown).unwrap();
+    }
+    let held = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        held == shown,
+        "the --json shape of report decisions changed from {}; the report at the end of a run reads it, so change it on purpose: rerun with WF_UPDATE_SNAPSHOTS=1 to write the new shape and review the diff\n{shown}",
+        path.display()
+    );
+}

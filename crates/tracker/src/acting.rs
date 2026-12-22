@@ -7,6 +7,7 @@ use crate::{
     STACK_LANDER_ACTOR, TRACKER_ACTOR, Unit, UnitId, lane_of_holder, load,
 };
 
+pub const OWNER_ACTED_EVENT: &str = "owner.acted";
 pub const NO_STOP_TIME: &str = "none";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumIter)]
@@ -130,7 +131,7 @@ pub(crate) fn log_owner_action(actor: &str, action: OwnerAction, reason: &str, s
             .map_or_else(|| NO_STOP_TIME.to_owned(), |until| until.to_string())
     };
     tracing::debug!(
-        name: "owner.acted",
+        name: OWNER_ACTED_EVENT,
         actor,
         action = %action,
         reason,
