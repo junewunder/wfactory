@@ -23,6 +23,7 @@ mod questions;
 mod runs;
 mod schedule;
 mod scope_seats;
+mod seats;
 mod take_unit;
 mod types;
 mod wait_input;
@@ -75,13 +76,16 @@ pub use crate::questions::{
 };
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, Runs,
-    StopTime, StopsClaiming, Up, counted_attempts, handed_back_by, lane_holder, lane_of_holder,
-    median_finished_attempt, not_counted, queued_kinds, sessions_since_requeue,
+    StopTime, StopsClaiming, Up, counted_attempts, handed_back_by, lane_claims_since, lane_holder,
+    lane_of_holder, median_finished_attempt, not_counted, queued_kinds, sessions_since_requeue,
 };
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
 };
-pub use crate::scope_seats::{SCOPE_SEATS_FROM, SHARED_SCOPE, ScopeSeats, lander_holder};
+pub use crate::scope_seats::{
+    SCOPE_SEATS_FROM, SHARED_SCOPE, STACK_LANDER_SEAT, ScopeSeats, lander_holder,
+};
+pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Retrying};
 pub use crate::take_unit::NotTaken;
 pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Cause, Claim, EVERY_LABEL, Ensured, HandOff,
@@ -102,6 +106,8 @@ pub const DEFAULT_MAX_PUT_BACKS: u32 = 3;
 pub const DEFAULT_QUEUE_CAP: u32 = 10;
 pub const TRACKER_ACTOR: &str = "tracker";
 pub const LANDER_ACTOR: &str = "lander";
+pub const STACK_LANDER_ACTOR: &str = "stack-lander";
+pub const KEEPER_ACTOR: &str = "keeper";
 pub const OWNER_ACTOR: &str = "owner";
 pub const FACTORY_ACTOR: &str = "factory";
 pub const LEASE_EXPIRED: &str = "lease expired";

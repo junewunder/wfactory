@@ -1,4 +1,4 @@
-use crate::{Gh, Hand, IssueQueue, Issues, NewUnit, On, UnitId};
+use crate::{Hand, IssueQueue, Issues, NewUnit, On, UnitId};
 use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const ISSUE_WAITS: &str = "issue-waits.json";
 const WAITS_ON: &str = " waits on ";
@@ -38,7 +38,7 @@ impl Hand<'_> {
     fn record_issue_needs(&mut self, queue: IssueQueue) -> anyhow::Result<()> {
         let root = self.root()?;
         let repo = (queue.repository)(root).map_err(anyhow::Error::msg)?;
-        let issues = Issues::new(&Gh::default(), root, &repo);
+        let issues = Issues::new(&self.gh, root, &repo);
         let listing = queue.listing(&issues, self.store)?;
         self.reconcile(queue, &issues, listing)
     }
@@ -225,6 +225,7 @@ impl Hand<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Gh;
 
     #[test]
     fn only_approved_prerequisites_become_units_and_only_managed_waits_are_removed()
@@ -237,6 +238,7 @@ mod tests {
             state_dir: dir.path(),
             clock: &|| now,
             root: None,
+            gh: Gh::default(),
             out: crate::output::Output { json: false },
         };
         let queue = IssueQueue {
@@ -357,6 +359,7 @@ mod tests {
             state_dir: dir.path(),
             clock: &|| now,
             root: None,
+            gh: Gh::default(),
             out: crate::output::Output { json: false },
         };
         let seen = crate::status::QueueSeen {
@@ -438,6 +441,7 @@ mod tests {
             state_dir: dir.path(),
             clock: &|| now,
             root: None,
+            gh: Gh::default(),
             out: crate::output::Output { json: false },
         };
         let queue = IssueQueue {

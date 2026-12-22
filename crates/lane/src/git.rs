@@ -49,6 +49,19 @@ impl ToolError {
     pub(crate) fn is_a_lock_another_git_holds(&self) -> bool {
         matches!(self, ToolError::Failed { stderr, .. } if held_by_another_git(stderr))
     }
+
+    pub(crate) fn hiding(mut self, name: &str, shown: &str) -> ToolError {
+        match &mut self {
+            ToolError::Spawn { args, .. }
+            | ToolError::TimedOut { args, .. }
+            | ToolError::RateLimited { args, .. } => *args = args.replace(name, shown),
+            ToolError::Failed { args, stderr, .. } => {
+                *args = args.replace(name, shown);
+                *stderr = stderr.replace(name, shown);
+            }
+        }
+        self
+    }
 }
 
 pub struct Ran {
@@ -285,7 +298,13 @@ pub const LOCK_TRIES: u32 = 8;
 pub const LOCK_PAUSE: Duration = Duration::from_millis(50);
 
 pub fn held_by_another_git(stderr: &str) -> bool {
-    stderr.contains(".lock': File exists") || stderr.contains("cannot lock ref")
+    stderr.contains(".lock': File exists")
+        || stderr.contains("cannot lock ref")
+        || pruned_while_being_added(stderr)
+}
+
+fn pruned_while_being_added(stderr: &str) -> bool {
+    stderr.contains("/locked' for writing: No such file or directory")
 }
 
 pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
@@ -414,6 +433,12 @@ mod tests {
         assert!(held_by_another_git(
             "error: cannot lock ref 'refs/remotes/origin/main': is at abc but expected def"
         ));
+        assert!(
+            held_by_another_git(
+                "fatal: could not open '.git/worktrees/unit-3-a1/locked' for writing: No such file or directory"
+            ),
+            "git's own upkeep, started by any fetch or commit in the checkout, prunes a work tree another git is halfway through adding"
+        );
         assert!(!held_by_another_git(
             "CONFLICT (content): Merge conflict in greeting.txt"
         ));

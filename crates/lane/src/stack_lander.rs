@@ -14,6 +14,7 @@ use crate::{Error, Gh, Merges, Repo};
 pub const STACK_LANDER_STATUS: &str = "wf/stack-lander";
 pub const STACK_LANDER_DIR: &str = "stack-lander";
 pub const DEFAULT_MOST_STACKED: usize = 16;
+const FAILURES_BELIEVED_ALONE: usize = 2;
 const TREE: &str = "tree";
 const LISTED_AT_MOST: &str = "200";
 const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable,statusCheckRollup,reviews";
@@ -106,6 +107,11 @@ struct Stack {
     files: String,
 }
 
+struct Failures {
+    last: Gated,
+    times: usize,
+}
+
 enum Base {
     Passes,
     Fails,
@@ -122,7 +128,7 @@ pub struct StackLander {
     most: usize,
     home: Option<PathBuf>,
     passed: BTreeSet<String>,
-    failed: BTreeMap<String, Gated>,
+    failed: BTreeMap<String, Failures>,
     sent_back: BTreeSet<(u64, String)>,
     set_apart: BTreeMap<(u64, String), String>,
 }
@@ -162,24 +168,17 @@ impl StackLander {
         let _entered = span.enter();
         let mut round = StackRound::default();
         let mut to_try = vec![self.next_to_try()?];
+        let mut branch_failed_at: Option<String> = None;
         while let Some(asked) = to_try.pop() {
             let Some(mut stack) = self.stacked(&asked, &mut round)? else {
                 continue;
             };
-            let gated = self.gated(&stack, gate)?;
+            let mut gated = self.gated(&stack, gate)?;
             if gated == Gated::Passed {
-                if !self.still_finished(&stack)? || !self.pushed(&stack.commit)? {
-                    tracing::info!(name: "stack_lander.started_over", commit = stack.commit, base = stack.base, "stack_lander.started_over");
-                    round.started_over = true;
-                    break;
+                if self.landed(&stack, &mut round)? {
+                    continue;
                 }
-                let landed = StackLanded {
-                    pull_requests: numbers(&stack.on),
-                    commit: stack.commit,
-                };
-                tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, "stack_lander.landed");
-                round.landed.push(landed);
-                continue;
+                break;
             }
             if let Gated::Stopped { why } = gated {
                 round.no_verdict = Some(why);
@@ -191,7 +190,30 @@ impl StackLander {
                 to_try.push(stack.on);
                 continue;
             }
-            let base = self.passes_alone(&stack.base, gate)?;
+            let base = if branch_failed_at.as_ref() == Some(&stack.base) {
+                Base::Fails
+            } else {
+                self.passes_alone(&stack.base, gate)?
+            };
+            if matches!(base, Base::Fails) {
+                branch_failed_at = Some(stack.base.clone());
+            }
+            if matches!((&base, &gated), (Base::Passes, Gated::Failed { .. })) {
+                self.git
+                    .restore(&self.tree(), &stack.commit)
+                    .map_err(Error::from)?;
+                gated = self.gated(&stack, gate)?;
+                if gated == Gated::Passed {
+                    if self.landed(&stack, &mut round)? {
+                        continue;
+                    }
+                    break;
+                }
+                if let Gated::Stopped { why } = gated {
+                    round.no_verdict = Some(why);
+                    break;
+                }
+            }
             for one in &stack.on {
                 match (&base, &gated) {
                     (Base::Passes, Gated::Failed { why, output }) => {
@@ -229,6 +251,21 @@ impl StackLander {
         Ok(round)
     }
 
+    fn landed(&self, stack: &Stack, round: &mut StackRound) -> Result<bool, Error> {
+        if !self.still_finished(stack)? || !self.pushed(&stack.commit)? {
+            tracing::info!(name: "stack_lander.started_over", commit = stack.commit, base = stack.base, "stack_lander.started_over");
+            round.started_over = true;
+            return Ok(false);
+        }
+        let landed = StackLanded {
+            pull_requests: numbers(&stack.on),
+            commit: stack.commit.clone(),
+        };
+        tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, "stack_lander.landed");
+        round.landed.push(landed);
+        Ok(true)
+    }
+
     fn passes_alone<E: From<Error>>(
         &mut self,
         base: &str,
@@ -241,7 +278,7 @@ impl StackLander {
         if alone.base != base {
             return Ok(Base::Moved);
         }
-        Ok(match self.gated(&alone, gate)? {
+        Ok(match self.gated_anew(&alone, gate)? {
             Gated::Passed => Base::Passes,
             Gated::Failed { .. } => Base::Fails,
             Gated::NoVerdict { why } | Gated::Stopped { why } => Base::NoVerdict { why },
@@ -280,9 +317,17 @@ impl StackLander {
         let mut open: Vec<Finished> =
             serde_json::from_str(&shown).map_err(|error| Error::GhAnswer {
                 asked: args.join(" "),
-                answer: shown.clone(),
+                answer: self.gh.answer_in_an_error(&shown),
                 why: error.to_string(),
             })?;
+        let reviews = open.iter().flat_map(|one| &one.viewed.reviews);
+        let ids: Vec<&str> = reviews.map(|review| review.id.as_str()).collect();
+        let trusted = self.gh.trusted(&self.repo.root, &ids)?;
+        for one in &mut open {
+            one.viewed
+                .reviews
+                .retain(|review| trusted.comment(&review.id));
+        }
         open.retain(|one| {
             one.is_finished(&self.gate_status) && !self.sent_back.contains(&one.key())
         });
@@ -426,11 +471,33 @@ impl StackLander {
         stack: &Stack,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Gated, E> {
-        let pull_requests = numbers(&stack.on);
-        if let Some(known) = self.failed.get(&stack.files) {
-            tracing::info!(name: "stack_lander.failed_before", pull_requests = ?pull_requests, commit = stack.commit, files = stack.files, "stack_lander.failed_before");
-            return Ok(known.clone());
+        let believed_after = if stack.on.len() == 1 {
+            FAILURES_BELIEVED_ALONE
+        } else {
+            1
+        };
+        if let Some(known) = self.failed.get(&stack.files)
+            && known.times >= believed_after
+        {
+            tracing::info!(name: "stack_lander.failed_before", pull_requests = ?numbers(&stack.on), commit = stack.commit, files = stack.files, "stack_lander.failed_before");
+            return Ok(known.last.clone());
         }
+        let gated = self.gated_anew(stack, gate)?;
+        if matches!(gated, Gated::Failed { .. }) {
+            let times = self.failed.get(&stack.files).map_or(0, |known| known.times) + 1;
+            let last = gated.clone();
+            self.failed
+                .insert(stack.files.clone(), Failures { last, times });
+        }
+        Ok(gated)
+    }
+
+    fn gated_anew<E: From<Error>>(
+        &mut self,
+        stack: &Stack,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Gated, E> {
+        let pull_requests = numbers(&stack.on);
         let span = tracing::info_span!("stack_lander.gate", pull_requests = ?pull_requests, commit = stack.commit, base = stack.base);
         let _entered = span.enter();
         tracing::info!(name: "stack_lander.gating", pull_requests = ?pull_requests, commit = stack.commit, "stack_lander.gating");
@@ -447,14 +514,9 @@ impl StackLander {
             Gated::Stopped { why } => ("stopped", why.as_str()),
         };
         tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, verdict, why, "stack_lander.gated");
-        match &gated {
-            Gated::Passed => {
-                self.passed.insert(stack.commit.clone());
-            }
-            Gated::Failed { .. } => {
-                self.failed.insert(stack.files.clone(), gated.clone());
-            }
-            Gated::NoVerdict { .. } | Gated::Stopped { .. } => {}
+        if gated == Gated::Passed {
+            self.passed.insert(stack.commit.clone());
+            self.failed.remove(&stack.files);
         }
         Ok(gated)
     }

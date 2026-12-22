@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use lane::{Gated, Repo, STACK_LANDER_STATUS, StackLander, StackRound, ToGate};
+use lane::{Gated, Repo, STACK_LANDER_STATUS, StackLander, StackRound, ToGate, WordsFrom};
 use support::Harness;
 use support::fake_gh::FakeGh;
 
@@ -20,6 +20,7 @@ struct Stacks {
     writer: PathBuf,
     gated: RefCell<Vec<String>>,
     fails: Cell<fn(&Path) -> bool>,
+    flaky_gates: Cell<&'static [usize]>,
 }
 
 fn holds_bad(tree: &Path) -> bool {
@@ -42,6 +43,7 @@ impl Stacks {
             writer,
             gated: RefCell::default(),
             fails: Cell::new(holds_bad),
+            flaky_gates: Cell::new(&[]),
         }
     }
 
@@ -100,7 +102,8 @@ impl Stacks {
         );
         assert_eq!(support::git(asked.tree, &["status", "--porcelain"]), "");
         self.gated.borrow_mut().push(asked.commit.to_owned());
-        if self.fails.get()(asked.tree) {
+        let flaked = self.flaky_gates.get().contains(&self.gates());
+        if flaked || self.fails.get()(asked.tree) {
             Gated::Failed {
                 why: String::from("exit code 101"),
                 output: format!("compiling {}\n{GATE_SAYS}\n", asked.tree.display()),
@@ -195,13 +198,13 @@ fn eight_finished_pull_requests_land_in_one_push_after_one_gate() {
 }
 
 #[test]
-fn one_bad_pull_request_among_eight_goes_back_with_the_output_and_the_seven_land_in_seven_gates() {
+fn one_bad_pull_request_among_eight_goes_back_with_the_output_and_the_seven_land_in_eight_gates() {
     for bad in 1..=8 {
         let stacks = Stacks::new();
         stacks.finishes_eight(Some(bad));
         let mut lander = stacks.lander();
         let round = stacks.round_of(&mut lander);
-        assert!(stacks.gates() <= 7, "{} gates", stacks.gates());
+        assert!(stacks.gates() <= 8, "{} gates", stacks.gates());
         assert_eq!(round.sent_back, [u64::from(bad)]);
         for number in (1..=8).filter(|number| *number != bad) {
             stacks.assert_merged(number);
@@ -349,12 +352,103 @@ fn a_branch_that_fails_the_gate_by_itself_sends_nothing_back_and_takes_what_mend
     assert_eq!(round.fail_with_the_branch, [1, 2], "{round:?}");
     assert!(round.sent_back.is_empty() && !round.look_again_now());
     assert!(stacks.comments().is_empty());
-    let gates = stacks.gates();
+    assert_eq!(stacks.gates(), 4, "one round gates the branch once");
     stacks.round_of(&mut lander);
-    assert_eq!(stacks.gates(), gates, "the same files are not gated twice");
+    assert_eq!(
+        stacks.gates(),
+        7,
+        "the next round gates the branch and each lone failure once more"
+    );
+    stacks.round_of(&mut lander);
+    assert_eq!(
+        stacks.gates(),
+        8,
+        "a later round gates only the branch again"
+    );
+    assert_eq!(stacks.gated.borrow().last(), Some(&stacks.tip()));
     stacks.finishes("mends.txt");
     let round = stacks.round_of(&mut lander);
     assert_eq!(round.landed[0].pull_requests, [1, 2, 3], "{round:?}");
+}
+
+#[test]
+fn one_that_flakes_alone_lands_when_its_gate_passes_the_second_time() {
+    let stacks = Stacks::new();
+    stacks.flaky_gates.set(&[1]);
+    stacks.finishes("one.txt");
+    let round = stacks.round();
+    assert_eq!(round.landed[0].pull_requests, [1], "{round:?}");
+    assert!(round.sent_back.is_empty(), "{round:?}");
+    assert_eq!(stacks.failures_posted(), 0);
+    assert_eq!(stacks.gates(), 3);
+    stacks.assert_merged(1);
+}
+
+#[test]
+fn one_that_mends_the_branch_and_flakes_once_lands_in_the_next_round() {
+    let stacks = Stacks::new();
+    stacks.fails.set(|tree| !tree.join("mends.txt").exists());
+    stacks.flaky_gates.set(&[1]);
+    stacks.finishes("mends.txt");
+    let mut lander = stacks.lander();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.fail_with_the_branch, [1], "{round:?}");
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(stacks.failures_posted(), 0);
+    assert_eq!(stacks.gates(), 3);
+    stacks.assert_merged(1);
+}
+
+#[test]
+fn a_flake_of_the_branch_alone_shields_a_bad_one_for_one_round() {
+    let stacks = Stacks::new();
+    stacks.flaky_gates.set(&[2]);
+    stacks.finishes(BAD);
+    let mut lander = stacks.lander();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.fail_with_the_branch, [1], "{round:?}");
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.sent_back, [1], "{round:?}");
+    assert_eq!(stacks.gates(), 4, "twice for it and twice for the branch");
+}
+
+#[test]
+fn a_flake_of_the_branch_alone_stops_no_landing_in_the_next_round() {
+    let stacks = Stacks::new();
+    stacks.flaky_gates.set(&[1, 2]);
+    stacks.finishes("one.txt");
+    let mut lander = stacks.lander();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.fail_with_the_branch, [1], "{round:?}");
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed[0].pull_requests, [1], "{round:?}");
+    assert_eq!(stacks.failures_posted(), 0);
+    stacks.assert_merged(1);
+}
+
+#[test]
+fn one_whose_second_gate_is_stopped_is_judged_in_the_next_round() {
+    let stacks = Stacks::new();
+    stacks.finishes(BAD);
+    let mut lander = stacks.lander();
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            let gated = stacks.gate(asked);
+            Ok::<_, lane::Error>(if stacks.gates() == 3 {
+                Gated::Stopped {
+                    why: String::from("interrupted"),
+                }
+            } else {
+                gated
+            })
+        })
+        .unwrap();
+    assert_eq!(round.no_verdict.as_deref(), Some("interrupted"));
+    assert_eq!(stacks.failures_posted(), 0);
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.sent_back, [1], "{round:?}");
+    assert_eq!(stacks.gates(), 4);
 }
 
 #[test]
@@ -533,4 +627,31 @@ fn killed_after_any_command_and_started_again_the_lander_lands_each_pull_request
         }
     }
     assert!(at > 32, "{at}");
+}
+
+#[test]
+fn a_review_by_an_account_the_factory_does_not_read_keeps_no_pull_request_from_landing() {
+    for (words_from, lands) in [
+        (WordsFrom::Everyone, false),
+        (WordsFrom::SignedInAccountAnd(&["Reviewer"]), false),
+        (WordsFrom::SignedInAccount, true),
+        (WordsFrom::Nobody, true),
+    ] {
+        let mut stacks = Stacks::new();
+        stacks.gh.words_from = words_from;
+        let number = stacks.finishes("part-1.txt");
+        let head = support::git(&stacks.writer, &["rev-parse", "HEAD"]);
+        stacks.gh.written(
+            "PRR_1",
+            r#""author":{"login":"reviewer","__typename":"User"},"editor":null,"lastEditedAt":null"#,
+        );
+        std::fs::write(
+            stacks.gh.pr(number).join("reviews"),
+            format!(
+                r#"[{{"id":"PRR_1","author":{{"login":"reviewer"}},"body":"wait","state":"CHANGES_REQUESTED","commit":{{"oid":"{head}"}}}}]"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(!stacks.round().landed.is_empty(), lands, "{words_from:?}");
+    }
 }

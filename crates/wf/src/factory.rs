@@ -69,6 +69,7 @@ pub struct Factory {
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
     memory_reserve: u64,
+    poll: SignedDuration,
     commands: Vec<OwnCommand>,
     scheduled: Vec<Scheduled>,
     probes: Vec<tracker::Probe>,
@@ -113,6 +114,7 @@ impl Factory {
             env: Vec::new(),
             prepare: None,
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            poll: lane::DEFAULT_POLL,
             commands: Vec::new(),
             scheduled: Vec::new(),
             probes: Vec::new(),
@@ -235,6 +237,7 @@ impl Factory {
 
     fn queue_seen(&self, state_dir: &std::path::Path, now: Timestamp) -> crate::status::QueueSeen {
         let mut seen = crate::status::QueueSeen {
+            lists_all_work: self.lane_kinds().iter().all(lane::LaneKind::work_is_listed),
             issue_kinds: self.issue_kinds(),
             ..crate::status::QueueSeen::default()
         };
@@ -275,9 +278,8 @@ impl Factory {
                 continue;
             }
             asked.push((repo.clone(), queue.label, queue.kind));
-            match lane::Issues::new(&self.gh, &root, &repo)
-                .listed_within(&queue.search(), crate::status::LISTING_KEPT_FOR_STATUS)
-            {
+            let issues = lane::Issues::new(&self.gh, &root, &repo);
+            match queue.listed_to_show(&issues, crate::status::LISTING_KEPT_FOR_STATUS) {
                 Ok(listing) => seen.listed.push(crate::status::Listed {
                     repo,
                     label: queue.label.to_owned(),
@@ -392,6 +394,11 @@ impl Factory {
 
     pub fn memory_reserve(mut self, bytes: u64) -> Factory {
         self.memory_reserve = bytes;
+        self
+    }
+
+    pub fn looks_at_jobs_every(mut self, poll: SignedDuration) -> Factory {
+        self.poll = poll;
         self
     }
 
@@ -663,6 +670,10 @@ impl Factory {
                     shown.waits.keys =
                         crate::status::keys_written(&mut store, &os, state_dir, now)?;
                     shown.mcp_json = self.mcp_json_drift(crate::logging::git_toplevel().as_deref());
+                    shown.no_stack_lander = shown
+                        .run
+                        .as_ref()
+                        .is_some_and(|run| self.lacks_a_stack_lander(run));
                     shown.with_github(lane::github_file().as_deref());
                     match crate::awake::may_sleep(state_dir, shown.members(), || {
                         os::sleep_is_masked().unwrap_or(false)
@@ -860,14 +871,13 @@ impl Factory {
                         return Ok(ExitCode::SUCCESS);
                     }
                 }
-                let ran_scheduled = crate::schedule::run_one_due(
+                let ran_scheduled = crate::schedule::run_every_due(
                     setup.store,
                     &self.scheduled,
                     &lane_run,
                     &clock_now,
                     out,
-                )?
-                .is_some();
+                )?;
                 setup.kind = Some(kind.clone());
                 let settled = lane::work(&mut setup, &self.programs, Mode::Once)?;
                 for one in &settled {
@@ -905,6 +915,7 @@ impl Factory {
             state_dir,
             clock,
             root: crate::logging::git_toplevel(),
+            gh: self.gh.clone(),
             out,
         };
         (own.run)(matches, &mut hand)?;
@@ -929,10 +940,11 @@ impl Factory {
                 let every = crate::schedule::find(&self.scheduled, name)?;
                 let by_hand = crate::schedule::take_by_hand(&mut store, every, *taken, clock())?;
                 let (sent, finished) = std::sync::mpsc::channel();
-                let (function, state, root) = (
+                let (function, state, root, gh) = (
                     every.run.clone(),
                     state_dir.to_path_buf(),
                     crate::logging::git_toplevel(),
+                    self.gh.clone(),
                 );
                 let run = by_hand.taken.clone();
                 let span = tracing::info_span!("schedule", function = run.name, run = run.run);
@@ -944,6 +956,7 @@ impl Factory {
                             state_dir: &state,
                             clock: &crate::now,
                             root,
+                            gh,
                             out,
                         };
                         match &function {
@@ -1300,6 +1313,7 @@ impl Factory {
             max_refusals: self.max_refusals,
             queue_cap: self.queue_cap,
             memory_reserve: self.memory_reserve,
+            poll: self.poll,
             machine_file: Some(jobs::machine_file()),
             usage_file: lane::usage_file(),
             pause_below: self.pause_below,
@@ -1380,7 +1394,25 @@ impl Factory {
         let Some((check, gate_status)) = &self.stack_lander else {
             anyhow::bail!(crate::stack_lander::NOT_SET_UP);
         };
-        let _held = lane::hold_stack_lander(state_dir, &self.branch)?;
+        std::fs::create_dir_all(state_dir)?;
+        let mut store = open_store(state_dir, clock())?;
+        let kept_by = match args.run {
+            Some(run) => Some(crate::stack_lander::KeptBy {
+                run: tracker::RunId(run),
+                build: os::Build::running()?,
+            }),
+            None => None,
+        };
+        let _held = match crate::stack_lander::hold(
+            state_dir,
+            &self.branch,
+            kept_by.as_ref(),
+            &mut store,
+            args.idle,
+        )? {
+            Ok(held) => held,
+            Err(let_go) => return Ok(crate::stack_lander::ended_between_gates(let_go)),
+        };
         let _awake =
             crate::awake::stay_awake(&format!("the stack lander of {} is landing", self.branch));
         let root = crate::logging::main_checkout().context(
@@ -1388,7 +1420,6 @@ impl Factory {
         )?;
         let state_dir = std::path::absolute(state_dir)?;
         let os = Systemd::new();
-        let mut store = open_store(&state_dir, clock())?;
         let mut lander =
             lane::StackLander::new(self.gh.clone(), self.repo(root), &state_dir, gate_status)
                 .most(args.most)
@@ -1410,8 +1441,13 @@ impl Factory {
             clock,
             ended_by: &ended_by,
             ended: None,
+            kept_by,
         };
         crate::stack_lander::land(&mut lander, &mut gate, args, out)
+    }
+
+    fn lacks_a_stack_lander(&self, run: &tracker::Run) -> bool {
+        self.stack_lander.is_some() && !run.stack_lander
     }
 
     fn exe() -> anyhow::Result<String> {
@@ -1472,6 +1508,9 @@ impl Factory {
         if let Some(refused) = self.missing_github_sign_in(root, services_env)? {
             anyhow::bail!(refused);
         }
+        if args.stack_lander == Some(true) && self.stack_lander.is_none() {
+            anyhow::bail!(crate::stack_lander::NOT_SET_UP);
+        }
         let lingering = os.lingering();
         std::fs::create_dir_all(state_dir)?;
         let state_dir = std::path::absolute(state_dir)?;
@@ -1523,6 +1562,7 @@ impl Factory {
                 until,
                 only,
                 grace: args.grace,
+                stack_lander: args.stack_lander,
             },
             now,
         )?;
@@ -1539,6 +1579,7 @@ impl Factory {
         drop(image);
         Ok(Upped::Opened(Box::new(crate::up::UpLine {
             moves: !opened.new && !opened.run.on_build(&build),
+            no_stack_lander: self.lacks_a_stack_lander(&opened.run),
             run: opened.run,
             new: opened.new,
             keeper: name.to_string(),
@@ -1675,6 +1716,7 @@ impl Factory {
                 state_dir,
                 clock: &crate::now,
                 root: Some(root.clone()),
+                gh: self.gh.clone(),
                 out,
             };
             hook(&mut hand)
@@ -1712,6 +1754,11 @@ fn member_arguments(member: lane::Member, scoped: bool, run: &tracker::Run) -> V
             String::from(lane::SHARED_SCOPE),
         ],
         lane::Member::Lander => vec![String::from("lander")],
+        lane::Member::StackLander => vec![
+            String::from("stack-lander"),
+            String::from("--run"),
+            run.id.to_string(),
+        ],
         lane::Member::ScopeLander { scope, .. } => vec![
             String::from("lander"),
             String::from("--scope"),
@@ -1819,6 +1866,9 @@ impl Render for SettledLine {
 }
 
 #[cfg(test)]
+mod words_tests;
+
+#[cfg(test)]
 mod tests {
     use std::path::Path;
 
@@ -1831,11 +1881,20 @@ mod tests {
     use crate::up::Upped;
 
     fn up_said(os: &Scripted, dir: &Path, words: &[&str]) -> Result<String, String> {
+        up_of(&Factory::new("f"), os, dir, words)
+    }
+
+    fn up_of(
+        factory: &Factory,
+        os: &Scripted,
+        dir: &Path,
+        words: &[&str],
+    ) -> Result<String, String> {
         let cli = FactoryCli::try_parse_from(["f", "up"].iter().chain(words)).unwrap();
         let FactoryCommand::Up(args) = cli.command else {
             panic!("up parses as up");
         };
-        let upped = Factory::new("f").up_on(
+        let upped = factory.up_on(
             os,
             dir,
             Path::new("/bin/f"),
@@ -1854,6 +1913,29 @@ mod tests {
         let mut store =
             crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH).unwrap();
         tracker::Runs::new(&mut store).open_run().unwrap()
+    }
+
+    #[test]
+    fn status_knows_all_work_only_when_no_lane_takes_from_a_tracker_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = lane::IssueQueue {
+            repository: |_| Err(String::from("no repository")),
+            label: "ready",
+            kind: "issue",
+            prerequisites: None,
+            holds: None,
+        };
+        let knows = |factory: &Factory| {
+            factory
+                .queue_seen(dir.path(), jiff::Timestamp::UNIX_EPOCH)
+                .lists_all_work
+        };
+        assert!(knows(&Factory::new("f")));
+        let issues = Factory::new("f").issue_lane("issues", queue);
+        assert!(knows(&issues));
+        assert!(!knows(&issues.lane("board", |_| {
+            Ok(lane::Took::Nothing(tracker::Wait::Empty))
+        })));
     }
 
     #[test]
@@ -1885,6 +1967,51 @@ mod tests {
             );
         }
         assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
+    }
+
+    fn lands_stacks() -> Factory {
+        let suite = lane::RunCheck {
+            name: String::from("suite"),
+            command: vec![String::from("run-suite")],
+            time_limit: jiff::SignedDuration::from_mins(5),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            keyed: None,
+            red_at_base: None,
+        };
+        Factory::new("f").stack_lander(suite, "gate")
+    }
+
+    #[test]
+    fn up_says_a_run_without_the_stack_lander_needs_another_machine_that_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        let says_so = |factory: &Factory, words: &[&str]| {
+            let said = up_of(factory, &os, dir.path(), words).unwrap();
+            let keeps = said.contains(", keeping the stack lander");
+            assert_eq!(keeps, open_run(dir.path()).unwrap().stack_lander, "{said}");
+            said.contains(crate::up::NO_STACK_LANDER)
+        };
+        assert!(!says_so(&Factory::new("f"), &["--lanes", "1"]));
+        assert!(says_so(&lands_stacks(), &[]));
+        assert!(!says_so(&lands_stacks(), &["--stack-lander"]));
+        assert!(!says_so(&lands_stacks(), &["--lanes", "2"]));
+        assert!(says_so(&lands_stacks(), &["--stack-lander=false"]));
+    }
+
+    #[test]
+    fn up_refuses_the_stack_lander_in_a_factory_that_lands_no_stacks_and_opens_no_run() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        for words in [
+            &["--lanes", "1", "--stack-lander"][..],
+            &["--dry-run", "--stack-lander"],
+        ] {
+            let refused = up_said(&Scripted::new(), dir.path(), words).unwrap_err();
+            assert_eq!(refused, crate::stack_lander::NOT_SET_UP);
+        }
+        assert_eq!(open_run(dir.path()), None);
     }
 
     #[test]
@@ -2022,6 +2149,11 @@ mod tests {
                 zelda,
                 true,
                 vec!["lander", "--scope", "zelda", "--until-empty"],
+            ),
+            (
+                lane::Member::StackLander,
+                false,
+                vec!["stack-lander", "--run", "1"],
             ),
             (
                 lane::Member::Lane(2),
