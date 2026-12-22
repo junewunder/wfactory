@@ -5,6 +5,7 @@ mod support;
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
@@ -3309,6 +3310,118 @@ fn a_status_posted_after_the_review_never_says_a_refused_fix_passed() {
     );
 }
 
+const POST_FAULT: &str = "could not reach the status host";
+
+fn posting_fails_the_first(harness: &Harness, failures: u32) -> Arc<AtomicU32> {
+    let posts = Arc::new(AtomicU32::new(0));
+    let counted = posts.clone();
+    harness.check_does(POSTS_STATUS, move |spec| {
+        let before = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if before < failures {
+            std::fs::write(&spec.output, POST_FAULT).unwrap();
+            vec![support::exited(1)]
+        } else {
+            vec![support::exited(0)]
+        }
+    });
+    posts
+}
+
+#[test]
+fn a_reviewed_fix_whose_status_failed_to_post_once_is_kept_pushed_and_landed_with_no_new_session() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    posting_fails_the_first(&harness, 1);
+    let lane = Lane {
+        owner_program: posts_after_the_review,
+        ..Lane::new(&harness, &gh)
+    };
+    let pushed = records_pushed_heads(&harness, &gh);
+    let id = add(&harness, "owner");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    let reviewed = reviewed_commits(&harness);
+    let [fix] = &reviewed[..] else {
+        panic!("{reviewed:?}");
+    };
+    assert_eq!(gated(&harness, POSTS_STATUS), [fix.clone(), fix.clone()]);
+    assert_eq!(heads_in(&pushed), [opened, fix.clone()]);
+    assert_eq!(starts_of(&harness, "claude").len(), 3);
+    assert_eq!(
+        merges_called(&gh),
+        vec![format!("pr merge 1 --squash --match-head-commit {fix}")]
+    );
+}
+
+#[test]
+fn a_status_that_keeps_failing_to_post_hands_the_unit_back_with_its_output_and_keeps_the_fix() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let posts = posting_fails_the_first(&harness, u32::MAX);
+    let lane = Lane {
+        owner_program: posts_after_the_review,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "the reason is there"));
+    lane.ask_github();
+    let settled = lane.work(Mode::Once);
+    let Ok(Outcome::HandedBack { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains(POSTS_STATUS), "{why}");
+    assert!(why.contains(POST_FAULT), "{why}");
+    assert_eq!(
+        posts.load(std::sync::atomic::Ordering::SeqCst),
+        lane::AFTER_REVIEW_TRIES
+    );
+    assert_eq!(starts_of(&harness, "claude").len(), 3);
+    assert_eq!(gh.head(), opened);
+    assert_eq!(unit(&harness, id).state, State::Queued);
+    let fix = &reviewed_commits(&harness)[0];
+    assert_ne!(
+        support::git(&harness.root, &["branch", "--contains", fix]),
+        "",
+        "the reviewed fix {fix} stays in the unit's work for the next attempt"
+    );
+}
+
+#[test]
+fn a_status_that_fails_to_post_on_a_merge_of_the_base_starts_no_session() {
+    for (failures, lands) in [(1, true), (u32::MAX, false)] {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        posting_fails_the_first(&harness, failures);
+        let lane = Lane {
+            owner_program: posts_after_the_review,
+            ..Lane::new(&harness, &gh)
+        };
+        let id = add(&harness, "owner");
+        std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+        harness.plan(SessionPlan::done("hello, world"));
+        lane.work(Mode::Once);
+        support::push_elsewhere(&harness.origin, "other.txt", "from main");
+        harness.clock.advance(EVERY);
+        if lands {
+            let settled = lane.work(Mode::UntilEmpty);
+            landed_alone(&harness, &gh, id, &settled);
+        } else {
+            lane.ask_github();
+            let settled = lane.work(Mode::Once);
+            let Ok(Outcome::HandedBack { why }) = &settled[0].ended else {
+                panic!("{settled:?}");
+            };
+            assert!(why.contains(POST_FAULT), "{why}");
+        }
+        assert_eq!(starts_of(&harness, "claude").len(), 1);
+    }
+}
+
 #[test]
 fn a_correction_that_fails_the_gate_goes_back_with_the_reviewers_words_still_there() {
     let harness = Harness::new();
@@ -3667,6 +3780,39 @@ fn a_fix_an_older_build_was_killed_in_lands_in_the_same_attempt_reviewed_unless_
         reviewed.contains(&true) && reviewed.contains(&false),
         "{reviewed:?}"
     );
+}
+
+#[test]
+fn a_fix_session_an_older_build_started_for_a_failed_post_replays_in_the_same_attempt() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    posting_fails_the_first(&harness, 1);
+    let before = Lane {
+        owner_program: posts_in_its_gate_and_reviews_no_fix,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    opened_with_failing_checks(&harness, &gh, &before);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    harness.plan(SessionPlan::writes("notes.txt", "fixed again"));
+    before.ask_github();
+    let settled = before.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(effects(&harness, "pull_request_sync"), 2);
+    let sessions = starts_of(&harness, "claude").len();
+    harness.clock.advance(EVERY);
+    let after = Lane {
+        build: support::next_build(),
+        owner_program: posts_after_the_review,
+        ..Lane::new(&harness, &gh)
+    };
+    let settled = after.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(starts_of(&harness, "claude").len(), sessions);
+    assert_eq!(support::remote_file(&harness, "notes.txt"), "fixed again");
 }
 
 const LIST: &str = "list.txt";
