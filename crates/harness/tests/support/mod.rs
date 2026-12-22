@@ -259,7 +259,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             world,
             caller_env,
         }
-        .run()
+        .run(jiff::Timestamp::UNIX_EPOCH)
         .unwrap()
     }
 
