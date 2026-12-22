@@ -1717,7 +1717,7 @@ fn a_red_base_mended_later_is_broken_up_to_a_time_before_the_mend() {
 
 type Step = fn(&mut Store, i64);
 
-const A_RUN: [Step; 18] = [
+const A_RUN: [Step; 19] = [
     |store, second| {
         let up = Up {
             lanes: Some(2),
@@ -1776,6 +1776,22 @@ const A_RUN: [Step; 18] = [
     |store, second| tests_pass(store, UnitId(2), "b2", second),
     |store, second| {
         handed(&mut Tracker::new(store), "wait out the break", second);
+    },
+    |store, second| {
+        let mut tracker = Tracker::new(store);
+        let taken = tracker
+            .take(at(second), None, &LanderTakes::Every)
+            .unwrap()
+            .unwrap();
+        tracker
+            .put_back(
+                taken.unit.id,
+                taken.candidate.id,
+                &json!({}),
+                "the branch moved 3 times",
+                at(second),
+            )
+            .unwrap();
     },
     |store, second| {
         let taken = Tracker::new(store)
@@ -1966,4 +1982,109 @@ fn news_up_to_a_time_not_yet_settled_is_refused_and_leaves_the_plain_news_alone(
     answer(&mut store, "which", 8);
     assert_eq!(up_to(&store, Cursor::START, 5).items.len(), 1);
     assert_eq!(kinds(&store, Cursor::START, 20), []);
+}
+
+fn all_wait(news: &tracker::News) -> bool {
+    news.items
+        .iter()
+        .any(|item| item.kind == NewsKind::AllWaitOnTheOwner)
+}
+
+#[test]
+fn an_ordinary_put_back_before_a_broken_base_leaves_the_unit_moving_as_of_then() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let (other, other_candidate) = handed(&mut tracker, "meet the red base first", 0);
+    tracker
+        .take(at(1), None, &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
+    rebased_onto(&mut store, other, 1, "t0", 1);
+    let mut tracker = Tracker::new(&mut store);
+    tracker
+        .put_back_on_broken_base(other, other_candidate, "t0", "broken at t0", at(1))
+        .unwrap();
+    let (id, candidate) = handed(&mut tracker, "land me", 2);
+    let taken = tracker
+        .take(at(10), Some("t0"), &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
+    assert_eq!(taken.unit.id, id);
+    ended_effect(
+        &mut store,
+        id,
+        1,
+        "rebase",
+        "{}",
+        &json!({ "rebase": "onto", "head": "h", "onto": "t0", "changed": true }).to_string(),
+        10,
+    );
+    let mut tracker = Tracker::new(&mut store);
+    tracker
+        .put_back(
+            id,
+            candidate,
+            &json!({}),
+            "the branch moved 3 times",
+            at(10),
+        )
+        .unwrap();
+    assert!(!kinds(&store, Cursor::START, 20).contains(&NewsKind::AllWaitOnTheOwner));
+    let mut tracker = Tracker::new(&mut store);
+    let taken = tracker
+        .take(at(30), Some("t0"), &LanderTakes::Every)
+        .unwrap()
+        .unwrap();
+    assert_eq!(taken.unit.id, id);
+    rebased_onto(&mut store, id, 1, "t1", 30);
+    Tracker::new(&mut store)
+        .put_back_on_broken_base(id, candidate, "t1", "broken at t1", at(30))
+        .unwrap();
+    assert!(!all_wait(&up_to(&store, Cursor::START, 20)));
+    assert!(all_wait(&up_to(&store, Cursor::START, 40)));
+}
+
+#[test]
+fn a_draft_that_failed_to_close_later_leaves_its_unit_claimable_as_of_then() {
+    let db = Db::new();
+    let mut store = db.store();
+    let id = add(&mut Tracker::new(&mut store), "take the issue", &[], 1);
+    assert!(!kinds(&store, Cursor::START, 20).contains(&NewsKind::AllWaitOnTheOwner));
+    let mut tracker = Tracker::new(&mut store);
+    let claimed = claim(&mut tracker, 30);
+    tracker
+        .release(id, claimed.attempt, "not now", at(31))
+        .unwrap();
+    let sql = store.sql().unwrap();
+    sql.execute(
+        "INSERT INTO fence (unit, repo, issue, claim, at) VALUES (?1, 'o/r', 3, printf('%040d', 1), ?2)",
+        [id.0, at(30).as_millisecond()],
+    )
+    .unwrap();
+    sql.execute(
+        "INSERT INTO draft_close (unit, claim, pull_request, url, note, retry_after)
+         VALUES (?1, printf('%040d', 1), 4, 'https://github.test/o/r/pull/4', 'not now', ?2)",
+        [id.0, at(31).as_millisecond()],
+    )
+    .unwrap();
+    let before = up_to(&store, Cursor::START, 20);
+    assert!(!all_wait(&before), "{:?}", before.items);
+    assert_eq!(before.not_as_of, [tracker::NotAsOf::UnitsWaiting]);
+    let after = up_to(&store, Cursor::START, 40);
+    assert!(all_wait(&after), "{:?}", after.items);
+    assert_eq!(
+        after.not_as_of,
+        [
+            tracker::NotAsOf::UnitsWaiting,
+            tracker::NotAsOf::DraftClose { units: vec![id] },
+        ]
+    );
+    for not in &after.not_as_of {
+        assert!(
+            not.to_string()
+                .contains("every unit left waits on the owner"),
+            "a reader is told the wake itself may be wrong: {not}"
+        );
+    }
 }

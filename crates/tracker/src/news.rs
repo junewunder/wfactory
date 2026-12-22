@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::str::FromStr;
 
@@ -280,6 +280,9 @@ pub enum NotAsOf {
         why: String,
     },
     UnitsWaiting,
+    DraftClose {
+        units: Vec<UnitId>,
+    },
 }
 
 impl Display for NotAsOf {
@@ -290,8 +293,16 @@ impl Display for NotAsOf {
                 "{lane} of run {run} was left down at {at} and brought back since, so it is not among the news: {why}"
             ),
             NotAsOf::UnitsWaiting => f.write_str(
-                "how many units wait on a blocker is counted from what units need now, since a need keeps no time",
+                "what each unit needs is read from the needs there are now, since a need keeps no time: how many units wait on a blocker may have differed, and a need added or removed since can add or hide the news that every unit left waits on the owner",
             ),
+            NotAsOf::DraftClose { units } => {
+                let units: Vec<String> = units.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "whether a draft pull request that failed to close kept a queued unit from being claimed is read as it is now, since that keeps no time (queued then, after an earlier claim: {}): it can add or hide the news that every unit left waits on the owner",
+                    units.join(", ")
+                )
+            }
         }
     }
 }
@@ -345,34 +356,70 @@ const ATTEMPT_OF_TRANSITION: &str = "json_extract(transition.detail, '$.attempt'
 
 fn failing_at(commit: &str) -> String {
     format!(
-        "SELECT check_name, ended_at FROM check_run WHERE commit_id = {commit} AND verdict = 'fail'
+        "SELECT check_name, ended_at, unit FROM check_run WHERE commit_id = {commit} AND verdict = 'fail'
          UNION ALL
-         SELECT json_extract(input, '$.check') AS check_name, ended_at FROM effect
+         SELECT json_extract(input, '$.check') AS check_name, ended_at, unit FROM effect
          WHERE kind = '{}' AND json_extract(input, '$.commit') = {commit}
            AND json_extract(result, '$.at_base') = 'fail'",
         crate::AT_BASE_STEP
     )
 }
 
+fn put_backs_onto() -> String {
+    format!(
+        "SELECT id, at, unit, title, candidate, cause, took_at,
+           (SELECT json_extract(effect.result, '$.onto') FROM effect
+            WHERE effect.unit = put.unit AND effect.attempt = put.attempt
+              AND effect.kind = 'rebase' AND effect.result IS NOT NULL
+              AND json_extract(effect.result, '$.rebase') = 'onto' AND effect.ended_at <= put.at
+              AND effect.started_at >= put.took_at
+            ORDER BY effect.seq DESC LIMIT 1) AS onto
+         FROM (
+           SELECT transition.id, transition.at, transition.subject AS unit, unit.title,
+             {ATTEMPT_OF_TRANSITION} AS attempt,
+             json_extract(transition.detail, '$.candidate') AS candidate,
+             json_extract(transition.detail, '$.cause') AS cause,
+             coalesce((SELECT max(took.at) FROM transition AS took
+               WHERE took.machine = ?1 AND took.subject = transition.subject AND took.event = ?3
+                 AND took.id < transition.id), 0) AS took_at
+           FROM transition JOIN unit ON unit.id = transition.subject
+           WHERE transition.machine = ?1 AND transition.event = ?2) AS put"
+    )
+}
+
+pub(crate) fn bases_that_put_back(conn: &Connection) -> Result<BTreeMap<i64, String>, Error> {
+    Ok(conn
+        .prepare(&format!(
+            "SELECT candidate, onto FROM ({}) AS put
+             WHERE candidate IS NOT NULL AND onto IS NOT NULL
+               AND coalesce(cause, ?4) = ?4 AND EXISTS (
+                 SELECT 1 FROM ({}) AS failing
+                 WHERE failing.unit = put.unit AND failing.ended_at BETWEEN put.took_at AND put.at)
+             ORDER BY id",
+            put_backs_onto(),
+            failing_at("put.onto")
+        ))?
+        .query_map(
+            params![
+                State::NAME,
+                Event::PutBack.to_string(),
+                Event::Take.to_string(),
+                Cause::Unclassified.to_string()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
+        .collect::<Result<_, _>>()?)
+}
+
 fn broken_put_backs(conn: &Connection) -> Result<Vec<PutBack>, Error> {
     let rows: Vec<(i64, i64, i64, String, String)> = conn
         .prepare(&format!(
-            "SELECT id, at, unit, title, onto FROM (
-               SELECT transition.id, transition.at, transition.subject AS unit, unit.title,
-                 (SELECT json_extract(effect.result, '$.onto') FROM effect
-                  WHERE effect.unit = transition.subject AND effect.attempt = {ATTEMPT_OF_TRANSITION}
-                    AND effect.kind = 'rebase' AND effect.result IS NOT NULL
-                    AND json_extract(effect.result, '$.rebase') = 'onto' AND effect.ended_at <= transition.at
-                    AND effect.started_at >= coalesce((SELECT max(took.at) FROM transition AS took
-                      WHERE took.machine = ?1 AND took.subject = transition.subject AND took.event = ?3
-                        AND took.id < transition.id), 0)
-                  ORDER BY effect.seq DESC LIMIT 1) AS onto
-               FROM transition JOIN unit ON unit.id = transition.subject
-               WHERE transition.machine = ?1 AND transition.event = ?2)
+            "SELECT id, at, unit, title, onto FROM ({}) AS put
              WHERE onto IS NOT NULL AND EXISTS (
-               SELECT 1 FROM ({}) AS failing WHERE failing.ended_at <= at)
+               SELECT 1 FROM ({}) AS failing WHERE failing.ended_at <= put.at)
              ORDER BY id",
-            failing_at("onto")
+            put_backs_onto(),
+            failing_at("put.onto")
         ))?
         .query_map(
             params![
@@ -380,7 +427,15 @@ fn broken_put_backs(conn: &Connection) -> Result<Vec<PutBack>, Error> {
                 Event::PutBack.to_string(),
                 Event::Take.to_string()
             ],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )?
         .collect::<Result<_, _>>()?;
     rows.into_iter()
@@ -563,7 +618,24 @@ pub fn news_up_to(
     let mut news = read(&conn, after, cursor, upto, usage_limit_ended)?;
     news.not_as_of = lanes_brought_back(&conn, after, cursor)?;
     news.not_as_of.push(NotAsOf::UnitsWaiting);
+    let units = queued_after_a_fence(&conn, upto)?;
+    if !units.is_empty() {
+        news.not_as_of.push(NotAsOf::DraftClose { units });
+    }
     Ok(news)
+}
+
+fn queued_after_a_fence(conn: &Connection, upto: Timestamp) -> Result<Vec<UnitId>, Error> {
+    Ok(conn
+        .prepare(
+            "SELECT unit.id FROM unit JOIN fence ON fence.unit = unit.id
+             WHERE unit.state = ?1 AND fence.at < ?2 ORDER BY unit.id",
+        )?
+        .query_map(
+            params![State::Queued.to_string(), upto.as_millisecond()],
+            |row| row.get(0).map(UnitId),
+        )?
+        .collect::<Result<_, _>>()?)
 }
 
 fn lanes_brought_back(

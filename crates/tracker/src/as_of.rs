@@ -1,10 +1,12 @@
 use jiff::Timestamp;
 use machines::Machine;
-use machines::unit::{Event, State, holds_a_candidate};
+use machines::unit::{State, holds_a_candidate};
 use rusqlite::{Connection, params};
+use serde_json::json;
 use store::Store;
 use strum::IntoEnumIterator;
 
+use crate::news::bases_that_put_back;
 use crate::{Cursor, Error};
 
 struct Stood<'a> {
@@ -75,21 +77,6 @@ pub(crate) fn as_of(store: &Store, at: Timestamp) -> Result<(Connection, Cursor)
             ),
         },
         Stood {
-            table: "candidate",
-            columns: &[(
-                "broken_base",
-                format!(
-                    "CASE WHEN EXISTS (SELECT 1 FROM transition WHERE machine = '{}' AND subject = held.unit
-                       AND event = '{}' AND json_extract(detail, '$.candidate') = held.id
-                       AND coalesce(json_extract(detail, '$.cause'), 'unclassified') = 'unclassified')
-                     THEN held.broken_base END",
-                    State::NAME,
-                    Event::PutBack
-                ),
-            )],
-            kept: format!("held.handed_at < {at} OR held.id IN (SELECT candidate FROM unit)"),
-        },
-        Stood {
             table: "effect",
             columns: &[
                 ("result", unless_later("result", "ended_at")),
@@ -133,11 +120,30 @@ pub(crate) fn as_of(store: &Store, at: Timestamp) -> Result<(Connection, Cursor)
                  AND (held.on_question IS NULL OR held.on_question IN (SELECT id FROM question))",
             ),
         },
+        Stood {
+            table: "draft_close",
+            columns: &[],
+            kept: format!("held.unit IN (SELECT unit FROM main.fence WHERE at < {at})"),
+        },
     ];
     for table in &tables {
         shadow(&conn, table)?;
     }
     shadow_views(&conn)?;
+    let broken_bases = json!(bases_that_put_back(&conn)?)
+        .to_string()
+        .replace('\'', "''");
+    shadow(
+        &conn,
+        &Stood {
+            table: "candidate",
+            columns: &[(
+                "broken_base",
+                format!("json_extract('{broken_bases}', '$.\"' || held.id || '\"')"),
+            )],
+            kept: format!("held.handed_at < {at} OR held.id IN (SELECT candidate FROM unit)"),
+        },
+    )?;
     Ok((conn, last))
 }
 
@@ -212,7 +218,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        for table in ["unit", "job", "unmet_need", "check_run"] {
+        for table in ["unit", "job", "candidate", "unmet_need", "check_run"] {
             assert!(shadowed.iter().any(|name| name == table), "{table}");
         }
         for table in shadowed {
