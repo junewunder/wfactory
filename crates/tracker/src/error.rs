@@ -34,6 +34,14 @@ pub enum Error {
         "{0:?} is not a news cursor: pass back the cursor the last news printed, three numbers joined by dots such as 4812.7.1765500000000"
     )]
     NotACursor(String),
+    #[error(
+        "news up to {at} cannot be read yet: what happened by then may still be being written, so give a time at least {} seconds before now, {now}",
+        crate::SETTLED_AFTER.as_secs()
+    )]
+    NewsNotSettled {
+        at: jiff::Timestamp,
+        now: jiff::Timestamp,
+    },
     #[error("a unit needs a title that is not empty")]
     EmptyTitle,
     #[error("a unit needs a kind that is not empty")]
