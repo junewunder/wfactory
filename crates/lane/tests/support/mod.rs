@@ -1080,6 +1080,20 @@ pub fn killed_after(
     .is_err()
 }
 
+pub fn after_each_command<T>(
+    seen: impl Fn(&str) + Send + Sync + 'static,
+    work: impl FnOnce() -> T,
+) -> T {
+    use tracing_subscriber::layer::SubscriberExt;
+    keep_every_callsite_interesting();
+    let never_kills = KilledAfter(move |command: &str| {
+        seen(command);
+        false
+    });
+    let subscriber = tracing_subscriber::Registry::default().with(never_kills);
+    tracing::subscriber::with_default(subscriber, work)
+}
+
 pub fn landing_checks() -> Vec<Check> {
     let mut checks = greeting_checks();
     checks.push(check("suite", "suite"));

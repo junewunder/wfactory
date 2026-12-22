@@ -447,7 +447,6 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     if !tidied.removed.is_empty() {
         git.run(&setup.repo.root, &["worktree", "prune"])?;
     }
-    drop(trees);
     let root = &setup.repo.root;
     let branches = format!("refs/heads/{}", tracker::BRANCH_PREFIX);
     let listed = git.run(
@@ -463,6 +462,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     )?;
     let owners = tracker::branch_owners(setup.store.sql()?)?;
     let porcelain = git.run(root, &["worktree", "list", "--porcelain"])?;
+    drop(trees);
     for name in listed.lines() {
         let owner = match name.strip_prefix("refs/heads/") {
             Some(branch) => owners.get(branch).copied(),
@@ -1171,7 +1171,7 @@ fn lock_free(path: PathBuf) -> Result<bool, Error> {
     };
     match file.try_lock_shared() {
         Ok(()) => {
-            drop(file);
+            drop(NameGuard { file, path });
             Ok(true)
         }
         Err(TryLockError::WouldBlock) => Ok(false),
