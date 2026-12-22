@@ -216,24 +216,20 @@ case "$command" in
         exit 1
     fi
     if [ -f "$S/queue_merge" ]; then rm "$S/queue_merge"; echo queued > "$d/queued"; exit 0; fi
-    work=$(mktemp -d)
-    git clone -q "$O" "$work/clone"
-    cd "$work/clone"
-    git config user.name gh
-    git config user.email gh@test
-    git config commit.gpgsign false
-    branch=$(branch_of "$n")
+    main=$(git --git-dir="$O" rev-parse refs/heads/main)
+    branch=$(git --git-dir="$O" rev-parse "refs/heads/$(branch_of "$n")")
+    tree=$(git --git-dir="$O" merge-tree --write-tree "$main" "$branch")
+    parents=(-p "$main")
     if [ "$how" = --squash ]; then
-        git merge -q --squash "origin/$branch" >/dev/null
-        git commit -q -m "squashed pull request $n"
+        if [ "$tree" = "$(git --git-dir="$O" rev-parse "$main^{tree}")" ]; then echo "nothing to commit" >&2; exit 1; fi
+        message="squashed pull request $n"
     else
-        git merge -q --no-ff -m "merge pull request $n" "origin/$branch"
+        parents+=(-p "$branch")
+        message="merge pull request $n"
     fi
-    git push -q origin HEAD:main
-    git rev-parse HEAD > "$d/merge_commit"
+    git --git-dir="$O" -c user.name=gh -c user.email=gh@test commit-tree "$tree" "${parents[@]}" -m "$message" > "$d/merge_commit"
+    git --git-dir="$O" update-ref refs/heads/main "$(cat "$d/merge_commit")" "$main"
     echo MERGED > "$d/state"
-    cd /
-    rm -rf "$work"
     ;;
 "pr close")
     if [ -f "$S/refuse_close" ]; then cat "$S/refuse_close" >&2; exit 1; fi

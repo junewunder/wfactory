@@ -181,6 +181,54 @@ fn a_failing_function_leaves_its_error_in_the_list_and_the_lane_goes_on_to_its_u
     assert_eq!(checkout.listed("fails")["last"]["run"], 2);
 }
 
+#[test]
+fn a_free_lane_asks_every_due_function_and_resumes_a_finished_wait_before_it_takes_a_new_unit() {
+    let checkout = Checkout::new();
+    let once = || {
+        let lane = checkout.run(&["lane", "--name", "a", "--once"]);
+        let (stdout, stderr) = text(&lane);
+        assert!(lane.status.success(), "{stdout}{stderr}");
+        stdout
+    };
+    let added = checkout.run(&["tracker", "add", "foo@2.0", "--kind", "waits"]);
+    assert!(added.status.success(), "{added:?}");
+    let first = once();
+    assert_eq!(
+        checkout.json(&["tracker", "show", "1"])["unit"]["state"],
+        "waiting",
+        "{first}"
+    );
+    let added = checkout.run(&["tracker", "add", "a new unit"]);
+    assert!(added.status.success(), "{added:?}");
+    let db = rusqlite::Connection::open(checkout.state_dir.join("state.db")).unwrap();
+    let hour_ms = 3_600_000;
+    assert_eq!(
+        db.execute(
+            "UPDATE schedule SET started_at = started_at - ?1, ended_at = ended_at - ?1",
+            [hour_ms],
+        )
+        .unwrap(),
+        3
+    );
+    let second = once();
+    let lines: Vec<&str> = second.lines().collect();
+    let [failed, probed, traced, worked] = lines.as_slice() else {
+        panic!("each due function runs once, then one unit is worked: {second}");
+    };
+    assert_eq!(
+        *failed,
+        format!(
+            "scheduled function fails failed (run 2): {}",
+            hook_missing()
+        )
+    );
+    assert_eq!(*probed, "scheduled function probes ran (run 2)");
+    assert_eq!(*traced, "scheduled function traced ran (run 2)");
+    assert!(worked.starts_with("unit 1 at attempt 1"), "{second}");
+    let state = |unit: &str| checkout.json(&["tracker", "show", unit])["unit"]["state"].clone();
+    assert_eq!((state("1"), state("2")), ("done".into(), "queued".into()));
+}
+
 fn hook_missing() -> &'static str {
     "the planner's data is missing"
 }

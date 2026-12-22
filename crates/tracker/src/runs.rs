@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use store::Store;
 
-use crate::{Error, LabelFilter, UnitId};
+use crate::{Error, LabelFilter, Retrying, UnitId};
 
 pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
 pub const LANE_HOLDER_PREFIX: &str = "lane-";
@@ -24,6 +24,8 @@ impl std::fmt::Display for RunId {
 pub struct LeftDown {
     pub why: String,
     pub at: Timestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -46,6 +48,8 @@ pub struct Run {
     pub grace: SignedDuration,
     pub ended_at: Option<Timestamp>,
     pub left_down: BTreeMap<u32, LeftDown>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub retrying: BTreeMap<u32, Retrying>,
     pub build: Option<RunBuild>,
 }
 
@@ -214,7 +218,7 @@ pub struct Opened {
 }
 
 pub struct Runs<'store> {
-    store: &'store mut Store,
+    pub(crate) store: &'store mut Store,
 }
 
 impl<'store> Runs<'store> {
@@ -263,7 +267,7 @@ impl<'store> Runs<'store> {
         {
             return Err(Error::BadLabelName(label.clone()));
         }
-        let change = self.store.change()?;
+        let mut change = self.store.change()?;
         let found = open_run(change.sql())?;
         let undid_down = found.as_ref().is_some_and(|run| run.past_until(now));
         let settings = up.settings(found.as_ref(), now)?;
@@ -294,10 +298,7 @@ impl<'store> Runs<'store> {
                         kinds
                     ],
                 )?;
-                change.sql().execute(
-                    "DELETE FROM lane_left_down WHERE run = ?1",
-                    params![run.id.0],
-                )?;
+                crate::seats::up_brings_back(&mut change, run.id, now)?;
                 (run.id, false)
             }
         };
@@ -349,25 +350,6 @@ impl<'store> Runs<'store> {
             "run.down"
         );
         Ok(run)
-    }
-
-    pub fn leave_down(
-        &mut self,
-        run: RunId,
-        lane: u32,
-        why: &str,
-        stamp: impl FnOnce() -> Timestamp,
-    ) -> Result<(), Error> {
-        let change = self.store.change()?;
-        let now = stamp();
-        change.sql().execute(
-            "INSERT INTO lane_left_down (run, lane, why, at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (run, lane) DO NOTHING",
-            params![run.0, lane, why, now.as_millisecond()],
-        )?;
-        change.commit()?;
-        tracing::warn!(name: "run.lane_left_down", run = run.0, lane, why, "run.lane_left_down");
-        Ok(())
     }
 
     pub fn close(&mut self, seen: &Run, stamp: impl FnOnce() -> Timestamp) -> Result<bool, Error> {
@@ -658,21 +640,7 @@ fn load(conn: &Connection, id: RunId) -> Result<Option<Run>, Error> {
         return Ok(None);
     };
     let mut run = found?;
-    let downs: Vec<(i64, String, i64)> = conn
-        .prepare("SELECT lane, why, at FROM lane_left_down WHERE run = ?1 ORDER BY lane")?
-        .query_map(params![id.0], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?
-        .collect::<Result<_, _>>()?;
-    for (lane, why, at) in downs {
-        run.left_down.insert(
-            corrupt_count(id, "lane", lane)?,
-            LeftDown {
-                why,
-                at: corrupt_time(id, "at", at)?,
-            },
-        );
-    }
+    crate::seats::read_into(conn, &mut run)?;
     Ok(Some(run))
 }
 
@@ -713,6 +681,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                 .map(|ended| corrupt_time(id, "ended_at", ended))
                 .transpose()?,
             left_down: BTreeMap::new(),
+            retrying: BTreeMap::new(),
             build: match (build, build_at) {
                 (Some(build), Some(since)) => Some(RunBuild {
                     build: os::Build::parse(&build).ok_or_else(|| Error::CorruptRun {
@@ -729,7 +698,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     })())
 }
 
-fn corrupt_count(id: RunId, column: &'static str, value: i64) -> Result<u32, Error> {
+pub(crate) fn corrupt_count(id: RunId, column: &'static str, value: i64) -> Result<u32, Error> {
     u32::try_from(value).map_err(|_| Error::CorruptRun {
         id,
         column,
@@ -737,7 +706,7 @@ fn corrupt_count(id: RunId, column: &'static str, value: i64) -> Result<u32, Err
     })
 }
 
-fn corrupt_time(id: RunId, column: &'static str, ms: i64) -> Result<Timestamp, Error> {
+pub(crate) fn corrupt_time(id: RunId, column: &'static str, ms: i64) -> Result<Timestamp, Error> {
     Timestamp::from_millisecond(ms).map_err(|_| Error::CorruptRun {
         id,
         column,

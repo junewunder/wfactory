@@ -658,7 +658,7 @@ pub struct Watched {
 #[derive(Debug)]
 struct Quiet {
     until: Timestamp,
-    queued: Vec<i64>,
+    queued: Vec<(i64, i64)>,
     kind: String,
     labels: tracker::LabelFilter,
 }
@@ -888,7 +888,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                     queued,
                     "lane.only_other_labels"
                 );
-                setup.clock.sleep(idle);
+                poll_after(setup, idle);
             }
             (Err(wait @ Wait::Waiting { moving: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(

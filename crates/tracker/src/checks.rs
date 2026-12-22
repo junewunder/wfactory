@@ -41,6 +41,15 @@ pub struct CommitTree<'c> {
     pub tree: &'c str,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerdictRun {
+    pub effect: i64,
+    pub verdict: CheckVerdict,
+    pub unit: UnitId,
+    pub job: Option<i64>,
+    pub at: Timestamp,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct RanAs {
     command: Option<String>,
@@ -64,9 +73,9 @@ impl Tracker<'_> {
         at: CommitTree<'_>,
         judged: Option<UnitId>,
     ) -> Result<Option<CheckVerdict>, Error> {
-        self.verdict_run_at(check, command, at, judged)?
-            .map(verdict_of_row)
-            .transpose()
+        Ok(self
+            .verdict_run(check, command, (Some(at.commit), at.tree), judged)?
+            .map(|run| run.verdict))
     }
 
     pub fn verdict_step_at(
@@ -77,24 +86,36 @@ impl Tracker<'_> {
         judged: Option<UnitId>,
     ) -> Result<Option<i64>, Error> {
         Ok(self
-            .verdict_run_at(check, command, at, judged)?
-            .map(|(effect, _)| effect))
+            .verdict_run(check, command, (Some(at.commit), at.tree), judged)?
+            .map(|run| run.effect))
     }
 
-    fn verdict_run_at(
+    pub fn verdict_on_tree(
         &self,
         check: &str,
         command: &[String],
-        at: CommitTree<'_>,
+        tree: &str,
+    ) -> Result<Option<VerdictRun>, Error> {
+        self.verdict_run(check, command, (None, tree), None)
+    }
+
+    fn verdict_run(
+        &self,
+        check: &str,
+        command: &[String],
+        (commit, tree): (Option<&str>, &str),
         judged: Option<UnitId>,
-    ) -> Result<Option<(i64, String)>, Error> {
+    ) -> Result<Option<VerdictRun>, Error> {
         let command = serde_json::Value::from(command.to_vec()).to_string();
-        Ok(self
+        let found: Option<(i64, String, i64, Option<i64>, i64)> = self
             .store
             .sql()?
             .query_row(
                 &format!(
-                    "SELECT check_run.effect, check_run.verdict FROM check_run JOIN effect ON effect.id = check_run.effect
+                    "SELECT check_run.effect, check_run.verdict, check_run.unit,
+                       COALESCE(json_extract(effect.result, '$.job'), check_run.reused_session_run),
+                       check_run.ended_at
+                     FROM check_run JOIN effect ON effect.id = check_run.effect
                      WHERE check_run.check_name = ?1
                        AND (check_run.commit_id = ?3
                          OR (check_run.tree_id = ?4 AND NOT {IS_KEYED} AND check_run.unit IS NOT ?5))
@@ -105,13 +126,38 @@ impl Tracker<'_> {
                 rusqlite::params![
                     check,
                     command,
-                    at.commit,
-                    at.tree,
+                    commit,
+                    tree,
                     judged.map(|unit| unit.0)
                 ],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
-            .optional()?)
+            .optional()?;
+        found
+            .map(|(effect, verdict, unit, job, ended_at)| {
+                Ok(VerdictRun {
+                    effect,
+                    verdict: verdict_of_row((effect, verdict))?,
+                    unit: UnitId(unit),
+                    job,
+                    at: Timestamp::from_millisecond(ended_at).map_err(|_| {
+                        Error::CorruptCheckRun {
+                            effect,
+                            column: "ended_at",
+                            value: ended_at.to_string(),
+                        }
+                    })?,
+                })
+            })
+            .transpose()
     }
 
     pub fn verdict_under(&self, key: &str) -> Result<Option<CheckVerdict>, Error> {

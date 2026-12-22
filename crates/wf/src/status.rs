@@ -40,6 +40,7 @@ pub struct AskedLine {
 
 #[derive(Debug, Serialize)]
 pub struct StuckLine {
+    pub incident: Option<i64>,
     pub cause: tracker::Cause,
     pub unit: UnitId,
     pub title: String,
@@ -103,6 +104,8 @@ pub struct LaneLine {
     pub step: Option<String>,
     pub since: Option<Timestamp>,
     pub left_down: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle: Option<String>,
 }
@@ -364,8 +367,14 @@ impl Status {
             .chain(&self.scope_landers)
     }
 
-    pub fn with_queue(&mut self, queue: Queue) {
-        let idle = queue.idle_because();
+    pub fn with_queue(&mut self, mut queue: Queue) {
+        let labels = self
+            .run
+            .as_ref()
+            .map(|run| tracker::LabelFilter::only(&run.only))
+            .unwrap_or_default();
+        let idle = queue.idle_because(&labels);
+        queue.order_only(&labels);
         for lane in &mut self.lanes {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
         }
@@ -387,10 +396,55 @@ fn units(count: u32) -> String {
     }
 }
 
-fn above_lines(text: &mut String, above: &[Above]) {
-    for line in Above::lines(above, 2) {
+fn above_lines(text: &mut String, above: &[Above], depth: usize) {
+    for line in Above::lines(above, depth) {
         text.push_str(&line);
         text.push('\n');
+    }
+}
+
+impl StuckLine {
+    fn human(&self, text: &mut String, depth: usize) {
+        text.push_str(&format!(
+            "{}unit {} {:?} is stuck since {}: {}",
+            "  ".repeat(depth),
+            self.unit,
+            self.title,
+            clock_time(self.since),
+            self.why
+        ));
+        if self.waiting > 0 {
+            text.push_str(&format!("; {} on it", units(self.waiting)));
+        }
+        text.push('\n');
+        above_lines(text, &self.above, depth + 1);
+    }
+}
+
+fn stuck_lines(text: &mut String, stuck: &[StuckLine]) {
+    let mut incidents: BTreeMap<i64, Vec<&StuckLine>> = BTreeMap::new();
+    for line in stuck {
+        match line.incident {
+            Some(incident) => incidents.entry(incident).or_default().push(line),
+            None => line.human(text, 1),
+        }
+    }
+    for (incident, lines) in incidents {
+        let Some(first) = lines.iter().min_by_key(|line| line.since) else {
+            continue;
+        };
+        text.push_str(&format!(
+            "  incident {incident}, {}: {} stuck since {}\n",
+            first.cause,
+            match lines.len() {
+                1 => String::from("1 unit"),
+                many => format!("{many} units"),
+            },
+            clock_time(first.since)
+        ));
+        for line in lines {
+            line.human(text, 2);
+        }
     }
 }
 
@@ -434,22 +488,9 @@ impl Render for Status {
                 clock_time(asked.asked_at),
                 units(asked.waiting)
             ));
-            above_lines(&mut text, &asked.above);
+            above_lines(&mut text, &asked.above, 2);
         }
-        for stuck in &owner.stuck {
-            text.push_str(&format!(
-                "  unit {} {:?} is stuck since {}: {}",
-                stuck.unit,
-                stuck.title,
-                clock_time(stuck.since),
-                stuck.why
-            ));
-            if stuck.waiting > 0 {
-                text.push_str(&format!("; {} on it", units(stuck.waiting)));
-            }
-            text.push('\n');
-            above_lines(&mut text, &stuck.above);
-        }
+        stuck_lines(&mut text, &owner.stuck);
         let indent = if owner.low_disk { "  " } else { "" };
         text.push_str(&format!("{indent}{}\n", self.disk));
         if !self.faults.is_empty() {
@@ -514,6 +555,9 @@ impl Render for Status {
             }
             if let Some(why) = &line.left_down {
                 text.push_str(&format!(", left down: {why}"));
+            }
+            if let Some(at) = line.next_try {
+                text.push_str(&format!(", next try at {}", clock_time(at)));
             }
             if let Some(why) = &line.idle {
                 text.push_str(&format!(", idle: {why}"));
@@ -702,6 +746,7 @@ fn needs_the_owner(
         .map(|stuck| {
             let blocker = Blocker::Unit(stuck.unit);
             StuckLine {
+                incident: stuck.incident,
                 unit: stuck.unit,
                 title: stuck.title,
                 why: stuck.why,
@@ -1181,6 +1226,7 @@ fn running(
             left_down: seat
                 .and_then(|seat| run.left_down.get(&seat))
                 .map(|down| down.why.clone()),
+            next_try: seat.and_then(|seat| run.next_try(seat, now)),
             idle: None,
         })
     };
@@ -1248,7 +1294,16 @@ impl Render for NewsShown {
                 if let (Some(unit), Some(title)) = (item.unit, &item.title) {
                     text.push_str(&format!(" unit {unit} {title:?}"));
                 }
+                if let Some(incident) = item.incident {
+                    text.push_str(&format!(" incident {incident}"));
+                }
                 text.push_str(&format!(": {}\n", item.says));
+                for stuck in item.units.iter().flatten() {
+                    text.push_str(&format!(
+                        "    unit {} {:?}: {}\n",
+                        stuck.unit, stuck.title, stuck.why
+                    ));
+                }
             }
         }
         if self.items.is_empty() {

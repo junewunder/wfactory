@@ -305,6 +305,41 @@ fn a_verdict_of_another_command_on_the_same_tree_is_not_taken() {
 }
 
 #[test]
+fn the_verdict_on_a_tree_is_the_latest_of_any_unit_and_never_matches_by_commit() {
+    let mut runs = Runs::new();
+    let on = |runs: &mut Runs, tree: &str| {
+        Tracker::new(&mut runs.store)
+            .verdict_on_tree("tests", &command("one"), tree)
+            .unwrap()
+            .map(|run| (run.verdict, run.unit, run.at.as_millisecond()))
+    };
+    runs.ran_on(&SUITE);
+    assert_eq!(
+        on(&mut runs, "files"),
+        Some((CheckVerdict::Pass, UnitId(1), 10))
+    );
+    assert_eq!(on(&mut runs, "head"), None);
+    runs.ran_on(&Ran {
+        verdict: "fail",
+        ended_at: 20,
+        ..SUITE
+    });
+    assert_eq!(
+        on(&mut runs, "files"),
+        Some((CheckVerdict::Fail, UnitId(1), 20))
+    );
+    runs.ran_on(&Ran {
+        key: Some("k1"),
+        ended_at: 30,
+        ..SUITE
+    });
+    assert_eq!(
+        on(&mut runs, "files"),
+        Some((CheckVerdict::Fail, UnitId(1), 20))
+    );
+}
+
+#[test]
 fn a_keyed_run_does_not_count_by_its_tree() {
     let mut runs = Runs::new();
     runs.ran_on(&Ran {
