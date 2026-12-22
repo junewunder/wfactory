@@ -4,10 +4,10 @@ use std::io::{BufReader, Seek};
 
 use anyhow::{Context, ensure};
 use lane::NamePattern;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wf::Judged;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NamedResults {
     names: BTreeSet<String>,
@@ -16,6 +16,32 @@ pub(crate) struct NamedResults {
 }
 
 impl NamedResults {
+    pub(crate) fn none_named_yet(passed: NamePattern, failed: NamePattern) -> NamedResults {
+        NamedResults {
+            names: BTreeSet::new(),
+            passed,
+            failed,
+        }
+    }
+
+    pub(crate) fn name_all_passed_in(&mut self, output: &mut File) -> anyhow::Result<()> {
+        self.names = reported(&self.passed, output)?;
+        Ok(())
+    }
+
+    pub(crate) fn passed(&self) -> &NamePattern {
+        &self.passed
+    }
+
+    pub(crate) fn names(&self) -> &BTreeSet<String> {
+        &self.names
+    }
+
+    pub(crate) fn not_passed_in(&self, output: &mut File) -> anyhow::Result<Vec<String>> {
+        let passed = reported(&self.passed, output)?;
+        Ok(self.names.difference(&passed).cloned().collect())
+    }
+
     pub(crate) fn refuse_no_names(&self) -> anyhow::Result<()> {
         ensure!(
             !self.names.is_empty(),

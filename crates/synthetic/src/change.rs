@@ -33,6 +33,7 @@ pub enum Kind {
     SameFile { with: ChangeId, meeting: Meeting },
     Chained { after: Option<ChangeId> },
     Breaks { with: ChangeId },
+    Crowd { with: Vec<ChangeId> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

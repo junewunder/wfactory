@@ -2,6 +2,8 @@
 
 use experiments::{New, Records};
 
+const FINGERPRINT: &str =
+    "design_fingerprint = \"42f8cb968e905d80ce258b14867f147f0f8980fc4059b75b5f5995c3cf0aeff9\"\n";
 const CONCLUSION: &str = "outcome = \"refuted\"\nlearned = [\"it did not help\"]\nuncertain = \"why\"\nnext = \"stop\"\n";
 
 struct Tree {
@@ -75,7 +77,12 @@ fn a_checkout_without_experiments_and_one_that_keeps_every_rule_have_no_problem(
         ),
         (
             "E-003",
-            with_status("E-003", "Three", "running", &child_of("E-001")),
+            with_status(
+                "E-003",
+                "Three",
+                "running",
+                &format!("{FINGERPRINT}{}", child_of("E-001")),
+            ),
         ),
     ]);
     assert_eq!(kept.problems(), [""; 0]);
@@ -200,8 +207,9 @@ fn a_closed_record_needs_each_part_of_its_conclusion_and_no_other_record_has_one
             ],
         );
         for status in ["open", "running"] {
+            let concluded = format!("{FINGERPRINT}{line}");
             refused(
-                &[("E-001", with_status("E-001", "One", status, line))],
+                &[("E-001", with_status("E-001", "One", status, &concluded))],
                 "E-001",
                 &[
                     &format!("is {status} and already has its {key}:"),
@@ -264,4 +272,18 @@ fn a_new_experiment_under_a_used_name_is_refused_and_writes_nothing() {
         "{refused}"
     );
     assert_eq!(tree.records().all().unwrap().len(), 1);
+}
+
+#[test]
+fn a_running_record_without_a_fingerprint_is_refused_and_a_closed_one_that_never_ran_is_not() {
+    refused(
+        &[("E-001", with_status("E-001", "One", "running", ""))],
+        "E-001",
+        &[
+            "One (E-001) is running without a design_fingerprint",
+            "experiment start E-001",
+        ],
+    );
+    let never_ran = Tree::of(&[("E-001", with_status("E-001", "One", "closed", CONCLUSION))]);
+    assert_eq!(never_ran.problems(), [""; 0]);
 }

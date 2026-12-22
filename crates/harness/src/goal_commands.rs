@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
@@ -29,7 +30,7 @@ enum GoalCommand {
         goals: Vec<NonZeroU64>,
     },
     #[command(
-        about = "Record what the owner says was misunderstood about a goal, open until the goal is next seen"
+        about = "Record what the owner says was misunderstood about a goal. Until the goal is next seen, each new attempt at an issue of it reads the correction first"
     )]
     Correct(Correct),
 }
@@ -48,6 +49,12 @@ struct Correct {
         help = "The number of an issue to name with the correction"
     )]
     issue: Option<NonZeroU64>,
+    #[arg(
+        long,
+        value_name = "GOAL",
+        help = "Another goal the correction is about too, by its issue number. Give it again for each further goal. The correction closes on each goal when that goal is seen"
+    )]
+    also: Vec<NonZeroU64>,
 }
 
 pub fn register(factory: Factory) -> Factory {
@@ -105,13 +112,25 @@ impl Correct {
             wanted: self.wanted,
             issue: self.issue.map(NonZeroU64::get),
         };
-        let correction = goals::correct(hand.state_dir(), &kept(hand)?, goal, remark, hand.now())?;
+        let also: BTreeSet<u64> = self.also.into_iter().map(NonZeroU64::get).collect();
+        let correction = goals::correct(
+            hand.state_dir(),
+            &kept(hand)?,
+            goal,
+            &also,
+            remark,
+            hand.now(),
+        )?;
+        let mut lines = vec![
+            format!("Goal #{goal} is corrected: {}", correction.words()),
+            format!("The correction is open until goals seen {goal}"),
+        ];
+        lines.extend(also.iter().map(|other| {
+            format!("It is extended to goal #{other}, and open there until goals seen {other}")
+        }));
         hand.show(
-            &format!(
-                "Goal #{goal} is corrected: {}\nThe correction is open until goals seen {goal}",
-                correction.words()
-            ),
-            &json!({"goal": goal, "correction": correction}),
+            &lines.join("\n"),
+            &json!({"goal": goal, "also": also, "correction": correction}),
         )
     }
 }

@@ -708,6 +708,12 @@ pub fn work_tree(state_dir: &std::path::Path, unit: UnitId, attempt: u32) -> Pat
         .join(format!("unit-{unit}-a{attempt}"))
 }
 
+pub fn state_dir_of(tree: &std::path::Path) -> Option<&std::path::Path> {
+    let (unit, attempt) = work_tree_of(tree.file_name()?.to_str()?)?;
+    let state_dir = tree.parent()?.parent()?;
+    (work_tree(state_dir, unit, attempt) == tree).then_some(state_dir)
+}
+
 fn fenced(
     fence: Fence,
     conn: &rusqlite::Connection,

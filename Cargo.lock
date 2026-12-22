@@ -131,6 +131,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "globset",
  "jiff",
  "jobs",
  "lane",
@@ -1533,6 +1534,7 @@ dependencies = [
  "sha2",
  "store",
  "tempfile",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "tracker",

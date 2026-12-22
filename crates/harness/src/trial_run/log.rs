@@ -12,7 +12,7 @@ pub struct Told {
     pub arm: Arm,
     pub worker: Worker,
     pub sessions: Vec<String>,
-    pub outcome: String,
+    pub outcome: Option<String>,
     pub cause: Option<String>,
     pub last_said: Option<String>,
     pub usage: Usage,
@@ -20,49 +20,12 @@ pub struct Told {
 }
 
 impl Told {
-    pub fn by(state_dir: &Path) -> Result<Told> {
-        let reader = logdb::Reader::open(&wf::log_path(state_dir), None)?;
-        let events = |name: &str| -> Result<Vec<Value>> {
-            let rows = reader.events(&logdb::Filter {
-                name: Some(name.to_owned()),
-                limit: u32::MAX,
-                ..Default::default()
-            })?;
-            Ok(rows.into_iter().map(|row| row.fields).collect())
-        };
-        let given = events("arm.given")?
-            .into_iter()
-            .next()
-            .context("no session was given an arm")?;
-        let selected = events("worker.selected")?;
-        let mut sessions: Vec<String> = Vec::new();
-        for id in selected.iter().filter_map(|event| text(event, "session")) {
-            if !sessions.contains(&id) {
-                sessions.push(id);
-            }
-        }
+    pub fn by(state_dir: &Path, asked: &Arm) -> Result<Told> {
         let costs = cost::units(state_dir, None)?;
         let mut figures = costs.landed.totals;
         figures += costs.in_flight.totals;
         figures += costs.ended_without_landing.totals;
         Ok(Told {
-            arm: Arm {
-                name: text(&given, "arm").context("arm.given names no arm")?,
-                fingerprint: text(&given, "fingerprint").context("arm.given has no fingerprint")?,
-            },
-            worker: worker(selected.first(), &given),
-            sessions,
-            outcome: events("run.ended")?
-                .last()
-                .and_then(|event| text(event, "outcome"))
-                .context("no run of its unit ended")?,
-            cause: events("transition")?
-                .iter()
-                .rfind(|event| event["machine"] == UNIT)
-                .and_then(named_cause),
-            last_said: events("session.ended")?
-                .last()
-                .and_then(|event| text(event, "said")),
             usage: Usage {
                 input_tokens: figures.total.input_tokens,
                 cached_input_tokens: figures.total.cached_input_tokens,
@@ -75,6 +38,74 @@ impl Told {
             .into_iter()
             .map(|(name, count)| (name.to_owned(), json!(count)))
             .collect(),
+            ..Told::by_the_log_alone(state_dir, asked)?
+        })
+    }
+
+    pub fn by_what_is_left(state_dir: &Path, asked: &Arm) -> Told {
+        Told::by_the_log_alone(state_dir, asked).unwrap_or_else(|error| {
+            tracing::warn!(
+                name: "trial.log_unread",
+                why = %format!("{error:#}"),
+                "trial.log_unread"
+            );
+            Told::nothing(asked)
+        })
+    }
+
+    fn nothing(asked: &Arm) -> Told {
+        Told {
+            arm: asked.clone(),
+            worker: worker(None, &Value::Null),
+            sessions: Vec::new(),
+            outcome: None,
+            cause: None,
+            last_said: None,
+            usage: Usage::UNREPORTED,
+            facts: serde_json::Map::new(),
+        }
+    }
+
+    fn by_the_log_alone(state_dir: &Path, asked: &Arm) -> Result<Told> {
+        let reader = logdb::Reader::open(&wf::log_path(state_dir), None)?;
+        let events = |name: &str| -> Result<Vec<Value>> {
+            let rows = reader.events(&logdb::Filter {
+                name: Some(name.to_owned()),
+                limit: u32::MAX,
+                ..Default::default()
+            })?;
+            Ok(rows.into_iter().map(|row| row.fields).collect())
+        };
+        let given = events("arm.given")?.into_iter().next();
+        let arm = match &given {
+            None => asked.clone(),
+            Some(given) => Arm {
+                name: text(given, "arm").context("arm.given names no arm")?,
+                fingerprint: text(given, "fingerprint").context("arm.given has no fingerprint")?,
+            },
+        };
+        let selected = events("worker.selected")?;
+        let mut sessions: Vec<String> = Vec::new();
+        for id in selected.iter().filter_map(|event| text(event, "session")) {
+            if !sessions.contains(&id) {
+                sessions.push(id);
+            }
+        }
+        Ok(Told {
+            arm,
+            worker: worker(selected.first(), given.as_ref().unwrap_or(&Value::Null)),
+            sessions,
+            outcome: events("run.ended")?
+                .last()
+                .and_then(|event| text(event, "outcome")),
+            cause: events("transition")?
+                .iter()
+                .rfind(|event| event["machine"] == UNIT)
+                .and_then(named_cause),
+            last_said: events("session.ended")?
+                .last()
+                .and_then(|event| text(event, "said")),
+            ..Told::nothing(asked)
         })
     }
 }

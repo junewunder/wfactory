@@ -23,6 +23,8 @@ uncertain = "whether two help"
 next = "try two"
 "##;
 
+const FINGERPRINT: &str = "b0da94dc5ca6a847a79cdf807a3fecd9f01e9daa0a9eda1d574b0a264615609b";
+
 const EVERY_KEY: &str = r##"id = "E-001"
 name = "Made-up reminder"
 former_names = ["Made-up nudge"]
@@ -39,6 +41,7 @@ outcome = "refuted"
 learned = ["it did not help", "it was read"]
 uncertain = "whether two help"
 next = "try two"
+design_fingerprint = "b0da94dc5ca6a847a79cdf807a3fecd9f01e9daa0a9eda1d574b0a264615609b"
 
 [parent]
 id = "E-002"
@@ -549,4 +552,155 @@ fn the_best_match_is_a_whole_name_then_the_most_words_then_name_former_name_and_
         ["E-004", "E-003", "E-002", "E-001", "E-005"]
     );
     assert_eq!(checkout.finds_ids("sign beta")[..2], ["E-005", "E-002"]);
+}
+
+const DESIGN_EDITS: [(&str, &str); 14] = [
+    ("Does a made-up reminder help?", "Does a made-up sign help?"),
+    ("no reminder", "an old reminder"),
+    ("one reminding sentence", "two reminding sentences"),
+    ("made-up friction", "another friction"),
+    ("\"second\"", "\"third\""),
+    ("    \"second\",\n", ""),
+    ("session_budget = 12", "session_budget = 13"),
+    ("session_budget = 12\n", ""),
+    ("after two failures", "after three failures"),
+    ("\"plain\"", "\"bare\""),
+    ("\"reminded\"", "\"nudged\""),
+    ("repeats = 3", "repeats = 4"),
+    ("compare_whole_arms = true", "compare_whole_arms = false"),
+    ("flipped_to_fail = 1", "flipped_to_fail = 2"),
+];
+
+fn edited(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1, "{from}: {text}");
+    text.replace(from, to)
+}
+
+impl Checkout {
+    fn started(&self) -> String {
+        self.holds("E-002.toml", PARENT);
+        let open = EVERY_KEY
+            .replace("\"closed\"", "\"open\"")
+            .replace(CONCLUSION, "")
+            .replace(FINGERPRINT, "stale");
+        let path = self.holds("E-001.toml", &open);
+        self.records
+            .start("E-001".parse().unwrap(), Design::default())
+            .unwrap();
+        std::fs::read_to_string(path).unwrap()
+    }
+}
+
+#[test]
+fn a_hand_edit_to_any_part_of_a_started_design_is_refused_with_both_ways_out() {
+    let checkout = Checkout::new();
+    let running = checkout.started();
+    checkout
+        .records
+        .close("E-001".parse().unwrap(), &closing())
+        .unwrap();
+    let path = checkout.records.path("E-001".parse().unwrap());
+    let closed = std::fs::read_to_string(path).unwrap();
+    for (status, text) in [("running", &running), ("closed", &closed)] {
+        for (from, to) in DESIGN_EDITS {
+            checkout.holds("E-001.toml", &edited(text, from, to));
+            let refused = checkout.refusal();
+            assert_eq!(refused.lines().count(), 1, "{refused}");
+            for part in [
+                &format!("Made-up reminder (E-001) is {status}, but its design"),
+                "Reopen it:",
+                "experiment start E-001",
+                "start a new experiment that replaces it",
+                "relation = \"replaces\"",
+            ] {
+                assert!(refused.contains(part), "{from}: {part}: {refused}");
+            }
+            assert_eq!(
+                refused.contains("close it with experiment close"),
+                status == "running",
+                "{refused}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_started_record_may_be_renamed_and_laid_out_otherwise_by_hand() {
+    let checkout = Checkout::new();
+    let running = checkout.started();
+    for (from, to) in [
+        ("name = \"Made-up reminder\"", "name = \"Another name\""),
+        ("\"Made-up nudge\"", "\"Made-up nudge\", \"Older\""),
+        ("made/up#12", "made/up#13"),
+        ("\"contradicts\"", "\"extends\""),
+        ("\"no reminder\"", "'no reminder'"),
+        ("\"plain\"", "\"\"\"plain\"\"\""),
+        ("change = ", "\n# made up\n\nchange   =   "),
+    ] {
+        checkout.holds("E-001.toml", &edited(&running, from, to));
+        checkout.records.all().unwrap();
+    }
+    let (keys, tables) = running.split_once("\n[parent]").unwrap();
+    let (parent, arms) = tables.split_once("\n[arms]").unwrap();
+    let mut keys: Vec<String> = keys
+        .parse::<toml::Table>()
+        .unwrap()
+        .into_iter()
+        .map(|(key, value)| format!("{key} = {value}\n"))
+        .collect();
+    keys.reverse();
+    let mut arms: Vec<&str> = arms.trim().lines().collect();
+    arms.reverse();
+    let reordered = format!(
+        "{}[arms]\n{}\n[parent]{parent}",
+        keys.concat(),
+        arms.join("\n")
+    );
+    checkout.holds("E-001.toml", &reordered);
+    let read = checkout.records.all().unwrap().remove(0);
+    checkout.holds("E-001.toml", &running);
+    assert_eq!(checkout.records.all().unwrap()[0], read);
+}
+
+#[test]
+fn an_open_record_is_free_to_edit_and_each_start_fingerprints_it_afresh() {
+    let checkout = Checkout::new();
+    let id = "E-001".parse().unwrap();
+    let running = checkout.started();
+    let line = |text: &str| {
+        text.lines()
+            .find(|line| line.starts_with("design_fingerprint"))
+            .map(ToOwned::to_owned)
+    };
+    assert_eq!(
+        line(&running).unwrap(),
+        format!("design_fingerprint = \"{FINGERPRINT}\"")
+    );
+    let reopened = edited(&running, "\"running\"", "\"open\"");
+    let path = checkout.holds(
+        "E-001.toml",
+        &edited(&reopened, "session_budget = 12", "session_budget = 13"),
+    );
+    checkout.records.all().unwrap();
+    checkout.records.start(id, Design::default()).unwrap();
+    let again = std::fs::read_to_string(&path).unwrap();
+    assert_ne!(line(&again), line(&running));
+
+    checkout.records.close(id, &closing()).unwrap();
+    let mut closed = checkout.records.read(id).unwrap();
+    closed.outcome = None;
+    closed.learned.clear();
+    closed.uncertain = None;
+    closed.next = None;
+    closed.session_budget = 14.try_into().ok();
+    checkout.records.transition(closed, Event::Reopen).unwrap();
+    assert_eq!(line(&std::fs::read_to_string(&path).unwrap()), None);
+
+    let stale = edited(&again, "\"running\"", "\"open\"");
+    checkout.holds(
+        "E-001.toml",
+        &edited(&stale, "session_budget = 13", "session_budget = 14"),
+    );
+    checkout.records.close(id, &closing()).unwrap();
+    assert_eq!(line(&std::fs::read_to_string(&path).unwrap()), None);
 }
