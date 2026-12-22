@@ -178,6 +178,8 @@ pub struct PullRequest {
 }
 
 pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
+pub const PULL_REQUEST_SYNC_STEP: &str = "pull_request_sync";
+pub const PULL_REQUEST_PUSH_STEP: &str = "pull_request_push";
 pub const PULL_REQUEST_MERGE_STEP: &str = "pull_request_merge";
 pub const MERGED_ALREADY_STEP: &str = "pull_request_merged_already";
 
@@ -835,7 +837,7 @@ impl Cx<'_> {
                 fixes += 1;
             }
             let synced: Synced = self.step(
-                "pull_request_sync",
+                PULL_REQUEST_SYNC_STEP,
                 &SyncInput {
                     number: opened.number,
                     head: &head,
@@ -1114,7 +1116,7 @@ impl Cx<'_> {
             number: opened.number,
             head: commit,
         };
-        let pushed: Pushed = self.step("pull_request_push", &input, |cx, in_flight| {
+        let pushed: Pushed = self.step(PULL_REQUEST_PUSH_STEP, &input, |cx, in_flight| {
             Ok(cx.push_branch(workspace, in_flight.resuming, true)?)
         })?;
         match pushed {

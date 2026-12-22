@@ -99,6 +99,7 @@
     "lanes": 1,
     "only": [],
     "kinds": [],
+    "stack_lander": false,
     "until": null,
     "grace": 1200000,
     "ended_at": null,
@@ -106,7 +107,7 @@
     "build": {
       "build": "a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e",
       "since": "2027-01-15T08:00:00Z",
-      "schema": 38
+      "schema": 39
     }
   },
   "lingering": {
@@ -136,6 +137,8 @@
     "left_down": null
   },
   "scope_landers": [],
+  "stack_lander": null,
+  "no_stack_lander": false,
   "may_sleep": [],
   "branch": "main",
   "turns": [

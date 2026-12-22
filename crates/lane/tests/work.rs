@@ -278,6 +278,48 @@ fn tidy_waits_for_whoever_holds_the_trees_lock_before_it_touches_a_tree() {
 }
 
 #[test]
+fn no_lane_can_remove_the_last_work_tree_between_tidys_prune_and_its_list() {
+    let harness = Harness::new();
+    add(&harness, "a", "unit");
+    add(&harness, "b", "unit");
+    let mut store = harness.store();
+    let lapsed = harness.claim_next("lane");
+    let live = harness.claim_next("other");
+    let [stale, last] = [&lapsed, &live].map(|claim| {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, claim).workspace().unwrap().path
+    });
+    Tracker::new(&mut store)
+        .release(lapsed.unit.id, lapsed.attempt, "", harness.clock.now())
+        .unwrap();
+    let lock = harness.state_dir.join(lane::TREES_LOCK);
+    let root = harness.root.clone();
+    let removed = last.clone();
+    let asked = std::sync::Arc::new(AtomicBool::new(false));
+    let asks = asked.clone();
+    let tidied = support::after_each_command(
+        move |command| {
+            if !command.starts_with("for-each-ref") {
+                return;
+            }
+            asks.store(true, Ordering::SeqCst);
+            let other_lane = std::fs::File::open(&lock).unwrap();
+            if other_lane.try_lock().is_ok() {
+                let last = removed.to_str().unwrap();
+                support::git(&root, &["worktree", "remove", "--force", last]);
+            }
+        },
+        || lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap(),
+    );
+    assert_eq!(tidied.removed, [stale]);
+    assert!(asked.load(Ordering::SeqCst));
+    assert!(
+        last.exists(),
+        "hold the trees lock until tidy has listed the work trees: git fails to list them while the last one is being removed"
+    );
+}
+
+#[test]
 fn tidy_leaves_a_job_it_already_asked_to_stop_alone_until_it_is_gone() {
     let harness = Harness::new();
     harness.check_ends(

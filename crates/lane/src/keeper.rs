@@ -8,7 +8,7 @@ use machines::Machine;
 use machines::unit::State;
 use os::Os;
 use store::Store;
-use tracker::{LaneWaits, Run, RunId, Runs, SCOPE_SEATS_FROM, ScopeSeats, Tracker};
+use tracker::{LaneWaits, Run, RunId, Runs, STACK_LANDER_SEAT, ScopeSeats, Tracker};
 
 use crate::scope::{SHARED_SCOPE, Scopes};
 use crate::work::{CheckRunTag, SessionJobTag, StepTag};
@@ -18,12 +18,15 @@ pub const DIES_FAST_WITHIN: SignedDuration = SignedDuration::from_mins(10);
 pub const FAST_DEATHS_TO_LEAVE_DOWN: usize = 2;
 pub use tracker::{KEEPER_ACTOR, LANDER_SEAT};
 pub const NO_LONGER_WANTED: &str = "the run no longer wants it";
+pub const STACK_GATE_TAG: &str = "stack-lander:";
+pub const LEFT_BY_AN_EARLIER_LANDER: &str = "the stack lander that started it is gone";
 pub const STOPPED_AT_STOP_TIME: &str = "the run reached its stop time and its grace period ran out, so the keeper stopped this attempt's work";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Member {
     Lane(u32),
     Lander,
+    StackLander,
     ScopeLander { seat: u32, scope: String },
 }
 
@@ -32,6 +35,7 @@ impl Member {
         match self {
             Member::Lane(lane) => *lane,
             Member::Lander => LANDER_SEAT,
+            Member::StackLander => STACK_LANDER_SEAT,
             Member::ScopeLander { seat, .. } => *seat,
         }
     }
@@ -40,7 +44,10 @@ impl Member {
         if seat == LANDER_SEAT {
             return Ok(Member::Lander);
         }
-        if seat < SCOPE_SEATS_FROM {
+        if seat == STACK_LANDER_SEAT {
+            return Ok(Member::StackLander);
+        }
+        if seat < STACK_LANDER_SEAT {
             return Ok(Member::Lane(seat));
         }
         match ScopeSeats::new(store).scope_of(seat)? {
@@ -64,6 +71,7 @@ impl std::fmt::Display for Member {
         match self {
             Member::Lane(lane) => f.write_str(&tracker::lane_holder(*lane)),
             Member::Lander => f.write_str(&tracker::lander_holder(None)),
+            Member::StackLander => f.write_str(tracker::STACK_LANDER_ACTOR),
             Member::ScopeLander { scope, .. } => f.write_str(&tracker::lander_holder(Some(scope))),
         }
     }
@@ -103,6 +111,10 @@ impl std::fmt::Display for MemberTag {
             self.start
         )
     }
+}
+
+pub fn stack_gate_tag(run: RunId) -> String {
+    format!("{STACK_GATE_TAG}run{run}:")
 }
 
 pub fn unit_scopes_to_land(store: &Store, scopes: Option<&Scopes>) -> Result<Vec<String>, Error> {
@@ -314,11 +326,17 @@ impl<'a> Keeper<'a> {
         {
             return Ok(ended);
         }
+        if let ControlFlow::Break(ended) =
+            self.keep_stack_lander(&run, past_grace, lanes_alive, &mut seen, now)?
+        {
+            return Ok(ended);
+        }
+        let stack_gate_left = self.stop_the_gate_a_stack_lander_left(&run, &seen, now)?;
         let scope_lander_wanted = match self.keep_scope_landers(&run, past_grace, &mut seen, now)? {
             ControlFlow::Continue(wanted) => wanted,
             ControlFlow::Break(ended) => return Ok(ended),
         };
-        let anything_alive = seen.values().any(Seen::alive);
+        let anything_alive = stack_gate_left || seen.values().any(Seen::alive);
         if run.past_until(now) && !anything_alive && !lander_wanted && !scope_lander_wanted {
             if let Err(why) = on_down() {
                 tracing::warn!(name: "keeper.on_down_failed", run = run.id.0, why, "keeper.on_down_failed");
@@ -328,6 +346,50 @@ impl<'a> Keeper<'a> {
             }
         }
         Ok(Kept::Keeping(run.id))
+    }
+
+    fn keep_stack_lander(
+        &mut self,
+        run: &Run,
+        past_grace: bool,
+        lanes_alive: bool,
+        seen: &mut BTreeMap<Member, Seen>,
+        now: Timestamp,
+    ) -> Result<ControlFlow<Kept>, Error> {
+        let has_time = !past_grace && (!run.past_until(now) || lanes_alive);
+        let found = seen.entry(Member::StackLander).or_default().clone();
+        if let Some(job) = found.latest().filter(|_| found.alive() && !has_time) {
+            self.stop_member(run, &Member::StackLander, job, NO_LONGER_WANTED, now)?;
+            return Ok(ControlFlow::Continue(()));
+        }
+        let wanted =
+            run.stack_lander && has_time && !run.left_down.contains_key(&STACK_LANDER_SEAT);
+        self.bring_up(run, Member::StackLander, wanted, seen, now)
+    }
+
+    fn stop_the_gate_a_stack_lander_left(
+        &mut self,
+        run: &Run,
+        seen: &BTreeMap<Member, Seen>,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let gone = seen
+            .get(&Member::StackLander)
+            .is_some_and(|seen| !seen.jobs.is_empty() && !seen.alive());
+        if !gone {
+            return Ok(false);
+        }
+        let mut jobs = Jobs::new(self.store, self.os);
+        let mut still_going = false;
+        for job in jobs.tagged_from(&stack_gate_tag(run.id))? {
+            let job = match job.state {
+                state if state.is_final() => continue,
+                machines::job::State::Stopping => jobs.observe(job.id, now)?,
+                _ => jobs.stop(job.id, KEEPER_ACTOR, LEFT_BY_AN_EARLIER_LANDER, now)?,
+            };
+            still_going |= !job.state.is_final();
+        }
+        Ok(still_going)
     }
 
     fn settle_seats(
@@ -529,7 +591,10 @@ impl<'a> Keeper<'a> {
             "it was started before the run moved to wf build {} at {since}, so it is started again from that wf build; its sessions keep running",
             self.build
         );
-        for (member, found) in seen.iter_mut() {
+        for (member, found) in seen
+            .iter_mut()
+            .filter(|(member, _)| **member != Member::StackLander)
+        {
             let Some(job) = found.jobs.last_mut() else {
                 continue;
             };
@@ -662,13 +727,13 @@ impl<'a> Keeper<'a> {
 
 #[cfg(test)]
 mod tests {
-    use tracker::{RunId, SCOPE_SEATS_FROM};
+    use tracker::{RunId, SCOPE_SEATS_FROM, STACK_LANDER_SEAT};
 
     use super::MemberTag;
 
     #[test]
     fn a_member_tag_reads_back_and_is_never_taken_for_a_step() {
-        for seat in [3, 0, SCOPE_SEATS_FROM] {
+        for seat in [3, 0, STACK_LANDER_SEAT, SCOPE_SEATS_FROM] {
             let tag = MemberTag {
                 run: RunId(7),
                 seat,

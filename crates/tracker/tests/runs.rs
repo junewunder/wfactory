@@ -183,6 +183,34 @@ fn up_after_down_clears_the_passed_stop_time_and_keeps_what_down_did_not_touch()
 }
 
 #[test]
+fn a_run_keeps_a_stack_lander_only_once_told_and_until_told_otherwise() {
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let up = |stack_lander| Up {
+        lanes: Some(1),
+        stack_lander,
+        ..Up::default()
+    };
+    let mut keeps = |told, minute| {
+        runs.up(&up(told), at(minute)).unwrap();
+        let open = runs.open_run().unwrap().unwrap();
+        runs.down(false, at(minute)).unwrap();
+        open.stack_lander
+    };
+    let told = [None, Some(true), None, Some(false), None, Some(true)];
+    assert_eq!(
+        (0..)
+            .zip(told)
+            .map(|(n, told)| keeps(told, n))
+            .collect::<Vec<_>>(),
+        [false, true, true, false, false, true]
+    );
+    let ended = runs.open_run().unwrap().unwrap();
+    assert!(runs.close(&ended, || at(9)).unwrap());
+    assert!(!runs.up(&up(None), at(10)).unwrap().run.stack_lander);
+}
+
+#[test]
 fn up_after_down_now_restores_the_grace_unless_up_gives_one_and_takes_a_new_stop_time() {
     let (_dir, mut store) = store();
     let mut runs = Runs::new(&mut store);
