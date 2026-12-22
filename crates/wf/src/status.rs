@@ -359,14 +359,33 @@ fn paused_on_one_provider(text: &mut String, paused: &[PausedLane]) {
             clock_time(until)
         ));
     }
+    let mut holding: Vec<Vec<&PausedLane>> = Vec::new();
     for lane in paused.iter().filter(|lane| lane.unit.is_some()) {
+        match holding
+            .iter_mut()
+            .find(|alike| alike[0].until == lane.until && alike[0].why == lane.why)
+        {
+            Some(alike) => alike.push(lane),
+            None => holding.push(vec![lane]),
+        }
+    }
+    for alike in holding {
+        let (until, why) = (clock_time(alike[0].until), &alike[0].why);
+        if let [lane] = alike[..] {
+            text.push_str(&format!(
+                "  {} {} until {until}: {why}\n",
+                lane.lane,
+                lane.does_not()
+            ));
+            continue;
+        }
         text.push_str(&format!(
-            "  {} {} until {}: {}\n",
-            lane.lane,
-            lane.does_not(),
-            clock_time(lane.until),
-            lane.why
+            "  {} lanes wait until {until}: {why}\n",
+            alike.len()
         ));
+        for lane in alike {
+            text.push_str(&format!("    {} {}\n", lane.lane, lane.does_not()));
+        }
     }
 }
 

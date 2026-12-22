@@ -73,7 +73,8 @@ pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
-    BuildWait, LaneWait, LaneWaitId, LaneWaits, RoomWait, WaitsOn, open_lane_waits, pauses_started,
+    BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, WaitsOn,
+    open_lane_waits, pauses_started,
 };
 pub use crate::left_running::LeftRunning;
 pub use crate::news::{

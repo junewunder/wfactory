@@ -14,7 +14,7 @@ use crate::as_of::as_of;
 use crate::blocked::{Blocker, WaitGraph};
 use crate::flaky_tests::told_flaky;
 use crate::incidents::{Incident, IncidentUnit, incidents};
-use crate::lane_waits::pauses_started;
+use crate::lane_waits::{PROGRAM_MISSING_ENDED, paused_for_the_same_before, pauses_started};
 use crate::questions::load_question;
 use crate::requeues::{RequeueEnds, Requeued, StuckAgain, requeue_ends};
 use crate::runs::{LANE_HOLDER_PREFIX, RunId};
@@ -551,6 +551,20 @@ fn usage_limited(conn: &Connection, usage_limit_ended: &str) -> Result<Vec<i64>,
         .collect::<Result<_, _>>()?)
 }
 
+fn handed_back_for_a_missing_program(conn: &Connection) -> Result<BTreeSet<i64>, Error> {
+    Ok(conn
+        .prepare(
+            "SELECT id FROM transition
+             WHERE machine = ?1 AND event = 'release'
+               AND json_extract(detail, '$.cause') = 'provider_unreachable'
+               AND instr(note, ?2) > 0",
+        )?
+        .query_map(params![State::NAME, PROGRAM_MISSING_ENDED], |row| {
+            row.get(0)
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
 struct RedBase {
     at: Timestamp,
     unit: UnitId,
@@ -824,6 +838,7 @@ fn read(
         previous = landing.id;
     }
     let limited = usage_limited(conn, usage_limit_ended)?;
+    let told_by_the_pause = handed_back_for_a_missing_program(conn)?;
     let moved: Vec<Moved> = conn
         .prepare(
             "SELECT transition.id, transition.subject, unit.title, transition.at, transition.event, transition.note
@@ -875,7 +890,7 @@ fn read(
             }
         } else if event(Event::Refuse) {
             kinds.push(NewsKind::Refused);
-        } else if event(Event::Release) && !usage {
+        } else if event(Event::Release) && !usage && !told_by_the_pause.contains(&moved.id) {
             kinds.push(NewsKind::HandedBack);
         } else if event(Event::Finish) && !landed.iter().any(|landing| landing.id == moved.id) {
             kinds.push(NewsKind::Finished);
@@ -1061,11 +1076,20 @@ fn usage_pauses(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<
         let Some(until) = pause.until else {
             continue;
         };
+        let retried = pause.is_for_a_missing_program();
+        if retried && paused_for_the_same_before(conn, &pause, after.at)? {
+            continue;
+        }
         match pauses
             .iter_mut()
-            .find(|(_, same_until, why, _)| *same_until == until && *why == pause.why)
+            .find(|(_, same_until, why, _)| (retried || *same_until == until) && *why == pause.why)
         {
-            Some((_, _, _, lanes)) => lanes.push(pause.holder),
+            Some((_, last_until, _, lanes)) => {
+                *last_until = until.max(*last_until);
+                if !lanes.contains(&pause.holder) {
+                    lanes.push(pause.holder);
+                }
+            }
             None => pauses.push((pause.started_at, until, pause.why, vec![pause.holder])),
         }
     }

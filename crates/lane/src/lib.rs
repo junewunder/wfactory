@@ -32,6 +32,7 @@ mod land;
 mod lander;
 mod lander_of;
 mod measure;
+mod missing_program;
 mod observe;
 mod old_spelling;
 mod owner;
@@ -148,6 +149,7 @@ pub use crate::lander::{
 };
 pub use crate::lander_of::LanderOf;
 pub use crate::measure::Measured;
+pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::observe::OBSERVE_STEP;
 pub use crate::owner::OwnerScope;
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};

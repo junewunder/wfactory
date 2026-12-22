@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use machines::provider::{Event, State};
 use machines::{Illegal, Machine, step};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use strum::{EnumIter, IntoEnumIterator};
-use tracker::Cause;
+use tracker::{Cause, PROGRAM_MISSING_ENDED};
 
 use crate::Error;
 
@@ -25,6 +26,7 @@ pub const PROVIDER_OUTAGE_ENDED: &str = "the provider could not serve its sessio
 pub enum Unserved {
     Limit(String),
     Outage(String),
+    ProgramMissing(String),
 }
 
 impl Unserved {
@@ -32,13 +34,14 @@ impl Unserved {
         match self {
             Unserved::Limit(words) => (USAGE_LIMIT_ENDED, words),
             Unserved::Outage(words) => (PROVIDER_OUTAGE_ENDED, words),
+            Unserved::ProgramMissing(program) => (PROGRAM_MISSING_ENDED, program),
         }
     }
 
     pub fn cause(&self) -> Cause {
         match self {
             Unserved::Limit(_) => Cause::ProviderLimit,
-            Unserved::Outage(_) => Cause::ProviderUnreachable,
+            Unserved::Outage(_) | Unserved::ProgramMissing(_) => Cause::ProviderUnreachable,
         }
     }
 
@@ -55,6 +58,7 @@ impl Unserved {
         words(USAGE_LIMIT_ENDED)
             .map(Unserved::Limit)
             .or_else(|| words(PROVIDER_OUTAGE_ENDED).map(Unserved::Outage))
+            .or_else(|| words(PROGRAM_MISSING_ENDED).map(Unserved::ProgramMissing))
     }
 }
 
@@ -408,7 +412,7 @@ fn ahead_of(at: Timestamp, now: Timestamp) -> bool {
     at > now.saturating_add(READING_AHEAD).unwrap_or(now)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, EnumIter, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, EnumIter, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Plan {
     Claude,
@@ -441,7 +445,7 @@ impl Plan {
         Some(pause)
     }
 
-    fn names_itself_in(self, why: &str) -> String {
+    pub(crate) fn names_itself_in(self, why: &str) -> String {
         format!("{}: {why}", self.name())
     }
 
@@ -468,27 +472,31 @@ pub fn usage_file() -> Option<PathBuf> {
 }
 
 pub fn read_usage(path: &Path) -> Usage {
+    read_kept(path)
+}
+
+pub(crate) fn read_kept<T: Default + DeserializeOwned>(path: &Path) -> T {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) => {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(name: "usage.unreadable", path = %path.display(), why = %error, "usage.unreadable");
             }
-            return Usage::default();
+            return T::default();
         }
     };
     serde_json::from_str(&text).unwrap_or_else(|error| {
         tracing::warn!(name: "usage.unreadable", path = %path.display(), why = %error, "usage.unreadable");
-        Usage::default()
+        T::default()
     })
 }
 
-fn write_usage(path: &Path, usage: &Usage) -> Result<(), Error> {
+fn write_kept(path: &Path, kept: &impl Serialize) -> Result<(), Error> {
     let io = |what: &'static str, path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { what, path, source }
     };
-    let text = serde_json::to_string(usage)?;
+    let text = serde_json::to_string(kept)?;
     let partial = path.with_extension(format!("{}.partial", std::process::id()));
     std::fs::write(&partial, format!("{text}\n")).map_err(io("write", &partial))?;
     std::fs::rename(&partial, path).map_err(io("rename", &partial))?;
@@ -496,6 +504,13 @@ fn write_usage(path: &Path, usage: &Usage) -> Result<(), Error> {
 }
 
 fn change_usage(path: &Path, change: impl FnOnce(&mut Usage) -> bool) -> Result<(), Error> {
+    change_kept(path, change)
+}
+
+pub(crate) fn change_kept<T: Default + DeserializeOwned + Serialize>(
+    path: &Path,
+    change: impl FnOnce(&mut T) -> bool,
+) -> Result<(), Error> {
     let io = |what: &'static str, path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { what, path, source }
@@ -511,9 +526,9 @@ fn change_usage(path: &Path, change: impl FnOnce(&mut Usage) -> bool) -> Result<
         .open(&lock_path)
         .map_err(io("open", &lock_path))?;
     lock.lock().map_err(io("lock", &lock_path))?;
-    let mut usage = read_usage(path);
-    if change(&mut usage) {
-        write_usage(path, &usage)?;
+    let mut kept = read_kept(path);
+    if change(&mut kept) {
+        write_kept(path, &kept)?;
     }
     Ok(())
 }
@@ -558,7 +573,7 @@ pub fn take_limit_hit(path: &Path, why: &str, at: Timestamp, now: Timestamp) -> 
     })
 }
 
-fn legal(changed: Result<bool, Illegal>) -> bool {
+pub(crate) fn legal(changed: Result<bool, Illegal>) -> bool {
     changed.unwrap_or_else(|illegal| {
         tracing::warn!(name: "provider.illegal", why = %illegal, "provider.illegal");
         false

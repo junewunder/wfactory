@@ -480,37 +480,15 @@ pub fn hand_back_refused(held_up: usize) -> String {
 }
 
 pub fn unrunnable_requirement(command: &str, path: Option<&str>) -> Option<String> {
-    use std::os::unix::fs::PermissionsExt;
-    let candidates: Vec<PathBuf> = if command.contains('/') {
-        vec![PathBuf::from(command)]
-    } else {
-        path.unwrap_or_default()
-            .split(':')
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| Path::new(dir).join(command))
-            .collect()
-    };
-    let mut not_executable = None;
-    for candidate in candidates {
-        let Ok(metadata) = std::fs::metadata(&candidate) else {
-            continue;
-        };
-        if !metadata.is_file() {
-            continue;
-        }
-        if metadata.permissions().mode() & 0o111 != 0 {
-            return None;
-        }
-        not_executable.get_or_insert(candidate);
-    }
     let shown_path = path.unwrap_or("<unset>");
-    Some(match not_executable {
-        Some(found) => format!(
+    Some(match os::find_program(Path::new(command), path) {
+        os::FoundProgram::Runnable => return None,
+        os::FoundProgram::NotExecutable(found) => format!(
             "up started nothing: the factory requires {command}, and {} on the PATH the keeper gets ({shown_path}) is not executable. Run chmod +x {}, or put an executable {command} earlier on that PATH",
             found.display(),
             found.display()
         ),
-        None => format!(
+        os::FoundProgram::Nowhere => format!(
             "up started nothing: the factory requires {command}, and no executable {command} is on the PATH the keeper gets ({shown_path}). Run up from a shell whose PATH has it, such as a login shell, or give the factory .env(\"PATH\", ...) with the directory that holds {command}"
         ),
     })

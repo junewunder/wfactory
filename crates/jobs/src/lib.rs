@@ -71,6 +71,7 @@ struct Admitted {
 struct Outcome {
     ending: Ending,
     ended_at: Timestamp,
+    program_missing: Option<String>,
 }
 
 impl<'a> Jobs<'a> {
@@ -205,6 +206,7 @@ impl<'a> Jobs<'a> {
                         cpu_ns: None,
                     },
                     ended_at: now,
+                    program_missing: os::missing_program(&spec, &error),
                 };
                 self.apply(
                     &job,
@@ -722,6 +724,7 @@ impl<'a> Jobs<'a> {
                     cpu_ns: None,
                 },
                 ended_at: now,
+                program_missing: None,
             })
         });
         let mut detail = match &outcome {
@@ -732,6 +735,14 @@ impl<'a> Jobs<'a> {
             (event, job.spec.time_limit, detail.as_object_mut())
         {
             fields.insert(String::from(PAST_ITS_LIMIT), serde_json::to_value(limit)?);
+        }
+        if let (Some(program), Some(fields)) = (
+            outcome
+                .as_ref()
+                .and_then(|outcome| outcome.program_missing.as_ref()),
+            detail.as_object_mut(),
+        ) {
+            fields.insert(String::from(PROGRAM_MISSING), json!(program));
         }
         change.transition(job.id.0, job.state, event, actor, note, detail, now)?;
         let ending = outcome
@@ -848,6 +859,7 @@ fn outcome(event: Event, observed: &Observed, now: Timestamp) -> Option<Outcome>
             cpu_ns: end.and_then(|end| end.cpu_ns),
         },
         ended_at: end.and_then(|end| end.ended_at).unwrap_or(now),
+        program_missing: None,
     })
 }
 
@@ -1010,6 +1022,21 @@ fn by_tag(conn: &Connection, tag: &str) -> Result<Option<Job>, Error> {
 
 pub const PAST_ITS_LIMIT: &str = "past_its_limit";
 pub const PROVIDER_UNREACHABLE: &str = "provider_unreachable";
+pub const PROGRAM_MISSING: &str = "program_missing";
+
+pub fn program_missing(conn: &Connection, job: &Job) -> Result<Option<String>, Error> {
+    let never_executed = matches!(
+        job.ending.as_ref().map(|ending| &ending.ended),
+        Some(Ended::Exited {
+            code: os::NOT_EXECUTED_EXIT
+        })
+    ) && std::fs::metadata(&job.spec.output)
+        .map_or(true, |output| output.len() == 0);
+    if never_executed {
+        return Ok(job.spec.command.first().cloned());
+    }
+    stop_detail(conn, job.id, PROGRAM_MISSING)
+}
 
 pub fn stopped_unreachable(conn: &Connection, id: JobId) -> Result<Option<String>, Error> {
     stop_detail(conn, id, PROVIDER_UNREACHABLE)
@@ -1019,7 +1046,7 @@ fn stop_detail(conn: &Connection, id: JobId, key: &str) -> Result<Option<String>
     Ok(conn
         .query_row(
             "SELECT json_extract(detail, '$.' || ?3) FROM transition
-             WHERE machine = ?1 AND subject = ?2 AND event IN (?4, ?5)
+             WHERE machine = ?1 AND subject = ?2 AND event IN (?4, ?5, ?6)
                AND json_extract(detail, '$.' || ?3) IS NOT NULL
              ORDER BY id LIMIT 1",
             params![
@@ -1027,7 +1054,8 @@ fn stop_detail(conn: &Connection, id: JobId, key: &str) -> Result<Option<String>
                 id.0,
                 key,
                 Event::Stop.to_string(),
-                Event::PastItsLimit.to_string()
+                Event::PastItsLimit.to_string(),
+                Event::LaunchFailed.to_string()
             ],
             |row| row.get(0),
         )

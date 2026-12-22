@@ -14,6 +14,7 @@ use crate::git::Git;
 use crate::issues::{Listed, PassedOver};
 use crate::keyed::KEYED_DIR;
 use crate::lander::delete_ref;
+use crate::missing_program::{NamedWorker, pause_of_worker};
 use crate::review::REVIEW_STEP;
 use crate::run::{Settled, run};
 use crate::session::{SESSION_STEP, left_work_message};
@@ -1035,6 +1036,23 @@ pub fn end_waits_left_open(setup: &mut Setup<'_>) -> Result<(), Error> {
 }
 
 pub fn usage_pause(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
+    let missing = std::iter::once((None, setup.worker))
+        .chain(
+            setup
+                .named_workers
+                .iter()
+                .map(|(name, worker)| (Some(name.as_str()), &**worker as &dyn crate::Worker)),
+        )
+        .map(|(name, worker)| pause_of_worker(&setup.state_dir, NamedWorker::of(name, worker), now))
+        .collect::<Option<Vec<Pause>>>()
+        .and_then(|every| every.into_iter().min_by_key(|pause| pause.until));
+    plan_pause(setup, now)
+        .into_iter()
+        .chain(missing)
+        .max_by_key(|pause| pause.until)
+}
+
+fn plan_pause(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
     let plan = setup.worker.plan()?;
     if setup.named_workers.values().any(|w| w.plan() != Some(plan)) {
         return None;

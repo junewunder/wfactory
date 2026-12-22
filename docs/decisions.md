@@ -412,6 +412,10 @@ GitHub refused calls with most of the hourly budget left. Each refusal ended an 
 
 Chosen by the owner over requeueing the units: at seconds a session, a short outage could use up every attempt in the queue. The failure is known by how the worker's own final error begins, from a closed list, because a command's output can hold the same words. A failure missing from it costs an attempt, cheaper than pausing every lane. Codex without a network never fails, so five minutes of only its reconnect events count too. It tries about once a minute, so a two-minute gap means it got through. Only a session launched after the last failure's wait doubles the next, so lanes that fail together count once. An older one repeats the same wait.
 
+### A worker's missing program pauses this factory's lanes, not the machine's
+
+A program updated during a run is gone for seconds, and each launch in that time used to cost an attempt. It is now a worker that could not be served, with the same growing wait. The record is in the factory's state directory, by program, because another factory's PATH may still have it. Only a session's or review's own program counts. A check that cannot start is a fault in the factory or the work, and waiting would hide it. systemd's exit 203 with no output counts too: a file still being written can be found and yet not executed. A worker that exits so itself cannot be told apart.
+
 ### A refused gh job hands the attempt back
 
 A step that runs gh as a job can post a comment. Repeating it inside the step would give one journal entry two jobs, so a refusal hands the attempt back and the next attempt waits before it starts the job. A gather can return any error the factory can print. To keep that freedom, wf keeps the refusals its own calls returned on that thread during the gather and passes one up only if the error includes it. A file about rate limits can still fail to read for a real reason.

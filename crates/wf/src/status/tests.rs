@@ -2038,6 +2038,35 @@ fn a_factory_on_one_plan_shows_no_providers_and_a_lane_that_holds_a_unit_is_not_
     );
 }
 
+#[test]
+fn lanes_that_hold_units_for_one_missing_program_name_it_once() {
+    let db = Db::new();
+    let mut store = db.store();
+    let why = format!(
+        "{}: agent, missing since 2026-01-01T00:00:00Z",
+        tracker::PROGRAM_MISSING_ENDED
+    );
+    for (title, lane) in [("Repair parser", "lane-1"), ("Repair printer", "lane-2")] {
+        add(&mut store, title, &[], 1);
+        Tracker::new(&mut store)
+            .claim(lane, SignedDuration::from_mins(10), at(2))
+            .unwrap()
+            .unwrap();
+        LaneWaits::new(&mut store)
+            .paused_for_usage(lane, at(600), &why, || at(9))
+            .unwrap();
+    }
+    let text = crate::output::Render::human(&running_lanes(&mut store, 10));
+    let until = super::clock_time(at(600));
+    assert!(
+        text.contains(&format!(
+            "  2 lanes wait until {until}: {why}\n    lane-1 holds Repair parser"
+        )),
+        "{text}"
+    );
+    assert_eq!(text.matches(&why).count(), 1, "{text}");
+}
+
 fn running_lanes(store: &mut Store, second: i64) -> super::Status {
     let mut shown = status(
         store,

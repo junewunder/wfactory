@@ -9,6 +9,7 @@ use crate::check::RunCheck;
 use crate::claude::PermissionMode;
 use crate::command::Run;
 use crate::gather::{Gathered, read_first_section};
+use crate::missing_program::{self, NamedWorker};
 use crate::start::Started;
 use crate::submit::Submitted;
 use crate::tools::{
@@ -970,7 +971,7 @@ impl<'a> Cx<'a> {
                     },
                     None,
                     None,
-                    worker.plan(),
+                    Some(worker),
                 )?;
                 (job, Some(prompt.len()))
             }
@@ -1023,7 +1024,14 @@ impl<'a> Cx<'a> {
         let now = self.clock.now();
         let ended_at = waited.job.ended_at.unwrap_or(now).min(now);
         self.take_reading(worker.plan(), &transcript.rate_limits, ended_at, now);
-        let unserved = transcript.unserved().filter(|_| submitted.is_none());
+        let missing = jobs::program_missing(self.store.sql()?, &waited.job).map_err(Error::from)?;
+        if missing.is_none() {
+            self.program_started(&waited.job, now);
+        }
+        let unserved = missing
+            .map(Unserved::ProgramMissing)
+            .or_else(|| transcript.unserved())
+            .filter(|_| submitted.is_none());
         let worked = Worked {
             transcript,
             waited,
@@ -1037,24 +1045,49 @@ impl<'a> Cx<'a> {
                 ended_at,
                 was_served: worked.used_a_tool(),
             };
-            self.not_served(worker.plan(), unserved, ran, now)?;
+            let worker = NamedWorker::of(ask.choice.name.as_deref(), worker);
+            self.not_served(worker, unserved, ran, now)?;
         } else if let Some(since) = worked.served_since(ended_at) {
             self.keep_in_usage_file(worker.plan(), |path| take_served(path, since, now));
         }
         Ok(worked)
     }
 
+    fn program_started(&self, job: &jobs::Job, now: jiff::Timestamp) {
+        let lost = job
+            .ending
+            .as_ref()
+            .is_none_or(|ending| matches!(ending.ended, jobs::Ended::Lost { .. }));
+        if let Some(program) = job.spec.command.first().filter(|_| !lost)
+            && let Err(error) =
+                missing_program::started(self.state_dir, program, job.launched_at, now)
+        {
+            tracing::warn!(name: "missing_program.not_kept", program, why = %error, "missing_program.not_kept");
+        }
+    }
+
     fn not_served(
         &mut self,
-        plan: Option<crate::Plan>,
+        worker: NamedWorker<'_>,
         unserved: &Unserved,
         ran: SessionRan,
         now: jiff::Timestamp,
     ) -> Result<(), Stop> {
-        self.keep_in_usage_file(plan, |path| match unserved {
-            Unserved::Limit(words) => take_limit_hit(path, words, ran.ended_at, now),
-            Unserved::Outage(words) => take_outage(path, words, ran, now),
-        });
+        match unserved {
+            Unserved::Limit(words) => self.keep_in_usage_file(worker.plan, |path| {
+                take_limit_hit(path, words, ran.ended_at, now)
+            }),
+            Unserved::Outage(words) => {
+                self.keep_in_usage_file(worker.plan, |path| take_outage(path, words, ran, now));
+            }
+            Unserved::ProgramMissing(program) => {
+                if let Err(error) =
+                    missing_program::could_not_start(self.state_dir, program, worker, ran, now)
+                {
+                    tracing::warn!(name: "missing_program.not_kept", program, why = %error, "missing_program.not_kept");
+                }
+            }
+        }
         if self.fence != crate::Fence::Claim {
             return Ok(());
         }
