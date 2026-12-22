@@ -29,19 +29,52 @@ fn longest_phrase_ending(text: &str, phrases: &[&str]) -> usize {
         .unwrap_or(0)
 }
 
+fn is_negated_or_past(before_phrase: &str, phrase: &str) -> bool {
+    let past_events = if phrase == PHRASES.order {
+        PHRASES.past_events_before_order
+    } else {
+        &[]
+    };
+    PHRASES
+        .negating_endings
+        .iter()
+        .any(|ending| before_phrase.ends_with(ending))
+        || [PHRASES.negations, past_events]
+            .into_iter()
+            .any(|phrases| longest_phrase_ending(before_phrase, phrases) > 0)
+}
+
+fn stated_as(before_phrase: &str, phrase: &str) -> Cited {
+    let spacing = |c: char| c.is_whitespace() || matches!(c, '*' | '_');
+    let directly_before = before_phrase.trim_end_matches(spacing);
+    let before_one_word = directly_before
+        .trim_end_matches(char::is_alphabetic)
+        .trim_end_matches(spacing);
+    if is_negated_or_past(directly_before, phrase) {
+        Cited::History
+    } else if is_negated_or_past(before_one_word, phrase) {
+        Cited::Unclear
+    } else {
+        Cited::MissingBlocker
+    }
+}
+
 fn cited_as(before: &str, issue: Option<&String>, native: &BTreeSet<String>) -> Cited {
     if issue.is_some_and(|issue| native.contains(issue)) {
         return Cited::NativeBlocker;
     }
     let before = before_reference(before);
-    let history = longest_phrase_ending(before, PHRASES.history);
-    let prerequisite = longest_phrase_ending(before, PHRASES.prerequisite);
-    if history > prerequisite {
-        Cited::History
-    } else if prerequisite > 0 && issue.is_some() {
-        Cited::MissingBlocker
-    } else {
-        Cited::Unclear
+    if longest_phrase_ending(before, PHRASES.history) > 0 {
+        return Cited::History;
+    }
+    let phrase_length = longest_phrase_ending(before, PHRASES.prerequisite);
+    if phrase_length == 0 {
+        return Cited::Unclear;
+    }
+    let (before_phrase, phrase) = before.split_at(before.len() - phrase_length);
+    match stated_as(before_phrase, phrase) {
+        Cited::MissingBlocker if issue.is_none() => Cited::Unclear,
+        stated => stated,
     }
 }
 

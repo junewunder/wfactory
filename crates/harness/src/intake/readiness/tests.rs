@@ -181,6 +181,41 @@ fn citing_no_issue_or_only_native_blockers_and_history_leaves_no_prerequisite_un
 }
 
 #[test]
+fn a_negated_prerequisite_or_a_past_event_is_history() {
+    for body in [
+        "It no longer depends on #12",
+        "This does not depend on #12",
+        "This doesn't depend on #12",
+        "It no longer waits for #12",
+        "It never waits on #12",
+        "It no longer requires #12",
+        "This isn't blocked by #12",
+        "This isn’t blocked by #12",
+        "This is **not** blocked by #12",
+        "This is not _blocked on_ #12",
+        "It broke after #12",
+        "It regressed after #12",
+        "It started failing after #12",
+        "It stopped working after #12",
+    ] {
+        let sentences = format!("It greets. {body}. It waves.");
+        assert_reads("prerequisites", &sentences, Answer::Yes, &[body]);
+    }
+}
+
+#[test]
+fn a_word_between_a_negation_or_a_past_event_and_the_phrase_is_unknown() {
+    for body in [
+        "This is not currently blocked by #12",
+        "It not only depends on #12",
+        "This won't be blocked by #12",
+        "It regressed right after #12",
+    ] {
+        assert_reads("prerequisites", body, Answer::Unknown, &[body]);
+    }
+}
+
+#[test]
 fn a_phrase_directly_before_an_issue_that_is_no_native_blocker_is_quoted() {
     for body in [
         "Blocked by #12",
@@ -194,6 +229,12 @@ fn a_phrase_directly_before_an_issue_that_is_no_native_blocker_is_quoted() {
         "Do it after #12",
         "We decided this starts after #12",
         "Use `hello`, blocked by #12",
+        "After #12",
+        "Do it right after #12",
+        "To be merged after #12",
+        "It is not ready, blocked by #12",
+        "It does not start until after #12",
+        "It regressed, and the fix depends on #12",
     ] {
         let sentences = format!("It greets #41. {body}. See #13.");
         assert_reads("prerequisites", &sentences, Answer::No, &[body]);
