@@ -127,22 +127,21 @@ fn a_chain_of_ten_changes_on_four_lanes_lands_in_chain_order() {
 
 const REVERTED: &str = "reverted";
 
-fn reverts_the_tip_once_a_pull_request_is_looked_at(gh: &FakeGh, number: u64) {
+fn reverts_the_tip_before_the_pull_request_after(gh: &FakeGh, opened: usize) {
     gh.hook_before(
-        "pr-view",
+        "pr-create",
         &format!(
             r#"set -e
+gated=$(git rev-parse HEAD)
 cd "$FAKE_GH_STATE"
-if [ ! -d pr/{number} ]; then
-    cp "$0" "hook.$$"
-    mv "hook.$$" "${{0%.ran}}"
+if [ "$(find pr -mindepth 1 -maxdepth 1 -type d | wc -l)" -ne {opened} ]; then
+    mv "$0" "${{0%.ran}}"
     exit 0
 fi
-head=$(git --git-dir="$FAKE_GH_ORIGIN" rev-parse "refs/heads/$(cat pr/{number}/branch)")
 git clone -q "$FAKE_GH_ORIGIN" reverter
 git -C reverter -c user.name=test -c user.email=test@localhost -c commit.gpgsign=false revert --no-edit -m 1 HEAD
 git -C reverter push -q origin HEAD:main
-echo "$head $(git -C reverter rev-parse HEAD)" > {REVERTED}"#
+echo "$gated $(git -C reverter rev-parse HEAD)" > {REVERTED}"#
         ),
     );
 }
@@ -152,7 +151,7 @@ fn a_link_reverted_after_the_next_ones_gate_passed_leaves_that_one_stuck_and_the
     let landing = land_meeting(
         chain_of(10),
         4,
-        |gh| reverts_the_tip_once_a_pull_request_is_looked_at(gh, 4),
+        |gh| reverts_the_tip_before_the_pull_request_after(gh, 3),
         works_its_change,
     );
     let links = landing.script.changes();
