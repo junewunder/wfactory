@@ -5,7 +5,7 @@ use wf::report::READ_TOOL;
 use wf::report::shell::{Ran, everything_ran};
 
 use crate::calls::{Call, Calls};
-use crate::jobs_directory::{jobs_directory_of, resolved};
+use crate::jobs_directory::{jobs_directory_of, may_start_in, places_from};
 
 pub(crate) const DETOUR: &str = "sleep-poll";
 pub(crate) const TITLE: &str = "sleep in the shell, then look at a job or check";
@@ -37,27 +37,26 @@ fn ran_by(calls: &Calls, call: &Call) -> Vec<Ran> {
 
 fn looks(calls: &Calls, call: &Call) -> bool {
     let tool = call.logged.tool.as_str();
-    let started_in = calls.directory(call).unwrap_or(Path::new(""));
+    let may_be_in = may_start_in(calls, call);
     LOOKING_TOOLS
         .iter()
         .any(|looking| lane::served_name(looking) == tool)
-        || path_looked_at(call).is_some_and(|path| is_job_output(calls, started_in, &path))
-        || shell_looks(calls, started_in, &ran_by(calls, call))
+        || path_looked_at(call).is_some_and(|path| is_job_output(calls, &may_be_in, &path))
+        || shell_looks(calls, may_be_in, &ran_by(calls, call))
 }
 
-fn shell_looks(calls: &Calls, started_in: &Path, ran: &[Ran]) -> bool {
-    let mut directory = started_in.to_path_buf();
+fn shell_looks(calls: &Calls, mut may_be_in: Vec<PathBuf>, ran: &[Ran]) -> bool {
     ran.iter().any(|command| {
         let names_job_output = !ONLY_PRINTS.contains(&command.program.as_str())
             && command
                 .args
                 .iter()
                 .chain(&command.read_from)
-                .any(|path| is_job_output(calls, &directory, path));
+                .any(|path| is_job_output(calls, &may_be_in, path));
         if CHANGES_DIRECTORY.contains(&command.program.as_str())
             && let Some(target) = command.args.iter().find(|arg| !arg.starts_with('-'))
         {
-            directory = full_path(calls, &directory, target);
+            may_be_in = places(calls, &may_be_in, target);
         }
         is_job_command(command) || names_job_output
     })
@@ -93,7 +92,7 @@ fn is_job_command(command: &Ran) -> bool {
             .is_some_and(|asked| LOOKING_JOB_COMMANDS.contains(&asked.as_str()))
 }
 
-fn is_job_output(calls: &Calls, directory: &Path, path: &str) -> bool {
+fn is_job_output(calls: &Calls, may_be_in: &[PathBuf], path: &str) -> bool {
     let written = Path::new(path);
     let named_as_one = written
         .extension()
@@ -102,13 +101,17 @@ fn is_job_output(calls: &Calls, directory: &Path, path: &str) -> bool {
             .parent()
             .and_then(Path::file_name)
             .is_some_and(|directory| directory == lane::JOBS_DIR);
-    named_as_one || full_path(calls, directory, path).starts_with(jobs_directory_of(calls))
+    let jobs_directory = jobs_directory_of(calls);
+    named_as_one
+        || places(calls, may_be_in, path)
+            .iter()
+            .any(|place| place.starts_with(&jobs_directory))
 }
 
-fn full_path(calls: &Calls, directory: &Path, path: &str) -> PathBuf {
-    let below_home = Path::new(path).strip_prefix("~").ok();
-    resolved(&match (below_home, &calls.home) {
-        (Some(below), Some(home)) => home.join(below),
-        _ => directory.join(path),
-    })
+fn places(calls: &Calls, may_be_in: &[PathBuf], path: &str) -> Vec<PathBuf> {
+    let written = Path::new(path);
+    match (written.strip_prefix("~"), &calls.home) {
+        (Ok(below), Some(home)) => places_from(may_be_in, &home.join(below)),
+        _ => places_from(may_be_in, written),
+    }
 }

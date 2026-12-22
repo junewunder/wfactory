@@ -171,6 +171,11 @@ fn a_look_at_a_job_in_the_shell_or_at_its_output_is_counted_once_per_call() {
     let state = state();
     let output = state.path().join("jobs/5.out");
     let output = output.display();
+    let state_name = |state: &tempfile::TempDir| {
+        let name = state.path().file_name().unwrap();
+        name.to_str().unwrap().to_owned()
+    };
+    let from_root = format!("{}/jobs", state_name(&state));
     let up_from_home = "../".repeat(std::env::home_dir().unwrap().components().count() - 1);
     let jobs_from_home = format!("{up_from_home}.{}/jobs", state.path().display());
     for calls in [
@@ -194,6 +199,15 @@ fn a_look_at_a_job_in_the_shell_or_at_its_output_is_counted_once_per_call() {
             "out={output}; while [ -z \"$(tail -1 \"$out\")\" ]; do sleep 5; done"
         ))],
         vec![bash("sleep 30; ls -t ../../jobs | head -1")],
+        vec![bash(&format!("sleep 30; ls -t {from_root} | head -1"))],
+        vec![bash(&format!("sleep 30; grep -rl FAILED {from_root}"))],
+        vec![
+            bash("sleep 30"),
+            (
+                String::from("Grep"),
+                json!({"pattern": "FAILED", "path": from_root}),
+            ),
+        ],
         vec![bash("cd \"$WF_STATE_DIR/jobs\" && sleep 30 && tail 5.out")],
         vec![bash("sleep 30; ls -t \"$WF_STATE_DIR/jobs\" | head -1")],
         vec![
@@ -226,10 +240,9 @@ fn a_look_at_a_job_in_the_shell_or_at_its_output_is_counted_once_per_call() {
         let moved: Vec<ToolCall> = calls
             .iter()
             .map(|(tool, input)| {
-                let input = input.to_string().replace(
-                    state.path().to_str().unwrap(),
-                    fresh.path().to_str().unwrap(),
-                );
+                let input = input
+                    .to_string()
+                    .replace(&state_name(&state), &state_name(&fresh));
                 (tool.clone(), serde_json::from_str(&input).unwrap())
             })
             .collect();
@@ -326,7 +339,8 @@ fn looks_by_an_owner_session_are_counted_under_the_tool_it_called() {
             );
         }
     });
-    let looks: Vec<_> = found(state.path())
+    let found = found(state.path());
+    let looks: Vec<_> = found
         .looked_in_on_while_running
         .iter()
         .map(|look| (look.job, look.with, look.unit, look.times))
@@ -337,5 +351,14 @@ fn looks_by_an_owner_session_are_counted_under_the_tool_it_called() {
             (7, LookedWith::RunCheck, Some(1), 4),
             (9, LookedWith::Job, None, 2)
         ]
+    );
+    assert_eq!(found.coverage.sessions_examined, 0);
+    assert_eq!(
+        found.human(),
+        "no calls of a lane or reviewer session are logged in this period
+jobs looked in on while still running, which is no detour by itself:
+TIMES  JOB  TOOL       UNIT  ATTEMPT
+4      7    run_check  1     1
+2      9    job        -     -"
     );
 }

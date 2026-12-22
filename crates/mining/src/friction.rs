@@ -293,17 +293,23 @@ impl FrictionList {
 
     pub fn human(&self) -> String {
         let owners = self.owner_sessions.human();
-        let recurring = match (self.coverage.sessions_examined, &owners) {
-            (0, None) => String::from("no sessions in this period"),
-            (0, Some(_)) => String::from("no lane or reviewer sessions in this period"),
+        let looks = looks_in_words(&self.looked_in_on_while_running);
+        let mut sections = match (self.coverage.sessions_examined, &looks, &owners) {
+            (0, Some(_), _) => vec![String::from(
+                "no calls of a lane or reviewer session are logged in this period",
+            )],
+            (0, None, None) => vec![String::from("no sessions in this period")],
+            (0, None, Some(_)) => {
+                vec![String::from("no lane or reviewer sessions in this period")]
+            }
             _ => {
-                let mut sections = vec![self.coverage.human(), self.table()];
-                sections.extend(unjudged_in_words(&self.unjudged));
-                sections.extend(looks_in_words(&self.looked_in_on_while_running));
-                sections.join("\n")
+                let mut judged = vec![self.coverage.human(), self.table()];
+                judged.extend(unjudged_in_words(&self.unjudged));
+                judged
             }
         };
-        std::iter::once(recurring)
+        sections.extend(looks);
+        std::iter::once(sections.join("\n"))
             .chain(owners)
             .collect::<Vec<_>>()
             .join("\n\n")

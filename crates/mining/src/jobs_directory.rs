@@ -23,12 +23,7 @@ impl Shell {
     fn starting(calls: &Calls, call: &Call) -> Shell {
         Shell {
             jobs_directory: jobs_directory_of(calls),
-            may_be_in: calls
-                .directory(call)
-                .into_iter()
-                .chain(calls.state_dir.parent())
-                .map(Path::to_path_buf)
-                .collect(),
+            may_be_in: may_start_in(calls, call),
             variables: calls.variables_given_to_the_shell(),
         }
     }
@@ -80,13 +75,7 @@ impl Shell {
         let Some(path) = self.expanded(path).filter(|path| path != "-") else {
             return Vec::new();
         };
-        if Path::new(&path).is_absolute() {
-            return vec![resolved(Path::new(&path))];
-        }
-        self.may_be_in
-            .iter()
-            .map(|directory| resolved(&directory.join(&path)))
-            .collect()
+        places_from(&self.may_be_in, Path::new(&path))
     }
 
     fn expanded(&self, text: &str) -> Option<String> {
@@ -121,7 +110,26 @@ pub(crate) fn jobs_directory_of(calls: &Calls) -> PathBuf {
     resolved(&calls.state_dir.join(lane::JOBS_DIR))
 }
 
-pub(crate) fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn may_start_in(calls: &Calls, call: &Call) -> Vec<PathBuf> {
+    calls
+        .directory(call)
+        .into_iter()
+        .chain(calls.state_dir.parent())
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+pub(crate) fn places_from(may_be_in: &[PathBuf], path: &Path) -> Vec<PathBuf> {
+    if path.is_absolute() {
+        return vec![resolved(path)];
+    }
+    may_be_in
+        .iter()
+        .map(|directory| resolved(&directory.join(path)))
+        .collect()
+}
+
+fn resolved(path: &Path) -> PathBuf {
     let mut found = PathBuf::new();
     for component in path.components() {
         match component {
