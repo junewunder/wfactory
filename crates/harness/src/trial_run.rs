@@ -5,7 +5,7 @@ mod tidy;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
-use cases::{ASSIGNMENT_DIR, Candidate, REPO_DIR, Resumed, TrialEnded, Use};
+use cases::{ASSIGNMENT_DIR, Asked, Candidate, REPO_DIR, Resumed, TrialEnded, Use};
 use experiments::{Arm, Ending, Id, Records, Slot, Trials, Verdict};
 use wf::anyhow::{Context, Result, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
@@ -25,6 +25,8 @@ const AT_THE_BASE: &str = "HEAD";
 const OUTSIDE_ANY_EXPERIMENT: &str = "no-experiment";
 const FINGERPRINT_SHOWN: usize = 12;
 
+const ASKED_UNANSWERED: &str = "asked_unanswered";
+const QUESTIONS: &str = "questions";
 const HANDED_IN: &str = "handed_in";
 const CANT: &str = "cant";
 const HANDED_BACK: &str = "handed_back";
@@ -39,7 +41,7 @@ enum Trial {
 #[derive(Args)]
 #[command(
     about = "Run one arm on one case in a repository of its own and record what the case's sealed check says",
-    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
+    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
 )]
 struct Run {
     #[arg(
@@ -198,6 +200,7 @@ impl Run {
     ) -> Result<(Timestamp, Resumed)> {
         let case_at = place.at.join(CASE_DIR);
         let world = place.at.join(WORLD_DIR);
+        let recorded_answer = cases::recorded_answer(root, &self.case, purpose)?;
         let trial = cases::Trial {
             factory: &os::executable()?,
             repository: &case_at.join(REPO_DIR),
@@ -205,6 +208,7 @@ impl Run {
             assignment: &case_at.join(ASSIGNMENT_DIR).join(ASSIGNMENT),
             arm: Some(&self.arm),
             world: &world,
+            recorded_answer: recorded_answer.as_ref(),
             caller_env: std::env::vars_os().collect(),
         };
         if let Some(begun) = cases::begun(&world)? {
@@ -240,6 +244,9 @@ impl Run {
         let mut told = Told::by(&ended.state_dir, asked)
             .with_context(|| format!("it ended {} ({})", ended.state, ended.note))?;
         let how = how_it_ended(&ended, &told);
+        if !ended.asked.is_empty() {
+            told.facts.insert(QUESTIONS.into(), json!(ended.asked));
+        }
         let verdict = match &ended.handed_in {
             Some(commit) => {
                 told.facts.insert(HANDED_IN.into(), json!(commit));
@@ -355,7 +362,15 @@ fn verdict_of(judged: Judged) -> Verdict {
     }
 }
 
+fn left_unanswered(ended: &TrialEnded) -> Option<(&Asked, &str)> {
+    let last = ended.asked.last()?;
+    Some((last, last.unanswered()?))
+}
+
 fn how_it_ended(ended: &TrialEnded, told: &Told) -> String {
+    if left_unanswered(ended).is_some() {
+        return ASKED_UNANSWERED.to_owned();
+    }
     if ended.handed_in.is_some() {
         return HANDED_IN.to_owned();
     }
@@ -371,6 +386,11 @@ fn how_it_ended(ended: &TrialEnded, told: &Told) -> String {
 }
 
 fn without_a_commit(ended: &TrialEnded, told: &Told, how: &str) -> Verdict {
+    if let Some((asked, why)) = left_unanswered(ended) {
+        return Verdict::NoVerdict {
+            reason: format!("it asked {:?} and got no answer: {why}", asked.question),
+        };
+    }
     let gave_up = ended.state == UnitState::Stuck
         && told.outcome.as_deref() == Some(CANT)
         && matches!(
@@ -414,6 +434,7 @@ mod tests {
             state,
             note: String::from("made-up note"),
             handed_in: None,
+            asked: Vec::new(),
             repo: Default::default(),
             state_dir: Default::default(),
         };

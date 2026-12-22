@@ -1,21 +1,28 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cases::{Trial, TrialEnded};
+use cases::{RecordedAnswer, Reply, Resumed, Trial, TrialEnded};
 use jiff::Timestamp;
 use serde_json::{Value, json};
-use tracker::{On, QuestionId, QuestionRef, Standing, Stands, UnitId, Waiting};
+use tracker::{Cause, On, QuestionId, QuestionRef, Standing, Stands, UnitId, Waiting};
 use wf::UnitState;
 
 const FACTORY: &str = r#"#!/bin/sh
 at=$(dirname "$0")
 case "$*" in
   *'tracker add'*) echo '{"id": 1}' ;;
-  *'tracker show'*) exec cat "$at/shown-$(cat "$at/lanes" 2>/dev/null | wc -l | tr -d ' ').json" ;;
-  lane*) echo ran >> "$at/lanes" ;;
+  *'question show'*) echo '{"question": {"id": 4, "name": null, "title": "Greet whom?", "detail": "", "options": [], "default": null, "asked_by": null, "created_at": "1970-01-01T00:00:00Z", "resolution": null, "waiting": 1}, "units": []}' ;;
+  *'tracker show'*) exec cat "$at/shown-$(cat "$at/lanes" "$at/answers" 2>/dev/null | wc -l | tr -d ' ').json" ;;
+  *'tracker answer'*)
+    if [ -e "$at/dies-answering" ]; then rm "$at/dies-answering"; exit 1; fi
+    echo "$*" >> "$at/answers" ;;
+  lane*)
+    echo ran >> "$at/lanes"
+    tree="$WF_STATE_DIR/work/unit-1-a1"
+    [ -d "$tree" ] || git worktree add -q --detach "$tree" ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 "#;
@@ -40,7 +47,7 @@ fn git(repo: &Path, args: &[&str]) -> String {
 fn shown(state: UnitState, note: &str, waiting: Option<&Waiting>) -> Value {
     let mut shown = json!({
         "unit": {"state": state.to_string(), "attempt": 1},
-        "transitions": [{"note": note}],
+        "transitions": [{"cause": Cause::Unclassified, "note": note}],
     });
     if let Some(waiting) = waiting {
         shown["waiting"] = json!(waiting);
@@ -70,37 +77,107 @@ fn waits_on(on: On) -> Value {
     shown(UnitState::Waiting, "waits", Some(&waiting))
 }
 
+struct Fixture {
+    dir: tempfile::TempDir,
+    base: String,
+}
+
+impl Fixture {
+    fn shows(shows: impl FnOnce(&str) -> Vec<Value>) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let repository = at("repository");
+        std::fs::create_dir(&repository).unwrap();
+        git(&repository, &["init", "-q"]);
+        git(
+            &repository,
+            &["commit", "-q", "--allow-empty", "-m", "base"],
+        );
+        let base = git(&repository, &["rev-parse", "HEAD"]);
+        std::fs::write(at("frozen.json"), r#"{"title": "Greet the world"}"#).unwrap();
+        os::write_program(at("factory"), FACTORY).unwrap();
+        let mut added = shown(UnitState::Queued, "", None);
+        added["unit"]["attempt"] = json!(0);
+        for (index, show) in std::iter::once(added).chain(shows(&base)).enumerate() {
+            std::fs::write(at(&format!("shown-{index}.json")), show.to_string()).unwrap();
+        }
+        Fixture { dir, base }
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn with_trial<T>(
+        &self,
+        recorded_answer: Option<&RecordedAnswer>,
+        does: impl FnOnce(&Trial<'_>) -> T,
+    ) -> T {
+        does(&Trial {
+            factory: &self.at("factory"),
+            repository: &self.at("repository"),
+            base: &self.base,
+            assignment: &self.at("frozen.json"),
+            arm: None,
+            world: &self.at("world"),
+            recorded_answer,
+            caller_env: BTreeMap::from([("PATH".into(), std::env::var_os("PATH").unwrap())]),
+        })
+    }
+
+    fn lines(&self, name: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(self.at(name)).unwrap();
+        text.lines().map(String::from).collect()
+    }
+}
+
 fn trial_shown_after_each_lane(shows: impl FnOnce(&str) -> Vec<Value>) -> (TrialEnded, usize) {
-    let dir = tempfile::tempdir().unwrap();
-    let at = |name: &str| dir.path().join(name);
-    let repository = at("repository");
-    std::fs::create_dir(&repository).unwrap();
-    git(&repository, &["init", "-q"]);
-    git(
-        &repository,
-        &["commit", "-q", "--allow-empty", "-m", "base"],
+    let fixture = Fixture::shows(shows);
+    let ended = fixture.with_trial(None, |trial| trial.run(Timestamp::UNIX_EPOCH).unwrap());
+    (ended, fixture.lines("lanes").len())
+}
+
+#[test]
+fn a_runner_that_died_giving_the_answer_gives_the_same_one_when_it_resumes() {
+    let fixture = Fixture::shows(|base| {
+        vec![
+            waits_on(On::Question(QuestionRef::Id(QuestionId(4)))),
+            shown(
+                UnitState::Done,
+                &format!("finished: handed in {base}"),
+                None,
+            ),
+        ]
+    });
+    let answer = |note: &str| RecordedAnswer {
+        option: None,
+        note: String::from(note),
+    };
+    std::fs::write(fixture.at("dies-answering"), "").unwrap();
+    let first = answer("everyone");
+    fixture.with_trial(Some(&first), |trial| {
+        trial.run(Timestamp::UNIX_EPOCH).unwrap_err()
+    });
+    let tree = fixture.at("world/state/work/unit-1-a1");
+    std::fs::write(tree.join("later.txt"), "").unwrap();
+
+    let begun = cases::begun(&fixture.at("world")).unwrap().unwrap();
+    let edited = answer("nobody");
+    std::fs::write(fixture.at("world/state/state.db"), "").unwrap();
+    let resumed = fixture.with_trial(Some(&edited), |trial| trial.resume(&begun).unwrap());
+    let Resumed::Ended(ended) = resumed else {
+        panic!("{resumed:?}");
+    };
+    assert_eq!(ended.state, UnitState::Done, "{ended:?}");
+    let [asked] = &ended.asked[..] else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(asked.reply, Reply::Answer(first));
+    assert_eq!(asked.changed_paths, [""; 0]);
+    assert_eq!(
+        fixture.lines("answers"),
+        ["tracker answer q:4 --note=everyone"]
     );
-    let base = git(&repository, &["rev-parse", "HEAD"]);
-    std::fs::write(at("frozen.json"), r#"{"title": "Greet the world"}"#).unwrap();
-    os::write_program(at("factory"), FACTORY).unwrap();
-    let mut added = shown(UnitState::Queued, "", None);
-    added["unit"]["attempt"] = json!(0);
-    for (index, show) in std::iter::once(added).chain(shows(&base)).enumerate() {
-        std::fs::write(at(&format!("shown-{index}.json")), show.to_string()).unwrap();
-    }
-    let ended = Trial {
-        factory: &at("factory"),
-        repository: &repository,
-        base: &base,
-        assignment: &at("frozen.json"),
-        arm: None,
-        world: &at("world"),
-        caller_env: BTreeMap::from([("PATH".into(), std::env::var_os("PATH").unwrap())]),
-    }
-    .run(Timestamp::UNIX_EPOCH)
-    .unwrap();
-    let lanes = std::fs::read_to_string(at("lanes")).unwrap();
-    (ended, lanes.lines().count())
 }
 
 #[test]
@@ -132,6 +209,11 @@ fn a_unit_waiting_on_the_owners_answer_is_how_the_trial_ended() {
     assert_eq!(ended.state, UnitState::Waiting, "{ended:?}");
     assert_eq!(ended.handed_in, None);
     assert_eq!(lanes, 1);
+    let [asked] = &ended.asked[..] else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(asked.question, "Greet whom?");
+    assert!(asked.unanswered().is_some(), "{asked:?}");
 }
 
 #[test]

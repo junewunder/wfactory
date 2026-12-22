@@ -6,6 +6,7 @@ use anyhow::{Context, ensure};
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
+use crate::asked::RecordedAnswer;
 use crate::materialize::CASES_DIR;
 use crate::named_results::NamedResults;
 use crate::split::{Split, Use};
@@ -23,6 +24,7 @@ pub(crate) struct Manifest {
     pub(crate) split: Split,
     pub(crate) test_paths: Option<TestPaths>,
     pub(crate) sealed_check: Option<SealedCheck>,
+    pub(crate) recorded_answer: Option<RecordedAnswer>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -147,6 +149,11 @@ impl Manifest {
             manifest.title,
             manifest.goal
         );
+        if let Some(answer) = &manifest.recorded_answer {
+            answer
+                .refuse_blank()
+                .with_context(|| format!("cannot use {} ({id})", manifest.title))?;
+        }
         Ok((manifest, Written { path, text }))
     }
 

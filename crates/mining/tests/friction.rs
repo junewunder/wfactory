@@ -939,3 +939,177 @@ fn calls_copied_from_an_owner_session_stay_with_its_unit_and_apart_from_its_harn
         assert!(human.contains(line), "{human}");
     }
 }
+
+const OWN_ISSUE: u64 = 42;
+
+fn edit() -> ToolCall {
+    (
+        String::from("Edit"),
+        json!({"file_path": "/w/t1/src/a.rs", "old_string": "a", "new_string": "b"}),
+    )
+}
+
+fn read_inputs() -> ToolCall {
+    served(lane::READ_INPUTS_TOOL, json!({}))
+}
+
+fn github_read(kind: &str, number: u64) -> ToolCall {
+    served(
+        lane::GITHUB_READ_TOOL,
+        json!({"kind": kind, "number": number}),
+    )
+}
+
+fn with_an_issue(sessions: Vec<Vec<ToolCall>>) -> FrictionList {
+    let fixture = Fixture::with_units(&[]);
+    let issue = json!({"repo": "o/r", "number": OWN_ISSUE});
+    let unit = wf::ensure_unit(
+        &fixture.state_dir,
+        "github:o/r#42",
+        &tracker::NewUnit {
+            title: "one",
+            kind: "issue",
+            payload: Some(&issue),
+            ..tracker::NewUnit::default()
+        },
+    )
+    .unwrap()
+    .id()
+    .0;
+    let sessions: Vec<_> = (10..)
+        .zip(sessions)
+        .map(|(job, calls)| (unit, job, calls))
+        .collect();
+    fixture.log(&sessions).found()
+}
+
+fn reread(list: &FrictionList) -> Option<&Friction> {
+    list.named("detour:assignment-reread")
+}
+
+fn rereads_in_one_session(calls: Vec<ToolCall>) -> usize {
+    let found = with_an_issue(vec![calls]);
+    assert_eq!(found.coverage.sessions_judged, 1, "{found:#?}");
+    reread(&found).map_or(0, |friction| friction.calls)
+}
+
+#[test]
+fn every_fetch_of_the_assignment_after_the_first_and_before_the_first_edit_is_a_reread() {
+    let found = with_an_issue(vec![vec![
+        read_inputs(),
+        read("/w/t1/.wf-gathered/issue.json"),
+        github_read("issue", OWN_ISSUE),
+        bash("ls"),
+        edit(),
+        read_inputs(),
+    ]]);
+    let detour = reread(&found).unwrap();
+    assert_eq!((detour.kind, detour.sessions), (Kind::Detour, 1));
+    assert_eq!(
+        detour.calls, 2,
+        "Count neither the first fetch nor one after the first edit"
+    );
+    let medians = detour.detour.unwrap();
+    assert_eq!(medians.median_calls, 2.0);
+    assert_eq!(medians.median_share_of_calls_before_first_edit, 0.5);
+    let line = "median in a session that took it: 2 calls, 50% of its calls before the first edit";
+    assert!(detour.human().contains(line), "{}", detour.human());
+    assert!(found.human().contains(line), "{}", found.human());
+}
+
+#[test]
+fn one_fetch_of_the_assignment_before_an_edit_is_no_detour() {
+    let found = with_an_issue(vec![
+        vec![read_inputs(), edit()],
+        vec![read_inputs(), edit(), read_inputs(), read_inputs()],
+        vec![read_inputs(), bash("echo x > src/a.rs"), read_inputs()],
+    ]);
+    assert_eq!(reread(&found), None);
+}
+
+#[test]
+fn a_read_of_anything_but_the_units_own_assignment_is_no_reread() {
+    for other in [
+        github_read("issue", OWN_ISSUE + 1),
+        github_read("pr", OWN_ISSUE),
+        read("/w/t1/.wf-gathered/previous.json"),
+        read("/w/t2/.wf-gathered/issue.json"),
+        bash("gh issue view 43"),
+        bash("ls .wf-gathered/issue.json"),
+    ] {
+        assert_eq!(
+            rereads_in_one_session(vec![read_inputs(), other.clone(), edit()]),
+            0,
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
+fn a_shell_command_that_fetches_the_assignment_is_a_reread() {
+    for command in [
+        "cat .wf-gathered/assignment.json; ls",
+        "jq -r .body /w/t1/.wf-gathered/assignment.json",
+        "python3 -c 'print(open(\".wf-gathered/issue.json\").read())'",
+        "gh issue view 42 --repo o/r --json body",
+    ] {
+        assert_eq!(
+            rereads_in_one_session(vec![read_inputs(), bash(command), edit()]),
+            1,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_session_with_no_edit_is_counted_whole_and_its_submit_is_not_one_of_its_calls() {
+    let found = with_an_issue(vec![vec![
+        read_inputs(),
+        bash("ls"),
+        bash("ls"),
+        read_inputs(),
+        served(lane::SUBMIT_TOOL, json!({"outcome": "cant"})),
+    ]]);
+    let detour = reread(&found).unwrap();
+    assert_eq!(detour.calls, 1);
+    assert_eq!(
+        detour
+            .detour
+            .unwrap()
+            .median_share_of_calls_before_first_edit,
+        0.25
+    );
+}
+
+#[test]
+fn the_medians_are_over_the_sessions_that_reread() {
+    let rereading = |times: usize| {
+        let mut calls = vec![read_inputs(); times + 1];
+        calls.push(edit());
+        calls
+    };
+    let found = with_an_issue(vec![
+        rereading(0),
+        rereading(0),
+        rereading(1),
+        rereading(3),
+        rereading(4),
+    ]);
+    let detour = reread(&found).unwrap();
+    assert_eq!((detour.sessions, detour.calls), (3, 8));
+    assert_eq!(detour.coverage.sessions_judged, 5);
+    let medians = detour.detour.unwrap();
+    assert_eq!(medians.median_calls, 3.0);
+    assert_eq!(medians.median_share_of_calls_before_first_edit, 0.75);
+}
+
+#[test]
+fn an_input_cut_after_the_first_edit_leaves_the_detour_judged() {
+    let long = bash(&format!("echo {}", "x".repeat(lane::BASH_COMMAND_CHARS)));
+    let found = with_an_issue(vec![
+        vec![read_inputs(), edit(), long.clone()],
+        vec![read_inputs(), long, edit()],
+        vec![read_inputs(), read_inputs(), edit()],
+    ]);
+    assert_eq!(reread(&found).unwrap().coverage.sessions_judged, 2);
+}

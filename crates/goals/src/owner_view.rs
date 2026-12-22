@@ -66,6 +66,15 @@ struct Recorded {
     state: Option<State>,
     last: i64,
     open: Vec<Correction>,
+    sees: Vec<i64>,
+    corrections: Vec<(i64, Correction)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Judged {
+    NotSince,
+    Corrected,
+    Seen { corrected_first: bool },
 }
 
 #[derive(Debug, Default)]
@@ -143,12 +152,19 @@ impl Recorded {
                 .parse()
                 .map_err(|_| corrupt("to_state", moved.to.clone()))?;
             match event {
-                Event::See => recorded.open.clear(),
-                Event::Correct => recorded.open.push(Correction {
-                    at: moved.at,
-                    recorded: serde_json::from_value(moved.detail.clone())
-                        .map_err(|_| corrupt("detail", moved.detail.to_string()))?,
-                }),
+                Event::See => {
+                    recorded.open.clear();
+                    recorded.sees.push(moved.id);
+                }
+                Event::Correct => {
+                    let correction = Correction {
+                        at: moved.at,
+                        recorded: serde_json::from_value(moved.detail.clone())
+                            .map_err(|_| corrupt("detail", moved.detail.to_string()))?,
+                    };
+                    recorded.open.push(correction.clone());
+                    recorded.corrections.push((moved.id, correction));
+                }
                 Event::Change => {}
             }
             recorded.state = Some(to);
@@ -211,6 +227,34 @@ impl OwnerViews {
         self.by_goal
             .get(&goal)
             .map_or(&[], |recorded| recorded.open.as_slice())
+    }
+
+    pub(crate) fn corrections(&self, goal: u64) -> impl Iterator<Item = &Correction> {
+        self.by_goal
+            .get(&goal)
+            .into_iter()
+            .flat_map(|recorded| &recorded.corrections)
+            .map(|(_, correction)| correction)
+    }
+
+    pub(crate) fn judged_since_done(&self, goal: u64, unit: UnitId) -> Judged {
+        let (Some(recorded), Some(done)) = (self.by_goal.get(&goal), self.done_by.get(&unit))
+        else {
+            return Judged::NotSince;
+        };
+        let seen = recorded.sees.iter().find(|see| *see > done);
+        let corrected = recorded
+            .corrections
+            .iter()
+            .map(|(id, _)| id)
+            .find(|id| *id > done);
+        match (seen, corrected) {
+            (None, None) => Judged::NotSince,
+            (None, Some(_)) => Judged::Corrected,
+            (Some(see), corrected) => Judged::Seen {
+                corrected_first: corrected.is_some_and(|id| id < see),
+            },
+        }
     }
 }
 

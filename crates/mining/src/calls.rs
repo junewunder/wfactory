@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use lane::IssueRef;
 use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
@@ -23,6 +24,7 @@ pub struct Session {
 pub struct Call {
     pub session: Session,
     pub logged: LoggedCall,
+    pub submits: bool,
     pub pipelines_besides_submit: Vec<Pipeline>,
 }
 
@@ -40,6 +42,7 @@ pub struct Calls {
     pub first_logged_micros: HashMap<String, i64>,
     pub workspaces: HashMap<SessionKey, PathBuf>,
     pub unit_titles: HashMap<i64, String>,
+    pub unit_issues: HashMap<i64, IssueRef>,
     pub owner_jobs: Vec<String>,
     pub state_dir: PathBuf,
     pub home: Option<PathBuf>,
@@ -72,6 +75,7 @@ impl StateLog {
             first_logged_micros: self.first_logged_micros()?,
             workspaces: sources.workspaces,
             unit_titles: self.unit_titles()?,
+            unit_issues: self.unit_issues()?,
             owner_jobs: owner_jobs.to_vec(),
             state_dir: std::path::absolute(&self.state_dir)
                 .with_context(|| format!("cannot make {} absolute", self.state_dir.display()))?,
@@ -99,9 +103,31 @@ impl StateLog {
             .filter_map(|row| Some((row.first()?.as_i64()?, row.get(1)?.as_str()?.to_owned())))
             .collect())
     }
+
+    fn unit_issues(&self) -> anyhow::Result<HashMap<i64, IssueRef>> {
+        Ok(self
+            .reader
+            .query("SELECT id, payload FROM state.unit")?
+            .rows
+            .into_iter()
+            .filter_map(|row| {
+                let issue = serde_json::from_str(row.get(1)?.as_str()?).ok()?;
+                Some((row.first()?.as_i64()?, issue))
+            })
+            .collect())
+    }
 }
 
 impl Calls {
+    pub(crate) fn before_first_edit<'a>(&self, session: &'a SessionCalls) -> Vec<&'a Call> {
+        session
+            .calls
+            .iter()
+            .filter(|call| !call.submits)
+            .take_while(|call| !call.logged.edits(&self.workspaces))
+            .collect()
+    }
+
     pub fn directory<'a>(&'a self, call: &'a Call) -> Option<&'a Path> {
         let of_the_run = self
             .workspaces
@@ -262,6 +288,7 @@ fn call_of(session: Session, logged: &LoggedCall, submit: Option<&SubmitCommand>
     Call {
         session,
         logged: logged.clone(),
+        submits: logged.submits(submit),
         pipelines_besides_submit,
     }
 }
