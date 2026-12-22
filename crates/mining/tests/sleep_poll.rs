@@ -140,6 +140,17 @@ fn a_sleep_for_a_server_or_with_no_look_next_is_not_counted() {
         ],
         vec![job(), bash("sleep 2"), bash("git status"), job()],
         vec![bash("git commit -m 'sleep 60'"), job()],
+        vec![
+            bash("git commit -m 'Stop the `sleep 60` loop'"),
+            run_check(),
+        ],
+        vec![
+            bash("git commit -m \"Stop the \\`sleep 60\\` loop\""),
+            run_check(),
+        ],
+        vec![bash("out=/state/jobs/5.out; sleep 30")],
+        vec![bash("export out=/state/jobs/5.out; sleep 30; echo $out")],
+        vec![bash("out=/state/jobs/5.out; sleep 30; grep '$out' notes")],
         vec![bash("sleep 2 && cat src/jobs/mod.rs target/a.out")],
         vec![bash("sleep 2; echo job show jobs/5.out")],
         vec![bash("sleep 2 && /opt/toy job start -- make")],
@@ -162,6 +173,16 @@ fn a_look_at_a_job_in_the_shell_or_at_its_output_is_counted_once_per_call() {
         vec![bash(&format!("sleep 30; grep -c ok < {output}"))],
         vec![bash(&format!(
             "timeout 600 bash -c 'while [ -z \"$(tail -1 {output})\" ]; do sleep 5; done'"
+        ))],
+        vec![bash(&format!("out={output}; sleep 30; tail \"$out\""))],
+        vec![bash(&format!(
+            "out={output}; until grep -q done \"$out\"; do sleep 5; done"
+        ))],
+        vec![bash(&format!(
+            "out={output}; sleep 30; grep -c ok < ${{out}}"
+        ))],
+        vec![bash(&format!(
+            "out={output}; while [ -z \"$(tail -1 \"$out\")\" ]; do sleep 5; done"
         ))],
         vec![bash("sleep 30; ls -t ../../jobs | head -1")],
         vec![bash("sleep 30; cd /elsewhere && tail jobs/*.out")],

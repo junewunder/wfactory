@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +15,32 @@ enum Token {
 struct Word {
     text: String,
     quoted: bool,
+    substitutions: Vec<String>,
+    variables: Vec<VariableUse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VariableUse {
+    name: String,
+    at: Range<usize>,
+}
+
+type Variables = BTreeMap<String, String>;
+
+impl Word {
+    fn expanded(&self, variables: &Variables) -> String {
+        let mut expanded = String::new();
+        let mut copied = 0;
+        for used in &self.variables {
+            if let Some(value) = variables.get(&used.name) {
+                expanded.push_str(&self.text[copied..used.at.start]);
+                expanded.push_str(value);
+                copied = used.at.end;
+            }
+        }
+        expanded.push_str(&self.text[copied..]);
+        expanded
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,7 +48,7 @@ pub struct Simple {
     words: Vec<Word>,
     heredoc: Option<String>,
     here_string: Option<String>,
-    redirects: Vec<(String, Option<String>)>,
+    redirects: Vec<(String, Option<Word>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +79,17 @@ struct Lexer {
 }
 
 impl Lexer {
+    fn new(chars: Vec<char>, at: usize) -> Lexer {
+        Lexer {
+            chars,
+            at,
+            tokens: Vec::new(),
+            bodies: Vec::new(),
+            word: None,
+            pending: Vec::new(),
+        }
+    }
+
     fn peek(&self, ahead: usize) -> Option<char> {
         self.chars.get(self.at + ahead).copied()
     }
@@ -65,48 +104,105 @@ impl Lexer {
         }
     }
 
-    fn take_until(&mut self, close: char, escapes: bool) -> String {
+    fn take_until(&mut self, close: char) -> String {
         let mut text = String::new();
         while let Some(c) = self.peek(0) {
             self.at += 1;
             if c == close {
                 break;
             }
-            if escapes
-                && c == '\\'
-                && let Some(next) = self.peek(0)
-            {
-                self.at += 1;
-                if !matches!(next, '"' | '\\' | '$' | '`') {
-                    text.push('\\');
-                }
-                text.push(next);
-                continue;
-            }
             text.push(c);
         }
         text
     }
 
-    fn take_substitution(&mut self) -> String {
-        let mut text = String::from("$(");
-        self.at += 2;
-        let mut depth = 1;
+    fn take_double_quoted(&mut self) {
+        self.at += 1;
+        self.word().quoted = true;
         while let Some(c) = self.peek(0) {
-            self.at += 1;
-            text.push(c);
             match c {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
+                '"' => {
+                    self.at += 1;
+                    break;
+                }
+                '\\' => {
+                    self.at += 1;
+                    let next = self.peek(0);
+                    if !matches!(next, Some('"' | '\\' | '$' | '`')) {
+                        self.word().text.push('\\');
+                    }
+                    if let Some(next) = next {
+                        self.at += 1;
+                        self.word().text.push(next);
                     }
                 }
-                _ => {}
+                '`' => self.take_backticks(),
+                '$' => self.take_dollar(),
+                c => {
+                    self.at += 1;
+                    self.word().text.push(c);
+                }
             }
         }
-        text
+    }
+
+    fn take_backticks(&mut self) {
+        self.at += 1;
+        let script = self.take_until('`');
+        let word = self.word();
+        word.text.push('`');
+        word.text.push_str(&script);
+        word.text.push('`');
+        word.substitutions.push(script);
+    }
+
+    fn take_dollar(&mut self) {
+        if self.peek(1) == Some('(') {
+            self.take_substitution();
+            return;
+        }
+        let braced = self.peek(1) == Some('{');
+        let before_name = if braced { 2 } else { 1 };
+        let name: String = self
+            .chars
+            .iter()
+            .skip(self.at + before_name)
+            .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+            .collect();
+        let after_name = before_name + name.len();
+        let closed = !braced || self.peek(after_name) == Some('}');
+        if !is_variable_name(&name) || !closed {
+            self.at += 1;
+            self.word().text.push('$');
+            return;
+        }
+        let end = self.at + after_name + usize::from(braced);
+        let written: String = self.chars[self.at..end].iter().collect();
+        self.at = end;
+        let word = self.word();
+        let start = word.text.len();
+        word.text.push_str(&written);
+        word.variables.push(VariableUse {
+            name,
+            at: start..word.text.len(),
+        });
+    }
+
+    fn take_substitution(&mut self) {
+        let start = self.at + 2;
+        let mut inside = Lexer::new(std::mem::take(&mut self.chars), start);
+        let closed = inside.scan_to_closing_paren();
+        self.chars = inside.chars;
+        self.at = inside.at;
+        let script_end = if closed { self.at - 1 } else { self.at };
+        let script: String = self.chars[start..script_end].iter().collect();
+        let word = self.word();
+        word.text.push_str("$(");
+        word.text.push_str(&script);
+        if closed {
+            word.text.push(')');
+            word.substitutions.push(script);
+        }
     }
 
     fn take_delimiter(&mut self) -> String {
@@ -118,7 +214,7 @@ impl Lexer {
             match c {
                 '\'' | '"' => {
                     self.at += 1;
-                    delimiter.push_str(&self.take_until(c, false));
+                    delimiter.push_str(&self.take_until(c));
                 }
                 '\\' => self.at += 1,
                 c if c.is_whitespace() || matches!(c, ';' | '&' | '|' | '<' | '>' | ')') => break,
@@ -220,6 +316,17 @@ impl Lexer {
     }
 
     fn run(mut self) -> (Vec<Token>, Vec<String>) {
+        while self.scan_to_closing_paren() {
+            self.end_word();
+            self.tokens.push(Token::Separator);
+        }
+        self.end_word();
+        self.read_bodies();
+        (self.tokens, self.bodies)
+    }
+
+    fn scan_to_closing_paren(&mut self) -> bool {
+        let mut open = 0;
         while let Some(c) = self.peek(0) {
             match c {
                 '\n' => {
@@ -243,31 +350,31 @@ impl Lexer {
                         None => {}
                     }
                 }
-                '\'' | '"' => {
+                '"' => self.take_double_quoted(),
+                '\'' => {
                     self.at += 1;
-                    let text = self.take_until(c, c == '"');
+                    let text = self.take_until('\'');
                     let word = self.word();
                     word.text.push_str(&text);
                     word.quoted = true;
                 }
-                '`' => {
-                    self.at += 1;
-                    let text = self.take_until('`', false);
-                    let word = self.word();
-                    word.text.push('`');
-                    word.text.push_str(&text);
-                    word.text.push('`');
-                }
-                '$' if self.peek(1) == Some('(') => {
-                    let text = self.take_substitution();
-                    self.word().text.push_str(&text);
-                }
+                '`' => self.take_backticks(),
+                '$' => self.take_dollar(),
                 '#' if self.word.is_none() => {
                     while self.peek(0).is_some_and(|c| c != '\n') {
                         self.at += 1;
                     }
                 }
+                ')' if open == 0 => {
+                    self.at += 1;
+                    return true;
+                }
                 ';' | '(' | ')' => {
+                    match c {
+                        '(' => open += 1,
+                        ')' => open -= 1,
+                        _ => {}
+                    }
                     self.end_word();
                     self.at += 1;
                     self.tokens.push(Token::Separator);
@@ -314,22 +421,12 @@ impl Lexer {
                 }
             }
         }
-        self.end_word();
-        self.read_bodies();
-        (self.tokens, self.bodies)
+        false
     }
 }
 
 pub fn pipelines(command: &str) -> Vec<Pipeline> {
-    let (tokens, bodies) = Lexer {
-        chars: command.chars().collect(),
-        at: 0,
-        tokens: Vec::new(),
-        bodies: Vec::new(),
-        word: None,
-        pending: Vec::new(),
-    }
-    .run();
+    let (tokens, bodies) = Lexer::new(command.chars().collect(), 0).run();
     let mut found = Vec::new();
     let mut commands = vec![Simple::default()];
     let mut text: Vec<String> = Vec::new();
@@ -385,7 +482,7 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
                 if op == "<<<" {
                     simple.here_string = target.map(|word| word.text);
                 } else {
-                    simple.redirects.push((op, target.map(|word| word.text)));
+                    simple.redirects.push((op, target));
                 }
             }
         }
@@ -404,23 +501,35 @@ fn shown(word: &Word) -> String {
     }
 }
 
+fn is_variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+}
+
 fn is_assignment(word: &Word) -> bool {
-    match word.text.split_once('=') {
-        Some((name, _)) => {
-            !name.is_empty()
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && !name.starts_with(|c: char| c.is_ascii_digit())
-        }
-        None => false,
+    word.text
+        .split_once('=')
+        .is_some_and(|(name, _)| is_variable_name(name))
+}
+
+fn assign(word: &Word, variables: &mut Variables) {
+    if is_assignment(word)
+        && let Some((name, value)) = word.expanded(variables).split_once('=')
+    {
+        variables.insert(name.to_owned(), value.to_owned());
     }
 }
 
 fn program_of(word: &Word) -> String {
-    word.text
-        .rsplit('/')
+    program_named(&word.text)
+}
+
+fn program_named(text: &str) -> String {
+    text.rsplit('/')
         .next()
         .filter(|name| !name.is_empty())
-        .unwrap_or(&word.text)
+        .unwrap_or(text)
         .to_owned()
 }
 
@@ -642,8 +751,8 @@ impl Simple {
         let redirected = self.redirects.iter().any(|(op, target)| {
             op.contains('>')
                 && target
-                    .as_deref()
-                    .is_some_and(|path| in_work_tree(path, workspace))
+                    .as_ref()
+                    .is_some_and(|path| in_work_tree(&path.text, workspace))
         });
         if redirected {
             return true;
@@ -715,6 +824,7 @@ impl SubmitCommand {
 const LEADING_KEYWORDS: [&str; 10] = [
     "do", "then", "else", "elif", "if", "while", "until", "!", "{", "time",
 ];
+const DECLARES: [&str; 5] = ["export", "declare", "local", "readonly", "typeset"];
 const WRAPPERS: [&str; 6] = ["timeout", "nohup", "env", "command", "exec", "nice"];
 const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
 
@@ -726,83 +836,60 @@ pub struct Ran {
 }
 
 pub fn everything_ran(pipelines: &[Pipeline]) -> Vec<Ran> {
-    pipelines
-        .iter()
-        .flat_map(|pipeline| &pipeline.commands)
-        .flat_map(|simple| {
-            let ran = simple.ran();
-            let mut scripts: Vec<String> = simple
-                .words
-                .iter()
-                .flat_map(|word| substitutions(&word.text))
-                .collect();
-            scripts.extend(ran.as_ref().and_then(|ran| simple.shell_script(ran)));
-            let nested = scripts
-                .iter()
-                .flat_map(|script| everything_ran(&self::pipelines(script)))
-                .collect::<Vec<_>>();
-            ran.into_iter().chain(nested)
-        })
-        .collect()
+    ran_with(pipelines, Variables::new())
 }
 
-fn substitutions(text: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find(['$', '`']) {
-        let quoted_back = rest[at..].starts_with('`');
-        let opened = &rest[at + 1..];
-        let inside = if quoted_back {
-            opened
-        } else if let Some(inside) = opened.strip_prefix('(') {
-            inside
-        } else {
-            rest = opened;
-            continue;
-        };
-        let mut depth = 1;
-        let end = inside
-            .char_indices()
-            .find(|(_, c)| {
-                match c {
-                    '`' if quoted_back => depth = 0,
-                    '(' if !quoted_back => depth += 1,
-                    ')' if !quoted_back => depth -= 1,
-                    _ => {}
-                }
-                depth == 0
-            })
-            .map(|(end, _)| end);
-        let Some(end) = end else {
-            break;
-        };
-        found.push(inside[..end].to_owned());
-        rest = &inside[end + 1..];
+fn ran_with(pipelines: &[Pipeline], mut variables: Variables) -> Vec<Ran> {
+    let mut everything = Vec::new();
+    for simple in pipelines.iter().flat_map(|pipeline| &pipeline.commands) {
+        let (ran, assigned) = simple.ran(&variables);
+        let script = ran.as_ref().and_then(|ran| simple.shell_script(ran));
+        let only_assigns = ran.is_none();
+        everything.extend(ran);
+        for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
+            everything.extend(ran_with(&self::pipelines(substitution), variables.clone()));
+        }
+        if let Some(script) = script {
+            everything.extend(ran_with(&self::pipelines(&script), assigned.clone()));
+        }
+        if only_assigns {
+            variables = assigned;
+        }
     }
-    found
+    everything
 }
 
 impl Simple {
-    fn ran(&self) -> Option<Ran> {
+    fn ran(&self, variables: &Variables) -> (Option<Ran>, Variables) {
+        let mut assigned = variables.clone();
         let mut words = self.words.as_slice();
         while let Some((first, rest)) = words.split_first() {
             let keyword = !first.quoted && LEADING_KEYWORDS.contains(&first.text.as_str());
             if keyword || is_assignment(first) {
+                assign(first, &mut assigned);
                 words = rest;
                 continue;
             }
-            let program = program_of(first);
+            let program = program_named(&first.expanded(variables));
+            if DECLARES.contains(&program.as_str()) {
+                for word in rest {
+                    assign(word, &mut assigned);
+                }
+                return (None, assigned);
+            }
             if !WRAPPERS.contains(&program.as_str()) {
-                return Some(Ran {
+                let ran = Ran {
                     program,
-                    args: rest.iter().map(|word| word.text.clone()).collect(),
+                    args: rest.iter().map(|word| word.expanded(variables)).collect(),
                     read_from: self
                         .redirects
                         .iter()
                         .filter(|(op, _)| op.ends_with('<'))
-                        .filter_map(|(_, target)| target.clone())
+                        .filter_map(|(_, target)| target.as_ref())
+                        .map(|target| target.expanded(variables))
                         .collect(),
-                });
+                };
+                return (Some(ran), assigned);
             }
             let its_own = rest
                 .iter()
@@ -810,7 +897,7 @@ impl Simple {
                 .count();
             words = &rest[its_own..];
         }
-        None
+        (None, assigned)
     }
 
     fn shell_script(&self, ran: &Ran) -> Option<String> {
@@ -1137,5 +1224,48 @@ mod tests {
         );
         assert_eq!(ran("git commit -m 'sleep 5'"), ["git"]);
         assert_eq!(ran("echo $HOME '$(' $"), ["echo"]);
+        assert_eq!(
+            ran("echo \"$(grep -c \"a b)\" \"$(ls)\")\"; pwd"),
+            ["echo", "grep", "ls", "pwd"]
+        );
+        assert_eq!(
+            ran("git commit -m \"$(cat <<'EOF'\ndon't :(\nEOF\n)\"; pwd"),
+            ["git", "cat", "pwd"]
+        );
+        for only_text in [
+            "git commit -m 'Stop the `sleep 60` loop'",
+            "git commit -m \"Stop the \\`sleep 60\\` loop\"",
+            "git commit -m 'Stop $(sleep 60)'",
+            "git commit -m \"Stop \\$(sleep 60)\"",
+            "git commit -m \\`sleep 60\\`",
+        ] {
+            assert_eq!(ran(only_text), ["git"], "{only_text}");
+        }
+        assert_eq!(
+            ran("git commit -m \"Stop `sleep 60`\""),
+            ["git", "sleep"],
+            "double quotes leave backticks live"
+        );
+    }
+
+    #[test]
+    fn a_variable_set_earlier_in_the_call_is_put_in_where_the_shell_would() {
+        let args = |command: &str| {
+            super::everything_ran(&pipelines(command))
+                .into_iter()
+                .flat_map(|ran| ran.args.into_iter().chain(ran.read_from))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(args("d=/a; f=$d/b; cat \"$f\" ${f}c"), ["/a/b", "/a/bc"]);
+        assert_eq!(args("export f=/a; cat < $f"), ["/a"]);
+        assert_eq!(args("f=/a bash -c 'cat $f'"), ["-c", "cat $f", "/a"]);
+        assert_eq!(args("f=/a; f=/b; cat $f"), ["/b"]);
+        assert_eq!(args("f=/a; cat '$f' \\$f \"\\$f\""), ["$f", "$f", "$f"]);
+        assert_eq!(
+            args("cat $f ${f:-x}; f=/a"),
+            ["$f", "${f:-x}"],
+            "a variable not set yet stays as written"
+        );
+        assert_eq!(args("f=/a cat $f; cat $f"), ["$f", "$f"]);
     }
 }
