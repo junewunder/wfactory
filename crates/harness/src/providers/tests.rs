@@ -14,6 +14,7 @@ use tracker::{NewUnit, Tracker, Unit};
 use wf::{Cx, Gh, IssueRef, Outcome, Stop, json};
 
 use super::{CodexShare, DEFAULT_SHARE, MODEL, Provider, SHARE};
+use crate::intake::tests::raw_answer;
 use support::{Harness, SessionPlan, exited};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
@@ -22,7 +23,7 @@ const HELD_FOR: SignedDuration = SignedDuration::from_mins(20);
 const GATE: &str = "cargo xtask check";
 const FAILED: &str = r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.test/o/r/actions/runs/7/job/99"}]"#;
 const PASSED: &str =
-    r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"}]"#;
+    r#"[{"__typename":"StatusContext","context":"wfactory/xtask","state":"SUCCESS"}]"#;
 
 thread_local! {
     static GIVEN: RefCell<Option<(Gh, Option<CodexShare>)>> = const { RefCell::new(None) };
@@ -62,6 +63,7 @@ impl Factory {
         let gh_state = root.join("gh");
         std::fs::create_dir_all(gh_state.join("pr")).unwrap();
         std::fs::write(gh_state.join("checks"), PASSED).unwrap();
+        std::fs::write(gh_state.join("notices-pushed-merges"), "").unwrap();
         let program = root.join("fake-gh");
         os::write_program(
             &program,
@@ -85,7 +87,7 @@ impl Factory {
             ..Gh::default()
         };
         let issue = root.join("issue.json");
-        std::fs::write(&issue, json!({"number": 42, "labels": labels}).to_string()).unwrap();
+        std::fs::write(&issue, raw_answer(labels).to_string()).unwrap();
         let issue_gh = root.join("issue-gh");
         os::write_program(&issue_gh, format!("#!/bin/sh\ncat '{}'\n", issue.display())).unwrap();
         let issue_gh = Gh {
@@ -144,6 +146,7 @@ impl Factory {
         let run_probes = |store: &mut store::Store| {
             polls.set(polls.get() + 1);
             assert!(polls.get() < MOST_POLLS, "the unit never settles");
+            self.stack_lander_round();
             support::ask_probes(store, &probes, &|| clock.now())
         };
         let mut store = harness.store();
@@ -164,6 +167,17 @@ impl Factory {
             Mode::UntilEmpty,
         )
         .unwrap()
+    }
+
+    fn stack_lander_round(&self) {
+        lane::StackLander::new(
+            self.gh.clone(),
+            lane::Repo::new(&self.harness.root),
+            &self.harness.state_dir,
+            crate::GATE_STATUS,
+        )
+        .round(&mut |_: &lane::ToGate<'_>| Ok::<_, lane::Error>(lane::Gated::Passed))
+        .unwrap();
     }
 
     fn asked(&self) -> Vec<String> {

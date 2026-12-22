@@ -1630,8 +1630,8 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
     assert_eq!((queue.queued.takeable, queue.queued.waiting), (0, 1));
     assert_eq!(queue.waiting, [held_back]);
     assert_eq!(
-        queue.idle_because(),
-        "nothing to take: 1 waiting on prerequisites, 1 listed issue held back by its blockers"
+        queue.idle_because(&tracker::LabelFilter::default()),
+        "nothing to take: 1 waiting on prerequisites, 1 listed issue held back"
     );
     let mut text = String::new();
     queue.human(&mut text);
@@ -1746,6 +1746,17 @@ fn idle_with_work_names_only_work_the_run_can_take() {
         shown.faults.is_empty(),
         "ignore issues listed under other labels"
     );
+    assert_eq!(
+        shown.lanes[0].idle.as_deref(),
+        Some(
+            "nothing to take: 1 queued unit under labels this run does not take (+docs), 1 listed issue under labels this run does not take (+docs)"
+        ),
+        "say that the run's labels leave the lane idle"
+    );
+    assert!(
+        shown.queue.next.is_empty(),
+        "lanes take none of the issues under other labels"
+    );
     seen.listed.push(super::Listed {
         label: "docs".into(),
         ..listed_issues(&[42], 660)
@@ -1753,6 +1764,24 @@ fn idle_with_work_names_only_work_the_run_can_take() {
     shown.with_queue(super::queue(&mut store, at(661), &seen).unwrap());
     assert_eq!(shown.faults.len(), 1);
     assert!(shown.faults[0].reason.contains("github:o/r#42"));
+    assert_eq!(
+        shown.lanes[0].idle.as_deref(),
+        Some(
+            "1 listed issue has no unit yet: a lane takes one at its next look unless a wait below holds it"
+        ),
+        "count only the issue the run takes"
+    );
+    assert_eq!(
+        shown
+            .queue
+            .next
+            .iter()
+            .flat_map(|next| &next.issues)
+            .map(|issue| issue.number)
+            .collect::<Vec<_>>(),
+        [42],
+        "order only the issues the run takes"
+    );
 
     let docs = Tracker::new(&mut store)
         .add_unit(

@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use machines::unit::State;
+use rusqlite::Connection;
 use serde::Deserialize;
 use store::Store;
-use tracker::{Outside, Tracker, Unit};
+use tracker::{Outside, Tracker, Unit, Wait};
 
 use crate::issues::issue_of_key;
 use crate::{FRESH_ISSUES_ENV, ISSUE_LIST_LIMIT, Issue, Issues, Take, TakeFailed, Took};
@@ -53,18 +54,29 @@ fn queued_priorities(store: &mut Store, repo: &str) -> Result<BTreeMap<u64, i64>
         .collect())
 }
 
+pub struct ListedIssues<'a> {
+    pub open: &'a [Issue],
+    pub checkout: &'a Path,
+    pub state_dir: &'a Path,
+    pub store: &'a Connection,
+}
+
+pub type HoldsFn = fn(&ListedIssues<'_>) -> Result<BTreeMap<u64, String>, String>;
+
 #[derive(Clone, Copy, Debug)]
 pub struct IssueQueue {
     pub kind: &'static str,
     pub label: &'static str,
     pub repository: fn(&Path) -> Result<String, String>,
     pub prerequisites: Option<fn(&str) -> BTreeSet<u64>>,
+    pub holds: Option<HoldsFn>,
 }
 
 pub struct IssueListing {
     pub open: Vec<Issue>,
     pub graph: BTreeMap<u64, BTreeSet<u64>>,
     pub holds: BTreeMap<u64, Vec<String>>,
+    pub factory_holds: BTreeMap<u64, String>,
 }
 
 #[derive(Deserialize)]
@@ -130,8 +142,10 @@ impl IssueQueue {
         format!("label:{} sort:created-asc", self.label)
     }
 
-    pub fn listing(&self, issues: &Issues) -> Result<IssueListing, TakeFailed> {
-        self.read(issues, &self.numbers(issues)?, false)
+    pub fn listing(&self, issues: &Issues, store: &Store) -> Result<IssueListing, TakeFailed> {
+        let mut listing = self.read(issues, &self.numbers(issues)?, false)?;
+        listing.factory_holds = self.held_by_factory(issues, store, &listing.open)?;
+        Ok(listing)
     }
 
     fn numbers(&self, issues: &Issues) -> Result<Vec<u64>, TakeFailed> {
@@ -147,6 +161,7 @@ impl IssueQueue {
     fn listing_by_priority(
         &self,
         issues: &Issues,
+        store: &Store,
         priorities: &BTreeMap<u64, i64>,
     ) -> Result<IssueListing, TakeFailed> {
         let numbers = self.numbers(issues)?;
@@ -159,6 +174,7 @@ impl IssueQueue {
                 .collect();
             self.read_each_it_can(issues, &past_the_limit, &mut listing)?;
         }
+        listing.factory_holds = self.held_by_factory(issues, store, &listing.open)?;
         listing.open.sort_by_key(|issue| {
             let priority = priorities.get(&issue.number).copied().unwrap_or_default();
             issue_order(priority, issue.number)
@@ -194,6 +210,40 @@ impl IssueQueue {
         Ok(())
     }
 
+    fn held_by_factory(
+        &self,
+        issues: &Issues,
+        store: &Store,
+        open: &[Issue],
+    ) -> Result<BTreeMap<u64, String>, TakeFailed> {
+        let Some(holds) = self.holds else {
+            return Ok(BTreeMap::new());
+        };
+        let read_only = store.read_only().map_err(tracker::Error::from)?;
+        let listed = ListedIssues {
+            open,
+            checkout: &issues.dir,
+            state_dir: store.state_dir(),
+            store: &read_only,
+        };
+        match holds(&listed) {
+            Ok(mut held) => {
+                held.retain(|number, _| open.iter().any(|issue| issue.number == *number));
+                Ok(held)
+            }
+            Err(why) => {
+                tracing::warn!(
+                    name: "issue.holds_failed",
+                    kind = self.kind,
+                    label = self.label,
+                    why,
+                    "issue.holds_failed"
+                );
+                Ok(BTreeMap::new())
+            }
+        }
+    }
+
     fn read(
         &self,
         issues: &Issues,
@@ -204,6 +254,7 @@ impl IssueQueue {
             open: Vec::new(),
             graph: BTreeMap::new(),
             holds: BTreeMap::new(),
+            factory_holds: BTreeMap::new(),
         };
         let (owner, name) = issues
             .repo()
@@ -321,30 +372,57 @@ impl IssueQueue {
     pub(crate) fn take(&self, take: &mut Take<'_>) -> Result<Took, TakeFailed> {
         let repo = (self.repository)(take.checkout())?;
         let issues = Issues::new(take.gh, take.checkout(), &repo);
-        let candidates = if let Some(key) = take.only_key {
+        let candidates: Vec<Issue> = if let Some(key) = take.only_key {
             let Some(at) = issue_of_key(key).filter(|at| at.repo == repo) else {
-                return Ok(Took::Nothing(tracker::Wait::Empty));
+                return Ok(Took::Nothing(Wait::Empty));
             };
             vec![self.verify(&issues, at.number)?]
         } else {
             let priorities = queued_priorities(take.store, &repo)?;
-            let listing = self.listing_by_priority(&issues, &priorities)?;
+            let listing = self.listing_by_priority(&issues, take.store, &priorities)?;
             listing
                 .open
                 .into_iter()
                 .filter(|i| {
-                    listing.graph[&i.number].is_empty() && !listing.holds.contains_key(&i.number)
+                    listing.graph[&i.number].is_empty()
+                        && !listing.holds.contains_key(&i.number)
+                        && !listing.factory_holds.contains_key(&i.number)
                 })
                 .collect()
         };
-        issues.take_first_checked(
-            take,
-            candidates.iter().map(|i| Outside {
-                labels: vec![self.label.into()],
-                ..issues.outside(i, self.kind)
-            }),
-            Some(self),
-        )
+        let (offered, under_other_labels) = self.offered(take, &issues, &candidates)?;
+        let took = issues.take_first_checked(take, offered, Some(self))?;
+        if under_other_labels > 0 && took == Took::Nothing(Wait::Empty) {
+            return Ok(Took::Nothing(Wait::OnlyOtherLabels {
+                queued: under_other_labels,
+            }));
+        }
+        Ok(took)
+    }
+
+    fn offered(
+        &self,
+        take: &mut Take<'_>,
+        issues: &Issues,
+        candidates: &[Issue],
+    ) -> Result<(Vec<Outside>, u32), TakeFailed> {
+        let mut offered = Vec::new();
+        let mut under_other_labels = 0;
+        for issue in candidates {
+            let mut outside = issues.outside(issue, self.kind);
+            let unit = match crate::unit_with_key(take.store, &outside.key)? {
+                Some(id) => Some(Tracker::new(take.store).show(id)?.0),
+                None => None,
+            };
+            let claimable = unit.as_ref().is_none_or(|unit| unit.state == State::Queued);
+            outside.labels = unit.map_or_else(|| vec![self.label.to_owned()], |unit| unit.labels);
+            if take.labels.takes(&outside.labels) {
+                offered.push(outside);
+            } else if claimable {
+                under_other_labels += 1;
+            }
+        }
+        Ok((offered, under_other_labels))
     }
 }
 

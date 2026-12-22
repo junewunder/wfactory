@@ -2,6 +2,7 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 
@@ -3160,6 +3161,7 @@ fn retry_and_owner_take_require_fresh_approval_and_completed_blockers() {
         label: "ready",
         repository: |_| Ok(REPO.into()),
         prerequisites: None,
+        holds: None,
     };
     let kind = LaneKind::issues("issues", queue);
     let run = || {
@@ -3240,6 +3242,206 @@ fn retry_and_owner_take_require_fresh_approval_and_completed_blockers() {
         run().len(),
         1,
         "release the retry once the blocker is completed"
+    );
+}
+
+fn holds_as_the_state_directory_says(
+    listed: &lane::ListedIssues<'_>,
+) -> Result<BTreeMap<u64, String>, String> {
+    let numbers: Vec<u64> = listed.open.iter().map(|issue| issue.number).collect();
+    let units: i64 = listed
+        .store
+        .query_row("SELECT count(*) FROM unit", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    let in_checkout = listed.checkout.join(".git").exists();
+    let asked = listed.state_dir.join("asked");
+    let before = std::fs::read_to_string(&asked).unwrap_or_default();
+    std::fs::write(
+        &asked,
+        format!("{before}{numbers:?} units={units} checkout={in_checkout}\n"),
+    )
+    .map_err(|e| e.to_string())?;
+    match std::fs::read_to_string(listed.state_dir.join("hold")) {
+        Ok(why) if why == "broken" => Err(why),
+        Ok(why) => Ok(BTreeMap::from([(62, why), (99, "not listed".into())])),
+        Err(_) => Ok(BTreeMap::new()),
+    }
+}
+
+const WRITES_A_HOOK_MAY_TRY: [&str; 4] = [
+    "UPDATE unit SET state = 'dropped'",
+    "DELETE FROM need",
+    "PRAGMA query_only = false; DELETE FROM unit",
+    "BEGIN; DELETE FROM unit",
+];
+
+fn tries_to_write_to_the_store(
+    listed: &lane::ListedIssues<'_>,
+) -> Result<BTreeMap<u64, String>, String> {
+    let refused = WRITES_A_HOOK_MAY_TRY
+        .iter()
+        .filter(|sql| {
+            listed
+                .store
+                .execute_batch(sql)
+                .is_err_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::ReadOnly))
+        })
+        .count();
+    let left_open = !listed.store.is_autocommit();
+    let tried = listed.state_dir.join("tried");
+    let before = std::fs::read_to_string(&tried).unwrap_or_default();
+    std::fs::write(
+        &tried,
+        format!("{before}refused={refused} transaction_left_open={left_open}\n"),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(BTreeMap::new())
+}
+
+struct HeldQueue {
+    harness: Harness,
+    fake: FakeGh,
+    kind: LaneKind,
+}
+
+impl HeldQueue {
+    fn new(why: &str) -> HeldQueue {
+        HeldQueue::asking(holds_as_the_state_directory_says, why)
+    }
+
+    fn asking(holds: lane::HoldsFn, why: &str) -> HeldQueue {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        let numbers = [61, 62, 63];
+        let records: serde_json::Map<String, serde_json::Value> = numbers
+            .iter()
+            .map(|n| {
+                (
+                    format!("i{n}"),
+                    serde_json::json!({
+                        "number": n, "title": format!("issue {n}"), "state": "OPEN",
+                        "labels": {"nodes": [{"name": READY}]},
+                        "blockedBy": {"totalCount": 0, "nodes": []}
+                    }),
+                )
+            })
+            .collect();
+        let graph = serde_json::json!({"data": {"repository": records}}).to_string();
+        for file in ["listing", "fresh"] {
+            std::fs::write(fake.state.join(file), &graph).unwrap();
+        }
+        std::fs::write(
+            fake.state.join("issues"),
+            serde_json::to_string(&numbers.map(issue)).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(harness.state_dir.join("hold"), why).unwrap();
+        let kind = LaneKind::issues(
+            "issues",
+            lane::IssueQueue {
+                kind: ISSUE_KIND,
+                label: READY,
+                repository: |_| Ok(REPO.into()),
+                prerequisites: None,
+                holds: Some(holds),
+            },
+        );
+        HeldQueue {
+            harness,
+            fake,
+            kind,
+        }
+    }
+
+    fn work_once(&self) -> usize {
+        let mut store = self.harness.store();
+        let mut setup = self.harness.setup(&mut store, &self.harness.worker);
+        setup.settings.gh = self.fake.gh();
+        setup.kind = Some(self.kind.clone());
+        lane::work(&mut setup, &just_works(), Mode::Once)
+            .unwrap()
+            .len()
+    }
+
+    fn state_of(&self, number: u64) -> Option<State> {
+        Machine::first(&self.harness)
+            .unit_under(number)
+            .map(|unit| unit.state)
+    }
+}
+
+#[test]
+fn a_lane_passes_over_the_issue_the_factory_holds_and_takes_it_once_the_hook_lets_go() {
+    let held = HeldQueue::new("main fails the gate");
+    assert_eq!(
+        [held.work_once(), held.work_once(), held.work_once()],
+        [1, 1, 0]
+    );
+    assert_eq!(
+        [61, 62, 63].map(|n| held.state_of(n)),
+        [Some(State::Done), None, Some(State::Done)]
+    );
+    let asked = std::fs::read_to_string(held.harness.state_dir.join("asked")).unwrap();
+    assert_eq!(
+        asked.lines().collect::<Vec<_>>(),
+        [
+            "[61, 62, 63] units=0 checkout=true",
+            "[61, 62, 63] units=1 checkout=true",
+            "[61, 62, 63] units=2 checkout=true",
+        ],
+        "one call per listing, with the listed issues, the checkout and the store"
+    );
+    std::fs::remove_file(held.harness.state_dir.join("hold")).unwrap();
+    assert_eq!(held.work_once(), 1);
+    assert_eq!(held.state_of(62), Some(State::Done));
+}
+
+#[test]
+fn an_owner_takes_a_held_issue_by_key() {
+    let held = HeldQueue::new("main fails the gate");
+    let claim = lane::take_by_key(
+        &mut held.harness.store(),
+        std::slice::from_ref(&held.kind),
+        &ByKey {
+            key: &key(62),
+            holder: "owner-session",
+            ttl: TTL,
+            now: held.harness.clock.now(),
+            max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+            repo: &Repo::new(&held.harness.root),
+            git_limit: DEFAULT_GIT_LIMIT,
+            gh: &held.fake.gh(),
+        },
+    )
+    .unwrap();
+    assert!(claim.is_some());
+    assert_eq!(held.state_of(62), Some(State::Claimed));
+}
+
+#[test]
+fn a_hook_that_fails_holds_nothing_and_says_so_in_the_log() {
+    let held = HeldQueue::new("broken");
+    let (worked, log) =
+        support::captured(|| [held.work_once(), held.work_once(), held.work_once()]);
+    assert_eq!(worked, [1, 1, 1]);
+    assert_eq!(held.state_of(62), Some(State::Done));
+    assert_eq!(log.named("issue.holds_failed").len(), 3);
+}
+
+#[test]
+fn a_hook_cannot_write_to_the_store_and_the_lane_still_claims_after_it_tried() {
+    let held = HeldQueue::asking(tries_to_write_to_the_store, "");
+    assert_eq!([held.work_once(), held.work_once()], [1, 1]);
+    assert_eq!(
+        [61, 62, 63].map(|n| held.state_of(n)),
+        [Some(State::Done), Some(State::Done), None],
+        "the second hook call must leave the finished unit as it was"
+    );
+    let tried = std::fs::read_to_string(held.harness.state_dir.join("tried")).unwrap();
+    assert_eq!(
+        tried.lines().collect::<Vec<_>>(),
+        ["refused=4 transaction_left_open=true"; 2],
+        "give the hook Store::read_only, never the lane's own connection"
     );
 }
 
@@ -3461,11 +3663,128 @@ fn two_machines_importing_one_blocker_graph_open_one_draft_per_issue_before_and_
     assert!(per_machine.is_empty(), "{per_machine:?}");
 }
 
+const DRAIN: &str = "drain";
+
+fn work_ready_issues(
+    harness: &Harness,
+    fake: &FakeGh,
+    labels: LabelFilter,
+    programs: &Programs,
+    mode: Mode,
+) -> Vec<Settled> {
+    let probes = lane::pull_request_probes(&fake.gh(), &harness.root, EVERY);
+    let clock = harness.clock.clone();
+    let run_probes = |store: &mut Store| support::ask_probes(store, &probes, &|| clock.now());
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.settings.probes = probes.iter().map(|probe| probe.name.clone()).collect();
+    setup.settings.poll = EVERY;
+    setup.settings.labels = labels;
+    setup.between_polls = Some(&run_probes);
+    setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
+    lane::work(&mut setup, programs, mode).unwrap()
+}
+
+fn add_label(harness: &Harness, id: UnitId, label: &str) {
+    Tracker::new(&mut harness.store())
+        .label(id, &[tracker::LabelChange::Add(label.to_owned())])
+        .unwrap();
+}
+
+#[test]
+fn a_lane_limited_to_a_label_waits_beside_a_listed_issue_and_finishes_its_unit_once_merged() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    let programs = Programs::new().with(ISSUE_KIND, lands_by_pull_request);
+    let everything = LabelFilter::default;
+    let drain = || LabelFilter::only([DRAIN]);
+    ready_on_github(&fake, &[12], &[], &[]);
+    let settled = work_ready_issues(&harness, &fake, everything(), &programs, Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    add_label(&harness, machine.unit_under(12).unwrap().id, DRAIN);
+    ready_on_github(&fake, &[13], &[], &[]);
+
+    for mode in [Mode::Once, Mode::UntilEmpty] {
+        let settled = work_ready_issues(&harness, &fake, drain(), &programs, mode);
+        assert!(settled.is_empty(), "{mode:?}: {settled:?}");
+    }
+
+    let looks = Arc::new(std::sync::Mutex::new(0));
+    let counted = Arc::clone(&looks);
+    let db = harness.db.clone();
+    let program = fake.program.clone();
+    harness.clock.on_sleep(move |_| {
+        let mut looks = counted.lock().unwrap();
+        *looks += 1;
+        let mut store = Store::open(&db, Uuid::from_u128(support::STORE_ID)).unwrap();
+        let units = Tracker::new(&mut store).list(None).unwrap();
+        assert_eq!(units.len(), 1, "the listed issue got a unit: {units:?}");
+        if *looks <= 3 {
+            assert_eq!(units[0].state, State::Waiting, "look {looks}");
+        }
+        if *looks == 3 {
+            let merged = std::process::Command::new(&program)
+                .args(["pr", "merge", "1", "--squash"])
+                .status()
+                .unwrap();
+            assert!(merged.success());
+        }
+        if units[0].state == State::Done || *looks == 10 {
+            std::panic::panic_any(support::CRASH);
+        }
+    });
+    support::quiet_crashes();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        work_ready_issues(
+            &harness,
+            &fake,
+            drain(),
+            &programs,
+            Mode::Forever { idle: EVERY },
+        )
+    }));
+    harness.clock.clear_on_sleep();
+    assert!(ended.is_err(), "the lane stopped on its own: {ended:?}");
+    assert_eq!(machine.unit_under(12).unwrap().state, State::Done);
+    assert!(machine.unit_under(13).is_none());
+
+    let settled = work_ready_issues(&harness, &fake, everything(), &just_works(), Mode::Once);
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(machine.unit_under(13).unwrap().state, State::Done);
+}
+
+#[test]
+fn an_issue_lane_judges_a_queued_unit_by_the_units_own_labels() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let id = unfenced_unit_handed_back(&harness, 12).unit.id;
+    ready_on_github(&fake, &[12], &[], &[]);
+    let worked =
+        |labels| work_ready_issues(&harness, &fake, labels, &just_works(), Mode::Once).len();
+    add_label(&harness, id, READY);
+    assert_eq!(worked(LabelFilter::only([DRAIN])), 0);
+    add_label(&harness, id, DRAIN);
+    assert_eq!(worked(LabelFilter::not([DRAIN])), 0);
+    assert_eq!(
+        Machine::first(&harness).unit_under(12).unwrap().attempt,
+        1,
+        "a refused unit is never claimed"
+    );
+    assert_eq!(worked(LabelFilter::only([DRAIN])), 1);
+}
+
 const READY_QUEUE: lane::IssueQueue = lane::IssueQueue {
     kind: ISSUE_KIND,
     label: READY,
     repository: |_| Ok(String::from(REPO)),
     prerequisites: None,
+    holds: None,
 };
 
 fn ready_on_github(fake: &FakeGh, listed: &[u64], blocked: &[u64], unlisted: &[u64]) {

@@ -364,8 +364,14 @@ impl Status {
             .chain(&self.scope_landers)
     }
 
-    pub fn with_queue(&mut self, queue: Queue) {
-        let idle = queue.idle_because();
+    pub fn with_queue(&mut self, mut queue: Queue) {
+        let labels = self
+            .run
+            .as_ref()
+            .map(|run| tracker::LabelFilter::only(&run.only))
+            .unwrap_or_default();
+        let idle = queue.idle_because(&labels);
+        queue.order_only(&labels);
         for lane in &mut self.lanes {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
         }

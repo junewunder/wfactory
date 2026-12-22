@@ -888,7 +888,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                     queued,
                     "lane.only_other_labels"
                 );
-                setup.clock.sleep(idle);
+                poll_after(setup, idle);
             }
             (Err(wait @ Wait::Waiting { moving: 0, .. }), Mode::Once | Mode::UntilEmpty) => {
                 tracing::info!(
@@ -1204,6 +1204,16 @@ pub const KEEPERS_DIR: &str = "keepers";
 
 pub fn hold_keeper(state_dir: &Path) -> Result<NameGuard, Error> {
     hold(state_dir, KEEPERS_DIR, "keeper")
+}
+
+pub fn hold_stack_lander(state_dir: &Path, branch: &str) -> Result<NameGuard, Error> {
+    let under = crate::stack_lander::STACK_LANDER_DIR;
+    hold(state_dir, under, &branch.replace('/', "%2F")).map_err(|error| match error {
+        Error::NameTaken { .. } => Error::StackLanderTaken {
+            branch: branch.to_owned(),
+        },
+        other => other,
+    })
 }
 
 fn lander_lock(branch: &str, scope: Option<&str>) -> (String, String) {
