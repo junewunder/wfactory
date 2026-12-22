@@ -9,8 +9,10 @@ use wf::anyhow::{Context, Result, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Judged, UnitState, json};
 
+use crate::issue_work::ASSIGNMENT;
+use crate::issue_work::rounds::{GATE_FAILED, REVIEW_ROUNDS, SESSION_ENDED};
 use crate::trial_run::log::Told;
-use crate::{ASSIGNMENT, GATE_FAILED, REVIEW_ROUNDS, SESSION_ENDED, arm, worker};
+use crate::{arm, worker};
 
 const NAME: &str = "trial";
 const WORLDS_DIR: &str = "trial-worlds";

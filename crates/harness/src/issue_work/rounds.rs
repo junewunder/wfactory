@@ -202,9 +202,9 @@ fn gather_judge_changes(
     })
 }
 
-const GATE_FAILED: &str = "gate failed";
-const REVIEW_ROUNDS: &str = "review rounds";
-const SESSION_ENDED: &str = "session ended";
+pub const GATE_FAILED: &str = "gate failed";
+pub const REVIEW_ROUNDS: &str = "review rounds";
+pub const SESSION_ENDED: &str = "session ended";
 
 enum Ended {
     Unjudged(String),

@@ -28,13 +28,11 @@ use std::process::{Command, ExitCode};
 use wf::{Factory, Gh, IssueQueue, Run, RunCheck, SignedDuration, WordsFrom};
 
 use crate::intake::readiness;
-use crate::issue_work::NO_NEW_FAILURES;
 #[cfg(test)]
 use crate::issue_work::rounds::work_of;
 #[cfg(test)]
-use crate::issue_work::{
-    ASSIGNMENT, GATE_PASSED, assignment, gate, maintain_with, post_status, resolvers,
-};
+use crate::issue_work::{ASSIGNMENT, GATE_PASSED, assignment, gate, maintain_with, post_status};
+use crate::issue_work::{NO_NEW_FAILURES, resolvers};
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
 use crate::trial::Trial;
