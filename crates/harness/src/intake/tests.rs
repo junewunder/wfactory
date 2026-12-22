@@ -600,12 +600,14 @@ fn a_marked_comment_under_the_owners_login_is_the_factorys_and_the_owners_own_is
 fn an_issue_body_gets_its_voice_by_the_rule_a_comment_does() {
     let plain = "Greet the reader.";
     let by_unit = marked(plain, UnitId(7));
+    let proposed = "Greet the reader.\n\nProposed by wfactory from the source key: greeting";
     for (body, association, voice) in [
         (plain, "OWNER", Voice::Owner),
         (plain, "NONE", Voice::SomeoneElse),
         (plain, "MEMBER", Voice::SomeoneElse),
         (&by_unit, "OWNER", Voice::Factory),
         (&by_unit, "NONE", Voice::Factory),
+        (proposed, "OWNER", Voice::Factory),
     ] {
         let mut answer = raw_answer(&[]);
         answer["body"] = json!(body);

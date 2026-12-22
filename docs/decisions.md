@@ -308,6 +308,10 @@ Anyone can comment on a public repo, and a session acts on what it reads. `Gh::w
 
 The factory posts under the owner's login, so neither the login nor the association tells a worker's suggestion from the owner's request. A gathered text is the factory's if it carries the factory's mark, and only then the owner's by association. Anyone can copy the mark, but that only gives up a claim to be the owner. The mark counts on a line of its own, so an owner who quotes it in a sentence keeps their voice.
 
+### A proposal is checked against every issue, closed ones too
+
+Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template differ in a word or two and must stay apart. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
+
 ### Lanes share the search for issues and check each claim afresh
 
 Eight idle lanes could spend nineteen searches a minute asking the same question. Keeping one answer for a minute can delay a new issue, so a session asking for a particular issue skips it. A listing only suggests work. The lane still checks the issue before and after claiming it. Each search has its own lock because a refusal during a search needs the machine's GitHub lock. A draft's state takes one REST call from a separate budget. The full probe keeps its GraphQL call because checks, reviews and comments would take several REST calls. A search stops at a hundred issues, so a lane also reads prioritized ones past that, or raising them would do nothing.

@@ -6,6 +6,7 @@ mod lists;
 mod lock;
 mod offered;
 mod passing_faults;
+mod propose;
 mod providers;
 mod red_base;
 mod red_tip;
@@ -107,6 +108,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = goal_commands::register(factory);
     factory = mining::register(factory, &owner_job_names());
     factory = experiment::register(factory);
+    factory = propose::register(factory);
     factory
 }
 

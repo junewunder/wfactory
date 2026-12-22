@@ -11,6 +11,7 @@ workspace = true
 cases.workspace = true
 follow-ups.workspace = true
 goals.workspace = true
+jiff.workspace = true
 lane.workspace = true
 logdb.workspace = true
 mining.workspace = true
@@ -23,7 +24,6 @@ tracing.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
-jiff.workspace = true
 jobs.workspace = true
 os.workspace = true
 rusqlite.workspace = true

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use wf::UnitId;
 
+use crate::propose::source_keys;
+
 const MARK_OPENS: &str = "<!-- written by wfactory unit ";
 const MARK_CLOSES: &str = " -->";
 const OWNER: &str = "OWNER";
@@ -15,7 +17,7 @@ pub enum Voice {
 
 impl Voice {
     pub fn of(text: &str, association: &str) -> Voice {
-        if marked_by(text).is_some() {
+        if marked_by(text).is_some() || source_keys(text).next().is_some() {
             Voice::Factory
         } else if association == OWNER {
             Voice::Owner
