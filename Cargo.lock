@@ -1017,12 +1017,15 @@ dependencies = [
  "clap",
  "jiff",
  "jobs",
+ "machines",
  "os",
+ "rusqlite",
  "serde",
  "serde_json",
  "store",
  "tempfile",
  "test-services",
+ "toml",
  "uuid",
 ]
 

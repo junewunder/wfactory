@@ -2,6 +2,8 @@ use std::path::Path;
 
 use wf::{Reviewed, RunCheck, Verdict, fence_around};
 
+use crate::judge_changes::JudgeChanges;
+
 pub const HEADING: &str = "## What the harness observed";
 pub const FROM: &str = "The harness wrote this section from what it ran and read itself, up to the opening of this pull request. It covers no commit pushed after that.";
 const MOST_CHARS: usize = 8_000;
@@ -11,6 +13,7 @@ pub enum Judgement {
     Pass,
     Fail,
     NoVerdict,
+    OnlyListed,
 }
 
 impl Judgement {
@@ -19,6 +22,7 @@ impl Judgement {
             Judgement::Pass => "passed",
             Judgement::Fail => "failed",
             Judgement::NoVerdict => "no verdict",
+            Judgement::OnlyListed => "listed to inform, and nothing is refused over it",
         }
     }
 }
@@ -137,6 +141,15 @@ impl Observed {
             commit: commit.to_owned(),
             judgement,
             detail,
+        });
+    }
+
+    pub fn judge_changes(&mut self, commit: &str, changes: &JudgeChanges) {
+        self.note(Observation {
+            name: String::from("What the candidate changed in its judge"),
+            commit: commit.to_owned(),
+            judgement: Judgement::OnlyListed,
+            detail: changes.to_text(),
         });
     }
 

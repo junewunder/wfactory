@@ -12,10 +12,15 @@ anyhow.workspace = true
 clap.workspace = true
 jiff.workspace = true
 jobs.workspace = true
+machines.workspace = true
 os.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 store.workspace = true
 tempfile.workspace = true
 test-services.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

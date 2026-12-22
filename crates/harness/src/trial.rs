@@ -6,9 +6,8 @@ use wf::{Cause, Cx, Factory, Gh, Outcome, Run, Script, Stop, Unit};
 use crate::arm;
 use crate::intake::Assignment;
 use crate::red_base::RedBase;
-use crate::{
-    MAX_SESSIONS, RULES, Rounds, check, github, offered_to_sessions, rounds, settings, worker,
-};
+use crate::rules;
+use crate::{MAX_SESSIONS, Rounds, check, github, offered_to_sessions, rounds, settings, worker};
 
 pub const TRIAL: &str = "WFACTORY_TRIAL";
 pub const TRIAL_WORKER: &str = "WFACTORY_TRIAL_WORKER";
@@ -60,7 +59,7 @@ impl Trial {
             .env(TRIAL, ON)
             .gh(refusing())
             .max_sessions(MAX_SESSIONS)
-            .ground_rules(RULES)
+            .ground_rules(rules::text())
             .owner_job(Run::from(&check()))
             .program(KIND, work);
         offered_to_sessions(match self.worker {

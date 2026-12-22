@@ -6,6 +6,7 @@ mod manifest;
 mod materialize;
 mod show;
 mod split;
+mod trial;
 
 use std::process::ExitCode;
 
@@ -17,6 +18,7 @@ pub use given::{Field, GIVEN_FILE, Given};
 pub use materialize::{ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize};
 pub use show::{Shown, show};
 pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
+pub use trial::{Trial, TrialEnded};
 
 struct Verb {
     command: fn() -> Command,

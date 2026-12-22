@@ -360,20 +360,87 @@ fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_re
     let heading = crate::observed::HEADING;
     let from = crate::observed::FROM;
     let gate = format!("**The gate, `{GATE}`,** on");
+    let judge = |commit: &str| {
+        format!(
+            "**What the candidate changed in its judge** on `{commit}`: listed to inform, and nothing is refused over it\n\n```text\n{}\n```",
+            judge_changes_reading(&factory, commit, "none", "none")
+        )
+    };
+    let (judged_second, judged_third) = (judge(second), judge(third));
     assert_eq!(
         factory.body().trim_end(),
         crate::intake::marked(
             &format!(
                 "{told}\n\n{heading}\n\n`{GATE}` passed on `{third}`.\n\n{from}\n\n\
              ### Round 1\n\n{gate} `{first}`: failed\n\n```text\nexit 1\nError: too quiet\n```\n\n\
-             ### Round 2\n\n{gate} `{second}`: passed\n\n\
+             ### Round 2\n\n{gate} `{second}`: passed\n\n{judged_second}\n\n\
              **The review** on `{second}`: failed\n\n```text\nsay it louder\n```\n\n\
-             ### Round 3\n\n{gate} `{third}`: passed\n\n\
+             ### Round 3\n\n{gate} `{third}`: passed\n\n{judged_third}\n\n\
              **The review** on `{third}`: passed\n\n```text\nread it all\n```"
             ),
             settled[0].unit
         )
     );
+}
+
+fn judge_changes_reading(factory: &Factory, commit: &str, files: &str, lints: &str) -> String {
+    let first = support::git(&factory.harness.root, &["rev-list", "--reverse", commit]);
+    let base = first.lines().next().unwrap();
+    format!(
+        "What commit {commit} changed in what judges it since {base}, where it meets the branch it lands on. It covers no later commit.\n\nFiles that judge it:\n{files}\n\nAdded lines that allow or expect a lint:\n{lints}"
+    )
+}
+
+#[test]
+fn the_reviewer_and_the_pull_request_hear_of_a_judge_changed_before_the_last_commit() {
+    let factory = Factory::new(&[], None);
+    let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = heads.clone();
+    factory.harness.check_does(GATE, move |spec| {
+        let mut seen = seen.lock().unwrap();
+        seen.push(support::git(&spec.dir, &["rev-parse", "HEAD"]));
+        vec![exited(i32::from(seen.len() == 1))]
+    });
+    let readings = Readings::default();
+    let written = [
+        ("xtask/src/main.rs", "fn main() {}\n"),
+        (
+            "crates/lane/src/lib.rs",
+            "#[allow(dead_code)]\nfn unused() {}\n",
+        ),
+    ];
+    factory
+        .session(SessionPlan {
+            writes: written
+                .map(|(file, content)| (file.to_owned(), content.to_owned()))
+                .to_vec(),
+            ..wrote()
+        })
+        .session(SessionPlan::done("hello, world!"))
+        .session(SessionPlan {
+            reads_what_its_prompt_names: Some(readings.clone()),
+            ..passes()
+        });
+    let settled = factory.work();
+    assert!(
+        matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    let heads = heads.lock().unwrap();
+    let changes = judge_changes_reading(
+        &factory,
+        &heads[1],
+        "- xtask/src/main.rs",
+        "- crates/lane/src/lib.rs:1: #[allow(dead_code)]",
+    );
+    let read = readings.lock().unwrap();
+    let given = read
+        .iter()
+        .find(|one| one.path.ends_with(crate::judge_changes::GATHERED))
+        .expect("the review ask names the list");
+    assert_eq!(given.content.trim_end(), changes);
+    let body = factory.body();
+    assert!(body.contains(&changes), "{body}");
 }
 
 #[test]
@@ -540,8 +607,11 @@ fn with_no_codex_model_claude_does_every_step_and_no_plan_is_read() {
         .harness
         .sql()
         .query_row(
-            "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') != ?1",
-            [crate::tell_owner::OBSERVED],
+            "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') NOT IN (?1, ?2)",
+            [
+                crate::tell_owner::OBSERVED,
+                crate::judge_changes::OBSERVED,
+            ],
             |row| row.get(0),
         )
         .unwrap();

@@ -699,15 +699,9 @@ impl Cx<'_> {
     }
 
     pub(crate) fn own_changes_start(&self, base: &str, commit: &str) -> Result<String, Error> {
-        let git = self.git();
-        let root = &self.repo.root;
-        let tracking = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
-        let tip = git.ran(root, &["rev-parse", "--verify", "--quiet", &tracking])?;
-        let upstream = match tip.code {
-            Some(0) => tip.stdout.trim().to_owned(),
-            _ => base.to_owned(),
-        };
-        Ok(git.run(root, &["merge-base", &upstream, commit])?)
+        Ok(self
+            .repo
+            .own_changes_start_with(&self.git(), base, commit)?)
     }
 
     fn run_check(

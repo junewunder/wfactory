@@ -486,3 +486,147 @@ fn a_plan_lists_the_trials_in_one_order_and_marks_those_that_have_a_record() {
         "{said}"
     );
 }
+
+const CLOSE: [&str; 13] = [
+    "experiment",
+    "close",
+    "E-001",
+    "--outcome",
+    "refuted",
+    "--learned",
+    "it did not help",
+    "--learned",
+    "it was read",
+    "--uncertain",
+    "whether two help",
+    "--next",
+    "Do two reminders help?",
+];
+
+fn closing_as(outcome: &str) -> [&str; 13] {
+    let mut close = CLOSE;
+    close[4] = outcome;
+    close
+}
+
+#[test]
+fn a_close_names_every_missing_or_blank_flag_at_once_and_leaves_the_file_unchanged() {
+    let checkout = Checkout::new();
+    checkout.says(&checkout.main, &NEW);
+    let path = checkout.main.join("experiments/E-001.toml");
+    let before = std::fs::read(&path).unwrap();
+    let mut blank_finding = CLOSE;
+    blank_finding[8] = " ";
+    for (args, named) in [
+        (&CLOSE[..3], "--outcome, --learned, --uncertain, --next:"),
+        (
+            &[
+                "experiment",
+                "close",
+                "E-001",
+                "--outcome",
+                "",
+                "--learned",
+                " ",
+                "--next",
+                "\n",
+            ],
+            "--outcome, --learned, --uncertain, --next:",
+        ),
+        (&blank_finding, "blank: --learned:"),
+        (&CLOSE[..11], "blank: --next:"),
+        (
+            &closing_as("failed"),
+            "supported, refuted, inconclusive, abandoned",
+        ),
+    ] {
+        let refused = checkout.refuses(args);
+        assert!(refused.contains(named), "{named}: {refused}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{args:?}");
+    }
+    let mut two_in_one = CLOSE;
+    two_in_one[6] = "it did not help\nit was read";
+    let refused = checkout.refuses(&two_in_one);
+    assert!(refused.contains("a --learned of its own"), "{refused}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn a_refuted_experiment_shows_each_finding_the_uncertainty_and_the_next_question() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    checkout.says(at, &CLOSE);
+    assert_eq!(
+        checkout.says(at, &["experiment", "show", "E-001"]),
+        "Made-up reminder (E-001)  closed as refuted  goal #12\n\
+         question: Does a made-up reminder help?\n\
+         outcome: refuted\n\
+         learned: it did not help\n\
+         learned: it was read\n\
+         uncertain: whether two help\n\
+         next: Do two reminders help?\n"
+    );
+    let path = at.join("experiments/E-001.toml");
+    let before = std::fs::read(&path).unwrap();
+    let mut blank = CLOSE;
+    blank[12] = " ";
+    for again in [
+        &CLOSE[..3],
+        &blank,
+        &closing_as("failed"),
+        &closing_as("supported"),
+    ] {
+        let refused = checkout.refuses(again);
+        assert!(
+            refused.contains("E-001: experiment: cannot close while closed"),
+            "{again:?}: {refused}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn every_outcome_closes_an_open_or_running_experiment_the_same_way() {
+    for from in ["open", "running"] {
+        let mut endings = Vec::new();
+        for outcome in experiments::Outcome::all() {
+            let outcome = outcome.to_string();
+            let checkout = Checkout::new();
+            let at = &checkout.main;
+            checkout.says(at, &NEW);
+            let path = at.join("experiments/E-001.toml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, text.replace("\"open\"", &format!("\"{from}\""))).unwrap();
+
+            let closed = checkout.runs(at, &closing_as(&outcome));
+            let said = String::from_utf8(closed.stdout).unwrap();
+            let warned = String::from_utf8(closed.stderr).unwrap();
+            let (_time, warned) = warned.split_once(' ').unwrap();
+            let listed = checkout.says(at, &["experiment", "list"]);
+            assert!(listed.contains(&format!("closed as {outcome}")), "{listed}");
+            let mut shown = checkout.json(at, &["experiment", "show", "E-001"]);
+            assert_eq!(shown["outcome"], outcome.as_str());
+            shown["outcome"] = Value::Null;
+            let logged = checkout.json(at, &["log", "--name", "transition"]);
+            let [transition] = logged.as_array().unwrap().as_slice() else {
+                panic!("one transition is logged: {logged}");
+            };
+            endings.push((
+                closed.status.code(),
+                said.replace(&outcome, "OUTCOME"),
+                warned.replace(&outcome, "OUTCOME"),
+                shown,
+                transition["level"].clone(),
+                transition["fields"].clone(),
+            ));
+        }
+        let first = &endings[0];
+        assert_eq!(first.0, Some(0), "{first:?}");
+        assert_eq!(first.5["from"], from, "{first:?}");
+        assert_eq!(first.5["to"], "closed", "{first:?}");
+        for ending in &endings {
+            assert_eq!(ending, first);
+        }
+    }
+}
