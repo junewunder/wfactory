@@ -1,0 +1,16 @@
+fault = "GitHub refuses calls for its rate limit"
+promises = ["a-crash-loses-nothing"]
+recovers = "alone"
+why = "The machine waits and the call is made again. An attempt the refusal ends is released without counting."
+
+[[tests]]
+file = "crates/lane/tests/github_rate_limit.rs"
+function = "a_call_github_refuses_for_its_rate_limit_is_made_again_after_each_wait_until_it_is_answered"
+
+[[tests]]
+file = "crates/lane/tests/github_rate_limit.rs"
+function = "attempts_githubs_rate_limit_ended_are_released_without_counting_so_the_unit_is_not_made_stuck"
+
+[[tests]]
+file = "crates/lane/tests/pull_request.rs"
+function = "a_merge_refused_for_githubs_rate_limit_is_made_again_and_is_not_taken_for_a_refusal_to_merge"

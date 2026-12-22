@@ -1,0 +1,9 @@
+fault = "The store stays locked by another process past the wait for it"
+promises = ["a-crash-loses-nothing"]
+recovers = "alone"
+why = "The attempt the lock ended is released without counting, and a lane takes the unit again."
+not_shown = "A real lock held past the wait while a unit is worked: the test has the program return the store's busy error."
+
+[[tests]]
+file = "crates/lane/tests/store_trouble.rs"
+function = "attempts_the_store_ended_are_released_without_counting_so_the_unit_is_not_made_stuck"

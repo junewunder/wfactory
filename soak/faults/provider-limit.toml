@@ -1,0 +1,20 @@
+fault = "A provider's plan runs out and ends or holds back sessions"
+promises = ["one-holder-at-a-time", "a-check-runs-once", "a-crash-loses-nothing"]
+recovers = "alone"
+why = "Claims and launches wait for the window to reset, and an attempt the limit ended does not count. Only a unit whose sessions reach Factory::max_sessions goes stuck and waits for a person."
+
+[[tests]]
+file = "crates/lane/tests/usage.rs"
+function = "a_session_the_limit_ended_is_lost_with_its_work_on_the_branch_and_does_not_count"
+
+[[tests]]
+file = "crates/lane/tests/usage.rs"
+function = "a_session_the_plan_refused_pauses_the_next_claim_until_its_window_resets"
+
+[[tests]]
+file = "crates/lane/tests/usage.rs"
+function = "a_pause_before_a_units_review_keeps_its_claim_its_candidate_and_its_gate_pass"
+
+[[tests]]
+file = "crates/lane/tests/usage.rs"
+function = "sessions_the_limit_keeps_ending_make_a_unit_stuck_at_the_ceiling_and_a_requeue_allows_as_many_again"

@@ -128,7 +128,9 @@ fn xtask_without_a_known_verb_fails_and_names_the_verbs_in_order() -> anyhow::Re
         let said = String::from_utf8(done.stderr)?;
         ensure!(!done.status.success(), "xtask {args:?} must fail: {said}");
         ensure!(
-            said.starts_with("Error: usage: cargo xtask check | cargo xtask machines"),
+            said.starts_with(
+                "Error: usage: cargo xtask check | cargo xtask machines | cargo xtask ledger"
+            ),
             "xtask {args:?} must list its verbs, and said: {said}"
         );
     }

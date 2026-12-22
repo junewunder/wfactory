@@ -1,7 +1,9 @@
 mod branch_lint;
+mod code_words;
 mod comment_lint;
 mod docs_lint;
 mod files;
+mod ledger;
 mod machine_diagrams;
 mod machine_list;
 mod migration_lint;
@@ -18,6 +20,7 @@ use anyhow::{Context, bail};
 const VERBS: &[Verb] = &[
     Verb::new("check", check),
     Verb::new("machines", write_machines),
+    Verb::new("ledger", print_ledger),
 ];
 
 const STEPS: &[Step] = &[
@@ -29,6 +32,9 @@ const STEPS: &[Step] = &[
     Step::reads("fake program lint", check_programs),
     Step::reads("store migration lint", check_migrations),
     Step::reads("docs lint", check_docs),
+    Step::reads("fault records", |root| {
+        ledger::check(root, ledger::PROMISES)
+    }),
     Step::reads("machines diagrams", machine_diagrams::check),
     Step::reads("wf-t3 bridge test", |root| {
         check_bridge(root, &mut Command::new("python3"))
@@ -139,6 +145,11 @@ fn write_machines(root: &Path) -> anyhow::Result<()> {
     machine_list::format(root)?;
     machine_list::check(root)?;
     machine_diagrams::write(root)
+}
+
+fn print_ledger(root: &Path) -> anyhow::Result<()> {
+    print!("{}", ledger::text(root, ledger::PROMISES)?);
+    Ok(())
 }
 
 fn workspace_root() -> anyhow::Result<PathBuf> {
