@@ -278,14 +278,17 @@ dependencies = [
 name = "experiments"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "machines",
  "serde",
+ "serde_json",
  "strum",
  "tempfile",
  "thiserror",
  "toml",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

@@ -1,9 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const NEW: [&str; 8] = [
     "experiment",
@@ -51,17 +52,35 @@ impl Checkout {
         }
     }
 
-    fn runs(&self, at: &Path, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_wfactory"))
+    fn command(&self, at: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_wfactory"));
+        command
             .args(args)
             .current_dir(at)
             .env("WF_STATE_DIR", &self.state_dir)
             .env_remove("WFACTORY_CODEX_MODEL")
             .env_remove("WFACTORY_CODEX_SHARE")
             .env_remove("WFACTORY_CODEX_REVIEWS")
-            .env_remove("WFACTORY_RED_BASE")
-            .output()
-            .unwrap()
+            .env_remove("WFACTORY_RED_BASE");
+        command
+    }
+
+    fn runs(&self, at: &Path, args: &[&str]) -> Output {
+        self.command(at, args).output().unwrap()
+    }
+
+    fn adds_trial(&self, at: &Path, trial: &Value) -> Output {
+        let mut adding = self
+            .command(at, &["--json", "experiment", "trial", "add"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = adding.stdin.take().unwrap();
+        stdin.write_all(trial.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        adding.wait_with_output().unwrap()
     }
 
     fn says(&self, at: &Path, args: &[&str]) -> String {
@@ -185,4 +204,64 @@ fn a_record_with_an_unknown_key_is_refused_by_show_and_list_naming_the_file_and_
             assert!(refused.contains(part), "{part}: {refused}");
         }
     }
+}
+
+#[test]
+fn a_trial_is_kept_beside_the_shared_state_and_leaves_the_checkout_clean() {
+    let checkout = Checkout::new();
+    let at = &checkout.second;
+    checkout.says(at, &NEW);
+    let mut trial = json!({
+        "experiment": "E-001",
+        "case": "made-up-case",
+        "arm": {"name": "current", "fingerprint": "arm-print"},
+        "repeat": 1,
+        "worker": {"name": "made-up-worker"},
+        "factory_build": "made-up-build",
+        "sessions": ["one"],
+        "started": "2026-01-01T10:00:00Z",
+        "ended": "2026-01-01T10:30:00Z",
+        "ending": {"how": "finished"},
+        "verdict": {"is": "pass"},
+        "evidence": "/made-up/evidence",
+        "facts": {"reviews": 2},
+    });
+    let refuses = |trial: &Value, says: &str| {
+        let output = checkout.adds_trial(at, trial);
+        assert!(!output.status.success(), "{output:?}");
+        let refused = String::from_utf8(output.stderr).unwrap();
+        assert!(refused.contains(says), "{says}: {refused}");
+    };
+    refuses(&trial, "experiment start E-001");
+    let record = at.join("experiments/E-001.toml");
+    let text = std::fs::read_to_string(&record).unwrap();
+    std::fs::write(&record, text.replace("\"open\"", "\"running\"")).unwrap();
+    git(at, &["add", "experiments"]);
+    git(at, &["commit", "-q", "-m", "start"]);
+    let mut unexplained = trial.clone();
+    unexplained["verdict"] = json!({"is": "no_verdict"});
+    refuses(&unexplained, "gives no reason");
+    assert!(!checkout.state_dir.join("trials").exists());
+
+    let output = checkout.adds_trial(at, &trial);
+    assert!(output.status.success(), "{output:?}");
+    let added: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(added["trial"], trial);
+    let path = Path::new(added["path"].as_str().unwrap());
+    assert!(path.starts_with(checkout.state_dir.join("trials/E-001")));
+    let kept: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(kept, trial);
+    refuses(&trial, "the next free repeat is 2");
+    trial["repeat"] = json!(2);
+    assert!(checkout.adds_trial(at, &trial).status.success());
+
+    let status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(at)
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success() && status.stdout.is_empty(),
+        "{status:?}"
+    );
 }
