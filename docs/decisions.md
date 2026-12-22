@@ -174,7 +174,7 @@ With `WFACTORY_RED_BASE=compare` the gate can pass a commit that `cargo xtask ch
 
 ### A test that passes when run again alone does not fail the gate
 
-Under load the failures kept moving to tests nobody had touched. Each sent good work back for a repair session, and a failed stack is halved and gated again. Fixing them one by one always runs behind. So the gate runs up to three failed tests once more, alone, and passes if they do. It prints each as `flaky test: NAME`, because the cost is that a rare real race passes too, and that line is its only trace. More than three failures, a crashed executable or a failed doc test point at the change, so those are judged by the first run.
+Under load the failures kept moving to tests nobody had touched. Each sent good work back for a repair session, and a failed stack is halved and gated again. Fixing them one by one always runs behind. So the gate runs up to three failed tests once more, alone, and passes if they do. It prints each as `flaky test: NAME`, because the cost is that a rare real race passes too. Nobody opens a green gate, so a scheduled function reads that line and news tells it, at most daily. More than three failures, a crashed executable or a failed doc test point at the change, so those are judged by the first run.
 
 ### An issue's writer is picked once, and a review never waits for a plan
 
