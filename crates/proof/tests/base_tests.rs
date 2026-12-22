@@ -278,6 +278,89 @@ fn a_changed_test_that_cannot_be_put_back_is_named_with_the_reason() {
 }
 
 #[test]
+fn a_changed_test_inside_a_macro_is_named_as_not_judged_and_an_unchanged_one_is_not() {
+    let holds = |value: u32| {
+        format!(
+            "proptest! {{\n    #[test]\n    fn answers(x in 0..10u32) {{ prop_assert_eq!(answer(x), {value}); }}\n}}\n"
+        )
+    };
+    let trailing = |value: u32| format!("#[cfg(test)]\nmod tests {{\n{}}}\n", holds(value));
+    let early = |value: u32| format!("{}fn code() {{}}\n", trailing(value));
+    let calls = |value: u32| {
+        format!(
+            "macro_rules! cases {{ ($name:ident, $value:expr) => {{ #[test] fn $name() {{ assert_eq!(answer(), $value); }} }}; }}\ncases!(answers, {value});\n"
+        )
+    };
+    for (path, old, new, named) in [
+        ("tests/toy.rs", holds(1), Some(holds(2)), "proptest!"),
+        ("tests/toy.rs", holds(1), None, "proptest!"),
+        ("tests/toy.rs", calls(1), Some(calls(2)), "cases!"),
+        ("src/part.rs", trailing(1), None, "part::tests::proptest!"),
+        (
+            "src/part.rs",
+            trailing(1),
+            Some(String::new()),
+            "part::tests::proptest!",
+        ),
+        (
+            "src/part.rs",
+            early(1),
+            Some(early(2)),
+            "part::tests::proptest!",
+        ),
+    ] {
+        let mut candidate = vec![PACKAGE];
+        candidate.extend(new.as_deref().map(|new| (path, new)));
+        let fixture = Fixture::new(&[PACKAGE, (path, &old)], &candidate);
+        let report = fixture.asks("exit 0");
+        assert_says(
+            &report,
+            75,
+            &[
+                &format!(
+                    "- could not tell: {named} ({path}): its tests are written inside a macro"
+                ),
+                "was not run",
+            ],
+        );
+        assert!(!report.to_text().contains("is not judged"));
+    }
+
+    let added = |value: u32| format!("{}// {value}\n", holds(1));
+    let fixture = Fixture::new(
+        &[PACKAGE, ("tests/toy.rs", &added(1))],
+        &[PACKAGE, ("tests/toy.rs", &added(2))],
+    );
+    assert_says(
+        &fixture.asks("exit 1"),
+        0,
+        &["was not run", "is not judged:\n- tests/toy.rs"],
+    );
+}
+
+#[test]
+fn a_changed_test_inside_a_macro_keeps_a_passing_one_from_exiting_0() {
+    let both = |value: u32| {
+        format!(
+            "{}proptest! {{ #[test] fn other(x in 0..{value}u32) {{}} }}\n",
+            expects(value)
+        )
+    };
+    let fixture = Fixture::new(
+        &[PACKAGE, ("tests/toy.rs", &both(1))],
+        &[PACKAGE, ("tests/toy.rs", &both(2))],
+    );
+    assert_says(
+        &fixture.asks("echo 'test answers ... ok'"),
+        75,
+        &[
+            "- still passes: answers (tests/toy.rs)",
+            "- could not tell: proptest! (tests/toy.rs)",
+        ],
+    );
+}
+
+#[test]
 fn code_added_after_a_test_module_leaves_one_module_of_that_name() {
     let reformatted = "    #[test]\n    fn answers() {\n        assert_eq!(\n            answer(),\n            1,\n        );\n    }\n";
     let more = "pub fn more() {}\n";

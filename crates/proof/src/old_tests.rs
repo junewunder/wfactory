@@ -22,7 +22,7 @@ pub struct OldTest {
     pub file: PathBuf,
     pub name: String,
     pub by_case: bool,
-    pub not_put_back: Option<String>,
+    pub not_judged: Option<String>,
 }
 
 struct Change {
@@ -125,7 +125,7 @@ impl OldTests {
                         file: file.to_owned(),
                         name: String::from(EVERY_TEST),
                         by_case: false,
-                        not_put_back: Some(format!("cannot read the base's file: {error:#}")),
+                        not_judged: Some(format!("cannot read the base's file: {error:#}")),
                     });
                 }
                 return;
@@ -144,7 +144,26 @@ impl OldTests {
                     file: file.to_owned(),
                     name: test.name.clone(),
                     by_case: test.by_case,
-                    not_put_back: cannot(&old, test),
+                    not_judged: cannot(&old, test),
+                });
+            }
+        }
+        for found in &old.macros_with_tests {
+            let kept = new.as_ref().is_some_and(|new| {
+                new.macros_with_tests.iter().any(|now| {
+                    now.name == found.name && new.text_of_macro(now) == old.text_of_macro(found)
+                })
+            });
+            if !kept {
+                self.changed_around_tests.remove(file);
+                self.changed.push(OldTest {
+                    file: file.to_owned(),
+                    name: found.name.clone(),
+                    by_case: false,
+                    not_judged: Some(format!(
+                        "its tests are written inside a macro, at line {} of the base's file, so they cannot be named",
+                        old.line_of_macro(found)
+                    )),
                 });
             }
         }

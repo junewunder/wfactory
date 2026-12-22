@@ -1,8 +1,8 @@
 use std::ops::{Range, RangeInclusive};
 
 use anyhow::{Context, bail, ensure};
-use proc_macro2::Span;
-use syn::{AttrStyle, Attribute, Item, ItemFn, ItemMod};
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use syn::{AttrStyle, Attribute, Item, ItemFn, ItemMacro, ItemMod};
 
 const TESTED_ONCE: &str = "test";
 const TESTED_BY_CASE: [&str; 2] = ["rstest", "test_case"];
@@ -11,6 +11,7 @@ const MARKS_A_TEST: [&str; 4] = ["test]", "test(", "rstest", "test_case"];
 pub struct RustTests<'a> {
     text: &'a str,
     pub tests: Vec<Test>,
+    pub macros_with_tests: Vec<MacroWithTests>,
     pub trailing_module: Option<usize>,
     modules: Vec<Module>,
 }
@@ -41,6 +42,18 @@ pub struct Test {
     at: Range<usize>,
 }
 
+pub struct MacroWithTests {
+    pub name: String,
+    at: Range<usize>,
+}
+
+struct ItemMacroFound {
+    shown: MacroWithTests,
+    called: String,
+    defines: Option<String>,
+    marks_a_test: bool,
+}
+
 impl<'a> RustTests<'a> {
     pub fn read(text: &'a str) -> anyhow::Result<RustTests<'a>> {
         ensure!(
@@ -50,7 +63,8 @@ impl<'a> RustTests<'a> {
         let file: syn::File = syn::parse_str(text).context("it does not parse as Rust")?;
         let mut tests = Vec::new();
         let mut modules = Vec::new();
-        collect(&file.items, "", &mut tests, &mut modules);
+        let mut macros = Vec::new();
+        collect(&file.items, "", &mut tests, &mut modules, &mut macros);
         let trailing_module = file
             .items
             .iter()
@@ -63,6 +77,7 @@ impl<'a> RustTests<'a> {
         Ok(RustTests {
             text,
             tests,
+            macros_with_tests: with_tests(macros),
             trailing_module,
             modules,
         })
@@ -70,6 +85,14 @@ impl<'a> RustTests<'a> {
 
     pub fn text_of(&self, test: &Test) -> &'a str {
         self.text.get(test.at.clone()).unwrap_or_default()
+    }
+
+    pub fn text_of_macro(&self, found: &MacroWithTests) -> &'a str {
+        self.text.get(found.at.clone()).unwrap_or_default()
+    }
+
+    pub fn line_of_macro(&self, found: &MacroWithTests) -> usize {
+        self.line_at(found.at.start)
     }
 
     pub fn trailing_text(&self) -> Option<&'a str> {
@@ -154,7 +177,13 @@ pub fn may_hold_tests(text: &str) -> bool {
     MARKS_A_TEST.iter().any(|mark| text.contains(mark))
 }
 
-fn collect(items: &[Item], inside: &str, tests: &mut Vec<Test>, modules: &mut Vec<Module>) {
+fn collect(
+    items: &[Item],
+    inside: &str,
+    tests: &mut Vec<Test>,
+    modules: &mut Vec<Module>,
+    macros: &mut Vec<ItemMacroFound>,
+) {
     for item in items {
         match item {
             Item::Fn(function) => tests.extend(test(function, inside)),
@@ -175,12 +204,76 @@ fn collect(items: &[Item], inside: &str, tests: &mut Vec<Test>, modules: &mut Ve
                     built: built(module),
                 });
                 if let Some((_, items)) = &module.content {
-                    collect(items, &within, tests, modules);
+                    collect(items, &within, tests, modules, macros);
                 }
             }
+            Item::Macro(item) => macros.extend(item_macro(item, inside)),
             _ => {}
         }
     }
+}
+
+fn item_macro(item: &ItemMacro, inside: &str) -> Option<ItemMacroFound> {
+    let path = &item.mac.path;
+    let called = path.segments.last()?.ident.to_string();
+    let defines = item.ident.as_ref().map(ToString::to_string);
+    let first = path.segments.first()?.ident.span();
+    let from = start(&item.attrs).unwrap_or_else(|| first.byte_range().start);
+    let end = item.mac.delimiter.span().close().byte_range().end;
+    Some(ItemMacroFound {
+        shown: MacroWithTests {
+            name: match &defines {
+                Some(defined) => format!("{inside}{called}! {defined}"),
+                None => format!("{inside}{called}!"),
+            },
+            at: from..end,
+        },
+        called,
+        defines,
+        marks_a_test: marks_a_test(item.mac.tokens.clone()),
+    })
+}
+
+fn with_tests(macros: Vec<ItemMacroFound>) -> Vec<MacroWithTests> {
+    let make_tests: Vec<String> = macros
+        .iter()
+        .filter(|found| found.marks_a_test)
+        .filter_map(|found| found.defines.clone())
+        .collect();
+    macros
+        .into_iter()
+        .filter(|found| found.marks_a_test || make_tests.contains(&found.called))
+        .map(|found| found.shown)
+        .collect()
+}
+
+fn marks_a_test(tokens: TokenStream) -> bool {
+    let mut after_pound = false;
+    for token in tokens {
+        if let TokenTree::Group(group) = &token
+            && (after_pound
+                && group.delimiter() == Delimiter::Bracket
+                && names_a_test(group.stream())
+                || marks_a_test(group.stream()))
+        {
+            return true;
+        }
+        after_pound = matches!(&token, TokenTree::Punct(punct) if punct.as_char() == '#');
+    }
+    false
+}
+
+fn names_a_test(attribute: TokenStream) -> bool {
+    attribute
+        .into_iter()
+        .map_while(|token| match token {
+            TokenTree::Ident(name) => Some(Some(name.to_string())),
+            TokenTree::Punct(punct) if punct.as_char() == ':' => Some(None),
+            _ => None,
+        })
+        .flatten()
+        .last()
+        .is_some_and(|name| name == TESTED_ONCE || TESTED_BY_CASE.contains(&name.as_str()))
 }
 
 fn test(function: &ItemFn, inside: &str) -> Option<Test> {
@@ -251,6 +344,30 @@ mod tests {
         assert!(read.text_of(&read.tests[0]).ends_with("é();\n        }"));
         assert_eq!(read.lines_of(&read.tests[0]), 6..=10);
         assert!(read.tests[2].by_case);
+    }
+
+    #[test]
+    fn a_macro_holds_tests_when_it_marks_one_or_calls_a_macro_of_the_file_that_does() {
+        let text = "macro_rules! cases { ($name:ident) => { #[test] fn $name() {} }; }\nmacro_rules! plain { () => { [test] }; }\nplain!();\ncases!(one);\nmod tests {\n    #[cfg(unix)]\n    proptest! {\n        #[test]\n        fn two(x in 0..9) {}\n    }\n    cfg_if! { if #[cfg(test)] { mod deep { #[tokio::test(flavor = \"x\")] async fn three() {} } } }\n    thread_local! { static LATEST: u8 = \"#[test]\"; }\n}\n";
+        let read = RustTests::read(text).unwrap();
+        let names: Vec<&str> = read
+            .macros_with_tests
+            .iter()
+            .map(|found| found.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "macro_rules! cases",
+                "cases!",
+                "tests::proptest!",
+                "tests::cfg_if!"
+            ]
+        );
+        let proptest = &read.macros_with_tests[2];
+        assert!(read.text_of_macro(proptest).starts_with("#[cfg(unix)]"));
+        assert!(read.text_of_macro(proptest).ends_with("{}\n    }"));
+        assert_eq!(read.line_of_macro(proptest), 6);
     }
 
     #[test]

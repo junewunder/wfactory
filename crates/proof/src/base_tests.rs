@@ -63,7 +63,7 @@ struct Placed {
 pub fn command() -> Command {
     Command::new("base-tests")
         .about("Run the tests the candidate changed or removed as they were at the base, on the candidate's source")
-        .long_about("Run the Rust tests the checked-out candidate changed or removed as they were at the base, on the candidate's source, then put the tree and index back.\n\nChanged or removed test files (tests.rs, and everything under a tests directory) and the test modules that end changed source files are written as they were at the base. Test files the candidate added to a package's tests directory do not exist while the command runs. The base is taken as given: name the commit the candidate started from, or changes made since on its branch count as the candidate's.\n\nFor each test whose text the candidate changed or removed, it prints one of: still passes, fails on the candidate, does not build on the candidate, could not tell. It reads the command's output for lines such as `test NAME ... ok` and for where the compiler's errors point. That output is passed on to stderr once the command has ended. A change to what tests share, such as a helper or a snapshot, is named but not judged.\n\nThe tree must be clean, and whatever the command changes is undone, except in files git ignores.\n\nExits with 0 when every such test still passes or the candidate changed none, in which case the command is not run; with 1 when one fails or does not build; with 75 when it could not tell or could not run. A failure is no verdict on the work, since behaviour may be meant to change.")
+        .long_about("Run the Rust tests the checked-out candidate changed or removed as they were at the base, on the candidate's source, then put the tree and index back.\n\nChanged or removed test files (tests.rs, and everything under a tests directory) and the test modules that end changed source files are written as they were at the base. Test files the candidate added to a package's tests directory do not exist while the command runs. The base is taken as given: name the commit the candidate started from, or changes made since on its branch count as the candidate's.\n\nFor each test whose text the candidate changed or removed, it prints one of: still passes, fails on the candidate, does not build on the candidate, could not tell. It reads the command's output for lines such as `test NAME ... ok` and for where the compiler's errors point. That output is passed on to stderr once the command has ended. A change to what tests share, such as a helper or a snapshot, is named but not judged. Tests written inside an item macro such as proptest! cannot be named: when that macro's text changed, it says could not tell. It knows such a macro by a test attribute in it, or in the macro_rules! of the same file that it calls.\n\nThe tree must be clean, and whatever the command changes is undone, except in files git ignores.\n\nExits with 0 when every such test still passes or the candidate changed none, in which case the command is not run; with 1 when one fails or does not build; with 75 when it could not tell or could not run. A failure is no verdict on the work, since behaviour may be meant to change.")
         .arg(
             Arg::new(BASE)
                 .long(BASE)
@@ -122,7 +122,7 @@ pub fn base_tests(dir: &Path, asked: &BaseTests<'_>) -> anyhow::Result<Report> {
         ran: None,
         output: Vec::new(),
     };
-    if old.changed.iter().all(|test| test.not_put_back.is_some()) {
+    if old.changed.iter().all(|test| test.not_judged.is_some()) {
         report.tests = old
             .changed
             .iter()
@@ -194,7 +194,7 @@ fn in_the_tree(top: &Path, dir: &Path, path: &Path) -> Option<PathBuf> {
 
 impl Placed {
     fn find(top: &Path, test: &OldTest) -> anyhow::Result<Option<Placed>> {
-        if test.not_put_back.is_some() {
+        if test.not_judged.is_some() {
             return Ok(None);
         }
         let shown = || format!("cannot find {} in {}", test.name, test.file.display());
@@ -316,7 +316,7 @@ impl Judged {
         Judged {
             name: name_in_its_crate(top, &test.file, &test.name),
             file: test.file.clone(),
-            verdict: Verdict::CouldNotTell(test.not_put_back.clone().unwrap_or_default()),
+            verdict: Verdict::CouldNotTell(test.not_judged.clone().unwrap_or_default()),
         }
     }
 }
@@ -357,7 +357,7 @@ impl Report {
             }));
             lines.push(match &self.ran {
                 Some(status) => format!("The command ended with {status}."),
-                None => String::from("None of them could be put back, so the command was not run."),
+                None => String::from("None of them could be judged, so the command was not run."),
             });
             lines.push(NO_VERDICT_ON_THE_WORK.to_owned());
         }
