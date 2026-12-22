@@ -116,6 +116,7 @@ impl Fixture {
                 tree: self.dir.path(),
                 commit: COMMIT,
                 pull_requests: &[3],
+                free_a_low_disk_before_the_start: &|| {},
             })
             .unwrap()
     }
@@ -215,6 +216,39 @@ fn a_gate_waits_until_the_machine_has_the_memory_its_check_names() {
 }
 
 #[test]
+fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
+    let fixture = Fixture::new();
+    fixture
+        .os
+        .on_start(|_| vec![running(), ended(How::Exited { code: 0 })]);
+    let disk = |free| {
+        let total = 1000 << 30;
+        fixture.os.set_disk(Ok(os::Disk { free, total }));
+    };
+    disk(1 << 30);
+    let looks = Cell::new(0);
+    let free = || {
+        assert_eq!(fixture.os.starts().len(), 0, "a gate runs");
+        looks.set(looks.get() + 1);
+        if looks.get() == 3 {
+            disk(500 << 30);
+        }
+    };
+    let gated = fixture
+        .jobs(&mut fixture.store(), &now)
+        .gate(&ToGate {
+            tree: fixture.dir.path(),
+            commit: COMMIT,
+            pull_requests: &[3],
+            free_a_low_disk_before_the_start: &free,
+        })
+        .unwrap();
+    assert_eq!(gated, Gated::Passed);
+    assert_eq!(looks.get(), 3);
+    assert_eq!(fixture.os.starts().len(), 1);
+}
+
+#[test]
 fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
     let fixture = Fixture::new();
     let signals = fixture.signals.clone();
@@ -228,6 +262,7 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
         tree: fixture.dir.path(),
         commit: COMMIT,
         pull_requests: &[3],
+        free_a_low_disk_before_the_start: &|| {},
     };
     for _ in 0..2 {
         assert_eq!(
@@ -270,6 +305,7 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
             tree: fixture.dir.path(),
             commit: COMMIT,
             pull_requests: &[3],
+            free_a_low_disk_before_the_start: &|| {},
         })
         .unwrap();
         assert_eq!(
@@ -429,6 +465,7 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         tree: fixture.dir.path(),
         commit: COMMIT,
         pull_requests: &[3],
+        free_a_low_disk_before_the_start: &|| {},
     };
     assert_eq!(jobs.gate(&asked).unwrap(), Gated::Passed);
     assert!(

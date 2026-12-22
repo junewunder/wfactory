@@ -616,6 +616,13 @@ fn roomy(_: &Path) -> Result<os::Disk, String> {
     })
 }
 
+fn full(dir: &Path) -> Result<os::Disk, String> {
+    Ok(os::Disk {
+        free: 1 << 30,
+        ..roomy(dir)?
+    })
+}
+
 fn bytes_in(dir: &Path) -> u64 {
     os::DiskWalk::default().measure(dir).bytes
 }
@@ -680,10 +687,7 @@ fn a_disk_that_fills_during_a_gate_loses_the_builds_only_once_the_gate_ended() {
         move |dir| {
             assert!(!gating.get(), "the lander looks at its tree during a gate");
             if full.get() {
-                Ok(os::Disk {
-                    free: 1 << 30,
-                    ..roomy(dir)?
-                })
+                self::full(dir)
             } else {
                 roomy(dir)
             }
@@ -704,6 +708,74 @@ fn a_disk_that_fills_during_a_gate_loses_the_builds_only_once_the_gate_ended() {
     stacks.assert_merged(1);
     assert!(!stacks.target().exists());
     assert_eq!(capture.named(REMOVED).len(), 1);
+}
+
+#[test]
+fn a_full_disk_is_freed_before_the_first_git_command_that_could_fail_on_it() {
+    for full_at_the_start in [true, false] {
+        let stacks = Stacks::new();
+        stacks.ignores_its_builds();
+        stacks.finishes(BAD);
+        let filled = Rc::new(Cell::new(false));
+        let mut lander = stacks.lander().reads_disk_with({
+            let filled = filled.clone();
+            move |dir| if filled.get() { full(dir) } else { roomy(dir) }
+        });
+        let git_fails_from_now_on = || {
+            assert!(bytes_in(&stacks.target()) >= BUILT);
+            filled.set(true);
+            let nowhere = stacks.harness.dir.path().join("nowhere");
+            support::git(
+                &stacks.harness.root,
+                &["remote", "set-url", "origin", nowhere.to_str().unwrap()],
+            );
+        };
+        if full_at_the_start {
+            let stopped = lander.round(&mut |asked: &ToGate<'_>| {
+                stacks.gate_that_builds(asked);
+                Ok::<_, lane::Error>(Gated::Stopped {
+                    why: String::from("told to stop"),
+                })
+            });
+            assert!(stopped.unwrap().no_verdict.is_some());
+            git_fails_from_now_on();
+        }
+        let round = lander.round(&mut |asked: &ToGate<'_>| {
+            assert!(!full_at_the_start, "the fetch before this gate fails");
+            let gated = stacks.gate_that_builds(asked);
+            git_fails_from_now_on();
+            Ok::<_, lane::Error>(gated)
+        });
+        assert!(round.is_err(), "{round:?}");
+        assert!(!stacks.target().exists(), "{full_at_the_start}");
+    }
+}
+
+#[test]
+fn a_disk_that_fills_while_a_gate_waits_to_start_loses_the_builds_before_it_starts() {
+    let stacks = Stacks::new();
+    stacks.ignores_its_builds();
+    let filled = Rc::new(Cell::new(false));
+    let mut lander = stacks.lander().reads_disk_with({
+        let filled = filled.clone();
+        move |dir| if filled.get() { full(dir) } else { roomy(dir) }
+    });
+    for number in 1..=2 {
+        stacks.finishes(&format!("part-{number}.txt"));
+        lander
+            .round(&mut |asked: &ToGate<'_>| {
+                (asked.free_a_low_disk_before_the_start)();
+                if number == 2 {
+                    assert!(stacks.target().exists(), "a build is kept while it fits");
+                    filled.set(true);
+                    (asked.free_a_low_disk_before_the_start)();
+                    assert!(!stacks.target().exists());
+                }
+                Ok::<_, lane::Error>(stacks.gate_that_builds(asked))
+            })
+            .unwrap();
+        stacks.assert_merged(number);
+    }
 }
 
 #[test]

@@ -35,6 +35,7 @@ pub struct ToGate<'a> {
     pub tree: &'a Path,
     pub commit: &'a str,
     pub pull_requests: &'a [u64],
+    pub free_a_low_disk_before_the_start: &'a dyn Fn(),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -191,6 +192,7 @@ impl StackLander {
     ) -> Result<StackRound, E> {
         let span = tracing::info_span!("stack_lander.round", branch = self.repo.branch);
         let _entered = span.enter();
+        self.keep_the_tree_within_its_bound();
         let mut round = StackRound::default();
         let mut to_try = vec![self.next_to_try()?];
         let mut branch_failed_at: Option<String> = None;
@@ -273,7 +275,6 @@ impl StackLander {
                 }
             }
         }
-        self.keep_the_tree_within_its_bound();
         Ok(round)
     }
 
@@ -404,17 +405,21 @@ impl StackLander {
     }
 
     fn keep_the_tree_within_its_bound(&mut self) {
-        if let Err(why) = self.remove_ignored_files_past_the_bound() {
+        let unmeasured = std::mem::take(&mut self.unmeasured_since_a_gate);
+        self.remove_ignored_files_if(unmeasured);
+    }
+
+    fn remove_ignored_files_if(&self, may_be_past_the_bound: bool) {
+        if let Err(why) = self.remove_ignored_files(may_be_past_the_bound) {
             tracing::warn!(name: "stack_lander.ignored_files_not_removed", why = %why, "stack_lander.ignored_files_not_removed");
         }
     }
 
-    fn remove_ignored_files_past_the_bound(&mut self) -> Result<(), Error> {
+    fn remove_ignored_files(&self, may_be_past_the_bound: bool) -> Result<(), Error> {
         let low_on_disk =
             (self.read_disk)(&self.state_dir).is_ok_and(|disk| DiskSpace::from(disk).needs_owner());
-        let unmeasured = std::mem::take(&mut self.unmeasured_since_a_gate);
         let tree = self.tree();
-        if !(low_on_disk || unmeasured) || !self.is_a_work_tree(&tree)? {
+        if !(low_on_disk || may_be_past_the_bound) || !self.is_a_work_tree(&tree)? {
             return Ok(());
         }
         let ignored = IgnoredFiles::of(&self.git, &tree)?;
@@ -551,7 +556,6 @@ impl StackLander {
         stack: &Stack,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Gated, E> {
-        self.keep_the_tree_within_its_bound();
         let pull_requests = numbers(&stack.on);
         let span = tracing::info_span!("stack_lander.gate", pull_requests = ?pull_requests, commit = stack.commit, base = stack.base);
         let _entered = span.enter();
@@ -562,6 +566,7 @@ impl StackLander {
             tree: &tree,
             commit: &stack.commit,
             pull_requests: &pull_requests,
+            free_a_low_disk_before_the_start: &|| self.remove_ignored_files_if(false),
         })?;
         let (verdict, why) = match &gated {
             Gated::Passed => ("passed", ""),
@@ -573,6 +578,9 @@ impl StackLander {
         if gated == Gated::Passed {
             self.passed.insert(stack.commit.clone());
             self.failed.remove(&stack.files);
+        }
+        if !matches!(gated, Gated::Stopped { .. }) {
+            self.keep_the_tree_within_its_bound();
         }
         Ok(gated)
     }
