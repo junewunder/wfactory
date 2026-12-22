@@ -1,4 +1,4 @@
-use super::markdown::{paragraphs, sections, without_html_comments};
+use super::markdown::{paragraphs, sections, with_code_masked, without_html_comments};
 use super::phrases::PHRASES;
 use super::places::place;
 use super::prerequisites::prerequisites;
@@ -73,7 +73,7 @@ fn one_change(record: &Assignment) -> Reading {
     let tracking = std::iter::once(record.title.clone())
         .chain(paragraphs(&body))
         .filter(|text| {
-            let lowercase = text.to_ascii_lowercase();
+            let lowercase = with_code_masked(text).to_ascii_lowercase();
             PHRASES.tracking.iter().any(|phrase| {
                 lowercase.match_indices(phrase).any(|(at, _)| {
                     let after = &lowercase[at + phrase.len()..];
