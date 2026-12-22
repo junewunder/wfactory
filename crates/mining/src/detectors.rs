@@ -4,12 +4,19 @@ use wf::report::{BASH_TOOL, READ_TOOL, Step, read_path};
 
 use crate::calls::{Call, Calls};
 use crate::friction::Kind;
+use crate::sleep_poll;
+
+#[derive(Clone, Copy)]
+pub struct InOrder<'a> {
+    pub call: &'a Call,
+    pub next: Option<&'a Call>,
+}
 
 pub struct Detector {
     pub kind: Kind,
     pub reads_events: fn(Step) -> Vec<&'static str>,
     pub reads_tool: fn(&str) -> bool,
-    pub shapes_of: fn(&Calls, &Call) -> Vec<String>,
+    pub shapes_of: fn(&Calls, InOrder<'_>) -> Vec<String>,
 }
 
 pub const DETECTORS: &[Detector] = &[
@@ -41,6 +48,17 @@ pub const DETECTORS: &[Detector] = &[
         },
         shapes_of: requests,
     },
+    Detector {
+        kind: Kind::Detour,
+        reads_events: the_calls_of,
+        reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
+        shapes_of: |calls, InOrder { call, next }| {
+            sleep_poll::is_loop(calls, call, next)
+                .then(|| String::from(sleep_poll::NAME))
+                .into_iter()
+                .collect()
+        },
+    },
 ];
 
 const REQUESTS: [(&str, &str); 2] = [
@@ -60,7 +78,7 @@ fn inline_script(pipeline: &Pipeline) -> Option<InlineScript> {
     pipeline.commands.iter().find_map(Simple::inline_script)
 }
 
-fn commands(_: &Calls, call: &Call) -> Vec<String> {
+fn commands(_: &Calls, InOrder { call, .. }: InOrder<'_>) -> Vec<String> {
     call.pipelines_besides_submit
         .iter()
         .filter(|pipeline| inline_script(pipeline).is_none())
@@ -75,7 +93,7 @@ fn commands(_: &Calls, call: &Call) -> Vec<String> {
         .collect()
 }
 
-fn inline_scripts(_: &Calls, call: &Call) -> Vec<String> {
+fn inline_scripts(_: &Calls, InOrder { call, .. }: InOrder<'_>) -> Vec<String> {
     call.pipelines_besides_submit
         .iter()
         .filter_map(inline_script)
@@ -89,7 +107,7 @@ fn inline_scripts(_: &Calls, call: &Call) -> Vec<String> {
         .collect()
 }
 
-fn reads(calls: &Calls, call: &Call) -> Vec<String> {
+fn reads(calls: &Calls, InOrder { call, .. }: InOrder<'_>) -> Vec<String> {
     let by_tool = (call.logged.tool == READ_TOOL)
         .then(|| read_path(&call.logged.input))
         .flatten();
@@ -102,7 +120,7 @@ fn reads(calls: &Calls, call: &Call) -> Vec<String> {
         .collect()
 }
 
-fn requests(_: &Calls, call: &Call) -> Vec<String> {
+fn requests(_: &Calls, InOrder { call, .. }: InOrder<'_>) -> Vec<String> {
     REQUESTS
         .iter()
         .find(|(tool, _)| lane::served_name(tool) == call.logged.tool)

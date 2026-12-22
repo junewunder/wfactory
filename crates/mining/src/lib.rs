@@ -5,11 +5,16 @@ mod command;
 mod detectors;
 mod friction;
 mod judged;
+mod looks;
 mod offers;
+mod sleep_poll;
 
 pub use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
 pub use crate::command::register;
-pub use crate::detectors::{DETECTORS, Detector};
-pub use crate::friction::{Example, Friction, FrictionList, Kind, MAX_EXAMPLES, friction};
+pub use crate::detectors::{DETECTORS, Detector, InOrder};
+pub use crate::friction::{
+    Example, Friction, FrictionList, InSession, Kind, MAX_EXAMPLES, friction,
+};
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};
+pub use crate::looks::{LookedInOn, LookedWith};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};

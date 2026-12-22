@@ -1,0 +1,247 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::Path;
+
+use mining::{Friction, FrictionList, Kind, LookedWith, StateLog, friction};
+use serde_json::{Value, json};
+use tracing_subscriber::layer::SubscriberExt;
+
+type ToolCall = (String, Value);
+
+const DETOUR: &str = "detour:sleep-poll";
+
+fn bash(command: &str) -> ToolCall {
+    (String::from("Bash"), json!({"command": command}))
+}
+
+fn job() -> ToolCall {
+    (lane::served_name(lane::JOB_TOOL), json!({"id": 5}))
+}
+
+fn run_check() -> ToolCall {
+    (
+        lane::served_name(lane::RUN_CHECK_TOOL),
+        json!({"check": "gate"}),
+    )
+}
+
+fn state() -> tempfile::TempDir {
+    let state = tempfile::tempdir().unwrap();
+    wf::add_unit(state.path(), "one", "", "fix").unwrap();
+    state
+}
+
+fn write(state: &Path, write: impl FnOnce()) {
+    let (layer, guard) = logdb::open(&wf::log_path(state), String::from("fixture"), |error| {
+        panic!("{error}")
+    })
+    .unwrap();
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), write);
+    drop(guard);
+}
+
+fn log_session(state: &Path, session_job: i64, calls: &[ToolCall]) {
+    let transcript: Vec<String> = calls
+        .iter()
+        .map(|(tool, input)| {
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": tool, "input": input}
+            ]}})
+            .to_string()
+        })
+        .collect();
+    write(state, || {
+        lane::log_session_ended(&lane::SessionEnded {
+            unit: tracker::UnitId(1),
+            attempt: 1,
+            effect: session_job,
+            job: jobs::JobId(session_job),
+            workspace: &lane::work_tree(state, tracker::UnitId(1), 1),
+            submit_command: &["/opt/toy", "submit"].map(String::from),
+            said: &lane::Said::Silent,
+            transcript: &lane::parse_stream_json(&transcript.join("\n")),
+        });
+    });
+}
+
+fn found(state: &Path) -> FrictionList {
+    friction(&StateLog::open(state).unwrap().calls(None, &[]).unwrap())
+}
+
+fn loops_in(state: &Path, calls: &[ToolCall]) -> usize {
+    log_session(state, 10, calls);
+    let found = found(state);
+    assert_eq!(found.coverage.sessions_judged, 1, "{found:#?}");
+    found.named(DETOUR).map_or(0, |detour| detour.calls)
+}
+
+fn loops(calls: &[ToolCall]) -> usize {
+    loops_in(state().path(), calls)
+}
+
+#[test]
+fn sleeping_before_a_job_call_three_times_is_one_session_with_three_loops() {
+    let state = state();
+    let looped = vec![[bash("sleep 60"), job()]; 3].concat();
+    log_session(state.path(), 10, &looped);
+    log_session(state.path(), 11, &[bash("sleep 60"), job()]);
+    log_session(state.path(), 12, &[job()]);
+    let found = found(state.path());
+    let detour: &Friction = found.named(DETOUR).unwrap();
+    assert_eq!(
+        (detour.kind, detour.sessions, detour.calls),
+        (Kind::Detour, 2, 4)
+    );
+    let by_session: Vec<(Option<i64>, usize)> = detour
+        .loops_by_session
+        .iter()
+        .map(|session| (session.job, session.loops))
+        .collect();
+    assert_eq!(by_session, [(Some(10), 3), (Some(11), 1)]);
+    let human = detour.human();
+    assert!(
+        human.contains("loops per session:\n  one (unit 1), attempt 1, job 10: 3\n"),
+        "{human}"
+    );
+}
+
+#[test]
+fn one_loop_in_one_session_is_listed() {
+    let state = state();
+    assert_eq!(loops_in(state.path(), &[bash("sleep 60"), run_check()]), 1);
+    let human = found(state.path()).human();
+    assert!(human.contains(DETOUR), "{human}");
+}
+
+#[test]
+fn asking_for_one_check_again_with_no_sleep_between_is_one_long_wait() {
+    assert_eq!(
+        loops(&[run_check(), run_check(), run_check(), run_check()]),
+        0
+    );
+}
+
+#[test]
+fn a_sleep_for_a_server_or_with_no_look_next_is_not_counted() {
+    for calls in [
+        vec![bash("./serve & sleep 2 && curl localhost:8000")],
+        vec![
+            bash("./serve & sleep 2"),
+            bash("curl localhost:8000"),
+            job(),
+        ],
+        vec![
+            bash("./serve & sleep 2 && curl localhost:8000"),
+            run_check(),
+        ],
+        vec![
+            bash("until curl -s localhost:8000; do sleep 1; done"),
+            job(),
+        ],
+        vec![job(), bash("sleep 2"), bash("git status"), job()],
+        vec![bash("git commit -m 'sleep 60'"), job()],
+        vec![bash("sleep 2 && cat src/jobs/mod.rs target/a.out")],
+        vec![bash("sleep 2; echo job show jobs/5.out")],
+        vec![bash("sleep 2 && /opt/toy job start -- make")],
+    ] {
+        assert_eq!(loops(&calls), 0, "{calls:?}");
+    }
+}
+
+#[test]
+fn a_look_at_a_job_in_the_shell_or_at_its_output_is_counted_once_per_call() {
+    let state = state();
+    let output = state.path().join("jobs/5.out");
+    let output = output.display();
+    for calls in [
+        vec![bash(&format!("sleep 30 && tail {output}"))],
+        vec![bash(&format!("sleep 30 && tail -n 5 {output}")), job()],
+        vec![bash(&format!(
+            "until grep -q done {output}; do sleep 5; done"
+        ))],
+        vec![bash(&format!("sleep 30; grep -c ok < {output}"))],
+        vec![bash(&format!(
+            "timeout 600 bash -c 'while [ -z \"$(tail -1 {output})\" ]; do sleep 5; done'"
+        ))],
+        vec![bash("sleep 30; ls -t ../../jobs | head -1")],
+        vec![bash("sleep 30; cd /elsewhere && tail jobs/*.out")],
+        vec![bash("sleep 30 && /opt/toy --json job show 5")],
+        vec![bash("sleep 30; cargo run -q -p toy -- job list")],
+        vec![
+            bash("sleep 30"),
+            (
+                String::from("Read"),
+                json!({"file_path": output.to_string()}),
+            ),
+        ],
+        vec![
+            bash("sleep 30"),
+            (
+                String::from("Grep"),
+                json!({"pattern": "ok", "path": output.to_string()}),
+            ),
+        ],
+    ] {
+        let fresh = self::state();
+        let moved: Vec<ToolCall> = calls
+            .iter()
+            .map(|(tool, input)| {
+                let input = input.to_string().replace(
+                    state.path().to_str().unwrap(),
+                    fresh.path().to_str().unwrap(),
+                );
+                (tool.clone(), serde_json::from_str(&input).unwrap())
+            })
+            .collect();
+        assert_eq!(loops_in(fresh.path(), &moved), 1, "{calls:?}");
+    }
+}
+
+#[test]
+fn looks_at_a_job_still_running_are_told_apart_from_the_detour() {
+    let state = state();
+    log_session(state.path(), 10, &[job(), job(), job(), run_check()]);
+    write(state.path(), || {
+        for (job, answered) in [(5, "running"), (5, "running"), (5, "ended"), (6, "ended")] {
+            tracing::info!(
+                name: "job.looked_in_on",
+                unit = 1,
+                attempt = 1,
+                effect = 10,
+                job,
+                state = answered,
+                "job.looked_in_on"
+            );
+        }
+        tracing::info!(
+            name: "check.tried",
+            unit = 1,
+            attempt = 1,
+            effect = 10,
+            check = "gate",
+            job = 7,
+            verdict = "running",
+            "check.tried"
+        );
+    });
+    let found = found(state.path());
+    let looks: Vec<_> = found
+        .looked_in_on_while_running
+        .iter()
+        .map(|look| (look.job, look.with, look.unit, look.times))
+        .collect();
+    assert_eq!(
+        looks,
+        [
+            (5, LookedWith::Job, Some(1), 2),
+            (7, LookedWith::RunCheck, Some(1), 1)
+        ]
+    );
+    assert_eq!(found.named(DETOUR), None);
+    assert!(found.human().contains("no detour by itself"));
+    let later = StateLog::open(state.path())
+        .unwrap()
+        .calls(Some(i64::MAX), &[])
+        .unwrap();
+    assert_eq!(later.looked_in_on_while_running, []);
+}

@@ -4,7 +4,7 @@ use serde::Serialize;
 use wf::report::Step;
 
 use crate::calls::{Call, Calls, Session, SessionCalls};
-use crate::detectors::Detector;
+use crate::detectors::{Detector, InOrder};
 use crate::friction::Kind;
 
 const MAX_NAMED: usize = 5;
@@ -99,12 +99,16 @@ impl<'a> Findings<'a> {
                 found.unreadable.insert(session.session, reason);
                 continue;
             }
-            for call in &session.calls {
+            for (at, call) in session.calls.iter().enumerate() {
+                let in_order = InOrder {
+                    call,
+                    next: session.calls.get(at + 1),
+                };
                 if (detector.reads_tool)(&call.logged.tool) && call.logged.input_reached_limit() {
                     found.cut.insert(session.session);
                 }
                 let shapes: BTreeSet<String> =
-                    (detector.shapes_of)(calls, call).into_iter().collect();
+                    (detector.shapes_of)(calls, in_order).into_iter().collect();
                 for shape in shapes {
                     found.matched.insert(session.session);
                     found.by_shape.entry(shape).or_default().push(call);

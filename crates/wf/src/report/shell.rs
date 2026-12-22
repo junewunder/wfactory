@@ -712,6 +712,125 @@ impl SubmitCommand {
     }
 }
 
+const LEADING_KEYWORDS: [&str; 10] = [
+    "do", "then", "else", "elif", "if", "while", "until", "!", "{", "time",
+];
+const WRAPPERS: [&str; 6] = ["timeout", "nohup", "env", "command", "exec", "nice"];
+const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    pub program: String,
+    pub args: Vec<String>,
+    pub read_from: Vec<String>,
+}
+
+pub fn everything_ran(pipelines: &[Pipeline]) -> Vec<Ran> {
+    pipelines
+        .iter()
+        .flat_map(|pipeline| &pipeline.commands)
+        .flat_map(|simple| {
+            let ran = simple.ran();
+            let mut scripts: Vec<String> = simple
+                .words
+                .iter()
+                .flat_map(|word| substitutions(&word.text))
+                .collect();
+            scripts.extend(ran.as_ref().and_then(|ran| simple.shell_script(ran)));
+            let nested = scripts
+                .iter()
+                .flat_map(|script| everything_ran(&self::pipelines(script)))
+                .collect::<Vec<_>>();
+            ran.into_iter().chain(nested)
+        })
+        .collect()
+}
+
+fn substitutions(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(['$', '`']) {
+        let quoted_back = rest[at..].starts_with('`');
+        let opened = &rest[at + 1..];
+        let inside = if quoted_back {
+            opened
+        } else if let Some(inside) = opened.strip_prefix('(') {
+            inside
+        } else {
+            rest = opened;
+            continue;
+        };
+        let mut depth = 1;
+        let end = inside
+            .char_indices()
+            .find(|(_, c)| {
+                match c {
+                    '`' if quoted_back => depth = 0,
+                    '(' if !quoted_back => depth += 1,
+                    ')' if !quoted_back => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .map(|(end, _)| end);
+        let Some(end) = end else {
+            break;
+        };
+        found.push(inside[..end].to_owned());
+        rest = &inside[end + 1..];
+    }
+    found
+}
+
+impl Simple {
+    fn ran(&self) -> Option<Ran> {
+        let mut words = self.words.as_slice();
+        while let Some((first, rest)) = words.split_first() {
+            let keyword = !first.quoted && LEADING_KEYWORDS.contains(&first.text.as_str());
+            if keyword || is_assignment(first) {
+                words = rest;
+                continue;
+            }
+            let program = program_of(first);
+            if !WRAPPERS.contains(&program.as_str()) {
+                return Some(Ran {
+                    program,
+                    args: rest.iter().map(|word| word.text.clone()).collect(),
+                    read_from: self
+                        .redirects
+                        .iter()
+                        .filter(|(op, _)| op.ends_with('<'))
+                        .filter_map(|(_, target)| target.clone())
+                        .collect(),
+                });
+            }
+            let its_own = rest
+                .iter()
+                .take_while(|word| word.text.starts_with('-') || is_duration(&word.text))
+                .count();
+            words = &rest[its_own..];
+        }
+        None
+    }
+
+    fn shell_script(&self, ran: &Ran) -> Option<String> {
+        if !SHELLS.contains(&ran.program.as_str()) {
+            return None;
+        }
+        let takes_script =
+            |arg: &String| arg.starts_with('-') && !arg.starts_with("--") && arg.ends_with('c');
+        match ran.args.iter().position(takes_script) {
+            Some(flag) => ran.args.get(flag + 1).cloned(),
+            None => self.heredoc.clone(),
+        }
+    }
+}
+
+fn is_duration(text: &str) -> bool {
+    let number = text.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(text);
+    is_number(number)
+}
+
 pub fn writes_file(command: &str, workspace: Option<&Path>) -> bool {
     pipelines(command).iter().any(|pipeline| {
         pipeline
@@ -992,5 +1111,31 @@ mod tests {
         assert_eq!(reads("sed -i 's/a/b/' src/main.rs"), Vec::<String>::new());
         assert_eq!(reads("cat > out.txt <<EOF\nx\nEOF"), Vec::<String>::new());
         assert_eq!(reads("git log | tail -5"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_ran_is_found_behind_keywords_wrappers_shells_and_substitutions() {
+        let ran = |command: &str| {
+            super::everything_ran(&pipelines(command))
+                .into_iter()
+                .map(|ran| ran.program)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ran("until ! grep -q x a.log; do sleep 5; done"),
+            ["grep", "sleep", "done"]
+        );
+        assert_eq!(ran("timeout -k 5 10m nohup /bin/sleep 5"), ["sleep"]);
+        assert_eq!(
+            ran("timeout 60 bash -lc 'sleep 5 && tail a.log'"),
+            ["bash", "sleep", "tail"]
+        );
+        assert_eq!(ran("bash <<'EOF'\nsleep 5\nEOF"), ["bash", "sleep"]);
+        assert_eq!(
+            ran("last=$(tail -1 a.log); echo \"$(head -1 $(ls))\" `pwd`"),
+            ["tail", "echo", "head", "ls", "pwd"]
+        );
+        assert_eq!(ran("git commit -m 'sleep 5'"), ["git"]);
+        assert_eq!(ran("echo $HOME '$(' $"), ["echo"]);
     }
 }

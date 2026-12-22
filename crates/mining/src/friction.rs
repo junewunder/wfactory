@@ -1,4 +1,5 @@
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -9,6 +10,8 @@ use crate::detectors::DETECTORS;
 use crate::judged::{
     Coverage, Findings, UnjudgedSession, of_the_list, session_in_words, unjudged_in_words,
 };
+use crate::looks::{LookedInOn, looks_in_words};
+use crate::sleep_poll;
 
 pub const MAX_EXAMPLES: usize = 5;
 
@@ -19,6 +22,7 @@ pub enum Kind {
     InlineScript,
     Read,
     Request,
+    Detour,
 }
 
 impl Kind {
@@ -28,6 +32,14 @@ impl Kind {
             Kind::InlineScript => "inline-script",
             Kind::Read => "read",
             Kind::Request => "request",
+            Kind::Detour => "detour",
+        }
+    }
+
+    fn fewest_calls(self) -> usize {
+        match self {
+            Kind::Detour => 1,
+            Kind::Command | Kind::InlineScript | Kind::Read | Kind::Request => 2,
         }
     }
 }
@@ -44,6 +56,16 @@ pub struct Example {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InSession {
+    pub unit_title: Option<String>,
+    pub unit: Option<i64>,
+    pub attempt: Option<i64>,
+    pub job: Option<i64>,
+    pub run: usize,
+    pub loops: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Friction {
     pub title: String,
     pub name: String,
@@ -53,6 +75,8 @@ pub struct Friction {
     pub calls: usize,
     #[serde(flatten)]
     pub coverage: Coverage,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub loops_by_session: Vec<InSession>,
     pub examples: Vec<Example>,
 }
 
@@ -62,6 +86,7 @@ pub struct FrictionList {
     pub coverage: Coverage,
     pub friction: Vec<Friction>,
     pub unjudged: Vec<UnjudgedSession>,
+    pub looked_in_on_while_running: Vec<LookedInOn>,
 }
 
 pub fn friction(calls: &Calls) -> FrictionList {
@@ -76,7 +101,7 @@ pub fn friction(calls: &Calls) -> FrictionList {
             found
                 .by_shape
                 .iter()
-                .filter(|(_, behind)| behind.len() > 1)
+                .filter(|(_, behind)| behind.len() >= found.kind.fewest_calls())
                 .map(|(shape, behind)| {
                     let coverage = found.coverage(behind, examined);
                     Friction::new(
@@ -99,16 +124,50 @@ pub fn friction(calls: &Calls) -> FrictionList {
         coverage,
         friction,
         unjudged,
+        looked_in_on_while_running: calls.looked_in_on_while_running.clone(),
     }
 }
 
 fn name_of(kind: Kind, shape: &str) -> String {
+    if kind == Kind::Detour {
+        return format!("{}:{shape}", kind.as_str());
+    }
     let hash: String = Sha256::digest(shape.as_bytes())
         .iter()
         .take(4)
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("{}:{hash}", kind.as_str())
+}
+
+fn title_of(kind: Kind, shape: String) -> String {
+    match kind {
+        Kind::Detour if shape == sleep_poll::NAME => String::from(sleep_poll::TITLE),
+        _ => shape,
+    }
+}
+
+fn loops_by_session(behind: &[&Call], unit_titles: &HashMap<i64, String>) -> Vec<InSession> {
+    let mut loops: BTreeMap<Session, usize> = BTreeMap::new();
+    for call in behind {
+        *loops.entry(call.session).or_default() += 1;
+    }
+    let mut sessions: Vec<InSession> = loops
+        .into_iter()
+        .map(|(session, loops)| InSession {
+            unit_title: session
+                .key
+                .unit()
+                .and_then(|unit| unit_titles.get(&unit).cloned()),
+            unit: session.key.unit(),
+            attempt: session.key.attempt(),
+            job: session.key.job(),
+            run: session.run,
+            loops,
+        })
+        .collect();
+    sessions.sort_by_key(|session| Reverse(session.loops));
+    sessions
 }
 
 fn one_per_session_first<'a>(behind: &[&'a Call]) -> Vec<&'a Call> {
@@ -144,12 +203,16 @@ impl Friction {
             .collect();
         Friction {
             name: name_of(kind, &shape),
-            title: shape,
+            title: title_of(kind, shape),
             kind,
             sessions: sessions.len(),
             units: units.len(),
             calls: behind.len(),
             coverage,
+            loops_by_session: match kind {
+                Kind::Detour => loops_by_session(behind, unit_titles),
+                Kind::Command | Kind::InlineScript | Kind::Read | Kind::Request => Vec::new(),
+            },
             examples: one_per_session_first(behind)
                 .into_iter()
                 .map(|call| Example {
@@ -177,10 +240,26 @@ impl Friction {
                 self.sessions, self.coverage.sessions_judged, self.units, self.calls
             ),
             self.coverage.human(),
-            String::from("examples:"),
         ];
+        if !self.loops_by_session.is_empty() {
+            lines.push(String::from("loops per session:"));
+            lines.extend(self.loops_by_session.iter().map(InSession::human));
+        }
+        lines.push(String::from("examples:"));
         lines.extend(self.examples.iter().map(Example::human));
         lines.join("\n")
+    }
+}
+
+impl InSession {
+    fn human(&self) -> String {
+        let session = session_in_words(
+            self.unit_title.as_deref(),
+            self.unit,
+            self.attempt,
+            self.job,
+        );
+        format!("  {session}: {}", self.loops)
     }
 }
 
@@ -212,6 +291,7 @@ impl FrictionList {
         }
         let mut sections = vec![self.coverage.human(), self.table()];
         sections.extend(unjudged_in_words(&self.unjudged));
+        sections.extend(looks_in_words(&self.looked_in_on_while_running));
         sections.join("\n")
     }
 

@@ -382,7 +382,13 @@ fn a_session_with_fewer_rows_than_calls_is_listed_as_missing_calls() {
     let found = Fixture::with_units(&["one", "two"])
         .log_partial(Spelled::Unit, &two_complete_and_two_incomplete())
         .found();
-    let every_kind = vec![Kind::Command, Kind::InlineScript, Kind::Read, Kind::Request];
+    let every_kind = vec![
+        Kind::Command,
+        Kind::InlineScript,
+        Kind::Read,
+        Kind::Request,
+        Kind::Detour,
+    ];
     let unjudged = |job, calls_logged, calls_ran| UnjudgedSession {
         unit_title: Some(String::from("two")),
         unit: Some(2),
@@ -524,7 +530,7 @@ fn a_cut_input_leaves_a_session_unjudged_only_where_nothing_matched() {
     assert_eq!(found.unjudged[0].job, Some(11));
     assert_eq!(
         found.unjudged[0].not_judged_by,
-        [Kind::InlineScript, Kind::Read]
+        [Kind::InlineScript, Kind::Read, Kind::Detour]
     );
 }
 
