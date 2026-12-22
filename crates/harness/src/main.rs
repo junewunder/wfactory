@@ -13,10 +13,10 @@ use std::process::{Command, ExitCode};
 use wf::{
     Ask, Cause, Check, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, MergeMethod, Merges,
     Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said, SignedDuration, Stop,
-    Unit, Verdict, WordsFrom, Workspace,
+    ToolError, Unit, Verdict, WordsFrom, Workspace,
 };
 
-use crate::intake::{Assignment, RAW_FIELDS};
+use crate::intake::{Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS};
 use crate::providers::{Attempt, CodexShare};
 use crate::red_base::RedBase;
 
@@ -125,13 +125,28 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
     .and_then(|answer| {
         Assignment {
             red_base: red_base.clone(),
-            ..Assignment::from_raw(&answer, |ids| {
-                gh.trusted(root, ids).map_err(|error| error.to_string())
-            })?
+            ..Assignment::from_raw(
+                &answer,
+                |parent| read_parent(gh, root, parent),
+                |ids| gh.trusted(root, ids).map_err(|error| error.to_string()),
+            )?
         }
         .to_json()
     })
     .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
+}
+
+fn read_parent(gh: &Gh, root: &Path, parent: &LinkedIssue) -> Result<ParentAnswer, String> {
+    match gh.run(
+        root,
+        &["issue", "view", &parent.url, "--json", PARENT_FIELDS],
+    ) {
+        Ok(answer) => Ok(ParentAnswer::Answered(answer)),
+        Err(refused @ ToolError::RateLimited { .. }) => Err(refused.to_string()),
+        Err(error) => Ok(ParentAnswer::Unread {
+            why: error.to_string(),
+        }),
+    }
 }
 
 fn github_repo(origin: &str) -> Option<&str> {

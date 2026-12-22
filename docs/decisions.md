@@ -144,6 +144,10 @@ The lander still protects the branch. A later pass clears the warning even on a 
 
 The owner turns `WFACTORY_RED_BASE=compare` on when the branch is already red and units are repairing it. Their journals hold a repair where the new mode would ask for the merge base, so reading the setting on each replay would stop exactly those attempts. The mode is kept with the issue gathered at an attempt's start, and `strict` is written as nothing, so an attempt begun before the setting existed replays as strict. A step of its own would have made every such attempt diverge. The cost: a unit already repairing goes on until its next attempt.
 
+### A sub-issue's parent is read by a second call, and a failed read is written down
+
+A sub-issue keeps the limit of a larger request and can lose its need, so a session gets the parent's own words with it. One combined query would mean writing GraphQL that pages the comments and links `gh issue view` already gathers, to save a call only sub-issues make. A parent that cannot be read does not stop the work, which its own issue still describes. A rate limit does stop the gather: it clears by itself, and a record made during one would lack the reason for the whole attempt.
+
 ### A status that may stand on a red commit says so
 
 With `WFACTORY_RED_BASE=compare` the gate can pass a commit that `cargo xtask check` fails, and its status must not call that commit passed. The first head's status goes by its own result. The later heads of a pull request are gated by a list fixed before they exist, so with `compare` their status always says they may be red.

@@ -1,6 +1,6 @@
 mod assignment;
 
-pub use assignment::{Assignment, RAW_FIELDS};
+pub use assignment::{Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS};
 
 #[cfg(test)]
 pub mod tests;
