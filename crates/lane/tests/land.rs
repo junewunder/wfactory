@@ -162,6 +162,68 @@ fn work_a_session_rebased_by_hand_onto_a_tip_dropped_later_lands_without_it() {
     rewind.assert_landed_without_it(&harness, &capture);
 }
 
+fn a_conflict_after_a_rewind_lands_once_resolved_by(resolve: &[&str]) {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let rewind = Rewind::of_a_bad_landing(&harness);
+    let rewound_and_moved_on = || {
+        rewind.now();
+        push_elsewhere(&harness.origin, GREETING, "hi there");
+    };
+    let refused = land_after_gate(&harness, rewound_and_moved_on, &landing_checks());
+    let refusal = refused.landed.unwrap_err();
+    assert_eq!(refusal, rewind.conflict(&harness));
+    let said = refusal.describe();
+    assert!(said.contains(&rewind.dropped), "{said}");
+    let onto = remote_head(&harness);
+    harness.clock.advance(SignedDuration::from_mins(31));
+    let second = harness.claim_next("lane");
+    assert_eq!(second.attempt, 2);
+    harness.plan(SessionPlan {
+        git_first: [&["fetch", "-q", "origin"], resolve]
+            .iter()
+            .map(|args| args.iter().map(|arg| String::from(*arg)).collect())
+            .collect(),
+        ..SessionPlan::done("hello, world")
+    });
+    let (ended, capture) = captured(|| ends(&harness, &second, fix_and_land));
+    assert!(matches!(ended, Ok(Outcome::Landed(_))), "{ended:?}");
+    rewind.assert_only_the_work_landed(&harness);
+    support::git(
+        &harness.origin,
+        &["merge-base", "--is-ancestor", &onto, "main"],
+    );
+    let landed = support::git(&harness.origin, &["log", "--format=%s", "main"]);
+    assert!(landed.contains("unit 1: fix the greeting"), "{landed}");
+    let rewound = capture.named("base.rewound");
+    assert_eq!(rewound.len(), 1, "{rewound:?}");
+    assert_eq!(rewound[0]["cut_from"], rewind.dropped);
+    assert_eq!(rewound[0]["onto"], onto);
+}
+
+#[test]
+fn a_conflict_after_a_rewind_resolved_by_a_rebase_lands_without_the_replayed_drop() {
+    a_conflict_after_a_rewind_lands_once_resolved_by(&[
+        "rebase",
+        "-q",
+        "-X",
+        "theirs",
+        "origin/main",
+    ]);
+}
+
+#[test]
+fn a_conflict_after_a_rewind_resolved_by_a_merge_lands_without_the_drop() {
+    a_conflict_after_a_rewind_lands_once_resolved_by(&[
+        "merge",
+        "-q",
+        "--no-edit",
+        "-X",
+        "ours",
+        "origin/main",
+    ]);
+}
+
 #[test]
 fn a_claim_that_died_before_its_rebase_ran_still_leaves_a_dropped_commit_behind() {
     let harness = Harness::new();
@@ -330,7 +392,11 @@ fn a_conflict_is_refused_with_the_tree_clean_and_the_branch_at_the_candidate() {
         &landing_checks(),
     );
     let elsewhere = remote_head(&harness);
-    assert_eq!(landing.landed, Err(Refusal::Conflict { onto: elsewhere }));
+    let conflict = Refusal::Conflict {
+        onto: elsewhere,
+        dropped: Vec::new(),
+    };
+    assert_eq!(landing.landed, Err(conflict));
     assert!(support::git(&landing.work_tree, &["status", "--porcelain"]).is_empty());
     assert!(!rebase_in_progress(&landing.work_tree));
     assert_eq!(
@@ -656,7 +722,10 @@ fn a_claim_interrupted_in_a_conflict_gets_the_conflict_back_and_keeps_its_clean_
         "{stopped:?}"
     );
     push_elsewhere(&harness.origin, GREETING, "our greeting");
-    let expected = lane::Rebase::Conflict { onto };
+    let expected = lane::Rebase::Conflict {
+        onto,
+        dropped: Vec::new(),
+    };
     assert_eq!(replay_rebase(&harness, &claim), expected);
     assert!(!rebase_in_progress(path));
     assert_eq!(

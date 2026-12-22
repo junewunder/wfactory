@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git::Git;
 use crate::land::Refusal;
+use crate::rewound::DroppedCommit;
 use crate::work::work_tree_of;
 use crate::{
     Cx, Error, Fence, PrepareTree, Stop, TREES_LOCK, WORK_DIR, base_tree, kept_dir, landing_tree,
@@ -42,8 +43,15 @@ struct RebaseStart {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "rebase", rename_all = "snake_case")]
 pub enum Rebase {
-    Onto { head: String, onto: String },
-    Conflict { onto: String },
+    Onto {
+        head: String,
+        onto: String,
+    },
+    Conflict {
+        onto: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dropped: Vec<DroppedCommit>,
+    },
 }
 
 #[derive(Serialize)]
@@ -201,7 +209,7 @@ impl Cx<'_> {
             };
             Ok(match rebased {
                 Some(head) => Rebase::Onto { head, onto },
-                None => Rebase::Conflict { onto },
+                None => Rebase::Conflict { onto, dropped },
             })
         })
     }

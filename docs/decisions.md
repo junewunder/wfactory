@@ -90,11 +90,13 @@ In GBAA's first batch two sessions handed back with the code written, and the ne
 
 ### A commit taken off the default branch is not landed again by a unit cut from it
 
-Landing a branch cut from the old tip would put the dropped commit back. One recorded base cannot say where a unit's own commits start: a later attempt keeps the old branch, and a session may rebase by hand. So every tip its steps recorded counts, with the reflog and the tip its claim commit names. A claim on existing work names none, or that work would be dropped.
+One recorded base cannot say where a unit's own commits start: a later attempt keeps the old branch. So every tip its steps recorded counts, with the reflog and the tip its claim names. A claim on existing work names none, or that work would be dropped.
 
-A push names the tip it was rebased onto, since the branch may be rewound after. That lets it overwrite the tip, so a commit without it is refused.
+A push may overwrite the tip it was rebased onto, so a commit without that tip is refused.
 
-`git rebase` loses what only a merge commit holds, so a rewound unit's commits are rewritten one for one.
+`git rebase` loses what only a merge holds, so commits are rewritten one for one. One that conflicts below the newest is kept empty: a later one may resolve it.
+
+A rebase by hand replays the drop under a new hash. Author, date and subject identify it, since resolving a conflict changes its patch.
 
 ## Sessions and owner questions
 

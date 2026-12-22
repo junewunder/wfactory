@@ -6,6 +6,7 @@ use tracker::{BranchTurns, CandidateId, TurnAsked, TurnId, UnitId};
 use crate::check::{Check, Checked, Findings, Judging, Verdict};
 use crate::git::failed;
 use crate::lander_of::{LanderOf, lander_seems_gone};
+use crate::rewound::DroppedCommit;
 use crate::session::Candidate;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -27,12 +28,26 @@ impl Landed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "refusal", rename_all = "snake_case")]
 pub enum Refusal {
-    Conflict { onto: String },
+    Conflict {
+        onto: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dropped: Vec<DroppedCommit>,
+    },
     Failed(Findings),
-    NoVerdict { check: String, why: String },
-    KeptMoving { rounds: u32 },
-    Broken { why: String },
-    BranchBroken { base: String, findings: Findings },
+    NoVerdict {
+        check: String,
+        why: String,
+    },
+    KeptMoving {
+        rounds: u32,
+    },
+    Broken {
+        why: String,
+    },
+    BranchBroken {
+        base: String,
+        findings: Findings,
+    },
 }
 
 impl Refusal {
@@ -42,7 +57,17 @@ impl Refusal {
 
     pub fn describe(&self) -> String {
         match self {
-            Refusal::Conflict { onto } => format!("the work conflicts with {onto}"),
+            Refusal::Conflict { onto, dropped } if dropped.is_empty() => {
+                format!("the work conflicts with {onto}")
+            }
+            Refusal::Conflict { onto, dropped } => format!(
+                "the work conflicts with {onto}, and the branch was moved back under it, so rebase the work onto {onto} without what the branch dropped: {}",
+                dropped
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Refusal::Failed(findings) => format!(
                 "the landing check {} failed ({})",
                 findings.check, findings.why
@@ -86,6 +111,8 @@ struct RebaseInput<'a> {
 enum Rebased {
     Conflict {
         onto: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dropped: Vec<DroppedCommit>,
     },
     Onto {
         head: String,
@@ -374,8 +401,11 @@ impl Cx<'_> {
             Ok(cx.rebase(workspace, &from, in_flight.resuming, since.as_ref())?)
         })?;
         let (head, onto, changed, came_in) = match rebased {
-            Rebased::Conflict { onto } => {
-                return Ok(Next::Ends(Event::Conflict, Err(Refusal::Conflict { onto })));
+            Rebased::Conflict { onto, dropped } => {
+                return Ok(Next::Ends(
+                    Event::Conflict,
+                    Err(Refusal::Conflict { onto, dropped }),
+                ));
             }
             Rebased::Onto {
                 head,
@@ -526,7 +556,7 @@ impl Cx<'_> {
             self.splice_onto(path, fence.as_ref(), from, &onto, &dropped)?
         };
         let Some(head) = head else {
-            return Ok(Rebased::Conflict { onto });
+            return Ok(Rebased::Conflict { onto, dropped });
         };
         let tree_of = |commit: &str| git.run(path, &["rev-parse", &format!("{commit}^{{tree}}")]);
         let span = match since {

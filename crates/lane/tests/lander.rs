@@ -26,6 +26,31 @@ fn a_candidate_handed_off_before_the_branch_was_rewound_lands_without_the_droppe
     rewind.assert_landed_without_it(&harness, &capture);
 }
 
+#[test]
+fn a_candidate_refused_after_a_rewind_is_told_the_drop_and_its_rebased_work_lands_without_it() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let rewind = Rewind::of_a_bad_landing(&harness);
+    let id = hand_off(&harness, SessionPlan::done("hello, world"));
+    rewind.now();
+    push_elsewhere(&harness.origin, GREETING, "hi there");
+    let settled = land(&harness, Mode::Once);
+    assert_eq!(settled[0].outcome_name(), "refused", "{settled:?}");
+    let refusal: Refusal =
+        serde_json::from_value(candidate(&harness, id).refusal.unwrap()).unwrap();
+    assert_eq!(refusal, rewind.conflict(&harness));
+    let by_hand = ["rebase", "-q", "-X", "theirs", "origin/main"];
+    harness.plan(SessionPlan {
+        git_first: vec![by_hand.map(String::from).to_vec()],
+        ..SessionPlan::done("hello, world")
+    });
+    let settled = work(&harness, Mode::Once, lane_settings);
+    assert_eq!(settled[0].outcome_name(), "handed_off", "{settled:?}");
+    let settled = land(&harness, Mode::Once);
+    assert_eq!(settled[0].outcome_name(), "landed", "{settled:?}");
+    rewind.assert_only_the_work_landed(&harness);
+}
+
 fn add(harness: &Harness, title: &str) -> UnitId {
     Tracker::new(&mut harness.store())
         .add(
@@ -230,7 +255,8 @@ fn a_conflict_is_refused_back_to_the_queue_with_the_reason_and_the_work_kept() {
     assert_eq!(
         refusal,
         Refusal::Conflict {
-            onto: remote_head(&harness)
+            onto: remote_head(&harness),
+            dropped: Vec::new(),
         }
     );
     assert_eq!(

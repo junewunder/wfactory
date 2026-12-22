@@ -1161,6 +1161,7 @@ fn swallows_the_hand_back_while_landing(
                 );
                 Ok(Err(lane::Refusal::Conflict {
                     onto: String::from("as if the work conflicted"),
+                    dropped: Vec::new(),
                 }))
             })
         })

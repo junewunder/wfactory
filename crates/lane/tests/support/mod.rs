@@ -854,15 +854,29 @@ impl Rewind {
     }
 
     pub fn assert_landed_without_it(&self, harness: &Harness, capture: &Capture) {
+        self.assert_only_the_work_landed(harness);
+        let rewound = capture.named("base.rewound");
+        assert_eq!(rewound.len(), 1, "{rewound:?}");
+        assert_eq!(rewound[0]["cut_from"], self.dropped);
+        assert_eq!(rewound[0]["onto"], self.onto);
+    }
+
+    pub fn assert_only_the_work_landed(&self, harness: &Harness) {
         assert_eq!(remote_file(harness, GREETING), "hello, world");
         let files = git(&self.origin, &["ls-tree", "--name-only", "main"]);
         assert!(!files.lines().any(|file| file == DROPPED), "{files}");
         let history = git(&self.origin, &["rev-list", "main"]);
         assert!(!history.contains(&self.dropped), "{history}");
-        let rewound = capture.named("base.rewound");
-        assert_eq!(rewound.len(), 1, "{rewound:?}");
-        assert_eq!(rewound[0]["cut_from"], self.dropped);
-        assert_eq!(rewound[0]["onto"], self.onto);
+    }
+
+    pub fn conflict(&self, harness: &Harness) -> Refusal {
+        Refusal::Conflict {
+            onto: remote_head(harness),
+            dropped: vec![lane::DroppedCommit {
+                commit: self.dropped.clone(),
+                replayed_as: None,
+            }],
+        }
     }
 }
 

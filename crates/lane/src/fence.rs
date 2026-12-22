@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
@@ -148,7 +149,7 @@ pub(crate) fn splice(
     let mut own = vec!["rev-list", "--reverse", "--topo-order", head, "--not", onto];
     own.extend(dropped.iter().map(String::as_str));
     let listed = git.run(dir, &own)?;
-    let in_range: std::collections::BTreeSet<&str> = listed.lines().collect();
+    let in_range: BTreeSet<&str> = listed.lines().collect();
     let attach = if !dropped.is_empty() || is_ancestor(git, dir, onto, head)? {
         None
     } else {
@@ -158,9 +159,8 @@ pub(crate) fn splice(
     };
     let merges_with = joined(git, dir, onto, dropped)?;
     let trailer = key.map(|key| format!("{CLAIM_TRAILER}: {key}"));
-    let mut rewritten: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
-    let mut holding_onto: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::from([onto.to_owned()]);
+    let mut rewritten: BTreeMap<&str, String> = BTreeMap::new();
+    let mut holding_onto: BTreeSet<String> = BTreeSet::from([onto.to_owned()]);
     let mut claims_dropped = 0;
     for commit in listed.lines() {
         let raw = git.bytes(dir, &["cat-file", "commit", commit], None)?;
@@ -201,24 +201,16 @@ pub(crate) fn splice(
                 } else {
                     Some(object.tree.clone())
                 };
-                let Some(tree) = tree else {
-                    return Ok(Spliced::Conflict);
+                let a_later_commit_may_settle_it = !dropped.is_empty() && commit != head;
+                let tree = match tree {
+                    Some(tree) => tree,
+                    None if a_later_commit_may_settle_it => {
+                        let holding = parents.iter().find(|parent| holding_onto.contains(*parent));
+                        tree_of(git, dir, holding.map_or(onto, String::as_str))?
+                    }
+                    None => return Ok(Spliced::Conflict),
                 };
-                let written = object.with(&tree, &parents);
-                let made = git
-                    .bytes(
-                        dir,
-                        &[
-                            "hash-object",
-                            "-t",
-                            "commit",
-                            "--literally",
-                            "-w",
-                            "--stdin",
-                        ],
-                        Some(&written),
-                    )
-                    .map(|out| String::from_utf8_lossy(&out).trim().to_owned())?;
+                let made = object.write_with(git, dir, &tree, &parents)?;
                 if holds_onto {
                     holding_onto.insert(made.clone());
                 }
@@ -241,19 +233,98 @@ fn joined(git: &Git, dir: &Path, onto: &str, dropped: &[String]) -> Result<Strin
     if dropped.is_empty() {
         return Ok(onto.to_owned());
     }
-    let tree = format!("{onto}^{{tree}}");
+    let mut parents = vec![onto];
+    parents.extend(dropped.iter().map(String::as_str));
+    commit_of(git, dir, &tree_of(git, dir, onto)?, &parents)
+}
+
+fn tree_of(git: &Git, dir: &Path, commit: &str) -> Result<String, Error> {
+    Ok(git.run(dir, &["rev-parse", &format!("{commit}^{{tree}}")])?)
+}
+
+fn commit_of(git: &Git, dir: &Path, tree: &str, parents: &[&str]) -> Result<String, Error> {
     let mut args = AUTHOR.to_vec();
-    args.extend(["commit-tree", &tree, "-m", "dropped", "-p", onto]);
-    for cut in dropped {
-        args.extend(["-p", cut]);
+    args.extend(["commit-tree", tree, "-m", "dropped"]);
+    for parent in parents {
+        args.extend(["-p", parent]);
     }
     Ok(git.run(dir, &args)?)
 }
 
-fn attach_point(
-    chain: &str,
-    in_range: &std::collections::BTreeSet<&str>,
-) -> Option<(String, usize)> {
+pub(crate) fn without_replays(
+    git: &Git,
+    dir: &Path,
+    onto: &str,
+    cuts: &[String],
+    replays: &BTreeSet<&str>,
+    head: &str,
+) -> Result<Option<String>, Error> {
+    let mut own = vec!["rev-list", "--reverse", "--topo-order", head, "--not", onto];
+    own.extend(cuts.iter().map(String::as_str));
+    let listed = git.run(dir, &own)?;
+    let mut rewritten: BTreeMap<&str, String> = BTreeMap::new();
+    let mut undone_by: Vec<String> = Vec::new();
+    let mut held: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    for commit in listed.lines() {
+        let raw = git.bytes(dir, &["cat-file", "commit", commit], None)?;
+        let object = CommitObject::parse(&raw);
+        let mut holds: BTreeSet<usize> = object
+            .parents
+            .iter()
+            .filter_map(|parent| held.get(parent.as_str()))
+            .flatten()
+            .copied()
+            .collect();
+        let mut parents: Vec<String> = Vec::new();
+        for parent in &object.parents {
+            let now = rewritten.get(parent.as_str()).unwrap_or(parent);
+            if !parents.contains(now) {
+                parents.push(now.clone());
+            }
+        }
+        let made = match (object.parents.first(), parents.first()) {
+            (Some(before), Some(now)) if replays.contains(commit) => {
+                holds.insert(undone_by.len());
+                undone_by.push(commit_of(git, dir, &tree_of(git, dir, before)?, &[commit])?);
+                now.clone()
+            }
+            (_, Some(now)) if !holds.is_empty() => {
+                let undone = holds.iter().rev().filter_map(|at| undone_by.get(*at));
+                let tree = match tree_after(git, dir, commit, undone)? {
+                    Some(tree) => tree,
+                    None if commit != head => tree_of(git, dir, now)?,
+                    None => return Ok(None),
+                };
+                object.write_with(git, dir, &tree, &parents)?
+            }
+            _ => commit.to_owned(),
+        };
+        held.insert(commit, holds);
+        rewritten.insert(commit, made);
+    }
+    Ok(Some(
+        rewritten.remove(head).unwrap_or_else(|| head.to_owned()),
+    ))
+}
+
+fn tree_after<'a>(
+    git: &Git,
+    dir: &Path,
+    commit: &str,
+    undone: impl Iterator<Item = &'a String>,
+) -> Result<Option<String>, Error> {
+    let mut tree = tree_of(git, dir, commit)?;
+    for undo in undone {
+        let so_far = commit_of(git, dir, &tree, &[commit])?;
+        match merged_tree(git, dir, undo, &so_far)? {
+            Some(merged) => tree = merged,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(tree))
+}
+
+fn attach_point(chain: &str, in_range: &BTreeSet<&str>) -> Option<(String, usize)> {
     let mut root = None;
     for line in chain.lines() {
         let mut ids = line.split_whitespace();
@@ -334,6 +405,25 @@ impl<'a> CommitObject<'a> {
             return Ok(false);
         };
         Ok(claims && git.run(dir, &["rev-parse", &format!("{parent}^{{tree}}")])? == self.tree)
+    }
+
+    fn write_with(
+        &self,
+        git: &Git,
+        dir: &Path,
+        tree: &str,
+        parents: &[String],
+    ) -> Result<String, Error> {
+        let args = [
+            "hash-object",
+            "-t",
+            "commit",
+            "--literally",
+            "-w",
+            "--stdin",
+        ];
+        let made = git.bytes(dir, &args, Some(&self.with(tree, parents)))?;
+        Ok(String::from_utf8_lossy(&made).trim().to_owned())
     }
 
     fn with(&self, tree: &str, parents: &[String]) -> Vec<u8> {
@@ -1076,12 +1166,13 @@ impl Site<'_> {
 mod tests {
     use jiff::SignedDuration;
 
+    use std::collections::BTreeSet;
     use std::path::Path;
     use std::time::Duration;
 
     use super::{
         CLAIM_CUT_FROM_TRAILER, CLAIM_TRAILER, Spliced, age_in_words,
-        branch_tips_claims_were_cut_from, splice,
+        branch_tips_claims_were_cut_from, splice, without_replays,
     };
     use crate::git::Git;
 
@@ -1395,6 +1486,42 @@ mod tests {
         assert!(!contains(dir, &tip, &dropped));
         let changed = ["diff", "--name-only", &start, &tip];
         assert_eq!(GIT.run(dir, &changed).unwrap(), "f\nmade");
+    }
+
+    #[test]
+    fn a_replayed_drop_between_the_units_commits_is_taken_out_and_theirs_are_kept() {
+        let dir = repo();
+        let dir = dir.path();
+        let onto = commit(dir, &[("f", "start")], &[], "start");
+        let first = commit(dir, &[("f", "work")], &[&onto], "first");
+        let replay = commit(
+            dir,
+            &[("bad", "landing"), ("f", "work")],
+            &[&first],
+            "dropped",
+        );
+        let on_the_drop = commit(
+            dir,
+            &[("bad", "landing, edited"), ("f", "work")],
+            &[&replay],
+            "edits the drop",
+        );
+        let last = commit(
+            dir,
+            &[("f", "work"), ("g", "more")],
+            &[&on_the_drop],
+            "last",
+        );
+        let replays = BTreeSet::from([replay.as_str()]);
+        let without = |head: &str| without_replays(&GIT, dir, &onto, &[], &replays, head).unwrap();
+        assert_eq!(without(&on_the_drop), None, "the head needs the drop");
+        let tip = without(&last).unwrap();
+        let range = format!("{onto}..{tip}");
+        let subjects = GIT.run(dir, &["log", "--format=%s", &range]).unwrap();
+        assert_eq!(subjects, "last\nedits the drop\nfirst");
+        let touched = ["log", "--format=", "--name-only", &range];
+        assert_eq!(GIT.run(dir, &touched).unwrap(), "g\nf");
+        assert_eq!(file_at(dir, &tip, "f"), "work");
     }
 
     #[test]

@@ -607,7 +607,7 @@ fn shared_change_landed(
                     toy::LANDED_ON_THE_TIP
                 ))
             }
-            Rebase::Conflict { onto } => Err(Outcome::Needs {
+            Rebase::Conflict { onto, .. } => Err(Outcome::Needs {
                 question: format!(
                     "The work on {name} conflicts with {onto} after the shared change landed as {commit}. How should they be combined?"
                 ),
