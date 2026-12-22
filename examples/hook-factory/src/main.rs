@@ -29,6 +29,11 @@ fn main() -> ExitCode {
         factory
             .command(Command::new("land").alias("lander"), count)
             .main()
+    } else if std::env::var_os("HOOK_NO_ABOUT").is_some() {
+        let tally = Command::new("tally")
+            .about("Count units")
+            .subcommand(Command::new("open"));
+        factory.command(tally, count).main()
     } else {
         factory.main()
     }

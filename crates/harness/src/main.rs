@@ -1,6 +1,7 @@
 mod active;
 mod arm;
 mod experiment;
+mod flaky_tests;
 mod goal_commands;
 mod intake;
 mod lists;
@@ -11,6 +12,7 @@ mod passing_faults;
 mod providers;
 mod red_base;
 mod red_tip;
+mod tell_owner;
 mod test_target;
 mod trial;
 mod worker;
@@ -27,10 +29,12 @@ use wf::{
 use crate::arm::{Arm, Session, Task};
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
+    readiness,
 };
 use crate::observed::Observed;
 use crate::providers::{Attempt, CodexShare};
 use crate::red_base::RedBase;
+use crate::tell_owner::Told;
 use crate::trial::Trial;
 
 const READY: &str = "wf-ready";
@@ -105,7 +109,7 @@ fn usual_factory() -> Factory {
 }
 
 fn parts(mut factory: Factory) -> Factory {
-    factory = focused_jobs(factory);
+    factory = offered_to_sessions(factory);
     factory = active::register(factory);
     factory = cases::register(factory);
     factory = follow_ups::register(factory);
@@ -114,6 +118,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = experiment::register(factory);
     factory = cost::register(factory);
     factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
+    factory = flaky_tests::register(factory);
     factory
 }
 
@@ -121,11 +126,12 @@ fn prove(matches: &wf::clap::ArgMatches, _: &mut wf::Hand<'_>) -> wf::anyhow::Re
     proof::run(matches).map(ExitCode::from)
 }
 
-fn focused_jobs(factory: Factory) -> Factory {
+fn offered_to_sessions(factory: Factory) -> Factory {
     cargo_jobs()
         .into_iter()
         .fold(factory, Factory::owner_job)
         .job_target(test_target::job_target())
+        .tool(tell_owner::tool())
 }
 
 fn owner_job_names() -> Vec<String> {
@@ -174,7 +180,7 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
     )
     .map_err(|error| error.to_string())
     .and_then(|answer| {
-        Assignment {
+        let gathered = Assignment {
             red_base: red_base.clone(),
             ..Assignment::from_raw(
                 &answer,
@@ -190,8 +196,9 @@ fn assignment(gh: &Gh, root: &Path, at: &IssueRef, red_base: &RedBase) -> Result
                     .map_err(|error| error.to_string())
                 },
             )?
-        }
-        .to_json()
+        };
+        readiness::log(&gathered);
+        gathered.to_json()
     })
     .map_err(|why| format!("Cannot gather {} for the session: {why}", at.key()))
 }
@@ -273,14 +280,14 @@ fn review(at: &IssueRef, issue: &Gathered) -> ReviewAsk {
     }
 }
 
-struct Told {
+struct Reported {
     unit: UnitId,
     title: String,
     report: String,
 }
 
 fn pull_request(
-    told: Told,
+    reported: Reported,
     observed: &Observed,
     repo: &str,
     red_base: &RedBase,
@@ -292,8 +299,8 @@ fn pull_request(
         RedBase::Compare(_) => NO_NEW_FAILURES,
     };
     Ok(PullRequest {
-        title: told.title,
-        body: marked(&observed.below(&told.report), told.unit),
+        title: reported.title,
+        body: marked(&observed.below(&reported.report), reported.unit),
         merges: Merges::StackLander,
         method: MergeMethod::Merge,
         fix,
@@ -410,6 +417,7 @@ struct Passed {
     candidate: Candidate,
     checked: Checked,
     report: String,
+    told: Option<Told>,
     observed: Observed,
     reviewer: ReviewAsk,
     attempt: Attempt,
@@ -445,6 +453,7 @@ fn maintain_with(
         candidate,
         checked,
         report,
+        told,
         observed,
         reviewer,
         attempt,
@@ -462,10 +471,10 @@ fn maintain_with(
         previous: None,
     });
     let pr = pull_request(
-        Told {
+        Reported {
             unit: cx.unit(),
             title: unit.title.clone(),
-            report: attempt.body(report),
+            report: attempt.body(tell_owner::below(&report, told.as_ref())),
         },
         &observed,
         &at.repo,
@@ -529,6 +538,9 @@ fn rounds(
             Ok(work) => work,
             Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
         };
+        let told = cx.observe(workspace, tell_owner::OBSERVED, |tree| {
+            tell_owner::told(&tree.path)
+        })?;
         let verdict = cx.check(workspace, &candidate, &[Check::Run(gate(&red_base))])?;
         observed.begin_round();
         observed.gate(candidate.commit(), &verdict);
@@ -564,6 +576,7 @@ fn rounds(
             candidate,
             checked,
             report,
+            told,
             observed,
             reviewer,
             attempt,
@@ -770,7 +783,7 @@ mod tests {
         let observed = Observed::begin(&check(), Path::new("/made/up/tree"));
         let opened = |red_base: &RedBase| {
             pull_request(
-                Told {
+                Reported {
                     unit: UnitId(68),
                     title: "change".into(),
                     report: "report".into(),
@@ -816,6 +829,10 @@ mod tests {
             issue: &at.key(),
             feedback: "",
         });
+        assert!(
+            !initial.prompt.contains(tell_owner::TOOL),
+            "Leave the tool out of the prompt: offering it is enough until a trial shows sessions ignore it"
+        );
         assert_eq!(initial.read_first, std::slice::from_ref(&issue));
         assert_eq!(reviewer.read_first, initial.read_first);
         assert_eq!(pr.fix.read_first, initial.read_first);

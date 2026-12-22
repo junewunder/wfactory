@@ -1,0 +1,270 @@
+use jiff::Timestamp;
+use machines::Machine;
+use machines::unit::{State, holds_a_candidate};
+use rusqlite::{Connection, params};
+use serde_json::json;
+use store::Store;
+use strum::IntoEnumIterator;
+
+use crate::news::bases_that_put_back;
+use crate::{Cursor, Error};
+
+struct Stood<'a> {
+    table: &'static str,
+    columns: &'a [(&'static str, String)],
+    kept: String,
+}
+
+pub(crate) fn as_of(store: &Store, at: Timestamp) -> Result<(Connection, Cursor), Error> {
+    let conn = store.read_only()?;
+    conn.execute_batch("BEGIN")?;
+    let last = Cursor::before(&conn, at)?;
+    let at = at.as_millisecond();
+    let unless_later =
+        |column: &str, ended: &str| format!("CASE WHEN held.{ended} < {at} THEN held.{column} END");
+    let last_move = |column: &str| {
+        format!(
+            "(SELECT {column} FROM transition WHERE machine = '{}' AND subject = held.id
+              ORDER BY transition.id DESC LIMIT 1)",
+            State::NAME
+        )
+    };
+    let with_a_candidate: Vec<String> = State::iter()
+        .filter(|state| holds_a_candidate(*state))
+        .map(|state| format!("'{state}'"))
+        .collect();
+    let tables = [
+        Stood {
+            table: "transition",
+            columns: &[],
+            kept: format!("held.id <= {}", last.transition),
+        },
+        Stood {
+            table: "question",
+            columns: &[
+                ("resolved_at", unless_later("resolved_at", "resolved_at")),
+                ("resolution", unless_later("resolution", "resolved_at")),
+                ("chosen", unless_later("chosen", "resolved_at")),
+                ("note", unless_later("note", "resolved_at")),
+            ],
+            kept: format!("held.id <= {}", last.question),
+        },
+        Stood {
+            table: "unit",
+            columns: &[
+                (
+                    "state",
+                    format!("coalesce({}, '{}')", last_move("to_state"), State::INITIAL),
+                ),
+                (
+                    "attempt",
+                    format!(
+                        "coalesce({}, 0)",
+                        last_move("json_extract(detail, '$.attempt')")
+                    ),
+                ),
+                (
+                    "candidate",
+                    last_move(&format!(
+                        "CASE WHEN to_state IN ({}) THEN json_extract(detail, '$.candidate') END",
+                        with_a_candidate.join(", ")
+                    )),
+                ),
+            ],
+            kept: format!(
+                "held.created_at < {at} OR {} IS NOT NULL",
+                last_move("transition.id")
+            ),
+        },
+        Stood {
+            table: "effect",
+            columns: &[
+                ("result", unless_later("result", "ended_at")),
+                ("ended_at", unless_later("ended_at", "ended_at")),
+            ],
+            kept: format!("held.started_at < {at}"),
+        },
+        Stood {
+            table: "job",
+            columns: &[
+                (
+                    "state",
+                    format!(
+                        "coalesce((SELECT to_state FROM transition WHERE machine = '{}' AND subject = held.id
+                           ORDER BY transition.id DESC LIMIT 1), '{}')",
+                        machines::job::State::NAME,
+                        machines::job::State::INITIAL
+                    ),
+                ),
+                ("ended_at", unless_later("ended_at", "ended_at")),
+                ("ending", unless_later("ending", "ended_at")),
+            ],
+            kept: format!("held.launched_at < {at}"),
+        },
+        Stood {
+            table: "probe",
+            columns: &[
+                ("checked_at", unless_later("checked_at", "checked_at")),
+                ("error", unless_later("error", "checked_at")),
+                ("met_at", unless_later("met_at", "met_at")),
+                ("detail", unless_later("detail", "met_at")),
+                ("why", unless_later("why", "checked_at")),
+            ],
+            kept: String::from("1"),
+        },
+        Stood {
+            table: "need",
+            columns: &[],
+            kept: String::from(
+                "(held.on_unit IS NULL OR held.on_unit IN (SELECT id FROM unit))
+                 AND (held.on_question IS NULL OR held.on_question IN (SELECT id FROM question))",
+            ),
+        },
+        Stood {
+            table: "draft_close",
+            columns: &[],
+            kept: format!("held.unit IN (SELECT unit FROM main.fence WHERE at < {at})"),
+        },
+    ];
+    for table in &tables {
+        shadow(&conn, table)?;
+    }
+    shadow_views(&conn)?;
+    let broken_bases = json!(bases_that_put_back(&conn)?)
+        .to_string()
+        .replace('\'', "''");
+    shadow(
+        &conn,
+        &Stood {
+            table: "candidate",
+            columns: &[(
+                "broken_base",
+                format!("json_extract('{broken_bases}', '$.\"' || held.id || '\"')"),
+            )],
+            kept: format!("held.handed_at < {at} OR held.id IN (SELECT candidate FROM unit)"),
+        },
+    )?;
+    Ok((conn, last))
+}
+
+fn shadow(conn: &Connection, stood: &Stood<'_>) -> Result<(), Error> {
+    let Stood {
+        table,
+        columns,
+        kept,
+    } = stood;
+    let names: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info(?1, 'main') ORDER BY cid")?
+        .query_map(params![table], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let shown: Vec<String> = names
+        .iter()
+        .map(
+            |name| match columns.iter().find(|(column, _)| column == name) {
+                Some((_, then)) => format!("{then} AS {name}"),
+                None => format!("held.{name} AS {name}"),
+            },
+        )
+        .collect();
+    conn.execute_batch(&format!(
+        "CREATE TEMP VIEW {table} AS SELECT {} FROM main.{table} AS held WHERE {kept}",
+        shown.join(", ")
+    ))?;
+    Ok(())
+}
+
+fn shadow_views(conn: &Connection) -> Result<(), Error> {
+    let views: Vec<(String, String)> = conn
+        .prepare("SELECT name, substr(sql, instr(sql, ' AS') + 3) FROM main.sqlite_schema WHERE type = 'view'")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (name, reads) in views {
+        conn.execute_batch(&format!("CREATE TEMP VIEW {name} AS {reads}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+    use rusqlite::Connection;
+    use store::Store;
+    use uuid::Uuid;
+
+    use super::as_of;
+
+    fn columns(conn: &Connection, table: &str) -> Vec<String> {
+        conn.prepare(&format!("SELECT * FROM {table}"))
+            .unwrap()
+            .column_names()
+            .map(String::from)
+            .collect()
+    }
+
+    fn row(conn: &Connection, sql: &str) -> (String, Option<i64>) {
+        conn.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_table_as_of_a_time_has_the_columns_of_the_table_it_stands_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let (conn, _) = as_of(&store, Timestamp::from_second(100).unwrap()).unwrap();
+        let shadowed: Vec<String> = conn
+            .prepare("SELECT name FROM temp.sqlite_schema WHERE type = 'view'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for table in ["unit", "job", "candidate", "unmet_need", "check_run"] {
+            assert!(shadowed.iter().any(|name| name == table), "{table}");
+        }
+        for table in shadowed {
+            assert_eq!(
+                columns(&conn, &format!("temp.{table}")),
+                columns(&conn, &format!("main.{table}")),
+                "{table}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_job_and_a_probe_that_ended_later_are_still_going_as_of_a_time_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        store
+            .sql()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO job (id, name, state, spec, launched_at, ended_at, ending)
+                   VALUES (1, 'suite', 'exited', '{}', 1000, 50000, '{}');
+                 INSERT INTO transition (machine, subject, at, from_state, event, to_state, actor)
+                   VALUES ('job', 1, 2000, 'launching', 'started', 'running', 'lane-1'),
+                          ('job', 1, 50000, 'running', 'exit', 'exited', 'lane-1');
+                 INSERT INTO probe (name, arg, checked_at, met_at, detail)
+                   VALUES ('released', 'v2', 50000, 50000, 'out');",
+            )
+            .unwrap();
+        let read = |second: i64| {
+            let (conn, _) = as_of(&store, Timestamp::from_second(second).unwrap()).unwrap();
+            (
+                row(&conn, "SELECT state, ended_at FROM job"),
+                row(&conn, "SELECT name, met_at FROM probe"),
+            )
+        };
+        let released = String::from("released");
+        assert_eq!(
+            read(20),
+            ((String::from("running"), None), (released.clone(), None))
+        );
+        assert_eq!(
+            read(60),
+            (
+                (String::from("exited"), Some(50_000)),
+                (released, Some(50_000))
+            )
+        );
+    }
+}
