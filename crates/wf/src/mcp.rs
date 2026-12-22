@@ -1440,7 +1440,7 @@ fn run_check_tool(checks: &str, names: Option<Vec<&str>>) -> Value {
     }
     json!({
         "name": RUN_CHECK_TOOL,
-        "description": format!("Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. After a verdict, another call starts a new run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."),
+        "description": format!("Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for this or another unit: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1455,7 +1455,7 @@ fn run_check_tool(checks: &str, names: Option<Vec<&str>>) -> Value {
                 "restart": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Stop an in-flight check and start over, for example after editing while it ran. Leave false to keep waiting"
+                    "description": "Stop an in-flight check and start over, for example after editing while it ran, or run a check again that already passed on these files. Leave false to keep waiting"
                 }
             },
             "required": ["check"],
