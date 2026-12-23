@@ -159,7 +159,7 @@ fn told(error: &anyhow::Error) -> String {
     let told = format!("Error: {error:?}");
     match error.downcast_ref::<Failed>() {
         Some(failed) if failed.a_lint => format!(
-            "{told}\nTo look again in seconds, run cargo xtask {LINT}: it runs every step that only reads files, and no build or test"
+            "{told}\n\nTo look again in seconds, run cargo xtask {LINT}: it runs every step that only reads files, and no build or test"
         ),
         _ => told,
     }
@@ -594,6 +594,26 @@ mod tests {
             );
             assert!(!told.contains(&quick), "{told}");
         }
+    }
+
+    const FAILED_LINT: &str = "src/failed_lint.txt";
+
+    #[test]
+    fn a_failed_lint_still_prints_the_sample_the_failure_report_is_tried_on() {
+        fn finds_a_long_decision(_: &Path) -> anyhow::Result<()> {
+            let words = "word ".repeat(docs_lint::DECISION_MAX_WORDS + 1);
+            let decisions = format!("## Made up\n{words}\n");
+            bail!("{}", docs_lint::decisions_over_limit(&decisions).join("\n"))
+        }
+        let (error, _) = ran(&[Step::reads("docs lint", finds_a_long_decision)]);
+        let written = format!("xtask {CHECK}: docs lint\n{}\n", told(&error.unwrap()));
+        let sample =
+            std::fs::read_to_string(workspace_root().unwrap().join("xtask").join(FAILED_LINT))
+                .unwrap_or_default();
+        assert!(
+            written == sample,
+            "a failed lint no longer prints what xtask/{FAILED_LINT} holds, and the report of what sends work back is tried on that file: write this to it, then run cargo test -p mining --test sent_back\n{written}"
+        );
     }
 
     #[test]
