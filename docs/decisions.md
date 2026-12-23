@@ -180,6 +180,10 @@ A conclusion that was acted on and later doubted explains what was done in betwe
 
 The replacement is found in the record that says `replaces`. Written in both files, the link could be changed in one and not the other, and a branch that starts a replacement would edit a finished record. Only a closed experiment can be replaced, so that what it taught is written down before readers are sent past it, and by one other at most, so that they are sent to one place. The cost: a replaced file read by itself looks current.
 
+### An adoption is a record beside its experiments, not a field in one
+
+One decision may rest on two experiments, and be made long after both closed. Stored in the experiment, it would edit a finished record and exist twice. What would reopen it is required because a line of guidance outlives the memory of why it is there. The adopted text is held to its file, so changing it there fails the gate until someone looks at the record again. Reopening an experiment it cites does not, since that would punish writing down a doubt. The adopted text alone may name a path outside the repo, since the tracked file already does. No check can tell that an adoption changed the default arm without giving its fingerprints; whoever reads the diff must.
+
 ### A trial record stays in the state directory
 
 A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
