@@ -18,6 +18,7 @@ mod offered_commands;
 mod offers;
 mod owners;
 mod shared_fixes;
+mod sightings;
 mod sleep_poll;
 mod unit_work;
 

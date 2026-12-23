@@ -20,6 +20,7 @@ serde_json.workspace = true
 sha2.workspace = true
 store.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 tracker.workspace = true
 wf.workspace = true
 
@@ -27,6 +28,5 @@ wf.workspace = true
 jobs.workspace = true
 proc-macro2.workspace = true
 tempfile.workspace = true
-tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true

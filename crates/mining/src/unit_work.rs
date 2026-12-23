@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 use anyhow::{Context, bail};
 use lane::{MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 use rusqlite::params;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use store::Store;
 use wf::{Unit, UnitId, UnitState};
 
@@ -20,7 +20,7 @@ pub fn is_in_flight(unit: &Unit) -> bool {
     )
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NamedUnit {
     pub title: String,
     pub unit: UnitId,
