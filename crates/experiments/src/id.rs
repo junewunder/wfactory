@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub trait Kind: Debug + Copy + Ord + Hash {
     const PREFIX: &'static str;
     const NOUN: &'static str;
-    const RESTORE: &'static str;
+    const RESTORE: Option<&'static str>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -17,7 +17,8 @@ pub enum OfExperiments {}
 impl Kind for OfExperiments {
     const PREFIX: &'static str = "E-";
     const NOUN: &'static str = "experiment";
-    const RESTORE: &'static str = "restore each deleted record and close it as abandoned";
+    const RESTORE: Option<&'static str> =
+        Some("restore each deleted record and close it as abandoned");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -26,11 +27,21 @@ pub enum OfAdoptions {}
 impl Kind for OfAdoptions {
     const PREFIX: &'static str = "A-";
     const NOUN: &'static str = "adoption";
-    const RESTORE: &'static str = "restore each deleted record";
+    const RESTORE: Option<&'static str> = Some("restore each deleted record");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OfRetirements {}
+
+impl Kind for OfRetirements {
+    const PREFIX: &'static str = "R-";
+    const NOUN: &'static str = "retirement";
+    const RESTORE: Option<&'static str> = None;
 }
 
 pub type Id = Numbered<OfExperiments>;
 pub type AdoptionId = Numbered<OfAdoptions>;
+pub type RetirementId = Numbered<OfRetirements>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String", bound = "K: Kind")]

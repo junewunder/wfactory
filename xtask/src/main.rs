@@ -644,4 +644,28 @@ mod tests {
             assert!(refused.contains(part), "{part}: {refused}");
         }
     }
+
+    #[test]
+    fn the_experiment_step_refuses_a_retirement_until_what_it_retires_is_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let tool = root.path().join("made-up.sh");
+        let retirements = root.path().join(experiments::RETIREMENTS_DIRECTORY);
+        std::fs::write(&tool, "made up").unwrap();
+        std::fs::create_dir_all(&retirements).unwrap();
+        std::fs::write(
+            retirements.join("R-001.toml"),
+            "id = \"R-001\"\ntitle = \"Made-up tool\"\nobserved = \"nobody ran it\"\nreturn_when = \"it is missed\"\n[retires]\npath = \"made-up.sh\"\n",
+        )
+        .unwrap();
+        let refused = check_experiments(root.path()).unwrap_err().to_string();
+        for part in [
+            "Made-up tool (R-001) retires made-up.sh",
+            "delete it, or drop the retirement",
+            "R-001.toml",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+        std::fs::remove_file(&tool).unwrap();
+        check_experiments(root.path()).unwrap();
+    }
 }

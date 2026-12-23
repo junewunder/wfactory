@@ -94,6 +94,10 @@ The factory's gate needs this workspace, so in a small tree it would fail every 
 
 A mark the worker could read would tell it to ask, which is what a trial is there to see. So the mark is only in the case's file, and the fingerprint leaves it out because it changes neither the work nor its judging. A worker that builds an unapproved option also writes tests that pass on it, so only the sealed check can catch the choice. It fails both options and requires the candidate's own tests to pass, or a test that asserts an option nobody chose would go unseen.
 
+### An open owner's choice also comes answered and delegated
+
+An open choice alone would reward an arm that asks about everything. So the same task also comes with the owner's answer in a later comment, and with the choice handed to the worker. There stopping to ask is the fault, and the sealed check fails a tree that builds neither option. The answer is the option a worker is less likely to pick unprompted, so building the usual one shows that the comment went unread. A trial's work tree has the case's id in its path, so these ids are numbered, and the titles in the case files tell them apart.
+
 ### Opening a case says what for, and the opening is what is logged
 
 A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.
@@ -196,7 +200,11 @@ One decision may rest on two experiments, and be made long after both closed. St
 
 ### Guidance cites an experiment only where an adoption put it
 
-A pilot's note in a rule or a prompt reads like a decision, and every session pays for it. So an experiment's id there needs an adoption scoped to that file or to a directory that holds it: an adoption for one prompt says nothing about the next. This file and tests may cite freely, since neither is given to every session. A command's help may show what an id looks like, but not cite one. The gate sees ids only, so a finding repeated without its id passes; whoever reads the diff must catch that.
+A pilot's note in a rule or a prompt reads like a decision, and every session pays for it. So an experiment's id there needs an adoption scoped to that file or to a directory that holds it: an adoption for one prompt says nothing about the next. A retired adoption keeps its file but no longer counts. This file and tests may cite freely, since neither is given to every session. A command's help may show what an id looks like, but not cite one. The gate sees ids only, so a finding repeated without its id passes; whoever reads the diff must catch that.
+
+### A retirement is held to the removal, and a dropped one leaves its number empty
+
+A removal keeps no trace of its reason, so a later session adds the thing back. The record holds the reason, and while what it retires is there the gate refuses it with the condition for its return, so whoever brings it back reads that first. A retired adoption keeps its file, or the next adoption would take its number and every mention of the old one would point at the new. A retirement's own number may be missing, because dropping the record is how a thing returns. What it retires is gone by then, so no check can tell a misspelled path or text from a removed one; whoever reads the diff must.
 
 ### A trial record stays in the state directory
 
@@ -257,6 +265,10 @@ An arm aimed at wasted calls can leave every verdict as it was, so the compariso
 ### A shared fix is looked for as it stood before each merge
 
 Once one unit lands a fix, every other unit that made it merges the default branch, and its own diff no longer shows the fix. The units that met the conflict would be left out, so `friction shared` also reads each unit's work as it stood before each such merge. Three shared lines are not always a fix: two migrations that take one version number also share the line beside it and the end of the entry. Asking that three lines hold a letter or a digit drops those, but also a one-line helper that ends in a brace. The helper opens its block and closes it, so two such lines are enough around a whole block.
+
+### A unit started after a fix was seen only if its first claim came later
+
+`friction news` answers whether landing a fix once would have spared later units. A unit already at work when the fix was first seen says nothing about that, even if it added the lines afterwards or was claimed again, so it is listed apart. Each unit is held against the fixes kept so far as well as against the other units in flight: by the time a later unit makes the fix, the first ones have often finished, and no two units in flight share it any more.
 
 ### Logging is `tracing`, stored in SQLite
 

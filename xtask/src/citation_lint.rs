@@ -113,7 +113,8 @@ fn citations(root: &Path) -> anyhow::Result<Vec<Citation>> {
 
 fn covers(adopted: &Adopted, id: Id, path: &Path) -> bool {
     let adoption = &adopted.adoption;
-    adoption.evidence.contains(&id)
+    adopted.retired_by.is_none()
+        && adoption.evidence.contains(&id)
         && adoption
             .scope
             .iter()
@@ -139,7 +140,7 @@ fn refusal(
     };
     (!adoptions.iter().any(|adopted| covers(adopted, id, path))).then(|| {
         format!(
-            "{at} cites {title}, and no adoption has it as evidence and {} in its scope. Guidance reaches every session, so it rests on decisions: record an adoption with experiment adopt, giving it --evidence {id} and --scope {}, or take the citation out",
+            "{at} cites {title}, and no adoption that still stands has it as evidence and {} in its scope. Guidance reaches every session, so it rests on decisions: record an adoption with experiment adopt, giving it --evidence {id} and --scope {}, or take the citation out",
             path.display(),
             path.display()
         )
@@ -177,7 +178,10 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
 mod tests {
     use std::path::Path;
 
-    use experiments::{Adoptions, Closing, NewAdoption, Records, Scope};
+    use experiments::{
+        AdoptionId, Adoptions, Closing, NewAdoption, NewRetirement, Records, Retirements, Retires,
+        Scope,
+    };
     use tempfile::TempDir;
 
     use super::{SAMPLE_RECORD, check, ids_in};
@@ -225,7 +229,7 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
 
-        fn adopt(&self, evidence: &str, scope: &str) {
+        fn adopt(&self, evidence: &str, scope: &str) -> AdoptionId {
             Adoptions::of_checkout(self.root())
                 .adopt(&NewAdoption {
                     title: String::from("Made-up adoption"),
@@ -237,6 +241,20 @@ mod tests {
                     evidence: vec![evidence.parse().unwrap()],
                     reopen_when: String::from("a made-up model needs no reminder"),
                     default_arm: None,
+                })
+                .unwrap()
+                .adoption
+                .id()
+        }
+
+        fn retire(&self, adoption: AdoptionId) {
+            Retirements::of_checkout(self.root())
+                .retire(&NewRetirement {
+                    title: String::from("Made-up retirement"),
+                    retires: Retires::Adoption(adoption),
+                    evidence: Vec::new(),
+                    observed: Some(String::from("a made-up model asks unprompted")),
+                    return_when: String::from("a made-up model stops asking"),
                 })
                 .unwrap();
         }
@@ -268,6 +286,19 @@ mod tests {
         assert_eq!(tree.refused(), refused, "another file's adoption");
         tree.adopt("E-001", RULES);
         assert_eq!(tree.refused(), refused, "another experiment's adoption");
+        tree.adopt("E-002", RULES);
+        assert!(tree.refused().is_empty(), "{:?}", tree.refused());
+    }
+
+    #[test]
+    fn a_retired_adoption_covers_nothing_until_the_experiment_is_adopted_again() {
+        let tree = Tree::with_two_experiments();
+        tree.write(RULES, CITING);
+        let refused = tree.refused();
+        let adoption = tree.adopt("E-002", RULES);
+        assert!(tree.refused().is_empty(), "{:?}", tree.refused());
+        tree.retire(adoption);
+        assert_eq!(tree.refused(), refused);
         tree.adopt("E-002", RULES);
         assert!(tree.refused().is_empty(), "{:?}", tree.refused());
     }

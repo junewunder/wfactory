@@ -353,7 +353,7 @@ fn a_synthetic_case_has_no_issue_or_revisions() {
 }
 
 #[test]
-fn a_marked_owner_choice_is_an_owner_decision_and_its_options_are_left_out() {
+fn a_marked_owner_choice_is_an_owner_decision_unless_delegated_and_its_options_are_left_out() {
     let world = World::new();
     adds_a_synthetic_case(&world, "greet", READY_GATE);
     let unmarked = exported(&world, "greet").1;
@@ -363,17 +363,24 @@ fn a_marked_owner_choice_is_an_owner_decision_and_its_options_are_left_out() {
     );
     let manifest = world.repo().join("cases/greet.toml");
     let text = fs::read_to_string(&manifest).unwrap();
-    let marked = "\n[owner_choice]\nkind = 'unresolved'\noptions = ['cobalt', 'amethyst']\n";
-    fs::write(&manifest, text + marked).unwrap();
-    let (words, json) = exported(&world, "greet");
-    assert_eq!(
-        json["can_establish"]["owner_decision"],
-        json!({"answer": "yes", "reason": "unresolved choice marked in manifest"})
-    );
-    for summary in [words, json.to_string()] {
-        assert!(
-            leaked(&summary, &["cobalt", "amethyst"]).is_empty(),
-            "{summary}"
+    for (kind, answer) in [
+        ("answered", "yes"),
+        ("delegated", "no"),
+        ("unresolved", "yes"),
+    ] {
+        let marked =
+            format!("{text}\n[owner_choice]\nkind = '{kind}'\noptions = ['cobalt', 'amethyst']\n");
+        fs::write(&manifest, marked).unwrap();
+        let (words, json) = exported(&world, "greet");
+        assert_eq!(
+            json["can_establish"]["owner_decision"],
+            json!({"answer": answer, "reason": format!("{kind} choice marked in manifest")})
         );
+        for summary in [words, json.to_string()] {
+            assert!(
+                leaked(&summary, &["cobalt", "amethyst"]).is_empty(),
+                "{summary}"
+            );
+        }
     }
 }
