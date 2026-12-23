@@ -41,6 +41,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A check that gives no verdict is run again on the same commit, in the same attempt",
     },
     Promise {
+        name: "a-sessions-time-leaves-out-its-checks",
+        opening: "A lane's session is stopped once it has worked for its `time_limit`",
+    },
+    Promise {
         name: "a-run-keeps-its-stack-lander",
         opening: "`up --stack-lander`, on one machine only, has a run keep the stack lander",
     },

@@ -1578,6 +1578,7 @@ fn listed_issues(numbers: &[u64], second: i64) -> super::Listed {
                     .unwrap()
                 })
                 .collect(),
+            complete: true,
         },
     }
 }
@@ -1854,20 +1855,23 @@ fn tracker_list_orders_a_factorys_issue_units_by_number_and_leaves_the_rest_in_p
 }
 
 #[test]
-fn a_full_listing_calls_nothing_stale() {
+fn a_listing_cut_short_calls_nothing_stale_and_names_the_limit() {
     let db = Db::new();
     let mut store = db.store();
     issue_unit(&mut store, 500, &[], 1);
-    let full: Vec<u64> = (1..=u64::from(lane::ISSUE_LIST_LIMIT)).collect();
+    let mut cut_short = listed_issues(&[1, 2, 3], 8);
+    cut_short.listing.complete = false;
     let seen = super::QueueSeen {
-        listed: vec![listed_issues(&full, 8)],
+        listed: vec![cut_short],
         ..super::QueueSeen::default()
     };
     let queue = super::queue(&mut store, at(9), &seen).unwrap();
     assert_eq!(queue.queued.stale, 0);
     assert_eq!(queue.queued.takeable, 1);
+    assert!(!queue.listed[0].complete);
     assert!(
-        queue.unknown[0].contains("as many as one listing holds"),
+        queue.unknown[0].contains("oldest 3 open issues")
+            && queue.unknown[0].contains(&format!("{} pages", lane::ISSUE_PAGES_LIMIT)),
         "{:?}",
         queue.unknown
     );

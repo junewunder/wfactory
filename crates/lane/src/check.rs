@@ -789,7 +789,7 @@ impl Cx<'_> {
             },
             |ending| ending.ended.clone(),
         );
-        let judged = verdict_of(&ended, waited.timed_out, check.time_limit);
+        let judged = verdict_of(&ended, waited.timed_out(), check.time_limit);
         let judged = if key.is_some() {
             fenced_verdict(&ended, judged)
         } else {
@@ -809,7 +809,7 @@ impl Cx<'_> {
             job: Some(waited.job.id.0),
             output_tail,
             failures,
-            stopped: !waited.timed_out && was_stopped(&waited.job),
+            stopped: !waited.timed_out() && was_stopped(&waited.job),
             ..CheckRecord::of(check, tree, judged, key)
         };
         self.log_check(&check.name, &record, run_ms(&waited.job));

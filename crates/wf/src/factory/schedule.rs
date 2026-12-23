@@ -1,0 +1,100 @@
+use std::path::Path;
+use std::process::ExitCode;
+
+use jiff::Timestamp;
+
+use super::Factory;
+use crate::cli::ScheduleCommand;
+use crate::commands::open_store;
+use crate::hand::Hand;
+use crate::output::Output;
+use crate::schedule::{RunLine, Runs};
+
+impl Factory {
+    pub(super) fn schedule(
+        &self,
+        command: &ScheduleCommand,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        std::fs::create_dir_all(state_dir)?;
+        let mut store = open_store(state_dir, clock())?;
+        match command {
+            ScheduleCommand::List => {
+                out.show(&crate::schedule::list(&mut store, &self.scheduled)?)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            ScheduleCommand::Run { name, taken, lane } => {
+                let every = crate::schedule::find(&self.scheduled, name)?;
+                let by_hand = crate::schedule::take_by_hand(&mut store, every, *taken, clock())?;
+                let (sent, finished) = std::sync::mpsc::channel();
+                let (function, state, root, gh, scopes) = (
+                    every.run.clone(),
+                    state_dir.to_path_buf(),
+                    crate::logging::git_toplevel(),
+                    self.gh.clone(),
+                    self.scoped.clone(),
+                );
+                let run = by_hand.taken.clone();
+                let span = tracing::info_span!("schedule", function = run.name, run = run.run);
+                std::thread::spawn(move || {
+                    let _entered = span.enter();
+                    let outcome = open_store(&state, crate::now()).map(|mut store| {
+                        let mut hand = Hand {
+                            store: &mut store,
+                            state_dir: &state,
+                            clock: &crate::now,
+                            root,
+                            gh,
+                            scopes,
+                            out,
+                        };
+                        match &function {
+                            Runs::Own(function) => function(&mut hand).err(),
+                            Runs::Probes(probes) => {
+                                crate::schedule::run_probes(&mut hand, probes).err()
+                            }
+                        }
+                    });
+                    let _ = sent.send(outcome);
+                });
+                let error = loop {
+                    match finished.recv_timeout(crate::schedule::WATCH_EVERY) {
+                        Ok(outcome) => break outcome?,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            break Some(String::from("it panicked"));
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    if let Some(why) =
+                        crate::schedule::why_abandoned(every, *lane, by_hand.stop_at, clock())
+                    {
+                        tracing::warn!(
+                            name: "schedule.abandoned",
+                            function = by_hand.taken.name,
+                            run = by_hand.taken.run,
+                            why,
+                            "schedule.abandoned"
+                        );
+                        tracker::Schedule::new(&mut store).end(
+                            &by_hand.taken,
+                            Some(&why),
+                            clock(),
+                        )?;
+                        out.show(&RunLine::new(&by_hand.taken, Some(why)))?;
+                        return Ok(ExitCode::from(crate::schedule::ABANDONED_EXIT));
+                    }
+                };
+                tracker::Schedule::new(&mut store).end(
+                    &by_hand.taken,
+                    error.as_deref(),
+                    clock(),
+                )?;
+                let line = RunLine::new(&by_hand.taken, error);
+                out.show(&line)?;
+                Ok(line.exit_code())
+            }
+        }
+    }
+}
