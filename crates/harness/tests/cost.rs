@@ -29,6 +29,7 @@ fn the_factory_has_the_cost_command_and_prints_its_reports_for_people_and_as_jso
             .args(args)
             .current_dir(dir.path())
             .env("WF_STATE_DIR", &state_dir)
+            .env("WF_USAGE_FILE", dir.path().join("usage.json"))
             .env_remove("WFACTORY_CODEX_MODEL")
             .env_remove("WFACTORY_CODEX_SHARE")
             .env_remove("WFACTORY_CODEX_REVIEWS")
@@ -56,4 +57,24 @@ fn the_factory_has_the_cost_command_and_prints_its_reports_for_people_and_as_jso
     let json: serde_json::Value = serde_json::from_str(&cost(&["summary", "--json"])).unwrap();
     assert_eq!(json["spent"]["sessions"], 0);
     assert!(json.get("per_landed_change").is_none(), "{json}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&cost(&["forecast", "--json"])).unwrap(),
+        serde_json::json!({"windows": []})
+    );
+    let week = lane::RateLimits {
+        five_hour: None,
+        seven_day: Some(lane::Window {
+            used_percent: 40,
+            resets_at: Timestamp::from_second(4_000_000_000).unwrap(),
+            refused: false,
+        }),
+    };
+    let read_at = Timestamp::from_second(1_700_000_000).unwrap();
+    let file = dir.path().join("usage.json");
+    lane::take_reading(lane::Plan::Claude, &file, &week, read_at, read_at).unwrap();
+    let human = cost(&["forecast"]);
+    assert!(
+        human.contains("claude") && human.contains("40%") && human.contains("too little data"),
+        "{human}"
+    );
 }

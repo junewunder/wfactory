@@ -11,7 +11,7 @@ use wf::UnitState;
 use crate::figures::Figures;
 use crate::sessions;
 
-const LOG: &str = "log.db";
+pub(crate) const LOG: &str = "log.db";
 const STATE: &str = "state.db";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -498,7 +498,9 @@ impl Cx<'_> {
         at: Timestamp,
         now: Timestamp,
     ) {
-        self.keep_in_usage_file(plan, |path| take_reading(path, limits, at, now));
+        if let Some(plan) = plan {
+            self.keep_in_usage_file(Some(plan), |path| take_reading(plan, path, limits, at, now));
+        }
     }
 
     pub(crate) fn keep_in_usage_file(

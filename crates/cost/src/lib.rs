@@ -1,10 +1,12 @@
 mod command;
 mod figures;
+mod forecast;
 mod sessions;
 mod summary;
 mod units;
 
 pub use command::register;
 pub use figures::{Figures, Usage};
+pub use forecast::{Forecast, Outlook, WindowForecast, forecast};
 pub use summary::{ByPlace, ByStep, PerLandedChange, Spent, Summary, summary};
 pub use units::{Group, UnitCost, Units, units};
