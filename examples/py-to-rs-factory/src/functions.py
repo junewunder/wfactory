@@ -65,8 +65,62 @@ KNOWN_METHODS = {
 CHANGES_ITS_OBJECT = set(
     "add append appendleft clear difference_update discard extend extendleft insert "
     "intersection_update move_to_end pop popitem popleft remove reverse rotate setdefault sort "
-    "subtract symmetric_difference_update update".split()
+    "subtract symmetric_difference_update update __delattr__ __delitem__ __iadd__ __iand__ "
+    "__imul__ __ior__ __isub__ __ixor__ __next__ __setattr__ __setitem__".split()
 )
+CHANGES_AN_ARGUMENT = {
+    **{f"builtins.{name}": (0, None) for name in "delattr next setattr".split()},
+    **{f"bisect.{name}": (0, "a") for name in "insort insort_left insort_right".split()},
+    **{
+        f"heapq.{name}": (0, None)
+        for name in "heapify heapify_max heappop heappop_max heappush heappush_max heappushpop "
+        "heappushpop_max heapreplace heapreplace_max".split()
+    },
+    **{
+        f"operator.{written}": (0, None)
+        for name in "delitem iadd iand iconcat ifloordiv ilshift imatmul imod imul ior ipow "
+        "irshift isub itruediv ixor setitem".split()
+        for written in (name, f"__{name}__")
+    },
+    "functools.update_wrapper": (0, "wrapper"),
+    "random.shuffle": (0, "x"),
+    "struct.pack_into": (1, None),
+}
+CALLS_AN_ARGUMENT = {
+    **{f"builtins.{name}": (0,) for name in "filter map".split()},
+    **{f"builtins.{name}": ("key",) for name in "list.sort max min sorted".split()},
+    **{
+        f"bisect.{name}": ("key",)
+        for name in "bisect bisect_left bisect_right insort insort_left insort_right".split()
+    },
+    **{f"heapq.{name}": (2, "key") for name in "nlargest nsmallest".split()},
+    **{
+        f"itertools.{name}": (0,) for name in "dropwhile filterfalse starmap takewhile".split()
+    },
+    **{f"json.{name}": ("cls", "default") for name in "dump dumps".split()},
+    **{
+        f"json.{name}": tuple(
+            "cls object_hook object_pairs_hook parse_constant parse_float parse_int".split()
+        )
+        for name in "load loads".split()
+    },
+    "collections.defaultdict": (0,),
+    "dataclasses.field": ("default_factory",),
+    "difflib.SequenceMatcher": (0, "isjunk"),
+    "difflib.ndiff": (2, 3, "linejunk", "charjunk"),
+    "functools.cmp_to_key": (0, "mycmp"),
+    "functools.partial": (0,),
+    "functools.partialmethod": (0,),
+    "functools.reduce": (0,),
+    "heapq.merge": ("key",),
+    "itertools.accumulate": (1, "func"),
+    "itertools.groupby": (1, "key"),
+    "operator.call": (0,),
+}
+MAKES_A_FUNCTION = {"functools.cmp_to_key", "functools.partial", "operator.itemgetter"}
+USED_UP_BY_READING = {
+    f"builtins.{name}" for name in "enumerate filter iter map reversed zip".split()
+} | {"heapq.merge", "itertools", "re.finditer"}
 SET_BY_PYTHON = {"__name__", "__doc__", "__package__", "__debug__"}
 
 
@@ -304,6 +358,9 @@ class Library:
         self.modules = {}
         self.without_source = []
         self.following = set()
+        if os.path.exists(os.path.join(root, "__init__.py")):
+            holder = os.path.normpath(os.path.join(root, os.pardir))
+            sys.exit(f"it is itself a package: name the folder that holds it, {holder}")
         for directory, below, files in os.walk(root, onerror=fail_to_read):
             below[:] = sorted(
                 name for name in below if name != "__pycache__" and not name.startswith(".")
@@ -393,11 +450,10 @@ class Library:
     def follow(self, module, name, here):
         bindings = module.bindings.get(name)
         if not bindings:
-            for star in module.stars[::-1]:
-                origin = star.source[1]
-                if origin in self.modules and name in self.exported(origin):
-                    return here if star.only_if else self.lookup(origin, name)
-            return None
+            star = self.star_giving(module, name)
+            if star is None:
+                return None
+            return here if star.only_if else self.lookup(star.source[1], name)
         if len(bindings) > 1 or bindings[0].only_if:
             return here
         if bindings[0].kind == "import":
@@ -412,6 +468,18 @@ class Library:
             ):
                 return found
         return here
+
+    def star_giving(self, module, name):
+        for star in module.stars[::-1]:
+            origin = star.source[1]
+            if origin in self.modules and name in self.exported(origin):
+                return star
+        return None
+
+    def is_from_library(self, found):
+        if isinstance(found, InModule):
+            return not self.modules[found.module].is_public
+        return isinstance(found, (InLibrary, Unknown))
 
     def in_module(self, module, name):
         found = self.lookup(module.name, name)
@@ -543,8 +611,13 @@ class Reader(ast.NodeVisitor):
         match found:
             case InLibrary(module, name, rest):
                 self.need(found, call is not None and not rest)
-                if call and rest and not self.is_class(module, name):
-                    self.method(rest[-1], call, found)
+                if self.depth and self.is_used_up_by_reading(module, name):
+                    self.change(found, node.lineno)
+                if rest and not self.is_class(module, name):
+                    if call:
+                        self.method(rest[-1], call, found)
+                    elif self.depth and rest[-1] in CHANGES_ITS_OBJECT:
+                        self.change(found, node.lineno)
             case InModule():
                 if call:
                     self.unclear(call)
@@ -577,6 +650,23 @@ class Reader(ast.NodeVisitor):
             for binding in self.library.modules[module].bindings.get(name, [])
         )
 
+    def is_used_up_by_reading(self, module, name):
+        home = self.library.modules[module]
+        for binding in home.bindings.get(name, []):
+            value = getattr(binding.node, "value", None)
+            if isinstance(value, ast.GeneratorExp):
+                return True
+            if isinstance(value, ast.Call):
+                made_by = Reader(self.library, home).outside_path(value.func)
+                if made_by and within(made_by, USED_UP_BY_READING):
+                    return True
+        return False
+
+    def outside_path(self, node):
+        path = dotted(node)
+        found = self.at(path) if path else None
+        return found.path if isinstance(found, Outside) else None
+
     def is_plain_class(self, node):
         path = dotted(node) if node else None
         found = self.at(path) if path else None
@@ -606,7 +696,20 @@ class Reader(ast.NodeVisitor):
             self.change(receiver, call.lineno)
 
     def visit_Call(self, node):
-        called = node.func
+        self.calls(node.func, node)
+        path = self.outside_path(node.func)
+        if path is None and isinstance(node.func, ast.Attribute) and node.func.attr == "sort":
+            path = "builtins.list.sort"
+        self.change_arguments(path, node)
+        handed_on = self.called_arguments(path, node.args, node.keywords, node)
+        for given in (*node.args, *node.keywords):
+            value = given.value if isinstance(given, ast.keyword) else given
+            if any(value is called for called in handed_on):
+                self.handed_on(value, node)
+            else:
+                self.visit(value)
+
+    def calls(self, called, node):
         if dotted(called):
             self.refer(called, node)
         elif isinstance(called, ast.Attribute):
@@ -617,13 +720,66 @@ class Reader(ast.NodeVisitor):
             self.visit(called)
         else:
             self.unclear(node)
-            hidden = dotted(called.func) if isinstance(called, ast.Call) else None
-            found = self.at(hidden) if hidden else None
-            if isinstance(found, Outside) and within(found.path, HIDES_WHAT_IT_CALLS):
+            hidden = self.outside_path(called.func) if isinstance(called, ast.Call) else None
+            if hidden and within(hidden, HIDES_WHAT_IT_CALLS):
                 self.visit_arguments(called)
             else:
                 self.visit(called)
-        self.visit_arguments(node)
+
+    def called_arguments(self, path, args, keywords, call):
+        places = CALLS_AN_ARGUMENT.get(path, ())
+        if path == "builtins.iter" and len(args) == 2:
+            places = (0,)
+        called = []
+        for place in places:
+            if isinstance(place, int):
+                called.extend(args[place : place + 1])
+                if any(isinstance(given, ast.Starred) for given in args[: place + 1]):
+                    self.unclear(call)
+            else:
+                called.extend(given.value for given in keywords if given.arg == place)
+                if any(given.arg is None for given in keywords):
+                    self.unclear(call)
+        if path == "functools.partial" and args:
+            filled = self.outside_path(args[0])
+            called.extend(self.called_arguments(filled, args[1:], keywords, call))
+        return [given for given in called if not isinstance(given, ast.Starred)]
+
+    def handed_on(self, given, call):
+        if isinstance(given, ast.IfExp):
+            self.visit(given.test)
+            self.handed_on(given.body, call)
+            self.handed_on(given.orelse, call)
+        elif isinstance(given, ast.BoolOp):
+            for value in given.values:
+                self.handed_on(value, call)
+        elif isinstance(given, ast.Call) and self.outside_path(given.func) in MAKES_A_FUNCTION:
+            self.visit(given)
+        elif not isinstance(given, ast.Constant):
+            self.calls(given, call)
+
+    def change_arguments(self, path, call):
+        changed = changed_argument(path)
+        if changed:
+            place, named = changed
+            for given in call.args[place : place + 1]:
+                self.changed_through(given, True)
+            for given in call.keywords:
+                if named and given.arg == named:
+                    self.changed_through(given.value, True)
+            return
+        given = [*call.args, *(named.value for named in call.keywords)]
+        if any(changed_argument(self.outside_path(value)) for value in given):
+            for value in given:
+                for node in ast.walk(value):
+                    if isinstance(node, ast.Name) and self.holds_a_value(self.at((node.id, []))):
+                        self.changed_through(node, True)
+
+    def holds_a_value(self, found):
+        return isinstance(found, InLibrary) and any(
+            binding.kind == "value" and not isinstance(binding.value, ast.Lambda)
+            for binding in self.library.modules[found.module].bindings.get(found.name, [])
+        )
 
     def visit_arguments(self, call):
         for given in (*call.args, *call.keywords):
@@ -651,6 +807,7 @@ class Reader(ast.NodeVisitor):
         elif path:
             self.refer(node)
         else:
+            self.changed_through(node.value, node.attr in CHANGES_ITS_OBJECT)
             self.visit(node.value)
 
     def visit_Subscript(self, node):
@@ -750,6 +907,14 @@ def within(path, places):
     return any(".".join(parts[:end]) in places for end in range(1, len(parts) + 1))
 
 
+def changed_argument(path):
+    if path in CHANGES_AN_ARGUMENT:
+        return CHANGES_AN_ARGUMENT[path]
+    if path and path.count(".") > 1 and path.rpartition(".")[2] in CHANGES_ITS_OBJECT:
+        return (0, None)
+    return None
+
+
 def is_exception(name):
     found = getattr(builtins, name, None)
     return isinstance(found, type) and issubclass(found, BaseException)
@@ -795,11 +960,20 @@ class Lister:
             ]
 
     def list(self):
+        imported = []
         for module in self.library.modules.values():
             if module.is_public:
                 for name in self.public_names(module):
-                    self.add(module.name, name, True)
+                    if self.is_listed_where_it_is(module, name):
+                        self.add(module.name, name, True)
+                    elif self.is_imported_from_library(module, name):
+                        imported.append((module.name, name))
                 self.add_unlisted_rest(module)
+        listed = set(self.entries)
+        for key in imported:
+            target = self.library.lookup(*key)
+            if not isinstance(target, InLibrary) or (target.module, target.name) not in listed:
+                self.add(*key, True)
         waiting = list(self.entries)
         while waiting:
             for key in self.entries[waiting.pop()]["needs"]:
@@ -841,16 +1015,24 @@ class Lister:
 
     def public_names(self, module):
         for name in self.library.exported(module.name):
-            if module.listed is None:
-                bindings = module.bindings.get(name, [])
-                is_own = any(binding.kind != "import" for binding in bindings)
-                is_exported = any(binding.exported for binding in bindings)
-                target = self.library.lookup(module.name, name)
-                from_library = isinstance(target, (InLibrary, Unknown))
-                if not is_own and not is_exported and not (module.is_package and from_library):
-                    continue
-            if not isinstance(self.library.attribute(InModule(module.name), name), InModule):
+            target = self.library.attribute(InModule(module.name), name)
+            if not isinstance(target, InModule) or self.library.is_from_library(target):
                 yield name
+
+    def is_listed_where_it_is(self, module, name):
+        bindings = module.bindings.get(name, [])
+        if module.listed is not None or any(
+            binding.kind != "import" or binding.exported for binding in bindings
+        ):
+            return True
+        target = self.library.attribute(InModule(module.name), name)
+        return (module.is_package or not bindings) and self.library.is_from_library(target)
+
+    def is_imported_from_library(self, module, name):
+        return any(
+            self.library.is_from_library(self.library.imported(binding))
+            for binding in module.bindings.get(name, [])
+        )
 
     def add_unlisted_rest(self, module):
         lines = sorted(set(self.not_listable[module.name]))
@@ -889,21 +1071,24 @@ class Lister:
                 if reason not in reasons:
                     reasons.append(reason)
         here = InLibrary(module_name, name)
-        target = self.library.lookup(module_name, name)
+        target = self.library.attribute(InModule(module_name), name)
+        star = None if bindings else self.library.star_giving(module, name)
         signature, line = name, module.listed_at
         if bindings:
             signature, line = self.signature(name, bindings[-1]), bindings[-1].line
-        elif module.stars and target is not None:
-            signature, line = written(module.stars[-1].node), module.stars[-1].line
+        elif star:
+            signature, line = written(star.node), star.line
         if len(bindings) > 1:
             lines = [binding.line for binding in bindings]
             reasons.append({"why": "bound_more_than_once", "lines": lines})
-        elif target is None or isinstance(target, Unknown):
+        elif isinstance(target, Unknown):
             reasons = [{"why": "not_bound", "line": line}]
         elif target != here:
             reasons = [{"why": "other_name_for", "name": self.path(target)}]
             if isinstance(target, InLibrary):
                 reader.need(target, False)
+        elif star:
+            reasons.append({"why": "bound_only_sometimes", "line": star.only_if or star.line})
         changed = self.changed.get((module_name, name))
         if changed:
             reasons.append({"why": "changed_while_running", **changed})
