@@ -17,6 +17,12 @@ const ONLY_HANDLES_TEXT: [&str; 19] = [
     "awk", "gawk", "sed", "jq", "tr", "cut", "cat", "head", "tail", "wc", "sort", "uniq", "tee",
     "less", "nl", "ls", "test", "[", "[[",
 ];
+const DECLARES: [&str; 5] = ["export", "declare", "local", "readonly", "typeset"];
+const ONLY_STEERS_THE_SHELL: [&str; 26] = [
+    "export", "declare", "local", "readonly", "typeset", "unset", "set", "shopt", "cd", "pushd",
+    "popd", "pwd", "read", "true", "false", ":", "exit", "return", "for", "done", "case", "esac",
+    "fi", "}", "break", "continue",
+];
 const FINDS: [&str; 3] = ["find", "fd", "fdfind"];
 const FIND_RUNS: [&str; 8] = [
     "-exec",
@@ -91,6 +97,7 @@ const GIT_CAN_GO_TO_AN_ADDRESS: [&str; 14] = [
     "bisect",
     "rebase",
 ];
+const GIT_READS_THE_FILES_PIPED_TO_IT: &str = "--stdin-paths";
 const GIT_READS_A_REMOTE: [&str; 4] = ["fetch", "pull", "fetch-pack", "ls-remote"];
 const GIT_REMOTE_CHANGES: [&str; 3] = ["add", "set-url", "update"];
 const GH_COMMANDS: [&str; 18] = [
@@ -185,6 +192,7 @@ pub(super) struct ShellText<'a> {
     submit: Option<&'a SubmitCommand>,
     directory: Option<PathBuf>,
     assigned: Vec<Pipeline>,
+    exported: BTreeSet<String>,
     found: BTreeSet<Reason>,
 }
 
@@ -199,6 +207,7 @@ impl<'a> ShellText<'a> {
             submit,
             directory: Some(directory.to_path_buf()),
             assigned: Vec::new(),
+            exported: BTreeSet::new(),
             found: BTreeSet::new(),
         }
     }
@@ -213,25 +222,24 @@ impl<'a> ShellText<'a> {
             if self.submit.is_some_and(|submit| submit.runs(pipeline)) {
                 continue;
             }
-            let may_act_on_a_variable = pipeline
-                .commands
-                .iter()
-                .filter_map(program_of)
-                .any(|program| !only_handles_text(&program));
+            let may_act_on_a_variable = pipeline.commands.iter().any(could_act_on_a_variable);
+            if may_act_on_a_variable && self.exports_an_address() {
+                self.found.insert(Reason::NamesGithub);
+            }
             for word in redirected_to(&pipeline.text) {
                 self.names(word);
             }
-            for value in assigned_first(&pipeline.text) {
-                self.names(value);
+            for value in values_assigned(pipeline) {
+                self.names(&value);
                 if may_act_on_a_variable {
-                    self.names_an_address(value);
+                    self.names_an_address(&value);
                 }
             }
             for (at, simple) in pipeline.commands.iter().enumerate() {
                 let feeds: Vec<String> = pipeline.commands[at + 1..]
                     .iter()
+                    .filter(|simple| could_act_on_what_it_is_fed(simple))
                     .filter_map(program_of)
-                    .filter(|program| !only_handles_text(program))
                     .collect();
                 let here_string = here_string_of(pipeline, at, written).and_then(|echoed| {
                     self.walk_apart(&echoed.substitutions(), written);
@@ -251,9 +259,13 @@ impl<'a> ShellText<'a> {
     }
 
     fn walk_apart(&mut self, pipelines: &[Pipeline], written: &str) {
-        let (directory, assigned) = (self.directory.clone(), self.assigned.clone());
+        let directory = self.directory.clone();
+        let assigned = self.assigned.clone();
+        let exported = self.exported.clone();
         self.walk(pipelines, written);
-        (self.directory, self.assigned) = (directory, assigned);
+        self.directory = directory;
+        self.assigned = assigned;
+        self.exported = exported;
     }
 
     fn walk_script(&mut self, script: &str) {
@@ -279,8 +291,11 @@ impl<'a> ShellText<'a> {
             };
         } else if program_of(simple).as_deref() == Some("popd") {
             self.directory = None;
-        } else if !simple.shell_variables_set().is_empty() {
-            self.assigned.push(alone(simple));
+        } else {
+            self.exported.extend(names_exported(simple));
+            if !variables_set(simple).is_empty() {
+                self.assigned.push(alone(simple));
+            }
         }
     }
 
@@ -438,11 +453,15 @@ impl<'a> ShellText<'a> {
         } else {
             launched_at(words)
         };
-        for word in &words[..launched] {
+        let (set_for_it, its_own): (Vec<&str>, Vec<&str>) = words[..launched]
+            .iter()
+            .partition(|word| LAUNCHES.contains(&launcher) && is_assignment(word));
+        for word in its_own {
             self.names(word);
         }
-        let command: Vec<String> = words[launched..]
+        let command: Vec<String> = set_for_it
             .iter()
+            .chain(&words[launched..])
             .map(|word| as_one_word(word))
             .collect();
         let command = command.join(" ");
@@ -498,7 +517,7 @@ impl<'a> ShellText<'a> {
     fn variables_holding_an_address(&self) -> Vec<String> {
         let mut holding = Vec::new();
         for simple in self.assigned.iter().flat_map(|line| &line.commands) {
-            for (name, value) in simple.shell_variables_set() {
+            for (name, value) in variables_set(simple) {
                 let holds = names_github(&value) || uses_any(&value, &holding);
                 holding.retain(|held| *held != name);
                 if holds {
@@ -507,6 +526,12 @@ impl<'a> ShellText<'a> {
             }
         }
         holding
+    }
+
+    fn exports_an_address(&self) -> bool {
+        self.variables_holding_an_address()
+            .iter()
+            .any(|name| self.exported.contains(name))
     }
 
     fn crosses(&mut self, path: &Path) {
@@ -543,6 +568,14 @@ impl GitCommand<'_> {
             name: words.get(at).map_or("", String::as_str),
             args: words.get(at + 1..).unwrap_or_default(),
         }
+    }
+
+    fn could_act_on_what_it_is_fed(&self) -> bool {
+        GIT_CAN_GO_TO_AN_ADDRESS.contains(&self.name)
+            || self
+                .args
+                .iter()
+                .any(|arg| arg == GIT_READS_THE_FILES_PIPED_TO_IT)
     }
 
     fn reaches_a_remote(&self) -> Option<Reason> {
@@ -708,6 +741,74 @@ fn only_handles_text(program: &str) -> bool {
     PRINTS.contains(&program) || SEARCHES.contains(&program) || ONLY_HANDLES_TEXT.contains(&program)
 }
 
+fn could_act_on_what_it_is_fed(simple: &Simple) -> bool {
+    let words = simple.program_and_arguments_after_keywords_and_assignments();
+    match words.split_first() {
+        Some((program, args)) if base_name(program) == GIT => {
+            let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+            GitCommand::of(&args).could_act_on_what_it_is_fed()
+        }
+        Some((program, _)) => !only_handles_text(base_name(program)),
+        None => false,
+    }
+}
+
+fn could_act_on_a_variable(simple: &Simple) -> bool {
+    could_act_on_what_it_is_fed(simple)
+        && program_of(simple)
+            .is_some_and(|program| !ONLY_STEERS_THE_SHELL.contains(&program.as_str()))
+}
+
+fn assignments_after_keywords(simple: &Simple) -> Vec<&str> {
+    let words = simple.program_and_arguments();
+    let command = simple.program_and_arguments_after_keywords_and_assignments();
+    let before = words.len() - command.len();
+    let declares = command
+        .first()
+        .is_some_and(|program| DECLARES.contains(program));
+    let read = if declares { words.len() } else { before };
+    words[..read]
+        .iter()
+        .copied()
+        .filter(|word| is_assignment(word))
+        .collect()
+}
+
+fn variables_set(simple: &Simple) -> Vec<(String, String)> {
+    let mut set = match program_of(simple) {
+        None => simple.shell_variables_set(),
+        Some(program) if DECLARES.contains(&program.as_str()) => Vec::new(),
+        Some(_) => return Vec::new(),
+    };
+    set.extend(
+        assignments_after_keywords(simple)
+            .into_iter()
+            .filter_map(|word| word.split_once('='))
+            .map(|(name, value)| (name.to_owned(), value.to_owned())),
+    );
+    set
+}
+
+fn names_exported(simple: &Simple) -> Vec<String> {
+    let words = simple.program_and_arguments_after_keywords_and_assignments();
+    let Some((program, args)) = words.split_first() else {
+        return Vec::new();
+    };
+    let exports = *program == "export"
+        || DECLARES.contains(program)
+            && args
+                .iter()
+                .any(|arg| short_flags(arg).is_some_and(|flags| flags.contains('x')));
+    args.iter()
+        .filter(|arg| exports && !arg.starts_with('-'))
+        .map(|arg| {
+            arg.split_once('=')
+                .map_or(*arg, |(name, _)| name)
+                .to_owned()
+        })
+        .collect()
+}
+
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -763,17 +864,73 @@ fn redirected_to(pipeline: &str) -> impl Iterator<Item = &str> {
         .filter(|target| !target.is_empty())
 }
 
-fn assigned_first(pipeline: &str) -> Vec<&str> {
-    let mut values = Vec::new();
+fn values_assigned(pipeline: &Pipeline) -> Vec<String> {
+    let after_keywords = pipeline
+        .commands
+        .iter()
+        .flat_map(assignments_after_keywords)
+        .map(str::to_owned);
+    assigned_first(&pipeline.text)
+        .into_iter()
+        .chain(after_keywords)
+        .filter_map(|word| word.split_once('=').map(|(_, value)| value.to_owned()))
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+fn assigned_first(pipeline: &str) -> Vec<String> {
+    let mut assigned = Vec::new();
     let mut begins_a_command = true;
-    for word in pipeline.split_whitespace() {
-        match word.split_once('=') {
-            Some((_, value)) if begins_a_command && is_assignment(word) => {
-                values.push(value.trim_matches(['\'', '"']));
-            }
-            _ => begins_a_command = word == "|",
+    let mut rest = pipeline.trim_start();
+    while !rest.is_empty() {
+        let (shown, after) = rest.split_at(end_of_shown_word(rest));
+        let word = unquoted(shown);
+        if begins_a_command && is_assignment(&word) {
+            assigned.push(word);
+        } else {
+            begins_a_command = shown == "|";
         }
+        rest = after.trim_start();
     }
-    values.retain(|value| !value.is_empty());
-    values
+    assigned
+}
+
+fn end_of_shown_word(text: &str) -> usize {
+    let Some(quote) = text.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+        return text.find(char::is_whitespace).unwrap_or(text.len());
+    };
+    let mut escaped = false;
+    text.char_indices()
+        .skip(1)
+        .find(|(_, c)| {
+            let closes = *c == quote && !escaped;
+            escaped = quote == '"' && *c == '\\' && !escaped;
+            closes
+        })
+        .map_or(text.len(), |(at, c)| at + c.len_utf8())
+}
+
+fn unquoted(shown: &str) -> String {
+    let within = |quote: char| shown.strip_prefix(quote)?.strip_suffix(quote);
+    if let Some(text) = within('\'') {
+        return text.to_owned();
+    }
+    let Some(escaped) = within('"') else {
+        return shown.to_owned();
+    };
+    let mut text = String::new();
+    let mut chars = escaped.chars();
+    while let Some(c) = chars.next() {
+        text.push(match c {
+            '\\' => match chars.next() {
+                Some('n') => '\n',
+                Some('t') => '\t',
+                Some('r') => '\r',
+                Some(other) => other,
+                None => c,
+            },
+            c => c,
+        });
+    }
+    text
 }
