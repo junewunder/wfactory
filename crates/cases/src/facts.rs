@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::journal::{self, Decision, Evidence};
 use crate::manifest::{Manifest, Past};
+use crate::owner_choice::{ChoiceKind, OwnerChoice};
 use crate::{Linked, Listed};
 
 #[derive(Serialize)]
@@ -30,6 +31,13 @@ pub(crate) fn sealed_check(manifest: &Manifest) -> Fact {
         Fact::Yes("in manifest")
     } else {
         Fact::No("absent from manifest")
+    }
+}
+
+pub(crate) fn marked(choice: Option<&OwnerChoice>) -> Fact {
+    match choice.map(|choice| choice.kind) {
+        Some(ChoiceKind::Unresolved) => Fact::Yes("unresolved choice marked in manifest"),
+        None => Fact::Unknown("no past attempt"),
     }
 }
 

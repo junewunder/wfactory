@@ -7,7 +7,7 @@ use serde::Serialize;
 use wf::Hand;
 use wf::clap::{ArgMatches, Command};
 
-use crate::facts::{Fact, historical, prerequisites, sealed_check};
+use crate::facts::{Fact, historical, marked, prerequisites, sealed_check};
 use crate::journal;
 use crate::manifest::{Manifest, Origin};
 use crate::{CASES_DIR, GIVEN_FILE, Linked, Split, git};
@@ -43,7 +43,7 @@ impl Case {
 pub(crate) fn command() -> Command {
     Command::new("list")
         .about("List tracked cases with their split, origin, local materialization, sealed check, owner decision and prerequisites")
-        .after_help("A sealed check counts when the manifest names one. An owner decision counts when any session of the attempt asked the owner or ended with needs. Without the journal for that attempt this is unknown. Prerequisites come from the gathered issue. An incomplete list counts more than it shows. An empty list rules out prerequisites only when the gathering says it left out no linked issues. Held-out cases are listed without showing assignments or sealed file names.")
+        .after_help("A sealed check counts when the manifest names one. An owner decision counts when any session of the attempt asked the owner or ended with needs, or when a synthetic case's manifest marks an owner choice; the options stay in the manifest. Without the journal for that attempt this is unknown. Prerequisites come from the gathered issue. An incomplete list counts more than it shows. An empty list rules out prerequisites only when the gathering says it left out no linked issues. Held-out cases are listed without showing assignments or sealed file names.")
 }
 
 pub(crate) fn run(_: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
@@ -78,7 +78,7 @@ fn list(root: &Path, state_dir: &Path) -> anyhow::Result<Vec<Case>> {
         let (origin, owner_decision, linked) = match &manifest.origin {
             Origin::Synthetic(synthetic) => (
                 "synthetic",
-                Fact::Unknown("no past attempt"),
+                marked(synthetic.owner_choice()),
                 Some(
                     local_issue.unwrap_or_else(|| Linked::in_case(&root.join(synthetic.folder()))),
                 ),

@@ -7,7 +7,7 @@ use serde_json::Value;
 use wf::Hand;
 use wf::clap::{ArgMatches, Command};
 
-use crate::facts::{Fact, historical, prerequisites, sealed_check};
+use crate::facts::{Fact, historical, marked, prerequisites, sealed_check};
 use crate::fingerprint::Fingerprint;
 use crate::given::Field;
 use crate::journal::{self, Assignment};
@@ -111,9 +111,9 @@ impl Summary {
         let gathered_issue = files.get(ASSIGNMENT);
         let issue: Option<Value> =
             gathered_issue.and_then(|issue| serde_json::from_str(issue).ok());
-        let owner_decision = match past {
-            None => Fact::Unknown("no past attempt"),
-            Some(past) => {
+        let owner_decision = match &manifest.origin {
+            Origin::Synthetic(synthetic) => marked(synthetic.owner_choice()),
+            Origin::Past(past) => {
                 let conn = journal::open(&state_dir.join(journal::DATABASE)).ok();
                 historical(conn.as_ref(), past).0
             }
