@@ -717,6 +717,24 @@ fn a_move_of_a_filed_child_shows_the_goal_of_the_unit_that_filed_it() {
 }
 
 #[test]
+fn a_renewed_claim_leaves_its_goal_unchanged_until_the_unit_really_moves() {
+    let world = World::of_two_goals();
+    let announced = world.works_on(4, "Announce it");
+    let cursor = world.cursor();
+    Tracker::new(&mut world.store())
+        .renew(announced, 1, SignedDuration::from_mins(5), later(200))
+        .unwrap();
+    let renewed = world.since(cursor);
+    assert!(renewed.cursor.transition > cursor.transition);
+    assert_eq!((shown(&renewed).len(), unchanged(&renewed)), (0, 2));
+
+    world.sticks(announced, "it failed");
+    let moved = world.since(cursor);
+    assert_eq!(shown(&moved), ["Release on Fridays (#1)"]);
+    assert_eq!(unchanged(&moved), 1);
+}
+
+#[test]
 fn an_issue_created_or_closed_after_the_list_was_read_shows_its_goal_once_a_newer_list_has_it() {
     let mut world = World::of_two_goals();
     let cursor = world.cursor();

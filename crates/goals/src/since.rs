@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use machines::Machine;
-use machines::unit::State;
+use machines::unit::{Event, State};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use tracker::{Cursor, Question};
@@ -57,10 +57,13 @@ pub(crate) struct Moved<'a> {
 
 fn units_moved_after(conn: &Connection, since: Cursor) -> Result<BTreeSet<UnitId>, store::Error> {
     Ok(conn
-        .prepare("SELECT DISTINCT subject FROM transition WHERE machine = ?1 AND id > ?2")?
-        .query_map(params![State::NAME, since.transition], |row| {
-            row.get(0).map(UnitId)
-        })?
+        .prepare(
+            "SELECT DISTINCT subject FROM transition WHERE machine = ?1 AND id > ?2 AND event != ?3",
+        )?
+        .query_map(
+            params![State::NAME, since.transition, Event::Renew.to_string()],
+            |row| row.get(0).map(UnitId),
+        )?
         .collect::<Result<_, _>>()?)
 }
 
