@@ -2,11 +2,13 @@ use std::path::Path;
 
 use cost::Figures;
 use wf::{
-    Ask, Candidate, Cause, Check, Checked, Cx, Gathered, IssueRef, Judged, Outcome, PullRequest,
+    Ask, Candidate, Check, Checked, Cx, Gathered, IssueRef, Judged, Outcome, PullRequest,
     ReviewAsk, Reviewed, Said, Stop, UnitId, Verdict, WorkerChoice, Workspace,
 };
 
-use super::{GATE_PASSED, Given, NO_NEW_FAILURES, Reported, UPDATES, pull_request, review};
+use super::{
+    GATE_PASSED, Given, NO_NEW_FAILURES, Reported, UPDATES, gathered_in, pull_request, review,
+};
 use crate::arm::{Arm, Session, Task};
 use crate::guide::CalledFor;
 use crate::intake::{Assignment, news};
@@ -239,13 +241,7 @@ fn began_with(
 ) -> Result<Began, Stop> {
     Ok(Began {
         guides_called_for: arm.guides.gather_called_for(cx, workspace, issue)?,
-        assignment: Assignment::read(&workspace.path.join(issue.relative_path())).map_err(
-            |why| Stop::GatherFailed {
-                name: issue.name().to_owned(),
-                why,
-                cause: Cause::Unclassified,
-            },
-        )?,
+        assignment: gathered_in(workspace, issue)?,
     })
 }
 

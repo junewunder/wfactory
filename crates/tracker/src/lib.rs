@@ -984,6 +984,24 @@ impl<'store> Tracker<'store> {
         self.move_as(FACTORY_ACTOR, id, Event::Requeue, note, now)
     }
 
+    pub fn park_by_factory(
+        &mut self,
+        id: UnitId,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.move_as(FACTORY_ACTOR, id, Event::Park, note, now)
+    }
+
+    pub fn unpark_by_factory(
+        &mut self,
+        id: UnitId,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Unit, Error> {
+        self.move_as(FACTORY_ACTOR, id, Event::Unpark, note, now)
+    }
+
     pub fn recall(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, OwnerAction::Recall, Event::Recall, note, now)
     }
