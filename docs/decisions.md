@@ -797,6 +797,14 @@ A helper a session starts shares the session's tree and claim, and the harness s
 A child is a unit like any other: its own tree, attempts, gate and landing, shown in the tracker and retried alone.
 A program files one with `cx.add_unit` and waits on it as on anything else.
 
+### A plan file is JSON Lines, and a preview is an add taken back
+
+One entry a line lets a refusal name the line exactly, and a payload is JSON already.
+TOML would need a second reading to find an entry's line.
+`--dry-run` writes the plan in the same transaction as an add and rolls it back, so the two cannot disagree about what is refused.
+An entry whose key is open stands for that unit, as `tracker add --key` has it, and gets no needs from the file: a lane may be working it, so the answer names the needs it lacks instead.
+Ids are checked before the first write, or a mistyped one could mean one of the plan's own units.
+
 ### Nothing cascades from a parent to its children
 
 Dropping work is the owner's call, unit by unit: a parent dropped by mistake must not take children an hour from landing with it.

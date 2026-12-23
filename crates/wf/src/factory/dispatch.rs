@@ -106,6 +106,7 @@ impl Factory {
                             probes: Some(&self.probe_names()),
                             drafts: drafts.as_ref(),
                             issue_kinds: &self.issue_kinds(),
+                            kinds: Some(&self.program_kinds()),
                         },
                         &acting,
                         out,

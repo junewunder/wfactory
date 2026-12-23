@@ -186,6 +186,10 @@ impl Factory {
         }
     }
 
+    fn program_kinds(&self) -> Vec<String> {
+        self.programs.kinds().map(str::to_owned).collect()
+    }
+
     fn issue_kinds(&self) -> Vec<String> {
         self.kinds
             .iter()
