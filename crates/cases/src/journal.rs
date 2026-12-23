@@ -17,9 +17,13 @@ pub(crate) const DATABASE: &str = "state.db";
 
 #[derive(Debug)]
 pub(crate) struct Assignment {
-    pub(crate) head: String,
     pub(crate) files: BTreeMap<String, String>,
     pub(crate) given: Given,
+}
+
+pub(crate) struct Journaled {
+    pub(crate) head: String,
+    pub(crate) assignment: Assignment,
 }
 
 #[derive(Debug)]
@@ -97,7 +101,29 @@ impl Step {
     }
 }
 
-pub(crate) fn assignment(state_dir: &Path, manifest: &Manifest) -> anyhow::Result<Assignment> {
+pub(crate) fn holds_unit(state_dir: &Path, key: &str) -> anyhow::Result<bool> {
+    let path = state_dir.join(DATABASE);
+    let there = path
+        .try_exists()
+        .with_context(|| format!("cannot look for the journal at {}", path.display()))?;
+    if !there {
+        return Ok(false);
+    }
+    open(&path)?
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM unit WHERE key = ?1)",
+            [key],
+            |row| row.get(0),
+        )
+        .with_context(|| {
+            format!(
+                "cannot tell whether the journal at {} holds the unit {key:?}",
+                path.display()
+            )
+        })
+}
+
+pub(crate) fn assignment(state_dir: &Path, manifest: &Manifest) -> anyhow::Result<Journaled> {
     let conn = open(&state_dir.join(DATABASE))?;
     let (key, attempt) = (&manifest.unit, manifest.attempt);
     let Attempt {
@@ -106,7 +132,10 @@ pub(crate) fn assignment(state_dir: &Path, manifest: &Manifest) -> anyhow::Resul
         received: Received { head, files, .. },
     } = the_attempt(&conn, key, attempt, Some(&manifest.base))?;
     let given = given(state_dir, UnitId(unit), attempt, &steps)?;
-    Ok(Assignment { head, files, given })
+    Ok(Journaled {
+        head,
+        assignment: Assignment { files, given },
+    })
 }
 
 pub(crate) fn worked(

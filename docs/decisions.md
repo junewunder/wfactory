@@ -68,6 +68,12 @@ Results are compared across machines, so the fingerprint covers only what decide
 
 Only `--record` accepts a difference: a fingerprint renewed in passing would agree with every edit. A case's repository is a trial's to change, so it is rebuilt without asking. An edited assignment is refused, because someone should learn that a session wrote there.
 
+### A carried case is tied to its file by the fingerprint, not by the journal's silence
+
+A journal that never held the unit says nothing about a directory brought from elsewhere, so carried inputs are taken only when they match the fingerprint in the case's file. The two are never recorded from each other: `--record` with carried inputs would agree with whatever was carried.
+
+The prompt as sent and the reasons a field is unknown are outside the fingerprint, so a packed directory also holds a checksum of the given record. It catches a changed copy. It does not stop someone who rewrites both, but nothing they can change that way decides the work or its judging.
+
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.
