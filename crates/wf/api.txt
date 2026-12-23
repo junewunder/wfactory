@@ -4,23 +4,25 @@
 # const: a factory can call it in a constant.
 # required: a factory's own implementation of the trait has to have it.
 # unnamed: wf does not export it but hands it out, so a factory can use its members. It is listed by where it is declared.
+# in impl: the line that opens the block a method or constant stands in, which says for which forms of the type it exists.
+# This listing does not see a new rule behind the same signature, the value of a constant, the bounds of a trait's implementation, whether a type is still Send or Sync, what a macro writes, and what changed in a crate from outside this workspace.
 const ANSWER_LIMIT_BYTES: usize
 const CONFLICT_ROUNDS: u32
 const COPIED_KEY_FILE: &str
 const DATABASE_FILE: &str
 const DEFAULT_MODEL: &str
-const Effort::ALL: [Effort; _]
+const Effort::ALL: [Effort; _], in impl Effort
 const FACTORY_ACTOR: &str
 const GITHUB_KEY_PREFIX: &str
 const KEPT_DIR: &str
 const NOT_THE_FACTORYS_WORDS: &str
-const NewsKind::ALL: [NewsKind; _]
+const NewsKind::ALL: [NewsKind; _], in impl NewsKind
 const ONLY_MAY_RUN_DIFFERS: &str
 const PLAIN_WF_RUNS_NO_PROBES: &str
 const PROBES_FUNCTION: &str
 const QUEUE_KIND: &str
 const SHARED_SCOPE: &str
-const Submitter::ALL: [Submitter; _]
+const Submitter::ALL: [Submitter; _], in impl Submitter
 const report::BASH_TOOL: &str
 const report::EDIT_TOOLS: [&str; _]
 const report::GREP_TOOL: &str
@@ -1378,404 +1380,404 @@ field wf::install::McpJsonDrift::run: String
 field wf::install::ShimInstalled::changed: bool
 field wf::install::ShimInstalled::on_path: bool
 field wf::install::ShimInstalled::path: std::path::PathBuf
-fn Ask::prompt_as_sent(&self) -> String
-fn Ask::silence_limit(&self) -> jiff::SignedDuration
-fn Cache::entry(&mut self, &Key) -> Result<Entry<'_>, CacheError>
-fn Cache::entry_from(&mut self, cache::cache::Claim) -> Entry<'_>
-fn Cache::get_or_build<E>(&mut self, &Key, &std::path::Path, impl FnOnce(&std::path::Path, &std::path::Path) -> Result<(), E>) -> Result<Got, E> where E: From<CacheError>
-fn Cache::key(&self, &str) -> Result<KeyBuilder<'_>, CacheError>
-fn Cache::open(&std::path::Path) -> Result<Cache, CacheError>
-fn Cache::try_claim(&mut self, &Key) -> Result<Option<cache::cache::Claim>, CacheError>
-fn Cache::wait(&mut self, &str) -> Result<Option<Hit<'_>>, CacheError>
-fn Candidate::commit(&self) -> &str
-fn Cause::brings_back() -> Cause
-fn Cause::is_machine_wide(&self) -> bool
-fn Check::may_change(impl IntoIterator<Item = impl Into<String>>) -> Result<Check, lane::error::Error>
-fn Check::name(&self) -> &str
-fn CheckVerdict::name(self) -> &'static str
-fn Checked::checks(&self) -> &[String]
-fn Checked::commit(&self) -> &str
-fn Checked::red_at_base(&self) -> &[RedAtBase]
-fn ChecksAt::at_this_commit(&self, &str) -> Option<&LatestCheck>
-fn ChecksAt::check(&self, &str) -> Option<&LatestCheck>
-fn Child::is_open(&self) -> bool
-fn ClaudeCode::effort(self, Effort) -> ClaudeCode
-fn ClaudeCode::new(&str) -> ClaudeCode
-fn ClaudeCode::permission_mode(self, PermissionMode) -> ClaudeCode
-fn ClaudeCode::settings(self, &str) -> ClaudeCode
-fn ClaudeCode::transcript(&self, &str, &std::path::Path) -> Option<std::path::PathBuf>
-fn Codex::effort(self, Effort) -> Self
-fn Codex::new(&str) -> Self
-fn Cx::add_unit(&mut self, &str, &NewUnit<'_>) -> Result<UnitId, Stop>
-fn Cx::answers(&self) -> Result<Vec<Answer>, Stop>
-fn Cx::attempt(&self) -> u32
-fn Cx::build(&mut self, &Candidate, &Build) -> Result<Built, Stop>
-fn Cx::build_key_at(&self, &Build, &str) -> Result<String, Stop>
-fn Cx::cache(&self) -> Result<Cache, Stop>
-fn Cx::cache_entry<'c>(&mut self, &'c mut Cache, &Key) -> Result<Entry<'c>, Stop>
-fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Stop>
-fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>
-fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>
-fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static)
-fn Cx::gh(&self) -> &Gh
-fn Cx::hand_off(&mut self, &Workspace, Checked, &[Check]) -> Result<HandedOff, Stop>
-fn Cx::land(&mut self, &Workspace, Checked, &[Check]) -> Result<Result<Landed, Refusal>, Stop>
-fn Cx::land_by_pull_request(&mut self, &Workspace, Checked, &PullRequest) -> Result<Outcome, Stop>
-fn Cx::measure(&mut self, &Workspace, &[RunCheck]) -> Result<Vec<Measured>, Stop>
-fn Cx::measure_at(&mut self, &Workspace, &str, &[RunCheck]) -> Result<Vec<Measured>, Stop>
-fn Cx::name_cause(&mut self, impl Into<String>)
-fn Cx::new(&'a mut lane::Setup<'_>, &tracker::types::Claim) -> Cx<'a>
-fn Cx::observe<T, E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<T, E>) -> Result<T, Stop> where T: serde::Serialize + serde::de::DeserializeOwned
-fn Cx::place(&mut self, &Workspace, &BuiltEntry) -> Result<Placed, Stop>
-fn Cx::plan_pause(&mut self, &Workspace, &WorkerChoice) -> Result<Option<Pause>, Stop>
-fn Cx::previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop>
-fn Cx::previous_refusal(&self) -> Result<Option<PreviousRefusal>, Stop>
-fn Cx::rebase_onto_tip(&mut self, &Workspace) -> Result<Rebase, Stop>
-fn Cx::repo(&self) -> &lane::Repo
-fn Cx::review(&mut self, &Workspace, &Candidate, &ReviewAsk) -> Result<Reviewed, Stop>
-fn Cx::run(&mut self, &Workspace, Run) -> Result<Ran, Stop>
-fn Cx::scope_gate(&self) -> Result<Vec<Check>, Stop>
-fn Cx::session(&mut self, &Workspace, &Ask) -> Result<Said, Stop>
-fn Cx::session_until_settled(&mut self, &Workspace, &Ask, u32) -> Result<Said, Stop>
-fn Cx::since_pass(&mut self, &Workspace, &RunCheck, Option<&RunCheck>) -> Result<Option<SincePass>, Stop>
-fn Cx::start(&mut self, &Workspace, Run) -> Result<Started, Stop>
-fn Cx::state_dir(&self) -> &'a std::path::Path
-fn Cx::unit(&self) -> UnitId
-fn Cx::wait_for_all(&mut self, impl IntoIterator<Item = On>) -> Result<Vec<Standing>, Stop>
-fn Cx::wait_on(&mut self, Wait) -> Result<Woke, Stop>
-fn Cx::workspace(&mut self) -> Result<Workspace, Stop>
-fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>
-fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>
-fn Effort::name(self) -> &'static str
-fn Ensured::id(&self) -> UnitId
-fn Factory::builds_kept_unused(self, jiff::SignedDuration) -> Factory
-fn Factory::built_from(self, &str, &str) -> Factory
-fn Factory::command(self, clap::Command, CommandFn) -> Factory
-fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory
-fn Factory::env(self, &str, &str) -> Factory
-fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory
-fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory
-fn Factory::gh(self, Gh) -> Factory
-fn Factory::ground_rules(self, &str) -> Factory
-fn Factory::holds_takes_while_paused(self, bool) -> Factory
-fn Factory::issue_lane(self, &str, IssueQueue) -> Factory
-fn Factory::job_target(self, JobTarget) -> Factory
-fn Factory::lander(self, Lander) -> Factory
-fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> Factory
-fn Factory::lease(self, jiff::SignedDuration) -> Factory
-fn Factory::looks_at_jobs_every(self, jiff::SignedDuration) -> Factory
-fn Factory::looks_for_work_every(self, jiff::SignedDuration) -> Factory
-fn Factory::main(self) -> std::process::ExitCode
-fn Factory::max_attempts(self, u32) -> Factory
-fn Factory::max_refusals(self, u32) -> Factory
-fn Factory::max_sessions(self, u32) -> Factory
-fn Factory::memory_reserve(self, u64) -> Factory
-fn Factory::named_worker(self, &str, impl Worker + Send + Sync + 'static) -> Factory
-fn Factory::needs_github_sign_in(self) -> Factory
-fn Factory::new(&str) -> Factory
-fn Factory::news_tier(self, NewsKind, Tier) -> Factory
-fn Factory::on_down(self, EveryFn) -> Factory
-fn Factory::owner_check(self, RunCheck) -> Factory
-fn Factory::owner_job(self, Run) -> Factory
-fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory
-fn Factory::pause_below(self, u32) -> Factory
-fn Factory::prepare(self, Prepare) -> Factory
-fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuration, fn(&str) -> Result<Said, String>) -> Factory
-fn Factory::program(self, &str, Program) -> Factory
-fn Factory::pull_requests(self, jiff::SignedDuration) -> Factory
-fn Factory::queue_cap(self, u32) -> Factory
-fn Factory::queued_lane(self, &str, &[&str]) -> Factory
-fn Factory::remote(self, &str, &str) -> Factory
-fn Factory::requires(self, &str) -> Factory
-fn Factory::scope(self, Scope) -> Factory
-fn Factory::scope_of(self, ScopeOf) -> Factory
-fn Factory::session_tools(self, bool) -> Factory
-fn Factory::stack_lander(self, RunCheck, &str) -> Factory
-fn Factory::stack_lander_keeps_at_most(self, u64) -> Factory
-fn Factory::stack_lander_resolvers(&self) -> &[Resolver]
-fn Factory::stack_lander_resolves_with(self, Vec<Resolver>) -> Factory
-fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory
-fn Factory::tool(self, SessionTool) -> Factory
-fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory
-fn FailureNames::named_in(&self, impl std::io::BufRead) -> std::io::Result<Vec<String>>
-fn FailureNames::new(&str) -> Result<FailureNames, lane::error::Error>
-fn FailureNames::pattern(&self) -> &str
-fn Gathered::bytes(&self) -> usize
-fn Gathered::name(&self) -> &str
-fn Gathered::relative_path(&self) -> std::path::PathBuf
-fn Gh::holds_sign_in(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<bool, ToolError>
-fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>
-fn Gh::impatient(&self) -> Gh
-fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>
-fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>
-fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>
-fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>
-fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>
-fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>
-fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>
-fn Hand::now(&self) -> jiff::Timestamp
-fn Hand::root(&self) -> anyhow::Result<&std::path::Path>
-fn Hand::run_copy(&mut self) -> RunCopy
-fn Hand::run_holds(&self, &RunCopy, &str) -> Holds
-fn Hand::say(&self, &str) -> anyhow::Result<()>
-fn Hand::scopes(&self) -> Option<&Scopes>
-fn Hand::show(&self, &str, &serde_json::Value) -> anyhow::Result<()>
-fn Hand::show_rows<T: serde::Serialize>(&self, &[T], fn(&T) -> String) -> anyhow::Result<()>
-fn Hand::state_dir(&self) -> &std::path::Path
-fn Hand::tracker(&mut self) -> Tracker<'_>
-fn HandedOff::candidate(&self) -> CandidateId
-fn HandedOff::commit(&self) -> &str
-fn Hit::copy_to(&self, &std::path::Path) -> Result<Vec<String>, CacheError>
-fn Hit::key(&self) -> &str
-fn HowItRan::of(&jobs::types::Ended, bool, jiff::SignedDuration) -> HowItRan
-fn HowItRan::succeeded(&self) -> bool
-fn InputKind::hashed_by_wf(self) -> bool
-fn Install::cargo_run(&self) -> String
-fn Install::install_shim(&self, &std::path::Path, Option<&str>) -> anyhow::Result<wf::install::ShimInstalled>
-fn Install::launcher(&self) -> String
-fn Install::launcher_path(&self) -> std::path::PathBuf
-fn Install::mcp_entry(&self) -> serde_json::Value
-fn Install::mcp_json_drift(&self, &std::path::Path) -> Option<wf::install::McpJsonDrift>
-fn Install::new(&str, &str, &str) -> anyhow::Result<Install>
-fn Install::other_code_than(&self, &std::path::Path, &str, &std::path::Path) -> Option<String>
-fn Install::shim(&self) -> String
-fn Install::write_mcp_json(&self, &std::path::Path) -> anyhow::Result<wf::install::McpInstalled>
-fn Issue::has_label(&self, &str) -> bool
-fn Issue::is_open(&self) -> bool
-fn IssueQueue::admits(&self, &Issue) -> bool
-fn IssueQueue::listed_to_show(&self, &Issues, jiff::SignedDuration) -> Result<lane::issues::Listing, lane::error::Error>
-fn IssueQueue::listing(&self, &Issues, &store::Store, jiff::Timestamp) -> Result<lane::issue_queue::IssueListing, TakeFailed>
-fn IssueQueue::search(&self) -> String
-fn IssueQueue::verify(&self, &Issues, u64) -> Result<Issue, TakeFailed>
-fn IssueRef::key(&self) -> String
-fn Issues::close(&self, u64, &str) -> Result<(), lane::error::Error>
-fn Issues::close_step(&self, u64, &str) -> Run
-fn Issues::comment(&self, u64, &str) -> Result<(), lane::error::Error>
-fn Issues::comment_step(&self, u64, &str) -> Run
-fn Issues::list(&self, &str) -> Result<Vec<Issue>, lane::error::Error>
-fn Issues::listed_within(&self, &str, jiff::SignedDuration) -> Result<lane::issues::Listing, lane::error::Error>
-fn Issues::new(&Gh, &std::path::Path, &str) -> Issues
-fn Issues::outside(&self, &Issue, &str) -> Outside
-fn Issues::repo(&self) -> &str
-fn Issues::take_first(&self, &mut Take<'_>, impl IntoIterator<Item = Outside>) -> Result<Took, TakeFailed>
-fn Issues::view(&self, u64) -> Result<Issue, lane::error::Error>
-fn Issues::view_step(&self, u64) -> Run
-fn Keeps::keeps(&self, &str) -> bool
-fn Keeps::new(impl IntoIterator<Item = impl Into<String>>) -> Result<Keeps, lane::error::Error>
-fn Keeps::patterns(&self) -> &[String]
-fn Key::hex(&self) -> &str
-fn Key::inputs(&self) -> &[Input]
-fn Key::name(&self) -> &str
-fn Key::trust(&self) -> Trust
-fn KeyBuilder::build(self) -> Result<Key, CacheError>
-fn KeyBuilder::depends_on(self, &Key) -> KeyBuilder<'c>
-fn KeyBuilder::depends_on_copy(self, impl AsRef<std::path::Path>) -> KeyBuilder<'c>
-fn KeyBuilder::file(self, impl AsRef<std::path::Path>) -> KeyBuilder<'c>
-fn KeyBuilder::sees(self, impl AsRef<std::path::Path>) -> KeyBuilder<'c>
-fn KeyBuilder::value(self, &str, impl AsRef<[u8]>) -> KeyBuilder<'c>
-fn Keyed::patterns(&self) -> &[String]
-fn Keyed::reads(impl IntoIterator<Item = impl Into<String>>) -> Result<Keyed, lane::error::Error>
-fn Keyed::seen(&self) -> &[String]
-fn Keyed::sees(self, impl IntoIterator<Item = impl Into<String>>) -> Result<Keyed, lane::error::Error>
-fn Keyed::selects(&self, &str) -> bool
-fn Keyed::used(&self) -> &[Build]
-fn Keyed::used_names(&self) -> Vec<String>
-fn Keyed::uses(self, impl IntoIterator<Item = Build>) -> Result<Keyed, lane::error::Error>
-fn LabelFilter::is_everything(&self) -> bool
-fn LabelFilter::narrowed_by(&self, &LabelFilter) -> Option<LabelFilter>
-fn LabelFilter::not<S: Into<String>>(impl IntoIterator<Item = S>) -> LabelFilter
-fn LabelFilter::only<S: Into<String>>(impl IntoIterator<Item = S>) -> LabelFilter
-fn LabelFilter::takes(&self, &[String]) -> bool
-fn Landed::commit(&self) -> &str
-fn Landed::merged_files(&self) -> Option<MergedFiles>
-fn LanderOf::chosen(Option<&Scopes>, Option<&str>) -> Result<LanderOf, lane::error::Error>
-fn LanderOf::goes_alone(&self) -> bool
-fn LanderOf::holder(&self) -> String
-fn LanderOf::is_quiet(&self, &mut store::Store, jiff::Timestamp) -> Result<bool, lane::error::Error>
-fn LanderOf::scope(&self) -> Option<&str>
-fn LanderOf::takes(&self, Option<&Scopes>) -> tracker::lander_takes::LanderTakes
-fn LanderOf::taking(Option<&Scopes>, Option<&str>) -> LanderOf
-fn LaneKind::issue_queue(&self) -> Option<IssueQueue>
-fn LaneKind::issue_to_claim(&self, &Unit, &std::path::Path, &Gh) -> Result<Option<String>, String>
-fn LaneKind::issues(&str, IssueQueue) -> LaneKind
-fn LaneKind::name(&self) -> &str
-fn LaneKind::new(&str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> LaneKind
-fn LaneKind::queue() -> LaneKind
-fn LaneKind::queued(&str, &[&str]) -> LaneKind
-fn LaneKind::take(&self, &mut Take<'_>) -> Result<Took, TakeFailed>
-fn LaneKind::work_is_listed(&self) -> bool
-fn ListedIssues::failed_at(&self, &str, &RunCheck) -> Result<Option<FailedAt>, lane::error::Error>
-fn MayChange::allows(&self, &str) -> bool
-fn MayChange::new(impl IntoIterator<Item = impl Into<String>>) -> Result<MayChange, lane::error::Error>
-fn MayChange::outside<'p>(&self, &'p [String]) -> Vec<&'p str>
-fn MayChange::patterns(&self) -> &[String]
-fn MergedFiles::name(self) -> &'static str
-fn Merges::probe(self) -> &'static str
-fn NewsKind::name(self) -> &'static str
-fn NewsKind::tier(self) -> Tier
-fn On::waits_on_the_owner(&self) -> bool
-fn Outside::new(&str, &str, &str) -> Outside
-fn PermissionMode::flag(self) -> &'static str
-fn PermissionMode::name(self) -> &'static str
-fn Plan::file(self, &std::path::Path) -> std::path::PathBuf
-fn Plan::how_to_sign_in(self) -> String
-fn Plan::name(self) -> &'static str
-fn Plan::named_in(&str) -> Option<(Plan, &str)>
-fn Plan::pause(self, &lane::Settings, jiff::Timestamp) -> Option<Pause>
-fn Ran::output_tail(&self) -> Result<String, lane::error::Error>
-fn Ran::succeeded(&self) -> bool
-fn RedAtBase::describe(&self) -> String
-fn Refusal::describe(&self) -> String
-fn Refusal::is_verdict_on_the_work(&self) -> bool
-fn Refusal::name(&self) -> &'static str
-fn Resolver::name(&self) -> &str
-fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, lane::error::Error>
-fn Resolver::resolve(&self, &std::path::Path, &[String]) -> Result<(), String>
-fn Resolver::settles(&self, &str) -> bool
-fn Reviewed::name(&self) -> &'static str
-fn RunCopy::holds(&self, &std::path::Path, &str) -> Holds
-fn RunCopy::of_open_run(&mut store::Store, &std::path::Path) -> RunCopy
-fn RunCopy::revision(&self) -> Result<&str, &str>
-fn Said::name(&self) -> &'static str
-fn Said::session(&self) -> Option<&SessionRef>
-fn Scope::check(self, RunCheck) -> Scope
-fn Scope::checks(&self) -> &[RunCheck]
-fn Scope::is_shared(&self) -> bool
-fn Scope::may_change(&self) -> &MayChange
-fn Scope::name(&self) -> &str
-fn Scope::new(&str, impl IntoIterator<Item = impl Into<String>>) -> Result<Scope, lane::error::Error>
-fn Scope::shared(impl IntoIterator<Item = impl Into<String>>) -> Result<Scope, lane::error::Error>
-fn Scopes::all(&self) -> &[Scope]
-fn Scopes::checks_run_again(&self, &str, &[String]) -> bool
-fn Scopes::landing_checks(&self, &str) -> Result<Vec<Check>, lane::error::Error>
-fn Scopes::named(&self, &str) -> Option<&Scope>
-fn Scopes::names(&self) -> Vec<&str>
-fn Scopes::new(Vec<Scope>, ScopeOf) -> Result<Scopes, lane::error::Error>
-fn Scopes::of_unit(&self, &Unit) -> Result<&Scope, lane::error::Error>
-fn Scopes::unit_scope_names(&self) -> Vec<String>
-fn SessionRef::id(&self) -> &str
-fn SessionStart::id(&self) -> &str
-fn Standing::for_the_owner(&self) -> String
-fn Stands::ended(&self) -> bool
-fn Stands::stalled(&self) -> bool
-fn Started::has_ended(&self, &Woke) -> bool
-fn Started::on(&self) -> On
-fn Started::ran(&self, &Woke) -> Option<Ran>
-fn Submitter::kind(self) -> &'static str
-fn Submitter::of_kind(&str) -> Option<Submitter>
-fn Submitter::offered(self) -> String
-fn Submitter::outcomes(self) -> &'static [lane::submit::Submitted]
-fn Take::by_key(&self) -> bool
-fn Take::checkout(&self) -> &std::path::Path
-fn Take::claim_first(&mut self, impl IntoIterator<Item = Outside>) -> Result<Took, TakeFailed>
-fn Take::gh(&self) -> &Gh
-fn Take::holder(&self) -> &str
-fn Take::now(&self) -> jiff::Timestamp
-fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>
-fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>
-fn ToolError::says_nothing_about_the_work(&self) -> bool
-fn ToolError::unanswered(&self) -> Option<String>
-fn ToolFn::needs_a_unit(self) -> bool
-fn Tracker::acting(self, &tracker::acting::Acting) -> Tracker<'store>
-fn Tracker::add(&mut self, &str, &str, &str, jiff::Timestamp) -> Result<UnitId, tracker::error::Error>
-fn Tracker::add_question(&mut self, &tracker::types::NewQuestion<'_>, jiff::Timestamp) -> Result<tracker::types::Question, tracker::error::Error>
-fn Tracker::add_unit(&mut self, &NewUnit<'_>, jiff::Timestamp) -> Result<UnitId, tracker::error::Error>
-fn Tracker::all_needs(&self, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>
-fn Tracker::answer(&mut self, &QuestionRef, Option<&str>, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>
-fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, tracker::error::Error>
-fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>
-fn Tracker::broken_bases_waiting(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<String>, tracker::error::Error>
-fn Tracker::candidates(&self, UnitId) -> Result<Vec<tracker::types::Candidate>, tracker::error::Error>
-fn Tracker::children(&self, UnitId) -> Result<Vec<Child>, tracker::error::Error>
-fn Tracker::claim(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>
-fn Tracker::claim_outside(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &[Outside]) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>
-fn Tracker::claim_outside_fenced(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &Outside, &tracker::fences::NewFence) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>
-fn Tracker::claimable(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>
-fn Tracker::drop_unit(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::ensure(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>
-fn Tracker::ensure_outside(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>
-fn Tracker::escalate(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::escalate_landing(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::escalate_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::expire(&mut self, jiff::Timestamp, &dyn Fn(&str) -> bool) -> Result<Vec<Unit>, tracker::error::Error>
-fn Tracker::fence_opened(&mut self, UnitId, u32, &tracker::fences::FencePullRequest) -> Result<(), tracker::error::Error>
-fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), tracker::error::Error>
-fn Tracker::finish(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::flaky_tests(&self) -> Result<Vec<FlakyTest>, tracker::error::Error>
-fn Tracker::hand_off(&mut self, UnitId, u32, &tracker::types::HandOff, jiff::Timestamp) -> Result<(Unit, CandidateId), tracker::error::Error>
-fn Tracker::held_by(&self, &str) -> Result<Vec<tracker::types::Claim>, tracker::error::Error>
-fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &std::collections::BTreeSet<String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>
-fn Tracker::label(&mut self, UnitId, &[tracker::types::LabelChange]) -> Result<Unit, tracker::error::Error>
-fn Tracker::land(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::landing(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<tracker::types::Taken>, tracker::error::Error>
-fn Tracker::latest_checks<'c>(&self, impl IntoIterator<Item = CommitTree<'c>>) -> Result<Vec<LatestCheck>, tracker::error::Error>
-fn Tracker::left_running(&self) -> Result<Vec<tracker::left_running::LeftRunning>, tracker::error::Error>
-fn Tracker::let_go(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::list(&self, Option<UnitState>) -> Result<Vec<Unit>, tracker::error::Error>
-fn Tracker::list_labelled(&self, Option<UnitState>, &[String]) -> Result<Vec<Unit>, tracker::error::Error>
-fn Tracker::lose(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::max_attempts(&self) -> u32
-fn Tracker::moving(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>
-fn Tracker::name_by_key(&mut self, UnitId) -> Result<bool, tracker::error::Error>
-fn Tracker::need(&mut self, UnitId, &On, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>
-fn Tracker::needs(&self, UnitId, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>
-fn Tracker::new(&'store mut store::Store) -> Tracker<'store>
-fn Tracker::note(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::on_its_way(&self, jiff::Timestamp) -> Result<u32, tracker::error::Error>
-fn Tracker::parent_of(&self, UnitId) -> Result<Option<Parent>, tracker::error::Error>
-fn Tracker::park(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::park_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::passing_outputs_not_read(&self, &[Vec<String>]) -> Result<Vec<tracker::flaky_tests::PassingOutput>, tracker::error::Error>
-fn Tracker::prioritize(&mut self, UnitId, i64) -> Result<Unit, tracker::error::Error>
-fn Tracker::put_back(&mut self, UnitId, CandidateId, &serde_json::Value, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::put_back_not_counted(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::put_back_not_counted_with_cause(&mut self, UnitId, CandidateId, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::put_back_on_broken_base(&mut self, UnitId, CandidateId, &str, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::put_back_with_cause(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::question(&self, &QuestionRef) -> Result<(tracker::types::Question, Vec<Unit>), tracker::error::Error>
-fn Tracker::questions(&self) -> Result<Vec<tracker::types::Question>, tracker::error::Error>
-fn Tracker::queued_unfenced(&self, &str, jiff::Timestamp) -> Result<Vec<Unit>, tracker::error::Error>
-fn Tracker::recall(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::refuse(&mut self, UnitId, CandidateId, &serde_json::Value, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::release(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::release_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::renew(&mut self, UnitId, u32, jiff::SignedDuration, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::requeue(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::requeue_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::resume(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<tracker::waits::Resume, tracker::error::Error>
-fn Tracker::set_aside(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::show(&self, UnitId) -> Result<(Unit, Vec<Transition>), tracker::error::Error>
-fn Tracker::stop(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::suspend(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::take(&mut self, jiff::Timestamp, Option<&str>, &tracker::lander_takes::LanderTakes) -> Result<Option<tracker::types::Taken>, tracker::error::Error>
-fn Tracker::take_unit(&mut self, UnitId, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, tracker::take_unit::NotTaken>, tracker::error::Error>
-fn Tracker::unit_named(&self, &str) -> Result<Option<Unit>, tracker::error::Error>
-fn Tracker::unneed(&mut self, UnitId, &On, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>
-fn Tracker::unpark(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::unpark_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>
-fn Tracker::verdict_at(&self, &str, &[String], CommitTree<'_>, Option<UnitId>) -> Result<Option<CheckVerdict>, tracker::error::Error>
-fn Tracker::verdict_on_tree(&self, &str, &[String], &str) -> Result<Option<tracker::checks::VerdictRun>, tracker::error::Error>
-fn Tracker::verdict_step_at(&self, &str, &[String], CommitTree<'_>, Option<UnitId>) -> Result<Option<i64>, tracker::error::Error>
-fn Tracker::verdict_under(&self, &str) -> Result<Option<CheckVerdict>, tracker::error::Error>
-fn Tracker::wait_of(&self, UnitId, jiff::Timestamp) -> Result<Option<tracker::waits::Waiting>, tracker::error::Error>
-fn Tracker::waits(&self, jiff::Timestamp) -> Result<Vec<tracker::waits::Waiting>, tracker::error::Error>
-fn Tracker::with_fenced_keys(self, &str) -> Tracker<'store>
-fn Tracker::with_labels(self, LabelFilter) -> Tracker<'store>
-fn Tracker::with_max_attempts(self, u32) -> Tracker<'store>
-fn Tracker::with_max_put_backs(self, u32) -> Tracker<'store>
-fn Tracker::with_max_refusals(self, u32) -> Tracker<'store>
-fn Tracker::with_only_kinds(self, Option<&[String]>) -> Tracker<'store>
-fn Tracker::with_queue_cap(self, u32) -> Tracker<'store>
-fn Tracker::with_too_long(self, Vec<String>) -> Tracker<'store>
-fn Tracker::withdraw(&mut self, &QuestionRef, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>
-fn Trusted::comment(&self, &str) -> bool
-fn Trusted::everything() -> Trusted
-fn Trusted::text(&self, &str) -> bool
-fn Unit::payload<T: serde::de::DeserializeOwned>(&self) -> Result<T, PayloadMisfit>
-fn Wait::on(impl IntoIterator<Item = On>) -> Wait
-fn Woke::ended(&self) -> impl Iterator<Item = &Standing>
-fn Woke::going(&self) -> impl Iterator<Item = &Standing>
-fn Woke::of(&self, &On) -> Option<&Stands>
+fn Ask::prompt_as_sent(&self) -> String, in impl Ask
+fn Ask::silence_limit(&self) -> jiff::SignedDuration, in impl Ask
+fn Cache::entry(&mut self, &Key) -> Result<Entry<'_>, CacheError>, in impl Cache
+fn Cache::entry_from(&mut self, cache::cache::Claim) -> Entry<'_>, in impl Cache
+fn Cache::get_or_build<E>(&mut self, &Key, &std::path::Path, impl FnOnce(&std::path::Path, &std::path::Path) -> Result<(), E>) -> Result<Got, E> where E: From<CacheError>, in impl Cache
+fn Cache::key(&self, &str) -> Result<KeyBuilder<'_>, CacheError>, in impl Cache
+fn Cache::open(&std::path::Path) -> Result<Cache, CacheError>, in impl Cache
+fn Cache::try_claim(&mut self, &Key) -> Result<Option<cache::cache::Claim>, CacheError>, in impl Cache
+fn Cache::wait(&mut self, &str) -> Result<Option<Hit<'_>>, CacheError>, in impl Cache
+fn Candidate::commit(&self) -> &str, in impl Candidate
+fn Cause::brings_back() -> Cause, in impl Cause
+fn Cause::is_machine_wide(&self) -> bool, in impl Cause
+fn Check::may_change(impl IntoIterator<Item = impl Into<String>>) -> Result<Check, lane::error::Error>, in impl Check
+fn Check::name(&self) -> &str, in impl Check
+fn CheckVerdict::name(self) -> &'static str, in impl CheckVerdict
+fn Checked::checks(&self) -> &[String], in impl Checked
+fn Checked::commit(&self) -> &str, in impl Checked
+fn Checked::red_at_base(&self) -> &[RedAtBase], in impl Checked
+fn ChecksAt::at_this_commit(&self, &str) -> Option<&LatestCheck>, in impl ChecksAt
+fn ChecksAt::check(&self, &str) -> Option<&LatestCheck>, in impl ChecksAt
+fn Child::is_open(&self) -> bool, in impl Child
+fn ClaudeCode::effort(self, Effort) -> ClaudeCode, in impl ClaudeCode
+fn ClaudeCode::new(&str) -> ClaudeCode, in impl ClaudeCode
+fn ClaudeCode::permission_mode(self, PermissionMode) -> ClaudeCode, in impl ClaudeCode
+fn ClaudeCode::settings(self, &str) -> ClaudeCode, in impl ClaudeCode
+fn ClaudeCode::transcript(&self, &str, &std::path::Path) -> Option<std::path::PathBuf>, in impl ClaudeCode
+fn Codex::effort(self, Effort) -> Self, in impl Codex
+fn Codex::new(&str) -> Self, in impl Codex
+fn Cx::add_unit(&mut self, &str, &NewUnit<'_>) -> Result<UnitId, Stop>, in impl Cx<'_>
+fn Cx::answers(&self) -> Result<Vec<Answer>, Stop>, in impl<'a> Cx<'a>
+fn Cx::attempt(&self) -> u32, in impl<'a> Cx<'a>
+fn Cx::build(&mut self, &Candidate, &Build) -> Result<Built, Stop>, in impl Cx<'_>
+fn Cx::build_key_at(&self, &Build, &str) -> Result<String, Stop>, in impl Cx<'_>
+fn Cx::cache(&self) -> Result<Cache, Stop>, in impl Cx<'_>
+fn Cx::cache_entry<'c>(&mut self, &'c mut Cache, &Key) -> Result<Entry<'c>, Stop>, in impl Cx<'_>
+fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Stop>, in impl Cx<'_>
+fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>, in impl Cx<'_>
+fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
+fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
+fn Cx::gh(&self) -> &Gh, in impl<'a> Cx<'a>
+fn Cx::hand_off(&mut self, &Workspace, Checked, &[Check]) -> Result<HandedOff, Stop>, in impl Cx<'_>
+fn Cx::land(&mut self, &Workspace, Checked, &[Check]) -> Result<Result<Landed, Refusal>, Stop>, in impl Cx<'_>
+fn Cx::land_by_pull_request(&mut self, &Workspace, Checked, &PullRequest) -> Result<Outcome, Stop>, in impl Cx<'_>
+fn Cx::measure(&mut self, &Workspace, &[RunCheck]) -> Result<Vec<Measured>, Stop>, in impl Cx<'_>
+fn Cx::measure_at(&mut self, &Workspace, &str, &[RunCheck]) -> Result<Vec<Measured>, Stop>, in impl Cx<'_>
+fn Cx::name_cause(&mut self, impl Into<String>), in impl<'a> Cx<'a>
+fn Cx::new(&'a mut lane::Setup<'_>, &tracker::types::Claim) -> Cx<'a>, in impl<'a> Cx<'a>
+fn Cx::observe<T, E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<T, E>) -> Result<T, Stop> where T: serde::Serialize + serde::de::DeserializeOwned, in impl Cx<'_>
+fn Cx::place(&mut self, &Workspace, &BuiltEntry) -> Result<Placed, Stop>, in impl Cx<'_>
+fn Cx::plan_pause(&mut self, &Workspace, &WorkerChoice) -> Result<Option<Pause>, Stop>, in impl Cx<'_>
+fn Cx::previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop>, in impl<'a> Cx<'a>
+fn Cx::previous_refusal(&self) -> Result<Option<PreviousRefusal>, Stop>, in impl Cx<'_>
+fn Cx::rebase_onto_tip(&mut self, &Workspace) -> Result<Rebase, Stop>, in impl Cx<'_>
+fn Cx::repo(&self) -> &lane::Repo, in impl<'a> Cx<'a>
+fn Cx::review(&mut self, &Workspace, &Candidate, &ReviewAsk) -> Result<Reviewed, Stop>, in impl Cx<'_>
+fn Cx::run(&mut self, &Workspace, Run) -> Result<Ran, Stop>, in impl Cx<'_>
+fn Cx::scope_gate(&self) -> Result<Vec<Check>, Stop>, in impl<'a> Cx<'a>
+fn Cx::session(&mut self, &Workspace, &Ask) -> Result<Said, Stop>, in impl<'a> Cx<'a>
+fn Cx::session_until_settled(&mut self, &Workspace, &Ask, u32) -> Result<Said, Stop>, in impl Cx<'_>
+fn Cx::since_pass(&mut self, &Workspace, &RunCheck, Option<&RunCheck>) -> Result<Option<SincePass>, Stop>, in impl Cx<'_>
+fn Cx::start(&mut self, &Workspace, Run) -> Result<Started, Stop>, in impl Cx<'_>
+fn Cx::state_dir(&self) -> &'a std::path::Path, in impl<'a> Cx<'a>
+fn Cx::unit(&self) -> UnitId, in impl<'a> Cx<'a>
+fn Cx::wait_for_all(&mut self, impl IntoIterator<Item = On>) -> Result<Vec<Standing>, Stop>, in impl Cx<'_>
+fn Cx::wait_on(&mut self, Wait) -> Result<Woke, Stop>, in impl Cx<'_>
+fn Cx::workspace(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
+fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
+fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
+fn Effort::name(self) -> &'static str, in impl Effort
+fn Ensured::id(&self) -> UnitId, in impl Ensured
+fn Factory::builds_kept_unused(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::built_from(self, &str, &str) -> Factory, in impl Factory
+fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
+fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
+fn Factory::env(self, &str, &str) -> Factory, in impl Factory
+fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
+fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::gh(self, Gh) -> Factory, in impl Factory
+fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
+fn Factory::holds_takes_while_paused(self, bool) -> Factory, in impl Factory
+fn Factory::issue_lane(self, &str, IssueQueue) -> Factory, in impl Factory
+fn Factory::job_target(self, JobTarget) -> Factory, in impl Factory
+fn Factory::lander(self, Lander) -> Factory, in impl Factory
+fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> Factory, in impl Factory
+fn Factory::lease(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::looks_at_jobs_every(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::looks_for_work_every(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::main(self) -> std::process::ExitCode, in impl Factory
+fn Factory::max_attempts(self, u32) -> Factory, in impl Factory
+fn Factory::max_refusals(self, u32) -> Factory, in impl Factory
+fn Factory::max_sessions(self, u32) -> Factory, in impl Factory
+fn Factory::memory_reserve(self, u64) -> Factory, in impl Factory
+fn Factory::named_worker(self, &str, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
+fn Factory::needs_github_sign_in(self) -> Factory, in impl Factory
+fn Factory::new(&str) -> Factory, in impl Factory
+fn Factory::news_tier(self, NewsKind, Tier) -> Factory, in impl Factory
+fn Factory::on_down(self, EveryFn) -> Factory, in impl Factory
+fn Factory::owner_check(self, RunCheck) -> Factory, in impl Factory
+fn Factory::owner_job(self, Run) -> Factory, in impl Factory
+fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::pause_below(self, u32) -> Factory, in impl Factory
+fn Factory::prepare(self, Prepare) -> Factory, in impl Factory
+fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuration, fn(&str) -> Result<Said, String>) -> Factory, in impl Factory
+fn Factory::program(self, &str, Program) -> Factory, in impl Factory
+fn Factory::pull_requests(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
+fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory
+fn Factory::remote(self, &str, &str) -> Factory, in impl Factory
+fn Factory::requires(self, &str) -> Factory, in impl Factory
+fn Factory::scope(self, Scope) -> Factory, in impl Factory
+fn Factory::scope_of(self, ScopeOf) -> Factory, in impl Factory
+fn Factory::session_tools(self, bool) -> Factory, in impl Factory
+fn Factory::stack_lander(self, RunCheck, &str) -> Factory, in impl Factory
+fn Factory::stack_lander_keeps_at_most(self, u64) -> Factory, in impl Factory
+fn Factory::stack_lander_resolvers(&self) -> &[Resolver], in impl Factory
+fn Factory::stack_lander_resolves_with(self, Vec<Resolver>) -> Factory, in impl Factory
+fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
+fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
+fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
+fn FailureNames::named_in(&self, impl std::io::BufRead) -> std::io::Result<Vec<String>>, in impl FailureNames
+fn FailureNames::new(&str) -> Result<FailureNames, lane::error::Error>, in impl FailureNames
+fn FailureNames::pattern(&self) -> &str, in impl FailureNames
+fn Gathered::bytes(&self) -> usize, in impl Gathered
+fn Gathered::name(&self) -> &str, in impl Gathered
+fn Gathered::relative_path(&self) -> std::path::PathBuf, in impl Gathered
+fn Gh::holds_sign_in(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<bool, ToolError>, in impl Gh
+fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>, in impl Gh
+fn Gh::impatient(&self) -> Gh, in impl Gh
+fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>, in impl Gh
+fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
+fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
+fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>, in impl Gh
+fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_>
+fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
+fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>, in impl Hand<'_>
+fn Hand::now(&self) -> jiff::Timestamp, in impl<S> Hand<'_, S>
+fn Hand::root(&self) -> anyhow::Result<&std::path::Path>, in impl<S> Hand<'_, S>
+fn Hand::run_copy(&mut self) -> RunCopy, in impl Hand<'_>
+fn Hand::run_holds(&self, &RunCopy, &str) -> Holds, in impl<S> Hand<'_, S>
+fn Hand::say(&self, &str) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
+fn Hand::scopes(&self) -> Option<&Scopes>, in impl<S> Hand<'_, S>
+fn Hand::show(&self, &str, &serde_json::Value) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
+fn Hand::show_rows<T: serde::Serialize>(&self, &[T], fn(&T) -> String) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
+fn Hand::state_dir(&self) -> &std::path::Path, in impl<S> Hand<'_, S>
+fn Hand::tracker(&mut self) -> Tracker<'_>, in impl Hand<'_>
+fn HandedOff::candidate(&self) -> CandidateId, in impl HandedOff
+fn HandedOff::commit(&self) -> &str, in impl HandedOff
+fn Hit::copy_to(&self, &std::path::Path) -> Result<Vec<String>, CacheError>, in impl Hit<'_>
+fn Hit::key(&self) -> &str, in impl Hit<'_>
+fn HowItRan::of(&jobs::types::Ended, bool, jiff::SignedDuration) -> HowItRan, in impl HowItRan
+fn HowItRan::succeeded(&self) -> bool, in impl HowItRan
+fn InputKind::hashed_by_wf(self) -> bool, in impl InputKind
+fn Install::cargo_run(&self) -> String, in impl Install
+fn Install::install_shim(&self, &std::path::Path, Option<&str>) -> anyhow::Result<wf::install::ShimInstalled>, in impl Install
+fn Install::launcher(&self) -> String, in impl Install
+fn Install::launcher_path(&self) -> std::path::PathBuf, in impl Install
+fn Install::mcp_entry(&self) -> serde_json::Value, in impl Install
+fn Install::mcp_json_drift(&self, &std::path::Path) -> Option<wf::install::McpJsonDrift>, in impl Install
+fn Install::new(&str, &str, &str) -> anyhow::Result<Install>, in impl Install
+fn Install::other_code_than(&self, &std::path::Path, &str, &std::path::Path) -> Option<String>, in impl Install
+fn Install::shim(&self) -> String, in impl Install
+fn Install::write_mcp_json(&self, &std::path::Path) -> anyhow::Result<wf::install::McpInstalled>, in impl Install
+fn Issue::has_label(&self, &str) -> bool, in impl Issue
+fn Issue::is_open(&self) -> bool, in impl Issue
+fn IssueQueue::admits(&self, &Issue) -> bool, in impl IssueQueue
+fn IssueQueue::listed_to_show(&self, &Issues, jiff::SignedDuration) -> Result<lane::issues::Listing, lane::error::Error>, in impl IssueQueue
+fn IssueQueue::listing(&self, &Issues, &store::Store, jiff::Timestamp) -> Result<lane::issue_queue::IssueListing, TakeFailed>, in impl IssueQueue
+fn IssueQueue::search(&self) -> String, in impl IssueQueue
+fn IssueQueue::verify(&self, &Issues, u64) -> Result<Issue, TakeFailed>, in impl IssueQueue
+fn IssueRef::key(&self) -> String, in impl IssueRef
+fn Issues::close(&self, u64, &str) -> Result<(), lane::error::Error>, in impl Issues
+fn Issues::close_step(&self, u64, &str) -> Run, in impl Issues
+fn Issues::comment(&self, u64, &str) -> Result<(), lane::error::Error>, in impl Issues
+fn Issues::comment_step(&self, u64, &str) -> Run, in impl Issues
+fn Issues::list(&self, &str) -> Result<Vec<Issue>, lane::error::Error>, in impl Issues
+fn Issues::listed_within(&self, &str, jiff::SignedDuration) -> Result<lane::issues::Listing, lane::error::Error>, in impl Issues
+fn Issues::new(&Gh, &std::path::Path, &str) -> Issues, in impl Issues
+fn Issues::outside(&self, &Issue, &str) -> Outside, in impl Issues
+fn Issues::repo(&self) -> &str, in impl Issues
+fn Issues::take_first(&self, &mut Take<'_>, impl IntoIterator<Item = Outside>) -> Result<Took, TakeFailed>, in impl Issues
+fn Issues::view(&self, u64) -> Result<Issue, lane::error::Error>, in impl Issues
+fn Issues::view_step(&self, u64) -> Run, in impl Issues
+fn Keeps::keeps(&self, &str) -> bool, in impl Keeps
+fn Keeps::new(impl IntoIterator<Item = impl Into<String>>) -> Result<Keeps, lane::error::Error>, in impl Keeps
+fn Keeps::patterns(&self) -> &[String], in impl Keeps
+fn Key::hex(&self) -> &str, in impl Key
+fn Key::inputs(&self) -> &[Input], in impl Key
+fn Key::name(&self) -> &str, in impl Key
+fn Key::trust(&self) -> Trust, in impl Key
+fn KeyBuilder::build(self) -> Result<Key, CacheError>, in impl<'c> KeyBuilder<'c>
+fn KeyBuilder::depends_on(self, &Key) -> KeyBuilder<'c>, in impl<'c> KeyBuilder<'c>
+fn KeyBuilder::depends_on_copy(self, impl AsRef<std::path::Path>) -> KeyBuilder<'c>, in impl<'c> KeyBuilder<'c>
+fn KeyBuilder::file(self, impl AsRef<std::path::Path>) -> KeyBuilder<'c>, in impl<'c> KeyBuilder<'c>
+fn KeyBuilder::sees(self, impl AsRef<std::path::Path>) -> KeyBuilder<'c>, in impl<'c> KeyBuilder<'c>
+fn KeyBuilder::value(self, &str, impl AsRef<[u8]>) -> KeyBuilder<'c>, in impl<'c> KeyBuilder<'c>
+fn Keyed::patterns(&self) -> &[String], in impl Keyed
+fn Keyed::reads(impl IntoIterator<Item = impl Into<String>>) -> Result<Keyed, lane::error::Error>, in impl Keyed
+fn Keyed::seen(&self) -> &[String], in impl Keyed
+fn Keyed::sees(self, impl IntoIterator<Item = impl Into<String>>) -> Result<Keyed, lane::error::Error>, in impl Keyed
+fn Keyed::selects(&self, &str) -> bool, in impl Keyed
+fn Keyed::used(&self) -> &[Build], in impl Keyed
+fn Keyed::used_names(&self) -> Vec<String>, in impl Keyed
+fn Keyed::uses(self, impl IntoIterator<Item = Build>) -> Result<Keyed, lane::error::Error>, in impl Keyed
+fn LabelFilter::is_everything(&self) -> bool, in impl LabelFilter
+fn LabelFilter::narrowed_by(&self, &LabelFilter) -> Option<LabelFilter>, in impl LabelFilter
+fn LabelFilter::not<S: Into<String>>(impl IntoIterator<Item = S>) -> LabelFilter, in impl LabelFilter
+fn LabelFilter::only<S: Into<String>>(impl IntoIterator<Item = S>) -> LabelFilter, in impl LabelFilter
+fn LabelFilter::takes(&self, &[String]) -> bool, in impl LabelFilter
+fn Landed::commit(&self) -> &str, in impl Landed
+fn Landed::merged_files(&self) -> Option<MergedFiles>, in impl Landed
+fn LanderOf::chosen(Option<&Scopes>, Option<&str>) -> Result<LanderOf, lane::error::Error>, in impl LanderOf
+fn LanderOf::goes_alone(&self) -> bool, in impl LanderOf
+fn LanderOf::holder(&self) -> String, in impl LanderOf
+fn LanderOf::is_quiet(&self, &mut store::Store, jiff::Timestamp) -> Result<bool, lane::error::Error>, in impl LanderOf
+fn LanderOf::scope(&self) -> Option<&str>, in impl LanderOf
+fn LanderOf::takes(&self, Option<&Scopes>) -> tracker::lander_takes::LanderTakes, in impl LanderOf
+fn LanderOf::taking(Option<&Scopes>, Option<&str>) -> LanderOf, in impl LanderOf
+fn LaneKind::issue_queue(&self) -> Option<IssueQueue>, in impl LaneKind
+fn LaneKind::issue_to_claim(&self, &Unit, &std::path::Path, &Gh) -> Result<Option<String>, String>, in impl LaneKind
+fn LaneKind::issues(&str, IssueQueue) -> LaneKind, in impl LaneKind
+fn LaneKind::name(&self) -> &str, in impl LaneKind
+fn LaneKind::new(&str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> LaneKind, in impl LaneKind
+fn LaneKind::queue() -> LaneKind, in impl LaneKind
+fn LaneKind::queued(&str, &[&str]) -> LaneKind, in impl LaneKind
+fn LaneKind::take(&self, &mut Take<'_>) -> Result<Took, TakeFailed>, in impl LaneKind
+fn LaneKind::work_is_listed(&self) -> bool, in impl LaneKind
+fn ListedIssues::failed_at(&self, &str, &RunCheck) -> Result<Option<FailedAt>, lane::error::Error>, in impl ListedIssues<'_>
+fn MayChange::allows(&self, &str) -> bool, in impl MayChange
+fn MayChange::new(impl IntoIterator<Item = impl Into<String>>) -> Result<MayChange, lane::error::Error>, in impl MayChange
+fn MayChange::outside<'p>(&self, &'p [String]) -> Vec<&'p str>, in impl MayChange
+fn MayChange::patterns(&self) -> &[String], in impl MayChange
+fn MergedFiles::name(self) -> &'static str, in impl MergedFiles
+fn Merges::probe(self) -> &'static str, in impl Merges
+fn NewsKind::name(self) -> &'static str, in impl NewsKind
+fn NewsKind::tier(self) -> Tier, in impl NewsKind
+fn On::waits_on_the_owner(&self) -> bool, in impl On
+fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
+fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
+fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
+fn Plan::file(self, &std::path::Path) -> std::path::PathBuf, in impl Plan
+fn Plan::how_to_sign_in(self) -> String, in impl Plan
+fn Plan::name(self) -> &'static str, in impl Plan
+fn Plan::named_in(&str) -> Option<(Plan, &str)>, in impl Plan
+fn Plan::pause(self, &lane::Settings, jiff::Timestamp) -> Option<Pause>, in impl Plan
+fn Ran::output_tail(&self) -> Result<String, lane::error::Error>, in impl Ran
+fn Ran::succeeded(&self) -> bool, in impl Ran
+fn RedAtBase::describe(&self) -> String, in impl RedAtBase
+fn Refusal::describe(&self) -> String, in impl Refusal
+fn Refusal::is_verdict_on_the_work(&self) -> bool, in impl Refusal
+fn Refusal::name(&self) -> &'static str, in impl Refusal
+fn Resolver::name(&self) -> &str, in impl Resolver
+fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, lane::error::Error>, in impl Resolver
+fn Resolver::resolve(&self, &std::path::Path, &[String]) -> Result<(), String>, in impl Resolver
+fn Resolver::settles(&self, &str) -> bool, in impl Resolver
+fn Reviewed::name(&self) -> &'static str, in impl Reviewed
+fn RunCopy::holds(&self, &std::path::Path, &str) -> Holds, in impl RunCopy
+fn RunCopy::of_open_run(&mut store::Store, &std::path::Path) -> RunCopy, in impl RunCopy
+fn RunCopy::revision(&self) -> Result<&str, &str>, in impl RunCopy
+fn Said::name(&self) -> &'static str, in impl Said
+fn Said::session(&self) -> Option<&SessionRef>, in impl Said
+fn Scope::check(self, RunCheck) -> Scope, in impl Scope
+fn Scope::checks(&self) -> &[RunCheck], in impl Scope
+fn Scope::is_shared(&self) -> bool, in impl Scope
+fn Scope::may_change(&self) -> &MayChange, in impl Scope
+fn Scope::name(&self) -> &str, in impl Scope
+fn Scope::new(&str, impl IntoIterator<Item = impl Into<String>>) -> Result<Scope, lane::error::Error>, in impl Scope
+fn Scope::shared(impl IntoIterator<Item = impl Into<String>>) -> Result<Scope, lane::error::Error>, in impl Scope
+fn Scopes::all(&self) -> &[Scope], in impl Scopes
+fn Scopes::checks_run_again(&self, &str, &[String]) -> bool, in impl Scopes
+fn Scopes::landing_checks(&self, &str) -> Result<Vec<Check>, lane::error::Error>, in impl Scopes
+fn Scopes::named(&self, &str) -> Option<&Scope>, in impl Scopes
+fn Scopes::names(&self) -> Vec<&str>, in impl Scopes
+fn Scopes::new(Vec<Scope>, ScopeOf) -> Result<Scopes, lane::error::Error>, in impl Scopes
+fn Scopes::of_unit(&self, &Unit) -> Result<&Scope, lane::error::Error>, in impl Scopes
+fn Scopes::unit_scope_names(&self) -> Vec<String>, in impl Scopes
+fn SessionRef::id(&self) -> &str, in impl SessionRef
+fn SessionStart::id(&self) -> &str, in impl SessionStart
+fn Standing::for_the_owner(&self) -> String, in impl Standing
+fn Stands::ended(&self) -> bool, in impl Stands
+fn Stands::stalled(&self) -> bool, in impl Stands
+fn Started::has_ended(&self, &Woke) -> bool, in impl Started
+fn Started::on(&self) -> On, in impl Started
+fn Started::ran(&self, &Woke) -> Option<Ran>, in impl Started
+fn Submitter::kind(self) -> &'static str, in impl Submitter
+fn Submitter::of_kind(&str) -> Option<Submitter>, in impl Submitter
+fn Submitter::offered(self) -> String, in impl Submitter
+fn Submitter::outcomes(self) -> &'static [lane::submit::Submitted], in impl Submitter
+fn Take::by_key(&self) -> bool, in impl<'a> Take<'a>
+fn Take::checkout(&self) -> &std::path::Path, in impl<'a> Take<'a>
+fn Take::claim_first(&mut self, impl IntoIterator<Item = Outside>) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
+fn Take::gh(&self) -> &Gh, in impl<'a> Take<'a>
+fn Take::holder(&self) -> &str, in impl<'a> Take<'a>
+fn Take::now(&self) -> jiff::Timestamp, in impl<'a> Take<'a>
+fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
+fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
+fn ToolError::says_nothing_about_the_work(&self) -> bool, in impl ToolError
+fn ToolError::unanswered(&self) -> Option<String>, in impl ToolError
+fn ToolFn::needs_a_unit(self) -> bool, in impl ToolFn
+fn Tracker::acting(self, &tracker::acting::Acting) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::add(&mut self, &str, &str, &str, jiff::Timestamp) -> Result<UnitId, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::add_question(&mut self, &tracker::types::NewQuestion<'_>, jiff::Timestamp) -> Result<tracker::types::Question, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::add_unit(&mut self, &NewUnit<'_>, jiff::Timestamp) -> Result<UnitId, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::all_needs(&self, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::answer(&mut self, &QuestionRef, Option<&str>, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::broken_bases_waiting(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<String>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::candidates(&self, UnitId) -> Result<Vec<tracker::types::Candidate>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::children(&self, UnitId) -> Result<Vec<Child>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::claim(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::claim_outside(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &[Outside]) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::claim_outside_fenced(&mut self, &str, jiff::SignedDuration, jiff::Timestamp, &Outside, &tracker::fences::NewFence) -> Result<Result<tracker::types::Claim, TakeWait>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::claimable(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::drop_unit(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::ensure(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::ensure_outside(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::escalate(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::escalate_landing(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::escalate_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::expire(&mut self, jiff::Timestamp, &dyn Fn(&str) -> bool) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::fence_opened(&mut self, UnitId, u32, &tracker::fences::FencePullRequest) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::finish(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::flaky_tests(&self) -> Result<Vec<FlakyTest>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::hand_off(&mut self, UnitId, u32, &tracker::types::HandOff, jiff::Timestamp) -> Result<(Unit, CandidateId), tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::held_by(&self, &str) -> Result<Vec<tracker::types::Claim>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &std::collections::BTreeSet<String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::label(&mut self, UnitId, &[tracker::types::LabelChange]) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::land(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::landing(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<tracker::types::Taken>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::latest_checks<'c>(&self, impl IntoIterator<Item = CommitTree<'c>>) -> Result<Vec<LatestCheck>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::left_running(&self) -> Result<Vec<tracker::left_running::LeftRunning>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::let_go(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::list(&self, Option<UnitState>) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::list_labelled(&self, Option<UnitState>, &[String]) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::lose(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::max_attempts(&self) -> u32, in impl<'store> Tracker<'store>
+fn Tracker::moving(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::name_by_key(&mut self, UnitId) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::need(&mut self, UnitId, &On, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::needs(&self, UnitId, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::new(&'store mut store::Store) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::note(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::on_its_way(&self, jiff::Timestamp) -> Result<u32, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::parent_of(&self, UnitId) -> Result<Option<Parent>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::park(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::park_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::passing_outputs_not_read(&self, &[Vec<String>]) -> Result<Vec<tracker::flaky_tests::PassingOutput>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::prioritize(&mut self, UnitId, i64) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::put_back(&mut self, UnitId, CandidateId, &serde_json::Value, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::put_back_not_counted(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::put_back_not_counted_with_cause(&mut self, UnitId, CandidateId, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::put_back_on_broken_base(&mut self, UnitId, CandidateId, &str, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::put_back_with_cause(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::question(&self, &QuestionRef) -> Result<(tracker::types::Question, Vec<Unit>), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::questions(&self) -> Result<Vec<tracker::types::Question>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::queued_unfenced(&self, &str, jiff::Timestamp) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::recall(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::refuse(&mut self, UnitId, CandidateId, &serde_json::Value, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::release(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::release_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::renew(&mut self, UnitId, u32, jiff::SignedDuration, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::requeue(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::requeue_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::resume(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<tracker::waits::Resume, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::set_aside(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::show(&self, UnitId) -> Result<(Unit, Vec<Transition>), tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::stop(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::suspend(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::take(&mut self, jiff::Timestamp, Option<&str>, &tracker::lander_takes::LanderTakes) -> Result<Option<tracker::types::Taken>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::take_unit(&mut self, UnitId, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, tracker::take_unit::NotTaken>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::unit_named(&self, &str) -> Result<Option<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::unneed(&mut self, UnitId, &On, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::unpark(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::unpark_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::verdict_at(&self, &str, &[String], CommitTree<'_>, Option<UnitId>) -> Result<Option<CheckVerdict>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::verdict_on_tree(&self, &str, &[String], &str) -> Result<Option<tracker::checks::VerdictRun>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::verdict_step_at(&self, &str, &[String], CommitTree<'_>, Option<UnitId>) -> Result<Option<i64>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::verdict_under(&self, &str) -> Result<Option<CheckVerdict>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::wait_of(&self, UnitId, jiff::Timestamp) -> Result<Option<tracker::waits::Waiting>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::waits(&self, jiff::Timestamp) -> Result<Vec<tracker::waits::Waiting>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::with_fenced_keys(self, &str) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_labels(self, LabelFilter) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_max_attempts(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_max_put_backs(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_max_refusals(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_only_kinds(self, Option<&[String]>) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_queue_cap(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_too_long(self, Vec<String>) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::withdraw(&mut self, &QuestionRef, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
+fn Trusted::comment(&self, &str) -> bool, in impl Trusted
+fn Trusted::everything() -> Trusted, in impl Trusted
+fn Trusted::text(&self, &str) -> bool, in impl Trusted
+fn Unit::payload<T: serde::de::DeserializeOwned>(&self) -> Result<T, PayloadMisfit>, in impl Unit
+fn Wait::on(impl IntoIterator<Item = On>) -> Wait, in impl Wait
+fn Woke::ended(&self) -> impl Iterator<Item = &Standing>, in impl Woke
+fn Woke::going(&self) -> impl Iterator<Item = &Standing>, in impl Woke
+fn Woke::of(&self, &On) -> Option<&Stands>, in impl Woke
 fn Worker::accepts_legacy_step(&self, Option<&[String]>, bool) -> bool
 fn Worker::asked_effort(&self) -> Option<Effort>
 fn Worker::asked_model<'a>(&'a self, &'a WorkerChoice) -> Option<&'a str>
@@ -1793,12 +1795,12 @@ fn Worker::read(&self, &std::path::Path) -> Transcript, required
 fn Worker::sign_in(&self, &std::path::Path, &std::collections::BTreeMap<String, String>) -> Option<lane::sign_in::WorkerSignIn>
 fn Worker::speaks_mcp(&self) -> bool
 fn Worker::validate(&self, &SessionEnv) -> Result<(), String>
-fn WorkerChoice::model(&str) -> WorkerChoice
-fn WorkerChoice::named(&str) -> Self
-fn WorkerChoice::read_only(self) -> WorkerChoice
-fn Writer::commit(self, &std::path::Path) -> Result<(), CacheError>
-fn Writer::key(&self) -> &Key
-fn Writer::scratch_dir(&self) -> Result<std::path::PathBuf, CacheError>
+fn WorkerChoice::model(&str) -> WorkerChoice, in impl WorkerChoice
+fn WorkerChoice::named(&str) -> Self, in impl WorkerChoice
+fn WorkerChoice::read_only(self) -> WorkerChoice, in impl WorkerChoice
+fn Writer::commit(self, &std::path::Path) -> Result<(), CacheError>, in impl Writer<'_>
+fn Writer::key(&self) -> &Key, in impl Writer<'_>
+fn Writer::scratch_dir(&self) -> Result<std::path::PathBuf, CacheError>, in impl Writer<'_>
 fn add_unit(&std::path::Path, &str, &str, &str) -> anyhow::Result<i64>
 fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
@@ -1806,58 +1808,58 @@ fn executable::read_executable_at_start()
 fn fence_around(&str) -> String
 fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
 fn issue_key(&str, u64) -> String
-fn jobs::disk::DiskSpace::needs_owner(&self) -> bool
-fn jobs::disk::DiskSpace::refuses(&self) -> bool
-fn jobs::types::Ended::how(&self) -> &'static str
-fn jobs::types::Ending::succeeded(&self) -> bool
-fn jobs::types::NoRoom::lacks(&self) -> jobs::wait::Lacks
-fn jobs::types::Room::admits(&self, &jobs::types::Expected) -> bool
-fn jobs::types::Room::full_slots(&self, &[String]) -> Vec<jobs::types::Slot>
-fn jobs::types::Room::held_for_others(&self) -> u64
-fn jobs::types::Room::holding_only_the_largest_returns(self) -> jobs::types::Room
-fn jobs::types::Room::left(&self) -> Option<u64>
-fn jobs::types::Room::left_with(&self, u64) -> Option<u64>
-fn jobs::types::Room::margin(&self) -> u64
-fn jobs::types::Room::margin_asked_by(&self) -> Option<&jobs::types::Promise>
-fn jobs::types::Room::refuses(&self, Option<&jobs::types::Expected>, &[String]) -> bool
-fn jobs::types::Room::slot(&self, &str) -> jobs::types::Slot
-fn jobs::types::Slot::has_room(&self) -> bool
-fn lane::Repo::own_changes_start(&self, &str, &str) -> Result<String, ToolError>
+fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSpace
+fn jobs::disk::DiskSpace::refuses(&self) -> bool, in impl jobs::disk::DiskSpace
+fn jobs::types::Ended::how(&self) -> &'static str, in impl jobs::types::Ended
+fn jobs::types::Ending::succeeded(&self) -> bool, in impl jobs::types::Ending
+fn jobs::types::NoRoom::lacks(&self) -> jobs::wait::Lacks, in impl jobs::types::NoRoom
+fn jobs::types::Room::admits(&self, &jobs::types::Expected) -> bool, in impl jobs::types::Room
+fn jobs::types::Room::full_slots(&self, &[String]) -> Vec<jobs::types::Slot>, in impl jobs::types::Room
+fn jobs::types::Room::held_for_others(&self) -> u64, in impl jobs::types::Room
+fn jobs::types::Room::holding_only_the_largest_returns(self) -> jobs::types::Room, in impl jobs::types::Room
+fn jobs::types::Room::left(&self) -> Option<u64>, in impl jobs::types::Room
+fn jobs::types::Room::left_with(&self, u64) -> Option<u64>, in impl jobs::types::Room
+fn jobs::types::Room::margin(&self) -> u64, in impl jobs::types::Room
+fn jobs::types::Room::margin_asked_by(&self) -> Option<&jobs::types::Promise>, in impl jobs::types::Room
+fn jobs::types::Room::refuses(&self, Option<&jobs::types::Expected>, &[String]) -> bool, in impl jobs::types::Room
+fn jobs::types::Room::slot(&self, &str) -> jobs::types::Slot, in impl jobs::types::Room
+fn jobs::types::Slot::has_room(&self) -> bool, in impl jobs::types::Slot
+fn lane::Repo::own_changes_start(&self, &str, &str) -> Result<String, ToolError>, in impl lane::Repo
 fn lane::clock::Clock::awake(&self) -> jiff::SignedDuration
 fn lane::clock::Clock::now(&self) -> jiff::Timestamp
 fn lane::clock::Clock::sleep(&self, jiff::SignedDuration)
-fn lane::error::Error::is_githubs_rate_limit(&self) -> bool
-fn lane::error::Error::is_the_stores_own_trouble(&self) -> bool
-fn lane::error::Error::says_nothing_about_the_work(&self) -> bool
-fn lane::error::Error::unanswered(&self) -> Option<String>
-fn lane::github::Backoff::file(&self) -> Option<&std::path::Path>
-fn lane::issues::Listing::complete(&self) -> bool
-fn lane::lander::Desk::land<T>(&mut self, &lane::lander::Entry, impl FnOnce(&mut Cx<'_>) -> Result<T, Stop>) -> Result<T, Stop>
-fn lane::lander::Entry::as_candidate(&self) -> Candidate
-fn lane::owner_calls::UnitsSpans::copied_until(&self, jiff::Timestamp)
-fn lane::owner_calls::UnitsSpans::never_copied(&self)
-fn lane::owner_calls::UnitsSpans::prompted(&self, jiff::Timestamp)
-fn lane::owner_calls::UnitsSpans::so_far(&self) -> Vec<lane::owner_calls::UnitsSpan>
-fn lane::submit::Submitted::stored(self) -> &'static str
-fn lane::taken_by::Handover::hear_ending(&self, UnitId, u32) -> Option<String>
-fn lane::taken_by::Handover::now(&self) -> lane::taken_by::Handing
-fn lane::taken_by::Handover::set(&self, lane::taken_by::Handing)
-fn lane::taken_by::Handover::unheard_ending(&self, std::time::Duration) -> Option<String>
-fn lane::taken_by::Handover::wait_while(&self, impl Fn(&lane::taken_by::Handing) -> bool, std::time::Duration) -> lane::taken_by::Handing
-fn lane::taken_by::SessionIds::holder(&self) -> Option<String>
-fn lane::usage::RateLimits::is_empty(&self) -> bool
-fn lane::usage::RateLimits::refused(&self) -> Option<lane::usage::WindowName>
-fn lane::usage::RateLimits::set(&mut self, lane::usage::WindowName, lane::usage::Window)
-fn lane::usage::RateLimits::update(&mut self, lane::usage::RateLimits)
-fn lane::usage::WindowName::name(self) -> &'static str
+fn lane::error::Error::is_githubs_rate_limit(&self) -> bool, in impl lane::error::Error
+fn lane::error::Error::is_the_stores_own_trouble(&self) -> bool, in impl lane::error::Error
+fn lane::error::Error::says_nothing_about_the_work(&self) -> bool, in impl lane::error::Error
+fn lane::error::Error::unanswered(&self) -> Option<String>, in impl lane::error::Error
+fn lane::github::Backoff::file(&self) -> Option<&std::path::Path>, in impl lane::github::Backoff
+fn lane::issues::Listing::complete(&self) -> bool, in impl lane::issues::Listing
+fn lane::lander::Desk::land<T>(&mut self, &lane::lander::Entry, impl FnOnce(&mut Cx<'_>) -> Result<T, Stop>) -> Result<T, Stop>, in impl lane::lander::Desk<'_, '_>
+fn lane::lander::Entry::as_candidate(&self) -> Candidate, in impl lane::lander::Entry
+fn lane::owner_calls::UnitsSpans::copied_until(&self, jiff::Timestamp), in impl lane::owner_calls::UnitsSpans
+fn lane::owner_calls::UnitsSpans::never_copied(&self), in impl lane::owner_calls::UnitsSpans
+fn lane::owner_calls::UnitsSpans::prompted(&self, jiff::Timestamp), in impl lane::owner_calls::UnitsSpans
+fn lane::owner_calls::UnitsSpans::so_far(&self) -> Vec<lane::owner_calls::UnitsSpan>, in impl lane::owner_calls::UnitsSpans
+fn lane::submit::Submitted::stored(self) -> &'static str, in impl lane::submit::Submitted
+fn lane::taken_by::Handover::hear_ending(&self, UnitId, u32) -> Option<String>, in impl lane::taken_by::Handover
+fn lane::taken_by::Handover::now(&self) -> lane::taken_by::Handing, in impl lane::taken_by::Handover
+fn lane::taken_by::Handover::set(&self, lane::taken_by::Handing), in impl lane::taken_by::Handover
+fn lane::taken_by::Handover::unheard_ending(&self, std::time::Duration) -> Option<String>, in impl lane::taken_by::Handover
+fn lane::taken_by::Handover::wait_while(&self, impl Fn(&lane::taken_by::Handing) -> bool, std::time::Duration) -> lane::taken_by::Handing, in impl lane::taken_by::Handover
+fn lane::taken_by::SessionIds::holder(&self) -> Option<String>, in impl lane::taken_by::SessionIds
+fn lane::usage::RateLimits::is_empty(&self) -> bool, in impl lane::usage::RateLimits
+fn lane::usage::RateLimits::refused(&self) -> Option<lane::usage::WindowName>, in impl lane::usage::RateLimits
+fn lane::usage::RateLimits::set(&mut self, lane::usage::WindowName, lane::usage::Window), in impl lane::usage::RateLimits
+fn lane::usage::RateLimits::update(&mut self, lane::usage::RateLimits), in impl lane::usage::RateLimits
+fn lane::usage::WindowName::name(self) -> &'static str, in impl lane::usage::WindowName
 fn log_path(&std::path::Path) -> std::path::PathBuf
-fn logdb::read::Reader::events(&self, &logdb::read::Filter) -> Result<Vec<logdb::read::EventRow>, logdb::error::Error>
-fn logdb::read::Reader::query(&self, &str) -> Result<logdb::read::Table, logdb::error::Error>
+fn logdb::read::Reader::events(&self, &logdb::read::Filter) -> Result<Vec<logdb::read::EventRow>, logdb::error::Error>, in impl logdb::read::Reader
+fn logdb::read::Reader::query(&self, &str) -> Result<logdb::read::Table, logdb::error::Error>, in impl logdb::read::Reader
 fn machines::Machine::is_final(self) -> bool
 fn machines::Machine::on(self, Self::Event) -> Option<Self>
-fn os::JobSpec::command_in_dir(&self) -> Vec<std::ffi::OsString>
-fn os::JobSpec::promise_env(&self) -> Vec<(String, String)>
-fn os::JobSpec::promises(&self) -> bool
+fn os::JobSpec::command_in_dir(&self) -> Vec<std::ffi::OsString>, in impl os::JobSpec
+fn os::JobSpec::promise_env(&self) -> Vec<(String, String)>, in impl os::JobSpec
+fn os::JobSpec::promises(&self) -> bool, in impl os::JobSpec
 fn os::Os::admission(&self) -> Result<os::promised::Admission, os::Unreachable>
 fn os::Os::cores(&self) -> os::cores::Cores
 fn os::Os::disk(&self, &std::path::Path) -> Result<os::disk::Disk, String>
@@ -1875,29 +1877,29 @@ fn os::Os::service_env(&self, &os::name::JobName) -> Result<Option<std::collecti
 fn os::Os::start(&self, &os::JobSpec) -> Result<(), os::StartError>
 fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unreachable>
 fn os::Os::stop(&self, &os::name::JobName) -> Result<(), os::Unreachable>
-fn os::build::Build::hex(&self) -> &str
-fn os::build::ThisBuild::build(&self) -> Result<os::build::Build, os::build::BuildUnread>
-fn os::memory::Memory::known(&self) -> Option<u64>
-fn os::name::JobName::as_str(&self) -> &str
-fn os::name::JobName::systemd_unit(&self) -> String
-fn os::promised::Curve::most_from(&self, u32) -> u64
-fn os::promised::Curve::peak(&self) -> u64
+fn os::build::Build::hex(&self) -> &str, in impl os::build::Build
+fn os::build::ThisBuild::build(&self) -> Result<os::build::Build, os::build::BuildUnread>, in impl os::build::ThisBuild
+fn os::memory::Memory::known(&self) -> Option<u64>, in impl os::memory::Memory
+fn os::name::JobName::as_str(&self) -> &str, in impl os::name::JobName
+fn os::name::JobName::systemd_unit(&self) -> String, in impl os::name::JobName
+fn os::promised::Curve::most_from(&self, u32) -> u64, in impl os::promised::Curve
+fn os::promised::Curve::peak(&self) -> u64, in impl os::promised::Curve
 fn parse_issue(&str, &str) -> Result<Issue, lane::error::Error>
 fn parse_report_window(&str) -> Result<jiff::SignedDuration, String>
 fn plain_main() -> std::process::ExitCode
-fn report::LoggedCall::directory<'a>(&'a self, &'a std::collections::HashMap<report::SessionKey, std::path::PathBuf>) -> Option<&'a std::path::Path>
-fn report::LoggedCall::edits(&self, &std::collections::HashMap<report::SessionKey, std::path::PathBuf>) -> bool
-fn report::LoggedCall::input_reached_limit(&self) -> bool
-fn report::LoggedCall::submits(&self, Option<&report::shell::SubmitCommand>) -> bool
-fn report::SessionKey::attempt(self) -> Option<i64>
-fn report::SessionKey::job(self) -> Option<i64>
-fn report::SessionKey::unit(self) -> Option<i64>
-fn report::SessionKey::without_job(self) -> report::SessionKey
-fn report::Step::ended_event(self) -> &'static str
-fn report::Step::tool_event(self) -> &'static str
+fn report::LoggedCall::directory<'a>(&'a self, &'a std::collections::HashMap<report::SessionKey, std::path::PathBuf>) -> Option<&'a std::path::Path>, in impl report::LoggedCall
+fn report::LoggedCall::edits(&self, &std::collections::HashMap<report::SessionKey, std::path::PathBuf>) -> bool, in impl report::LoggedCall
+fn report::LoggedCall::input_reached_limit(&self) -> bool, in impl report::LoggedCall
+fn report::LoggedCall::submits(&self, Option<&report::shell::SubmitCommand>) -> bool, in impl report::LoggedCall
+fn report::SessionKey::attempt(self) -> Option<i64>, in impl report::SessionKey
+fn report::SessionKey::job(self) -> Option<i64>, in impl report::SessionKey
+fn report::SessionKey::unit(self) -> Option<i64>, in impl report::SessionKey
+fn report::SessionKey::without_job(self) -> report::SessionKey, in impl report::SessionKey
+fn report::Step::ended_event(self) -> &'static str, in impl report::Step
+fn report::Step::tool_event(self) -> &'static str, in impl report::Step
 fn report::add_owner_sessions(&mut report::Sources, &logdb::read::Reader, Option<i64>) -> Result<(), logdb::error::Error>
-fn report::checkout::CheckoutFolders::human(&self) -> String
-fn report::checkout::CheckoutFolders::refuse_none_read(&self, &std::path::Path, &std::path::Path) -> anyhow::Result<()>
+fn report::checkout::CheckoutFolders::human(&self) -> String, in impl report::checkout::CheckoutFolders
+fn report::checkout::CheckoutFolders::refuse_none_read(&self, &std::path::Path, &std::path::Path) -> anyhow::Result<()>, in impl report::checkout::CheckoutFolders
 fn report::checkout::folders_of(&std::path::Path, Option<&std::path::Path>, &std::path::Path) -> anyhow::Result<report::checkout::CheckoutFolders>
 fn report::decisions::decisions(&mut store::Store, &logdb::read::Reader, &wf::cli::DecisionsAsked) -> anyhow::Result<report::decisions::Decisions>
 fn report::grep_path(&str) -> Option<String>
@@ -1908,24 +1910,24 @@ fn report::one_line(&str) -> String
 fn report::read_path(&str) -> Option<String>
 fn report::relative(&str, Option<&std::path::Path>) -> String
 fn report::session_of(&serde_json::Value) -> Option<report::SessionKey>
-fn report::shell::PublicShell::command(&mut self, &str) -> String
-fn report::shell::PublicShell::command_with_its_paths(&mut self, &str) -> report::shell::PublicCommand
-fn report::shell::PublicShell::path(&self, &str) -> String
-fn report::shell::PublicShell::path_inside(&self, &str) -> Option<String>
-fn report::shell::PublicShell::starting_anywhere(Option<&std::path::Path>) -> report::shell::PublicShell
-fn report::shell::PublicShell::starting_in(&std::path::Path) -> report::shell::PublicShell
-fn report::shell::Simple::changes_directory_to(&self) -> Option<String>
-fn report::shell::Simple::inline_script(&self) -> Option<report::shell::InlineScript>
-fn report::shell::Simple::paths_named(&self) -> Vec<String>
-fn report::shell::Simple::program_and_arguments(&self) -> Vec<&str>
-fn report::shell::Simple::program_and_arguments_after_keywords_and_assignments(&self) -> Vec<&str>
-fn report::shell::Simple::reads(&self) -> Vec<String>
-fn report::shell::Simple::shape(&self) -> String
-fn report::shell::Simple::shell_variables_set(&self) -> Vec<(String, String)>
-fn report::shell::Simple::substitutions(&self) -> Vec<report::shell::Pipeline>
-fn report::shell::Simple::writes_file(&self, Option<&std::path::Path>) -> bool
-fn report::shell::SubmitCommand::as_logged(&str) -> Option<report::shell::SubmitCommand>
-fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool
+fn report::shell::PublicShell::command(&mut self, &str) -> String, in impl report::shell::PublicShell
+fn report::shell::PublicShell::command_with_its_paths(&mut self, &str) -> report::shell::PublicCommand, in impl report::shell::PublicShell
+fn report::shell::PublicShell::path(&self, &str) -> String, in impl report::shell::PublicShell
+fn report::shell::PublicShell::path_inside(&self, &str) -> Option<String>, in impl report::shell::PublicShell
+fn report::shell::PublicShell::starting_anywhere(Option<&std::path::Path>) -> report::shell::PublicShell, in impl report::shell::PublicShell
+fn report::shell::PublicShell::starting_in(&std::path::Path) -> report::shell::PublicShell, in impl report::shell::PublicShell
+fn report::shell::Simple::changes_directory_to(&self) -> Option<String>, in impl report::shell::Simple
+fn report::shell::Simple::inline_script(&self) -> Option<report::shell::InlineScript>, in impl report::shell::Simple
+fn report::shell::Simple::paths_named(&self) -> Vec<String>, in impl report::shell::Simple
+fn report::shell::Simple::program_and_arguments(&self) -> Vec<&str>, in impl report::shell::Simple
+fn report::shell::Simple::program_and_arguments_after_keywords_and_assignments(&self) -> Vec<&str>, in impl report::shell::Simple
+fn report::shell::Simple::reads(&self) -> Vec<String>, in impl report::shell::Simple
+fn report::shell::Simple::shape(&self) -> String, in impl report::shell::Simple
+fn report::shell::Simple::shell_variables_set(&self) -> Vec<(String, String)>, in impl report::shell::Simple
+fn report::shell::Simple::substitutions(&self) -> Vec<report::shell::Pipeline>, in impl report::shell::Simple
+fn report::shell::Simple::writes_file(&self, Option<&std::path::Path>) -> bool, in impl report::shell::Simple
+fn report::shell::SubmitCommand::as_logged(&str) -> Option<report::shell::SubmitCommand>, in impl report::shell::SubmitCommand
+fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, in impl report::shell::SubmitCommand
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
@@ -1933,40 +1935,40 @@ fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
 fn since_micros(jiff::Timestamp, Option<jiff::SignedDuration>) -> anyhow::Result<Option<i64>>
-fn store::Change::commit(self) -> Result<(), store::error::Error>
-fn store::Change::sql(&self) -> &rusqlite::Connection
-fn store::Change::transition<M: machines::Machine>(&mut self, i64, M, M::Event, &str, &str, serde_json::Value, jiff::Timestamp) -> Result<M, store::error::Error>
-fn store::Moved::log_the_end(self)
-fn store::Store::change(&mut self) -> Result<store::Change<'_>, store::error::Error>
-fn store::Store::id(&self) -> uuid::Uuid
-fn store::Store::migrated_on_open(&self) -> bool
-fn store::Store::moved(&self) -> Result<Option<store::Moved>, store::error::Error>
-fn store::Store::read_only(&self) -> Result<rusqlite::Connection, store::error::Error>
-fn store::Store::reporting_moves(self) -> store::Store
-fn store::Store::sql(&self) -> Result<&rusqlite::Connection, store::error::Error>
-fn store::Store::state_dir(&self) -> &std::path::Path
-fn store::Store::tell_build(&self, &os::build::Build) -> Result<(), store::error::Error>
-fn store::Store::transitions(&self, &str, i64) -> Result<Vec<store::Transition>, store::error::Error>
+fn store::Change::commit(self) -> Result<(), store::error::Error>, in impl store::Change<'_>
+fn store::Change::sql(&self) -> &rusqlite::Connection, in impl store::Change<'_>
+fn store::Change::transition<M: machines::Machine>(&mut self, i64, M, M::Event, &str, &str, serde_json::Value, jiff::Timestamp) -> Result<M, store::error::Error>, in impl store::Change<'_>
+fn store::Moved::log_the_end(self), in impl store::Moved
+fn store::Store::change(&mut self) -> Result<store::Change<'_>, store::error::Error>, in impl store::Store
+fn store::Store::id(&self) -> uuid::Uuid, in impl store::Store
+fn store::Store::migrated_on_open(&self) -> bool, in impl store::Store
+fn store::Store::moved(&self) -> Result<Option<store::Moved>, store::error::Error>, in impl store::Store
+fn store::Store::read_only(&self) -> Result<rusqlite::Connection, store::error::Error>, in impl store::Store
+fn store::Store::reporting_moves(self) -> store::Store, in impl store::Store
+fn store::Store::sql(&self) -> Result<&rusqlite::Connection, store::error::Error>, in impl store::Store
+fn store::Store::state_dir(&self) -> &std::path::Path, in impl store::Store
+fn store::Store::tell_build(&self, &os::build::Build) -> Result<(), store::error::Error>, in impl store::Store
+fn store::Store::transitions(&self, &str, i64) -> Result<Vec<store::Transition>, store::error::Error>, in impl store::Store
 fn table<R: AsRef<[String]>>(&[R]) -> String
-fn tracker::acting::Acting::is_owner(&self) -> bool
-fn tracker::acting::Acting::name(&self) -> &str
-fn tracker::acting::Acting::reason(&self) -> &str
-fn tracker::grants::Grantable::allows(self) -> &'static str
-fn tracker::left_running::LeftRunning::line(&self) -> String
-fn tracker::types::Candidate::put_backs_with_one_more(&self) -> u32
-fn tracker::types::Candidate::sticks_at_one_more_put_back(&self, u32) -> bool
-fn tracker::types::Needed::met(&self) -> bool
-fn tracker::types::Needed::on(&self) -> On
-fn tracker::types::Probed::met(&self) -> bool
-fn tracker::types::Question::keys(&self) -> String
-fn tracker::types::Question::option(&self, &str) -> Option<&QuestionOption>
-fn tracker::types::Question::reference(&self) -> QuestionRef
-fn tracker::types::Question::resolution_text(&self) -> Option<String>
-fn tracker::types::Resolution::resolved(&self) -> tracker::types::Resolved
-fn tracker::waits::Waiting::only_the_owner_moves(&self) -> Option<Vec<&Standing>>
-fn tracker::waits::Waiting::woke(&self) -> Woke
+fn tracker::acting::Acting::is_owner(&self) -> bool, in impl tracker::acting::Acting
+fn tracker::acting::Acting::name(&self) -> &str, in impl tracker::acting::Acting
+fn tracker::acting::Acting::reason(&self) -> &str, in impl tracker::acting::Acting
+fn tracker::grants::Grantable::allows(self) -> &'static str, in impl tracker::grants::Grantable
+fn tracker::left_running::LeftRunning::line(&self) -> String, in impl tracker::left_running::LeftRunning
+fn tracker::types::Candidate::put_backs_with_one_more(&self) -> u32, in impl tracker::types::Candidate
+fn tracker::types::Candidate::sticks_at_one_more_put_back(&self, u32) -> bool, in impl tracker::types::Candidate
+fn tracker::types::Needed::met(&self) -> bool, in impl tracker::types::Needed
+fn tracker::types::Needed::on(&self) -> On, in impl tracker::types::Needed
+fn tracker::types::Probed::met(&self) -> bool, in impl tracker::types::Probed
+fn tracker::types::Question::keys(&self) -> String, in impl tracker::types::Question
+fn tracker::types::Question::option(&self, &str) -> Option<&QuestionOption>, in impl tracker::types::Question
+fn tracker::types::Question::reference(&self) -> QuestionRef, in impl tracker::types::Question
+fn tracker::types::Question::resolution_text(&self) -> Option<String>, in impl tracker::types::Question
+fn tracker::types::Resolution::resolved(&self) -> tracker::types::Resolved, in impl tracker::types::Resolution
+fn tracker::waits::Waiting::only_the_owner_moves(&self) -> Option<Vec<&Standing>>, in impl tracker::waits::Waiting
+fn tracker::waits::Waiting::woke(&self) -> Woke, in impl tracker::waits::Waiting
 fn uuid_v7(jiff::Timestamp) -> uuid::Uuid
-fn wf::install::McpJsonDrift::line(&self) -> String
+fn wf::install::McpJsonDrift::line(&self) -> String, in impl wf::install::McpJsonDrift
 impl Clone for Answer
 impl Clone for Ask
 impl Clone for BaseMoved

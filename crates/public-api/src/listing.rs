@@ -37,7 +37,10 @@ const HEADER: &str = "\
 # const: a factory can call it in a constant.
 # required: a factory's own implementation of the trait has to have it.
 # unnamed: wf does not export it but hands it out, so a factory can use its members. It is listed by where it is declared.
+# in impl: the line that opens the block a method or constant stands in, which says for which forms of the type it exists.
 ";
+
+pub const UNSEEN: &str = "a new rule behind the same signature, the value of a constant, the bounds of a trait's implementation, whether a type is still Send or Sync, what a macro writes, and what changed in a crate from outside this workspace";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Name {
@@ -129,7 +132,7 @@ impl Listing {
     }
 
     pub fn text(&self) -> String {
-        let mut text = String::from(HEADER);
+        let mut text = format!("{HEADER}# This listing does not see {UNSEEN}.\n");
         for (name, shape) in &self.items {
             text.push_str(&format!("{} {}{}", name.kind, name.path, shape.text));
             for mark in &shape.marks {
@@ -718,7 +721,7 @@ impl<'a> Reading<'a> {
         let marked = |text: String| Shape::of(text).marked(Mark::Unnamed, reach != Reach::Exported);
         match item {
             Item::Const(item) => {
-                self.constant(listed, called, &item.generics, &item.ty)?;
+                self.constant(listed, called, &item.generics, &item.ty, "")?;
             }
             Item::Static(item) => {
                 let names = self.names(&from, &Generics::default());
@@ -729,7 +732,8 @@ impl<'a> Reading<'a> {
                 })?;
             }
             Item::Fn(item) => {
-                self.function(listed, called, &Generics::default(), &item.sig, false)?;
+                let shape = self.signature(listed, &Generics::default(), &item.sig, "");
+                self.function(listed, called, &Generics::default(), &item.sig, shape)?;
             }
             Item::Type(item) => {
                 let names = self.names(&from, &item.generics);
@@ -795,13 +799,25 @@ impl<'a> Reading<'a> {
         path: &str,
         generics: &Generics,
         ty: &Type,
+        opening: &str,
     ) -> anyhow::Result<()> {
         let shape = Shape::of(format!(
-            ": {}",
+            ": {}{opening}",
             shape::constant(&self.names(listed.from, generics), ty)
         ));
         self.listing.add("const", path, shape)?;
         self.follow(listed.from, generics, |mentions| mentions.visit_type(ty))
+    }
+
+    fn signature(
+        &self,
+        listed: Listed<'_>,
+        generics: &Generics,
+        signature: &Signature,
+        opening: &str,
+    ) -> Shape {
+        let said = shape::signature(&self.names(listed.from, generics), signature);
+        Shape::of(said + opening).marked(Mark::Const, signature.constness.is_some())
     }
 
     fn function(
@@ -810,14 +826,8 @@ impl<'a> Reading<'a> {
         path: &str,
         generics: &Generics,
         signature: &Signature,
-        required: bool,
+        shape: Shape,
     ) -> anyhow::Result<()> {
-        let shape = Shape::of(shape::signature(
-            &self.names(listed.from, generics),
-            signature,
-        ))
-        .marked(Mark::Const, signature.constness.is_some())
-        .marked(Mark::Required, required);
         self.listing.add("fn", path, shape)?;
         self.follow(listed.from, generics, |mentions| {
             mentions.visit_signature(signature);
@@ -912,8 +922,10 @@ impl<'a> Reading<'a> {
                     if listed.can_be_written() || member.sig.receiver().is_some() =>
                 {
                     let path = listed.within(&member.sig.ident);
-                    let required = required(member.default.is_some());
-                    self.function(listed, &path, generics, &member.sig, required)?;
+                    let shape = self
+                        .signature(listed, generics, &member.sig, "")
+                        .marked(Mark::Required, required(member.default.is_some()));
+                    self.function(listed, &path, generics, &member.sig, shape)?;
                 }
                 TraitItem::Const(member) if listed.can_be_written() => {
                     let shape = Shape::of(format!(": {}", shape::constant(&names, &member.ty)))
@@ -960,6 +972,8 @@ impl<'a> Reading<'a> {
                 self.awaits(implemented, listed.called, by.clone())?;
                 continue;
             }
+            let names = self.names(&by.from, &block.generics);
+            let opening = format!(", in {}", shape::opening(&names, block));
             for member in &block.items {
                 match member {
                     ImplItem::Fn(member)
@@ -968,7 +982,8 @@ impl<'a> Reading<'a> {
                             && (listed.can_be_written() || member.sig.receiver().is_some()) =>
                     {
                         let path = listed.within(&member.sig.ident);
-                        self.function(listed, &path, &block.generics, &member.sig, false)?;
+                        let shape = self.signature(listed, &block.generics, &member.sig, &opening);
+                        self.function(listed, &path, &block.generics, &member.sig, shape)?;
                     }
                     ImplItem::Const(member)
                         if is_public(&member.vis)
@@ -976,7 +991,7 @@ impl<'a> Reading<'a> {
                             && listed.can_be_written() =>
                     {
                         let path = listed.within(&member.ident);
-                        self.constant(listed, &path, &block.generics, &member.ty)?;
+                        self.constant(listed, &path, &block.generics, &member.ty, &opening)?;
                     }
                     _ => {}
                 }
@@ -1144,7 +1159,7 @@ mod tests {
                 "field front::hidden::Stock::lamps: u8",
                 "field front::hidden::Unread::line: u8",
                 "fn front::hidden::Sorts::before(&self) -> bool",
-                "fn front::hidden::Stock::count(&self) -> u8",
+                "fn front::hidden::Stock::count(&self) -> u8, in impl front::hidden::Stock",
                 "impl Clone for front::hidden::Stock",
                 "struct front::hidden::Drawer, open, unnamed",
                 "struct front::hidden::Keys, unnamed",
@@ -1289,7 +1304,7 @@ mod tests {
                 "field Desk::legs: u8",
                 "field Lamp::on: bool",
                 "field Mood::Sad::why: String",
-                "fn Desk::new(u8) -> Desk",
+                "fn Desk::new(u8) -> Desk, in impl Desk",
                 "fn Sits::rise(&self)",
                 "fn Sits::sit(&self), required",
                 "fn open::close(), const",
@@ -1624,6 +1639,58 @@ mod tests {
         assert!(
             said.contains("impl Clone for front::stops::Of would be listed twice"),
             "{said}"
+        );
+    }
+
+    const HANDS: &str = "
+        pub struct Hand<'a, S = u8> { held: &'a S }
+        impl<S> Hand<'_, S> { pub fn say(&self) {} pub const fn both() {} }
+        impl Hand<'_> { pub fn keep(&self) {} pub const MOST: u8 = 1; }
+        impl<S> Hand<'_, S> where S: Clone { pub fn copy(&self) {} }
+    ";
+
+    #[test]
+    fn a_method_is_listed_with_the_line_that_opens_its_block() {
+        let hands = listing(HANDS, "");
+        let text = hands.text();
+        let members: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains(" Hand::"))
+            .collect();
+        assert_eq!(
+            members,
+            [
+                "const Hand::MOST: u8, in impl Hand<'_>",
+                "fn Hand::both(), in impl<S> Hand<'_, S>, const",
+                "fn Hand::copy(&self), in impl<S> Hand<'_, S> where S: Clone",
+                "fn Hand::keep(&self), in impl Hand<'_>",
+                "fn Hand::say(&self), in impl<S> Hand<'_, S>",
+            ]
+        );
+        assert_eq!(Listing::parse(&text).unwrap(), hands);
+    }
+
+    #[test]
+    fn a_method_moved_to_another_block_or_given_a_bound_by_its_block_is_named() {
+        let moved = HANDS
+            .replace("pub fn say(&self) {}", "")
+            .replace("pub fn keep", "pub fn say(&self) {} pub fn keep");
+        let named = |after: &str| -> Vec<String> {
+            let breaks = listing(after, "").breaks_since(&listing(HANDS, ""));
+            breaks.into_iter().map(|broken| broken.path).collect()
+        };
+        assert_eq!(named(&moved), ["Hand::say"]);
+        assert_eq!(
+            named(&HANDS.replace("impl<S> Hand<'_, S> {", "impl<S: Copy> Hand<'_, S> {")),
+            ["Hand::both", "Hand::say"]
+        );
+        assert_eq!(
+            named(&HANDS.replace("where S: Clone", "where S: Clone + Copy")),
+            ["Hand::copy"]
+        );
+        assert_eq!(
+            named(&HANDS.replace("pub fn keep", "pub fn drop(&self) {} pub fn keep")),
+            Vec::<String>::new()
         );
     }
 

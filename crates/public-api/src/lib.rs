@@ -7,4 +7,4 @@ mod names;
 mod shape;
 
 pub use api::Api;
-pub use listing::{Break, Listing};
+pub use listing::{Break, Listing, UNSEEN};

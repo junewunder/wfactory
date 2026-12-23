@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use change_notes::{CHANGED, DIRECTORY, File, Note, TO_DO};
-use public_api::{Api, Break, Listing};
+use public_api::{Api, Break, Listing, UNSEEN};
 
 use crate::machine_first::{asked, default_branch_refs};
 
@@ -122,7 +122,7 @@ fn without_a_note(
         None => String::new(),
     };
     Some(format!(
-        "a factory built on wf may have to change, and no new note says how:\n{}\nWrite {DIRECTORY}/{to_write}{or_extend}. Start it with \"{CHANGED}\" and name each item above with its owner, then add a line that starts with \"{TO_DO}\"",
+        "a factory built on wf may have to change, and no new note says how:\n{}\nWrite {DIRECTORY}/{to_write}{or_extend}. Start it with \"{CHANGED}\" and name each item above with its owner, then add a line that starts with \"{TO_DO}\".\nThis step does not see {UNSEEN}: write a note for those unasked",
         listed.join("\n")
     ))
 }
@@ -213,6 +213,10 @@ mod tests {
                 && said.contains("Write crates/wf/changes/0002-pull-request-draft.txt."),
             "{said}"
         );
+        assert!(
+            said.contains("does not see a new rule behind the same signature"),
+            "{said}"
+        );
         let after_writing = write(checkout.root()).unwrap_err().to_string();
         assert!(after_writing.contains("0002-pull-request-draft.txt"));
         checkout.commit();
@@ -256,7 +260,7 @@ mod tests {
         assert!(
             std::fs::read_to_string(checkout.root().join(LISTING))
                 .unwrap()
-                .contains("fn Factory::lane(self)\n")
+                .contains("fn Factory::lane(self), in impl Factory\n")
         );
     }
 

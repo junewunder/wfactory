@@ -1,7 +1,7 @@
 use quote::{ToTokens, format_ident};
 use syn::visit_mut::{self, VisitMut};
 use syn::{
-    Expr, FnArg, Generics, NamedArg, Path, PathSegment, ReceiverKind, ReturnType, Safety,
+    Expr, FnArg, Generics, ItemImpl, NamedArg, Path, PathSegment, ReceiverKind, ReturnType, Safety,
     Signature, Token, Type, TypeParamBound, TypePath, punctuated::Punctuated,
 };
 
@@ -110,6 +110,12 @@ pub fn generics(names: &Names<'_>, generics: &Generics) -> (String, String) {
         .map(|clause| format!(" {}", spaced(&clause).trim_end_matches(',')))
         .unwrap_or_default();
     (spaced(&generics), bounds)
+}
+
+pub fn opening(names: &Names<'_>, block: &ItemImpl) -> String {
+    let (parameters, clause) = generics(names, &block.generics);
+    let of = ty(&names.within(&block.generics), &block.self_ty);
+    format!("impl{parameters} {of}{clause}")
 }
 
 pub fn declaration(
