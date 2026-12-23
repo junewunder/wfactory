@@ -8,11 +8,7 @@ mod defect;
 pub mod news;
 pub mod plan;
 pub mod readiness;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no program asks for a reading or grades one yet")
-)]
-mod reading;
+pub mod reading;
 pub mod split;
 mod voice;
 

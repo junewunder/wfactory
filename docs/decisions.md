@@ -694,6 +694,10 @@ Whether a session may split an approved issue is the owner's decision (#636), so
 
 A trial graded readings against the issue's text alone, and marked readers wrong for knowing the ground rules and the state of a blocker. A choice in a body the factory wrote is still the owner's to make, and a later comment can replace an earlier one. So a grader's reference holds everything in the assignment but GitHub's internal ids, with whose words each text is and when each comment was written, plus the rules and the task, each labelled with its source and quoted so that issue text cannot pass for a label. A reader answers in JSON, because code can then name a missing part, where a grader would have to guess whether prose left it out.
 
+### A reader that changed the work tree is not read, and the next one starts from a restored tree
+
+Readers of one issue share a work tree, and wf commits what a session leaves in it. An answer written to a file, even one git ignores, would reach the next reader, and their agreement would then say nothing about the issue. So a change to any file counts, the gathered issue included, and the tree is put back before the next reader starts. The changed reading is kept as invalid instead of asked for again, because a reader that did more than read is a result too, and the owner approved a number of sessions. No reader is told that there are others.
+
 ### A trial's git is limited by its environment, not its repository's settings
 
 A worker in a trial can clone or start another repository, where settings of the first do not hold. A limit in the environment reaches every git its lane and its jobs start, so wf passes git's own list of allowed transports through to jobs when a factory runs under one. It holds against a mistake, not against a worker that sets out to get around it: the sign-in it needs for its model stays in its home directory, and the network stays open.
