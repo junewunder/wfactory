@@ -20,6 +20,7 @@ mod offers;
 mod owners;
 mod sent_back;
 mod shared_fixes;
+mod sightings;
 mod sleep_poll;
 mod telling;
 mod unit_work;

@@ -95,6 +95,9 @@ impl<T: Filed> Files<T> {
     }
 
     fn gaps(&self, ids: &BTreeSet<Numbered<T::Kind>>) -> Vec<Problem> {
+        let Some(restore) = T::Kind::RESTORE else {
+            return Vec::new();
+        };
         let mut expected = Numbered::FIRST;
         let mut gaps = Vec::new();
         for &id in ids {
@@ -105,9 +108,8 @@ impl<T: Filed> Files<T> {
                     last: last.to_string(),
                     before: id.to_string(),
                     advice: format!(
-                        "ids run from {} with no gap, so {}",
-                        Numbered::<T::Kind>::FIRST,
-                        T::Kind::RESTORE
+                        "ids run from {} with no gap, so {restore}",
+                        Numbered::<T::Kind>::FIRST
                     ),
                 });
             }

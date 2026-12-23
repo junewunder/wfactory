@@ -90,6 +90,18 @@ fn a_payload_naming_an_unknown_arm_cannot_be_worked_and_is_told_the_arms() {
 }
 
 #[test]
+fn an_arm_that_takes_a_plan_first_starts_no_session_outside_a_trial() {
+    let payload = json!({"repo": "o/r", "number": 42, "arm": "current+plan-first"});
+    let factory = Factory::with_payload(&[], None, &payload);
+    let settled = factory.work();
+    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains("trial run"), "{why}");
+    assert!(factory.asked().is_empty());
+}
+
+#[test]
 fn a_payload_may_name_the_arm_it_gets_without_one() {
     let first_asked = |payload: Value| {
         let factory = Factory::with_payload(&[], None, &payload);
