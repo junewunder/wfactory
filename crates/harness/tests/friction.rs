@@ -40,8 +40,9 @@ fn state_with_friction() -> tempfile::TempDir {
     state
 }
 
-fn friction(state: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wfactory"))
+fn friction_command(state: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wfactory"));
+    command
         .arg("friction")
         .args(args)
         .current_dir(state)
@@ -52,9 +53,12 @@ fn friction(state: &Path, args: &[&str]) -> Output {
         .env_remove("WFACTORY_CODEX_REVIEWS")
         .env_remove("WFACTORY_CLAUDE_EFFORT")
         .env_remove("WFACTORY_CODEX_EFFORT")
-        .env_remove("WFACTORY_RED_BASE")
-        .output()
-        .unwrap()
+        .env_remove("WFACTORY_RED_BASE");
+    command
+}
+
+fn friction(state: &Path, args: &[&str]) -> Output {
+    friction_command(state, args).output().unwrap()
 }
 
 fn said(output: Output) -> String {
@@ -182,6 +186,82 @@ session C
         assert!(said.contains(why), "{said}");
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
+#[test]
+fn the_factory_drafts_an_issue_to_a_new_file_without_gh_or_a_new_unit() {
+    let state = state_with_friction();
+    let bin = state.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let gh_ran = state.path().join("gh-ran");
+    os::write_program(
+        bin.join("gh"),
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", gh_ran.display()),
+    )
+    .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let units = || -> Vec<(i64, String, String)> {
+        let store = Connection::open(state.path().join(wf::DATABASE_FILE)).unwrap();
+        let mut rows = store
+            .prepare("SELECT id, title, state FROM unit ORDER BY id")
+            .unwrap();
+        rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let before = units();
+    assert_eq!(before.len(), 2);
+    let listed = said(friction(state.path(), &["list", "--json"]));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let name = listed["friction"][0]["name"].as_str().unwrap();
+    let draft = |more: &[&str]| {
+        friction_command(
+            state.path(),
+            &[&["draft", name, "--to", "draft.md"], more].concat(),
+        )
+        .env("PATH", &path)
+        .output()
+        .unwrap()
+    };
+    let refusal = |output: Output| {
+        assert!(!output.status.success(), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let file = state.path().join("draft.md");
+
+    let too_few = refusal(draft(&[]));
+    assert!(
+        too_few.contains("was seen in 3 sessions, below the minimum of 5"),
+        "{too_few}"
+    );
+    assert!(!file.exists());
+
+    assert_eq!(
+        said(draft(&["--min-sessions", "3"])),
+        "wrote a draft issue to draft.md: replace its marked line and read it before you publish it\n"
+    );
+    let text = std::fs::read_to_string(&file).unwrap();
+    for part in [
+        "3 of 3 judged sessions",
+        "- Fix the login (unit 1)\n- Trim the log (unit 2)\n",
+        "**Done when**",
+        "Bash just check",
+    ] {
+        assert!(text.contains(part), "{part} is not in {text}");
+    }
+
+    let exists = refusal(draft(&["--min-sessions", "3"]));
+    assert!(
+        exists.contains("give --to a file that does not exist yet"),
+        "{exists}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    assert!(!gh_ran.exists(), "friction draft ran gh");
+    assert_eq!(units(), before);
 }
 
 #[test]
