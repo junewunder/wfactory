@@ -32,6 +32,7 @@ impl World {
             question: String::from("Does it help?"),
             goal: "#12".parse().unwrap(),
             parent: None,
+            targets: None,
         };
         let mut record = self.records.create(&new).unwrap();
         record.baseline = Some(String::from("no reminder"));

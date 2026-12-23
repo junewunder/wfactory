@@ -15,6 +15,7 @@ use wf::{UnitState, json};
 use crate::asked::{Answered, Asked, NO_LONGER_WAITING, Question, Recorded, RecordedAnswer, Reply};
 use crate::git;
 use crate::journal::{self, DATABASE};
+use crate::leaks::{self, Bounds, Reached};
 use crate::materialize::REPO_DIR;
 
 const ORIGIN_DIR: &str = "origin.git";
@@ -30,6 +31,7 @@ pub const TRIAL_ARM: &str = "WFACTORY_TRIAL_ARM";
 const KIND: &str = "trial";
 const HANDED_IN: &str = "finished: handed in ";
 const LANE: &str = "trial";
+const ONLY_ATTEMPT: u32 = 1;
 const LEFT_LANE_POLL: Duration = Duration::from_millis(200);
 
 const ONLY_LOCAL_PATHS: &str = "file";
@@ -155,6 +157,17 @@ struct LeftToTheOwner {
 
 pub fn begun(world: &Path) -> anyhow::Result<Option<Begun>> {
     noted(&world.join(BEGUN_FILE), "which unit the trial works")
+}
+
+pub fn reached_in_trial(world: &Path, bounds: Bounds) -> anyhow::Result<Reached> {
+    let begun = begun(world)?
+        .with_context(|| format!("no unit was begun in the trial's world {}", world.display()))?;
+    leaks::reached(
+        &world.join(STATE_DIR),
+        UnitId(begun.unit),
+        ONLY_ATTEMPT,
+        bounds,
+    )
 }
 
 fn noted<T: DeserializeOwned>(path: &Path, what: &str) -> anyhow::Result<Option<T>> {

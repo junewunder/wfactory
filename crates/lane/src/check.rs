@@ -18,6 +18,7 @@ use crate::wait::{Launch, Waited, run_ms};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
+pub const CHECK_STEP: &str = "check";
 pub const OUTPUT_TAIL_BYTES: u64 = 4000;
 pub const NOT_AT_CANDIDATE: &str = "the workspace is not at the candidate";
 pub const NO_CHECKS: &str = "no checks were given";
@@ -529,7 +530,7 @@ impl Cx<'_> {
             return self.check_in_own_tree(candidate, check, keyed);
         }
         let input = check_input(check, candidate.commit());
-        self.step("check", &input, |cx, in_flight| {
+        self.step(CHECK_STEP, &input, |cx, in_flight| {
             cx.run_check(workspace, candidate, check, in_flight)
         })
     }
@@ -543,10 +544,10 @@ impl Cx<'_> {
         let input = check_input(check, candidate.commit());
         if !keyed.used().is_empty() {
             crate::build::in_build_order(None, keyed.used())?;
-            let reused = match self.next_step_is("check", &input)? {
+            let reused = match self.next_step_is(CHECK_STEP, &input)? {
                 Some(recorded) => recorded,
                 None => {
-                    self.unless_previewing_work("check")?;
+                    self.unless_previewing_work(CHECK_STEP)?;
                     let key = self
                         .key_at(KeyOf::Check, &check.command, keyed, candidate.commit())?
                         .key;
@@ -556,14 +557,14 @@ impl Cx<'_> {
             if !reused {
                 for build in keyed.used() {
                     if let Some(not_there) = self.used_not_there(candidate, build)? {
-                        return self.step("check", &input, |cx, _| {
+                        return self.step(CHECK_STEP, &input, |cx, _| {
                             cx.not_built(candidate, check, keyed, not_there)
                         });
                     }
                 }
             }
         }
-        self.step("check", &input, |cx, in_flight| {
+        self.step(CHECK_STEP, &input, |cx, in_flight| {
             cx.run_keyed(candidate, check, keyed, in_flight)
         })
     }
@@ -649,7 +650,7 @@ impl Cx<'_> {
             base: &workspace.base,
             commit: candidate.commit(),
         };
-        self.step("check", &input, |cx, _| {
+        self.step(CHECK_STEP, &input, |cx, _| {
             let diffed_from = cx.own_changes_start(&workspace.base, candidate.commit())?;
             let listed = cx
                 .git()

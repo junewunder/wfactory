@@ -14,6 +14,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) clock: &'a dyn Fn() -> Timestamp,
     pub(crate) root: Option<PathBuf>,
     pub(crate) gh: lane::Gh,
+    pub(crate) scopes: Option<lane::Scopes>,
     pub(crate) out: Output,
 }
 
@@ -32,6 +33,10 @@ impl<S> Hand<'_, S> {
                 "this needs the factory's git checkout, and the directory it runs in is not in one"
             )
         })
+    }
+
+    pub fn scopes(&self) -> Option<&lane::Scopes> {
+        self.scopes.as_ref()
     }
 
     pub fn run_holds(&self, copy: &crate::RunCopy, rev: &str) -> crate::Holds {
@@ -110,6 +115,7 @@ impl Hand<'_, ()> {
             clock: self.clock,
             root: self.root,
             gh: self.gh,
+            scopes: self.scopes,
             out: self.out,
         })
     }

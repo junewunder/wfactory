@@ -1,6 +1,7 @@
 fault = "The remote's default branch is forced back by one landing"
 promises = ["no-dropped-commit-comes-back", "only-checked-work-lands"]
 recovers = "needs-a-person"
+never_paired_with = ["remote-away"]
 why = "No later landing may bring the removed commit back. A unit whose branch still holds it stops stuck and names the commit so a person can keep only the unit's own work and requeue it. Other units can still land."
 rig_fault = "remote-rewound"
 
