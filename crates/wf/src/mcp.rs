@@ -95,6 +95,7 @@ pub struct ToolScope<'a> {
     pub unit: &'a Unit,
     pub attempt: u32,
     pub submitter: Submitter,
+    pub session: &'a str,
     pub workspace: &'a Path,
 }
 
@@ -1333,6 +1334,7 @@ impl Server<'_> {
                     unit: &scope.unit,
                     attempt: scope.attempt,
                     submitter: scope.submitter,
+                    session: &scope.session,
                     workspace: &scope.workspace,
                 },
                 arguments,
@@ -1347,6 +1349,7 @@ impl Server<'_> {
                     unit: &scope.unit,
                     attempt: scope.attempt,
                     submitter: scope.submitter,
+                    session: &scope.session,
                     workspace: &scope.workspace,
                 },
                 arguments,
@@ -1828,6 +1831,7 @@ mod tests {
             },
             attempt: 1,
             effect: 1,
+            session: String::from("a session"),
             ask: Ask {
                 prompt: String::new(),
                 time_limit: limit,

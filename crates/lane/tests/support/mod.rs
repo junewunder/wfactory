@@ -96,7 +96,7 @@ pub fn exited(code: i32) -> Observed {
     ended(How::Exited { code })
 }
 
-pub type Scoped = Arc<Mutex<Vec<Result<PathBuf, String>>>>;
+pub type Scoped = Arc<Mutex<Vec<Result<lane::SessionScope, String>>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reading {
@@ -682,11 +682,10 @@ fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
     if let Some(scoped) = &plan.scoped {
         let store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
         let scope = lane::session_scope(&store, acting.state_dir, session.0, session.1, session.2);
-        scoped.lock().unwrap().push(
-            scope
-                .map(|scope| scope.workspace)
-                .map_err(|error| error.to_string()),
-        );
+        scoped
+            .lock()
+            .unwrap()
+            .push(scope.map_err(|error| error.to_string()));
     }
     let started = if plan.starts.is_empty() {
         Vec::new()

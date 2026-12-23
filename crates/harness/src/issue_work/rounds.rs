@@ -163,8 +163,7 @@ pub fn rounds(
         let mut learned = Learned::default();
         let said = cx.session_until_settled(workspace, &ask, 2)?;
         if let Some(gh) = &given.files_pieces_with
-            && matches!(said, Said::Done { .. } | Said::Cant { .. })
-            && let Some(split) = finish_as_split(cx, workspace, gh, &began.assignment)?
+            && let Some(split) = finish_as_split(cx, workspace, gh, &began.assignment, &said)?
         {
             return Ok(Rounds::Ended(split));
         }

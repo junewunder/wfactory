@@ -610,7 +610,7 @@ A run can stop after GitHub made an issue and before the answer arrived, so what
 
 ### A declared split is acted on when its session says done or cannot
 
-A session that says it cannot do the issue has still said how to cut it, so its split is filed. One that needs an answer or hands the issue back has not finished with it, so its split is not. The record lies where a session can write, so the program validates it again. Filing is journaled as a gathered input, not an observation, because an observation would keep GitHub's rate limit as the unit's failure.
+A session that says it cannot do the issue has still said how to cut it, so its split is filed. One that needs an answer or hands the issue back has not finished with it, so its split is not. After an answer, a new session starts in the same tree knowing nothing of the split, so a split counts only when the session that declared it finishes. One continued after a job is the same session. The record lies where a session can write, so the program validates it again. Filing is journaled as a gathered input, not an observation, because an observation would keep GitHub's rate limit as the unit's failure.
 
 ### Only a debug build can rehearse splitting
 

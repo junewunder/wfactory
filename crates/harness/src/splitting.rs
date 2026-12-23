@@ -1,9 +1,10 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use wf::{
-    Cx, Factory, Gh, Outcome, SessionTool, Stop, Submitter, ToolFn, ToolScope, Value, Workspace,
-    json,
+    Cx, Factory, Gh, Outcome, Said, SessionTool, Stop, Submitter, ToolFn, ToolScope, Value,
+    Workspace, json,
 };
 
 use crate::intake::Assignment;
@@ -22,6 +23,12 @@ const ON: &str = "on";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Splitting {
     on: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Declared {
+    session: String,
+    split: Value,
 }
 
 impl Splitting {
@@ -49,7 +56,7 @@ impl Splitting {
 fn tool() -> SessionTool {
     SessionTool {
         name: TOOL.into(),
-        description: "Declare that the issue you were given is several changes that should land apart, instead of building it. Call it before you change anything, then submit done. The harness files each piece as a proposed issue under this one, with your order as native blockers, and the unit ends with nothing landed: whatever is in the work tree is left behind. A split that is refused says why and leaves nothing recorded, and you can correct it or work the issue whole. The last call counts. Do not call it to fix a pull request that is already open, or in a review.".into(),
+        description: "Declare that the issue you were given is several changes that should land apart, instead of building it. Call it before you change anything, then submit done. The harness files each piece as a proposed issue under this one, with your order as native blockers, and the unit ends with nothing landed: whatever is in the work tree is left behind. A split that is refused says why and leaves nothing recorded, and you can correct it or work the issue whole. The last call counts, and only if the session that made it is the one that submits done or cant. Do not call it to fix a pull request that is already open, or in a review.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -103,7 +110,7 @@ fn declare(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
     }
     let path = declared_at(scope.workspace);
     forget(&path)?;
-    let kept = accepted(scope.workspace, arguments).map_err(|why| {
+    let kept = accepted(scope, arguments).map_err(|why| {
         format!("{why}\nNo split is recorded: correct it and call {TOOL} again, or work the issue whole.")
     })?;
     std::fs::write(&path, kept)
@@ -111,12 +118,19 @@ fn declare(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
     Ok("Recorded. Submit done now: the pieces are filed as proposed issues and nothing in this work tree lands. Another call replaces this split.".into())
 }
 
-fn accepted(work_tree: &Path, arguments: &Value) -> Result<Vec<u8>, String> {
+fn accepted(scope: &ToolScope<'_>, arguments: &Value) -> Result<Vec<u8>, String> {
     let split: Split =
         serde_path_to_error::deserialize(arguments).map_err(|error| error.to_string())?;
-    let kept = serde_json::to_vec(&split).map_err(|error| error.to_string())?;
+    let kept = serde_json::to_value(&split)
+        .and_then(|split| {
+            serde_json::to_vec(&Declared {
+                session: scope.session.to_owned(),
+                split,
+            })
+        })
+        .map_err(|error| error.to_string())?;
     split.check(&Assignment::read(
-        &lane::gathered_dir(work_tree).join(ASSIGNMENT),
+        &lane::gathered_dir(scope.workspace).join(ASSIGNMENT),
     )?)?;
     Ok(kept)
 }
@@ -130,18 +144,28 @@ fn forget(path: &Path) -> Result<(), String> {
     }
 }
 
-fn declared(work_tree: &Path, assignment: &Assignment) -> Result<Option<CheckedSplit>, String> {
+fn declared(
+    work_tree: &Path,
+    finished: &str,
+    assignment: &Assignment,
+) -> Result<Option<CheckedSplit>, String> {
     let path = declared_at(work_tree);
     let kept = match std::fs::read(&path) {
         Ok(kept) => kept,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
     };
-    serde_json::from_slice::<Split>(&kept)
+    let invalid = |why: String| format!("{} holds no valid split: {why}", path.display());
+    let declared: Declared =
+        serde_json::from_slice(&kept).map_err(|error| invalid(error.to_string()))?;
+    if declared.session != finished {
+        return Ok(None);
+    }
+    serde_json::from_value::<Split>(declared.split)
         .map_err(|error| error.to_string())
         .and_then(|split| split.check(assignment))
         .map(Some)
-        .map_err(|why| format!("{} holds no valid split: {why}", path.display()))
+        .map_err(invalid)
 }
 
 fn declared_at(work_tree: &Path) -> PathBuf {
@@ -153,8 +177,14 @@ pub fn finish_as_split(
     workspace: &Workspace,
     gh: &Gh,
     assignment: &Assignment,
+    said: &Said,
 ) -> Result<Option<Outcome>, Stop> {
-    let Some(split) = cx.observe(workspace, OBSERVED, |tree| declared(&tree.path, assignment))?
+    let (Said::Done { session, .. } | Said::Cant { session, .. }) = said else {
+        return Ok(None);
+    };
+    let Some(split) = cx.observe(workspace, OBSERVED, |tree| {
+        declared(&tree.path, session.id(), assignment)
+    })?
     else {
         return Ok(None);
     };

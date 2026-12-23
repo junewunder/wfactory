@@ -45,6 +45,25 @@ impl Rehearsal {
         Rehearsal { github, splitting }
     }
 
+    fn asks_first(split: &Value, once_answered: &str) -> Rehearsal {
+        let rehearsal = Rehearsal::of(split, true, "outcome=needs");
+        let world = &rehearsal.github.world;
+        let asks = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ask_owner", "arguments": {"question": "May I split this, or do you want it whole?"}}});
+        std::fs::write(world.at("asks"), format!("{asks}\n")).unwrap();
+        let declares = std::fs::read_to_string(world.at("edit")).unwrap();
+        world.workers_edit_by(&format!(
+            r#"if [ -f '{answers}' ]; then
+{once_answered}
+else
+{declares}
+"$wf" mcp < '{asks}'
+fi"#,
+            answers = world.at("answers").display(),
+            asks = world.at("asks").display(),
+        ));
+        rehearsal
+    }
+
     fn lane(&self) -> Command {
         let mut lane = self.github.runs(&["lane", "--name", "t", "--once"]);
         if self.splitting {
@@ -145,6 +164,10 @@ impl Rehearsal {
             "{:#?}",
             self.github.unit()
         );
+        self.filed_nothing();
+    }
+
+    fn filed_nothing(&self) {
         assert_eq!(self.github.pieces("issues"), Value::Null);
         assert_eq!(self.writes_to_issues(), Vec::<String>::new());
     }
@@ -209,6 +232,33 @@ fn a_lane_killed_after_the_pieces_are_filed_and_started_again_files_nothing_twic
     std::fs::remove_file(pieces.join("holds")).unwrap();
     rehearsal.works();
     rehearsal.filed_each_piece_once_and_finished_as_split();
+}
+
+#[test]
+fn a_split_whose_session_asked_the_owner_is_not_filed_over_the_next_sessions_finished_work() {
+    let rehearsal = Rehearsal::asks_first(&split(), &format!("echo hello > {EDITED}"));
+    let github = &rehearsal.github;
+    rehearsal.works();
+    let (_, called) = rehearsal.answers();
+    assert_eq!(called["result"]["isError"], false, "{called:#}");
+    assert_eq!(rehearsal.ended().0, "waiting", "{:#}", github.unit());
+    succeeds(github.runs(&["tracker", "answer", "1", "--note", "Keep it whole."]));
+    rehearsal.works();
+    assert_eq!(
+        github.steps(),
+        [
+            "claim",
+            "work",
+            "work",
+            "gate",
+            "review",
+            "status",
+            "pull request"
+        ],
+        "{:#?}",
+        github.unit()
+    );
+    rehearsal.filed_nothing();
 }
 
 #[test]

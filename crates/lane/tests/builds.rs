@@ -982,6 +982,7 @@ fn a_unit_an_owners_session_holds_is_handed_back_uncounted_when_another_build_as
         panic!("{:?}", taken.handover.now());
     };
     assert_eq!(prompted.unit.id, id);
+    assert_eq!(Some(&prompted.session), taken.ids.session.as_ref());
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.taken_by = Some(taken.clone());

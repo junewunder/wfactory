@@ -192,6 +192,7 @@ pub mod tests {
                 unit,
                 attempt: unit.attempt,
                 submitter: Submitter::Session,
+                session: "a session",
                 workspace,
             },
             arguments,

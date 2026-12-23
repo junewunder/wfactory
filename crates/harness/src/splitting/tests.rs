@@ -5,6 +5,8 @@ use wf::{Tracker, Unit, UnitId};
 use super::*;
 use crate::intake::split::tests::{assignment, two_pieces};
 
+const SESSION: &str = "the session";
+
 struct Tree {
     dir: tempfile::TempDir,
     unit: Unit,
@@ -33,6 +35,7 @@ impl Tree {
                 unit: &self.unit,
                 attempt: 1,
                 submitter,
+                session: SESSION,
                 workspace: self.dir.path(),
             },
             split,
@@ -40,7 +43,11 @@ impl Tree {
     }
 
     fn declared(&self) -> Option<CheckedSplit> {
-        declared(self.dir.path(), &assignment()).unwrap()
+        self.declared_when_finished_by(SESSION)
+    }
+
+    fn declared_when_finished_by(&self, session: &str) -> Option<CheckedSplit> {
+        declared(self.dir.path(), session, &assignment()).unwrap()
     }
 }
 
@@ -96,9 +103,18 @@ fn a_reviewer_cannot_split_the_issue_nor_undo_a_split() {
 }
 
 #[test]
+fn a_split_counts_only_for_the_session_that_declared_it() {
+    let tree = Tree::new();
+    tree.declares(Submitter::Session, &two_pieces()).unwrap();
+    assert_eq!(tree.declared_when_finished_by("a later session"), None);
+    assert!(tree.declared().is_some());
+}
+
+#[test]
 fn a_record_the_validator_never_accepted_is_not_filed() {
     let tree = Tree::new();
-    std::fs::write(declared_at(tree.dir.path()), one_piece().to_string()).unwrap();
-    let refused = declared(tree.dir.path(), &assignment()).unwrap_err();
+    let kept = json!({"session": SESSION, "split": one_piece()});
+    std::fs::write(declared_at(tree.dir.path()), kept.to_string()).unwrap();
+    let refused = declared(tree.dir.path(), SESSION, &assignment()).unwrap_err();
     assert!(refused.contains("only piece"), "{refused}");
 }
