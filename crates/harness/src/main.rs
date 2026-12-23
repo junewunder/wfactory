@@ -152,6 +152,7 @@ fn usual_factory() -> Result<Factory, String> {
 fn parts(mut factory: Factory) -> Factory {
     factory = offered_to_sessions(factory);
     factory = active::register(factory);
+    factory = arm::show::register(factory);
     factory = cases::register(factory);
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);

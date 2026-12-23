@@ -209,7 +209,11 @@ impl Guides {
         }
     }
 
-    fn at(&self, moment: Moment) -> impl Iterator<Item = &'static Guide> {
+    pub fn iter(&self) -> impl Iterator<Item = &Placed> {
+        self.0.iter()
+    }
+
+    pub fn at(&self, moment: Moment) -> impl Iterator<Item = &'static Guide> {
         self.0
             .iter()
             .filter(move |placed| placed.moment == moment)
@@ -252,6 +256,18 @@ impl Guides {
                     name: guide.name,
                     text,
                 })
+            })
+            .collect()
+    }
+
+    pub fn called_for_with<E>(
+        &self,
+        file: impl Fn(&str) -> Result<Gathered, E>,
+    ) -> Result<Vec<CalledFor>, E> {
+        self.at(Moment::Cue)
+            .map(|guide| {
+                let file = file(&guide.file_name())?;
+                Ok(CalledFor { guide, file })
             })
             .collect()
     }

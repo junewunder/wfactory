@@ -753,6 +753,14 @@ pub fn sent_prompt_path(
 }
 
 impl Ask {
+    pub fn prompt_as_sent(&self) -> String {
+        prompt_with_tools_footer(&self.asked(), self)
+    }
+
+    pub(crate) fn asked(&self) -> String {
+        format!("{}{}", self.prompt, read_first_section(&self.read_first))
+    }
+
     fn same_but_for_its_words(&self, other: &Ask) -> bool {
         let unworded = |ask: &Ask| Ask {
             prompt: String::new(),
@@ -871,14 +879,13 @@ impl<'a> Cx<'a> {
         if let Some(taken) = self.taken_by {
             return self.hand_session(taken, workspace, ask, in_flight);
         }
-        let asked = format!("{}{}", ask.prompt, read_first_section(&ask.read_first));
         let worked = self.run_worker(
             &workspace.path,
             &WorkerAsk {
                 worker,
                 prompt: &|tools| match tools {
-                    true => prompt_with_tools_footer(&asked, ask),
-                    false => prompt_with_footer(&asked, &self.settings.submit_command),
+                    true => ask.prompt_as_sent(),
+                    false => prompt_with_footer(&ask.asked(), &self.settings.submit_command),
                 },
                 time_limit: ask.time_limit,
                 memory_max: ask.memory_max,

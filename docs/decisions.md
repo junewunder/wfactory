@@ -518,6 +518,10 @@ A session continued after a job it waited on is a new step in the same conversat
 
 A candidate is built from the name an experiment's record or a unit's payload holds, so there is no list of candidates to keep, and a name cannot stand for more changes than it says. A change that would change nothing is refused, and changes stand in alphabetical order, because trials are counted by name and fingerprint and a second name for one arm would split its repeats. The words are joined with `+` and hold only letters, digits, dashes and underscores, since a trial's directory is named after its arm and builds run in it. `minimal` keeps the wording around the rules, because a different wording would be one more difference no name declares.
 
+### An arm is shown by building a session's ask, without the log line
+
+A description of an arm kept beside it would drift from what sessions get, so `arm show` builds the ask a session would get, and only leaves out `arm.given`, since reports count those lines as sessions. What differs from `current` is read from the two arms, not from the name, so a difference no change can name is still told. A lookup by fingerprint tries no other model: any model id makes an arm, so there is no list to go through.
+
 ### A job, rule or guide leaves by an entry that names its record
 
 A target found slow is given a job again if nothing says why the last one went. So a removed name moves to a list with what replaces it, and the gate wants the retirement record there. The replacement is in words, since a check or a line of wf's own may take a rule's place. The names offered so far are pinned beside the tests: without that second list, deleting a job would look like it never existed. Whoever deletes from both at once is left to the reader of the diff. A thing on trial is not marked, because the arm without it already says so.
