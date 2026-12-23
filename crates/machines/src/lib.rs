@@ -86,6 +86,7 @@ machines! {
     pub mod job;
     pub mod entry;
     pub mod landing;
+    pub mod landing_watch;
     pub mod room_wait;
     pub mod github;
     pub mod draft_close;
