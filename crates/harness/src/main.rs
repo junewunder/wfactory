@@ -31,6 +31,7 @@ mod readiness_command;
 mod red_base;
 mod red_tip;
 mod rehearsal;
+mod retired;
 mod rules;
 mod splitting;
 mod tell_owner;
@@ -183,6 +184,7 @@ fn offered_to_sessions(factory: Factory) -> Factory {
         .fold(factory, Factory::owner_job)
         .job_target(test_target::job_target())
         .tool(tell_owner::tool())
+        .tool(experiment::tried())
 }
 
 fn owner_job_names() -> Vec<String> {

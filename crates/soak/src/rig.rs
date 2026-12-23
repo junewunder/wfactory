@@ -155,16 +155,15 @@ impl<'a> Rig<'a> {
         let drained = until(self.clock.elapsing, bound, || {
             let now = (self.clock.elapsing)();
             let awaits = at_each_look(now)?;
-            if now >= list_at && awaits != Awaits::Undo {
+            if now >= list_at && !awaits.while_a_fault_stands() {
                 if self.toy.units()?.iter().all(Unit::runs_no_further) {
                     return Ok(None);
                 }
                 list_at = now + POLL;
             }
-            Ok(Some(if awaits == Awaits::ItsStep {
-                STEP_POLL
-            } else {
-                POLL
+            Ok(Some(match awaits {
+                Awaits::ItsStep | Awaits::ItsStepBeforeAnUndo => STEP_POLL,
+                Awaits::Undo | Awaits::Nothing => POLL,
             }))
         })?;
         Ok(if drained {

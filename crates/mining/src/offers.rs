@@ -43,7 +43,7 @@ struct InputName {
 }
 
 const STEPS_WITHOUT_THEIR_PROMPTS: &str = "
-SELECT id, unit, attempt, kind, build,
+SELECT id, unit, attempt, kind, build, started_at,
   CASE WHEN json_valid(result) THEN json_extract(result, '$.job') END,
   CASE WHEN json_valid(input) THEN json_extract(input, '$.may_run') END,
   CASE WHEN json_valid(input) THEN json_extract(input, '$.may_start') END,
@@ -51,18 +51,19 @@ SELECT id, unit, attempt, kind, build,
   json_valid(input)
 FROM state.effect WHERE kind IN ('session', 'review')";
 
-struct StepRow {
-    unit: i64,
-    attempt: i64,
-    step: Step,
+pub(crate) struct StepRow {
+    pub unit: i64,
+    pub attempt: i64,
+    pub step: Step,
+    pub started_at_millis: i64,
     job: Option<i64>,
     build: Option<String>,
     offer: Offer,
 }
 
 #[derive(Default)]
-struct Steps {
-    by_effect: HashMap<i64, StepRow>,
+pub(crate) struct Steps {
+    pub by_effect: HashMap<i64, StepRow>,
     effect_by_job: HashMap<i64, i64>,
 }
 
@@ -158,7 +159,7 @@ impl StateLog {
             .collect())
     }
 
-    fn steps(&self) -> anyhow::Result<Steps> {
+    pub(crate) fn steps(&self) -> anyhow::Result<Steps> {
         let mut steps = Steps::default();
         for row in self.reader.query(STEPS_WITHOUT_THEIR_PROMPTS)?.rows {
             let [
@@ -167,6 +168,7 @@ impl StateLog {
                 attempt,
                 kind,
                 build,
+                started_at,
                 job,
                 checks,
                 jobs,
@@ -174,9 +176,13 @@ impl StateLog {
                 readable,
             ] = row.as_slice()
             else {
-                anyhow::bail!("the journal gave a step with {} columns, not 10", row.len());
+                anyhow::bail!("the journal gave a step with {} columns, not 11", row.len());
             };
-            let integer = |value: &Value| value.as_i64().context("a journal id is not an integer");
+            let integer = |value: &Value| {
+                value
+                    .as_i64()
+                    .context("a journal id or time is not an integer")
+            };
             let effect = integer(effect)?;
             let step = match kind.as_str() {
                 Some("review") => Step::Review,
@@ -195,6 +201,7 @@ impl StateLog {
                     unit: integer(unit)?,
                     attempt: integer(attempt)?,
                     step,
+                    started_at_millis: integer(started_at)?,
                     job,
                     build: build.as_str().map(String::from),
                     offer: offered.map_or(Offer::Unknown, Offer::Known),
@@ -206,7 +213,12 @@ impl StateLog {
 }
 
 impl Steps {
-    fn that_ran(&self, key: SessionKey, step: Step, effect: Option<i64>) -> Option<&StepRow> {
+    pub(crate) fn that_ran(
+        &self,
+        key: SessionKey,
+        step: Step,
+        effect: Option<i64>,
+    ) -> Option<&StepRow> {
         let by_job = key.job().and_then(|job| self.effect_by_job.get(&job));
         let by_effect = || {
             let row = self.by_effect.get(&effect?)?;

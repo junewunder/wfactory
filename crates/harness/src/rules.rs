@@ -165,9 +165,9 @@ impl Rules {
         Rules(LIST.iter().collect())
     }
 
-    pub fn no_check_can_hold() -> Rules {
+    pub fn no_check_can_hold(&self) -> Rules {
         Rules(
-            LIST.iter()
+            self.iter()
                 .filter(|rule| matches!(rule.held_by, HeldBy::Nothing { .. }))
                 .collect(),
         )

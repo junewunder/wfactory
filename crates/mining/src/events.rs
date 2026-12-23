@@ -161,6 +161,12 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         writer: Writer::PrivateCodeIn("crates/lane/src/session.rs"),
         reader: WORKER_SESSIONS_STARTED,
     },
+    ReadEvent {
+        name: "arm.given",
+        fields: &["unit", "attempt", "fingerprint"],
+        writer: Writer::PrivateCodeIn("crates/harness/src/arm.rs"),
+        reader: "StateLog::arms_given in crates/mining/src/given.rs",
+    },
 ];
 
 pub const READ_SPANS: &[ReadSpan] = &[

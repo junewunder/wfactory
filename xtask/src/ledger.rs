@@ -95,6 +95,8 @@ struct Record {
     rig_fault: Option<String>,
     recovers_within: Option<SignedDuration>,
     #[serde(default)]
+    never_paired_with: Vec<String>,
+    #[serde(default)]
     tests: Vec<Test>,
 }
 
@@ -149,6 +151,7 @@ fn read(root: &Path, promises: &[Promise]) -> anyhow::Result<Records> {
         problems.extend(wrong.iter().map(|wrong| format!("{shown} {wrong}")));
         records.insert(name.with_extension("").display().to_string(), record);
     }
+    problems.extend(exclusions_of_no_fault(&records));
     if !problems.is_empty() {
         bail!(problems.join("\n"));
     }
@@ -218,6 +221,11 @@ fn incomplete(record: &Record) -> Vec<String> {
             ));
         }
     }
+    if !record.never_paired_with.is_empty() && record.rig_fault.is_none() {
+        wrong.push(String::from(
+            "has a `never_paired_with` and no `rig_fault`, so no soak would pair it: name the rig's fault, or leave the exclusions out",
+        ));
+    }
     if record.promises.is_empty() {
         wrong.push(String::from(
             "names no promise, so the ledger would never list it: add the promises the fault bears on to `promises`",
@@ -229,6 +237,29 @@ fn incomplete(record: &Record) -> Vec<String> {
         ));
     }
     wrong
+}
+
+fn exclusions_of_no_fault(records: &Records) -> Vec<String> {
+    let rig_faults: Vec<&str> = records
+        .values()
+        .filter_map(|record| record.rig_fault.as_deref())
+        .collect();
+    records
+        .iter()
+        .flat_map(|(name, record)| {
+            record
+                .never_paired_with
+                .iter()
+                .filter(|excluded| !rig_faults.contains(&excluded.as_str()))
+                .map(move |excluded| (name, excluded))
+        })
+        .map(|(name, excluded)| {
+            format!(
+                "{RECORDS}/{name}.toml is never paired with `{excluded}`, which is the `rig_fault` of no record, so the exclusion keeps nothing apart: use one of {}",
+                rig_faults.join(", ")
+            )
+        })
+        .collect()
 }
 
 fn unknown_promises(record: &Record, promises: &[Promise]) -> Vec<String> {
@@ -332,6 +363,10 @@ fn printed(promises: &[Promise], records: &Records) -> anyhow::Result<String> {
             }
             if let Some(bound) = record.recovers_within {
                 writeln!(out, "    recovers within: {bound:#}")?;
+            }
+            if !record.never_paired_with.is_empty() {
+                let excluded = record.never_paired_with.join(", ");
+                writeln!(out, "    never paired with: {excluded}")?;
             }
             if let Some(not_shown) = &record.not_shown {
                 writeln!(out, "    not shown: {not_shown}")?;
@@ -503,6 +538,33 @@ bells-ring-once: A bell rings once
         assert!(refused(&bounded(FLOOD, "0s")).contains("give a length such as"));
         assert!(refused(&bounded(FLOOD, "soon")).contains("is not a fault record"));
         assert!(refused(&bounded(DRAUGHT, "5s")).contains("no soak would measure it"));
+    }
+
+    #[test]
+    fn an_exclusion_is_listed_and_refused_when_it_or_its_record_names_no_fault_of_the_rig() {
+        let never_with = |record: &str, excluded| {
+            record.replace(
+                "why = ",
+                &format!("never_paired_with = [\"{excluded}\"]\nwhy = "),
+            )
+        };
+        let frost = FLOOD.replace("\"flood\"", "\"frost\"");
+        let repo = repo(&[
+            ("flood.toml", &never_with(FLOOD, "frost")),
+            ("frost.toml", &frost),
+        ]);
+        let listed = text(repo.path(), MADE_UP).unwrap();
+        assert!(
+            listed.contains("    never paired with: frost\n"),
+            "{listed}"
+        );
+        let misspelled = refused(&never_with(FLOOD, "forst"));
+        assert!(
+            misspelled.contains("never paired with `forst`")
+                && misspelled.contains("use one of flood"),
+            "{misspelled}"
+        );
+        assert!(refused(&never_with(DRAUGHT, "flood")).contains("no soak would pair it"));
     }
 
     #[test]

@@ -8,6 +8,7 @@ use rusqlite::{Connection, Row};
 use serde::Deserialize;
 
 use crate::breach::Breach;
+use crate::plan::Number;
 use crate::rig::said_by;
 
 const MAY_CHANGE: &str = "may change";
@@ -24,7 +25,7 @@ pub struct Remote {
     origin: PathBuf,
     branch: String,
     seeded: String,
-    removed: BTreeMap<usize, String>,
+    removed: BTreeMap<Number, String>,
 }
 
 impl Remote {
@@ -53,7 +54,7 @@ impl Remote {
         )?)
     }
 
-    pub fn rewind(&mut self, fault: usize) -> anyhow::Result<()> {
+    pub fn rewind(&mut self, fault: Number) -> anyhow::Result<()> {
         let tip = tip_of(&self.origin, &self.branch)?;
         ensure!(
             tip != self.seeded,
@@ -74,7 +75,7 @@ impl Remote {
         Ok(())
     }
 
-    pub fn removed_by(&self, fault: usize) -> Option<&str> {
+    pub fn removed_by(&self, fault: Number) -> Option<&str> {
         self.removed.get(&fault).map(String::as_str)
     }
 

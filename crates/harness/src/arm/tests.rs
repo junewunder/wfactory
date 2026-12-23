@@ -9,6 +9,10 @@ pub mod standing;
 
 const ISSUE: &str = "github:o/r#42";
 
+fn current() -> Arm {
+    Catalog::offered().current()
+}
+
 fn gathered(name: &str, bytes: usize) -> Gathered {
     serde_json::from_value(json!({"name": name, "bytes": bytes})).unwrap()
 }
@@ -140,7 +144,7 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
     for (what, fingerprint) in [
         (
             "rules",
-            changed(|arm| arm.rules = Rules::no_check_can_hold()),
+            changed(|arm| arm.rules = Rules::all().no_check_can_hold()),
         ),
         (
             "a job's command",
@@ -240,7 +244,7 @@ fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
         ),
         (|arm| arm.first_inputs.work.clear(), &["first inputs"]),
         (
-            |arm| arm.rules = Rules::no_check_can_hold(),
+            |arm| arm.rules = Rules::all().no_check_can_hold(),
             &["ground rules"],
         ),
         (|arm| arm.wording.fix = "Fix.", &["prompt"]),
