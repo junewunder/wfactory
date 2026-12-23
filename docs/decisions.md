@@ -212,6 +212,10 @@ Two pass rates can agree while cases moved both ways, so the comparison names ea
 
 A later attempt starts a new journal, and a trial run by hand is in none. So before each trial the unit reads which planned trials have a record, how many sessions they used and which cases flipped, and journals that reading. No trial is paid for twice, and a budget already spent stops the unit before it starts one. The record is read at the tip of the default branch, so an experiment spends sessions only as it landed. A trial that leaves no record hands the unit back, since the same command goes on from what it left. A limit of no flipped case stops at the first one, since stopping before any would compare nothing.
 
+### A trial with a model worker needs an experiment unit and room under two ceilings
+
+A session has a shell, so asking only for some unit would let any worker spend usage nobody approved. The unit must work the experiment and its plan must hold the trial, so an agent cannot widen what was admitted. A record that does not say a script stood in for the model counts, because a miscount should cost a trial and not usage. A script beside Codex is no script, since Codex may get a session. Records are written when trials end, so experiments worked side by side can pass a ceiling by the trials then running. This stops a mistake, not a worker set on getting around it: one that clears `WF_UNIT` looks like the owner's shell.
+
 ### A lane for one kind of queued unit is known to wf
 
 `status` warns that the queue runs dry only while it can count all work, and a take function may draw on a tracker wf cannot see. An experiments lane written that way would have silenced the warning for the issue lanes too. So `Factory::queued_lane` names the kind and wf writes the take.

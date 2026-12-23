@@ -166,6 +166,14 @@ impl std::fmt::Display for Ends {
     }
 }
 
+pub fn worked_by(unit: &Unit) -> Result<Option<Id>> {
+    if unit.kind != KIND {
+        return Ok(None);
+    }
+    let Asked { experiment } = unit.payload()?;
+    Ok(Some(experiment))
+}
+
 pub fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let Asked { experiment } = unit.payload()?;
     let span = tracing::info_span!(

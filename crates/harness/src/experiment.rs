@@ -15,10 +15,14 @@ mod trial;
 mod trials;
 mod unit;
 
+pub use unit::worked_by;
+
 use experiments::{Record, Records, SessionCount, State};
 use wf::anyhow::Result;
 use wf::clap::{self, ArgMatches, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Value, json};
+
+use crate::trial::TRIAL_WORKER;
 
 const NAME: &str = "experiment";
 
@@ -42,6 +46,10 @@ enum Experiment {
 }
 
 pub fn register(factory: Factory) -> Factory {
+    let factory = match std::env::var(TRIAL_WORKER) {
+        Ok(program) => factory.env(TRIAL_WORKER, &program),
+        Err(_) => factory,
+    };
     factory
         .command(command(), run)
         .program(unit::KIND, unit::work)

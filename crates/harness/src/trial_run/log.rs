@@ -141,6 +141,7 @@ fn worker(selected: Option<&Value>, given: &Value) -> Worker {
             .into_iter()
             .filter_map(|field| Some((field.to_owned(), json!(of(field)?))))
             .collect(),
+        scripted: false,
     }
 }
 

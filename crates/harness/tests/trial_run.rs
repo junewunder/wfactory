@@ -22,6 +22,8 @@ exit 0"#;
 const LIMITED: &str = r#"echo '{"type":"result","subtype":"success","is_error":true,"duration_ms":412,"num_turns":1,"result":"You have hit your limit · resets 3pm","usage":{"input_tokens":7,"cache_creation_input_tokens":2,"cache_read_input_tokens":5,"output_tokens":3}}'
 exit 1"#;
 
+const SPENDS_USAGE: &str = "has a model worker, so it spends usage";
+
 const ANSWER: &str = "the whole world, not one reader";
 const ASKS_FIRST: &str = r#"at="$WF_STATE_DIR/../.."
 if { grep -raqF "$answer" "$at" || git cat-file --batch-all-objects --batch | grep -aqF "$answer" || env | grep -v '^answer=' | grep -qF "$answer"; }; then
@@ -477,7 +479,11 @@ fn a_session_a_usage_limit_stopped_gives_no_verdict_and_is_not_waited_out() {
     case.github.world.installs("claude", LIMITED);
     let mut command = case.runs(&[]);
     command.env_remove("WFACTORY_TRIAL_WORKER");
-    let trial = answers(command)["trial"].take();
+    let output = succeeds(command);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains(SPENDS_USAGE), "{said}");
+    let mut shown: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let trial = shown["trial"].take();
     assert_eq!(trial["verdict"]["is"], "no_verdict", "{trial:#}");
     let reason = trial["verdict"]["reason"].as_str().unwrap();
     assert!(reason.contains(lane::USAGE_LIMIT_ENDED), "{reason}");
@@ -487,6 +493,40 @@ fn a_session_a_usage_limit_stopped_gives_no_verdict_and_is_not_waited_out() {
     );
     assert_eq!(trial["worker"]["name"], "claude");
     assert!(trial["worker"]["model"].is_string(), "{trial:#}");
+    assert!(trial["worker"].get("scripted").is_none(), "{trial:#}");
+}
+
+#[test]
+fn inside_a_unit_that_works_no_experiment_only_a_scripted_trial_runs() {
+    let case = Case::new("development");
+    let shown = case.github.unit();
+    assert_eq!(shown["unit"]["kind"], "issue", "{shown:#}");
+    let within = |unit: &str| {
+        let mut command = case.runs(&[]);
+        command.env("WF_UNIT", unit);
+        command
+    };
+    let with_claude = |unit| {
+        let mut command = within(unit);
+        command.env_remove("WFACTORY_TRIAL_WORKER");
+        command
+    };
+    case.refuses(
+        with_claude("1"),
+        &["of the kind issue", "needs an experiment unit"],
+    );
+    let mut codex_may_take_it = within("1");
+    codex_may_take_it.env("WFACTORY_CODEX_MODEL", "made-up-model");
+    case.refuses(codex_may_take_it, &["needs an experiment unit"]);
+    for no_unit in ["999", "one", ""] {
+        case.refuses(with_claude(no_unit), &["WF_UNIT", "no such unit"]);
+    }
+
+    let output = succeeds(within("1"));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!said.contains(SPENDS_USAGE), "{said}");
+    let shown: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(shown["trial"]["worker"]["scripted"], true, "{shown:#}");
 }
 
 #[test]

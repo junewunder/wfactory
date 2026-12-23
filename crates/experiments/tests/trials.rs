@@ -95,6 +95,7 @@ fn trial(experiment: Option<Id>, repeat: u32) -> Trial {
             name: String::from("made-up-worker"),
             model: Some(String::from("made-up-model")),
             settings: map(json!({"effort": "high"})),
+            scripted: false,
         },
         factory_build: String::from("made-up-build"),
         sessions: vec![String::from("one"), String::from("two")],
