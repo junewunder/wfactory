@@ -141,15 +141,26 @@ impl<T: Filed> Files<T> {
             id: record.id().to_string(),
             why,
         })?;
-        let write = || {
-            let mut file = tempfile::Builder::new()
-                .permissions(std::fs::Permissions::from_mode(0o666))
-                .tempfile_in(&self.directory)?;
-            file.write_all(text.as_bytes())?;
-            Ok(file)
-        };
-        write().map_err(|why| Error::io("write in", &self.directory, why))
+        temporary(&self.directory, &text)
     }
+}
+
+pub fn replace_text(directory: &Path, path: &Path, text: &str) -> Result<(), Error> {
+    temporary(directory, text)?
+        .persist(path)
+        .map_err(|failed| Error::io("write", path, failed.error))?;
+    Ok(())
+}
+
+fn temporary(directory: &Path, text: &str) -> Result<tempfile::NamedTempFile, Error> {
+    let write = || {
+        let mut file = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o666))
+            .tempfile_in(directory)?;
+        file.write_all(text.as_bytes())?;
+        Ok(file)
+    };
+    write().map_err(|why| Error::io("write in", directory, why))
 }
 
 pub fn path_in(directory: &Path, name: impl Display) -> PathBuf {
@@ -193,7 +204,15 @@ pub fn read_toml<T: DeserializeOwned>(path: PathBuf, noun: &'static str) -> Resu
         Ok(text) => text,
         Err(why) => return Err(Problem::Unreadable { path, why }),
     };
-    toml::from_str(&text).map_err(|why| Problem::Unparsed {
+    parse_toml(path, noun, &text)
+}
+
+pub fn parse_toml<T: DeserializeOwned>(
+    path: PathBuf,
+    noun: &'static str,
+    text: &str,
+) -> Result<T, Problem> {
+    toml::from_str(text).map_err(|why| Problem::Unparsed {
         path,
         noun,
         why: Box::new(why),
@@ -201,7 +220,7 @@ pub fn read_toml<T: DeserializeOwned>(path: PathBuf, noun: &'static str) -> Resu
 }
 
 impl Error {
-    fn io(doing: &'static str, path: &Path, why: std::io::Error) -> Error {
+    pub(crate) fn io(doing: &'static str, path: &Path, why: std::io::Error) -> Error {
         Error::Io {
             doing,
             path: path.to_path_buf(),

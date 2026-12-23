@@ -61,7 +61,7 @@ fn known(listed: &FrictionList) -> String {
     lines.join("\n")
 }
 
-fn whole_seconds_around(calls: &Calls) -> anyhow::Result<Period> {
+pub(crate) fn whole_seconds_around(calls: &Calls) -> anyhow::Result<Period> {
     let ended = || calls.sessions.iter().map(|session| session.last_at_micros);
     let (first, last) = ended()
         .min()

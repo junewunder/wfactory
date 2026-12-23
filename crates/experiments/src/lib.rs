@@ -7,6 +7,7 @@ mod comparison;
 mod counts;
 mod decisions;
 mod design;
+mod due;
 mod files;
 mod find;
 mod finding;
@@ -24,6 +25,7 @@ mod record;
 mod records;
 mod retirement;
 mod retirements;
+mod route_edit;
 mod rules;
 mod slug;
 mod text;
@@ -39,6 +41,7 @@ pub use crate::comparison::{
 };
 pub use crate::counts::{ArmCounts, SessionCount, TrialCounts, UsageCount, count_trials};
 pub use crate::design::{Design, Lack};
+pub use crate::due::Due;
 pub use crate::find::{Found, Matched};
 pub use crate::finding::{Finding, Recommendation};
 pub use crate::goal::{BadGoal, Goal};
@@ -48,8 +51,8 @@ pub use crate::look_backs::{
     ArmSessions, FEWEST_JUDGED_SESSIONS, LOOK_BACKS_DIRECTORY, LookBack, LookBackError, LookBacks,
     LookedBack,
 };
-pub use crate::migration::{Implementation, Migration, Route, RouteSide};
-pub use crate::migrations::{MIGRATIONS_DIRECTORY, Migrated, Migrations};
+pub use crate::migration::{Implementation, Migration, Returned, Route};
+pub use crate::migrations::{MIGRATIONS_DIRECTORY, Migrated, Migrations, OldImplementation};
 pub use crate::pinned::{BadRewording, Pinned, Rewording};
 pub use crate::plan::{PlanError, PlannedTrial, Side};
 pub use crate::problem::{Problem, Problems};
@@ -62,3 +65,4 @@ pub use crate::text::{FINDING_MAX_WORDS, MAX_FINDINGS};
 pub use crate::trial::{Arm, Ending, FrictionCount, Slot, Trial, Usage, Verdict, Worker};
 pub use crate::trials::{TRIALS_DIRECTORY, TrialError, Trials};
 pub use machines::experiment::{Event, State};
+pub use machines::migration_route::{Event as RouteMove, State as RouteSide};

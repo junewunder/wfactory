@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -13,9 +14,14 @@ pub struct Filed {
     pub id: u64,
     node_id: String,
     pub number: u64,
-    title: String,
+    pub title: String,
     body: Option<String>,
-    pull_request: Option<IgnoredAny>,
+    pub pull_request: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct Linked {
+    id: u64,
 }
 
 pub struct Issues<'a> {
@@ -55,6 +61,19 @@ impl Issues<'_> {
         Ok(claimed)
     }
 
+    pub fn create(&self, title: &str, body: &str, labels: &[&str]) -> Result<Filed> {
+        let path = self.path("issues");
+        let mut fields = vec![format!("title={title}"), format!("body={body}")];
+        fields.extend(labels.iter().map(|label| format!("labels[]={label}")));
+        let mut args = vec!["api", "-X", "POST", &path];
+        for field in &fields {
+            args.extend(["-f", field]);
+        }
+        let answer = self.gh.run(self.root, &args)?;
+        serde_json::from_str(&answer)
+            .context("gh's answer to filing an issue is not the issue it made")
+    }
+
     pub fn propose(
         &self,
         title: &str,
@@ -63,18 +82,8 @@ impl Issues<'_> {
         unit: UnitId,
         named: Named<'_>,
     ) -> Result<Filed> {
-        let path = self.path("issues");
-        let title = format!("title={title}");
-        let body = format!("body={}", marked_as(body, unit, named));
-        let labels: Vec<String> = std::iter::once(&PROPOSED)
-            .chain(more_labels)
-            .map(|label| format!("labels[]={label}"))
-            .collect();
-        let mut args = vec!["api", "-X", "POST", &path, "-f", &title, "-f", &body];
-        args.extend(labels.iter().flat_map(|label| ["-f", label.as_str()]));
-        let answer = self.gh.run(self.root, &args)?;
-        let issue: Filed = serde_json::from_str(&answer)
-            .context("gh's answer to filing an issue is not the issue it made")?;
+        let labels = [&[PROPOSED], more_labels].concat();
+        let issue = self.create(title, &marked_as(body, unit, named), &labels)?;
         tracing::info!(
             name: "issue.proposed",
             repo = self.repo,
@@ -109,6 +118,53 @@ impl Issues<'_> {
         Ok(())
     }
 
+    pub fn read(&self, number: u64) -> Result<Filed> {
+        let answer = self
+            .gh
+            .run(self.root, &["api", &self.path(&format!("issues/{number}"))])?;
+        serde_json::from_str(&answer)
+            .with_context(|| format!("gh's answer about #{number} is not an issue"))
+    }
+
+    pub fn linked(&self, links: &str) -> Result<BTreeSet<u64>> {
+        Ok(self
+            .listed::<Linked>(&format!("{links}?per_page=100"))?
+            .into_iter()
+            .map(|issue| issue.id)
+            .collect())
+    }
+
+    pub fn link(&self, links: &str, field: &str, issue: &Filed) -> Result<()> {
+        self.gh.run(
+            self.root,
+            &[
+                "api",
+                "--silent",
+                "-X",
+                "POST",
+                &self.path(links),
+                "-F",
+                &format!("{field}={}", issue.id),
+            ],
+        )?;
+        tracing::info!(
+            name: "issue.linked",
+            repo = self.repo,
+            links,
+            number = issue.number,
+            "issue.linked"
+        );
+        Ok(())
+    }
+
+    pub fn link_under(&self, parent: u64, issue: &Filed) -> Result<()> {
+        self.link(&sub_issues(parent), "sub_issue_id", issue)
+    }
+
+    pub fn under(&self, parent: u64) -> Result<BTreeSet<u64>> {
+        self.linked(&sub_issues(parent))
+    }
+
     pub fn listed<T: DeserializeOwned>(&self, asked: &str) -> Result<Vec<T>> {
         let answer = self
             .gh
@@ -120,9 +176,13 @@ impl Issues<'_> {
         Ok(pages.into_iter().flatten().collect())
     }
 
-    pub fn path(&self, rest: &str) -> String {
+    fn path(&self, rest: &str) -> String {
         format!("repos/{}/{rest}", self.repo)
     }
+}
+
+fn sub_issues(number: u64) -> String {
+    format!("issues/{number}/sub_issues")
 }
 
 #[cfg(test)]

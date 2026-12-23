@@ -146,6 +146,7 @@ impl Comparison {
             counts[&Answer::FlippedToFail],
             counts[&Answer::NoVerdict]
         ));
+        lines.extend(self.matching_calls());
         let noisy = self
             .read_as(Reading::Noisy)
             .map(|case| case.case.as_str())
@@ -153,6 +154,27 @@ impl Comparison {
         list(lines, "Noisy cases excluded from the five counts", &noisy);
         list(lines, "Recorded trials with no verdict", &unjudged);
         list(lines, "Missing trials", &missing);
+    }
+
+    fn matching_calls(&self) -> Option<String> {
+        let compared: Vec<&ComparedFriction> = self
+            .read_as(Reading::Answered(Answer::BothPass))
+            .filter_map(|case| case.friction.as_ref())
+            .collect();
+        let friction = &compared.first()?.name;
+        let known: Vec<Matching> = compared.iter().filter_map(|it| it.totals()).collect();
+        if known.is_empty() {
+            return Some(format!(
+                "No case that both arms passed has every count of calls matching {friction}, so the arms are not compared by them."
+            ));
+        }
+        let baseline: u128 = known.iter().map(|total| total.baseline).sum();
+        let changed: u128 = known.iter().map(|total| total.changed).sum();
+        Some(format!(
+            "Calls matching {friction}: {baseline} under the baseline arm and {changed} under the changed arm, over the {} {} that both arms passed with every count known.",
+            known.len(),
+            case_word(known.len())
+        ))
     }
 
     fn changes(&self, counts: &BTreeMap<Answer, usize>) -> (usize, usize) {
@@ -169,15 +191,28 @@ impl Comparison {
     }
 }
 
+struct Matching {
+    baseline: u128,
+    changed: u128,
+}
+
 impl ComparedFriction {
-    fn change(&self) -> Option<Ordering> {
+    fn totals(&self) -> Option<Matching> {
         let total = |repeats: &[Option<FrictionCount>]| -> Option<u128> {
             repeats
                 .iter()
                 .map(|count| count.as_ref()?.matching.map(u128::from))
                 .sum()
         };
-        Some(total(&self.changed)?.cmp(&total(&self.baseline)?))
+        Some(Matching {
+            baseline: total(&self.baseline)?,
+            changed: total(&self.changed)?,
+        })
+    }
+
+    fn change(&self) -> Option<Ordering> {
+        let Matching { baseline, changed } = self.totals()?;
+        Some(changed.cmp(&baseline))
     }
 }
 

@@ -21,14 +21,6 @@ impl Fake {
             .file(&self.gh(), self.root(), unit)
             .map_err(|error| format!("{error:#}"))
     }
-
-    fn links_written(&self) -> Vec<(String, String)> {
-        self.writes()
-            .into_iter()
-            .filter(|call| call.iter().any(|arg| arg == "-F"))
-            .map(|call| (call[4].clone(), call[6].clone()))
-            .collect()
-    }
 }
 
 fn link(path: &str, field: &str) -> (String, String) {
