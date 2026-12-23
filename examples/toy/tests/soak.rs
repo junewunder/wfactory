@@ -118,8 +118,18 @@ fn a_held_worker_is_reported_still_moving_beside_two_landed_units_one_of_them_st
     let exit = soak::run(&programs, &options, clock, &mut report).unwrap();
     let holder = holder_at_the_first_claim(&repo, 2);
     let report = String::from_utf8(report).unwrap();
+    let recovery = report
+        .lines()
+        .find(|line| line.starts_with("  fault 1, stalled-worker on unit 3: injected at "))
+        .unwrap();
+    assert!(
+        recovery.contains(", undone at ") && recovery.contains(", recovered after "),
+        "{recovery}"
+    );
     assert_eq!(
-        report.replace(&holder, "LANE"),
+        report
+            .replace(&holder, "LANE")
+            .replace(recovery, "  RECOVERY"),
         "faults planned from seed 7, one at a time:\n  \
          1. stalled-worker for 1s once unit 3 has its session step open\n\
          fault 1, stalled-worker: injected\n\
@@ -130,6 +140,8 @@ fn a_held_worker_is_reported_still_moving_beside_two_landed_units_one_of_them_st
          Write slugify (unit 1): done, attempts 1\n\
          still moving:\n  \
          Write clamp (unit 2): claimed, attempts 1: held by LANE, which is live\n\
+         recovery from each fault:\n  \
+         RECOVERY\n\
          every unit had one holder at a time, every state change is in the log, and only checked work landed\n\
          run this plan again: cargo xtask soak --for 2m --lanes 3 --seed 7 --function slugify --function clamp --function chunks --hold clamp --faults stalled-worker\n"
     );

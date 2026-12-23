@@ -165,7 +165,7 @@ fn soak(root: &Path) -> anyhow::Result<()> {
     soak.args(std::env::args_os().skip(2));
     if !start(&mut soak, CARGO_REMEDY)?.wait()?.success() {
         bail!(
-            "the soak run could not finish, left a unit neither done nor explained, or broke a promise, as shown above"
+            "the soak run could not finish, left a unit neither done nor explained, broke a promise, or was slow to recover from a fault or never did, as shown above"
         );
     }
     Ok(())

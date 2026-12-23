@@ -1,6 +1,10 @@
 use std::path::Path;
 use std::time::Duration;
 
+use anyhow::Context;
+use jiff::SignedDuration;
+use serde::Deserialize;
+
 use crate::rig::held;
 
 pub struct Struck<'a> {
@@ -14,17 +18,39 @@ pub type Does = fn(&Struck<'_>) -> std::io::Result<()>;
 pub struct Fault {
     pub name: &'static str,
     pub while_open: &'static [&'static str],
-    pub lasts: Duration,
+    pub record: &'static str,
     pub inject: Does,
-    pub undo: Does,
+    pub undo: Option<Undo>,
+}
+
+#[derive(Debug)]
+pub struct Undo {
+    pub after: Duration,
+    pub does: Does,
+}
+
+#[derive(Debug, Deserialize)]
+struct Record {
+    recovers_within: Option<SignedDuration>,
+}
+
+impl Fault {
+    pub fn bound(&self) -> anyhow::Result<Option<SignedDuration>> {
+        let record: Record = toml::from_str(self.record)
+            .with_context(|| format!("cannot read the record of the fault {}", self.name))?;
+        Ok(record.recovers_within)
+    }
 }
 
 pub static FAULTS: [Fault; 1] = [Fault {
     name: "stalled-worker",
     while_open: &["session"],
-    lasts: Duration::from_secs(1),
+    record: include_str!("../../../soak/faults/stalled-worker.toml"),
     inject: |struck| std::fs::write(held(struck.root, struck.function), ""),
-    undo: |struck| std::fs::remove_file(held(struck.root, struck.function)),
+    undo: Some(Undo {
+        after: Duration::from_secs(1),
+        does: |struck| std::fs::remove_file(held(struck.root, struck.function)),
+    }),
 }];
 
 pub fn names() -> [&'static str; FAULTS.len()] {
@@ -77,6 +103,40 @@ mod tests {
     fn every_fault_of_the_rig_has_a_record_and_every_recorded_rig_fault_exists() {
         let wrong = mismatches(&names(), &recorded());
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn every_fault_of_the_rig_carries_the_record_that_names_it_and_its_bound_reads() {
+        for fault in &FAULTS {
+            let record: toml::Table = toml::from_str(fault.record).unwrap();
+            assert_eq!(
+                record.get("rig_fault").and_then(toml::Value::as_str),
+                Some(fault.name),
+                "include the record of {} in FAULTS",
+                fault.name
+            );
+            fault.bound().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_records_bound_is_read_as_a_length() {
+        let bound = |record| {
+            Fault {
+                name: "made-up",
+                while_open: &["session"],
+                record,
+                inject: |_| Ok(()),
+                undo: None,
+            }
+            .bound()
+        };
+        assert_eq!(
+            bound("recovers_within = \"5s\"").unwrap(),
+            Some(SignedDuration::from_secs(5))
+        );
+        assert_eq!(bound("").unwrap(), None);
+        assert!(bound("recovers_within = \"soon\"").is_err());
     }
 
     #[test]

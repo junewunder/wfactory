@@ -1575,6 +1575,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "experiments",
+ "jiff",
  "machines",
  "os",
  "ra-ap-rustc_lexer",
