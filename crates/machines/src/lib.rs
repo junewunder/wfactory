@@ -96,6 +96,7 @@ machines! {
     pub mod owner_view;
     pub mod fault;
     pub mod move_back;
+    pub mod migration_route;
 }
 
 #[cfg(test)]

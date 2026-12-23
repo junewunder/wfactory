@@ -264,6 +264,10 @@ A removal keeps no trace of its reason, so a later session adds the thing back. 
 
 One success with a new implementation reads as leave to use it everywhere. So each situation is a route of its own, on the new side only by an experiment closed as supported, and a lookup never fills a gap: any default would answer for a situation nobody tried. A refuted experiment may carry an adoption but moves no route. An adoption stands when its evidence is reopened, but a route does not: the gate fails until it is back on the old side, since trusting what was trusted before is the safe answer while the doubt lasts. No check can tell that an experiment tried the route that cites it; whoever reads the diff must.
 
+### A route may go back while the gate is red, and its old side stays until all have left
+
+Reopening one experiment can put several routes in doubt. If each return needed a sound checkout, the first would wait for the second. So a return is refused only for a problem it adds, such as an old implementation already retired, while an advance needs everything sound. The earlier evidence stays beside the reason, or the next session would advance the route on it again unaware. The routes left at the end are often the hard ones, so one of them is enough to hold up the retirement, also of a directory around the old path. Deleting the old implementation without a retirement goes unseen; whoever reads the diff must catch that.
+
 ### A trial record stays in the state directory
 
 A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
