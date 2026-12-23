@@ -70,6 +70,103 @@ fn a_commit_the_gate_fails_goes_back_to_a_session_that_reads_the_findings() {
 }
 
 #[test]
+fn the_resumed_worker_the_gate_repair_and_the_reviewer_read_the_owners_later_words() {
+    let world = World::new();
+    let source = world.freezes_an_issue();
+    world.gate_needs_lines(2);
+    world.worker_first(
+        r#"wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
+call() {
+  printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":%s}}\n' "$1" "$2" | "$wf" mcp
+}
+call read_inputs '{}' >> "$saw"
+if [ "$(wc -l < "$saw")" -eq 1 ]; then
+  call ask_owner '{"question":"Greet whom?","options":[{"key":"all","label":"Everyone","changes":"Greet the whole world."},{"key":"one","label":"One reader","changes":"Greet the reader."}]}'
+  call ask_owner '{"question":"In capitals?"}'
+  eval "$WF_SUBMIT --outcome needs --report 'Greet whom?'"
+  exit 0
+fi"#,
+    );
+    let waiting = worked_on(&world, &json!({"assignment": source}));
+    assert!(
+        waiting.to_string().contains(r#""state":"waiting""#),
+        "{waiting:#}"
+    );
+    let comment = json!({
+        "author": "keeper", "association": "OWNER", "voice": "owner",
+        "createdAt": "2026-02-01T04:05:06Z", "edited": false,
+        "body": "Use two lines.", "url": "https://github.test/o/r/issues/42#issuecomment-1"
+    });
+    let mut issue: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+    issue["comments"] = json!([comment]);
+    std::fs::write(source, issue.to_string()).unwrap();
+    succeeds(world.trial(&[
+        "tracker",
+        "answer",
+        "1",
+        "all",
+        "--note",
+        "Include everyone.",
+    ]));
+    succeeds(world.trial(&["tracker", "withdraw", "2", "--note", "Either case works."]));
+    succeeds(world.trial(&["lane", "--name", "t", "--until-empty"]));
+
+    let prompts = world.prompts();
+    let roles: Vec<_> = prompts.iter().map(|(role, _)| role.as_str()).collect();
+    assert_eq!(roles, ["work", "work", "review"]);
+    assert!(prompts[1].1.contains(GATE_FINDING));
+    assert_eq!(world.cargo_calls().len(), 2);
+    assert!(world.gh_calls().is_empty());
+    let inputs: Vec<_> = world
+        .saw()
+        .iter()
+        .map(|line| {
+            let response: Value = serde_json::from_str(line).unwrap();
+            response["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(inputs.len(), 4);
+    let first = &inputs[0];
+    assert!(
+        first.starts_with("# .wf-gathered/issue.json\n\n"),
+        "{first}"
+    );
+    assert!(!first.contains("Use two lines.") && !first.contains("updates.json"));
+    for (step, read) in ["resumed", "repair", "review"]
+        .into_iter()
+        .zip(&inputs[1..])
+    {
+        assert!(
+            read.starts_with(first),
+            "Keep issue.json byte-identical for {step}: {read}"
+        );
+        let (_, updates) = read
+            .split_once("# .wf-gathered/updates.json\n\n")
+            .unwrap_or_else(|| {
+                panic!("Give {step} the answers and discussion in read_inputs: {read}")
+            });
+        let updates: Value = serde_json::from_str(updates).unwrap();
+        assert_eq!(
+            updates,
+            json!({
+                "answers": [
+                    {"question":1, "title":"Greet whom?", "reply":{
+                        "kind":"answered", "option":{"key":"all","label":"Everyone","changes":"Greet the whole world."},
+                        "note":"Include everyone."
+                    }},
+                    {"question":2, "title":"In capitals?", "reply":{"kind":"withdrawn","note":"Either case works."}}
+                ],
+                "changedSinceFirstGathered": [{"change":"commentAdded", "comment":comment}]
+            }),
+            "Give {step} every resolution and every change since the first gathering"
+        );
+    }
+}
+
+#[test]
 fn a_trial_unit_may_name_its_arm_and_an_unknown_one_starts_no_session() {
     let naming = |arm: &str| {
         let world = World::new();

@@ -1,4 +1,5 @@
 use serde::Serialize;
+use wf::Answer;
 
 use super::Assignment;
 use super::assignment::{Comment, LinkedIssue};
@@ -57,6 +58,9 @@ pub enum Change<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct News<'a> {
+    #[serde(skip_serializing_if = "<[Answer]>::is_empty")]
+    answers: &'a [Answer],
+    #[serde(skip_serializing_if = "<[Change]>::is_empty")]
     changed_since_first_gathered: &'a [Change<'a>],
 }
 
@@ -90,11 +94,12 @@ pub fn changes<'a>(
     Ok(changes)
 }
 
-pub fn render(changes: &[Change<'_>]) -> Result<Option<String>, String> {
-    if changes.is_empty() {
+pub fn render(changes: &[Change<'_>], answers: &[Answer]) -> Result<Option<String>, String> {
+    if changes.is_empty() && answers.is_empty() {
         return Ok(None);
     }
     serde_json::to_string(&News {
+        answers,
         changed_since_first_gathered: changes,
     })
     .map(Some)

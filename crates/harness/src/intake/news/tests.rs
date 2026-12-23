@@ -66,7 +66,7 @@ fn record(value: &Value) -> Assignment {
 
 fn rendered(earlier: &Value, later: &Value) -> Option<Value> {
     let (earlier, later) = (record(earlier), record(later));
-    render(&changes(&earlier, &later).unwrap())
+    render(&changes(&earlier, &later).unwrap(), &[])
         .unwrap()
         .map(|text| serde_json::from_str(&text).unwrap())
 }

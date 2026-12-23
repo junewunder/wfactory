@@ -133,7 +133,15 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         case_gate: gate.map(case_gate),
     };
     Ok(
-        match rounds(cx, &arm, &workspace, &at, &given, share.as_ref())? {
+        match rounds(
+            cx,
+            &arm,
+            &workspace,
+            &at,
+            &given,
+            share.as_ref(),
+            move |_| Assignment::read(&assignment),
+        )? {
             Rounds::Passed(passed) => Outcome::Finished {
                 note: format!("handed in {}", passed.candidate.commit()),
             },
