@@ -1689,6 +1689,17 @@ pub fn read_news(
     Ok(in_tiers(news, tiers))
 }
 
+pub fn cursor_since(store: &Store, since: Since, now: Timestamp) -> anyhow::Result<Cursor> {
+    let from = since
+        .at(now, &TimeZone::system())
+        .map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        from <= now,
+        "--since {from} is still to come: give a time that has passed, or --wait to block until something happens"
+    );
+    Ok(Cursor::before(store.sql()?, from)?)
+}
+
 pub fn read_news_up_to(
     store: &Store,
     after: Option<Cursor>,
@@ -1790,6 +1801,10 @@ pub fn parse_since(text: &str) -> Result<Since, String> {
 
 pub fn parse_upto(text: &str) -> Result<Since, String> {
     parse_past(text, "read news up to")
+}
+
+pub fn parse_news_since(text: &str) -> Result<Since, String> {
+    parse_past(text, "read news since")
 }
 
 fn parse_past(text: &str, to: &str) -> Result<Since, String> {

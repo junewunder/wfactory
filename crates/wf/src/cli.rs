@@ -138,7 +138,12 @@ pub enum FactoryCommand {
         from: u32,
         #[arg(help = "How many lanes it is to have, at least 1")]
         to: u32,
-        #[arg(long, default_value = "", help = "Why the number of lanes changes")]
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why the number of lanes changes"
+        )]
         note: String,
     },
     #[command(
@@ -267,7 +272,12 @@ pub struct UpArgs {
         help = "Move the open run back to the wf build it was on before its last move, and to the store as it stood then, which status names. It stops the lanes, landers and every session started since, brings the kept store up to date from the branches, pull requests, issues and the store it replaces, and starts the lanes on the kept wf build. A unit that landed since is done, and one with work on its branch or a pull request goes on from there or is left stuck for you with the reason. The run keeps the lanes, stop time and settings it has now. The store it replaces is set aside in set-aside in the state directory. Cut off partway, run it again to finish. With --dry-run it changes nothing and lists each unit that changed since and what becomes of it"
     )]
     pub back: bool,
-    #[arg(long, default_value = "", help = "Why the run starts or changes")]
+    #[arg(
+        long,
+        alias = "why",
+        default_value = "",
+        help = "Why the run starts or changes"
+    )]
     pub note: String,
 }
 
@@ -286,6 +296,8 @@ pub struct StatusArgs {
 pub struct NewsArgs {
     #[arg(long, value_parser = parse_cursor, help = "The cursor the last news printed; news since the open run's start, or since the beginning with no run open, unless given")]
     pub after: Option<tracker::Cursor>,
+    #[arg(long, value_name = "TIME", value_parser = crate::status::parse_news_since, conflicts_with = "after", help = "Show the news since this time in place of a cursor: a date and time such as 2026-12-10T07:30, or a length such as 8h for that long ago")]
+    pub since: Option<crate::status::Since>,
     #[arg(long, value_parser = crate::status::parse_wait, help = "Block up to this long, such as 30m, until something in the wake tier happens; return at once if something already has")]
     pub wait: Option<SignedDuration>,
     #[arg(long, value_name = "TIME", value_parser = crate::status::parse_upto, conflicts_with = "wait", help = "Show the news a reader would have been given at this time: a date and time such as 2026-12-10T07:30, or a length such as 8h for that long ago; without --after, since the start of the run open then")]
@@ -322,7 +334,7 @@ pub struct GrantArgs {
         help = "What to allow: drop, later-stop or wider-run"
     )]
     pub action: Option<tracker::Grantable>,
-    #[arg(long, value_name = "WHY", help = "Why you allow it")]
+    #[arg(long, alias = "why", value_name = "WHY", help = "Why you allow it")]
     pub note: Option<String>,
     #[arg(
         long,
@@ -351,7 +363,7 @@ pub struct DownArgs {
         help = "Skip the grace period: stop sessions still running at once"
     )]
     pub now: bool,
-    #[arg(long, default_value = "", help = "Why the run stops")]
+    #[arg(long, alias = "why", default_value = "", help = "Why the run stops")]
     pub note: String,
 }
 
@@ -563,7 +575,7 @@ pub enum Command {
             help = "Show at most this many of the newest matching events"
         )]
         limit: u32,
-        #[arg(long, conflicts_with_all = ["name", "unit", "job", "since", "level"], help = "Run this one query instead, read-only, and print its rows")]
+        #[arg(long, conflicts_with_all = ["name", "unit", "job", "level"], help = "Run this one query instead, read-only, and print its rows")]
         sql: Option<String>,
     },
     #[command(
@@ -600,13 +612,7 @@ pub enum Command {
         about = "List the latest verdict of each check at a commit",
         after_help = "Reads the check_run view of state.db: every check a gate, a landing or a measurement ran. For each check it shows the newest pass or fail at the commit, or else at its newest ancestor that has one, and says which commit that was. A verdict of the command the check last ran also counts at every commit with the same files, and the commit it ran on is named; a check with `reads` counts only at the commits it judged. A run that gave no verdict, such as one that could not start, never stands in for a pass or a fail: when one ran on a newer commit than the verdict shown, or later on the same commit, the line says so and --json gives it as `no_verdict_since`. A check with only such runs is listed as no verdict, with a null `verdict` in --json and the newest such run in its other fields. Run it inside the factory's git checkout."
     )]
-    Checks {
-        #[arg(
-            long,
-            help = "The commit to look at: a branch, tag or commit id; defaults to the branch a factory lands on, such as origin/main, as last fetched (lanes fetch it); plain wf defaults to the upstream of the checked-out branch, else HEAD"
-        )]
-        at: Option<String>,
-    },
+    Checks(ChecksAsked),
     #[command(
         about = "Keep the result of a slow step whose output depends only on its inputs, and see what the cache holds",
         after_help = "For a step that takes minutes and gives the same output for the same inputs: an analysis, a generated dataset, a model's output. A factory's own code calls it: Cache::open on the state directory, then a key from what the step reads (file for content wf hashes, value for what the code states, depends_on for another entry's key, depends_on_copy for a folder holding a copy of one, sees for a path by name), then entry, which is a hit to copy_to a folder or a miss whose writer runs the step and commits the folder. get_or_build does both in one call. The folder is the cache's: copy_to and get_or_build empty it and leave exactly the entry there, with a .wf-cache-entry file naming its key, and refuse a folder holding other files. wf makes the key itself, and an entry promises only what was declared. One process writes a key at a time and the others wait; a writer that dies hands the key and its scratch folder to the next. The example factory examples/cache-factory in the wfactory repository shows it. status shows the keys being written and who waits on them, and names commands started as jobs that succeeded several times in a day, long, with one command line, which are worth caching.",
@@ -638,12 +644,29 @@ impl Command {
             Command::Job(job) => job.name(),
             Command::Report(report) => report.name(),
             Command::Submit { .. } => "submit",
-            Command::Checks { .. } => "checks",
+            Command::Checks(_) => "checks",
             Command::Cache(CacheCommand::List) => "cache list",
             Command::Cache(CacheCommand::Why { .. }) => "cache why",
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
         }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct ChecksAsked {
+    #[arg(
+        long,
+        help = "The commit to look at: a branch, tag or commit id; defaults to the branch a factory lands on, such as origin/main, as last fetched (lanes fetch it); plain wf defaults to the upstream of the checked-out branch, else HEAD"
+    )]
+    at: Option<String>,
+    #[arg(value_name = "COMMIT", hide = true, conflicts_with = "at")]
+    commit: Option<String>,
+}
+
+impl ChecksAsked {
+    pub fn commit(&self) -> Option<&str> {
+        self.at.as_deref().or(self.commit.as_deref())
     }
 }
 
@@ -768,7 +791,12 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(allow_negative_numbers = true, help = "The new priority")]
         priority: i64,
-        #[arg(long, default_value = "", help = "Why it moves in the queue")]
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why it moves in the queue"
+        )]
         note: String,
     },
     #[command(
@@ -811,7 +839,7 @@ pub enum TrackerCommand {
         question: QuestionRef,
         #[arg(help = "The key of the option chosen, when the question offers options")]
         key: Option<String>,
-        #[arg(long, help = "Why this answer")]
+        #[arg(long, alias = "why", help = "Why this answer")]
         note: String,
     },
     #[command(
@@ -823,7 +851,7 @@ pub enum TrackerCommand {
             help = "The question: its name or id, with or without q:"
         )]
         question: QuestionRef,
-        #[arg(long, help = "Why it is withdrawn")]
+        #[arg(long, alias = "why", help = "Why it is withdrawn")]
         note: String,
     },
     #[command(
@@ -839,6 +867,8 @@ pub enum TrackerCommand {
             help = "Only units carrying this label; repeat to list units carrying any of them"
         )]
         labels: Vec<String>,
+        #[arg(long, hide = true, conflicts_with = "state")]
+        all: bool,
     },
     #[command(about = "Show one unit and every transition it went through")]
     Show {
@@ -901,6 +931,7 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(
             long,
+            alias = "why",
             default_value = "",
             help = "Why it goes back and what to do differently: Cx::previous_attempt gives it to the next attempt's program"
         )]
@@ -918,7 +949,12 @@ pub enum TrackerCommand {
             help = "What was tried, such as \"restarted the proxy\""
         )]
         text: String,
-        #[arg(long, default_value = "", help = "Why you recorded what was tried")]
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why you recorded what was tried"
+        )]
         note: String,
     },
     #[command(
@@ -929,6 +965,7 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(
             long,
+            alias = "why",
             default_value = "",
             help = "Why it waits: Cx::previous_attempt gives it to the next attempt's program"
         )]
@@ -943,6 +980,7 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(
             long,
+            alias = "why",
             default_value = "",
             help = "Why it is recalled: Cx::previous_attempt gives it to the next attempt's program"
         )]
@@ -954,6 +992,7 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(
             long,
+            alias = "why",
             default_value = "",
             help = "Why it goes back and what to do differently: Cx::previous_attempt gives it to the next attempt's program"
         )]
@@ -963,7 +1002,7 @@ pub enum TrackerCommand {
     Drop {
         #[arg(help = "The unit's id")]
         id: i64,
-        #[arg(long, default_value = "", help = "Why it is dropped")]
+        #[arg(long, alias = "why", default_value = "", help = "Why it is dropped")]
         note: String,
     },
 }
@@ -1199,7 +1238,7 @@ pub enum JobCommand {
     Stop {
         #[arg(help = "The job's id")]
         id: i64,
-        #[arg(long, default_value = "", help = "Why it is stopped")]
+        #[arg(long, alias = "why", default_value = "", help = "Why it is stopped")]
         note: String,
     },
     #[command(

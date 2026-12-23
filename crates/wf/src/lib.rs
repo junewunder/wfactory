@@ -13,6 +13,7 @@ mod issue_needs;
 mod job;
 mod logging;
 mod mcp;
+mod meant;
 mod move_back;
 mod output;
 mod owner_take;
@@ -33,7 +34,7 @@ mod way_back;
 use std::path::Path;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 
 use crate::cli::{Cli, Command, Global, ReportCommand};
 use crate::output::Output;
@@ -85,7 +86,12 @@ pub use tracker::{NewsKind, Tier};
 pub use tracker::{ProbeFn, Probing};
 
 pub fn plain_main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match meant::matches(Cli::command(), std::env::args_os())
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+    {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    };
     let acting = match cli.acting() {
         Ok(acting) => acting,
         Err(refused) => return exit_code(Err(refused)),

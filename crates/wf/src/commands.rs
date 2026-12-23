@@ -40,12 +40,12 @@ pub fn execute(
         Command::Job(job) => {
             return crate::job::execute(job, state_dir, clock, memory_reserve, out);
         }
-        Command::Checks { at } => {
+        Command::Checks(asked) => {
             let root = crate::logging::git_toplevel().context(
                 "checks reads commits from the factory's checkout, and this directory is not in a git checkout: run it from the checkout the lanes work",
             )?;
-            let rev = match at {
-                Some(rev) => rev.clone(),
+            let rev = match asked.commit() {
+                Some(rev) => rev.to_owned(),
                 None => crate::checks::default_at(&root, factory.branch)?,
             };
             let mut store = open_store(state_dir, now)?;
@@ -70,6 +70,11 @@ pub fn execute(
             limit,
             sql,
         } => {
+            if let (Some(_), Some(from)) = (sql, since_micros(now, *since)?) {
+                anyhow::bail!(
+                    "--sql runs its query as written, so --since cannot narrow it: leave out --since and write the time into the query, as `at >= {from}` on event or transition, or `opened_at >= {from}` on span or command"
+                );
+            }
             let state = state_dir.join(DATABASE_FILE);
             let log = log_path(state_dir);
             let reader = logdb::Reader::open(&log, state.exists().then_some(state.as_path()))
@@ -306,7 +311,7 @@ fn execute_tracker(
                 tracker.prioritize(UnitId(*id), *priority)
             })?,
         )),
-        TrackerCommand::List { state, labels } => {
+        TrackerCommand::List { state, labels, .. } => {
             let (units, needs, waits, left_running) = tracker(state_dir, now, |tracker| {
                 Ok((
                     lane::in_lane_order(tracker.list_labelled(*state, labels)?, issue_kinds),

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -14,7 +15,7 @@ use serde::Serialize;
 
 use crate::cli::{
     DownArgs, FactoryCli, FactoryCommand, Global, GrantArgs, LanderArgs, LaneArgs, McpArgs,
-    ScheduleCommand, StackLanderArgs, UpArgs,
+    NewsArgs, ScheduleCommand, StackLanderArgs, UpArgs,
 };
 use crate::commands::open_store;
 use crate::hand::Hand;
@@ -716,7 +717,7 @@ impl Factory {
             self.name,
             kinds.join(", ")
         );
-        let mut command = FactoryCli::command().name(self.name.clone()).about(about);
+        let command = FactoryCli::command().name(self.name.clone()).about(about);
         if let Err(refused) =
             crate::schedule::check_own_names(&command, &self.commands, &self.scheduled)
                 .and_then(|()| crate::schedule::check_own_help(&self.commands))
@@ -743,10 +744,10 @@ impl Factory {
         }
         self.scheduled
             .extend(crate::schedule::probes_function(&self.probes));
-        for own in &self.commands {
-            command = command.subcommand(own.command.clone());
-        }
-        let matches = command.get_matches();
+        let matches = match self.asked(command, std::env::args_os()) {
+            Ok(matches) => matches,
+            Err(error) => error.exit(),
+        };
         if let Some((name, sub)) = matches.subcommand()
             && let Some(own) = self
                 .commands
@@ -930,46 +931,7 @@ impl Factory {
                     std::fs::create_dir_all(state_dir)?;
                     let now = clock();
                     let mut store = open_store(state_dir, now)?;
-                    if let Some(upto) = args.upto {
-                        let upto = upto
-                            .at(now, &jiff::tz::TimeZone::system())
-                            .map_err(anyhow::Error::msg)?;
-                        out.show(&crate::status::read_news_up_to(
-                            &store,
-                            args.after,
-                            upto,
-                            now,
-                            &self.news_tiers,
-                        )?)?;
-                        return Ok(ExitCode::SUCCESS);
-                    }
-                    let after = match args.after {
-                        Some(after) => after,
-                        None => match tracker::Runs::new(&mut store).open_run()? {
-                            Some(run) => tracker::Cursor::before(store.sql()?, run.started_at)?,
-                            None => tracker::Cursor::START,
-                        },
-                    };
-                    let shown = match (args.wait, &args.attended_by) {
-                        (Some(wait), Some(name)) => crate::status::wait_for_news_as(
-                            &mut store,
-                            name,
-                            after,
-                            wait,
-                            &SystemClock,
-                            &self.news_tiers,
-                        )?,
-                        (Some(wait), None) => crate::status::wait_for_news(
-                            &store,
-                            after,
-                            wait,
-                            &SystemClock,
-                            &self.news_tiers,
-                        )?,
-                        (None, _) => {
-                            crate::status::read_news(&store, after, now, &self.news_tiers)?
-                        }
-                    };
+                    let shown = self.news(args, &mut store, now)?;
                     out.show(&shown)?;
                     Ok(ExitCode::SUCCESS)
                 })
@@ -1002,6 +964,54 @@ impl Factory {
             }),
         };
         crate::exit_code(ran)
+    }
+
+    fn asked(
+        &self,
+        command: clap::Command,
+        words: impl IntoIterator<Item = OsString>,
+    ) -> Result<clap::ArgMatches, clap::Error> {
+        let own = self.commands.iter().map(|own| own.command.clone());
+        crate::meant::matches(command.subcommands(own), words)
+    }
+
+    fn news(
+        &self,
+        args: &NewsArgs,
+        store: &mut store::Store,
+        now: Timestamp,
+    ) -> anyhow::Result<crate::status::NewsShown> {
+        let after = match args.since {
+            Some(since) => Some(crate::status::cursor_since(store, since, now)?),
+            None => args.after,
+        };
+        if let Some(upto) = args.upto {
+            let upto = upto
+                .at(now, &jiff::tz::TimeZone::system())
+                .map_err(anyhow::Error::msg)?;
+            return crate::status::read_news_up_to(store, after, upto, now, &self.news_tiers);
+        }
+        let after = match after {
+            Some(after) => after,
+            None => match tracker::Runs::new(store).open_run()? {
+                Some(run) => tracker::Cursor::before(store.sql()?, run.started_at)?,
+                None => tracker::Cursor::START,
+            },
+        };
+        match (args.wait, &args.attended_by) {
+            (Some(wait), Some(name)) => crate::status::wait_for_news_as(
+                store,
+                name,
+                after,
+                wait,
+                &SystemClock,
+                &self.news_tiers,
+            ),
+            (Some(wait), None) => {
+                crate::status::wait_for_news(store, after, wait, &SystemClock, &self.news_tiers)
+            }
+            (None, _) => crate::status::read_news(store, after, now, &self.news_tiers),
+        }
     }
 
     fn lane_kinds(&self) -> Vec<lane::LaneKind> {
@@ -2378,6 +2388,9 @@ mod words_tests;
 
 #[cfg(test)]
 mod owner_act_tests;
+
+#[cfg(test)]
+mod spelling_tests;
 
 #[cfg(test)]
 mod settings_tests;
