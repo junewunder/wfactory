@@ -870,7 +870,7 @@ fn show_keeps_the_arm_totals_written_at_close_after_the_trials_are_gone() {
         ("reminded", "first", 1, "fail", json!(["one"])),
         ("plain", "first", 1, "pass", json!(["one", "two"])),
         ("plain", "first", 2, "pass", json!(["three"])),
-        ("plain", "second", 1, "no_verdict", json!(["four"])),
+        ("plain", "second", 1, "no_verdict", json!(["two", "four"])),
     ] {
         let mut trial = trial_record();
         trial["arm"]["name"] = json!(arm);
@@ -891,7 +891,10 @@ fn show_keeps_the_arm_totals_written_at_close_after_the_trials_are_gone() {
         {"arm": "plain", "trials": 3, "passes": 2, "fails": 0, "no_verdict": 1, "sessions": 4},
         {"arm": "reminded", "trials": 1, "passes": 0, "fails": 1, "no_verdict": 0, "sessions": 1}
     ]);
-    assert_eq!(record["trial_counts"], counts, "{text}");
+    assert_eq!(
+        record["trial_counts"], counts,
+        "count shared sessions once per arm: {text}"
+    );
     assert_eq!(
         record["sessions_used"], 4,
         "count shared sessions once across arms: {text}"

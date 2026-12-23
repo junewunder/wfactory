@@ -78,17 +78,20 @@ pub fn count_trials(trials: &[Trial]) -> Vec<TrialCounts<'_>> {
     for trial in trials {
         let arm = &trial.arm;
         for case in [None, Some(trial.case.as_str())] {
-            let row = rows.entry((arm, case)).or_insert(TrialCounts {
-                arm,
-                case,
-                trials: 0,
-                passes: 0,
-                fails: 0,
-                no_verdict: 0,
-                sessions: 0,
-            });
+            let (row, sessions) = rows.entry((arm, case)).or_insert((
+                TrialCounts {
+                    arm,
+                    case,
+                    trials: 0,
+                    passes: 0,
+                    fails: 0,
+                    no_verdict: 0,
+                    sessions: 0,
+                },
+                BTreeSet::<&String>::new(),
+            ));
             row.trials += 1;
-            row.sessions += trial.sessions.len();
+            sessions.extend(&trial.sessions);
             match trial.verdict {
                 Verdict::Pass => row.passes += 1,
                 Verdict::Fail => row.fails += 1,
@@ -96,7 +99,12 @@ pub fn count_trials(trials: &[Trial]) -> Vec<TrialCounts<'_>> {
             }
         }
     }
-    rows.into_values().collect()
+    rows.into_values()
+        .map(|(row, sessions)| TrialCounts {
+            sessions: sessions.len(),
+            ..row
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

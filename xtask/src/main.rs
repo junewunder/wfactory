@@ -582,6 +582,7 @@ outcome = "inconclusive"
 learned = ["results varied"]
 uncertain = "why"
 next = "repeat"
+sessions_used = 13
 
 [[trial_counts]]
 arm = "plain"

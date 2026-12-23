@@ -250,11 +250,25 @@ sessions = 2
             ],
         );
     }
+    for (present, missing) in [
+        (counts, "sessions_used"),
+        ("sessions_used = 2\n", "trial_counts"),
+    ] {
+        let closing = format!("{CONCLUSION}{present}");
+        refused(
+            &[("E-001", with_status("E-001", "One", "closed", &closing))],
+            "E-001",
+            &[&format!("closed without its {missing}:")],
+        );
+    }
     for (arm, says) in [
         ("/made/up", "path outside the repo in trial_counts"),
         (words(11).as_str(), "11 words in trial_counts"),
     ] {
-        let closing = format!("{CONCLUSION}{}", counts.replace("plain", arm));
+        let closing = format!(
+            "{CONCLUSION}sessions_used = 2\n{}",
+            counts.replace("plain", arm)
+        );
         refused(
             &[("E-001", with_status("E-001", "One", "closed", &closing))],
             "E-001",

@@ -240,12 +240,18 @@ impl Tree<'_> {
 
 fn unwritten(record: &Record) -> Vec<&'static str> {
     let blank = |text: &Option<String>| text.as_ref().is_none_or(|text| text.trim().is_empty());
-    named([
+    let mut missing = named([
         record.outcome.is_none(),
         record.learned.iter().all(|text| text.trim().is_empty()),
         blank(&record.uncertain),
         blank(&record.next),
-    ])
+    ]);
+    match (record.trial_counts.is_empty(), record.sessions_used) {
+        (true, Some(_)) => missing.push("trial_counts"),
+        (false, None) => missing.push("sessions_used"),
+        _ => {}
+    }
+    missing
 }
 
 fn present(record: &Record) -> Vec<&'static str> {
