@@ -1612,10 +1612,9 @@ While the branch is really broken and finished work waits, that costs one gate a
 
 A check that could not run says nothing about any change, so its halves would find out nothing and load a machine already in trouble.
 Most such trouble passes, so the stack is tried once more before the branch is asked.
-The branch tells a sick machine from a change too heavy for it, and only a run made now can, so an earlier pass does not count.
+Only a run of the branch made now tells a sick machine from a change too heavy for it.
+Any such run in the round counts, even one made because another change failed: a broken branch has one every round, and a stack that holds its mend would else stay whole for ever.
 Once the machine is the cause, each try asks the branch alone, since one check then says as much as two.
-The last answer is kept in a file for `status` and for a lander run with `--once`.
-A lander told to end clears it, or the fault would stand for ever.
 
 ### A stack lander ends itself, and nothing locks out a second machine
 

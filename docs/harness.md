@@ -74,6 +74,7 @@ Everything it promises nothing about is the factory's own Rust.
   A pull request that fails twice alone on the branch goes back to its unit with the output, and that unit fixes it with the branch merged in.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
+  A stack is split at once when the branch by itself already got a verdict in that round.
   If the branch gets none, the check cannot run on this machine: each try then waits longer than the one before, up to an hour, and `status` shows a standing fault with the reason.
   Run one stack lander for all machines, once every lane is on a build that has it.
   A gate check that opts in with `red_at_base` passes when it fails at the merge base too and the change adds no failure: by the names its pattern finds, or by exit code when it has no pattern.

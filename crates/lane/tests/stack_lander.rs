@@ -854,6 +854,55 @@ fn one_alone_without_a_verdict_is_set_apart_only_while_the_branch_gets_one() {
     assert_eq!(round.landed[0].pull_requests, [3], "{round:?}");
 }
 
+const MENDS: &str = "mends.txt";
+const HEAVY: &str = "heavy.txt";
+
+#[test]
+fn one_that_mends_a_broken_branch_lands_beside_one_that_fails_and_one_without_a_verdict() {
+    let stacks = Stacks::new();
+    let fails = |tree: &Path| !tree.join(MENDS).exists() || holds_bad(tree);
+    stacks.fails.set(fails);
+    for file in [BAD, MENDS, HEAVY] {
+        stacks.finishes(file);
+    }
+    let heavy = |asked: &ToGate<'_>| !fails(asked.tree) && asked.tree.join(HEAVY).exists();
+    let mut lander = stacks.lander();
+    let round = stacks.round_without_a_verdict_when(&mut lander, heavy);
+    assert_eq!(round.fail_with_the_branch, [1], "{round:?}");
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(round.landed[0].pull_requests, [2]);
+    assert_eq!(round.without_a_verdict[&3], "killed for memory");
+    stacks.assert_merged(2);
+    let round = stacks.round_without_a_verdict_when(&mut lander, heavy);
+    assert_eq!(round.sent_back, [1], "{round:?}");
+    stacks.assert_left(3);
+}
+
+#[test]
+fn only_a_check_of_the_branch_in_this_round_splits_what_first_gets_no_verdict_after_a_failure() {
+    for passed_in_an_earlier_round in [false, true] {
+        let stacks = Stacks::new();
+        let mut lander = stacks.lander();
+        if passed_in_an_earlier_round {
+            stacks.finishes("first.txt");
+            stacks.round_of(&mut lander);
+        }
+        let [bad, light, heavy] = [BAD, "light.txt", HEAVY].map(|file| stacks.finishes(file));
+        let round = stacks.round_without_a_verdict_when(&mut lander, |asked| {
+            !holds_bad(asked.tree) && asked.tree.join(HEAVY).exists()
+        });
+        assert_eq!(round.sent_back, [bad], "{round:?}");
+        if passed_in_an_earlier_round {
+            assert_eq!(round.no_verdict.as_deref(), Some("killed for memory"));
+            stacks.assert_left(light);
+        } else {
+            assert_eq!(round.without_a_verdict[&heavy], "killed for memory");
+            stacks.assert_merged(light);
+        }
+        stacks.assert_left(heavy);
+    }
+}
+
 const BUILT: u64 = 1 << 20;
 const REMOVED: &str = "stack_lander.removed_ignored_files";
 

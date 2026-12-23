@@ -160,6 +160,7 @@ pub struct StackLander {
     read_disk: ReadDisk,
     read_clock: ReadClock,
     check: StackCheck,
+    branch_answered_this_round: bool,
     unmeasured_since_a_gate: bool,
     home: Option<PathBuf>,
     resolvers: Vec<Resolver>,
@@ -185,6 +186,7 @@ impl StackLander {
             read_disk: Box::new(Disk::read),
             read_clock: Box::new(crate::github::now),
             check: stack_check(state_dir),
+            branch_answered_this_round: false,
             unmeasured_since_a_gate: true,
             home: None,
             resolvers: Vec::new(),
@@ -263,9 +265,9 @@ impl StackLander {
         let _entered = span.enter();
         self.keep_the_tree_within_its_bound();
         self.passed_this_round.clear();
+        self.branch_answered_this_round = false;
         let mut round = StackRound::default();
         let mut branch_failed_at: Option<String> = None;
-        let mut branch_answered = false;
         if self.check.state() == State::CannotRun {
             let (tip, base) = self.branch_anew(gate)?;
             if let Base::NoVerdict { why } = base {
@@ -273,7 +275,6 @@ impl StackLander {
                 return Ok(round);
             }
             branch_failed_at = matches!(base, Base::Fails).then_some(tip);
-            branch_answered = true;
         }
         let mut to_try = vec![self.next_to_try()?];
         while let Some(asked) = to_try.pop() {
@@ -293,7 +294,7 @@ impl StackLander {
             }
             if stack.on.len() > 1 {
                 if let Gated::NoVerdict { why } = &gated
-                    && !branch_answered
+                    && !self.branch_answered_this_round
                 {
                     if self.check.state() == State::INITIAL {
                         self.check_moved(Event::NoVerdictOnAStack, why);
@@ -308,7 +309,6 @@ impl StackLander {
                     if matches!(base, Base::Fails) {
                         branch_failed_at = Some(tip);
                     }
-                    branch_answered = true;
                 }
                 let second = stack.on.split_off(stack.on.len() / 2);
                 to_try.push(second);
@@ -326,7 +326,7 @@ impl StackLander {
             if matches!(base, Base::Fails) {
                 branch_failed_at = Some(tip);
             }
-            branch_answered |= no_verdict && matches!(base, Base::Passes | Base::Fails);
+            self.branch_answered_this_round |= no_verdict && matches!(base, Base::Passes);
             if matches!((&base, &gated), (Base::Passes, Gated::Failed { .. })) {
                 self.git
                     .restore(&self.tree(), &stack.commit)
@@ -802,6 +802,8 @@ impl StackLander {
         };
         tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, verdict, why, "stack_lander.gated");
         let branch_alone = stack.on.is_empty();
+        self.branch_answered_this_round |=
+            branch_alone && matches!(gated, Gated::Passed | Gated::Failed { .. });
         match &gated {
             Gated::NoVerdict { why } if branch_alone => {
                 self.check_moved(Event::NoVerdictOnTheBranch, why);
