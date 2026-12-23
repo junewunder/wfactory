@@ -787,3 +787,7 @@ Most corrections come after an issue lands. If an issue corrected before the own
 ### A gate pass is paired with its review by the order of an attempt's steps
 
 A failed gate may run again at the merge base under the same check name, and that run can pass. Counting it would give the change a pass it never had. A gate that fails only as the base does is recorded as failed, yet the work goes on to review. Leaving it out would hide what its reviewer found. The verdict alone tells neither apart, but the steps around it do.
+
+### A landed issue whose run cannot be read is unknown, and its last landing speaks for it
+
+A merge changes the branch, and the run keeps its own copy, so calling merged work active would tell the owner something works that the run does not have. With no run open, or a copy that is gone, `goals list` could still say landed. A reader would take that for not active, which nobody checked, so the issue is unknown and the landing stays in its evidence. An issue that landed twice is judged by its last landing, since a run that holds only the first lacks what the second one put right.
