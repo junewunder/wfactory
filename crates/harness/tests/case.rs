@@ -74,8 +74,12 @@ fn case_show_prints_the_record_of_a_materialized_case() {
         provider: unknown(),
         wf_build: unknown(),
     };
-    let record = wf::json!(given);
+    let mut record = wf::json!(given);
     std::fs::write(case.join(cases::GIVEN_FILE), record.to_string()).unwrap();
+    let assignment = case.join(cases::ASSIGNMENT_DIR);
+    std::fs::create_dir(&assignment).unwrap();
+    let gathered = assignment.join("assignment.json");
+    std::fs::write(&gathered, "offline").unwrap();
     let shown = |args: &[&str]| {
         let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
             .args(args)
@@ -98,6 +102,26 @@ fn case_show_prints_the_record_of_a_materialized_case() {
         "## prompt\nSay hello.\nLoudly.\n",
         "## checks offered\n[]\n",
         "## jobs offered\nunknown: not in the fixture\n",
+        "## prerequisites\nunavailable: the gathered assignment.json is not a JSON object: ",
+    ] {
+        assert!(words.contains(part), "{part}: {words}");
+    }
+    let issue = wf::json!({
+        "body": "Blocked by issue 12.",
+        "parent": null,
+        "blockedBy": {"nodes": [{
+            "number": 5,
+            "title": "Learn to speak",
+            "state": "CLOSED",
+            "url": "https://example.test/o/r/issues/5",
+        }], "totalCount": 2},
+    });
+    std::fs::write(&gathered, issue.to_string()).unwrap();
+    let words = shown(&["case", "show", "greet", "--use", "evaluation"]);
+    for part in [
+        "## prerequisites\nincomplete, 1 of 2 listed:\n- Learn to speak (#5, closed) https://example.test/o/r/issues/5\n",
+        "## sub-issues\nunavailable: the gathered issue has no subIssues field\n",
+        "## parent\nnone\n",
     ] {
         assert!(words.contains(part), "{part}: {words}");
     }
@@ -110,6 +134,11 @@ fn case_show_prints_the_record_of_a_materialized_case() {
         "evaluation",
     ]))
     .unwrap();
+    record["prerequisites"] =
+        wf::json!({"incomplete": {"seen": issue["blockedBy"]["nodes"], "total": 2}});
+    record["sub_issues"] = wf::json!({"unavailable": "the gathered issue has no subIssues field"});
+    record["parent"] = wf::json!("none");
+    record["linked_issues_left_out"] = wf::Value::Null;
     assert_eq!(json, record);
 }
 
