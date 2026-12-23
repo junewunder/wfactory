@@ -27,6 +27,7 @@ mod tell_owner;
 mod test_target;
 mod trial;
 mod trial_run;
+mod unit_usage;
 mod worker;
 
 use std::path::Path;
@@ -356,6 +357,7 @@ struct Reported {
     unit: UnitId,
     title: String,
     report: String,
+    usage: Option<cost::Figures>,
 }
 
 fn pull_request(
@@ -370,9 +372,10 @@ fn pull_request(
         RedBase::Strict => GATE_PASSED,
         RedBase::Compare(_) => NO_NEW_FAILURES,
     };
+    let body = marked(&observed.below(&reported.report), reported.unit);
     Ok(PullRequest {
         title: reported.title,
-        body: marked(&observed.below(&reported.report), reported.unit),
+        body: unit_usage::below(body, reported.usage),
         merges: Merges::StackLander,
         method: MergeMethod::Merge,
         fix,
@@ -567,11 +570,21 @@ fn maintain_under(
         previous: None,
         guides_called_for: &guides_called_for,
     });
+    let description = if checked.red_at_base().is_empty() {
+        GATE_PASSED
+    } else {
+        NO_NEW_FAILURES
+    };
+    let status = post_status(&at.repo, description);
+    if let Some(ended) = cx.check_reviewed(&workspace, &candidate, &[Check::Run(status)])? {
+        return Ok(ended);
+    }
     let pr = pull_request(
         Reported {
             unit: cx.unit(),
             title: unit.title.clone(),
             report: attempt.body(tell_owner::below(&report, told.as_ref())),
+            usage: unit_usage::observe(cx, &workspace)?,
         },
         &observed,
         &at.repo,
@@ -579,16 +592,7 @@ fn maintain_under(
         fix,
         reviewer,
     )?;
-    let description = if checked.red_at_base().is_empty() {
-        GATE_PASSED
-    } else {
-        NO_NEW_FAILURES
-    };
-    let status = post_status(&at.repo, description);
-    match cx.check_reviewed(&workspace, &candidate, &[Check::Run(status)])? {
-        None => cx.land_by_pull_request(&workspace, checked, &pr),
-        Some(ended) => Ok(ended),
-    }
+    cx.land_by_pull_request(&workspace, checked, &pr)
 }
 
 fn observe_trees(
@@ -955,12 +959,13 @@ mod tests {
             })
         };
         let observed = Observed::begin(&check(), Path::new("/made/up/tree"));
-        let opened = |red_base: &RedBase| {
+        let opened = |red_base: &RedBase, usage| {
             pull_request(
                 Reported {
                     unit: UnitId(68),
                     title: "change".into(),
                     report: "report".into(),
+                    usage,
                 },
                 &observed,
                 &at.repo,
@@ -969,18 +974,47 @@ mod tests {
                 reviewer.clone(),
             )
         };
-        let pr = opened(&RedBase::Strict)?;
+        let pr = opened(&RedBase::Strict, None)?;
         assert_eq!(
             pr.body,
             marked(&observed.below("report"), UnitId(68)),
             "Mark the report, or a worker's words posted under the owner's login read as the owner's"
+        );
+        let forty = cost::Usage {
+            sessions: 40,
+            usage_unknown: 40,
+            ..cost::Usage::default()
+        };
+        let usage = cost::Figures {
+            attempts_counted: 1,
+            implementation: forty,
+            total: forty,
+            ..cost::Figures::default()
+        };
+        let with_usage = opened(&RedBase::Strict, Some(usage))?;
+        let section = with_usage
+            .body
+            .strip_prefix(&pr.body)
+            .expect("Keep the report and every existing section unchanged above usage");
+        assert!(
+            section.starts_with("\n\n## Usage") && section.lines().count() <= 8,
+            "{section}"
+        );
+        assert!(
+            section.contains("40 implementation")
+                && section.contains("unknown in, unknown cached, unknown out"),
+            "{section}"
+        );
+        assert_eq!(
+            opened(&RedBase::Strict, Some(cost::Figures::default()))?.body,
+            pr.body
         );
         let compare = RedBase::read(Some("compare")).map_err(wf::anyhow::Error::msg)?;
         assert!(matches!(
             gate(&compare).red_at_base,
             Some(wf::WhenRedAtBase::NoNewFailures(_))
         ));
-        let comparing = opened(&compare)?;
+        let comparing = opened(&compare, None)?;
         assert_eq!(
             (comparing.gate, comparing.after_review),
             (
