@@ -95,10 +95,6 @@ impl Checkout {
 
     fn workers_give_up_at_once(&self) {
         self.github.world.worker_first(GIVES_UP_AT_ONCE);
-        let worker = self.github.world.at("bin/worker");
-        self.github
-            .world
-            .installs("claude", &format!("exec '{}'", worker.display()));
     }
 
     fn queues_it(&self) {
@@ -227,6 +223,36 @@ fn an_experiment_of_two_cases_ends_finished_with_a_record_of_each_planned_trial(
         !asked.iter().any(|call| call.starts_with("pr ")),
         "{asked:#?}"
     );
+}
+
+#[test]
+fn a_trial_with_a_model_worker_is_refused_while_its_ceiling_is_zero() {
+    let checkout = Checkout::with_an_experiment("9", "");
+    checkout.workers_give_up_at_once();
+    let worker = checkout.github.world.at("bin/worker");
+    checkout
+        .github
+        .world
+        .installs("claude", &format!("exec '{}'", worker.display()));
+    checkout.queues_it();
+    let mut lane =
+        checkout
+            .github
+            .runs(&["lane", "--name", "e", "--kind", "experiments", "--once"]);
+    lane.env_remove("WFACTORY_TRIAL_WORKER");
+    succeeds(lane);
+    let worked = checkout.worked();
+    assert_eq!(worked.state, "queued", "{worked:#?}");
+    for part in [
+        "Made-up reminder (E-001) has 0 recorded trials with a model worker",
+        "the ceiling for one experiment is 0",
+    ] {
+        assert!(worked.note.contains(part), "{part}: {worked:#?}");
+    }
+    assert!(worked.trials.is_empty());
+    assert_eq!(checkout.sessions_started(), 0);
+    let worlds = checkout.github.world.at("state/trial-worlds");
+    assert!(!worlds.exists(), "a repository was made");
 }
 
 #[test]

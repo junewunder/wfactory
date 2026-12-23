@@ -9,6 +9,7 @@ const REPO: &str = "o/r";
 const READY: &str = "wf-ready";
 const OWNER: &str = r#"{"login":"keeper","__typename":"User"}"#;
 const GH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../lane/tests/support/gh.sh");
+const PIECES_GH: &str = include_str!("pieces_gh.py");
 
 pub struct GitHub {
     pub world: World,
@@ -189,13 +190,28 @@ exit 1"#,
         let world = &self.world;
         let state = world.at("gh");
         std::fs::create_dir_all(state.join("pr")).unwrap();
+        let pieces = world.at("pieces");
+        std::fs::create_dir_all(&pieces).unwrap();
+        os::write_program(pieces.join("gh"), PIECES_GH).unwrap();
         world.installs(
             "gh",
             &format!(
-                "{}\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' \"$@\"",
+                r#"{}
+case "$*" in *" repos/{REPO}/issues"*)
+  '{pieces}/gh' "$@"
+  case "$*" in *POST*/blocked_by*)
+    if [ -f '{pieces}/holds' ]; then
+      touch '{pieces}/filed'
+      while [ -f '{pieces}/holds' ]; do sleep 0.1; done
+    fi ;;
+  esac
+  exit 0 ;;
+esac
+FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
                 world.records("gh $*"),
                 state.display(),
                 world.at("origin.git").display(),
+                pieces = pieces.display(),
             ),
         );
         std::fs::write(state.join("viewer"), OWNER).unwrap();
@@ -278,6 +294,12 @@ exit 1"#,
         succeeds(self.runs(&["stack-lander", "--once"]));
         succeeds(self.runs(&["schedule", "run", "probes"]));
         succeeds(self.runs(&["lane", "--name", "t", "--until-empty"]));
+    }
+
+    pub fn pieces(&self, name: &str) -> Value {
+        std::fs::read(self.world.at("pieces").join(name))
+            .map(|held| serde_json::from_slice(&held).unwrap())
+            .unwrap_or(Value::Null)
     }
 
     pub fn unit(&self) -> Value {

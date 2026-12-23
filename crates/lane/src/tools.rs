@@ -23,7 +23,7 @@ use crate::keyed::{
     Keyed, KeyedPlace, Unreplaced, Walls, checkouts_of, remove_place_tree, sandbox_of, writes_into,
 };
 use crate::review::ReviewStep;
-use crate::session::{Ask, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
+use crate::session::{Ask, SessionStart, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT, fresh_session_id};
 use crate::session_build::Ready;
 use crate::submit::Submitter;
 use crate::work::CheckRunTag;
@@ -80,6 +80,7 @@ pub struct SessionScope {
     pub unit: Unit,
     pub attempt: u32,
     pub effect: i64,
+    pub session: String,
     pub ask: Ask,
     pub workspace: PathBuf,
 }
@@ -91,15 +92,15 @@ pub fn session_scope(
     attempt: u32,
     effect: i64,
 ) -> Result<SessionScope, Error> {
-    let found: Option<(String, String, Option<String>)> = store
+    let found: Option<(String, String, Option<String>, Option<String>)> = store
         .sql()?
         .query_row(
-            "SELECT kind, input, build FROM effect WHERE id = ?1 AND unit = ?2 AND attempt = ?3 AND kind IN ('session', 'review') AND result IS NULL",
+            "SELECT kind, input, build, session_start FROM effect WHERE id = ?1 AND unit = ?2 AND attempt = ?3 AND kind IN ('session', 'review') AND result IS NULL",
             params![effect, unit.0, attempt],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?;
-    let (kind, input, began_by) = found.ok_or(Error::MovedOn)?;
+    let (kind, input, began_by, start) = found.ok_or(Error::MovedOn)?;
     let corrupt = || Error::Corrupt {
         effect,
         column: "input",
@@ -142,6 +143,17 @@ pub fn session_scope(
             ask
         }
     };
+    let start = match start {
+        Some(start) => serde_json::from_str(&start).map_err(|_| Error::Corrupt {
+            effect,
+            column: "session_start",
+            value: start,
+        })?,
+        None => SessionStart::Fresh {
+            id: fresh_session_id(store.id(), effect),
+        },
+    };
+    let session = start.session_id(ask.continues.as_ref()).to_owned();
     let unit = fence_step(store.sql()?, unit, attempt)?;
     let workspace = match unit.state {
         machines::unit::State::Landing => crate::landing_tree(state_dir, unit.id, attempt),
@@ -153,6 +165,7 @@ pub fn session_scope(
         unit,
         attempt,
         effect,
+        session,
         ask,
     })
 }

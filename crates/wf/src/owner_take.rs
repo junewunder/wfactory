@@ -721,6 +721,7 @@ fn scope_of(prompted: Prompted) -> SessionScope {
         unit: prompted.unit,
         attempt: prompted.attempt,
         effect: prompted.effect,
+        session: prompted.session,
         ask: prompted.ask,
         workspace: prompted.workspace,
     }

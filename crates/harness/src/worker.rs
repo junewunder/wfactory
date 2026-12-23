@@ -1,4 +1,4 @@
-use wf::{ClaudeCode, json};
+use wf::{ClaudeCode, Factory, Script, Worker, json};
 
 use crate::effort::Efforts;
 use crate::{CLAUDE_MODEL, offered, on_edit};
@@ -40,6 +40,46 @@ const WHOLE_SUITE_IN_THE_SHELL: [&str; 7] = [
     "Bash(cargo test *--all *)",
 ];
 
+const NEVER_HIDDEN: [&str; 2] = [lane::SUBMIT_TOOL, lane::TAKE_TOOL];
+
+pub fn hideable_tools() -> impl Iterator<Item = &'static str> {
+    lane::HARNESS_TOOLS
+        .into_iter()
+        .filter(|tool| !NEVER_HIDDEN.contains(tool))
+}
+
+pub fn name_without(tool: &str) -> String {
+    format!("claude-without-{tool}")
+}
+
+pub fn without(tool: &str, mut worker: ClaudeCode) -> ClaudeCode {
+    worker
+        .extra_args
+        .extend(["--disallowedTools".to_owned(), lane::served_name(tool)]);
+    worker
+}
+
+pub fn register(factory: Factory) -> Factory {
+    register_each(factory, claude(), without)
+}
+
+pub fn register_stand_in(factory: Factory, program: String) -> Factory {
+    let stand_in = Script {
+        command: vec![program],
+    };
+    register_each(factory, stand_in, |_, stand_in| stand_in)
+}
+
+fn register_each<W: Worker + Clone + Send + Sync + 'static>(
+    factory: Factory,
+    default: W,
+    without: fn(&str, W) -> W,
+) -> Factory {
+    hideable_tools().fold(factory.worker(default.clone()), |factory, tool| {
+        factory.named_worker(&name_without(tool), without(tool, default.clone()))
+    })
+}
+
 pub fn claude() -> ClaudeCode {
     claude_with(Efforts::from_env().unwrap_or_default())
 }
@@ -78,7 +118,11 @@ mod tests {
     use crate::effort::PINNED_FOR_CLAUDE;
 
     fn command_line(choice: WorkerChoice) -> Vec<String> {
-        claude_with(Efforts::default()).command(
+        command_line_of(&claude_with(Efforts::default()), choice)
+    }
+
+    fn command_line_of(worker: &ClaudeCode, choice: WorkerChoice) -> Vec<String> {
+        worker.command(
             "Fix it.",
             &SessionEnv {
                 submit_command: ["wf", "submit"].map(String::from).into(),
@@ -184,6 +228,43 @@ mod tests {
                 "Name the effort: left out, Claude Code picks one and nothing here says which: {argv:?}"
             );
         }
+    }
+
+    #[test]
+    fn hiding_a_tool_adds_only_its_served_name_to_the_default_command_line() {
+        let default = command_line(WorkerChoice::default());
+        for tool in hideable_tools() {
+            let hiding = without(tool, claude_with(Efforts::default()));
+            let mut argv = command_line_of(&hiding, WorkerChoice::named(&name_without(tool)));
+            let at = argv
+                .iter()
+                .position(|arg| arg == "--disallowedTools")
+                .unwrap_or_else(|| panic!("{tool} is not hidden: {argv:?}"));
+            let added: Vec<String> = argv.drain(at..at + 2).collect();
+            assert_eq!(added[1], format!("mcp__wf__{tool}"));
+            assert!(
+                argv[at].starts_with("--"),
+                "--disallowedTools takes every word up to the next flag: {argv:?}"
+            );
+            assert_eq!(argv, default, "{tool}");
+        }
+    }
+
+    #[test]
+    fn every_tool_wf_serves_a_lanes_session_may_be_hidden_but_submit() {
+        assert_eq!(
+            hideable_tools().collect::<Vec<_>>(),
+            [
+                "github_read",
+                "run_check",
+                "read_inputs",
+                "ask_owner",
+                "past_answers",
+                "start_job",
+                "job"
+            ],
+            "Add a tool no lane's session is offered to NEVER_HIDDEN, or an arm that hides it changes nothing"
+        );
     }
 
     #[test]

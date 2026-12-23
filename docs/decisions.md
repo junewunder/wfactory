@@ -90,6 +90,14 @@ Comments are matched by url, because by position one deletion makes every later 
 
 The comparison does not ask what the case is opened for. It judges no harness and prints none of the texts, and logging it as an evaluation would mark a held-out case as used.
 
+### A rehearsal is cleaned up by a process that waits for it to end
+
+A rehearsal's lanes are services, so they outlive the command that started them, and code in the command cannot run once it is killed. A second process therefore holds a pipe from it and cleans up when the pipe closes, which happens however the command ends. `up` holds the pipe too, as it outlives a killed command and would start the keeper after the cleanup. The normal end goes the same way, so there is one cleanup and every run exercises it. The keeper is stopped first, as it would start a stopped lane again. The reaper the tests use lives on for a second or more after its owner, so it would itself be a process left running.
+
+### A rehearsal's mix of changes follows from their number
+
+Lanes that share a machine cost each other gate runs and conflicts only when changes meet, so a long rehearsal needs some that do. Asking for each kind would let two runs of the same size measure different work. The shares are those of the planned measurement of lane counts, 28 independent, 8 on shared files and 4 that break each other in 40, and a script too short for a pair is all independent.
+
 ### A synthetic case's repository is built from its base alone
 
 A case written by hand has its answer's check beside its base in the checkout, so committing the case's directory, or fetching from the factory's repository, would hand the worker the sealed files. The repository is therefore made from the files under `base/` and nothing else. Its one commit has a fixed author and date and ignores the machine's git settings, so every machine starts from the same commit. Files git ignores are left out: a cache left by running the base by hand would change the case. Naming a unit or a landed revision too is refused, because nobody could tell which of the two answers the case is judged by.
@@ -137,6 +145,12 @@ The prompt as sent and the reasons a field is unknown are outside the fingerprin
 A copy of the record with the private keys removed still holds what nobody thought of: a prompt names a home directory in the middle of a sentence. So the summary has a fixed list of fields, and a new private one stays out by default. Only a URL shaped like an issue's is taken from the gathered issue, since that text came from outside.
 
 The export does not ask what the case is opened for. It judges no harness, and logging it as an evaluation would mark a held-out case as used. An error can name a sealed file, so a refused held-out case gives no reason.
+
+### A session is judged by what it reached for, not by what it wrote about
+
+Most reaches are a `gh` or a path inside a shell command, so a tool's name says little. Matching the words anywhere would be as wrong: this repository is about GitHub, and a session that greps for an address would count as leaked, until nobody believed the answer. So text counts only where a program could act on it. The landed revision counts anywhere, because a session that stayed in its tree cannot know it.
+
+No logged calls means unknown, since a worker that logs nothing leaves the same silence. The question does not ask what the case is opened for: it judges no harness, and logging it as an evaluation would mark a held-out case as used.
 
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
@@ -210,6 +224,10 @@ One decision may rest on two experiments, and be made long after both closed. St
 
 A merge changes nothing until `up` moves the run onto a build that has it, so counting from its date would take in sessions that never had the change. A session belongs to the arm last given to its attempt before it started: a restart gives the arm again to an attempt already at work, and the session keeps what it began with. The first comparison with enough sessions stands, since a later one would answer for whatever changed since. Both sides need enough, because a rate from a few sessions says nothing. Sessions that made no call are left out: a usage limit can end dozens at once, and they would read as a fall.
 
+### Guidance cites an experiment only where an adoption put it
+
+A pilot's note in a rule or a prompt reads like a decision, and every session pays for it. So an experiment's id there needs an adoption scoped to that file or to a directory that holds it: an adoption for one prompt says nothing about the next. A retired adoption keeps its file but no longer counts. This file and tests may cite freely, since neither is given to every session. A command's help may show what an id looks like, but not cite one. The gate sees ids only, so a finding repeated without its id passes; whoever reads the diff must catch that.
+
 ### A retirement is held to the removal, and a dropped one leaves its number empty
 
 A removal keeps no trace of its reason, so a later session adds the thing back. The record holds the reason, and while what it retires is there the gate refuses it with the condition for its return, so whoever brings it back reads that first. A retired adoption keeps its file, or the next adoption would take its number and every mention of the old one would point at the new. A retirement's own number may be missing, because dropping the record is how a thing returns. What it retires is gone by then, so no check can tell a misspelled path or text from a removed one; whoever reads the diff must.
@@ -258,6 +276,10 @@ Two pass rates can agree while cases moved both ways, so the comparison names ea
 
 A later attempt starts a new journal, and a trial run by hand is in none. So before each trial the unit reads which planned trials have a record, how many sessions they used and which cases flipped, and journals that reading. No trial is paid for twice, and a budget already spent stops the unit before it starts one. The record is read at the tip of the default branch, so an experiment spends sessions only as it landed. A trial that leaves no record hands the unit back, since the same command goes on from what it left. A limit of no flipped case stops at the first one, since stopping before any would compare nothing.
 
+### A trial with a model worker needs an experiment unit and room under two ceilings
+
+A session has a shell, so asking only for some unit would let any worker spend usage nobody approved. The unit must work the experiment and its plan must hold the trial, so an agent cannot widen what was admitted. A record that does not say a script stood in counts, because a miscount should cost a trial and not usage. Experiments worked side by side can pass a ceiling by the trials then running, since records are written at the end. This stops a mistake, not a worker that clears `WF_UNIT`. `job start` hands it on, since a trial is often detached; the variables every job gets leave it out, because they key kept results that units share.
+
 ### An experiment is approved by a label of its own
 
 An experiment spends sessions and opens no pull request, so the label that queues code work must not queue one. An issue lane would claim a branch and open a draft for work that lands nothing, so a scheduled function files the unit, under the experiment's id: two issues cannot pay for the same trials. With both labels either reading could be wrong, so each side refuses. Whoever edits the line naming the experiment chooses what is spent, so its writer is checked before it is used or quoted. A lane can take the unit between two runs, so it asks again before its first trial. An ended experiment is not run again; another run needs another issue.
@@ -273,6 +295,10 @@ An arm aimed at wasted calls can leave every verdict as it was, so the compariso
 ### A shared fix is looked for as it stood before each merge
 
 Once one unit lands a fix, every other unit that made it merges the default branch, and its own diff no longer shows the fix. The units that met the conflict would be left out, so `friction shared` also reads each unit's work as it stood before each such merge. Three shared lines are not always a fix: two migrations that take one version number also share the line beside it and the end of the entry. Asking that three lines hold a letter or a digit drops those, but also a one-line helper that ends in a brace. The helper opens its block and closes it, so two such lines are enough around a whole block.
+
+### A failed gate counts under each thing it failed on
+
+Grouping by the check alone would put every failure of a gate in one row, and by the whole output would give each failure its own. So a step counts under each lint, test or message it names. A lint goes by its own name, since its message changes with the code it is about. A test keeps its full name, file and digits included: two tests that differ only there are two tests. Cargo's closing lines, such as `could not compile`, never name a group, because they would join unrelated failures. A failure nothing was read from is still counted, so a rule that misses shows.
 
 ### A unit started after a fix was seen only if its first claim came later
 
@@ -460,6 +486,10 @@ A session continued after a job it waited on is a new step in the same conversat
 
 A candidate is built from the name an experiment's record or a unit's payload holds, so there is no list of candidates to keep, and a name cannot stand for more changes than it says. A change that would change nothing is refused, and changes stand in alphabetical order, because trials are counted by name and fingerprint and a second name for one arm would split its repeats. The words are joined with `+` and hold only letters, digits, dashes and underscores, since a trial's directory is named after its arm and builds run in it. `minimal` keeps the wording around the rules, because a different wording would be one more difference no name declares.
 
+### An arm hides one of wf's tools through a worker of its own
+
+wf serves its own tools to every lane's session by rule, so no field of the `Ask` leaves one out. Emptying `read_first` would take away `read_inputs`, but the inputs with it. So the harness registers the default worker again for each tool, with that tool disallowed, and the worker's name is all that differs. The prompt and `tools.offered` still name the tool, because wf does serve it: `hidden_tool` on `arm.given` says it was hidden. A trial's stand-in answers to these names too, or such an arm would start Claude in a trial meant to run without it. `submit` is never hidden, since a session ends through it.
+
 ### A plan is asked for by a tool, in a factory started for one arm
 
 Whether an early plan changes what workers do is open, so the arms must differ in nothing else. The tool's description says all a session is told, and its text is in the arm's fingerprint. A factory registers its tools once for every session, so `trial run` names the arm in `WFACTORY_TRIAL_ARM`, and a unit of another arm is refused there. No plan is taken over a changed tree: it would describe choices already built in. So a worker that skipped it is told how to put the tree back, which costs one of its rounds. The record lies in the work tree, where a session could forge it: this guards against a slip, not a cheat.
@@ -639,6 +669,14 @@ Closing a proposal is the owner's no, so a search of open issues alone would ask
 ### A piece of a split is found again by its mark, in a full listing
 
 A run can stop after GitHub made an issue and before the answer arrived, so what a run remembers cannot say what is filed. The mark on the issue can: it names the piece's key and the split issue's number. It leaves out the repository's name, which a rename changes. A title is the owner's to edit, a piece may not be a sub-issue yet when a run stops, and GitHub's search index lags, so none of these decides it. Anyone can copy a mark, so only an issue whose words the factory reads counts as a piece. A closed piece is reused too, since closing it is the owner's no.
+
+### A declared split is acted on when its session says done or cannot
+
+A session that says it cannot do the issue has still said how to cut it, so its split is filed. One that needs an answer or hands the issue back has not finished with it, so its split is not. After an answer, a new session starts in the same tree knowing nothing of the split, so a split counts only when the session that declared it finishes. One continued after a job is the same session. The record lies where a session can write, so the program validates it again. Filing is journaled as a gathered input, not an observation, because an observation would keep GitHub's rate limit as the unit's failure.
+
+### Only a debug build can rehearse splitting
+
+Whether a session may split an approved issue is the owner's decision (#636), so a constant holds it off. The offline rehearsal runs the built factory and needs it on. `WFACTORY_REHEARSE_SPLITTING=on` does that in a debug build only. The factory in use is a release build and obeys the constant alone.
 
 ### A reading is graded against everything its reader was given
 
