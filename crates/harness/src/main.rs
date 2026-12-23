@@ -1,6 +1,7 @@
 mod acceptance;
 mod active;
 mod arm;
+mod carried;
 mod corrections;
 mod culprit;
 mod effort;
@@ -147,6 +148,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = experiment::register(factory);
     factory = trial_run::register(factory);
     factory = cost::register(factory);
+    factory = carried::register(factory);
     factory = flaky_tests::register(factory);
     factory = overlap::register(factory);
     factory = propose::register(factory);
