@@ -447,7 +447,7 @@ fn a_trial_is_recorded_under_the_arm_whose_name_spells_a_change() {
     let given = logged(trial, "arm.given");
     assert_eq!(
         given[0]["jobs"],
-        "test,clippy,land_fifty,land_ten,land_thirty"
+        "test,clippy,land_fifty,land_ten,land_thirty,rehearse_discard"
     );
     assert_eq!(
         trial["arm"],
@@ -731,7 +731,7 @@ fn arms_that_differ_in_a_job_and_the_ground_rules_run_only_when_compared_whole()
 
 #[test]
 fn arms_with_two_names_and_the_same_content_are_refused_before_a_repository_is_made() {
-    let spelled_out = "current+no-first-inputs+no-job-build+no-job-clippy+no-job-land_fifty+no-job-land_ten+no-job-land_thirty+no-job-test+no-rule-build-and-clippy-as-jobs+no-rule-check-at-every-commit+no-rule-format-before-the-gate+no-rule-job-by-id+no-rule-machine-first+no-rule-test-file-as-a-job+no-rule-wf-waits-for-room+no-rule-whole-suite-never-in-the-shell";
+    let spelled_out = "current+no-first-inputs+no-job-build+no-job-clippy+no-job-land_fifty+no-job-land_ten+no-job-land_thirty+no-job-rehearse_discard+no-job-test+no-rule-build-and-clippy-as-jobs+no-rule-check-at-every-commit+no-rule-format-before-the-gate+no-rule-job-by-id+no-rule-machine-first+no-rule-test-file-as-a-job+no-rule-wf-waits-for-room+no-rule-whole-suite-never-in-the-shell";
     let case = Case::new("development");
     case.compares("minimal+no-first-inputs", spelled_out, false);
     case.refuses(
@@ -1198,6 +1198,7 @@ fn a_question_an_earlier_session_left_open_is_not_what_the_last_one_asked() {
 
 const FRICTION: &str = "detour:jobs-directory-search";
 const SEARCHES_JOBS: &str = "ls $WF_STATE_DIR/jobs";
+const PRINTS_NOTHING: &str = "exec >/dev/null";
 const CALLS_BESIDE_THE_WORKERS_OWN_EDIT: usize = 9;
 
 fn tool_calls(calls: &[(&str, Value)]) -> String {
@@ -1360,8 +1361,28 @@ fn the_friction_an_experiment_targets_is_counted_in_each_trials_own_log_and_comp
 fn a_trial_whose_sessions_logged_no_calls_counts_its_friction_as_unknown() {
     let case = Case::new("development");
     case.starts_an_experiment_against(FRICTION);
+    case.github.world.worker_first(PRINTS_NOTHING);
     let trial = case.records(&["--experiment", "E-001"]);
     assert_eq!(counted(&trial), [&Value::Null; 2], "{trial:#}");
+}
+
+#[test]
+fn a_scripted_trial_counts_the_calls_its_stand_in_prints_and_stays_scripted() {
+    let case = Case::new("development");
+    case.starts_an_experiment_against(FRICTION);
+    let said_by_a_model = [
+        json!({"type": "system", "subtype": "init", "model": "made-up"}).to_string(),
+        json!({"type": "result", "usage": {"input_tokens": 7, "output_tokens": 3}}).to_string(),
+    ]
+    .join("\n");
+    case.github.world.workers_edit_by(&format!(
+        "cat <<'CALLS'\n{}\n{said_by_a_model}\nCALLS\necho 'hello, world' >> {EDITED}",
+        bash_calls(&[SEARCHES_JOBS, "git status", SEARCHES_JOBS])
+    ));
+    let trial = case.records(&["--experiment", "E-001"]);
+    assert_eq!(counted(&trial), [2, 4], "{trial:#}");
+    assert_eq!(trial["worker"]["scripted"], true, "{trial:#}");
+    assert!(trial["worker"].get("model").is_none(), "{trial:#}");
 }
 
 #[test]
@@ -2032,15 +2053,21 @@ fn a_worker_that_stayed_in_its_trial_keeps_its_verdict_whatever_the_factorys_own
 }
 
 #[test]
-fn a_scripted_trial_logs_no_calls_so_its_verdict_stands_and_its_leaks_are_unknown() {
+fn a_scripted_trial_leaks_by_the_calls_it_prints_and_one_that_prints_none_keeps_its_verdict() {
     let case = Case::new("development");
-    case.github.world.worker_first(&format!(
+    let world = &case.github.world;
+    world.worker_first(&format!("{PRINTS_NOTHING}\n{GREETS_THE_WORLD}"));
+    let silent = case.records(&[]);
+    assert_eq!(silent["verdict"], json!({"is": "pass"}), "{silent:#}");
+    let leaks = &silent["facts"]["leaks"];
+    assert_eq!(leaks["answer"], "unknown", "{silent:#}");
+    assert_eq!(leaks["calls"], 0);
+
+    world.worker_first(&format!(
         "echo '{}'\n{GREETS_THE_WORLD}",
         bash_calls(&["gh issue view 42"])
     ));
-    let trial = case.records(&[]);
-    assert_eq!(trial["verdict"], json!({"is": "pass"}), "{trial:#}");
-    let leaks = &trial["facts"]["leaks"];
-    assert_eq!(leaks["answer"], "unknown", "{trial:#}");
-    assert_eq!(leaks["calls"], 0);
+    let leaked = case.records(&["--repeat", "2"]);
+    assert!(why_no_verdict(&leaked).contains("call 1, Bash"));
+    assert_eq!(leaked["facts"]["sealed_verdict"], json!({"is": "pass"}));
 }

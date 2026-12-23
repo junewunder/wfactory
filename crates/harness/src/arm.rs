@@ -1,5 +1,7 @@
 mod change;
+mod differences;
 mod parts;
+pub mod show;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,10 +12,11 @@ use wf::{
 
 use crate::arm::change::{Change, FORMS};
 use crate::guide::{CalledFor, Guides, Moment};
+use crate::issue_work::ASSIGNMENT;
 use crate::plan_first::PlanFirst;
 use crate::retired::{RETIRED, Retired};
 use crate::rules::Rules;
-use crate::{PREVIOUS, cargo_jobs, check, worker};
+use crate::{PREVIOUS, cargo_jobs, check, corrections, worker};
 
 #[cfg(test)]
 pub use crate::arm::change::names_one_model;
@@ -59,6 +62,16 @@ pub enum Input {
     PreviousAttempt,
 }
 
+impl Input {
+    fn file_name(self) -> &'static str {
+        match self {
+            Input::Issue => ASSIGNMENT,
+            Input::Corrections => corrections::GATHERED,
+            Input::PreviousAttempt => PREVIOUS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Wording {
     pub prompt: &'static str,
@@ -94,6 +107,12 @@ pub struct Session<'a> {
     pub corrections: Option<Gathered>,
     pub previous: Option<Gathered>,
     pub guides_called_for: &'a [CalledFor],
+}
+
+struct Built {
+    ask: Ask,
+    rules: String,
+    guides: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -260,10 +279,10 @@ impl Arm {
         sha256(&json!({ "arm": self, "default_worker": default_worker }).to_string())
     }
 
-    pub fn ask(&self, session: Session<'_>) -> Ask {
+    fn build(&self, session: Session<'_>) -> Built {
         let Session {
-            unit,
-            attempt,
+            unit: _,
+            attempt: _,
             task,
             picked_worker,
             issue: gathered_issue,
@@ -308,6 +327,16 @@ impl Arm {
             continues: None,
             silent_after: None,
         };
+        Built {
+            ask,
+            rules: own_rules,
+            guides: offers.iter().map(|offer| offer.name).collect(),
+        }
+    }
+
+    pub fn ask(&self, session: Session<'_>) -> Ask {
+        let (unit, attempt, task) = (session.unit, session.attempt, session.task);
+        let Built { ask, rules, guides } = self.build(session);
         tracing::info!(
             name: "arm.given",
             unit = unit.0,
@@ -325,9 +354,9 @@ impl Arm {
             jobs = names(ask.may_start.iter().map(|job| job.name.as_str())),
             first_inputs = names(ask.read_first.iter().map(Gathered::name)),
             first_inputs_bytes = ask.read_first.iter().map(Gathered::bytes).sum::<usize>(),
-            guides = names(offers.iter().map(|offer| offer.name)),
-            rules_bytes = own_rules.len(),
-            rules_sha256 = sha256(&own_rules),
+            guides = names(guides.into_iter()),
+            rules_bytes = rules.len(),
+            rules_sha256 = sha256(&rules),
             prompt_bytes = ask.prompt.len(),
             prompt_sha256 = sha256(&ask.prompt),
             "arm.given"

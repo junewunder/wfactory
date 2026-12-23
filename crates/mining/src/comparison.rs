@@ -15,7 +15,6 @@ use crate::friction::{Kind, name_of, title_of};
 use crate::judged::{Coverage, Reason};
 use crate::offered::{OfferKind, Uses, counted};
 use crate::offers::once_each;
-use crate::sent_back::is_gate_failure;
 
 const BETWEEN: &str = "..";
 const MAX_BUILDS_NAMED: usize = 5;
@@ -178,13 +177,14 @@ impl FromStr for ToolName {
 pub(crate) fn counts_no_sessions(name: &str) -> bool {
     name == name_of(Kind::Detour, CHECK_RERUN_UNCHANGED)
         || name.starts_with(&name_of(Kind::EmptyInput, ""))
-        || is_gate_failure(name)
+        || Kind::GateFailure.names(name)
+        || Kind::ReviewFinding.names(name)
 }
 
 pub(crate) fn parse_friction(text: &str) -> Result<FrictionName, String> {
     if counts_no_sessions(text) {
         return Err(format!(
-            "{text} counts gathers, check runs or failed gate steps, not sessions, so there are no sessions to compare: read it with friction show {text}"
+            "{text} counts gathers, check runs, failed gate steps or review findings, not sessions, so there are no sessions to compare: read it with friction show {text}"
         ));
     }
     text.parse()

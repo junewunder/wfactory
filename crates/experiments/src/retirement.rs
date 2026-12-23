@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::files::Filed;
 use crate::id::OfRetirements;
-use crate::{AdoptionId, Id, RetirementId, Scope};
+use crate::{AdoptionId, Id, RetirementId, Rewording, Scope};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,6 +15,8 @@ pub struct Retirement {
     pub observed: Option<String>,
     pub return_when: String,
     pub retires: Retires,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rewords: Vec<Rewording>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +125,10 @@ impl Retirement {
             (
                 "retires.text",
                 scope.is_some_and(|scope| scope.text.as_deref().is_some_and(blank)),
+            ),
+            (
+                "rewords fingerprints",
+                self.rewords.iter().any(Rewording::is_blank),
             ),
         ]
         .into_iter()

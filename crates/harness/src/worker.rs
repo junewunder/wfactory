@@ -1,4 +1,6 @@
-use wf::{ClaudeCode, Factory, Script, Worker, json};
+use std::path::Path;
+
+use wf::{ClaudeCode, Factory, Script, SessionEnv, Transcript, Worker, json};
 
 use crate::effort::Efforts;
 use crate::{CLAUDE_MODEL, offered, on_edit};
@@ -64,10 +66,35 @@ pub fn register(factory: Factory) -> Factory {
 }
 
 pub fn register_stand_in(factory: Factory, program: String) -> Factory {
-    let stand_in = Script {
+    let stand_in = StandIn(Script {
         command: vec![program],
-    };
+    });
     register_each(factory, stand_in, |_, stand_in| stand_in)
+}
+
+#[derive(Debug, Clone)]
+struct StandIn(Script);
+
+impl Worker for StandIn {
+    fn accepts_legacy_step(&self, command: Option<&[String]>, finished: bool) -> bool {
+        self.0.accepts_legacy_step(command, finished)
+    }
+
+    fn provider(&self) -> &str {
+        self.0.provider()
+    }
+
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+        self.0.command(prompt, env)
+    }
+
+    fn read(&self, output: &Path) -> Transcript {
+        let printed = std::fs::read(output).unwrap_or_default();
+        Transcript {
+            tools: lane::parse_stream_json(&String::from_utf8_lossy(&printed)).tools,
+            ..self.0.read(output)
+        }
+    }
 }
 
 fn register_each<W: Worker + Clone + Send + Sync + 'static>(
@@ -112,7 +139,7 @@ pub fn claude_with(efforts: Efforts) -> ClaudeCode {
 
 #[cfg(test)]
 mod tests {
-    use wf::{SessionEnv, SessionStart, Worker, WorkerChoice};
+    use wf::{SessionStart, WorkerChoice};
 
     use super::*;
     use crate::effort::PINNED_FOR_CLAUDE;
