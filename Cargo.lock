@@ -1627,6 +1627,7 @@ dependencies = [
  "jiff",
  "machines",
  "os",
+ "pulldown-cmark",
  "ra-ap-rustc_lexer",
  "serde",
  "serde_json",
