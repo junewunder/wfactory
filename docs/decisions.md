@@ -300,7 +300,7 @@ Grouping by the check alone would put every failure of a gate in one row, and by
 
 Two long findings share the words of any review, so only the first sentence that says something is compared. In a factory's own reviews, unrelated ones shared at most two fifths of their words, so half is the line. Paths and quoted names are not compared: two findings about one file are not one finding. Holding each against the first of a group keeps a chain of near matches from tying unlike findings together, and the group's name from changing.
 
-A finding lost in the splitting shows nowhere, so each section is split on its own. A heading that names a topic is no claim: two reviews may share it and nothing else.
+A review is split by one plain rule, though it splits some layouts wrongly. Rules that told a verdict or a section name from a finding needed another for every new layout, and each could drop findings unseen.
 
 ### A unit started after a fix was seen only if its first claim came later
 

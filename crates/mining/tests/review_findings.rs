@@ -128,388 +128,76 @@ fn words_that_say_little_and_names_put_in_placeholders_match_nothing() {
 }
 
 #[test]
-fn a_review_is_split_at_the_marks_it_uses_first_and_what_was_found_right_is_left_out() {
-    let numbered = "Two findings. I ran nothing.
+fn a_review_is_split_at_its_numbered_items_or_else_its_bullets_or_else_its_paragraphs() {
+    let numbered = "Two findings. The gate passes.
 
-1. **A comment was added.** Where: `src/a.rs`.
-   - Fix: remove it.
+- This stands before the first item.
 
-2. The lock is never released.
-   ```
-   3. printed by a command
-   ```
+1. The lock is never released.
+   - It stays held.
 
-**Checked and found right**
-- The migration keeps old rows.
-1. The help text is current.
-";
-    let bold = "One finding.
-
-**The lock is never released.**
-**Where:** `src/a.rs`
-
-1. A lane takes it.
-2. The lane ends.
+   2. An indented number stays in its item.
 
 **Fix:** release it.
-
-The rest looks right:
-- The migration keeps old rows.
+- So does a bullet.
+2. A comment was added.
 ";
-    let headed = "## Findings
+    let bold_numbers = "**1. The lock is never released.**
 
-### 1. The lock is never released
 It stays held.
-### 2. A comment was added
-Remove it.
+
+**2.** A comment was added.
 ";
-    let listed = "Both pass the gate:
-- The lock is never released.
-- A comment was added.
+    let bullets = "**Request changes**
+
+- **The lock is never released.**
+  - It stays held.
+
+  1. An indented number is no item.
+
+This stays in the item above it.
+* A comment was added.
 ";
     let paragraphs = "The lock is never released.
 It stays held.
 
-A comment was added.
+**A comment was added.**
 ";
-    for (review, findings) in [
-        (numbered, 2),
-        (bold, 1),
-        (headed, 2),
-        (listed, 2),
-        (paragraphs, 2),
-        ("", 0),
-    ] {
-        assert_eq!(count_of(review), findings, "{review}");
-        if findings == 0 {
-            continue;
-        }
-        let with_another = found(&[(1, review), (2, "The lock was never released.")]);
+    for review in [numbered, bold_numbers, bullets, paragraphs] {
+        let with_others = found(&[
+            (1, review),
+            (2, "The lock was never released."),
+            (3, "`src/c.rs` gained a comment."),
+        ]);
         assert_eq!(
-            rows(&with_another),
-            [("the lock is never released", 2, 2)],
+            rows(&with_others),
+            [
+                ("the lock is never released", 2, 2),
+                ("a comment was added", 2, 2)
+            ],
             "{review}"
         );
+        assert_eq!(with_others.findings, 4, "{review}");
     }
+    assert_eq!(count_of(""), 0);
 }
 
 #[test]
-fn a_sentence_that_opens_like_a_found_right_section_ends_no_finding() {
-    let numbered = "1. No test covers the new branch in `src/a.rs`.
-   No other test reaches it.
-2. The retry sleeps under a lock.
-The rest of the function still holds the lock.
-Nothing else in the gate catches this.
-3. A comment was added to `src/b.rs`.
-";
-    let paragraphs = "The retry sleeps under a lock.
-
-No other test covers the new branch.
-
-Nothing else in the gate catches a dropped row.
-
-The rest looks right, but the seat is never freed.
-
-A comment was added to `src/b.rs`.
-";
-    let bold = "**The retry sleeps under a lock.**
-It waits a minute.
-
-**No other caller releases the lock.**
-- The lane ends first.
-
-**Nothing else checks the seat.**
-
-**Checked arithmetic is skipped.**
-
-**A comment was added to `src/b.rs`.**
-";
-    for (review, findings) in [(numbered, 3), (paragraphs, 5), (bold, 5)] {
-        assert_eq!(count_of(review), findings, "{review}");
-        let with_another = found(&[(1, review), (2, "`src/c.rs` gained a comment.")]);
-        assert_eq!(rows(&with_another).len(), 1, "{review}\n{with_another:?}");
+fn a_heading_ends_a_finding_and_is_in_none() {
+    for [first, second] in [["1. ", "2. "], ["- ", "- "], ["", ""]] {
+        let review = |finding: &str, other: &str| {
+            format!(
+                "# Review\n\n## Correctness\n{first}{finding}\n## Test coverage\n\n{second}{other}\n"
+            )
+        };
+        let one = review("The lock is never released.", "A comment was added.");
+        let other = review("The help names an old flag.", "No test covers it.");
+        let both = found(&[(1, &one), (2, &other)]);
+        assert_eq!((both.findings, rows(&both)), (4, vec![]), "{one}{other}");
     }
-}
-
-#[test]
-fn only_what_was_found_right_is_left_out_and_not_what_comes_before_or_after_it() {
-    let one_finding = "The lock is never released.\n";
-    for closing in [
-        "Checked and found right:\n- The migration keeps old rows.\n- The help is current.",
-        "**What I checked and found right**\n\n- The migration keeps old rows.",
-        "## Checked\n\n### Migration\n\nIt keeps old rows.",
-        "**Read, with no other problem found**\n- The migration keeps old rows.",
-        "I found no fault in these, so they need no change:\n- The help is current.",
-        "The rest of the change looks right.\n\n- The migration keeps old rows.",
-        "Everything else holds up.",
-        "No other problem found in what I read.",
-        "**Not verified**\n- The help is current.",
-    ] {
-        let review = format!("{one_finding}\n{closing}\n");
-        let with_another = found(&[(1, &review), (2, "The lock was never released.")]);
-        assert_eq!(with_another.findings, 2, "{review}\n{with_another:?}");
-        assert_eq!(with_another.matched_no_other_unit, 0, "{review}");
-    }
-
-    let right_first = "Two findings.
-
-**Checked and found right**
-- The migration keeps old rows.
-
-**Findings**
-1. The lock is never released.
-
-The rest looks right.
-
-2. A comment was added.
-";
-    assert_eq!(count_of(right_first), 2);
-    assert_eq!(count_of("Checked and found right: the help."), 1);
-}
-
-#[test]
-fn a_heading_or_verdict_above_a_list_of_findings_is_not_a_finding() {
-    for section in [
-        "## Correctness",
-        "## Locks and retries",
-        "## Test coverage",
-        "# Review of the change\n\n## Correctness",
-        "**Request changes**",
-        "**Request changes.** Two findings.",
-        "**Must fix before landing**",
-        "**This is not ready to land.**",
-        "**This is not ready to land.**\n\nBoth pass the gate.",
-        "**Verdict: request changes**\n\nBoth pass the gate.",
-        "### `src/a.rs`",
-        "## 2 findings",
-    ] {
-        for (first_mark, second_mark) in [("1.", "2."), ("-", "-"), ("*", "*")] {
-            let listed = |first: &str, second: &str| {
-                format!("{section}\n\n{first_mark} {first}\n{second_mark} {second}\n")
-            };
-            let one = listed(
-                "A comment was added to `src/a.rs`.",
-                "No test covers `src/b.rs`.",
-            );
-            let other = listed("The lock is never released.", "The help names an old flag.");
-            let both = found(&[(1, &one), (2, &other)]);
-            assert_eq!(both.findings, 4, "{one}{other}");
-            assert_eq!(rows(&both), [], "{one}{other}");
-        }
-    }
-}
-
-#[test]
-fn a_section_name_is_no_finding_above_other_kinds_of_findings_either() {
-    for (review, findings) in [
-        (
-            "## Correctness\n- A comment was added.\n- No test covers it.\n",
-            2,
-        ),
-        (
-            "**Request changes**\nA comment was added.\n\nNo test covers it.\n",
-            2,
-        ),
-        (
-            "## Correctness\nA comment was added.\n\n## Tests\nNo test covers it.\n",
-            2,
-        ),
-        (
-            "## Locks\n\n### A comment was added\nGone.\n\n### No test covers it\n",
-            2,
-        ),
-        (
-            "## Lock problems\n\n**A comment was added.**\n\n**No test covers it.**\n",
-            2,
-        ),
-        (
-            "## Correctness\n1. A comment was added.\n## Tests\n1. No test covers it.\n",
-            2,
-        ),
-    ] {
-        assert_eq!(count_of(review), findings, "{review}");
-        let with_another = found(&[(1, review), (2, "`src/c.rs` gained a comment.")]);
-        assert_eq!(rows(&with_another).len(), 1, "{review}\n{with_another:?}");
-    }
-}
-
-#[test]
-fn text_under_a_section_name_is_kept_whatever_kind_of_line_comes_after_it() {
-    for (review, findings) in [
-        (
-            "## Correctness\nA comment was added to `src/a.rs`.\n\n## Test coverage\nNo test covers `src/b.rs`.\n",
-            2,
-        ),
-        (
-            "## Correctness\n- A comment was added to `src/a.rs`.\n- The lock is never released.\n\n## Test coverage\n- No test covers `src/b.rs`.\n",
-            3,
-        ),
-        (
-            "## Test coverage\nNo test covers `src/b.rs`.\n\n## Correctness\nA comment was added to `src/a.rs`.\n",
-            2,
-        ),
-        (
-            "## Correctness\n1. The lock is never released.\n\n## Test coverage\nNo test covers it.\n\n## Style\n- A comment was added.\n",
-            3,
-        ),
-        (
-            "## Correctness\nA comment was added.\n\n## The lock is never released\nIt stays held.\n",
-            2,
-        ),
-        (
-            "## Correctness\nA comment was added.\n\n**The lock is never released.**\nIt stays held.\n",
-            2,
-        ),
-        (
-            "## Correctness\n**The lock is never released.**\nIt stays held.\n\n## A comment was added\nRemove it.\n",
-            2,
-        ),
-        (
-            "**Comments**\nA comment was added.\n\n**The help names an old flag.**\nIt went away.\n",
-            2,
-        ),
-        (
-            "**The help names an old flag.**\nIt went away.\n\n**Comments**\nA comment was added.\n",
-            2,
-        ),
-        (
-            "**1. The lock is never released.**\n- Held.\n\n**Not blocking**\n- A comment was added.\n",
-            2,
-        ),
-        (
-            "**Must fix before landing**\nA comment was added.\n\n**The help names an old flag.**\n",
-            2,
-        ),
-        (
-            "**Request changes**\n- A comment was added.\n- The lock is never released.\n\n**No test covers it.**\n",
-            3,
-        ),
-    ] {
-        assert_eq!(count_of(review), findings, "{review}");
-        let with_another = found(&[(1, review), (2, "`src/c.rs` gained a comment.")]);
-        assert_eq!(rows(&with_another).len(), 1, "{review}\n{with_another:?}");
-    }
-
-    let covered = "## Correctness\nA comment was added.\n\n## Test coverage\nNo test covers it.\n";
-    let other = "## Correctness\nThe lock is never released.\n\n## Test coverage\nThe fixture sleeps a minute.\n";
-    assert_eq!(rows(&found(&[(1, covered), (2, other)])), []);
-}
-
-#[test]
-fn an_introduction_or_an_account_of_the_review_is_not_a_finding_beside_real_ones() {
-    for review in [
-        "## Findings\nBoth are small.\n\n### The lock is never released\nHeld.\n\n### A comment was added\n",
-        "**Findings**\nBoth are small.\n\n**The lock is never released.**\n\n**A comment was added.**\n",
-        "**Request changes**\nBoth are small.\n\n**The lock is never released.**\n\n**A comment was added.**\n",
-        "## Summary\nBoth are small.\n\n## Correctness\n- The lock is never released.\n- A comment was added.\n",
-        "## Locks and retries\n1. The lock is never released.\n2. A comment was added.\n\n## What I ran\nNothing but the gate.\n",
-        "# Review of lock handling\n\nBoth are small.\n\n## Correctness\n- The lock is never released.\n- A comment was added.\n",
-        "**This is not ready to land.**\n\n**The lock is never released.**\n\n**A comment was added.**\n",
-    ] {
-        assert_eq!(count_of(review), 2, "{review}");
-    }
-    assert_eq!(count_of("**Deadlock**\n"), 1);
-}
-
-#[test]
-fn a_found_right_section_placed_first_ends_where_the_findings_start() {
-    for opening in [
-        "**Must fix before landing**",
-        "**Request changes**",
-        "**This is not ready to land.**",
-        "**Findings**",
-        "**Correctness**",
-        "**Locks and retries**",
-        "## Test coverage",
-    ] {
-        for right in [
-            "**Checked and found right**\n- The migration keeps old rows.",
-            "Checked and found right:\n- The migration keeps old rows.",
-        ] {
-            for (first_mark, second_mark) in [("1.", "2."), ("-", "-")] {
-                let laid_out = |first: &str, second: &str| {
-                    format!("{right}\n\n{opening}\n{first_mark} {first}\n{second_mark} {second}\n")
-                };
-                let one = laid_out("The lock is never released.", "A comment was added.");
-                let other = laid_out("No test covers it.", "The help names an old flag.");
-                let both = found(&[(1, &one), (2, &other)]);
-                assert_eq!(both.findings, 4, "{one}{other}");
-                assert_eq!(rows(&both), [], "{one}{other}");
-            }
-        }
-    }
-    for (review, findings) in [
-        (
-            "**Checked and found right**\n- The help is current.\n\n**The lock is never released.**\n\n**A comment was added.**\n",
-            2,
-        ),
-        (
-            "**Checked and found right**\n- The help is current.\n\n**1. The lock is never released.**\n\n**2. A comment was added.**\n",
-            2,
-        ),
-        (
-            "## Checked and found right\n- The help is current.\n\n**Request changes**\n- The lock is never released.\n- A comment was added.\n",
-            2,
-        ),
-        (
-            "1. The lock is never released.\n\n**Checked and found right**\n\n**Migration**\nIt keeps old rows.\n\n**The help is current.**\n",
-            1,
-        ),
-    ] {
-        assert_eq!(count_of(review), findings, "{review}");
-    }
-}
-
-#[test]
-fn a_heading_or_bold_line_that_states_a_finding_keeps_what_is_under_it() {
-    for (review, findings) in [
-        (
-            "**The lock is never released.**\n\n1. A lane takes it.\n2. It ends.\n",
-            1,
-        ),
-        (
-            "**The lane keeps the lock.**\n1. A lane takes it.\n2. It ends.\n",
-            1,
-        ),
-        (
-            "### The lock is never released\n1. A lane takes it.\n2. It ends.\n",
-            1,
-        ),
-        (
-            "**Missing regression test**\n- Where: `src/a.rs`\n- Fix: add one.\n",
-            1,
-        ),
-        (
-            "**1. The lock is never released**\n- Held.\n\n**What is needed**\n- Release it.\n- Test it.\n",
-            1,
-        ),
-        (
-            "**Missing regression test**\n- Problem: the branch has none.\n- Fix: add one.\n",
-            1,
-        ),
-        (
-            "**Deadlock**\n- **Where:** `src/a.rs`\n- **Fix:** release it.\n",
-            1,
-        ),
-        (
-            "**The lock is never released.**\n**Blocking**\nIt is held.\n\n**Fix**\nRelease it.\n",
-            1,
-        ),
-        (
-            "## The lock is never released\nHeld.\n\n### Where\n`src/a.rs`\n\n### Details\nIt ends.\n",
-            1,
-        ),
-        (
-            "### Finding 1\nThe lock is held.\n\nStill.\n### Finding 2\nA comment.\n",
-            2,
-        ),
-        (
-            "### 1. Lock leak\n1. A lane takes it.\n2. It ends.\n### 2. Old help\n",
-            2,
-        ),
-    ] {
-        assert_eq!(count_of(review), findings, "{review}");
-    }
+    let closed = "1. Blocking.\n\n## Locks\nThe lock is never released.\n";
+    let both = found(&[(1, closed), (2, "The lock is never released.")]);
+    assert_eq!((both.findings, rows(&both)), (2, vec![]));
 }
 
 #[test]
