@@ -105,6 +105,8 @@ impl Factory {
                             probes: Some(&self.probe_names()),
                             drafts: drafts.as_ref(),
                             issue_kinds: &self.issue_kinds(),
+                            lane_kinds: &self.lane_kinds(),
+                            expects: Some(&self.expects),
                         },
                         &acting,
                         out,

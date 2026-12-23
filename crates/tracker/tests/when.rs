@@ -1,0 +1,467 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+
+use jiff::{SignedDuration, Timestamp};
+use store::Store;
+use tracker::{
+    ClaimRules, Foreseen, NewQuestion, On, Only, QuestionRef, Runs, StopTime, Tracker, UnitId, Up,
+    WaitInput, When,
+};
+use uuid::Uuid;
+
+const TTL: SignedDuration = SignedDuration::from_hours(1000);
+const LENGTHS: [i64; 20] = [
+    11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89,
+];
+const NOW: i64 = 10_000;
+
+fn at(minute: i64) -> Timestamp {
+    Timestamp::from_second(1_800_000_000 + minute * 60).unwrap()
+}
+
+struct Factory {
+    _dir: tempfile::TempDir,
+    store: Store,
+}
+
+impl Factory {
+    fn new() -> Factory {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        Factory { _dir: dir, store }
+    }
+
+    fn with_finished(lengths: &[i64]) -> Factory {
+        let mut factory = Factory::new();
+        for minutes in lengths {
+            factory.finished("unit", *minutes);
+        }
+        factory
+    }
+
+    fn tracker(&mut self) -> Tracker<'_> {
+        Tracker::new(&mut self.store)
+    }
+
+    fn queued(&mut self, kind: &str) -> UnitId {
+        self.tracker().add("a unit", "", kind, at(0)).unwrap()
+    }
+
+    fn claimed(&mut self, holder: &str, minute: i64) -> (UnitId, u32) {
+        let claim = self
+            .tracker()
+            .claim(holder, TTL, at(minute))
+            .unwrap()
+            .unwrap();
+        (claim.unit.id, claim.attempt)
+    }
+
+    fn finished(&mut self, kind: &str, minutes: i64) {
+        let id = self.queued(kind);
+        let claim = self
+            .tracker()
+            .take_unit(id, "lane-1", TTL, at(0))
+            .unwrap()
+            .unwrap();
+        self.tracker()
+            .finish(id, claim.attempt, "", at(minutes))
+            .unwrap();
+    }
+
+    fn suspended(&mut self, holder: &str, minute: i64, on: Vec<On>) -> UnitId {
+        let (id, attempt) = self.claimed(holder, minute);
+        let input = WaitInput {
+            on,
+            wake_on_stalled: false,
+            give_up_after: None,
+        };
+        let change = self.store.change().unwrap();
+        change
+            .sql()
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, 0, ?3, ?4, ?5)",
+                rusqlite::params![
+                    id.0,
+                    attempt,
+                    tracker::WAIT_STEP,
+                    serde_json::to_string(&input).unwrap(),
+                    at(minute).as_millisecond()
+                ],
+            )
+            .unwrap();
+        change.commit().unwrap();
+        self.tracker()
+            .suspend(id, attempt, "waits", at(minute))
+            .unwrap();
+        id
+    }
+
+    fn up(&mut self, up: Up) {
+        Runs::new(&mut self.store).up(&up, at(NOW)).unwrap();
+    }
+
+    fn lanes(&mut self, lanes: u32) {
+        self.up(Up {
+            lanes: Some(lanes),
+            ..Up::default()
+        });
+    }
+
+    fn when_under(&mut self, asked: &[UnitId], rules: ClaimRules) -> When {
+        let rules = ClaimRules {
+            in_order: self.tracker().list(None).unwrap(),
+            ..rules
+        };
+        self.tracker().when(asked, &rules, at(NOW)).unwrap()
+    }
+
+    fn when(&mut self, asked: &[UnitId]) -> When {
+        self.when_under(asked, ClaimRules::default())
+    }
+
+    fn foreseen(&mut self, unit: UnitId) -> Foreseen {
+        self.when(&[unit]).units.remove(0).foreseen
+    }
+
+    fn waits_on(&mut self, unit: UnitId) -> Vec<String> {
+        match self.foreseen(unit) {
+            Foreseen::WaitsOn { on } => on,
+            other => panic!("{other:?} names nothing it waits on"),
+        }
+    }
+}
+
+fn by(half: i64, nine_in_ten: i64) -> Foreseen {
+    Foreseen::By {
+        half: at(NOW + half),
+        nine_in_ten: Some(at(NOW + nine_in_ten)),
+    }
+}
+
+fn minutes_of(foreseen: &Foreseen) -> (i64, i64) {
+    match foreseen {
+        Foreseen::By {
+            half,
+            nine_in_ten: Some(nine_in_ten),
+        } => (
+            half.duration_since(at(NOW)).as_mins(),
+            nine_in_ten.duration_since(at(NOW)).as_mins(),
+        ),
+        other => panic!("{other:?} gives no two times"),
+    }
+}
+
+fn share(mut ends: Vec<i64>, tenths: usize) -> i64 {
+    ends.sort_unstable();
+    ends[(ends.len() * tenths).div_ceil(10) - 1]
+}
+
+fn third_of_three_over_two_lanes() -> Vec<i64> {
+    let mut ends = Vec::new();
+    for first in LENGTHS {
+        for second in LENGTHS {
+            for third in LENGTHS {
+                ends.push(first.min(second) + third);
+            }
+        }
+    }
+    ends
+}
+
+#[test]
+fn the_first_and_the_last_of_the_queue_match_a_count_of_every_way_it_can_go() {
+    let mut factory = Factory::with_finished(&LENGTHS);
+    let queue = [
+        factory.queued("unit"),
+        factory.queued("unit"),
+        factory.queued("unit"),
+    ];
+    factory.lanes(2);
+    let when = factory.when(&queue);
+    assert_eq!((when.lanes, when.units[0].finished), (2, LENGTHS.len()));
+    assert_eq!(
+        when.units[0].foreseen,
+        by(share(LENGTHS.to_vec(), 5), share(LENGTHS.to_vec(), 9))
+    );
+    let every_way = third_of_three_over_two_lanes();
+    let counted = (share(every_way.clone(), 5), share(every_way, 9));
+    let played = minutes_of(&when.units[2].foreseen);
+    assert!(
+        (played.0 - counted.0).abs() <= 2 && (played.1 - counted.1).abs() <= 2,
+        "played {played:?}, counted {counted:?}"
+    );
+    assert_eq!(when, factory.when(&queue), "the same state says the same");
+    let together = when.together.unwrap();
+    assert_eq!(together.units, 3);
+    let together = minutes_of(&together.foreseen);
+    assert!(
+        together.0 >= played.0 && together.1 >= played.1,
+        "all three are done no sooner than the last: {together:?}, {played:?}"
+    );
+}
+
+#[test]
+fn a_unit_that_took_several_attempts_counts_from_its_first_claim_not_its_last() {
+    let mut factory = Factory::new();
+    for _ in 0..5 {
+        factory.queued("unit");
+        let (id, first) = factory.claimed("lane-1", 0);
+        factory.tracker().release(id, first, "", at(100)).unwrap();
+        let (id, second) = factory.claimed("lane-1", 150);
+        factory.tracker().finish(id, second, "", at(160)).unwrap();
+    }
+    assert_eq!(
+        tracker::median_finished_attempt(factory.store.sql().unwrap(), "unit").unwrap(),
+        Some(SignedDuration::from_mins(10)),
+        "the length of the attempt that finished is far too short"
+    );
+    let first = factory.queued("unit");
+    let second = factory.queued("unit");
+    factory.lanes(1);
+    let when = factory.when(&[first, second]);
+    assert_eq!(when.units[0].foreseen, by(160, 160));
+    assert_eq!(
+        when.units[1].foreseen,
+        by(110 + 160, 110 + 160),
+        "its lane works 110 of those minutes and is free for the next while the unit is queued again"
+    );
+}
+
+#[test]
+fn fewer_than_five_finished_units_of_a_kind_give_no_time() {
+    let mut factory = Factory::with_finished(&LENGTHS);
+    for _ in 0..4 {
+        factory.finished("rare", 10);
+    }
+    let rare = factory.queued("rare");
+    let needs_it = factory.queued("unit");
+    let behind_it = factory.queued("unit");
+    factory
+        .tracker()
+        .need(needs_it, &On::Unit(rare), at(0))
+        .unwrap();
+    factory.lanes(1);
+    let when = factory.when(&[rare, behind_it]);
+    assert_eq!(when.units[0].finished, 4);
+    assert_eq!(
+        when.units[0].foreseen,
+        Foreseen::TooLittleToGoBy { needed: 5 }
+    );
+    assert!(minutes_of(&when.units[1].foreseen).0 > share(LENGTHS.to_vec(), 5));
+    assert_eq!(when.played_at_every_kinds_length, ["rare"]);
+    assert_eq!(
+        factory.waits_on(needs_it),
+        [format!(
+            "\"a unit\" (unit {rare}, queued), and only 4 units of its kind rare have finished, too few to tell when it ends"
+        )]
+    );
+    factory.finished("rare", 10);
+    assert!(matches!(factory.foreseen(rare), Foreseen::By { .. }));
+}
+
+#[test]
+fn a_unit_that_waits_on_an_answer_or_on_one_that_does_has_no_time_but_what_it_waits_on() {
+    let mut factory = Factory::with_finished(&LENGTHS);
+    let asks = factory.queued("unit");
+    let needs_it = factory.queued("unit");
+    let free = factory.queued("unit");
+    let question = NewQuestion {
+        title: "Which colour?",
+        detail: "",
+        name: Some("colour"),
+        options: &[],
+        default: None,
+        asked_by: None,
+        blocks: &[asks],
+    };
+    factory.tracker().add_question(&question, at(0)).unwrap();
+    factory
+        .tracker()
+        .need(needs_it, &On::Unit(asks), at(0))
+        .unwrap();
+    factory.lanes(1);
+    assert_eq!(
+        factory.waits_on(asks),
+        ["\"Which colour?\" (q:colour, open)"]
+    );
+    assert_eq!(
+        factory.waits_on(needs_it),
+        [format!(
+            "\"a unit\" (unit {asks}, queued), which waits on \"Which colour?\" (q:colour, open)"
+        )]
+    );
+    let alone = by(share(LENGTHS.to_vec(), 5), share(LENGTHS.to_vec(), 9));
+    assert_eq!(
+        factory.foreseen(free),
+        alone,
+        "a lane passes over what waits"
+    );
+    let reference = QuestionRef::Name(String::from("colour"));
+    factory
+        .tracker()
+        .answer(&reference, None, "blue", at(NOW))
+        .unwrap();
+    assert_eq!(factory.foreseen(asks), alone);
+    let after_it = minutes_of(&factory.foreseen(needs_it));
+    assert!(after_it.0 > minutes_of(&alone).0, "{after_it:?}");
+}
+
+#[test]
+fn a_unit_at_rest_says_so_and_so_does_one_that_needs_it() {
+    let mut factory = Factory::with_finished(&LENGTHS);
+    let parked = factory.queued("unit");
+    let needs_it = factory.queued("unit");
+    factory
+        .tracker()
+        .need(needs_it, &On::Unit(parked), at(0))
+        .unwrap();
+    factory.tracker().park(parked, "", at(0)).unwrap();
+    factory.lanes(1);
+    assert!(matches!(
+        factory.foreseen(parked),
+        Foreseen::AtRest { state } if state == machines::unit::State::Parked
+    ));
+    assert_eq!(
+        factory.waits_on(needs_it),
+        [format!("\"a unit\" (unit {parked}, parked)")]
+    );
+}
+
+#[test]
+fn a_need_on_a_time_holds_the_unit_until_then() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let unit = factory.queued("unit");
+    factory
+        .tracker()
+        .need(unit, &On::Time(at(NOW + 500)), at(0))
+        .unwrap();
+    factory.lanes(1);
+    assert_eq!(factory.foreseen(unit), by(530, 530));
+}
+
+#[test]
+fn a_unit_at_work_has_what_is_left_and_the_next_waits_for_its_lane() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let at_work = factory.queued("unit");
+    let next = factory.queued("unit");
+    assert_eq!(factory.claimed("lane-1", NOW - 20).0, at_work);
+    factory.lanes(1);
+    assert_eq!(factory.foreseen(at_work), by(10, 10));
+    assert_eq!(factory.foreseen(next), by(40, 40));
+}
+
+#[test]
+fn the_order_the_lanes_claim_in_is_the_order_played() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let older = factory.queued("unit");
+    let urgent = factory.queued("unit");
+    factory.tracker().prioritize(urgent, 1).unwrap();
+    factory.lanes(1);
+    assert_eq!(factory.foreseen(urgent), by(30, 30));
+    assert_eq!(factory.foreseen(older), by(60, 60));
+}
+
+#[test]
+fn only_a_lane_that_takes_the_kind_and_the_labels_brings_a_unit_forward() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let unit = factory.queued("unit");
+    assert_eq!(factory.foreseen(unit), Foreseen::NoLaneTakesIt);
+    factory.lanes(1);
+    let other_kinds = ClaimRules {
+        kinds_by_lane: BTreeMap::from([(1, vec![String::from("review")])]),
+        ..ClaimRules::default()
+    };
+    assert_eq!(
+        factory.when_under(&[unit], other_kinds).units[0].foreseen,
+        Foreseen::NoLaneTakesIt
+    );
+    assert_eq!(factory.foreseen(unit), by(30, 30));
+    factory.up(Up {
+        only: Only::Labels(vec![String::from("docs")]),
+        ..Up::default()
+    });
+    assert_eq!(factory.foreseen(unit), Foreseen::NoLaneTakesIt);
+}
+
+#[test]
+fn what_no_lane_would_claim_before_the_stop_time_has_no_time() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let first = factory.queued("unit");
+    let second = factory.queued("unit");
+    factory.up(Up {
+        lanes: Some(1),
+        until: StopTime::At(at(NOW + 50)),
+        ..Up::default()
+    });
+    let rules = ClaimRules {
+        expected: BTreeMap::from([(String::from("unit"), SignedDuration::from_mins(30))]),
+        ..ClaimRules::default()
+    };
+    let when = factory.when_under(&[first, second], rules);
+    assert_eq!(when.units[0].foreseen, by(30, 30));
+    assert_eq!(
+        when.units[1].foreseen,
+        Foreseen::NotBeforeTheRunStops {
+            until: Some(at(NOW + 50))
+        }
+    );
+}
+
+#[test]
+fn an_issue_github_holds_back_waits_on_what_holds_it() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let new = tracker::NewUnit {
+        title: "an issue",
+        kind: "unit",
+        ..tracker::NewUnit::default()
+    };
+    let unit = factory
+        .tracker()
+        .ensure("github:o/r#2", &new, at(0))
+        .unwrap()
+        .id();
+    factory.lanes(1);
+    let rules = ClaimRules {
+        held_back: BTreeMap::from([(String::from("github:o/r#2"), String::from("#1 (open)"))]),
+        ..ClaimRules::default()
+    };
+    assert_eq!(
+        factory.when_under(&[unit], rules).units[0].foreseen,
+        Foreseen::WaitsOn {
+            on: vec![String::from("#1 (open)")]
+        }
+    );
+}
+
+#[test]
+fn a_session_that_waits_is_foreseen_by_what_ends_its_wait_first() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let question = NewQuestion {
+        title: "Which colour?",
+        detail: "",
+        name: Some("colour"),
+        options: &[],
+        default: None,
+        asked_by: None,
+        blocks: &[],
+    };
+    factory.tracker().add_question(&question, at(0)).unwrap();
+    let colour = || On::Question(QuestionRef::Name(String::from("colour")));
+    factory.queued("unit");
+    let on_the_owner = factory.suspended("lane-1", NOW, vec![colour()]);
+    factory.queued("unit");
+    let on_the_first = factory.suspended("lane-1", NOW, vec![On::Unit(on_the_owner)]);
+    factory.queued("unit");
+    let on_either = factory.suspended("lane-1", NOW, vec![colour(), On::Time(at(NOW + 100))]);
+    factory.lanes(1);
+    let open = "q:1 \"Which colour?\" is open: answer or withdraw it";
+    assert_eq!(factory.waits_on(on_the_owner), [open]);
+    assert_eq!(
+        factory.waits_on(on_the_first),
+        [format!(
+            "unit {on_the_owner} \"a unit\", which waits on {open}"
+        )]
+    );
+    assert_eq!(factory.foreseen(on_either), by(130, 130));
+}

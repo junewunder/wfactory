@@ -24,6 +24,8 @@ pub struct FactoryKnows<'a> {
     pub probes: Option<&'a [String]>,
     pub drafts: Option<&'a lane::Drafts>,
     pub issue_kinds: &'a [String],
+    pub lane_kinds: &'a [lane::LaneKind],
+    pub expects: Option<&'a std::collections::BTreeMap<String, SignedDuration>>,
 }
 
 pub fn execute(
@@ -348,6 +350,15 @@ fn execute_tracker(
                 })
             })?;
             out.show(&shown)
+        }
+        TrackerCommand::When { ids, all } => {
+            let asked = if *all {
+                crate::when::Asked::EverythingQueued
+            } else {
+                crate::when::Asked::Units(ids.iter().copied().map(UnitId).collect())
+            };
+            let store = &mut open_store(state_dir, now)?;
+            out.show(&crate::when::when(store, &asked, factory, now)?)
         }
         TrackerCommand::Need { id, on } => {
             refuse_unregistered_probes(std::slice::from_ref(on), probes)?;

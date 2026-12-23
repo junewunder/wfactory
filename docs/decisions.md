@@ -773,6 +773,14 @@ One factory's model of its work is a table of characters and moves, another's a 
 `Factory::command` adds the factory's own subcommands beside the built-in ones, and `Factory::every` runs its code on a schedule, which reads the project's state and files units by key.
 A `Planner` trait waits until two planners show what they share.
 
+### An estimate plays the queue many times, and a unit's lane is free before the unit is done
+
+Adding up the middle lengths of what stands before a unit gives no spread, and adding up the long ones gives a time almost nothing would reach.
+The draws come from each unit's id, so asking twice about the same state gives one answer.
+No lane is held through a unit's waits and landing, which were half the length of this factory's own units.
+Counted as lane time, they would put the end of a long queue about twice as far away.
+A unit of a kind too rare to judge still takes a lane, so leaving it out would promise those behind it a lane they will not get.
+
 ### Work nests by child unit, never by helpers inside a session
 
 Chosen by the owner.

@@ -1,7 +1,7 @@
 use clap::Subcommand;
 use jiff::SignedDuration;
 use machines::unit::State;
-use tracker::{LabelChange, On, OwnerAction, QuestionRef};
+use tracker::{LAST_FINISHED, LEAST_FINISHED, LabelChange, On, OwnerAction, QuestionRef};
 
 use super::parsers::{parse_duration, parse_json, parse_label, parse_state};
 use super::{OwnerAct, QuestionCommand};
@@ -161,6 +161,21 @@ pub enum TrackerCommand {
         id: i64,
     },
     #[command(
+        about = "Estimate when units will be done, from how long the last finished units of their kind took",
+        after_help = format!("Each answer is two times: by the first, half of such units would be done, and by the second, nine in ten. A length runs from a unit's first claim to its end, with every wait and repeat in it, over the last {LAST_FINISHED} units of the kind that finished; with fewer than {LEAST_FINISHED} there is no time. The queue is played forward many times over the lanes that run now, in the order they claim, with needs and the run's stop time respected. A unit that waits on an answer, on a probe, or on a unit that does has no time, and what it waits on is named. Issues no unit exists for yet are not counted, though lanes may take them first. It is an estimate and changes nothing about what is claimed.")
+    )]
+    When {
+        #[arg(
+            value_name = "ID",
+            required_unless_present = "all",
+            conflicts_with = "all",
+            help = "The units' ids; with more than one, also when all of them are done"
+        )]
+        ids: Vec<i64>,
+        #[arg(long, help = "Every queued unit, in the order lanes claim")]
+        all: bool,
+    },
+    #[command(
         about = "Claim the oldest queued unit, after returning any claim whose lease ran out and whose lane is gone"
     )]
     Claim {
@@ -305,6 +320,7 @@ impl TrackerCommand {
             TrackerCommand::Add { .. } => "tracker add",
             TrackerCommand::List { .. } => "tracker list",
             TrackerCommand::Show { .. } => "tracker show",
+            TrackerCommand::When { .. } => "tracker when",
             TrackerCommand::Claim { .. } => "tracker claim",
             TrackerCommand::Renew { .. } => "tracker renew",
             TrackerCommand::Finish { .. } => "tracker finish",
