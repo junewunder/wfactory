@@ -39,7 +39,9 @@ impl Cx<'_> {
         workspace: &Workspace,
         checks: &[RunCheck],
     ) -> Result<Vec<Measured>, Stop> {
-        let head = self.git().head(&workspace.path).map_err(Error::from)?;
+        let head = self.step("measure_head", &(), |cx, _| {
+            Ok(cx.git().head(&workspace.path).map_err(Error::from)?)
+        })?;
         self.measured_at(workspace, Candidate::of(head), checks)
     }
 
