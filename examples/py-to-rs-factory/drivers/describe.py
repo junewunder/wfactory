@@ -16,14 +16,22 @@ DEFINES = (*FUNCTIONS, ast.ClassDef)
 IMPORTS = (ast.Import, ast.ImportFrom)
 FUTURE = "__future__"
 FINDS_BY_TEXT = {
+    "__builtins__",
+    "__globals__",
     "__import__",
+    "builtins",
     "eval",
     "exec",
+    "f_globals",
+    "f_locals",
+    "getmodule",
     "globals",
     "importlib",
+    "locals",
     "modules",
     "pkgutil",
     "runpy",
+    "vars",
 }
 MADE_BY_THE_COMPILER = {"__conditional_annotations__"}
 
@@ -53,6 +61,12 @@ def acts_when_loaded(node):
     if isinstance(node, ast.Expr):
         return not isinstance(node.value, ast.Constant)
     return not isinstance(node, IMPORTS) or getattr(node, "module", None) == FUTURE
+
+
+def imports_when_loaded(node):
+    if isinstance(node, ast.ClassDef):
+        return any(imports_when_loaded(part) for part in node.body)
+    return not isinstance(node, FUNCTIONS) and contains(node, IMPORTS)
 
 
 def loaded_by(tree, imports):
@@ -85,6 +99,8 @@ class Module:
         self.lines = text.split("\n")
         self.bound = {}
         self.always = []
+        self.in_order = []
+        self.place = {}
         tree = ast.parse(text, str(path))
         imports = list(self.imported_in(tree))
         self.loads = set(loaded_by(tree, imports))
@@ -98,8 +114,11 @@ class Module:
         )
         for node in tree.body:
             self.bind_what_is_set_by(node)
+            self.place[node] = len(self.in_order)
             if acts_when_loaded(node):
                 self.always.append(node)
+            if acts_when_loaded(node) or imports_when_loaded(node):
+                self.in_order.append(node)
 
     def imported_in(self, tree):
         for node in ast.walk(tree):
@@ -198,7 +217,7 @@ class Part:
             self.follow_names_in(*self.waiting.pop())
 
     def take_file(self, module):
-        self.pieces.add(self.library[module].text)
+        self.pieces.add((module, "whole", self.library[module].text))
         self.names_are_plain_in(module)
         for other in self.library:
             if other in self.library[module].loads or other.startswith(f"{module}."):
@@ -221,7 +240,8 @@ class Part:
 
     def run_what_loading_runs(self, module):
         home = self.library[module]
-        self.pieces.add("\n".join(home.lines_of(node) for node in home.always))
+        in_order = "\n".join(home.lines_of(node) for node in home.in_order)
+        self.pieces.add((module, "when loaded", in_order))
         self.waiting += [(module, node) for node in home.always]
 
     @functools.cache
@@ -239,7 +259,8 @@ class Part:
     def add(self, module, node):
         if node not in self.added:
             self.added.add(node)
-            self.pieces.add(self.library[module].lines_of(node))
+            home = self.library[module]
+            self.pieces.add((module, f"after {home.place[node]}", home.lines_of(node)))
             self.waiting.append((module, node))
 
     def call(self, module, name):
@@ -258,7 +279,7 @@ class Part:
             self.call_whole(module)
         for name, *attributes in names.chains:
             for imported in names.inside.get(name, []):
-                self.follow_import(name, imported, attributes)
+                self.follow_import(imported, attributes)
             if name in names.outside and (
                 name in home.bound
                 or f"{module}.{name}" in self.library
@@ -278,17 +299,15 @@ class Part:
         elif submodule in self.library or len(meanings) != 1:
             self.call_whole(module)
         elif isinstance(meanings[0], Imported):
-            self.follow_import(name, meanings[0], attributes)
+            self.follow_import(meanings[0], attributes)
         elif isinstance(meanings[0], DEFINES):
             self.call(module, name)
         else:
             self.add(module, meanings[0])
 
-    def follow_import(self, name, imported, attributes):
+    def follow_import(self, imported, attributes):
         if imported.module in self.library:
             self.descend(imported.module, [*imported.path, *attributes])
-        else:
-            self.pieces.add(f"{name} is {'.'.join([imported.module, *imported.path])}")
 
     def descend(self, module, attributes):
         self.enter(module)
@@ -307,6 +326,8 @@ class Library:
     def __init__(self, folder):
         self.modules = {}
         for path in sorted(folder.rglob("*.py")):
+            if (path.with_suffix("") / "__init__.py").exists():
+                continue
             *packages, name = path.relative_to(folder).with_suffix("").parts
             package = ".".join(packages)
             if name != "__init__":

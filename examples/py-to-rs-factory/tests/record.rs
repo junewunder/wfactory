@@ -694,6 +694,48 @@ fn an_edit_to_a_called_function_changes_the_header_when_the_call_is_not_plainly_
                 "import kit.texts as held\n\ndef asked(given: int):\n    return held.double(given)\n",
             ),
         ),
+        (
+            "",
+            String::from(
+                "from .numbers import double\n\nNAMES = vars()\n\ndef asked(given: int):\n    return NAMES['double'](given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "from .numbers import double\n\nNAMES = locals()\n\ndef asked(given: int):\n    return NAMES['double'](given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "from .numbers import double\n\ndef asked(given: int):\n    return asked.__globals__['double'](given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "import sys\nfrom .numbers import double\n\ndef asked(given: int):\n    return sys._getframe().f_globals['double'](given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "import sys\nfrom .numbers import double\n\nNAMES = sys._getframe().f_locals\n\ndef asked(given: int):\n    return NAMES['double'](given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "import inspect\nfrom .numbers import double\n\ndef asked(given: int):\n    return getattr(inspect.getmodule(asked), 'double')(given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "import builtins\nfrom .numbers import double\n\ndef asked(given: int):\n    return getattr(builtins, 'eval')('double')(given)\n",
+            ),
+        ),
     ];
     for (package, asked) in &layouts {
         let with = |numbers: &str| {
@@ -724,6 +766,133 @@ fn the_order_of_what_a_module_does_when_it_is_loaded_changes_the_header() {
         )])
     };
     assert_ne!(with("int", "str"), with("str", "int"));
+    let first_of_known = |after: &str, before: &str| {
+        header(&[(
+            "asked.py",
+            &format!("KNOWN = [1]\n{before}{after}\ndef asked(given: int):\n    return FIRST\n"),
+        )])
+    };
+    let (reads, writes) = ("FIRST = KNOWN[0]\n", "KNOWN[0] = 2\n");
+    assert_ne!(first_of_known(reads, writes), first_of_known(writes, reads));
+}
+
+#[test]
+fn swapping_what_two_names_stand_for_changes_the_header() {
+    let gap = "\ndef gap(given: int):\n    return first(given) - second(given)\n";
+    let asks_gap =
+        "from .tools import gap\n\ndef asked(given: int):\n    return gap(given)\n".to_owned();
+    let asks_itself = "\ndef asked(given: int):\n    return first(given) - second(given)\n";
+    let asks_modules = "\ndef asked(given: int):\n    return a.show(given) + b.show(given)\n";
+    let asks_the_package =
+        "from kit import first, second\n\ndef asked(given: int):\n    return first(given) - second(given)\n"
+            .to_owned();
+    let names = "from .numbers import double as first, half as second\n";
+    let names_swapped = "from .numbers import half as first, double as second\n";
+    let modules = "from . import one as a, two as b\n";
+    let modules_swapped = "from . import two as a, one as b\n";
+    let numbers =
+        "def double(given):\n    return given * 2\n\ndef half(given):\n    return given / 2\n";
+    let with = |package: &str, tools: &str, asked: &str| {
+        header(&[
+            ("__init__.py", package),
+            ("numbers.py", numbers),
+            ("one.py", "def show(given):\n    return 'one'\n"),
+            ("two.py", "def show(given):\n    return 'two'\n"),
+            ("tools.py", tools),
+            ("asked.py", asked),
+        ])
+    };
+    assert_ne!(
+        with("", &format!("{names}{gap}"), &asks_gap),
+        with("", &format!("{names_swapped}{gap}"), &asks_gap),
+        "in the file of a called function"
+    );
+    assert_ne!(
+        with("", "", &format!("{names}{asks_itself}")),
+        with("", "", &format!("{names_swapped}{asks_itself}")),
+        "in the file of the recorded function"
+    );
+    assert_ne!(
+        with("", "", &format!("{modules}{asks_modules}")),
+        with("", "", &format!("{modules_swapped}{asks_modules}")),
+        "between two modules"
+    );
+    assert_ne!(
+        with(names, "", &asks_the_package),
+        with(names_swapped, "", &asks_the_package),
+        "in the package on the way"
+    );
+}
+
+#[test]
+fn swapping_the_constants_of_two_modules_changes_the_header() {
+    let with = |one: &str, two: &str| {
+        header(&[
+            ("one.py", one),
+            ("two.py", two),
+            (
+                "asked.py",
+                "from . import one, two\n\ndef asked(given: int):\n    return given * one.RATE - two.RATE\n",
+            ),
+        ])
+    };
+    assert_ne!(
+        with("RATE = 3\n", "RATE = 5\n"),
+        with("RATE = 5\n", "RATE = 3\n")
+    );
+}
+
+#[test]
+fn the_order_in_which_a_module_imports_changes_the_header() {
+    let asks = "\ndef asked(given: int):\n    return texts.show(given)\n";
+    let asks_shown = "\ndef asked(given: int):\n    return SHOWN(given)\n";
+    let orders = [
+        (
+            format!("from . import texts\nfrom . import patch_a\nfrom . import patch_b\n{asks}"),
+            format!("from . import texts\nfrom . import patch_b\nfrom . import patch_a\n{asks}"),
+        ),
+        (
+            format!(
+                "from . import texts\n\nclass A:\n    from . import patch_a\n\nclass B:\n    from . import patch_b\n{asks}"
+            ),
+            format!(
+                "from . import texts\n\nclass B:\n    from . import patch_b\n\nclass A:\n    from . import patch_a\n{asks}"
+            ),
+        ),
+        (
+            format!("from . import texts\nSHOWN = texts.show\nfrom . import patch_a\n{asks_shown}"),
+            format!("from . import texts\nfrom . import patch_a\nSHOWN = texts.show\n{asks_shown}"),
+        ),
+    ];
+    for (before, after) in &orders {
+        let with = |asked: &str| {
+            header(&[
+                (
+                    "patch_a.py",
+                    "from . import texts\n\ntexts.show = texts.hide\n",
+                ),
+                ("patch_b.py", "from . import texts\n\ntexts.show = str\n"),
+                ("asked.py", asked),
+            ])
+        };
+        assert_ne!(with(before), with(after), "{before}");
+    }
+}
+
+#[test]
+fn a_package_is_digested_and_not_the_module_that_shares_its_name() {
+    let asked = "from .numbers import double\n\ndef asked(given: int):\n    return double(given)\n";
+    let with = |package: &str, module: &str| {
+        header(&[
+            ("numbers/__init__.py", package),
+            ("numbers.py", module),
+            ("asked.py", asked),
+        ])
+    };
+    let edited = NUMBERS.replace("one + other", "other + one");
+    let before = with(NUMBERS, NUMBERS);
+    assert_ne!(before, with(&edited, NUMBERS));
+    assert_eq!(before, with(NUMBERS, &edited));
 }
 
 #[test]
@@ -753,20 +922,17 @@ fn modules_that_import_one_name_from_each_other_can_be_recorded() {
 }
 
 #[test]
-fn an_edit_changes_the_digests_of_what_it_reaches_and_of_nothing_else() {
+fn an_edit_changes_the_digests_of_what_it_reaches_and_an_edited_import_changes_all_of_them() {
     let before = digests(TOOLS, NUMBERS, TEXTS);
+    let all = ["alone", "doubled", "floored", "late", "scaled", "shown"];
     let edits: [(&str, &str, &[&str]); 7] = [
         ("SCALE = 3", "SCALE = 5", &["scaled"]),
         ("twice(given)", "twice(-given)", &["doubled", "shown"]),
-        ("double as twice", "double as twice, add", &[]),
+        ("double as twice", "double as twice, add", &all),
         ("one + other", "other + one", &["doubled", "late", "shown"]),
         ("return ''", "return '-'", &[]),
-        ("import math", "import cmath as math", &["floored"]),
-        (
-            "SCALE = 3",
-            "SCALE = 3\nmath.floor = int",
-            &["alone", "doubled", "floored", "late", "scaled", "shown"],
-        ),
+        ("import math", "import cmath as math", &all),
+        ("SCALE = 3", "SCALE = 3\nmath.floor = int", &all),
     ];
     std::thread::scope(|scope| {
         for (from, to, reached) in edits {

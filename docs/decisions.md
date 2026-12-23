@@ -901,7 +901,8 @@ When an unstable function gives only exceptions twice alike, those are dropped t
 A missing name makes an old recording look current, while one too many only costs recording again.
 Working out what `import *` brings meant copying Python's rules for names, and each version missed a case.
 So a star import on the way, a module passed around as a value, or a name looked up by its text takes whole files instead.
-The cost: in a library whose package uses `import *`, almost any edit asks for every recording again.
+The import lines of every loaded module count in order, because the called functions do not say which name means which, or which of two patches wins.
+The cost: in a library whose package uses `import *`, almost any edit asks for every recording again, and an edited import asks for each that loads its module.
 
 ## Sessions and owner questions
 
