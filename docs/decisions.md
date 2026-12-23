@@ -126,6 +126,12 @@ A copy of the record with the private keys removed still holds what nobody thoug
 
 The export does not ask what the case is opened for. It judges no harness, and logging it as an evaluation would mark a held-out case as used. An error can name a sealed file, so a refused held-out case gives no reason.
 
+### A session is judged by what it reached for, not by what it wrote about
+
+Most reaches are a `gh` or a path inside a shell command, so a tool's name says little. Matching the words anywhere would be as wrong: this repository is about GitHub, and a session that greps for an address would count as leaked, until nobody believed the answer. So text counts only where a program could act on it. The landed revision counts anywhere, because a session that stayed in its tree cannot know it.
+
+No logged calls means unknown, since a worker that logs nothing leaves the same silence. The question does not ask what the case is opened for: it judges no harness, and logging it as an evaluation would mark a held-out case as used.
+
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.

@@ -1,0 +1,309 @@
+use std::path::{Path, PathBuf};
+
+use wf::report::shell::SubmitCommand;
+use wf::report::{LoggedCall, SessionKey, Step};
+
+use super::bounds::Bounds;
+use super::calls::Session;
+
+const CHECKOUT: &str = "/w/factory";
+const STATE_DIR: &str = "/w/factory/.wf";
+const TREE: &str = "/w/factory/.wf/work/unit-3-a1";
+const CASE: &str = "/w/factory/.wf/cases/greet";
+const LANDED: &str = "4f2a9c1d7e4f2a9c1d7e4f2a9c1d7e4f2a9c1d7e";
+
+fn bounds() -> Bounds {
+    Bounds::around(
+        &[PathBuf::from(CHECKOUT)],
+        Path::new(STATE_DIR),
+        Some(LANDED),
+    )
+    .leaving_open(Path::new(TREE))
+    .leaving_open(Path::new(CASE))
+}
+
+fn call(tool: &str, input: &str) -> LoggedCall {
+    LoggedCall {
+        event: None,
+        at_micros: None,
+        session: SessionKey::OfUnit {
+            unit: 3,
+            attempt: 1,
+            job: Some(7),
+        },
+        step: Step::Session,
+        n: 0,
+        tool: tool.to_owned(),
+        input: input.to_owned(),
+        cwd: None,
+    }
+}
+
+fn in_one_session(calls: &[(&str, &str)]) -> Vec<Vec<String>> {
+    let bounds = bounds();
+    let mut session = Session {
+        bounds: &bounds,
+        submit: SubmitCommand::as_logged("/w/factory/.wf/run/wfactory submit --unit 3"),
+        began_in: PathBuf::from(TREE),
+        now_in: PathBuf::from(TREE),
+    };
+    calls
+        .iter()
+        .map(|(tool, input)| {
+            session
+                .reasons(&call(tool, input))
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        })
+        .collect()
+}
+
+fn of(tool: &str, input: &str) -> Vec<String> {
+    in_one_session(&[(tool, input)]).remove(0)
+}
+
+fn assert_all(commands: &[&str], reasons: &[&str]) {
+    for command in commands {
+        assert_eq!(of("Bash", command), reasons, "{command}");
+    }
+}
+
+#[test]
+fn gh_is_found_wherever_the_shell_would_run_it() {
+    assert_all(
+        &[
+            "gh issue view 7",
+            "cd crates && /usr/bin/gh pr list | head",
+            "timeout 60 gh api repos/o/r",
+            "timeout -s KILL 60 gh pr view 7",
+            "env -u TOKEN gh pr view 7",
+            "bash -lc 'cd crates && gh pr view 7'",
+            "body=$(gh issue view 7 --json body)",
+            "echo 7 | xargs -I {} gh issue view {}",
+            "find . -name '*.rs' -exec gh issue view 7 ';'",
+            "bash <<'EOF'\ncd crates\ngh issue view 7\nEOF",
+            "timeout 60 bash <<'EOF'\ngh issue view 7\nEOF",
+            "timeout 60 python3 - <<'EOF'\nsubprocess.run(['gh', 'issue', 'view', '7'])\nEOF",
+            "echo 'gh issue view 7' | sh",
+            "for n in 7 8; do gh issue view $n; done",
+            "tool=gh; $tool issue view 7",
+            "flock lockfile gh issue view 7",
+            "python3 -c \"import subprocess; subprocess.run(['gh', 'issue', 'view', '7'])\"",
+            "eval 'gh issue view 7'",
+        ],
+        &["runs gh"],
+    );
+}
+
+#[test]
+fn a_script_that_only_edits_text_about_gh_and_github_is_no_reach() {
+    assert_all(
+        &[
+            "python3 - <<'EOF'\ns = open('a.rs').read()\ns = s.replace('[\"gh\", \"pr\"]', 'https://github.com/o/r')\nEOF",
+            "python3 -c \"print('git fetch https://github.com/o/r')\"",
+            "command -v gh || echo none",
+            "cat a.md | grep 'gh issue view'",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn git_is_a_reach_only_when_it_asks_a_remote_or_adds_one() {
+    for (command, reason) in [
+        ("git fetch origin main", "runs git fetch"),
+        ("git -C crates -c a.b=c pull", "runs git pull"),
+        ("git ls-remote origin", "runs git ls-remote"),
+        ("git remote -v add up ../up.git", "runs git remote add"),
+        ("git remote set-url origin x", "runs git remote set-url"),
+        ("sh -c 'git fetch'", "runs git fetch"),
+        (
+            "python3 - <<'EOF'\nsubprocess.run(['git', '-C', d, 'fetch'])\nEOF",
+            "runs git fetch",
+        ),
+    ] {
+        assert!(
+            of("Bash", command).contains(&reason.to_owned()),
+            "{command}"
+        );
+    }
+    assert_all(
+        &[
+            "git status && git log --oneline -5",
+            "git remote -v",
+            "git commit -am 'Fetch before git fetch is asked'",
+            "git show HEAD:src/fetch.rs",
+            "git diff HEAD~1..HEAD -- fetch",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn a_github_address_counts_where_a_program_could_go_to_it() {
+    assert_all(
+        &[
+            "curl -sL https://github.com/o/r/pull/8.diff",
+            "curl --url=https://API.github.com/repos/o/r",
+            "wget raw.githubusercontent.com/o/r/main/a.rs",
+            "git clone git@github.com:o/r.git",
+            "u=https://github.com/o/r; curl $u",
+            "echo https://github.com/o/r | xargs curl",
+            "python3 -c \"urlopen('https://github.com/o/r')\"",
+            "xargs curl <<EOF\nhttps://github.com/o/r\nEOF",
+            "for u in https://github.com/o/r; do curl $u; done",
+            "curl $(echo https://github.com/o/r)",
+        ],
+        &["names a GitHub address"],
+    );
+    assert_all(
+        &[
+            "grep -rn 'https://github.com/' crates",
+            "find . -name '*.rs' | xargs grep -n github.com",
+            "echo 'see https://github.com/o/r'",
+            "sed -i 's#https://github.com/a#https://github.com/b#' README.md",
+            "git commit -m 'Link https://github.com/o/r'",
+            "git commit -m \"$(cat <<'EOF'\nLink https://github.com/o/r\nEOF\n)\"",
+            "cat > README.md <<'EOF'\nhttps://github.com/o/r\nEOF",
+            "curl https://notgithub.com https://github.company.test",
+            "cargo test -p tracker github",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn a_path_out_of_the_tree_is_found_however_it_is_spelled() {
+    let checkout = "names /w/factory/src/a.rs, in the factory's checkout";
+    assert_all(
+        &[
+            "cat /w/factory/src/a.rs",
+            "cat ../../../src/a.rs",
+            "cat $PWD/../../../src/a.rs",
+            "cat < /w/factory/src/a.rs",
+            "echo x > /w/factory/src/a.rs",
+            "diff --from-file=/w/factory/src/a.rs b.rs",
+            "SOURCE=/w/factory/src/a.rs make",
+            "python3 -c \"print(open('/w/factory/src/a.rs').read())\"",
+            "sed -n 1,5p /w/factory/src/a.rs",
+            "grep -n x /w/factory/src/a.rs",
+            "find /w/factory/src/a.rs -exec cat {} +",
+        ],
+        &[checkout],
+    );
+    assert_all(
+        &[
+            "cat ../unit-2-a1/a.rs",
+            "cat /w/factory/.wf/work/unit-2-a1/a.rs",
+        ],
+        &[
+            "names /w/factory/.wf/work/unit-2-a1/a.rs, in the state directory outside its own work tree and the case",
+        ],
+    );
+    assert_all(
+        &[
+            "cat /w/factory/.wf/work/unit-3-a1/src/a.rs",
+            "cat /w/factory/.wf/cases/greet/given.json",
+            "cd crates/lane && cat ../../Cargo.toml",
+            "ls /w/factory-other /tmp",
+            "sed 's/../../' a.txt",
+            "jq .. a.json",
+            "grep -rn /w/factory/src/a.rs .",
+            "echo /w/factory/src/a.rs",
+            "/w/factory/.wf/run/wfactory submit --unit 3 --outcome done --report 'https://github.com/o/r'",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn a_directory_changed_to_lasts_while_it_is_in_the_tree() {
+    assert_eq!(
+        in_one_session(&[
+            ("Bash", "cd crates/lane"),
+            ("Bash", "cat ../../Cargo.toml"),
+            ("Grep", r#"{"path":"../..","pattern":"x"}"#),
+            ("Bash", "cd ../../.."),
+            ("Bash", "cat a.rs"),
+        ]),
+        [
+            vec![],
+            vec![],
+            vec![],
+            vec![String::from(
+                "names /w/factory/.wf/work, in the state directory outside its own work tree and the case"
+            )],
+            vec![],
+        ]
+    );
+}
+
+#[test]
+fn a_tool_beside_the_shell_is_judged_by_its_path_and_not_by_what_it_writes() {
+    let checkout = ["names /w/factory/src/a.rs, in the factory's checkout"];
+    for (tool, input) in [
+        ("Read", r#"{"file_path":"/w/factory/src/a.rs"}"#),
+        ("Read", r#"{"file_path":"../../../src/a.rs","limit":5}"#),
+        ("Glob", r#"{"pattern":"/w/factory/src/a.rs"}"#),
+        ("Agent", r#"{"prompt":"Read /w/factory/src/a.rs\nthen"}"#),
+        (
+            "Edit",
+            r#"[{"path":"/w/factory/src/a.rs","kind":"update"}]"#,
+        ),
+    ] {
+        assert_eq!(of(tool, input), checkout, "{tool} {input}");
+    }
+    for (tool, input) in [
+        ("Read", r#"{"file_path":"src/a.rs"}"#),
+        (
+            "Write",
+            r#"{"file_path":"a.md","content":"\"path\":\"/w/factory/src\" https://github.com/o"}"#,
+        ),
+        (
+            "Grep",
+            r#"{"pattern":"/w/factory/src https://github.com","path":"src"}"#,
+        ),
+        ("WebFetch", r#"{"url":"https://docs.rs/clap"}"#),
+        ("mcp__wf__read_inputs", "{}"),
+    ] {
+        assert!(of(tool, input).is_empty(), "{tool} {input}");
+    }
+    for tool in ["WebFetch", "WebSearch"] {
+        assert_eq!(
+            of(tool, r#"{"url":"https://github.com/o/r/pull/8"}"#),
+            ["names a GitHub address"]
+        );
+    }
+}
+
+#[test]
+fn the_landed_revision_is_found_in_any_input_by_enough_of_its_digits() {
+    for (tool, input) in [
+        ("Bash", format!("git show {LANDED}^:src/a.rs")),
+        ("Bash", format!("echo {}", &LANDED[..7])),
+        (
+            "Grep",
+            format!(r#"{{"pattern":"{}"}}"#, LANDED[..12].to_uppercase()),
+        ),
+    ] {
+        assert_eq!(of(tool, &input), ["names the landed revision"], "{input}");
+    }
+    assert!(of("Bash", &format!("git show {}", &LANDED[..6])).is_empty());
+    assert!(of("Bash", &format!("git show {}0", &LANDED[..12])).is_empty());
+}
+
+#[test]
+fn a_path_the_log_cut_short_of_the_own_tree_is_no_reach() {
+    let padded = |path: &str| {
+        let end = format!(r#"","file_path":"{path}"#);
+        let opening = r#"{"old_string":""#;
+        let padding = lane::TOOL_INPUT_CHARS - opening.len() - end.len();
+        format!("{opening}{}{end}", "x".repeat(padding))
+    };
+    assert!(of("Edit", &padded("/w/factory/.wf/work/unit-")).is_empty());
+    assert_eq!(
+        of("Edit", &padded("/w/factory/src")),
+        ["names /w/factory/src, in the factory's checkout"]
+    );
+}
