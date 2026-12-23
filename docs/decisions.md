@@ -290,6 +290,12 @@ The lander still protects the branch. A later pass clears the warning even on a 
 
 An issue taken on a broken branch meets failures before it has changed a line. Only the tip counts: an earlier red commit says nothing of the branch now and would hold for good. The hold starts no gate, so one unit may start on a new tip that is red too. With every lane held nothing else need fetch, so a scheduled function does while the tip is red, or a repair merged elsewhere would never be seen. `strict` holds nothing, since one flake on a change that alters no file would stop every lane. The cost: with `compare` a flake at the tip holds the queue until the branch moves or a gate passes there.
 
+### The search for the commit that broke the branch trusts the tip and counts every gate run
+
+A gate run can take half an hour, so the search spends none on what the owner already said: the tip is red. If that is wrong, the note may name the tip, and it says that the tip was not gated. A run with no verdict still counts, or a gate that keeps getting killed would hold the owner's session without end. The search then tries the nearest other commit, since the same one would often be killed again.
+
+`cx.measure_at` checks the commit out in a step of its own. A program that moved the tree itself would, when replayed after a crash, check out an earlier commit under the gate still running there.
+
 ### An attempt keeps the red-base mode it began with
 
 The owner turns `WFACTORY_RED_BASE=compare` on when the branch is already red and units are repairing it. Their journals hold a repair where the new mode would ask for the merge base, so reading the setting on each replay would stop exactly those attempts. The mode is kept with the issue gathered at an attempt's start, and `strict` is written as nothing, so an attempt begun before the setting existed replays as strict. A step of its own would have made every such attempt diverge. The cost: a unit already repairing goes on until its next attempt.

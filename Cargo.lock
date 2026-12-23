@@ -1533,6 +1533,7 @@ dependencies = [
  "serde_path_to_error",
  "sha2",
  "store",
+ "synthetic",
  "tempfile",
  "toml",
  "tracing",

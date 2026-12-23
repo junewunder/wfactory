@@ -1,6 +1,7 @@
 mod active;
 mod arm;
 mod corrections;
+mod culprit;
 mod effort;
 mod experiment;
 mod flaky_tests;
@@ -144,6 +145,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = overlap::register(factory);
     factory = propose::register(factory);
     factory = readiness_command::register(factory);
+    factory = culprit::register(factory);
     factory
 }
 
