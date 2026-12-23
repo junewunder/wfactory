@@ -349,18 +349,32 @@ fn last_note(conn: &Connection, id: UnitId) -> Result<String, Error> {
         .unwrap_or_default())
 }
 
-pub fn landed_commit(conn: &Connection, id: UnitId) -> Result<Option<String>, Error> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastLanding {
+    pub attempt: u32,
+    pub commit: Option<String>,
+}
+
+pub fn last_landing(conn: &Connection, id: UnitId) -> Result<Option<LastLanding>, Error> {
     Ok(conn
         .query_row(
-            "SELECT json_extract(input, '$.commit') FROM effect
+            "SELECT attempt, json_extract(input, '$.commit') FROM effect
              WHERE unit = ?1 AND result IS NOT NULL
                AND ((kind = 'push' AND json_extract(result, '$.push') = 'landed') OR kind = ?2)
              ORDER BY id DESC LIMIT 1",
             params![id.0, crate::PULL_REQUEST_LANDED_STEP],
-            |row| row.get(0),
+            |row| {
+                Ok(LastLanding {
+                    attempt: row.get(0)?,
+                    commit: row.get(1)?,
+                })
+            },
         )
-        .optional()?
-        .flatten())
+        .optional()?)
+}
+
+pub fn landed_commit(conn: &Connection, id: UnitId) -> Result<Option<String>, Error> {
+    Ok(last_landing(conn, id)?.and_then(|landing| landing.commit))
 }
 
 fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Standing, Error> {

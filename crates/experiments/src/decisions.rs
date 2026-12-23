@@ -8,14 +8,14 @@ use crate::migrations::{LoadedMigrations, MigrationFiles};
 use crate::rules::{outside_the_repo, too_long};
 use crate::text::{SCOPE_TEXT_MAX_WORDS, Text, texts_of_adoption, texts_of_retirement};
 use crate::{
-    ADOPTIONS_DIRECTORY, Adoption, AdoptionId, Id, Outcome, Problem, Problems,
+    ADOPTIONS_DIRECTORY, Adoption, AdoptionId, Id, Migration, Outcome, Problem, Problems,
     RETIREMENTS_DIRECTORY, Record, Records, Retirement, RetirementId, Retires, Scope,
 };
 
 #[derive(Debug, Clone)]
 pub struct Decisions {
     root: PathBuf,
-    experiments: Records,
+    pub experiments: Records,
     pub adoptions: Files<Adoption>,
     pub retirements: Files<Retirement>,
     pub migrations: MigrationFiles,
@@ -38,6 +38,13 @@ const ADOPT_LATER: &str = "adopt once this one has such an outcome";
 const SAY_WHAT_WAS_OBSERVED: &str = "say in observed what was seen instead";
 
 impl Decided {
+    pub fn take_problems_of_files(&mut self) -> Vec<Problem> {
+        let mut problems = std::mem::take(&mut self.experiments.problems);
+        problems.append(&mut self.adoptions.problems);
+        problems.append(&mut self.retirements.problems);
+        problems
+    }
+
     pub fn cited(&self, evidence: &[Id]) -> Vec<Record> {
         evidence
             .iter()
@@ -50,6 +57,22 @@ impl Decided {
             .records
             .values()
             .find(|retirement| retirement.adoption() == Some(adoption))
+    }
+
+    pub fn retirement_that_removes(&self, path: &str) -> Option<&Retirement> {
+        self.retirements
+            .records
+            .values()
+            .find(|retirement| match &retirement.retires {
+                Retires::Scope(scope) => scope.removes(path),
+                Retires::Adoption(_) => false,
+            })
+    }
+
+    pub fn migrations_that_need(&self, scope: &Scope) -> impl Iterator<Item = &Migration> {
+        self.migrations.migrations.values().filter(|migration| {
+            scope.removes(&migration.old.path) && !migration.on_the_old_side().is_empty()
+        })
     }
 }
 
@@ -78,26 +101,25 @@ impl Decisions {
     }
 
     pub fn sound(&self, mut decided: Decided) -> Result<Decided, Problems> {
-        let mut problems = std::mem::take(&mut decided.experiments.problems);
-        problems.append(&mut decided.adoptions.problems);
-        problems.append(&mut decided.retirements.problems);
+        let mut problems = decided.take_problems_of_files();
         problems.append(&mut decided.migrations.problems);
+        problems.extend(self.disagreements(&decided));
+        Problems::none_in(problems)?;
+        Ok(decided)
+    }
+
+    pub fn disagreements(&self, decided: &Decided) -> Vec<Problem> {
+        let mut problems = Vec::new();
         for (&id, adoption) in &decided.adoptions.records {
-            problems.extend(self.problems_of_adoption(id, adoption, &decided, was_ever_settled));
+            problems.extend(self.problems_of_adoption(id, adoption, decided, was_ever_settled));
         }
         for (&id, retirement) in &decided.retirements.records {
-            problems.extend(self.problems_of_retirement(
-                id,
-                retirement,
-                &decided,
-                was_ever_settled,
-            ));
+            problems.extend(self.problems_of_retirement(id, retirement, decided, was_ever_settled));
         }
         for (slug, migration) in &decided.migrations.migrations {
             problems.extend(migration.problems(&self.migrations.path(slug), &decided.experiments));
         }
-        Problems::none_in(problems)?;
-        Ok(decided)
+        problems
     }
 
     pub fn problems_of_new_adoption(&self, adoption: &Adoption, decided: &Decided) -> Vec<Problem> {
@@ -192,10 +214,16 @@ impl Decisions {
             fitness,
         ));
         match &retirement.retires {
-            Retires::Scope(scope) => problems.extend(
-                malformed(&path, scope)
-                    .or_else(|| self.still_there(&path, retirement, scope, None)),
-            ),
+            Retires::Scope(scope) => {
+                let mut kept: Vec<Problem> = malformed(&path, scope).into_iter().collect();
+                if kept.is_empty() {
+                    kept = still_trusted(&path, retirement, scope, decided);
+                }
+                if kept.is_empty() {
+                    kept.extend(self.still_there(&path, retirement, scope, None));
+                }
+                problems.append(&mut kept);
+            }
             Retires::Adoption(adoption) => {
                 problems.extend(self.unretired_adoption(&path, retirement, *adoption, decided));
                 problems.extend(retired_twice(path, id, *adoption, decided));
@@ -310,6 +338,23 @@ impl Decisions {
             }),
         }
     }
+}
+
+fn still_trusted(
+    path: &Path,
+    retirement: &Retirement,
+    scope: &Scope,
+    decided: &Decided,
+) -> Vec<Problem> {
+    decided
+        .migrations_that_need(scope)
+        .map(|migration| Problem::StillTrusted {
+            path: path.to_path_buf(),
+            title: retirement.titled(),
+            scope: scope.path.clone(),
+            migration: Box::new(migration.clone()),
+        })
+        .collect()
 }
 
 fn retired_twice(

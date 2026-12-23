@@ -8,7 +8,7 @@ use wf::{Gh, Timestamp, Trusted};
 use crate::grouped::goal_in_the_same_repo;
 
 pub const LISTING_FILE: &str = "goals.json";
-const FIELDS: &str = "id,number,title,body,state,url,parent";
+const FIELDS: &str = "id,number,title,body,state,url,parent,createdAt,closedAt";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listing {
@@ -26,6 +26,8 @@ pub struct Listed {
     pub title: Option<String>,
     pub reason: Option<String>,
     pub parent: Option<Parent>,
+    pub created_at: Option<Timestamp>,
+    pub closed_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +38,7 @@ pub struct Parent {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawIssue {
     id: String,
     number: u64,
@@ -45,6 +48,9 @@ struct RawIssue {
     url: String,
     #[serde(deserialize_with = "Option::deserialize")]
     parent: Option<RawParent>,
+    created_at: Timestamp,
+    #[serde(deserialize_with = "Option::deserialize")]
+    closed_at: Option<Timestamp>,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +59,20 @@ struct RawParent {
     number: u64,
     title: String,
     url: String,
+}
+
+pub(crate) fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let partial = path.with_extension(format!("{}.partial", std::process::id()));
+    std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, path))
+}
+
+pub(crate) fn read_if_kept(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        read => read
+            .map(Some)
+            .with_context(|| format!("cannot read {}", path.display())),
+    }
 }
 
 impl Listing {
@@ -114,9 +134,7 @@ impl Listing {
 
     pub fn keep(&self, state_dir: &Path) -> anyhow::Result<()> {
         let path = state_dir.join(LISTING_FILE);
-        let partial = path.with_extension(format!("{}.partial", std::process::id()));
-        std::fs::write(&partial, serde_json::to_string(self)?)
-            .and_then(|()| std::fs::rename(&partial, &path))
+        write_whole(&path, &serde_json::to_string(self)?)
             .with_context(|| format!("cannot keep the issue list in {}", path.display()))?;
         tracing::info!(
             name: "goals.refreshed",
@@ -130,9 +148,8 @@ impl Listing {
 
     pub fn kept(state_dir: &Path) -> anyhow::Result<Option<Listing>> {
         let path = state_dir.join(LISTING_FILE);
-        let text = match std::fs::read(&path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            read => read.with_context(|| format!("cannot read {}", path.display()))?,
+        let Some(text) = read_if_kept(&path)? else {
+            return Ok(None);
         };
         serde_json::from_slice(&text).map(Some).with_context(|| {
             format!(
@@ -151,12 +168,14 @@ impl RawIssue {
             url: self.url,
             state: self.state.to_ascii_lowercase(),
             title: own.then_some(self.title),
-            reason: own.then(|| first_paragraph(&self.body)).flatten(),
+            reason: own.then(|| reason_in(&self.body)).flatten(),
             parent: self.parent.map(|parent| Parent {
                 number: parent.number,
                 url: parent.url,
                 title: trusted.text(&parent.id).then_some(parent.title),
             }),
+            created_at: Some(self.created_at),
+            closed_at: self.closed_at,
         }
     }
 }
@@ -166,7 +185,7 @@ fn is_heading(line: &str) -> bool {
     (1..=6).contains(&(line.len() - text.len())) && (text.is_empty() || text.starts_with(' '))
 }
 
-fn first_paragraph(body: &str) -> Option<String> {
+pub fn reason_in(body: &str) -> Option<String> {
     let apart = |line: &&str| line.is_empty() || is_heading(line);
     let lines: Vec<&str> = body
         .lines()
@@ -179,7 +198,7 @@ fn first_paragraph(body: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::first_paragraph;
+    use super::reason_in;
 
     #[test]
     fn the_reason_is_the_first_paragraph_without_headings_or_line_breaks() {
@@ -194,7 +213,7 @@ mod tests {
             ("## Only a heading\n", None),
             ("", None),
         ] {
-            assert_eq!(first_paragraph(body).as_deref(), reason, "{body:?}");
+            assert_eq!(reason_in(body).as_deref(), reason, "{body:?}");
         }
     }
 }

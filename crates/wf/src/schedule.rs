@@ -147,6 +147,7 @@ impl Scheduled {
 }
 
 pub const SCHEDULE_STDERR_DIR: &str = "schedule";
+const BY: &str = "by";
 
 pub fn check_own_names(
     builtin: &clap::Command,
@@ -232,6 +233,15 @@ fn without_about(command: &clap::Command, above: &str) -> Option<String> {
     command
         .get_subcommands()
         .find_map(|sub| without_about(sub, &above))
+}
+
+pub fn declares_its_own_by(command: &clap::Command, asked: &clap::ArgMatches) -> bool {
+    command.get_arguments().any(|arg| arg.get_id() == BY)
+        || asked.subcommand().is_some_and(|(name, asked)| {
+            command
+                .find_subcommand(name)
+                .is_some_and(|sub| declares_its_own_by(sub, asked))
+        })
 }
 
 fn names_of(command: &clap::Command) -> Vec<String> {

@@ -4,58 +4,33 @@ use std::ops::Range;
 
 use lane::issue_of_key;
 use regex::{Captures, Regex};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tracker::Question;
 use wf::{Unit, UnitId, anyhow};
 
+use crate::free_text::{FreeText, Places};
 use crate::grouped::goal_in_the_same_repo;
 use crate::listing::Listing;
-use crate::owner_view::one_line;
 use crate::work::Work;
 
 pub(crate) const BY_ANOTHER_ACCOUNT: &str = "An issue another account wrote";
 const ISSUE_ELSEWHERE: &str = "An issue in another repo";
 const CITATION: &str = r"(?:(?:github:)?(?P<repo>[\w.-]+/[\w.-]+))?#(?P<issue>\d+)\b|\b(?i:unit) #?(?P<unit>\d+)\b|\bq:(?P<question>[a-z0-9-]+)";
-const MOST_BRIEF_CHARS: usize = 240;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Name {
-    title: String,
+    title: FreeText,
     id: String,
 }
 
-impl Name {
-    pub(crate) fn of(title: Option<&str>, id: String) -> Name {
-        Name {
-            title: title.unwrap_or(BY_ANOTHER_ACCOUNT).to_owned(),
-            id,
-        }
-    }
+pub(crate) fn titled(title: Option<&FreeText>, id: &str) -> String {
+    let title = title.map_or(BY_ANOTHER_ACCOUNT, FreeText::as_str);
+    format!("{title} ({id})")
 }
 
 impl Display for Name {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} ({})", self.title, self.id)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct Prose(String);
-
-impl Prose {
-    pub(crate) fn brief(&self) -> &str {
-        let Some((limit, _)) = self.0.char_indices().nth(MOST_BRIEF_CHARS) else {
-            return &self.0;
-        };
-        let end = self.0[..limit].rfind(' ').unwrap_or(self.0.len());
-        &self.0[..end]
-    }
-}
-
-impl Display for Prose {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&titled(Some(&self.title), &self.id))
     }
 }
 
@@ -65,15 +40,15 @@ struct Titled {
 }
 
 impl Titled {
-    fn plain(title: Option<&str>) -> Titled {
+    fn plain(title: Option<&str>, places: &Places) -> Titled {
         Titled {
-            title: one_line(title.unwrap_or(BY_ANOTHER_ACCOUNT)),
+            title: places.first_line_without_paths(title.unwrap_or(BY_ANOTHER_ACCOUNT)),
             filed_as: None,
         }
     }
 
-    fn of_unit(unit: &Unit) -> Titled {
-        let filed = one_line(&unit.title);
+    fn of_unit(unit: &Unit, places: &Places) -> Titled {
+        let filed = places.first_line_without_paths(&unit.title);
         let own_issue = unit.key.as_deref().and_then(issue_of_key);
         let without_its_issue = own_issue
             .and_then(|issue| filed.strip_prefix(&format!("{} ", issue_id(issue.number))))
@@ -119,7 +94,8 @@ struct Cited {
     untitled: &'static str,
 }
 
-pub(crate) struct Names {
+pub(crate) struct Names<'a> {
+    places: &'a Places,
     repo: String,
     citation: Regex,
     titles: BTreeMap<String, Titled>,
@@ -133,13 +109,14 @@ pub(crate) fn issue_id(number: u64) -> String {
     format!("#{number}")
 }
 
-impl Names {
+impl<'a> Names<'a> {
     pub(crate) fn read(
         listing: &Listing,
         work: &Work,
         units: &[Unit],
         questions: &[Question],
-    ) -> anyhow::Result<Names> {
+        places: &'a Places,
+    ) -> anyhow::Result<Names<'a>> {
         let mut titles = BTreeMap::new();
         for issue in &listing.issues {
             titles.insert(issue_id(issue.number), issue.title.as_deref());
@@ -172,13 +149,14 @@ impl Names {
         }
         let units = units
             .iter()
-            .map(|unit| (unit_id(unit.id), Titled::of_unit(unit)));
+            .map(|unit| (unit_id(unit.id), Titled::of_unit(unit, places)));
         Ok(Names {
+            places,
             repo: listing.repo.clone(),
             citation: Regex::new(CITATION)?,
             titles: titles
                 .into_iter()
-                .map(|(id, title)| (id, Titled::plain(title)))
+                .map(|(id, title)| (id, Titled::plain(title, places)))
                 .chain(units)
                 .collect(),
         })
@@ -251,8 +229,8 @@ impl Names {
         })
     }
 
-    pub(crate) fn prose(&self, text: &str) -> Prose {
-        let text = one_line(text);
+    pub(crate) fn prose(&self, text: &str) -> FreeText {
+        let text = self.places.first_line_without_paths(text);
         let citations = self.citations(&text);
         let mut said = String::new();
         let mut read = 0;
@@ -274,22 +252,18 @@ impl Names {
                 continue;
             }
             let title = titled.map_or(cited.untitled, |titled| &titled.title);
-            let name = Name {
-                title: self.without_citations(title),
-                id: cited.id.clone(),
-            };
-            said.push_str(&name.to_string());
+            said.push_str(&format!("{} ({})", self.without_citations(title), cited.id));
             read += titled
                 .and_then(|titled| titled.told_again_in(&text[end..]))
                 .unwrap_or_default();
         }
         said.push_str(&text[read..]);
-        Prose(said)
+        FreeText::of(&said, self.places)
     }
 
     pub(crate) fn name(&self, title: Option<&str>, id: String) -> Name {
         Name {
-            title: self.prose(title.unwrap_or(BY_ANOTHER_ACCOUNT)).0,
+            title: self.prose(title.unwrap_or(BY_ANOTHER_ACCOUNT)),
             id,
         }
     }

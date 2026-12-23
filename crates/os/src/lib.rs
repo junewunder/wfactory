@@ -9,6 +9,7 @@ mod disk;
 mod disk_use;
 mod executable;
 mod fence;
+mod launch;
 mod locks;
 mod memory;
 mod name;
@@ -41,6 +42,7 @@ pub use crate::fence::{
     Host, NO_OWN_NETWORK_EXIT, OWN_NETWORK_GUARD, SHARED_MEMORY, fence_refusal, fenced_command,
     hidden_by_every_fence,
 };
+pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, STALL_A_LAUNCH_OUTLASTS};
 pub use crate::locks::{
     FlockHolders, PROC_LOCKS, parse_flock_holders, parse_job_of_cgroup, read_flock_holders,
     read_job_of_process,

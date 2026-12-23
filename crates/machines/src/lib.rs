@@ -86,6 +86,7 @@ machines! {
     pub mod job;
     pub mod entry;
     pub mod landing;
+    pub mod landing_watch;
     pub mod room_wait;
     pub mod github;
     pub mod draft_close;
@@ -96,6 +97,7 @@ machines! {
     pub mod owner_view;
     pub mod fault;
     pub mod move_back;
+    pub mod migration_route;
 }
 
 #[cfg(test)]

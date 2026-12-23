@@ -2,15 +2,20 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use rusqlite::Connection;
-use serde::Serialize;
-use tracker::Question;
-use wf::{Timestamp, Tracker, UnitId, anyhow};
+use serde::{Serialize, Serializer};
+use tracker::{Cursor, Question};
+use wf::{Timestamp, UnitId, anyhow};
 
-use crate::grouped::{Goal, GoalIssue, Goals};
+use crate::free_text::{FreeText, Places};
+use crate::grouped::{Goal, GoalIssue};
 use crate::listing::Listing;
-use crate::names::{Name, Names, Prose, issue_id};
-use crate::progress::{Fact, Furthest, Landed, Progress, Sources, last_landed};
-use crate::work::{Work, opened};
+use crate::names::{Name, Names, issue_id};
+use crate::owner_needs::{Asking, NeedsTheOwner, with_those_that_filed_it};
+use crate::progress::{Fact, Furthest, InTheRun, Landed, Progress, Sources, last_landed};
+use crate::records::Records;
+use crate::since::{Moved, Unchanged};
+use crate::told::{Scope, Told, told_in};
+use crate::work::opened;
 
 const ASKED: &str = "What you asked for";
 const CAN_DO: &str = "What you can do now";
@@ -25,9 +30,12 @@ const SHORT_COMMIT: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
+    pub needs_the_owner: NeedsTheOwner,
     pub repo: String,
     pub read_at: Timestamp,
     pub goals: Vec<GoalReport>,
+    pub unchanged: Option<Unchanged>,
+    pub cursor: Cursor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -43,13 +51,49 @@ pub struct GoalReport {
 pub struct Asked {
     pub goal: Name,
     pub url: String,
-    pub reason: Option<Prose>,
+    pub reason: Option<FreeText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Works {
     pub issue: Name,
     pub state: Furthest,
+    #[serde(serialize_with = "known_or_null")]
+    pub recorded: Fact<Recorded>,
+}
+
+fn known_or_null<T: Serialize, S: Serializer>(
+    fact: &Fact<T>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match fact {
+        Fact::Known(known) => serializer.serialize_some(known),
+        Fact::None | Fact::Unknown { .. } => serializer.serialize_none(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Recorded {
+    #[serde(rename = "try")]
+    pub to_try: FreeText,
+    pub shows: FreeText,
+    #[serde(flatten)]
+    pub scope: Compared,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+pub enum Compared {
+    AsAsked,
+    Narrower { left_out: FreeText },
+    Wider { added: FreeText },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Departure {
+    pub issue: Name,
+    #[serde(flatten)]
+    pub scope: Compared,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -77,6 +121,7 @@ pub struct Merged {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Uncertain {
     pub issues: Vec<NotShown>,
+    pub not_as_asked: Vec<Departure>,
     pub stuck: Vec<Stuck>,
     pub unknown: Vec<Unsure>,
 }
@@ -92,18 +137,18 @@ pub struct NotShown {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Stuck {
     pub unit: Name,
-    pub why: Prose,
+    pub why: FreeText,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Unsure {
     pub about: Name,
     pub what: &'static str,
-    pub why: Prose,
+    pub why: FreeText,
 }
 
 struct OfUnits<T> {
-    units: BTreeSet<UnitId>,
+    units: Vec<UnitId>,
     entry: T,
 }
 
@@ -112,22 +157,10 @@ struct Waiting {
     questions: Vec<OfUnits<Name>>,
 }
 
-fn with_those_that_filed_it(
-    conn: &Connection,
-    unit: UnitId,
-) -> Result<BTreeSet<UnitId>, tracker::Error> {
-    let mut units = BTreeSet::new();
-    let mut next = Some(unit);
-    while let Some(unit) = next.filter(|unit| units.insert(*unit)) {
-        next = tracker::parent_of(conn, unit)?.map(|parent| parent.unit.id);
-    }
-    Ok(units)
-}
-
 fn of_goal<T: Clone>(entries: &[OfUnits<T>], units: &BTreeSet<UnitId>) -> Vec<T> {
     entries
         .iter()
-        .filter(|of| !of.units.is_disjoint(units))
+        .filter(|of| of.units.iter().any(|unit| units.contains(unit)))
         .map(|of| of.entry.clone())
         .collect()
 }
@@ -136,7 +169,7 @@ impl Waiting {
     fn read(
         conn: &Connection,
         questions: &[Question],
-        names: &Names,
+        names: &Names<'_>,
     ) -> Result<Waiting, tracker::Error> {
         let stuck = tracker::stuck_units(conn)?
             .into_iter()
@@ -165,10 +198,10 @@ impl Waiting {
     }
 }
 
-fn unknowns_of(issue: &Name, progress: &Progress, names: &Names) -> Vec<Unsure> {
+fn unknowns_of(issue: &Name, progress: &Progress, names: &Names<'_>) -> Vec<Unsure> {
     let run = match &progress.active {
-        Some(wf::Holds::CannotTell { why }) => Some(why),
-        Some(wf::Holds::Held | wf::Holds::NotHeld) | None => None,
+        Some(InTheRun::CannotTell { why }) => Some(why),
+        Some(InTheRun::Held | InTheRun::NotHeld) | None => None,
     };
     [
         (
@@ -179,21 +212,21 @@ fn unknowns_of(issue: &Name, progress: &Progress, names: &Names) -> Vec<Unsure> 
             "whether it is on the default branch",
             progress.landed.why_unknown(),
         ),
-        ("whether the run has it", run.map(String::as_str)),
+        ("whether the run has it", run),
     ]
     .into_iter()
     .filter_map(|(what, why)| {
         Some(Unsure {
             about: issue.clone(),
             what,
-            why: names.prose(why?),
+            why: names.prose(why?.as_str()),
         })
     })
     .collect()
 }
 
-fn evidence_of(issue: &GoalIssue, name: Name, progress: Progress, names: &Names) -> Evidence {
-    let spelled = |why: String| names.prose(&why).to_string();
+fn evidence_of(issue: &GoalIssue, name: Name, progress: Progress, names: &Names<'_>) -> Evidence {
+    let spelled = |why: FreeText| names.prose(why.as_str());
     Evidence {
         issue: name,
         check: progress.demonstrated.map(
@@ -207,18 +240,41 @@ fn evidence_of(issue: &GoalIssue, name: Name, progress: Progress, names: &Names)
         pull_request: last_landed(&issue.units)
             .and_then(|(unit, _)| unit.pull_request.as_ref())
             .map(|merged| Merged {
-                name: names.name(issue.title.as_deref(), issue_id(merged.number)),
+                name: names.name(
+                    issue.title.as_ref().map(FreeText::as_str),
+                    issue_id(merged.number),
+                ),
                 url: merged.url.clone(),
             }),
         run_has_it: progress.state == Furthest::Active,
     }
 }
 
+impl Recorded {
+    fn of(told: &Told, names: &Names<'_>, places: &Places) -> Recorded {
+        Recorded {
+            to_try: FreeText::spaced_as_written(&told.to_try, places),
+            shows: names.prose(&told.shows),
+            scope: match &told.scope {
+                Scope::AsAsked => Compared::AsAsked,
+                Scope::Narrower { left_out } => Compared::Narrower {
+                    left_out: names.prose(left_out),
+                },
+                Scope::Wider { added } => Compared::Wider {
+                    added: names.prose(added),
+                },
+            },
+        }
+    }
+}
+
 struct Reading<'a> {
+    conn: &'a Connection,
     listing: &'a Listing,
-    names: Names,
+    names: Names<'a>,
     waiting: Waiting,
     sources: &'a Sources<'a>,
+    places: &'a Places,
 }
 
 impl Reading<'_> {
@@ -248,20 +304,32 @@ impl Reading<'_> {
         .collect()
     }
 
-    fn report(&self, goal: &Goal) -> GoalReport {
+    fn recorded_for(&self, issue: &GoalIssue) -> Result<Fact<Recorded>, tracker::Error> {
+        let Some((work, _)) = last_landed(&issue.units) else {
+            return Ok(Fact::None);
+        };
+        let Some(landing) = tracker::last_landing(self.conn, work.unit)? else {
+            return Ok(Fact::None);
+        };
+        Ok(match told_in(self.conn, work.unit, landing.attempt) {
+            Ok(Some(told)) => Fact::Known(Recorded::of(&told, &self.names, self.places)),
+            Ok(None) => Fact::None,
+            Err(error) => Fact::Unknown {
+                why: self.names.prose(&error.to_string()),
+            },
+        })
+    }
+
+    fn report(&self, goal: &Goal) -> Result<GoalReport, tracker::Error> {
         let names = &self.names;
-        let name = names.name(goal.title.as_deref(), goal.reference());
-        let units: BTreeSet<UnitId> = goal
-            .issues
-            .iter()
-            .flat_map(|issue| &issue.units)
-            .map(|work| work.unit)
-            .collect();
+        let name = names.name(goal.title.as_ref().map(FreeText::as_str), goal.reference());
+        let units = goal.units();
         let mut report = GoalReport {
             what_you_can_do_now: Vec::new(),
             how_we_know: Vec::new(),
             what_remains_uncertain: Uncertain {
                 issues: Vec::new(),
+                not_as_asked: Vec::new(),
                 stuck: of_goal(&self.waiting.stuck, &units),
                 unknown: self.unknowns_of_goal(goal, &name),
             },
@@ -269,12 +337,18 @@ impl Reading<'_> {
             what_you_asked_for: Asked {
                 goal: name,
                 url: goal.url.clone(),
-                reason: goal.reason.as_deref().map(|reason| names.prose(reason)),
+                reason: goal
+                    .reason
+                    .as_ref()
+                    .map(|reason| names.prose(reason.as_str())),
             },
         };
         for issue in &goal.issues {
-            let name = names.name(issue.title.as_deref(), issue_id(issue.number));
-            let progress = Progress::of(&issue.url, &issue.units, self.sources);
+            let name = names.name(
+                issue.title.as_ref().map(FreeText::as_str),
+                issue_id(issue.number),
+            );
+            let progress = Progress::of(&issue.url, &issue.units, self.sources, self.places);
             let uncertain = &mut report.what_remains_uncertain;
             if issue.title.is_none() && issue.url != goal.url {
                 uncertain.unknown.push(Unsure {
@@ -288,9 +362,25 @@ impl Reading<'_> {
                 .extend(unknowns_of(&name, &progress, names));
             match progress.state {
                 Furthest::Landed | Furthest::Active => {
+                    let recorded = self.recorded_for(issue)?;
+                    match &recorded {
+                        Fact::Known(recorded) if recorded.scope != Compared::AsAsked => {
+                            uncertain.not_as_asked.push(Departure {
+                                issue: name.clone(),
+                                scope: recorded.scope.clone(),
+                            });
+                        }
+                        Fact::Unknown { why } => uncertain.unknown.push(Unsure {
+                            about: name.clone(),
+                            what: "what its session recorded to try",
+                            why: why.clone(),
+                        }),
+                        Fact::Known(_) | Fact::None => {}
+                    }
                     report.what_you_can_do_now.push(Works {
                         issue: name.clone(),
                         state: progress.state,
+                        recorded,
                     });
                     report
                         .how_we_know
@@ -309,35 +399,71 @@ impl Reading<'_> {
                 }
             }
         }
-        report
+        Ok(report)
     }
 }
 
 pub fn report(
     state_dir: &Path,
+    factory: &str,
+    places: &Places,
     listing: &Listing,
     sources: &Sources<'_>,
+    since: Option<Cursor>,
 ) -> anyhow::Result<Report> {
-    let mut store = opened(state_dir)?;
-    let work = Work::of(&mut store)?;
-    let units = Tracker::new(&mut store).list(None)?;
-    let questions = Tracker::new(&mut store).questions()?;
-    let names = Names::read(listing, &work, &units, &questions)?;
-    let waiting = Waiting::read(store.sql()?, &questions, &names)?;
+    let store = opened(state_dir)?;
+    let cursor = Cursor::now(
+        store.sql()?,
+        since.unwrap_or(Cursor::START),
+        listing.read_at,
+    )?;
+    let Records {
+        store,
+        questions,
+        names,
+        goals,
+        ..
+    } = Records::read(store, listing, places)?;
+    let conn = store.sql()?;
+    let waiting = Waiting::read(conn, &questions, &names)?;
+    let needs_the_owner = Asking {
+        conn,
+        factory,
+        chosen_from: "goals report",
+        goals: &goals,
+        names: &names,
+    }
+    .read(&questions)?;
     let reading = Reading {
+        conn,
         listing,
         names,
         waiting,
         sources,
+        places,
+    };
+    let (shown, unchanged) = match since {
+        None => (goals.goals, None),
+        Some(since) => {
+            let moved = Moved::after(since, conn, listing, &questions)?;
+            let (shown, still): (Vec<Goal>, Vec<Goal>) = goals
+                .goals
+                .into_iter()
+                .partition(|goal| moved.touched(goal));
+            let goals = still.len();
+            (shown, Some(Unchanged { since, goals }))
+        }
     };
     Ok(Report {
+        needs_the_owner,
         repo: listing.repo.clone(),
         read_at: listing.read_at,
-        goals: Goals::of(listing, &work)
-            .goals
+        goals: shown
             .iter()
             .map(|goal| reading.report(goal))
-            .collect(),
+            .collect::<Result<_, _>>()?,
+        unchanged,
+        cursor,
     })
 }
 
@@ -350,12 +476,21 @@ fn see_uncertain() -> String {
 }
 
 impl Works {
-    fn words(&self) -> String {
+    fn lines(&self) -> Vec<String> {
         let state = match self.state {
             Furthest::Active => "active, the run has it",
             _ => "landed, the run does not have it yet",
         };
-        format!("- {}: {state}", self.issue)
+        let mut lines = vec![format!("- {}: {state}", self.issue)];
+        match &self.recorded {
+            Fact::Known(recorded) => lines.extend([
+                format!("  Try: {}", recorded.to_try),
+                format!("  Shows: {}", recorded.shows),
+            ]),
+            Fact::None => lines.push(String::from("  Try: nothing recorded")),
+            Fact::Unknown { .. } => lines.push(format!("  Try: {}", see_uncertain())),
+        }
+        lines
     }
 }
 
@@ -407,9 +542,23 @@ impl NotShown {
     }
 }
 
+impl Departure {
+    fn words(&self) -> String {
+        let scope = match &self.scope {
+            Compared::AsAsked => String::from("as asked"),
+            Compared::Narrower { left_out } => {
+                format!("narrower than asked. Left out: {}", left_out.brief())
+            }
+            Compared::Wider { added } => format!("wider than asked. Added: {}", added.brief()),
+        };
+        format!("- {}: {scope}", self.issue)
+    }
+}
+
 impl Uncertain {
     fn lines(&self) -> Vec<String> {
         let issues = self.issues.iter().map(NotShown::words);
+        let not_as_asked = self.not_as_asked.iter().map(Departure::words);
         let stuck = self
             .stuck
             .iter()
@@ -422,7 +571,11 @@ impl Uncertain {
                 unsure.why.brief()
             )
         });
-        issues.chain(stuck).chain(unknown).collect()
+        issues
+            .chain(not_as_asked)
+            .chain(stuck)
+            .chain(unknown)
+            .collect()
     }
 }
 
@@ -442,8 +595,8 @@ impl GoalReport {
     fn lines(&self) -> Vec<String> {
         let asked = &self.what_you_asked_for;
         let mut request = vec![asked.goal.to_string()];
-        request.extend(asked.reason.iter().map(Prose::to_string));
-        let works = self.what_you_can_do_now.iter().map(Works::words);
+        request.extend(asked.reason.iter().map(FreeText::to_string));
+        let works = self.what_you_can_do_now.iter().flat_map(Works::lines);
         let evidence = self.how_we_know.iter().flat_map(Evidence::lines);
         let decisions = self
             .decision_needed
@@ -462,15 +615,20 @@ impl GoalReport {
 
 impl Report {
     pub fn human(&self) -> String {
-        let mut lines = vec![format!(
+        let mut lines = self.needs_the_owner.lines();
+        lines.push(String::new());
+        lines.push(format!(
             "Goals of {}, by the issue list read at {}",
             self.repo, self.read_at
-        )];
+        ));
         for goal in &self.goals {
             lines.push(String::new());
             lines.push(BETWEEN_GOALS.to_owned());
             lines.extend(goal.lines());
         }
+        lines.extend([String::new(), BETWEEN_GOALS.to_owned(), String::new()]);
+        lines.extend(self.unchanged.iter().flat_map(Unchanged::lines));
+        lines.push(format!("cursor: {}", self.cursor));
         lines.join("\n")
     }
 }

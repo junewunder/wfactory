@@ -23,8 +23,8 @@ Rust function in the repo's factory. Asking an agent is one call in it,
 beside running a check, waiting on a build, asking you a question and
 landing the result. This one, cut down from
 [`examples/tool-factory`](examples/tool-factory/src/main.rs), asks a
-session, checks what it handed in, and asks again with the failure until
-the check passes:
+session, checks what it handed in, and asks again with what the failed
+check printed until the check passes:
 
 ```rust
 fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -46,16 +46,20 @@ fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             Verdict::Pass(checked) => {
                 return Ok(match cx.land(&workspace, checked, &[])? {
                     Ok(landed) => Outcome::Landed(landed),
-                    Err(refusal) => Outcome::HandedBack { why: format!("{refusal:?}") },
+                    Err(refusal) => Outcome::HandedBack {
+                        why: format!("the landing refused it: {refusal:?}"),
+                    },
                 });
             }
             Verdict::Fail(findings) => {
-                feedback = format!("\n\nThe check {} failed ({}).", findings.check, findings.why);
+                feedback = format!("\n\nThe last try did not pass: {findings}");
             }
             // a check that gave no verdict hands the unit back
         }
     }
-    Ok(Outcome::Cant { why: format!("{NOTES_ROUNDS} rounds did not pass") })
+    Ok(Outcome::Cant {
+        why: format!("{NOTES_ROUNDS} rounds did not write done into notes.txt"),
+    })
 }
 ```
 

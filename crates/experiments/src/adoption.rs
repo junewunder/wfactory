@@ -105,6 +105,12 @@ impl Scope {
         Pinned::iter().any(|text| text.path() == self.path)
     }
 
+    pub(crate) fn removes(&self, path: &str) -> bool {
+        self.text.is_none()
+            && !self.path.trim().is_empty()
+            && Path::new(path).starts_with(&self.path)
+    }
+
     pub(crate) fn is_from_the_root(&self) -> bool {
         let names: Vec<_> = Path::new(&self.path)
             .components()

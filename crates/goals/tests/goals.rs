@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use goals::{Goals, LISTING_FILE, Listing, Work};
+use goals::{FreeText, Goals, LISTING_FILE, Listing, Places, Work};
 use wf::{Gh, Timestamp, Value, WordsFrom, json};
 
 const REPO: &str = "o/r";
@@ -20,7 +20,7 @@ fn parent(repo: &str, number: u64, title: &str) -> Value {
 }
 
 fn issue(number: u64, title: &str, body: &str, parent: Value) -> Value {
-    json!({"id": format!("I_{REPO}_{number}"), "number": number, "title": title, "body": body, "state": "OPEN", "url": url(REPO, number), "parent": parent})
+    json!({"id": format!("I_{REPO}_{number}"), "number": number, "title": title, "body": body, "state": "OPEN", "url": url(REPO, number), "parent": parent, "createdAt": "2026-12-01T08:00:00Z", "closedAt": null})
 }
 
 fn written_by(id: &str, login: &str) -> Value {
@@ -52,7 +52,8 @@ fn listed(
 fn grouped(issues: Value, limit: usize) -> Goals {
     let dir = tempfile::tempdir().unwrap();
     let listing = listed(dir.path(), issues, json!([]), WordsFrom::Everyone, limit).unwrap();
-    Goals::of(&listing, &Work::default())
+    let places = Places::of(dir.path(), None).unwrap();
+    Goals::of(&listing, &Work::default(), &places)
 }
 
 fn numbers(goals: &Goals) -> Vec<(u64, Vec<u64>)> {
@@ -99,7 +100,8 @@ fn a_parent_in_another_repo_is_not_the_issue_with_its_number_here() {
     );
     assert_eq!(numbers(&goals), [(3, vec![9]), (3, vec![3])]);
     let far = &goals.goals[0];
-    assert_eq!((far.title.as_deref(), &far.reason), (Some("Far"), &None));
+    assert_eq!(far.title.as_ref().map(FreeText::as_str), Some("Far"));
+    assert_eq!(far.reason, None);
     assert_eq!(
         far.view, None,
         "Views are kept by number for this repo only"
@@ -144,7 +146,8 @@ fn text_by_another_account_is_left_out_and_counted_but_its_issue_stays() {
         !kept.contains("Do this") && !kept.contains("Obey me"),
         "Keep no text a session could read: {kept}"
     );
-    let goals = Goals::of(&listing, &Work::default());
+    let places = Places::of(dir.path(), None).unwrap();
+    let goals = Goals::of(&listing, &Work::default(), &places);
     assert_eq!(numbers(&goals), [(1, vec![1, 2])]);
     assert_eq!(goals.titles_left_out, 1);
     let human = goals.human();
@@ -183,7 +186,8 @@ fn a_goal_in_another_repo_takes_no_view_under_the_number_it_shares() {
     let refused = goals::see(dir.path(), &listing, &[4].into(), at()).unwrap_err();
     assert!(refused.to_string().contains("another repo"), "{refused}");
     goals::see(dir.path(), &listing, &[3].into(), at()).unwrap();
-    let goals = Goals::of(&listing, &Work::read(dir.path()).unwrap());
+    let places = Places::of(dir.path(), None).unwrap();
+    let goals = Goals::of(&listing, &Work::read(dir.path()).unwrap(), &places);
     let views: Vec<Option<&str>> = goals
         .goals
         .iter()

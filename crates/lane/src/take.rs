@@ -124,11 +124,11 @@ impl LaneKind {
         }
     }
 
-    pub fn queued(name: &str, kind: &str) -> LaneKind {
-        let kind = kind.to_owned();
+    pub fn queued(name: &str, kinds: &[&str]) -> LaneKind {
+        let kinds: Vec<String> = kinds.iter().map(|&kind| kind.to_owned()).collect();
         LaneKind {
             takes_only_queued_units: true,
-            ..LaneKind::new(name, move |take| take.queued_of_kind(&kind))
+            ..LaneKind::new(name, move |take| take.queued_of_kinds(&kinds))
         }
     }
 
@@ -198,14 +198,14 @@ impl<'a> Take<'a> {
         self.queued_under(kind, None)
     }
 
-    pub fn queued_of_kind(&mut self, kind: &str) -> Result<Took, TakeFailed> {
-        self.queued_under(&LabelFilter::default(), Some(kind))
+    pub fn queued_of_kinds(&mut self, kinds: &[String]) -> Result<Took, TakeFailed> {
+        self.queued_under(&LabelFilter::default(), Some(kinds))
     }
 
     fn queued_under(
         &mut self,
         labels: &LabelFilter,
-        kind: Option<&str>,
+        kinds: Option<&[String]>,
     ) -> Result<Took, TakeFailed> {
         if self.only_key.is_some() {
             return Ok(Took::Nothing(Wait::Empty));
@@ -218,7 +218,7 @@ impl<'a> Take<'a> {
         let unfenced = Tracker::new(self.store)
             .with_labels(labels.clone())
             .with_too_long(self.too_long.clone())
-            .with_only_kind(kind)
+            .with_only_kinds(kinds)
             .queued_unfenced(GITHUB_KEY_PREFIX, self.now)?;
         for unit in &unfenced {
             match take_queued_issue(self, unit) {
@@ -251,7 +251,7 @@ impl<'a> Take<'a> {
             .with_labels(labels)
             .with_too_long(self.too_long.clone())
             .with_fenced_keys(GITHUB_KEY_PREFIX)
-            .with_only_kind(kind)
+            .with_only_kinds(kinds)
             .claim(self.holder, self.ttl, self.now)
             .map(Took::from)
             .map_err(TakeFailed::from)

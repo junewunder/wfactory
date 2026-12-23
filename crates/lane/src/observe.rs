@@ -1,8 +1,10 @@
 use std::fmt::Display;
 
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tracker::UnitId;
 
 use crate::missing_program::{NamedWorker, pause_of_worker};
 use crate::usage::Pause;
@@ -21,6 +23,41 @@ struct ObserveInput<'a> {
 enum ObserveRecord {
     Value { value: Value },
     Failed { why: String },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ObservedUnread {
+    #[error("the state database: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("the journal holds a reading of a shape this program does not read")]
+    Shape(#[from] serde_json::Error),
+    #[error("the reading failed: {0}")]
+    Failed(String),
+}
+
+pub fn last_observed<T: DeserializeOwned>(
+    conn: &Connection,
+    unit: UnitId,
+    attempt: u32,
+    name: &str,
+) -> Result<Option<T>, ObservedUnread> {
+    let result: Option<String> = conn
+        .query_row(
+            "SELECT result FROM effect
+             WHERE unit = ?1 AND attempt = ?2 AND kind = ?3
+               AND json_extract(input, '$.name') = ?4 AND result IS NOT NULL
+             ORDER BY seq DESC LIMIT 1",
+            params![unit.0, attempt, OBSERVE_STEP, name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(result) = result else {
+        return Ok(None);
+    };
+    match serde_json::from_str(&result)? {
+        ObserveRecord::Value { value } => Ok(Some(serde_json::from_value(value)?)),
+        ObserveRecord::Failed { why } => Err(ObservedUnread::Failed(why)),
+    }
 }
 
 impl Cx<'_> {
