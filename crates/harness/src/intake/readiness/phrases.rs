@@ -8,6 +8,11 @@ pub struct Phrases {
     pub reserved_for_the_owner: &'static [&'static str],
     pub declares: &'static [&'static str],
     pub before_declares: &'static [&'static str],
+    pub observed_titles: &'static [&'static str],
+    pub reproduce_titles: &'static [&'static str],
+    pub expected_titles: &'static [&'static str],
+    pub cause_titles: &'static [&'static str],
+    pub may_state_a_cause: &'static [&'static str],
 }
 
 pub const PHRASES: Phrases = Phrases {
@@ -55,6 +60,50 @@ pub const PHRASES: Phrases = Phrases {
     before_declares: &[
         "pub", "async", "unsafe", "const", "static", "extern", "export", "default", "abstract",
         "public", "private",
+    ],
+    observed_titles: &[
+        "observed",
+        "observed behavior",
+        "observed behaviour",
+        "actual",
+        "actual behavior",
+        "actual behaviour",
+        "actual result",
+        "actual results",
+        "what happened",
+    ],
+    reproduce_titles: &[
+        "to reproduce",
+        "how to reproduce",
+        "steps to reproduce",
+        "reproduce",
+        "reproduction",
+    ],
+    expected_titles: &[
+        "expected",
+        "expected behavior",
+        "expected behaviour",
+        "expected result",
+        "expected results",
+        "what was expected",
+    ],
+    cause_titles: &[
+        "suspected cause (not verified)",
+        "suspected cause",
+        "possible cause",
+        "likely cause",
+        "root cause",
+        "cause",
+        "diagnosis",
+    ],
+    may_state_a_cause: &[
+        "because",
+        "due to",
+        "caused by",
+        "cause is",
+        "cause was",
+        "the cause",
+        "root cause",
     ],
 };
 
