@@ -13,12 +13,13 @@ mod recall;
 mod requeue;
 mod show;
 mod units;
+mod when;
 
-use anyhow::Context;
-use tracker::{NewUnit, UnitId};
+use tracker::UnitId;
 
 use super::Call;
 use crate::cli::TrackerCommand;
+use crate::like::Given;
 use add::add;
 use claim::{claim, escalate, finish, release, renew};
 use drop::drop_unit;
@@ -32,6 +33,7 @@ use questions::{answer, question, withdraw};
 use recall::recall;
 use requeue::requeue;
 use show::show;
+use when::{Asked, when};
 
 pub use needs::PLAIN_WF_RUNS_NO_PROBES;
 
@@ -44,6 +46,7 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         } => plan::add_plan(file, *dry_run, call),
         TrackerCommand::Add {
             title,
+            like,
             body,
             kind,
             needs,
@@ -54,25 +57,32 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
             priority,
             ..
         } => {
-            let title = title
-                .as_deref()
-                .context("give the unit a title, or a plan of units with --file")?;
-            let new = NewUnit {
-                title,
-                body,
-                kind,
-                needs,
-                starts_from: None,
+            let given = Given {
+                title: title.as_deref(),
+                body: body.as_deref(),
+                kind: kind.as_deref(),
                 payload: payload.as_ref(),
                 labels,
                 priority: *priority,
             };
-            add(new, from.as_deref(), key.as_deref(), call)
+            add(
+                &given,
+                like.map(UnitId),
+                needs,
+                from.as_deref(),
+                key.as_deref(),
+                call,
+            )
         }
         TrackerCommand::Label { id, changes } => label(UnitId(*id), changes, call),
         TrackerCommand::Prioritize { id, priority, .. } => prioritize(UnitId(*id), *priority, call),
         TrackerCommand::List { state, labels, .. } => list(*state, labels, call),
         TrackerCommand::Show { id } => show(UnitId(*id), call),
+        TrackerCommand::When { all: true, .. } => when(&Asked::EverythingQueued, call),
+        TrackerCommand::When { ids, all: false } => when(
+            &Asked::Units(ids.iter().copied().map(UnitId).collect()),
+            call,
+        ),
         TrackerCommand::Need { id, on } => need(UnitId(*id), on, call),
         TrackerCommand::Unneed { id, on } => unneed(UnitId(*id), on, call),
         TrackerCommand::Question(command) => question(command, call),

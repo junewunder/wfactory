@@ -170,6 +170,11 @@ fn a_file_stands_alone_and_a_dry_run_needs_one() {
     queue.refuses(&["tracker", "add", "a title", "--file", file]);
     queue.refuses(&["tracker", "add", "--file", file, "--kind", "review"]);
     assert_eq!(queue.listed(), 0);
+
+    queue.says(&["tracker", "add", "an earlier unit"]);
+    let refused = queue.refuses(&["tracker", "add", "--like", "1", "--file", file]);
+    assert!(refused.contains("cannot be used with"), "{refused}");
+    assert_eq!(queue.listed(), 1);
 }
 
 #[test]

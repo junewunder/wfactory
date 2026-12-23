@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{
-    BaseMoved, Between, Clock, Cx, FIX_HEADING, Gated, Gh, MergeMethod, MergedFiles, Merges, Mode,
-    OWNER_PR_PROBE, Outcome, PR_PROBE, Programs, PullRequest, Repo, Resolver, ReviewAsk,
-    STACK_FINDINGS, STACK_LANDER_PR_PROBE, STACK_LANDER_STATUS, Settled, StackLander, StackRound,
-    Stop, Submitted, ToGate, WordsFrom,
+    BEING_CHECKED_REFS, BaseMoved, Between, Clock, Cx, FIX_HEADING, Gated, Gh, MergeMethod,
+    MergedFiles, Merges, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE, Programs, PullRequest, Repo,
+    Resolver, ReviewAsk, STACK_FINDINGS, STACK_LANDER_PR_PROBE, STACK_LANDER_STATUS, Settled,
+    StackLander, StackRound, Stop, Submitted, ToGate, WordsFrom,
 };
 use machines::unit::State;
 use os::Observed;
@@ -4824,6 +4824,177 @@ fn a_pull_request_that_conflicts_after_a_stack_landed_goes_to_its_session() {
     stack_lander_round(&harness, &gh);
     lands_where_the_stack_did(&harness, &gh, &lane, id);
     assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+}
+
+fn waits_with_a_conflict_the_stack_lander_can_settle<'h>(
+    harness: &'h Harness,
+    gh: &'h FakeGh,
+) -> (Lane<'h>, UnitId) {
+    stacks(harness, gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(harness, gh)
+    };
+    let id = add(harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    waits_for_the_stack_lander(harness, gh, id);
+    passes_the_gate(gh);
+    support::push_elsewhere(&harness.origin, GREETING, "hey");
+    std::fs::write(gh.pr(1).join("mergeable"), "UNKNOWN").unwrap();
+    (lane, id)
+}
+
+fn keeps_the_pull_requests_side(tree: &Path, files: &[String]) -> Result<(), String> {
+    for file in files {
+        support::git(tree, &["checkout", "--ours", "--", file]);
+        support::git(tree, &["add", "--", file]);
+    }
+    Ok(())
+}
+
+fn round_that_settles(
+    harness: &Harness,
+    gh: &FakeGh,
+    gate: &mut dyn FnMut() -> Gated,
+) -> StackRound {
+    gh.notices_pushed_merges();
+    let settles = Resolver::new("greeting", [GREETING], keeps_the_pull_requests_side).unwrap();
+    StackLander::new(
+        gh.shared(),
+        Repo::new(&harness.root),
+        &harness.state_dir,
+        GATE_STATUS,
+    )
+    .resolve_with(vec![settles])
+    .round(&mut |_: &ToGate<'_>| Ok::<_, lane::Error>(gate()))
+    .unwrap()
+}
+
+fn still_waits_after_looking(harness: &Harness, lane: &Lane<'_>, id: UnitId) {
+    quiet_crashes();
+    let looks = Cell::new(0);
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        lane.work_with(Mode::Once, harness.clock.as_ref(), &|_| {
+            looks.set(looks.get() + 1);
+            if looks.get() > 3 {
+                std::panic::panic_any("the lane is ended while its unit waits");
+            }
+            Between::NothingDue
+        })
+        .map(|settled| settled.len())
+    }));
+    assert!(ended.is_err(), "the lane took the unit up: {ended:?}");
+    waits_and_started_no_other_session(harness, id);
+}
+
+fn waits_and_started_no_other_session(harness: &Harness, id: UnitId) {
+    assert_eq!(unit(harness, id).state, State::Waiting);
+    assert_eq!(starts_of(harness, "claude").len(), 1);
+}
+
+fn github_says_it_conflicts(gh: &FakeGh) {
+    std::fs::write(gh.pr(1).join("mergeable"), "CONFLICTING").unwrap();
+}
+
+#[test]
+fn a_conflict_settled_in_a_stack_lands_with_one_check_and_no_push_from_the_lane() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = waits_with_a_conflict_the_stack_lander_can_settle(&harness, &gh);
+    let head = gh.head_of(1);
+    let mut gates = 0;
+    let round = round_that_settles(&harness, &gh, &mut || {
+        gates += 1;
+        github_says_it_conflicts(&gh);
+        still_waits_after_looking(&harness, &lane, id);
+        let why: String = harness
+            .sql()
+            .query_row(
+                "SELECT why FROM probe WHERE name = ?1",
+                [STACK_LANDER_PR_PROBE],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(why.contains("into a stack it is checking"), "{why}");
+        Gated::Passed
+    });
+    assert_eq!(round.landed[0].pull_requests, [1], "{round:?}");
+    assert_eq!((gates, gh.head_of(1)), (1, head));
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+}
+
+fn resumes_for_the_conflict(harness: &Harness, lane: &Lane<'_>) {
+    assert_eq!(starts_of(harness, "claude").len(), 1);
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let starts = starts_of(harness, "claude");
+    assert_eq!(starts.len(), 2);
+    let prompt = prompt_of(starts.last().unwrap());
+    assert!(prompt.contains(lane::CONFLICT_FINDINGS), "{prompt}");
+    assert!(prompt.contains(GREETING), "{prompt}");
+}
+
+#[test]
+fn a_conflict_goes_to_the_lane_once_the_check_of_its_stack_ended_without_landing_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = waits_with_a_conflict_the_stack_lander_can_settle(&harness, &gh);
+    round_that_settles(&harness, &gh, &mut || {
+        github_says_it_conflicts(&gh);
+        still_waits_after_looking(&harness, &lane, id);
+        Gated::Stopped {
+            why: String::from("its run is closed"),
+        }
+    });
+    resumes_for_the_conflict(&harness, &lane);
+}
+
+#[test]
+fn a_conflict_goes_to_the_lane_once_what_a_dead_stack_lander_said_has_run_out() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = waits_with_a_conflict_the_stack_lander_can_settle(&harness, &gh);
+    quiet_crashes();
+    let died = catch_unwind(AssertUnwindSafe(|| {
+        round_that_settles(&harness, &gh, &mut || {
+            std::panic::panic_any("the machine died")
+        })
+    }));
+    assert!(died.is_err());
+    github_says_it_conflicts(&gh);
+    still_waits_after_looking(&harness, &lane, id);
+    let of_origin = |args: &[&str]| support::git(&harness.origin, args);
+    let said = of_origin(&["for-each-ref", "--format=%(refname)", BEING_CHECKED_REFS]);
+    of_origin(&["update-ref", "-d", &said]);
+    let (head, _) = said.rsplit_once('/').unwrap();
+    of_origin(&["update-ref", &format!("{head}/1"), &gh.head_of(1)]);
+    resumes_for_the_conflict(&harness, &lane);
+}
+
+#[test]
+fn a_unit_told_of_a_conflict_before_its_stack_was_checked_waits_for_that_check() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = waits_with_a_conflict_the_stack_lander_can_settle(&harness, &gh);
+    github_says_it_conflicts(&gh);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    std::fs::write(gh.pr(1).join("mergeable"), "UNKNOWN").unwrap();
+    let head = gh.head_of(1);
+    round_that_settles(&harness, &gh, &mut || {
+        github_says_it_conflicts(&gh);
+        lane.work(Mode::Once);
+        waits_and_started_no_other_session(&harness, id);
+        still_waits_after_looking(&harness, &lane, id);
+        Gated::Passed
+    });
+    assert_eq!(gh.head_of(1), head);
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
 }
 
 fn on_the_build_before_stacks<'h>(harness: &'h Harness, gh: &'h FakeGh) -> Lane<'h> {
