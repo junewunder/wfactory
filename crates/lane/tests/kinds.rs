@@ -169,3 +169,50 @@ fn a_kind_of_lane_for_some_kinds_of_queued_unit_leaves_every_other_kind_queued()
         );
     }
 }
+
+#[test]
+fn while_claims_are_held_a_kind_of_lane_that_takes_from_elsewhere_takes_nothing_new() {
+    let harness = Harness::new();
+    let mut store = harness.store();
+    let now = harness.clock.now();
+    let awaited = Tracker::new(&mut store)
+        .add("fold the copies", "", "item", now)
+        .unwrap();
+    Tracker::new(&mut store)
+        .add_unit(
+            &tracker::NewUnit {
+                title: "use the folded copies",
+                kind: "waits",
+                priority: 1,
+                payload: Some(&serde_json::json!(awaited.0)),
+                ..tracker::NewUnit::default()
+            },
+            now,
+        )
+        .unwrap();
+    let programs = Programs::new()
+        .with("item", finishes)
+        .with("waits", |cx, unit| {
+            let on = tracker::On::Unit(tracker::UnitId(unit.payload()?));
+            cx.workspace()?;
+            cx.wait_on(lane::Wait::on(vec![on]))?;
+            finishes(cx, unit)
+        });
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    lane::work(&mut setup, &programs, Mode::Once).unwrap();
+    let give_up_at = now + SignedDuration::from_hours(1);
+    let hold =
+        lane::ClaimHold::begin(&harness.state_dir, "a move", give_up_at, &*harness.clock).unwrap();
+    setup.kind = Some(one_item());
+    assert!(
+        lane::work(&mut setup, &programs, Mode::Once)
+            .unwrap()
+            .is_empty(),
+        "an item no unit in flight waits for is left where it is"
+    );
+    drop(hold);
+    assert_eq!(
+        lane::work(&mut setup, &programs, Mode::Once).unwrap().len(),
+        1
+    );
+}

@@ -1241,6 +1241,23 @@ CREATE TABLE flaky_test (
 ",
         then: None,
     },
+    Migration {
+        name: "session_check_call",
+        sql: "
+CREATE TABLE session_check_call (
+  id INTEGER PRIMARY KEY,
+  effect INTEGER NOT NULL REFERENCES effect(id),
+  started_at INTEGER NOT NULL,
+  until INTEGER NOT NULL CHECK (until >= started_at)
+) STRICT;
+CREATE INDEX session_check_call_of_session ON session_check_call(effect);
+CREATE TRIGGER session_check_call_keeps_its_start BEFORE UPDATE OF effect, started_at ON session_check_call
+BEGIN
+  SELECT RAISE(ABORT, 'a call for a check keeps its session and its start: only until moves, once the call has answered');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -3428,6 +3445,22 @@ mod tests {
             (3, 0),
             "only retry a close wf tried and could not finish"
         );
+    }
+
+    #[test]
+    fn a_call_for_a_check_keeps_its_start_and_never_ends_before_it() {
+        let (_dir, conn) = fresh();
+        conn.execute_batch(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'session', '{}', 0);
+             INSERT INTO session_check_call (effect, started_at, until) VALUES (1, 5, 9);
+             UPDATE session_check_call SET until = 7;",
+        )
+        .unwrap();
+        assert!(
+            refused(&conn, "UPDATE session_check_call SET started_at = 1")
+                .contains("keeps its session and its start")
+        );
+        assert!(refused(&conn, "UPDATE session_check_call SET until = 4").contains("CHECK"));
     }
 
     #[test]

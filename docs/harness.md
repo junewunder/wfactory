@@ -104,6 +104,10 @@ Everything it promises nothing about is the factory's own Rust.
   So a merge commit that adds nothing to a checked head needs no run of its own.
   A session's `run_check` starts nothing when the latest pass or fail of the check on its files, by any unit, is a pass: it names that run, and `restart` runs it anyway.
   That answers the session only; what the check step may take stays as above.
+- A lane's session is stopped once it has worked for its `time_limit`.
+  The time during which one of its `run_check` calls waits or one of its checks runs is left out, also after the lane was killed and started again.
+  A job it started with `start_job` still counts.
+  A second bound covers the whole session with its checks: `whole_session_limit` works it out from `time_limit` and the longest check the session may run, and the reason says which of the two stopped it.
 - `up --stack-lander`, on one machine only, has a run keep the stack lander: the keeper starts it again when it dies, and `down` ends it with the run.
   It moves to another wf build between gates, unless a store migration ends it at once.
   Between gates, while one waits for room included, and never during one, it removes the ignored files of its tree, such as a build folder, once they pass 40 GiB (`Factory::stack_lander_keeps_at_most` sets another size) or free disk falls below the floor `status` warns at.
@@ -148,6 +152,7 @@ Everything it promises nothing about is the factory's own Rust.
   It does the same on the run's own build when a setting changes, that is, a variable the factory passes to its lanes, and it refuses to change or drop one unless `--change-setting` names it.
   It lists landings too, replayed through the factory's lander; one that would be put back stops the move only if its landing began a session or review, or if that put-back is counted and the last it may have, so it would go stuck.
   `up --when-quiet 2h` waits up to that long for none to be in the way, then moves the lanes; a unit that waits for the owner's answer is waited for like any other.
+  With `--hold-claims` lanes claim nothing new during that wait, except a queued unit that one in flight waits for, so a busy run gets to that moment.
   A run that stops during the wait stays stopped, and nothing moves.
   An attempt that ended on the store's lock, on GitHub's rate limit, on a server error, a failed connection or no answer in time from `gh`, a push or a fetch, or on another wf build's journal, does not count toward the unit's attempts.
   `Factory::max_sessions` bounds those too: once a unit has started that many sessions and reviews over all its attempts since it was added or last requeued, wf refuses the next one and the unit goes stuck.
@@ -249,13 +254,15 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    For a GitHub queue like this repo’s, use `Factory::issue_lane` and schedule `Hand::issue_needs` for status and local waits.
    Only an open issue with the configured label is eligible.
    Its lanes take issues by the priority of their unit in this machine's store, highest first, then by number; `status` shows that order.
+   A lane lists a hundred issues at a time, oldest first, and reads the next page only when the pages so far gave it nothing to take, up to `ISSUE_PAGES_LIMIT` pages.
+   A listing that stops there logs `issues.listing_cut_short`, and `status` says it is not complete.
    Anyone or anything able to apply that label can admit work, so leave it off public issue forms.
    The label does not cover the text: an issue written or last edited by an account outside `Gh::words_from` is held back, also from an owner's take, until the owner copies it into an issue of their own.
    A blocker must be closed as completed or its link removed.
    Approval never spreads to prerequisites.
    The lane checks again before a new claim, including a retry.
    Removing approval does not cancel a running attempt.
-   To hold listed issues back for a reason of the factory's own, set `IssueQueue::holds`: it is called at each listing, and again when nothing it left could be taken, and returns reasons by issue number.
+   To hold listed issues back for a reason of the factory's own, set `IssueQueue::holds`: it is called at each page a lane reads, with every issue read so far, and again when nothing it left could be taken, and returns reasons by issue number.
    `ListedIssues::takeable` names the issues the lane that asks could take now.
    A hook that must never idle a lane leaves one of those free.
    It may read the store but not write to it, and `ListedIssues::failed_at` tells it whether a check last failed at a commit.

@@ -64,8 +64,9 @@ impl Evidence {
                 [],
                 |row| row.get(0),
             )?;
-            quiet_since =
-                Some(run.upped_at).max(latest.map(Timestamp::from_millisecond).transpose()?);
+            quiet_since = Some(run.upped_at)
+                .max(latest.map(Timestamp::from_millisecond).transpose()?)
+                .max(claims_last_held_at(store));
             unlanded = lane::unlanded(store, now)?;
             unlanded.retain(|unit| unit.seen_unlanded_at >= run.started_at);
             left_the_queue = left_the_queue_since(store, run)?;
@@ -109,6 +110,16 @@ impl Evidence {
             stack_check: lane::stack_check(store.state_dir()).cannot_run().cloned(),
             lane_claims,
         })
+    }
+}
+
+fn claims_last_held_at(store: &Store) -> Option<Timestamp> {
+    match lane::last_claim_hold(store.state_dir()) {
+        Ok(last) => last.map(|held| held.last_held_at),
+        Err(error) => {
+            tracing::warn!(name: "status.claim_hold_unread", why = %error, "status.claim_hold_unread");
+            None
+        }
     }
 }
 
@@ -239,6 +250,7 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
     let run = status.run.as_ref()?;
     if run.ended_at.is_some()
         || run.past_until(now)
+        || status.claims_held.is_some()
         || now.duration_since(since) < IDLE_LIMIT
         || status.evidence.github_since.is_some()
         || status.evidence.outage_since.is_some()
@@ -319,7 +331,10 @@ fn finished_not_landing(status: &Status) -> Option<Fault> {
 
 fn queue_short(status: &Status) -> Option<Fault> {
     let evidence = &status.evidence;
-    let run = status.run.as_ref().filter(|run| run.only.is_empty())?;
+    let run = status
+        .run
+        .as_ref()
+        .filter(|run| run.only.is_empty() && status.claims_held.is_none())?;
     let work = status.work_for_lanes()?;
     let missing = work.lanes.checked_sub(work.dry.takeable + 1)?;
     if run.until.is_some_and(|stop| !work.dry.before(stop)) {

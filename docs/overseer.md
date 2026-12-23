@@ -95,7 +95,7 @@ You leave these to the owner: anything that changes the run's scope (new kinds o
 The owner's availability changes how you deliver news, never whether you act. Asleep or away, you still act. Hold only what nothing waits on for the end-of-run report. The rest reaches them as "When the owner is away" says.
 
 Two moves cost earlier runs the most:
-- **Moving the fleet onto a new build.** `up` from a newly installed build can hand back every unit in flight. Run `up --dry-run` first, and move only when it hands nothing back, or when the owner agrees. To wait up to two hours for that moment, run `up --when-quiet 2h --by NAME --note WHY` in a shell. The wait can outlast the tool's timeout.
+- **Moving the fleet onto a new build.** `up` from a newly installed build can hand back every unit in flight. Run `up --dry-run` first, and move only when it hands nothing back, or when the owner agrees. To wait up to two hours for that moment, run `up --when-quiet 2h --by NAME --note WHY` in a shell. The wait can outlast the tool's timeout. On a busy run add `--hold-claims`: lanes claim nothing new meanwhile, so the moment comes once what is in flight is through.
 - **Working in the main checkout during a run.** The run's lanes and tools are built from it. Leave it on its branch and build nothing there. Test changes in another checkout.
 
 ## Talking to the owner
