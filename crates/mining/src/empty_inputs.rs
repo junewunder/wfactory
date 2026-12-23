@@ -15,19 +15,20 @@ enum Gather {
     Failed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "result", rename_all = "snake_case")]
-pub enum GatherProblem {
-    Empty { bytes: usize },
-    Failed,
+#[derive(Default)]
+struct Gathers {
+    examined: usize,
+    units: Vec<GatherUnit>,
+    by_unit: HashMap<i64, usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GatherUnit {
     pub unit: i64,
     pub unit_title: Option<String>,
-    #[serde(flatten)]
-    pub result: GatherProblem,
+    pub empty: usize,
+    pub failed: usize,
+    pub empty_by_bytes: BTreeMap<usize, usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,8 +67,8 @@ impl StateLog {
              WHERE kind = 'gather' AND ended_at * 1000 >= {since} AND json_valid(input)
              ORDER BY id"
         ))?;
-        let mut inputs = BTreeMap::new();
-        for row in gathers.rows {
+        let mut inputs: BTreeMap<&str, Gathers> = BTreeMap::new();
+        for row in &gathers.rows {
             let [unit, name, result] = row.as_slice() else {
                 anyhow::bail!(
                     "the journal gave a gather with {} columns, not 3",
@@ -81,45 +82,53 @@ impl StateLog {
             let Ok(gather) = serde_json::from_str(result) else {
                 continue;
             };
-            let input = inputs
-                .entry(name.to_owned())
-                .or_insert_with(|| EmptyInput::new(name));
-            let result = match gather {
+            let input = inputs.entry(name).or_default();
+            match gather {
                 Gather::Content { content } => {
-                    input.gathers_examined += 1;
-                    if !is_empty(&content) {
-                        continue;
-                    }
-                    input.empty += 1;
-                    GatherProblem::Empty {
-                        bytes: content.len(),
+                    input.examined += 1;
+                    if is_empty(&content) {
+                        let affected = input.affected_unit(unit, unit_titles);
+                        affected.empty += 1;
+                        *affected.empty_by_bytes.entry(content.len()).or_default() += 1;
                     }
                 }
-                Gather::Failed => {
-                    input.failed += 1;
-                    GatherProblem::Failed
-                }
-            };
-            input.units.push(GatherUnit {
+                Gather::Failed => input.affected_unit(unit, unit_titles).failed += 1,
+            }
+        }
+        Ok(inputs
+            .into_iter()
+            .map(|(name, gathers)| EmptyInput::of(name, gathers))
+            .collect())
+    }
+}
+
+impl Gathers {
+    fn affected_unit(&mut self, unit: i64, unit_titles: &HashMap<i64, String>) -> &mut GatherUnit {
+        let index = self.by_unit.entry(unit).or_insert_with(|| {
+            let index = self.units.len();
+            self.units.push(GatherUnit {
                 unit,
                 unit_title: unit_titles.get(&unit).cloned(),
-                result,
+                empty: 0,
+                failed: 0,
+                empty_by_bytes: BTreeMap::new(),
             });
-        }
-        Ok(inputs.into_values().collect())
+            index
+        });
+        &mut self.units[*index]
     }
 }
 
 impl EmptyInput {
-    fn new(title: &str) -> Self {
+    fn of(title: &str, gathers: Gathers) -> Self {
         Self {
             kind: Kind::EmptyInput,
             name: name_of(Kind::EmptyInput, title),
             title: title.to_owned(),
-            gathers_examined: 0,
-            empty: 0,
-            failed: 0,
-            units: Vec::new(),
+            gathers_examined: gathers.examined,
+            empty: gathers.units.iter().map(|unit| unit.empty).sum(),
+            failed: gathers.units.iter().map(|unit| unit.failed).sum(),
+            units: gathers.units,
         }
     }
 
@@ -136,14 +145,7 @@ impl EmptyInput {
             "{}, {} of {} empty, {} failed",
             self.name, self.empty, self.gathers_examined, self.failed
         )];
-        for gather in self.units.iter().take(shown) {
-            let unit =
-                session_in_words(gather.unit_title.as_deref(), Some(gather.unit), None, None);
-            lines.push(match gather.result {
-                GatherProblem::Empty { bytes } => format!("  {unit}, {bytes} bytes"),
-                GatherProblem::Failed => format!("  {unit}, failed"),
-            });
-        }
+        lines.extend(self.units.iter().take(shown).map(GatherUnit::human));
         let left = self.units.len().saturating_sub(shown);
         if left > 0 {
             lines.push(format!(
@@ -152,6 +154,38 @@ impl EmptyInput {
             ));
         }
         lines.join("\n")
+    }
+}
+
+impl GatherUnit {
+    fn human(&self) -> String {
+        let unit = session_in_words(self.unit_title.as_deref(), Some(self.unit), None, None);
+        if self.empty + self.failed == 1 {
+            return match self.empty_by_bytes.first_key_value() {
+                Some((bytes, _)) => format!("  {unit}, {bytes} bytes"),
+                None => format!("  {unit}, failed"),
+            };
+        }
+        let mut parts = vec![format!("  {unit}")];
+        if self.empty > 0 {
+            let sizes = self
+                .empty_by_bytes
+                .iter()
+                .map(|(bytes, count)| {
+                    if *count == self.empty {
+                        format!("{bytes} bytes")
+                    } else {
+                        format!("{count} at {bytes} bytes")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            parts.push(format!("{} empty ({sizes})", self.empty));
+        }
+        if self.failed > 0 {
+            parts.push(format!("{} failed", self.failed));
+        }
+        parts.join(", ")
     }
 }
 
