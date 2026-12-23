@@ -1,14 +1,17 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Serialize;
 use wf::{Merges, Timestamp, Tracker, UnitId, anyhow};
 
+use crate::gate_passes::{GatePass, gate_passes};
 use crate::grouped::Goals;
 use crate::listing::Listing;
 use crate::owner_view::{Judged, OnGoal, OwnerViews};
 use crate::work::{MergedBy, UnitWork, Work, merged_by, opened};
 
+const MOST_NAMED: usize = 3;
 const NOT_SEEN: &str = "the owner has not looked at the goal since the issue last landed";
 const NOT_SEEN_SINCE_CORRECTED: &str =
     "the owner corrected the goal after the issue landed and has not seen it since";
@@ -46,6 +49,12 @@ pub struct Repeated {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Named {
+    pub title: String,
+    pub unit: UnitId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Measure {
     name: &'static str,
     counted: Option<usize>,
@@ -54,6 +63,7 @@ pub struct Measure {
     over_what: &'static str,
     parts: Vec<Counted>,
     unknown: Vec<Unknown>,
+    recent: Vec<Named>,
     #[serde(skip_serializing_if = "Option::is_none")]
     repeated: Option<Vec<Repeated>>,
 }
@@ -100,6 +110,19 @@ impl Measure {
             parts: if judged { parts } else { Vec::new() },
             unknown: unknown.listed(),
             repeated: None,
+            recent: Vec::new(),
+        }
+    }
+
+    fn naming(self, mut found: Vec<(i64, Named)>) -> Measure {
+        found.sort_by_key(|(at, named)| Reverse((*at, named.unit)));
+        Measure {
+            recent: found
+                .into_iter()
+                .map(|(_, named)| named)
+                .take(MOST_NAMED)
+                .collect(),
+            ..self
         }
     }
 
@@ -117,6 +140,10 @@ impl Measure {
 
     pub fn repeated(&self) -> &[Repeated] {
         self.repeated.as_deref().unwrap_or_default()
+    }
+
+    pub fn recent(&self) -> &[Named] {
+        &self.recent
     }
 
     pub fn human(&self) -> String {
@@ -140,6 +167,11 @@ impl Measure {
             format!("  {}: goals {}", repeated.mistake, goals.join(", "))
         }));
         lines.extend(
+            self.recent
+                .iter()
+                .map(|named| format!("    {} (unit {})", named.title, named.unit)),
+        );
+        lines.extend(
             self.unknown
                 .iter()
                 .map(|unknown| format!("  {} unknown: {}", unknown.count, unknown.why)),
@@ -154,7 +186,7 @@ impl Measures {
             .since
             .map_or_else(String::new, |since| format!(" since {since}"));
         let mut blocks = vec![format!(
-            "Issues of {} landed{period}, by the issue list read at {}",
+            "Gate passes{period}, and issues of {} landed{period}, by the issue list read at {}",
             self.repo, self.read_at
         )];
         blocks.extend(self.measures.iter().map(Measure::human));
@@ -165,33 +197,33 @@ impl Measures {
 struct Landed<'work> {
     goal: Result<u64, &'static str>,
     units: &'work [UnitWork],
-    judged: Vec<Judged>,
+    judged: Vec<(UnitId, Judged)>,
 }
 
 impl Landed<'_> {
-    fn verified(&self) -> Result<bool, &'static str> {
+    fn any_judged(&self, is: impl Fn(Judged) -> bool) -> bool {
+        self.judged.iter().any(|(_, judged)| is(*judged))
+    }
+
+    fn last_corrected(&self) -> Result<Option<(i64, UnitId)>, &'static str> {
         self.goal?;
-        let corrected = self.judged.iter().any(|judged| {
-            matches!(
-                judged,
-                Judged::Corrected
-                    | Judged::Seen {
-                        corrected_first: true
-                    }
-            )
-        });
-        if !corrected && self.judged.contains(&Judged::NotSince) {
+        let corrected = self
+            .judged
+            .iter()
+            .filter_map(|(unit, judged)| Some((judged.corrected_by()?, *unit)))
+            .max();
+        if corrected.is_none() && self.any_judged(|judged| judged == Judged::NotSince) {
             return Err(NOT_SEEN);
         }
-        Ok(!corrected)
+        Ok(corrected)
     }
 
     fn accepted_for(&self) -> Result<u64, &'static str> {
         let goal = self.goal?;
-        if self.judged.contains(&Judged::NotSince) {
+        if self.any_judged(|judged| judged == Judged::NotSince) {
             return Err(NOT_SEEN);
         }
-        if self.judged.contains(&Judged::Corrected) {
+        if self.any_judged(|judged| matches!(judged, Judged::Corrected { .. })) {
             return Err(NOT_SEEN_SINCE_CORRECTED);
         }
         Ok(goal)
@@ -201,13 +233,13 @@ impl Landed<'_> {
 fn landed_issues<'work>(
     goals: &'work Goals,
     work: &'work Work,
-    landed: &BTreeSet<UnitId>,
+    landed: &BTreeMap<UnitId, String>,
 ) -> Vec<Landed<'work>> {
     let landings = |units: &[UnitWork]| -> Vec<UnitId> {
         units
             .iter()
             .map(|work| work.unit)
-            .filter(|unit| landed.contains(unit))
+            .filter(|unit| landed.contains_key(unit))
             .collect()
     };
     let mut issues = Vec::new();
@@ -227,7 +259,12 @@ fn landed_issues<'work>(
                 },
                 judged: units
                     .iter()
-                    .map(|unit| work.owner_views.judged_since_done(goal.number, *unit))
+                    .map(|unit| {
+                        (
+                            *unit,
+                            work.owner_views.judged_since_done(goal.number, *unit),
+                        )
+                    })
                     .collect(),
                 units: &issue.units,
             });
@@ -250,10 +287,10 @@ fn verified_without_correction(issues: &[Landed<'_>]) -> Measure {
     let mut unknown = Unknowns::default();
     let (mut verified, mut judged) = (0, 0);
     for issue in issues {
-        match issue.verified() {
-            Ok(without_correction) => {
+        match issue.last_corrected() {
+            Ok(corrected) => {
                 judged += 1;
-                verified += usize::from(without_correction);
+                verified += usize::from(corrected.is_none());
             }
             Err(why) => unknown.add(why),
         }
@@ -268,6 +305,64 @@ fn verified_without_correction(issues: &[Landed<'_>]) -> Measure {
         (judged, "landed issues the owner has judged"),
         unknown,
     )
+}
+
+fn sent_back_by_a_reviewer(passes: Vec<GatePass>) -> Measure {
+    let mut unknown = Unknowns::default();
+    let mut judged = 0;
+    let mut found = Vec::new();
+    for pass in passes {
+        match pass.sent_back {
+            Ok(sent_back) => {
+                judged += 1;
+                if sent_back {
+                    let (title, unit) = (pass.title, pass.unit);
+                    found.push((pass.effect, Named { title, unit }));
+                }
+            }
+            Err(why) => unknown.add(why),
+        }
+    }
+    Measure::new(
+        "Gate passes a reviewer found short of the goal",
+        vec![Counted {
+            count: found.len(),
+            what: "sent back by the reviewer for a fix",
+        }],
+        Relation::Of,
+        (judged, "gate passes a reviewer judged"),
+        unknown,
+    )
+    .naming(found)
+}
+
+fn corrected_by_the_owner(issues: &[Landed<'_>], titles: &BTreeMap<UnitId, String>) -> Measure {
+    let mut unknown = Unknowns::default();
+    let mut judged = 0;
+    let mut found = Vec::new();
+    for issue in issues {
+        match issue.last_corrected() {
+            Ok(corrected) => {
+                judged += 1;
+                found.extend(corrected.map(|(at, unit)| {
+                    let title = titles.get(&unit).cloned().unwrap_or_default();
+                    (at, Named { title, unit })
+                }));
+            }
+            Err(why) => unknown.add(why),
+        }
+    }
+    Measure::new(
+        "Landed issues the owner found short of the goal",
+        vec![Counted {
+            count: found.len(),
+            what: "corrected by the owner since they landed",
+        }],
+        Relation::Of,
+        (judged, "landed issues the owner has judged"),
+        unknown,
+    )
+    .naming(found)
 }
 
 fn owner_merges(
@@ -396,6 +491,7 @@ fn repeated_across_goals(views: &OwnerViews) -> Measure {
             Vec::new()
         },
         unknown: unknown.listed(),
+        recent: Vec::new(),
         repeated: Some(repeated),
     }
 }
@@ -403,6 +499,7 @@ fn repeated_across_goals(views: &OwnerViews) -> Measure {
 pub fn measures(
     state_dir: &Path,
     listing: &Listing,
+    gate: &str,
     since: Option<Timestamp>,
 ) -> anyhow::Result<Measures> {
     let mut store = opened(state_dir)?;
@@ -415,10 +512,11 @@ pub fn measures(
         .map(|asked| asked.unit)
         .collect();
     let sql = store.sql()?;
-    let landed: BTreeSet<UnitId> = tracker::landed_since(sql, since.unwrap_or(Timestamp::MIN))?
-        .into_iter()
-        .map(|landed| landed.unit)
-        .collect();
+    let landed: BTreeMap<UnitId, String> =
+        tracker::landed_since(sql, since.unwrap_or(Timestamp::MIN))?
+            .into_iter()
+            .map(|landed| (landed.unit, landed.title))
+            .collect();
     let issues = landed_issues(&goals, &work, &landed);
     let merged_by = issues
         .iter()
@@ -432,6 +530,8 @@ pub fn measures(
         measures: vec![
             verified_without_correction(&issues),
             attention_per_accepted(&issues, &asked_by, &merged_by, &work.owner_views, since),
+            sent_back_by_a_reviewer(gate_passes(sql, gate, since)?),
+            corrected_by_the_owner(&issues, &landed),
             repeated_across_goals(&work.owner_views),
         ],
     })

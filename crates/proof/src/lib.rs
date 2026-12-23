@@ -6,6 +6,7 @@ mod git;
 mod new_tests;
 mod result_lines;
 mod rust_source;
+mod test_changes;
 mod with_base;
 
 use clap::{ArgMatches, Command};
@@ -13,6 +14,7 @@ use clap::{ArgMatches, Command};
 pub use command::{HeldSignals, Ran, Show, run_to_its_end};
 pub use git::POINTS_GIT_ELSEWHERE;
 pub use new_tests::{Added, NewTests, Reading, Why, new_tests, verdict};
+pub use test_changes::{Moved, RemovedFile, TestAt, TestChanges, test_changes};
 pub use with_base::{WithBase, with_base};
 
 struct Verb {

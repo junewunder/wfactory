@@ -96,8 +96,18 @@ struct Recorded {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Judged {
     NotSince,
-    Corrected,
-    Seen { corrected_first: bool },
+    Corrected { by: i64 },
+    Seen { corrected_first: Option<i64> },
+}
+
+impl Judged {
+    pub(crate) fn corrected_by(self) -> Option<i64> {
+        match self {
+            Judged::NotSince => None,
+            Judged::Corrected { by } => Some(by),
+            Judged::Seen { corrected_first } => corrected_first,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -307,9 +317,9 @@ impl OwnerViews {
             .find(|id| *id > done);
         match (seen, corrected) {
             (None, None) => Judged::NotSince,
-            (None, Some(_)) => Judged::Corrected,
+            (None, Some(id)) => Judged::Corrected { by: *id },
             (Some(see), corrected) => Judged::Seen {
-                corrected_first: corrected.is_some_and(|id| id < see),
+                corrected_first: corrected.filter(|id| *id < see).copied(),
             },
         }
     }

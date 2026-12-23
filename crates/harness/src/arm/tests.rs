@@ -3,7 +3,9 @@
 use tracing_subscriber::layer::SubscriberExt;
 
 use super::*;
-use crate::ASSIGNMENT;
+use crate::{ASSIGNMENT, rules};
+
+pub mod standing;
 
 const ISSUE: &str = "github:o/r#42";
 
@@ -124,7 +126,7 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
         arm.fingerprint(&worker::claude())
     };
     let same = changed(|_| {});
-    assert_eq!(changed(|arm| arm.name = "renamed"), same);
+    assert_eq!(changed(|arm| arm.name = "renamed".to_owned()), same);
     let elsewhere = ClaudeCode {
         projects_dir: Some("/elsewhere".into()),
         ..worker::claude()
@@ -136,7 +138,10 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
     );
     let mut seen = std::collections::BTreeSet::from([same]);
     for (what, fingerprint) in [
-        ("rules", changed(|arm| arm.rules = "Be kind.")),
+        (
+            "rules",
+            changed(|arm| arm.rules = Rules::no_check_can_hold()),
+        ),
         (
             "a job's command",
             changed(|arm| arm.jobs[1].command.push("--release".into())),
@@ -197,6 +202,16 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
     ] {
         assert!(seen.insert(fingerprint), "Hash {what} too");
     }
+}
+
+#[test]
+fn the_rules_are_hashed_as_the_text_sessions_are_given() {
+    let arm = serde_json::to_value(current()).unwrap();
+    assert_eq!(
+        arm["rules"],
+        rules::text(),
+        "Hash the text alone, or saying in LIST what else holds a rule starts every repeat over"
+    );
 }
 
 #[test]

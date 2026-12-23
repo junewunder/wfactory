@@ -6,6 +6,7 @@ use tracker::{AskedBy, NewQuestion, Outside, PULL_REQUEST_LANDED_STEP, PULL_REQU
 use wf::{NewUnit, SignedDuration, Timestamp, Tracker, UnitId, Value, json};
 
 const REPO: &str = "o/r";
+const GATE: &str = "gate";
 
 fn at(second: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + second).unwrap()
@@ -153,7 +154,7 @@ impl Factory {
     }
 
     fn since(&self, since: Option<Timestamp>) -> Measures {
-        measures(self.dir.path(), &self.listing, since).unwrap()
+        measures(self.dir.path(), &self.listing, GATE, since).unwrap()
     }
 
     fn verified(&self) -> Measure {
@@ -165,7 +166,7 @@ impl Factory {
     }
 
     fn repeated(&self) -> Measure {
-        self.since(None).measures.swap_remove(2)
+        self.since(None).measures.swap_remove(4)
     }
 }
 
@@ -227,8 +228,10 @@ fn with_nothing_judged_every_measure_is_unknown_and_not_zero() {
         if landed == 1 {
             factory.lands(1, 0, &factory_merges());
         }
-        for measure in factory.since(None).measures.into_iter().take(2) {
-            assert_eq!((measure.counted(), unknown(&measure)), (None, landed));
+        for measure in factory.since(None).measures.into_iter().take(4) {
+            let of_gate_passes = measure.human().contains("no gate passes");
+            let unknowns = if of_gate_passes { 0 } else { landed };
+            assert_eq!((measure.counted(), unknown(&measure)), (None, unknowns));
             assert!(measure.parts().is_empty(), "{measure:?}");
             let human = measure.human();
             assert!(human.contains(": unknown"), "{human}");
@@ -344,10 +347,10 @@ fn since_leaves_out_what_landed_and_was_corrected_before() {
     factory.lands(1, 10, &factory_merges());
     factory.sees(1, 11);
     let recent = factory.since(Some(at(10)));
-    let counted: Vec<_> = recent.measures[..2].iter().map(Measure::counted).collect();
-    assert_eq!(counted, [Some((1, 1)), Some((0, 1))]);
+    let counted: Vec<_> = recent.measures[..4].iter().map(Measure::counted).collect();
+    assert_eq!(counted, [Some((1, 1)), Some((0, 1)), None, Some((0, 1))]);
     let none = factory.since(Some(at(11)));
-    assert!(none.measures[..2].iter().all(|it| it.counted().is_none()));
+    assert!(none.measures[..4].iter().all(|it| it.counted().is_none()));
 }
 
 #[test]
@@ -358,7 +361,7 @@ fn a_mistake_named_on_two_goals_is_repeated_over_all_corrections_and_an_unnamed_
     factory.corrects_naming(2, &[], Some("scope-narrowed"), 3);
     factory.corrects(3, &[], 4);
 
-    let measure = factory.since(Some(at(9))).measures.swap_remove(2);
+    let measure = factory.since(Some(at(9))).measures.swap_remove(4);
     assert_eq!(measure, factory.repeated(), "Repetition has no period");
     assert_eq!((measure.counted(), unknown(&measure)), (Some((1, 3)), 1));
     let json = serde_json::to_value(&measure).unwrap();
@@ -423,4 +426,28 @@ fn a_correction_recorded_before_mistakes_had_names_is_read_as_unnamed() {
         .unwrap();
     assert_eq!(changed, 1);
     assert_eq!(unknown(&factory.repeated()), 1);
+}
+
+#[test]
+fn the_landed_issues_the_owner_corrected_are_counted_and_the_latest_three_named() {
+    let factory = Factory::of_goals(6);
+    let units: Vec<UnitId> = (1..=6)
+        .map(|number| factory.lands(number, 0, &factory_merges()))
+        .collect();
+    factory.sees(1, 1);
+    for goal in [5, 2, 4, 3] {
+        factory.corrects(goal, &[], 1);
+    }
+    let corrected = factory.since(None).measures.swap_remove(3);
+    assert_eq!(
+        (corrected.counted(), unknown(&corrected)),
+        (Some((4, 5)), 1)
+    );
+    let named: Vec<UnitId> = corrected.recent().iter().map(|named| named.unit).collect();
+    assert_eq!(named, [units[2], units[3], units[1]]);
+    let human = corrected.human();
+    assert!(
+        human.contains(&format!("Work (unit {})", units[2])),
+        "{human}"
+    );
 }

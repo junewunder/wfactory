@@ -292,6 +292,10 @@ Nine test files had a job of their own and over a hundred had none, so a session
 
 A guide's words are looked for in the title, the body and the discussion. The parent's text and the titles of linked issues describe other work, so a word there would offer the guide to sessions that have no use for it. The guide's file stays out of `read_first`, because `read_inputs` returns all of that at once, and then the log could not tell a session that chose to open the guide from one that did not. A guide an arm never offers is left out of the arm's fingerprint, so adding one does not start that arm's repeats over.
 
+### An arm's name is all there is to it
+
+A candidate is built from the name an experiment's record or a unit's payload holds, so there is no list of candidates to keep, and a name cannot stand for more changes than it says. A change that would change nothing is refused, and changes stand in alphabetical order, because trials are counted by name and fingerprint and a second name for one arm would split its repeats. The words are joined with `+` and hold only letters, digits, dashes and underscores, since a trial's directory is named after its arm and builds run in it. `minimal` keeps the wording around the rules, because a different wording would be one more difference no name declares.
+
 ## Jobs, memory and systemd
 
 ### A unit of work has jobs; systemd's unit is a service
@@ -540,6 +544,10 @@ A step that runs gh as a job can post a comment. Repeating it inside the step wo
 
 The gate runs in the candidate's own tree, so work can pass a gate it weakened. The files that hold the gate change for good reasons too often to refuse. So the reviewer and the pull request are told and decide. The list starts where the branch meets the one it lands on: an attempt commits each round, and a comparison with the last commit would lose what an earlier round changed. The list is journaled as a value and then gathered as a file, because the pull request shows every round and the file holds only the last. The cost: a fix made after the pull request opened is not on the list, which names the commit it covers.
 
+### A lost test is named, not counted
+
+The cheapest way through a gate is to delete the test that fails. The list of judge edits names each one, because a count per file hides a test swapped for an easier one. It reads both revisions' sources and builds neither, so a test that stopped running because its file is no longer compiled, or that a macro wrote, is not on it. A test whose name turns up as new elsewhere reads as moved even when its body changed: the list gives both places, and the reviewer compares them.
+
 ### The overseer sits outside the factories it watches
 
 A run can need attention precisely because no lane is making progress. Putting supervision in a lane would leave it waiting on the same capacity, and a decision about a shared machine can depend on several factories. The owner can delegate recovery without delegating a larger scope of work. Being away changes when to hear about a decision. It gives no reason to widen those permissions.
@@ -575,3 +583,7 @@ A client waits about 30 seconds for its MCP server, and building the factory aft
 ### Attention is counted over accepted issues, those corrected first among them
 
 Most corrections come after an issue lands. If an issue corrected before the owner saw it again did not count as accepted, its correction would count nowhere and the cost would look lower than it was. So an accepted issue is one whose goal the owner has seen since it landed, and whether it was corrected first is the other measure's question.
+
+### A gate pass is paired with its review by the order of an attempt's steps
+
+A failed gate may run again at the merge base under the same check name, and that run can pass. Counting it would give the change a pass it never had. A gate that fails only as the base does is recorded as failed, yet the work goes on to review. Leaving it out would hide what its reviewer found. The verdict alone tells neither apart, but the steps around it do.
