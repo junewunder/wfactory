@@ -1,0 +1,9 @@
+id = "E-003"
+name = "reminder before an owner decision"
+status = "open"
+goal = "junewunder/wfactory#320"
+question = "Does the reminder change what a worker does? See #325."
+
+[parent]
+id = "E-002"
+relation = "extends"
