@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use mining::{Friction, FrictionList, Kind, LookedWith, StateLog, friction};
+use mining::{Friction, FrictionList, FrictionName, Kind, LookedWith, StateLog, friction};
 use serde_json::{Value, json};
 use tracing_subscriber::layer::SubscriberExt;
 
@@ -175,6 +175,16 @@ fn a_sleep_for_a_server_or_with_no_look_next_is_not_counted() {
         vec![bash("sleep 2; echo job show jobs/5.out")],
         vec![bash("sleep 2; echo $WF_STATE_DIR/jobs")],
         vec![bash("sleep 2; grep '$WF_STATE_DIR/jobs' notes")],
+        vec![bash("sleep 2; grep \"$WF_STATE_DIR/jobs\" notes")],
+        vec![bash("sleep 2; grep -rn -e \"$WF_STATE_DIR/jobs\" notes")],
+        vec![bash(
+            "sleep 2; grep -rn --include='*.md' $WF_STATE_DIR/jobs notes",
+        )],
+        vec![bash("sleep 2; rg /state/jobs/5.out notes")],
+        vec![
+            bash("./serve & sleep 2"),
+            bash("grep -rn \"$WF_STATE_DIR/jobs\" notes"),
+        ],
         vec![bash("sleep 2; ls $WF_STATE_DIR")],
         vec![bash(
             "WF_STATE_DIR=/elsewhere; sleep 2; ls $WF_STATE_DIR/jobs",
@@ -184,6 +194,48 @@ fn a_sleep_for_a_server_or_with_no_look_next_is_not_counted() {
     ] {
         assert_eq!(loops(&calls), 0, "{calls:?}");
     }
+}
+
+#[test]
+fn a_path_to_the_jobs_directory_that_grep_only_searches_for_is_not_counted() {
+    for searches in ["grep -rn 'STATE/jobs' docs", "rg STATE/jobs docs"] {
+        let state = state();
+        let name = state.path().file_name().unwrap().to_str().unwrap();
+        let command = format!("./serve & sleep 2; {}", searches.replace("STATE", name));
+        assert_eq!(loops_in(state.path(), &[bash(&command)]), 0, "{command}");
+    }
+}
+
+#[test]
+fn a_grep_input_cut_at_the_limit_is_counted_by_its_path_or_leaves_the_session_not_judged() {
+    let long = "FAILED|".repeat(lane::TOOL_INPUT_CHARS);
+    let state = state();
+    let jobs = state.path().join("jobs");
+    let grep = |input: Value| [bash("sleep 30"), (String::from("Grep"), input)];
+    log_session(
+        state.path(),
+        10,
+        &grep(json!({"path": jobs, "pattern": long})),
+    );
+    let listed = found(state.path());
+    assert_eq!(listed.coverage.sessions_judged, 1, "{listed:#?}");
+    assert_eq!(listed.named(DETOUR).map(|detour| detour.calls), Some(1));
+
+    let state = self::state();
+    let jobs = state.path().join("jobs");
+    log_session(
+        state.path(),
+        10,
+        &grep(json!({"pattern": long, "path": jobs})),
+    );
+    let listed = found(state.path());
+    assert_eq!(listed.coverage.sessions_judged, 0, "{listed:#?}");
+    assert_eq!(listed.named(DETOUR), None);
+    let log = StateLog::open(state.path()).unwrap();
+    let counted = log
+        .count_in_worker_sessions(&DETOUR.parse::<FrictionName>().unwrap())
+        .unwrap();
+    assert_eq!(counted.matching, None);
 }
 
 #[test]

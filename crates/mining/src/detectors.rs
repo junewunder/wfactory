@@ -1,6 +1,6 @@
 use serde_json::Value;
 use wf::report::shell::{InlineScript, Pipeline, Simple, normalize_code};
-use wf::report::{BASH_TOOL, READ_TOOL, Step, read_path};
+use wf::report::{BASH_TOOL, GREP_TOOL, READ_TOOL, Step, read_path};
 
 use crate::assignment::rereads;
 use crate::calls::{Call, Calls};
@@ -94,7 +94,7 @@ pub const DETECTORS: &[Detector] = &[
         kind: Kind::Detour,
         detours: &[sleep_poll::DETOUR],
         reads_events: the_calls_of,
-        reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
+        reads_tool: |tool| is_bash(tool) || tool == READ_TOOL || tool == GREP_TOOL,
         reads_offer: false,
         finds: Finds::InEachCallBesideTheNext {
             detour: sleep_poll::DETOUR,

@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-use wf::report::READ_TOOL;
 use wf::report::shell::{Ran, everything_ran};
+use wf::report::{GREP_TOOL, READ_TOOL, grep_path, read_path};
 
 use crate::calls::{Call, Calls};
 use crate::jobs_directory::{jobs_directory_of, may_start_in, places_from};
@@ -15,7 +14,6 @@ const LOOKING_JOB_COMMANDS: [&str; 5] = ["list", "show", "observe", "wait", "roo
 const ASKS_A_SERVER: [&str; 2] = ["curl", "wget"];
 const ONLY_PRINTS: [&str; 2] = ["echo", "printf"];
 const CHANGES_DIRECTORY: [&str; 2] = ["cd", "pushd"];
-const GREP_TOOL: &str = "Grep";
 
 pub(crate) fn is_loop(calls: &Calls, call: &Call, next: Option<&Call>) -> bool {
     let ran = ran_by(calls, call);
@@ -47,12 +45,11 @@ fn looks(calls: &Calls, call: &Call) -> bool {
 
 fn shell_looks(calls: &Calls, mut may_be_in: Vec<PathBuf>, ran: &[Ran]) -> bool {
     ran.iter().any(|command| {
-        let names_job_output = !ONLY_PRINTS.contains(&command.program.as_str())
-            && command
-                .args
-                .iter()
-                .chain(&command.read_from)
-                .any(|path| is_job_output(calls, &may_be_in, path));
+        let names_job_output = command
+            .paths_named
+            .iter()
+            .chain(&command.read_from)
+            .any(|path| is_job_output(calls, &may_be_in, path));
         if CHANGES_DIRECTORY.contains(&command.program.as_str())
             && let Some(target) = command.args.iter().find(|arg| !arg.starts_with('-'))
         {
@@ -64,11 +61,8 @@ fn shell_looks(calls: &Calls, mut may_be_in: Vec<PathBuf>, ran: &[Ran]) -> bool 
 
 fn path_looked_at(call: &Call) -> Option<String> {
     match call.logged.tool.as_str() {
-        READ_TOOL => wf::report::read_path(&call.logged.input),
-        GREP_TOOL => {
-            let asked: Value = serde_json::from_str(&call.logged.input).ok()?;
-            asked["path"].as_str().map(String::from)
-        }
+        READ_TOOL => read_path(&call.logged.input),
+        GREP_TOOL => grep_path(&call.logged.input),
         _ => None,
     }
 }
