@@ -15,11 +15,11 @@ use lane::{
 };
 use machines::Machine;
 use machines::unit::State;
-use os::Observed;
+use os::{How, Observed, StartError};
 use store::Store;
 use support::crash_points::{Swept, at_no_point_and_then_every_point, interrupted, panic_at};
 use support::{
-    CRASH, Harness, SessionPlan, captured, check, effects, exited, fix_and_gate_with,
+    CRASH, Harness, SessionPlan, captured, check, effects, ended, exited, fix_and_gate_with,
     outcome_of_land, quiet_crashes, run_check, starts_of,
 };
 use tracker::{Tracker, Unit, UnitId};
@@ -127,6 +127,33 @@ fn a_check_that_could_not_run_twice_and_then_passes_lands_in_one_attempt_with_on
         .map(|fields| fields["tries"].clone())
         .collect();
     assert_eq!(tries, ["1", "2"]);
+}
+
+#[test]
+fn a_killed_check_is_run_again_in_the_same_attempt() {
+    let harness = world_of(|run| match run {
+        0 => vec![ended(How::Signaled { signal: 9 })],
+        _ => vec![exited(0)],
+    });
+    works_once(&harness, DEFAULT_CHECKS_RUN_AGAIN);
+    assert_landed_in_one_attempt_with_one_session(&harness);
+    assert_eq!(pauses_between_tries(&harness), [1]);
+}
+
+#[test]
+fn a_check_whose_start_was_refused_is_run_again_in_the_same_attempt() {
+    let harness = world(&[0]);
+    let refused = AtomicUsize::new(0);
+    harness.os.refuse_start(move |spec| {
+        let refuses = spec.command == [SUITE] && refused.fetch_add(1, Ordering::SeqCst) == 0;
+        refuses.then(|| StartError::Refused {
+            name: spec.name.clone(),
+            message: String::from("the service manager is away"),
+        })
+    });
+    works_once(&harness, DEFAULT_CHECKS_RUN_AGAIN);
+    assert_landed_in_one_attempt_with_one_session(&harness);
+    assert_eq!(pauses_between_tries(&harness), [1]);
 }
 
 #[test]
