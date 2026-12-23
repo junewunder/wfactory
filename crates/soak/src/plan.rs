@@ -127,14 +127,14 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::fault::{Inject, Undo};
+    use crate::fault::{Inject, Injection, Undo};
 
     const fn made_up(name: &'static str) -> Fault {
         Fault {
             name,
             while_open: &["session", "check", "push"],
             record: "",
-            inject: Inject::Do(|_| Ok(())),
+            inject: Inject::Do(|_| Ok(Injection::Done)),
             undo: Some(Undo {
                 after: Duration::from_secs(2),
                 does: |_| Ok(()),

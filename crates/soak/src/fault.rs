@@ -69,13 +69,21 @@ impl Struck<'_> {
 }
 
 pub type Does = fn(&mut Struck<'_>) -> anyhow::Result<()>;
+pub type Injects = fn(&mut Struck<'_>) -> anyhow::Result<Injection>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a fault that is not yet injected has to be tried at a later look"]
+pub enum Injection {
+    Done,
+    NotYet { found: &'static str },
+}
 
 const LOCKED_FOR: Duration = Duration::from_secs(os::SQLITE_BUSY_FOR.as_secs() + 10);
 const MOVED_FOR: Duration = Duration::from_secs(os::RESTART_AFTER_SECS as u64 + 10);
 
 #[derive(Debug, Clone, Copy)]
 pub enum Inject {
-    Do(Does),
+    Do(Injects),
     Kill(Target),
 }
 
@@ -127,7 +135,10 @@ pub static FAULTS: &[Fault] = &[
         name: "stalled-worker",
         while_open: &["session"],
         record: include_str!("../../../soak/faults/stalled-worker.toml"),
-        inject: Inject::Do(|struck| Ok(std::fs::write(struck.hold_file(), "")?)),
+        inject: Inject::Do(|struck| {
+            std::fs::write(struck.hold_file(), "")?;
+            Ok(Injection::Done)
+        }),
         undo: Some(Undo {
             after: Duration::from_secs(1),
             does: |struck| Ok(std::fs::remove_file(struck.hold_file())?),
@@ -137,7 +148,10 @@ pub static FAULTS: &[Fault] = &[
         name: "store-locked",
         while_open: &["session", "check"],
         record: include_str!("../../../soak/faults/locked-store.toml"),
-        inject: Inject::Do(|struck| struck.lock_the_store("BEGIN IMMEDIATE")),
+        inject: Inject::Do(|struck| {
+            struck.lock_the_store("BEGIN IMMEDIATE")?;
+            Ok(Injection::Done)
+        }),
         undo: Some(Undo {
             after: LOCKED_FOR,
             does: |struck| {
@@ -150,7 +164,10 @@ pub static FAULTS: &[Fault] = &[
         name: "store-moved",
         while_open: &["session", "check"],
         record: include_str!("../../../soak/faults/store-moved-by-a-newer-build.toml"),
-        inject: Inject::Do(|struck| struck.set_store_version(store::SCHEMA_VERSION + 1)),
+        inject: Inject::Do(|struck| {
+            struck.set_store_version(store::SCHEMA_VERSION + 1)?;
+            Ok(Injection::Done)
+        }),
         undo: Some(Undo {
             after: MOVED_FOR,
             does: |struck| {
@@ -366,7 +383,7 @@ mod tests {
                 name: "made-up",
                 while_open: &["session"],
                 record,
-                inject: Inject::Do(|_| Ok(())),
+                inject: Inject::Do(|_| Ok(Injection::Done)),
                 undo: None,
             }
             .bound()
@@ -441,7 +458,7 @@ mod tests {
         }
     }
 
-    fn does_and_undoes(fault: &Fault) -> (Does, Does) {
+    fn injects_and_undoes(fault: &Fault) -> (Injects, Does) {
         let Inject::Do(inject) = fault.inject else {
             panic!("{} is a kill", fault.name);
         };
@@ -472,11 +489,11 @@ mod tests {
         let fixture = Fixture::new();
         let fault = named("store-locked").unwrap();
         assert!(fault.undo.unwrap().after > os::SQLITE_BUSY_FOR);
-        let (inject, undo) = does_and_undoes(&fault);
+        let (inject, undo) = injects_and_undoes(&fault);
         let run = fixture.run(&|| panic!("a held lock needs no up"));
         let mut struck = struck(&run);
         assert!(fixture.second_writer_begins().is_ok());
-        inject(&mut struck).unwrap();
+        assert_eq!(inject(&mut struck).unwrap(), Injection::Done);
         let refused = fixture.second_writer_begins();
         assert!(refused_as_busy(&refused), "{refused:?}");
         undo(&mut struck).unwrap();
@@ -501,7 +518,7 @@ mod tests {
     fn a_moved_store_is_refused_as_a_newer_builds_until_the_undo_brings_it_back_unchanged_and_runs_up()
      {
         let fixture = Fixture::new();
-        let (inject, undo) = does_and_undoes(&named("store-moved").unwrap());
+        let (inject, undo) = injects_and_undoes(&named("store-moved").unwrap());
         let ups = Cell::new(0);
         let up = || {
             fixture.open()?;
@@ -512,7 +529,7 @@ mod tests {
         let mut struck = struck(&run);
         let before = fixture.rows();
         assert!(before.iter().any(|(table, _)| table == "unit"));
-        inject(&mut struck).unwrap();
+        assert_eq!(inject(&mut struck).unwrap(), Injection::Done);
         let refused = fixture.open().err().unwrap();
         assert!(
             matches!(refused, store::Error::SchemaTooNew { found, supported, .. } if found == supported + 1),

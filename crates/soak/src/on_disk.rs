@@ -1,22 +1,48 @@
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, bail};
 
-use crate::fault::Struck;
+use crate::fault::{Injection, Struck};
 use crate::rig::said_by;
 
 pub const LOCKS_THE_INDEX_IN: &str = "session";
 pub const LOCKS_THE_BRANCH_IN: &str = "check";
 
-pub fn delete_the_tree(struck: &mut Struck<'_>) -> anyhow::Result<()> {
+const NO_TREE: Injection = Injection::NotYet {
+    found: "the unit's work tree already gone",
+};
+const NO_ROOM_FOR_A_LOCK: Injection = Injection::NotYet {
+    found: "a lock already there",
+};
+
+pub fn delete_the_tree(struck: &mut Struck<'_>) -> anyhow::Result<Injection> {
     let tree = struck.tree()?;
-    std::fs::remove_dir_all(&tree).with_context(|| format!("cannot delete {}", tree.display()))
+    if !is_a_work_tree(&tree)? {
+        return Ok(NO_TREE);
+    }
+    match std::fs::remove_dir_all(&tree) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(NO_TREE),
+        deleted => {
+            deleted.with_context(|| format!("cannot delete {}", tree.display()))?;
+            Ok(Injection::Done)
+        }
+    }
 }
 
-pub fn leave_a_lock(struck: &mut Struck<'_>) -> anyhow::Result<()> {
+pub fn leave_a_lock(struck: &mut Struck<'_>) -> anyhow::Result<Injection> {
     let lock = match struck.trigger.step {
-        LOCKS_THE_INDEX_IN => git_path(&struck.tree()?, "index.lock")?,
+        LOCKS_THE_INDEX_IN => {
+            let tree = struck.tree()?;
+            if !is_a_work_tree(&tree)? {
+                return Ok(NO_TREE);
+            }
+            match git_path(&tree, "index.lock") {
+                Err(_) if !is_a_work_tree(&tree)? => return Ok(NO_TREE),
+                lock => lock?,
+            }
+        }
         LOCKS_THE_BRANCH_IN => {
             let branch = tracker::branch_of(&struck.connect()?, struck.unit())?;
             git_path(&struck.run.repo, &format!("refs/heads/{branch}.lock"))?
@@ -26,9 +52,17 @@ pub fn leave_a_lock(struck: &mut Struck<'_>) -> anyhow::Result<()> {
     if let Some(dir) = lock.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::File::create_new(&lock)
-        .with_context(|| format!("cannot leave the lock {}", lock.display()))?;
-    Ok(())
+    match std::fs::File::create_new(&lock) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(NO_ROOM_FOR_A_LOCK),
+        left => {
+            left.with_context(|| format!("cannot leave the lock {}", lock.display()))?;
+            Ok(Injection::Done)
+        }
+    }
+}
+
+fn is_a_work_tree(dir: &Path) -> std::io::Result<bool> {
+    dir.join(".git").try_exists()
 }
 
 fn git_path(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
@@ -53,7 +87,7 @@ mod tests {
     use crate::fault::{Fault, Inject, Run, named};
     use crate::injector::{Awaits, Injector};
     use crate::kill::Kills;
-    use crate::plan::Plan;
+    use crate::plan::{Plan, Planned, StepOpen};
 
     const UNIT: UnitId = UnitId(1);
     const ATTEMPT: u32 = 2;
@@ -111,14 +145,24 @@ mod tests {
             lane::work_tree(self.dir.path(), UNIT, attempt)
         }
 
-        fn strike(&self, fault: Fault) {
+        fn injecting<T>(&self, faults: &[Fault], then: impl FnOnce(&mut Injector<'_>) -> T) -> T {
             let run = Run {
                 root: self.dir.path(),
                 repo: self.repo(),
                 database: self.dir.path().join("state.db"),
                 up: &|| panic!("a fault on disk runs no up"),
             };
-            let plan = Plan::draw(1, &[fault], &[UNIT.0]).unwrap();
+            let mut plan = Plan::draw(1, &[], &[]).unwrap();
+            plan.faults = faults
+                .iter()
+                .map(|fault| Planned {
+                    fault: *fault,
+                    trigger: StepOpen {
+                        unit: UNIT.0,
+                        step: fault.while_open[0],
+                    },
+                })
+                .collect();
             let os = os::Scripted::new();
             let kills = Kills {
                 jobs: "wf-00000001-",
@@ -135,8 +179,37 @@ mod tests {
                 kills,
             )
             .unwrap();
-            injector.look(beginning(), &mut Vec::new()).unwrap();
-            assert_eq!(injector.awaits(), Awaits::Nothing, "nothing undoes it");
+            then(&mut injector)
+        }
+
+        fn strike(&self, fault: Fault) {
+            self.injecting(&[fault], |injector| {
+                injector.look(beginning(), &mut Vec::new()).unwrap();
+                assert_eq!(injector.awaits(), Awaits::Nothing, "nothing undoes it");
+            });
+        }
+
+        fn begin_attempt(&self, attempt: u32, step: &str) {
+            self.add_tree(attempt, &["--detach"]);
+            let store =
+                Store::open(&self.dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+            let sql = store.sql().unwrap();
+            sql.execute("UPDATE unit SET attempt = ?1", [attempt])
+                .unwrap();
+            sql.execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                 VALUES (1, ?1, 1, ?2, '{}', 3)",
+                rusqlite::params![attempt, step],
+            )
+            .unwrap();
+        }
+
+        fn index_lock(&self, attempt: u32) -> PathBuf {
+            git_path(&self.tree(attempt), "index.lock").unwrap()
+        }
+
+        fn looks_counted(&self) -> String {
+            std::fs::read_to_string(self.dir.path().join("looks")).unwrap()
         }
 
         fn commit(&self) -> Output {
@@ -207,8 +280,8 @@ mod tests {
                         .arg(&struck.run.repo)
                         .args(["worktree", "remove", "--force"])
                         .arg(tree),
-                )
-                .map(drop)
+                )?;
+                Ok(Injection::Done)
             }),
             ..named("tree-deleted").unwrap()
         };
@@ -222,10 +295,7 @@ mod tests {
         for step in fault.while_open {
             let fixture = Fixture::with_open(step);
             assert!(fixture.commit().status.success());
-            fixture.strike(Fault {
-                while_open: std::slice::from_ref(step),
-                ..fault
-            });
+            fixture.strike(during(step, fault.name));
             let refused = fixture.commit();
             assert!(!refused.status.success(), "{step}");
             let said = String::from_utf8(refused.stderr).unwrap();
@@ -238,29 +308,94 @@ mod tests {
         }
     }
 
+    fn during(step: &'static str, name: &str) -> Fault {
+        let fault = named(name).unwrap();
+        let at = fault.while_open.iter().position(|open| *open == step);
+        Fault {
+            while_open: std::slice::from_ref(&fault.while_open[at.unwrap()]),
+            ..fault
+        }
+    }
+
     #[test]
-    fn a_lock_a_running_git_holds_is_never_written_over() {
+    fn a_second_fault_on_an_attempt_the_first_left_nothing_to_strike_in_waits_for_the_next_attempt()
+    {
+        for (first, second) in [
+            ("tree-deleted", "tree-deleted"),
+            ("tree-deleted", "lock-left"),
+            ("lock-left", "lock-left"),
+        ] {
+            let fixture = Fixture::with_open("session");
+            let faults = [first, second].map(|name| during("session", name));
+            let mut out = Vec::new();
+            fixture.injecting(&faults, |injector| {
+                for looks in ["0", "1", "2"] {
+                    injector.look(beginning(), &mut out).unwrap();
+                    assert_eq!(injector.awaits(), Awaits::ItsStep, "{first}, {second}");
+                    assert_eq!(fixture.looks_counted(), looks, "the worker waits on these");
+                }
+                fixture.begin_attempt(3, "session");
+                injector.look(beginning(), &mut out).unwrap();
+                assert_eq!(injector.awaits(), Awaits::Nothing, "{first}, {second}");
+            });
+            match second {
+                "tree-deleted" => assert!(!fixture.tree(3).exists()),
+                _ => assert!(fixture.index_lock(3).exists()),
+            }
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                format!(
+                    "fault 1, {first}: injected, with nothing to undo\nfault 2, {second}: injected, with nothing to undo\n"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_lock_on_a_branch_waits_until_the_first_is_removed() {
+        let fixture = Fixture::with_open("check");
+        let lock = fixture
+            .repo()
+            .join(format!(".git/refs/heads/{}.lock", fixture.branch));
+        fixture.injecting(&[during("check", "lock-left"); 2], |injector| {
+            let mut look = || {
+                injector.look(beginning(), &mut Vec::new()).unwrap();
+                injector.awaits()
+            };
+            assert_eq!(look(), Awaits::ItsStep);
+            assert_eq!(look(), Awaits::ItsStep);
+            std::fs::remove_file(&lock).unwrap();
+            assert_eq!(look(), Awaits::Nothing);
+        });
+        assert!(lock.exists());
+    }
+
+    #[test]
+    fn a_lock_a_running_git_holds_is_never_written_over_and_the_run_goes_on_to_say_so() {
         let fixture = Fixture::with_open("session");
-        let held = git_path(&fixture.tree(ATTEMPT), "index.lock").unwrap();
+        let held = fixture.index_lock(ATTEMPT);
         std::fs::write(&held, "half an index").unwrap();
-        let run = Run {
-            root: fixture.dir.path(),
-            repo: fixture.repo(),
-            database: fixture.dir.path().join("state.db"),
-            up: &|| Ok(()),
-        };
-        let mut struck = Struck {
-            run: &run,
-            function: "a",
-            trigger: crate::plan::StepOpen {
-                unit: UNIT.0,
-                step: "session",
-            },
-            attempt: Some(ATTEMPT),
-            lock: None,
-        };
-        let refused = leave_a_lock(&mut struck).unwrap_err().to_string();
-        assert!(refused.contains("cannot leave the lock"), "{refused}");
+        let mut out = Vec::new();
+        fixture.injecting(&[during("session", "lock-left")], |injector| {
+            injector.look(beginning(), &mut out).unwrap();
+            assert_eq!(injector.awaits(), Awaits::ItsStep);
+            injector.end(&mut out).unwrap();
+        });
         assert_eq!(std::fs::read_to_string(&held).unwrap(), "half an index");
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "fault 1, lock-left: never injected, as the run found a lock already there while unit 1 has its session step open\n"
+        );
+    }
+
+    #[test]
+    fn a_tree_that_stands_but_git_cannot_read_is_an_error_and_not_a_wait() {
+        let fixture = Fixture::with_open("session");
+        std::fs::write(fixture.tree(ATTEMPT).join(".git"), "no git directory").unwrap();
+        let refused = fixture.injecting(&[during("session", "lock-left")], |injector| {
+            injector.look(beginning(), &mut Vec::new()).unwrap_err()
+        });
+        let refused = format!("{refused:#}");
+        assert!(refused.contains("invalid gitfile format"), "{refused}");
     }
 }
