@@ -690,6 +690,10 @@ A session trying its own branch's build once could end the run, and if that bran
 
 Since steps named the binary that began them and lanes began keeping builds, "build" meant both in what wf says to a person: "another build" could be the binary or a kept output. Chosen by the owner: the kept build keeps the plain word, because a factory's author declares and names it, and the binary is always "wf build" in status, `up`, the keeper's reasons, tool answers, hand-backs and errors. A message about a kept build names it, "the build out", so neither reading is left to guess. Identifiers, columns and log event names keep `build` for both.
 
+### A session's time leaves out its checks, by what the store recorded
+
+A longer limit would only move the point where a busy machine's checks cost a session its finished work, and would let a stuck session run longer. The lane works the time out from the runs and calls in the store, so a lane started again finds the same number. The tools server can die during a call, so a call is recorded with the time it gives up at, moved to when it answers: a dead server frees at most one call's wait. The whole session's bound is three times its limit and longest check together, here 6 hours: enough for a few full checks that wait their turn. It is no setting, since a factory sets both numbers.
+
 ### A session begun by another build keeps the input it began with
 
 `up` onto a build that only changed a prompt handed back every session in flight, losing an hour of work each. The replay promises a program what its steps returned, and a session's result is what it said under the ask it started with, as its tools already read it from the journal. So a session another build began, whose job started or result is written, and whose journaled ask this build reads back exactly and differs only in its words, replays or resumes under that ask; the new words apply from the next step. Any other difference, or any other step, is still handed back.
