@@ -15,6 +15,7 @@ use crate::intake::{
 use crate::observed::Observed;
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
+use crate::splitting::Splitting;
 use crate::{READINESS, check, corrections, lists, lock, settings, unit_usage};
 
 use rounds::{Rounds, rounds};
@@ -87,6 +88,7 @@ pub fn maintain_under(
         issue,
         corrections,
         case_gate: None,
+        files_pieces_with: Splitting::in_force().files_pieces_with(gh),
     };
     let gh = gh.clone();
     let claimed = at.clone();
@@ -181,6 +183,7 @@ pub struct Given {
     pub issue: Gathered,
     pub corrections: Option<Gathered>,
     pub case_gate: Option<RunCheck>,
+    pub files_pieces_with: Option<Gh>,
 }
 
 impl Given {
@@ -402,6 +405,7 @@ mod tests {
             issue: issue.clone(),
             corrections: None,
             case_gate: None,
+            files_pieces_with: None,
         };
         let reviewer = review(&at, &given, &judge_changes);
         let current = arm::named(None).map_err(wf::anyhow::Error::msg)?;

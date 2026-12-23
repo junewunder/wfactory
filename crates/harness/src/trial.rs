@@ -131,6 +131,7 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         issue,
         corrections: None,
         case_gate: gate.map(case_gate),
+        files_pieces_with: None,
     };
     Ok(
         match rounds(

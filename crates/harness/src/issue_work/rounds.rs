@@ -14,6 +14,7 @@ use crate::judge_changes::{self, JudgeChanges};
 use crate::no_change::{self, Trees};
 use crate::observed::Observed;
 use crate::providers::{Attempt, CodexShare};
+use crate::splitting::finish_as_split;
 use crate::tell_owner::{self, Told};
 use crate::{PREVIOUS, acceptance, test_proofs};
 
@@ -160,7 +161,14 @@ pub fn rounds(
             guides_called_for: &began.guides_called_for,
         }));
         let mut learned = Learned::default();
-        let (candidate, report) = match work_of(cx.session_until_settled(workspace, &ask, 2)?) {
+        let said = cx.session_until_settled(workspace, &ask, 2)?;
+        if let Some(gh) = &given.files_pieces_with
+            && matches!(said, Said::Done { .. } | Said::Cant { .. })
+            && let Some(split) = finish_as_split(cx, workspace, gh, &began.assignment)?
+        {
+            return Ok(Rounds::Ended(split));
+        }
+        let (candidate, report) = match work_of(said) {
             Ok(work) => work,
             Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
         };

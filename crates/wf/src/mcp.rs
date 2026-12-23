@@ -94,6 +94,7 @@ impl StartedHere {
 pub struct ToolScope<'a> {
     pub unit: &'a Unit,
     pub attempt: u32,
+    pub submitter: Submitter,
     pub workspace: &'a Path,
 }
 
@@ -1331,6 +1332,7 @@ impl Server<'_> {
                 &ToolScope {
                     unit: &scope.unit,
                     attempt: scope.attempt,
+                    submitter: scope.submitter,
                     workspace: &scope.workspace,
                 },
                 arguments,
@@ -1344,6 +1346,7 @@ impl Server<'_> {
                 &ToolScope {
                     unit: &scope.unit,
                     attempt: scope.attempt,
+                    submitter: scope.submitter,
                     workspace: &scope.workspace,
                 },
                 arguments,
