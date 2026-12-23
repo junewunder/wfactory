@@ -14,7 +14,7 @@ pub(crate) fn ways_to_change_design(id: Id, status: State) -> String {
         ""
     };
     format!(
-        "Take one of two ways to change the design. Reopen it: {close_first}set its status to open, remove its outcome, learned, uncertain, next and any trial_counts, change the design and run experiment start {id}. Or start a new experiment that replaces it: {close_first}run experiment new with --replaces {id}."
+        "Take one of two ways to change the design. Reopen it: {close_first}set its status to open, remove its outcome, learned, uncertain, next and any trial_counts and sessions_used, change the design and run experiment start {id}. Or start a new experiment that replaces it: {close_first}run experiment new with --replaces {id}."
     )
 }
 

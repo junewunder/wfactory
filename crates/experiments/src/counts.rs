@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Arm, Record, Trial, TrialError, Trials, Verdict};
+use crate::{Arm, Record, State, Trial, TrialError, Trials, Verdict};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionCount {
@@ -12,17 +12,24 @@ pub struct SessionCount {
 
 impl Trials {
     pub fn session_count(&self, record: &Record) -> Result<SessionCount, TrialError> {
-        let used = self
-            .of_experiment(record.id())?
-            .iter()
-            .flat_map(|trial| &trial.sessions)
-            .collect::<BTreeSet<_>>()
-            .len();
+        let used = if record.status() == State::Closed {
+            record.sessions_used.unwrap_or_default()
+        } else {
+            distinct_sessions(&self.of_experiment(record.id())?)
+        };
         Ok(SessionCount {
             used,
             budget: record.session_budget.map(|budget| budget.get() as usize),
         })
     }
+}
+
+pub(crate) fn distinct_sessions(trials: &[Trial]) -> usize {
+    trials
+        .iter()
+        .flat_map(|trial| &trial.sessions)
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 impl SessionCount {

@@ -41,6 +41,8 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trial_counts: Vec<ArmCounts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sessions_used: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) design_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,

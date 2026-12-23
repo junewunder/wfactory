@@ -3,13 +3,14 @@ use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value, json};
 
-const SHOWN_OTHERWISE: [&str; 10] = [
+const SHOWN_OTHERWISE: [&str; 11] = [
     "title",
     "id",
     "name",
     "status",
     "goal",
     "trial_counts",
+    "sessions_used",
     "parent",
     "replaced_by",
     "chain",
@@ -19,7 +20,7 @@ const SHOWN_OTHERWISE: [&str; 10] = [
 #[derive(Args)]
 #[command(
     about = "Show everything the record of one experiment holds, the chain it follows from and what follows from it",
-    long_about = "Show everything the record of one experiment holds, then the chain it follows from, first ancestor first, then the experiments that follow directly from it. One that another replaces says so in its first line. Each distinct session id across its trials in this state directory counts once toward its session budget."
+    long_about = "Show everything the record of one experiment holds, then the chain it follows from, first ancestor first, then the experiments that follow directly from it. One that another replaces says so in its first line. Each distinct session id counts once toward the budget. Closed experiments show the counts saved at close. Other experiments use trials in this state directory."
 )]
 pub struct Show {
     #[arg(help = "The experiment's id, such as E-001")]

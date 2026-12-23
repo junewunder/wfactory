@@ -46,6 +46,7 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
         change,
         friction,
         cases,
+        sessions_used: _,
         session_budget: _,
         stop_rule,
         outcome: _,

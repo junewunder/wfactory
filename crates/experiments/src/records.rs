@@ -7,7 +7,7 @@ use machines::Machine;
 use machines::experiment::{Event, State};
 
 use crate::closing::refuse_unclosing;
-use crate::counts::arm_totals;
+use crate::counts::{arm_totals, distinct_sessions};
 use crate::design::{lacks, listed};
 use crate::fingerprint;
 use crate::lineage::refuse_link;
@@ -127,6 +127,7 @@ impl New {
             uncertain: None,
             next: None,
             trial_counts: Vec::new(),
+            sessions_used: None,
             design_fingerprint: None,
             parent: self.parent.clone(),
             arms: None,
@@ -247,6 +248,7 @@ impl Records {
         after(&record, Event::Close)?;
         closing.fill(&mut record)?;
         record.trial_counts = arm_totals(trials);
+        record.sessions_used = (!trials.is_empty()).then(|| distinct_sessions(trials));
         self.transition(record, Event::Close)
     }
 

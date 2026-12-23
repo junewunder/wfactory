@@ -23,6 +23,7 @@ pub(crate) fn of_design(record: &Record) -> String {
         uncertain: _,
         next: _,
         trial_counts: _,
+        sessions_used: _,
         design_fingerprint: _,
         parent: _,
     } = record;

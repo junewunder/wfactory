@@ -255,6 +255,9 @@ fn present(record: &Record) -> Vec<&'static str> {
         record.uncertain.is_some(),
         record.next.is_some(),
     ]);
+    if record.sessions_used.is_some() {
+        fields.push("sessions_used");
+    }
     if !record.trial_counts.is_empty() {
         fields.push("trial_counts");
     }

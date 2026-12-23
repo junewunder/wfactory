@@ -867,7 +867,7 @@ fn show_keeps_the_arm_totals_written_at_close_after_the_trials_are_gone() {
     checkout.says(at, &NEW);
     checkout.says(at, &START);
     for (arm, case, repeat, verdict, sessions) in [
-        ("reminded", "first", 1, "fail", json!([])),
+        ("reminded", "first", 1, "fail", json!(["one"])),
         ("plain", "first", 1, "pass", json!(["one", "two"])),
         ("plain", "first", 2, "pass", json!(["three"])),
         ("plain", "second", 1, "no_verdict", json!(["four"])),
@@ -889,15 +889,19 @@ fn show_keeps_the_arm_totals_written_at_close_after_the_trials_are_gone() {
     let record: Value = toml::from_str(&text).unwrap();
     let counts = json!([
         {"arm": "plain", "trials": 3, "passes": 2, "fails": 0, "no_verdict": 1, "sessions": 4},
-        {"arm": "reminded", "trials": 1, "passes": 0, "fails": 1, "no_verdict": 0, "sessions": 0}
+        {"arm": "reminded", "trials": 1, "passes": 0, "fails": 1, "no_verdict": 0, "sessions": 1}
     ]);
     assert_eq!(record["trial_counts"], counts, "{text}");
+    assert_eq!(
+        record["sessions_used"], 4,
+        "count shared sessions once across arms: {text}"
+    );
     let show = ["experiment", "show", "E-001"];
     let shown = checkout.says(at, &show);
     let table = shown.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         table.contains(
-            "ARM TRIALS PASSES FAILS NO VERDICT SESSIONS plain 3 2 0 1 4 reminded 1 0 1 0 0"
+            "ARM TRIALS PASSES FAILS NO VERDICT SESSIONS plain 3 2 0 1 4 reminded 1 0 1 0 1"
         ),
         "{shown}"
     );
@@ -906,7 +910,12 @@ fn show_keeps_the_arm_totals_written_at_close_after_the_trials_are_gone() {
     assert_eq!(checkout.says(at, &show), shown);
     std::fs::remove_dir_all(trials).unwrap();
     assert_eq!(checkout.says(at, &show), shown);
-    assert_eq!(checkout.json(at, &show)["trial_counts"], counts);
+    let saved = checkout.json(at, &show);
+    assert_eq!(saved["trial_counts"], counts);
+    assert_eq!(
+        saved["sessions_used"], 4,
+        "show the distinct count saved at close"
+    );
 }
 
 #[test]
