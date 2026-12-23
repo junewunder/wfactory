@@ -70,8 +70,9 @@ impl Factory {
         tree
     }
 
-    fn factory(&self, args: &[&str]) -> Output {
-        Command::new(FACTORY)
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(FACTORY);
+        command
             .args(args)
             .current_dir(&self.root)
             .env_remove("WF_STATE_DIR")
@@ -79,9 +80,21 @@ impl Factory {
             .env_remove("WF_ATTEMPT")
             .env_remove("WF_EFFECT")
             .env_remove("T3CODE_THREAD_ID")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .output()
-            .unwrap()
+            .env_remove("CLAUDE_CODE_SESSION_ID");
+        command
+    }
+
+    fn factory(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn start_job(&self, command: &[&str]) -> String {
+        let mut args = vec!["--json", "job", "start", "--"];
+        args.extend_from_slice(command);
+        let started = self.factory(&args);
+        assert!(started.status.success(), "{started:?}");
+        let job: Value = serde_json::from_slice(&started.stdout).unwrap();
+        job["name"].as_str().unwrap().to_owned()
     }
 
     fn add_notes(&self) -> i64 {
@@ -150,6 +163,52 @@ impl Factory {
             .unwrap();
         assert_eq!(changed, 1);
     }
+}
+
+impl Drop for Factory {
+    fn drop(&mut self) {
+        let jobs = self
+            .command(&["--json", "job", "list"])
+            .output()
+            .ok()
+            .and_then(|listed| serde_json::from_slice::<Value>(&listed.stdout).ok())
+            .unwrap_or(Value::Null);
+        for job in jobs.as_array().into_iter().flatten() {
+            let id = job["id"].to_string();
+            let _ = self.command(&["job", "stop", &id]).output();
+            let _ = self
+                .command(&["job", "wait", &id, "--timeout", "15s"])
+                .output();
+        }
+        let _ = self.command(&["job", "sweep"]).output();
+    }
+}
+
+fn services_left(job_name: &str) -> String {
+    let (state_dirs_prefix, _) = job_name.rsplit_once('-').unwrap();
+    let listed = Command::new("systemctl")
+        .args(["--user", "list-units", "--all", "--plain", "--no-legend"])
+        .arg(format!("{state_dirs_prefix}-*"))
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    String::from_utf8(listed.stdout).unwrap()
+}
+
+fn systemd_shows(job_name: &str, active_state: &str) {
+    let service = format!("{job_name}.service");
+    let mut listed = String::new();
+    for _ in 0..150 {
+        listed = services_left(job_name);
+        if listed.lines().any(|line| {
+            let mut columns = line.split_whitespace();
+            columns.next() == Some(service.as_str()) && columns.nth(1) == Some(active_state)
+        }) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("systemd never listed {service} as {active_state}, only:\n{listed}");
 }
 
 struct Mcp {
@@ -311,6 +370,23 @@ impl Checkout {
                 .collect(),
         }
     }
+}
+
+#[test]
+fn a_test_that_panics_leaves_no_service_of_its_factorys_running_or_failed_jobs() {
+    let factory = Factory::new();
+    let running = factory.start_job(&["sleep", "600"]);
+    let failed = factory.start_job(&["false"]);
+    systemd_shows(&failed, "failed");
+    systemd_shows(&running, "active");
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _dropped_as_the_panic_unwinds = factory;
+        std::panic::resume_unwind(Box::new("a failed assertion"));
+    }));
+
+    assert!(panicked.is_err());
+    assert_eq!(services_left(&running), "");
 }
 
 #[test]
