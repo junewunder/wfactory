@@ -1,0 +1,193 @@
+use clap::Args;
+use jiff::SignedDuration;
+
+use super::parsers::{parse_grantable, parse_kind_count, parse_only_label};
+
+#[derive(Debug, Args)]
+pub struct UpArgs {
+    #[arg(
+        long,
+        conflicts_with = "kind",
+        help = "How many lanes to run; needed to start a run unless --kind is given, and changes an open one; a lane --kind never named takes the factory's first kind of lane"
+    )]
+    pub lanes: Option<u32>,
+    #[arg(
+        long,
+        value_name = "KIND=N",
+        value_parser = parse_kind_count,
+        help = "Run N lanes of this kind of lane, such as issues=1; repeat for more kinds; together they say how many lanes run and which kind each is"
+    )]
+    pub kind: Vec<(String, u32)>,
+    #[arg(long, value_parser = crate::up::parse_until, help = "When lanes stop claiming: a time of day such as 07:30, a date and time such as 2026-12-10T07:30, a length such as 8h, or none for no stop time; a new run has none, an open run keeps its own unless it has passed")]
+    pub until: Option<crate::up::Until>,
+    #[arg(
+        long,
+        value_name = "LABEL",
+        value_parser = parse_only_label,
+        help = "Lanes take only units carrying this label; repeat to take units carrying any of them; all takes units whatever their labels"
+    )]
+    pub only: Vec<String>,
+    #[arg(long, value_parser = crate::up::parse_grace, help = "How long sessions still running at the stop time get to finish before they are stopped, such as 20m or 0s; 20m for a new run, and an open run keeps its own unless its stop time has passed")]
+    pub grace: Option<SignedDuration>,
+    #[arg(
+        long,
+        help = "Change nothing: list the settings that would change, then each unit in flight, landings included, and what this wf build does with it once the lanes and landers move onto it, whether it carries on, keeps its session, or is handed back to start over"
+    )]
+    pub dry_run: bool,
+    #[arg(
+        long,
+        conflicts_with = "dry_run",
+        help = "Go on even when this wf build or a changed setting hands units in flight back to start over or makes them diverge and go stuck, losing their sessions' work; without it, up stops and lists them"
+    )]
+    pub hand_back: bool,
+    #[arg(
+        long,
+        value_name = "LENGTH",
+        value_parser = crate::up::parse_when_quiet,
+        conflicts_with_all = ["dry_run", "hand_back"],
+        help = "Wait up to this long, such as 2h, until this wf build and any changed setting hand no unit in flight back and make none diverge, then move the lanes onto it; when the time or --until runs out first, up moves nothing and lists the units still in the way. A run that stops claiming during the wait, at its stop time or by down, stays stopped, and up moves nothing. A unit that waits for your answer is waited for too"
+    )]
+    pub when_quiet: Option<SignedDuration>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Let this environment variable, which the factory passes to its lanes, change or go in the open run; repeat for more. Without it, up refuses when one would, and names it. PATH and HOME need none"
+    )]
+    pub change_setting: Vec<String>,
+    #[arg(
+        long,
+        value_name = "true|false",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "Keep the factory's stack lander with this run, which lands the finished pull requests of every machine: give it to one machine's run only, as a second would gate the same work again and land nothing ungated. A new run keeps none unless told; an open run keeps its answer, and =false hands the job to another machine once the gate running now is through"
+    )]
+    pub stack_lander: Option<bool>,
+    #[arg(
+        long,
+        conflicts_with_all = ["lanes", "kind", "until", "only", "grace", "hand_back", "when_quiet", "change_setting", "stack_lander"],
+        help = "Move the open run back to the wf build it was on before its last move, and to the store as it stood then, which status names. It stops the lanes, landers and every session started since, brings the kept store up to date from the branches, pull requests, issues and the store it replaces, and starts the lanes on the kept wf build. A unit that landed since is done, and one with work on its branch or a pull request goes on from there or is left stuck for you with the reason. The run keeps the lanes, stop time and settings it has now. The store it replaces is set aside in set-aside in the state directory. Cut off partway, run it again to finish. With --dry-run it changes nothing and lists each unit that changed since and what becomes of it"
+    )]
+    pub back: bool,
+    #[arg(long, default_value = "", help = "Why the run starts or changes")]
+    pub note: String,
+}
+
+#[derive(Debug, Args)]
+pub struct GrantArgs {
+    #[arg(
+        required_unless_present = "list",
+        requires = "action",
+        help = "The id of the open run, as status shows it"
+    )]
+    pub run: Option<i64>,
+    #[arg(
+        value_parser = parse_grantable,
+        requires = "note",
+        help = "What to allow: drop, later-stop or wider-run"
+    )]
+    pub action: Option<tracker::Grantable>,
+    #[arg(long, value_name = "WHY", help = "Why you allow it")]
+    pub note: Option<String>,
+    #[arg(
+        long,
+        conflicts_with_all = ["run", "action", "note"],
+        help = "List every grant, with its run, when it was given and why"
+    )]
+    pub list: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DownArgs {
+    #[arg(
+        long,
+        help = "Skip the grace period: stop sessions still running at once"
+    )]
+    pub now: bool,
+    #[arg(long, default_value = "", help = "Why the run stops")]
+    pub note: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+
+    #[test]
+    fn up_takes_until_none_and_only_all_alone() {
+        use clap::Parser;
+
+        use crate::cli::{FactoryCli, FactoryCommand};
+        let up = |args: &[&str]| {
+            let cli = FactoryCli::try_parse_from(["toy", "up"].iter().chain(args)).unwrap();
+            let FactoryCommand::Up(up) = cli.command else {
+                panic!("{cli:?}");
+            };
+            up
+        };
+        let now = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let zone = jiff::tz::TimeZone::UTC;
+        let cleared = up(&["--until", "none", "--only", "all"]);
+        assert_eq!(
+            cleared.until.unwrap().stop_time(now, &zone),
+            Ok(tracker::StopTime::Clear)
+        );
+        assert_eq!(crate::up::only(&cleared.only), Ok(tracker::Only::Every));
+        assert_eq!(
+            up(&["--until", "1h"]).until.unwrap().stop_time(now, &zone),
+            Ok(tracker::StopTime::At(now + SignedDuration::from_hours(1)))
+        );
+        assert_eq!(crate::up::only(&up(&[]).only), Ok(tracker::Only::Keep));
+        let mixed = crate::up::only(&up(&["--only", "all", "--only", "docs"]).only);
+        assert!(
+            mixed
+                .as_ref()
+                .is_err_and(|why| why.contains("give it alone")),
+            "{mixed:?}"
+        );
+        assert!(
+            FactoryCli::try_parse_from(["toy", "lane", "--name", "n", "--only", "all"]).is_err()
+        );
+    }
+
+    #[test]
+    fn up_waits_for_quiet_only_with_a_length_and_never_beside_dry_run_or_hand_back() {
+        use clap::Parser;
+
+        use crate::cli::{FactoryCli, FactoryCommand};
+        let parsed = |words: &[&str]| {
+            FactoryCli::try_parse_from(["toy", "up", "--when-quiet"].iter().chain(words))
+        };
+        let FactoryCommand::Up(up) = parsed(&["2h"]).unwrap().command else {
+            panic!("up parses as up");
+        };
+        assert_eq!(up.when_quiet, Some(SignedDuration::from_hours(2)));
+        for refused in [
+            &[][..],
+            &["0s"],
+            &["2h", "--dry-run"],
+            &["2h", "--hand-back"],
+        ] {
+            assert!(parsed(refused).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn up_takes_the_stack_lander_bare_or_with_an_answer_and_no_word_after_it() {
+        use clap::Parser;
+
+        use crate::cli::{FactoryCli, FactoryCommand};
+        for (words, told) in [
+            (&[][..], None),
+            (&["--stack-lander", "--lanes", "1"], Some(true)),
+            (&["--stack-lander=true"], Some(true)),
+            (&["--stack-lander=false"], Some(false)),
+        ] {
+            let cli = FactoryCli::try_parse_from(["toy", "up"].iter().chain(words)).unwrap();
+            let FactoryCommand::Up(up) = cli.command else {
+                panic!("{cli:?}");
+            };
+            assert_eq!(up.stack_lander, told, "{words:?}");
+        }
+        assert!(FactoryCli::try_parse_from(["toy", "up", "--stack-lander", "false"]).is_err());
+    }
+}
