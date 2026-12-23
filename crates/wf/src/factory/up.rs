@@ -55,7 +55,7 @@ impl Factory {
                 out.show(&line)?;
                 anyhow::bail!(crate::up::hand_back_refused(
                     line.held_up(),
-                    args.when_quiet.is_some(),
+                    crate::up::WaitedForQuiet::asked_by(args),
                 ));
             }
         }
@@ -174,6 +174,7 @@ impl Factory {
             }
             Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
         };
+        let claims = std::cell::RefCell::new(None);
         let (in_flight, waited) = match args.when_quiet {
             None => (first, None),
             Some(limit) => {
@@ -182,13 +183,33 @@ impl Factory {
                     tracker::StopTime::At(stop) => limit_ends.min(stop),
                     tracker::StopTime::Clear | tracker::StopTime::Keep => limit_ends,
                 };
+                if args.hold_claims {
+                    let why = crate::up::why_claims_are_held(&first, &build);
+                    claims.replace(Some(lane::ClaimHold::begin(
+                        &state_dir, &why, give_up_at, clock,
+                    )?));
+                }
                 let look_again = || {
+                    if let Some(claims) = claims.borrow_mut().as_mut() {
+                        claims.still_waits();
+                    }
                     let named = &args.change_setting;
                     look(self.settings_that_change(os, &state_dir, named)?.changes)
                 };
-                let (in_flight, waited) =
+                let (mut in_flight, waited) =
                     crate::up::when_quiet((first, looked_at), &look_again, give_up_at, clock)
                         .context(crate::up::PREVIEW_FAILED)?;
+                let lapsed = match claims.borrow_mut().as_mut() {
+                    Some(claims) if in_flight.holds_up() == 0 => {
+                        let lapsed = claims.has_lapsed();
+                        claims.begin_the_move()?;
+                        lapsed
+                    }
+                    _ => false,
+                };
+                if lapsed {
+                    in_flight = look_again().context(crate::up::PREVIEW_FAILED)?;
+                }
                 (in_flight, Some(waited))
             }
         };
@@ -263,9 +284,9 @@ impl Factory {
             leaving.may_have_left();
             let started =
                 crate::up::start_keeper(os, &keeper.service(name.clone()), &opened.run, &build)?;
-            anyhow::Ok((opened, name, started))
+            anyhow::Ok((opened, name, started, store))
         })();
-        let (opened, name, started) = match moved {
+        let (opened, name, started, mut store) = match moved {
             Ok(moved) => moved,
             Err(error) => {
                 leaving.failed();
@@ -274,6 +295,25 @@ impl Factory {
         };
         let (way_back, no_way_back) = leaving.moved();
         drop(image);
+        if let Some(claims) = claims.into_inner() {
+            if !opened.new
+                && let Err(error) = crate::up::wait_for_the_lanes_to_move(
+                    &mut store,
+                    os,
+                    &opened.run,
+                    &build,
+                    clock,
+                )
+            {
+                tracing::warn!(
+                    name: "up.lanes_not_seen_moved",
+                    run = opened.run.id.0,
+                    why = %format!("{error:#}"),
+                    "up.lanes_not_seen_moved: a lane on the old wf build may claim before it is stopped"
+                );
+            }
+            drop(claims);
+        }
         let sign_ins = sign_ins_until(opened.run.until);
         Ok(Upped::Opened(Box::new(crate::up::UpLine {
             moves: !opened.new && !opened.run.on_build(&build),

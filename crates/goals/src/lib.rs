@@ -14,6 +14,7 @@ mod report;
 mod run_summary;
 mod since;
 mod told;
+mod tried;
 mod usage;
 mod work;
 
@@ -32,8 +33,8 @@ pub use crate::progress::{
     Demonstrated, Fact, Furthest, InTheRun, Landed, Progress, Proposed, Sources, landed_on,
 };
 pub use crate::report::{
-    Answered, Asked, Compared, Departure, Evidence, GoalReport, Group, Merged, NotShown, Passed,
-    Recorded, Report, Stuck, Uncertain, Unsure, Works, report,
+    Answered, Asked, Compared, Departure, Evidence, GoalReport, Group, Known, Merged, NotShown,
+    Passed, Recorded, Report, Stuck, Uncertain, Unsure, Works, report,
 };
 pub use crate::run_summary::{
     LandedForGoal, LandedInRun, RUN_SUMMARIES_DIR, RunSummary, StillOpen, last_run_summary,
@@ -41,4 +42,5 @@ pub use crate::run_summary::{
 };
 pub use crate::since::Unchanged;
 pub use crate::told::{Scope, TOLD_OWNER, Told};
+pub use crate::tried::{Experiments, OnRecord, StillAsked, Tried};
 pub use crate::work::{PullRequest, UnitWork, Work};

@@ -1356,6 +1356,15 @@ Lanes may never all be quiet at once, so the wait needs a limit, and naming it e
 A unit that waits for the owner's answer may outlast any limit, but moving past it would lose its session's work without `--hand-back`, so it is waited for and named.
 An `up` typed after `down` takes the down back, but one typed before a stop and still waiting was never meant to, so a run that stops during the wait stays stopped.
 
+### Claims are held by a lock in the state directory, not a row in the store
+
+The `up` that waits is the new wf build and the lanes are the old one.
+A row would need the new build to open the store, whose migration ends the old lanes.
+A lock on a file is seen by both, and the kernel frees it when `up` dies, so nobody has to undo a hold.
+The file beside it carries a latest time, for an `up` that hangs.
+A queued unit that one in flight waits for is still claimed, since the wait could never end otherwise.
+The hold outlasts the move until the old lanes are gone: one that claimed in between would begin work the new build may hand back.
+
 ### A landing that a move puts back is listed, and blocks only when it loses work or gets stuck
 
 `up` replays a landing through the factory's lander, as it does a unit's program.
@@ -1912,6 +1921,15 @@ An attempt that landed without a recording reads "nothing recorded", even when a
 GitHub's changes reach `goals report` only through the list the last refresh kept, which can be half an hour old.
 Had the cursor carried the report's own time, an issue closed between that refresh and the report would be before the cursor by the time a newer list showed it, and no report would ever tell it.
 The transitions and questions are read from the store itself, so their ids need no such care.
+
+### An experiment changed when its record was written in this checkout
+
+A goal can stand still while an experiment refutes the idea behind it, and `--since` would then count that goal as unchanged and hide the result.
+A record holds no time of its own, and the time of its commit can lie before the cursor when the branch lands after it.
+The file's own time says when this checkout got it.
+A fresh checkout tells every experiment again, which is better than one never told.
+A result does not move the owner's view of its goal, so the one line of a goal already seen names each experiment with its outcome.
+Without that, `--since` would show the goal and not say why.
 
 ### Text the report quotes keeps one line and no path of the machine
 

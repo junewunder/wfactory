@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use experiments::{New, Records};
 use goals::{
     Fact, Landed, Listed, Listing, Parent, Places, RUN_SUMMARIES_DIR, RunSummary, Sources,
     last_run_summary, run_summary, summarize_run,
@@ -192,6 +193,7 @@ impl World {
             &places,
             listing,
             &sources,
+            &Records::of_checkout(self.dir.path()).all().unwrap(),
             at(200),
         )
         .unwrap()
@@ -263,6 +265,27 @@ fn a_stuck_unit_has_its_reason_and_an_open_question_its_title_and_the_rest_is_co
         assert!(words.contains(&said), "{said:?}: {words}");
     }
     assert!(!words.contains(NOTHING_WAITS), "{words}");
+}
+
+#[test]
+fn an_experiment_a_stuck_unit_cites_is_named_in_the_summary() {
+    let world = World::new();
+    let new = New {
+        name: String::from("Checklist"),
+        question: String::from("Does it help?"),
+        goal: "#1".parse().unwrap(),
+        parent: None,
+        targets: None,
+    };
+    let tried = Records::of_checkout(world.dir.path()).create(&new).unwrap();
+    world.opens_a_run(100);
+    let stuck = world.works_on_issue(2, 110);
+    world.sticks(stuck, &format!("{} has no result", tried.id()));
+    let words = world.sums_up().human();
+    assert!(
+        words.contains("stuck. Checklist (E-001) has no result\n"),
+        "{words}"
+    );
 }
 
 #[test]
