@@ -970,3 +970,44 @@ fn a_comparison_prints_each_case_by_title_and_id_and_says_when_there_are_too_few
         json!({"is": "too_few_cases", "clean": 4, "fewest": 5})
     );
 }
+
+#[test]
+fn a_command_that_would_write_a_long_text_or_a_path_outside_the_repo_writes_nothing() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    let long = |count: usize| vec!["word"; count].join(" ");
+    let refuses = |args: &[&str], says: &str| {
+        let refused = checkout.refuses(args);
+        for part in ["experiments/E-001.toml", says, "under the state directory"] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    };
+    let question = long(61);
+    for (question, says) in [
+        (question.as_str(), "61 words in question, over the 60"),
+        ("What is in ~/up.log?", "outside the repo in question"),
+    ] {
+        let mut new = NEW;
+        new[5] = question;
+        refuses(&new, says);
+        assert!(!at.join("experiments").exists());
+    }
+
+    checkout.says(at, &NEW);
+    let path = at.join("experiments/E-001.toml");
+    let before = std::fs::read(&path).unwrap();
+    let name = long(13);
+    refuses(
+        &["experiment", "rename", "E-001", &name],
+        "13 words in name, over the 12",
+    );
+    let mut start = START;
+    start[4] = "the log at /made/up.log";
+    refuses(&start, "outside the repo in baseline");
+    let finding = long(121);
+    let mut close = closing_as("refuted").to_vec();
+    close.extend(["--learned", &finding]);
+    refuses(&close, "over the 120");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(checkout.transitions(), Vec::<String>::new());
+}

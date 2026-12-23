@@ -150,8 +150,6 @@ impl Records {
 
     pub fn create(&self, new: &New) -> Result<Record, Error> {
         new.check()?;
-        std::fs::create_dir_all(&self.directory)
-            .map_err(|why| io("create", &self.directory, why))?;
         loop {
             let records = self.load()?;
             let id = records
@@ -163,6 +161,8 @@ impl Records {
                 self.refuse_link(&records, &record, parent)?;
             }
             self.check_with(records, &record)?;
+            std::fs::create_dir_all(&self.directory)
+                .map_err(|why| io("create", &self.directory, why))?;
             let path = self.path(id);
             match self.written(&record)?.persist_noclobber(&path) {
                 Ok(_) => {
