@@ -6,7 +6,7 @@ use tracker::Tracker;
 use wf::anyhow::{self, Context};
 use wf::{DATABASE_FILE, Hand, Issue, ListedIssues, issue_key, json};
 
-use super::{Checkout, InFlight, NamedUnit, files_named_in};
+use super::{Checkout, InFlight, UnitSeen, Unread, files_named_in, on_another_machine};
 
 const HELD_FROM_SHARE: f64 = 0.5;
 const SWITCH: &str = "hold-overlapping-issues";
@@ -54,14 +54,10 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, String>> {
     let mut store = Store::open_to_read(&listed.state_dir.join(DATABASE_FILE))?;
     let units = Tracker::new(&mut store).list(None)?;
     let checkout = Checkout::at(listed.checkout, listed.state_dir)?;
-    let in_flight = InFlight::read(&checkout, &store, &units);
+    let elsewhere = on_another_machine(&store, listed.repo, &units, listed.pull_requests)?;
+    let in_flight = InFlight::read(&checkout, &store, &units, &elsewhere);
     for unread in &in_flight.unread {
-        tracing::warn!(
-            name: "overlap.unit_unread",
-            unit = unread.unit.unit.0,
-            why = unread.why,
-            "overlap.unit_unread"
-        );
+        log_unread(unread);
     }
     let priority = |issue: &Issue| {
         let key = issue_key(listed.repo, issue.number);
@@ -74,7 +70,10 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, String>> {
     let takeable: Vec<&Issue> = listed
         .open
         .iter()
-        .filter(|issue| listed.takeable.contains(&issue.number))
+        .filter(|issue| {
+            listed.takeable.contains(&issue.number)
+                && !elsewhere.iter().any(|taken| taken.issue == issue.number)
+        })
         .collect();
     let at_tip = checkout.files_at_tip()?;
     let mut overlapping: Vec<(&Issue, Overlap)> = takeable
@@ -109,17 +108,34 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, String>> {
         .collect())
 }
 
+fn log_unread(unread: &Unread) {
+    match &unread.unit {
+        UnitSeen::Here(unit) => tracing::warn!(
+            name: "overlap.unit_unread",
+            unit = unit.unit.0,
+            why = unread.why,
+            "overlap.unit_unread"
+        ),
+        UnitSeen::Elsewhere(elsewhere) => tracing::warn!(
+            name: "overlap.pull_request_unread",
+            pull_request = elsewhere.pull_request,
+            why = unread.why,
+            "overlap.pull_request_unread"
+        ),
+    }
+}
+
 struct Overlap {
     named: usize,
     shared: usize,
-    units: Vec<(NamedUnit, Vec<String>)>,
+    units: Vec<(UnitSeen, Vec<String>)>,
 }
 
 impl Overlap {
     fn of(
         body: &str,
         at_tip: &BTreeSet<String>,
-        in_flight: &[(NamedUnit, BTreeSet<String>)],
+        in_flight: &[(UnitSeen, BTreeSet<String>)],
     ) -> Option<Overlap> {
         let named = files_named_in(body, at_tip);
         let mut shared = BTreeSet::new();

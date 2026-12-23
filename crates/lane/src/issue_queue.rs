@@ -62,9 +62,18 @@ fn queued_priorities(store: &mut Store, repo: &str) -> Result<BTreeMap<u64, i64>
         .collect())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPullRequest {
+    pub number: u64,
+    pub branch: String,
+    pub issue: u64,
+    pub issue_title: Option<String>,
+}
+
 pub struct ListedIssues<'a> {
     pub repo: &'a str,
     pub open: &'a [Issue],
+    pub pull_requests: &'a [OpenPullRequest],
     pub takeable: &'a BTreeSet<u64>,
     pub checkout: &'a Path,
     pub state_dir: &'a Path,
@@ -84,6 +93,7 @@ pub struct IssueQueue {
 
 pub struct IssueListing {
     pub open: Vec<Issue>,
+    pub pull_requests: Vec<OpenPullRequest>,
     pub graph: BTreeMap<u64, BTreeSet<u64>>,
     pub holds: BTreeMap<u64, Vec<String>>,
     pub factory_holds: BTreeMap<u64, String>,
@@ -99,11 +109,13 @@ impl IssueListing {
     fn extend(&mut self, more: Self) {
         let Self {
             open,
+            pull_requests,
             graph,
             holds,
             factory_holds,
         } = more;
         self.open.extend(open);
+        self.pull_requests.extend(pull_requests);
         self.graph.extend(graph);
         self.holds.extend(holds);
         self.factory_holds.extend(factory_holds);
@@ -132,10 +144,35 @@ struct Links {
     nodes: Vec<Blocker>,
 }
 
+#[derive(Default, Deserialize)]
+struct Closing {
+    nodes: Vec<Option<ClosingPullRequest>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosingPullRequest {
+    number: u64,
+    state: String,
+    head_ref_name: String,
+    is_cross_repository: bool,
+    repository: Repository,
+}
+
+impl ClosingPullRequest {
+    fn is_open_in(&self, repo: &str) -> bool {
+        self.state == "OPEN"
+            && !self.is_cross_repository
+            && self.repository.name.eq_ignore_ascii_case(repo)
+    }
+}
+
 #[derive(Deserialize)]
 struct Record {
     #[serde(flatten)]
     issue: Issue,
+    #[serde(default, rename = "closedByPullRequestsReferences")]
+    closing: Closing,
     #[serde(rename = "blockedBy")]
     links: Links,
     #[serde(skip)]
@@ -176,7 +213,8 @@ fn records(issues: &Issues, batch: &[u64], fresh: bool) -> Result<Vec<Record>, T
         .ok_or_else(|| "expected owner/repo".to_owned())?;
     let fields: String = batch.iter().map(|n| format!(
         "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {WRITTEN_FIELDS} \
-        blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}}}} "
+        blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}} \
+        closedByPullRequestsReferences(first:20){{nodes{{number state headRefName isCrossRepository repository{{nameWithOwner}}}}}}}} "
     )).collect();
     let query = format!(
         "query=query($owner:String!,$name:String!){{{VIEWER_FIELD} repository(owner:$owner,name:$name){{{fields}}}}}"
@@ -226,7 +264,7 @@ impl IssueQueue {
     ) -> Result<IssueListing, TakeFailed> {
         let mut listing = self.read(issues, &self.numbers(issues)?, false)?;
         let takeable = self.takeable(issues, store, &listing, &LabelFilter::default(), now)?;
-        for (number, why) in self.held_by_factory(issues, store, &listing.open, &takeable)? {
+        for (number, why) in self.held_by_factory(issues, store, &listing, &takeable)? {
             listing.factory_holds.entry(number).or_insert(why);
         }
         Ok(listing)
@@ -344,9 +382,10 @@ impl IssueQueue {
         &self,
         issues: &Issues,
         store: &Store,
-        open: &[Issue],
+        listing: &IssueListing,
         takeable: &BTreeSet<u64>,
     ) -> Result<BTreeMap<u64, String>, TakeFailed> {
+        let open = &listing.open;
         let Some(holds) = self.holds else {
             return Ok(BTreeMap::new());
         };
@@ -354,6 +393,7 @@ impl IssueQueue {
         let listed = ListedIssues {
             repo: issues.repo(),
             open,
+            pull_requests: &listing.pull_requests,
             takeable,
             checkout: &issues.dir,
             state_dir: store.state_dir(),
@@ -385,6 +425,7 @@ impl IssueQueue {
     ) -> Result<IssueListing, TakeFailed> {
         let mut listing = IssueListing {
             open: Vec::new(),
+            pull_requests: Vec::new(),
             graph: BTreeMap::new(),
             holds: BTreeMap::new(),
             factory_holds: BTreeMap::new(),
@@ -393,6 +434,7 @@ impl IssueQueue {
             for record in records(issues, batch, fresh)? {
                 let Record {
                     issue,
+                    closing,
                     links,
                     trusted,
                 } = record;
@@ -414,6 +456,19 @@ impl IssueQueue {
                         .factory_holds
                         .insert(n, NOT_THE_FACTORYS_WORDS.to_owned());
                 }
+                listing.pull_requests.extend(
+                    closing
+                        .nodes
+                        .into_iter()
+                        .flatten()
+                        .filter(|pull_request| pull_request.is_open_in(issues.repo()))
+                        .map(|pull_request| OpenPullRequest {
+                            number: pull_request.number,
+                            branch: pull_request.head_ref_name,
+                            issue: n,
+                            issue_title: trusted.then(|| issue.title.clone()),
+                        }),
+                );
                 let needs = listing.graph.entry(n).or_default();
                 let mut extra = self
                     .prerequisites
@@ -512,7 +567,7 @@ impl IssueQueue {
         let mut tried = BTreeSet::new();
         let mut under_other_labels = 0;
         loop {
-            let held = self.held_by_factory(&issues, take.store, &listing.open, &untried)?;
+            let held = self.held_by_factory(&issues, take.store, &listing, &untried)?;
             let candidates: Vec<Issue> = listing
                 .open
                 .iter()
