@@ -116,7 +116,7 @@ fn only_what_lies_in_a_tests_folder_stays_the_candidates() {
     );
     let goal = asked(
         &fixture,
-        "grep -q new tests/kept crates/a/tests/deep/added || exit 127\ngrep -q new src/lib.rs && exit 0\ntest -e gone && test ! -e src/tests.rs || exit 127\nexit 3",
+        "grep -q new tests/kept && grep -q new crates/a/tests/deep/added || exit 127\ngrep -q new src/lib.rs && exit 0\ntest -e gone && test ! -e src/tests.rs || exit 127\nexit 3",
     )
     .unwrap();
     assert_eq!(goal, Goal::Judged { status_without: 3 });
