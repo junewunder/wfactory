@@ -122,9 +122,97 @@ fn words_that_say_little_and_names_put_in_placeholders_match_nothing() {
         (1, "This change in `src/a.rs` is wrong: fix `load`."),
         (2, "This change in `src/a.rs` is wrong: fix `load`."),
         (3, "Please add the new `load` line to `src/a.rs`, 12."),
+        (4, "`--since` doesn't work."),
+        (5, "The change doesn't compile."),
+        (6, "The new flag doesn’t parse."),
+        (7, "This isn't right, and I'd say it won't hold."),
+        (8, "I'd say that it wasn't and hasn't been the case."),
     ]);
     assert_eq!(rows(&found), []);
-    assert_eq!((found.findings, found.matched_no_other_unit), (3, 3));
+    assert_eq!((found.findings, found.matched_no_other_unit), (8, 8));
+}
+
+#[test]
+fn a_finding_joins_the_group_whose_first_finding_is_closest_and_the_older_of_two_as_close() {
+    let older = "The retry takes the lock before the seat.";
+    let closer = "The retry sleeps.";
+    let new = "The retry sleeps under a lock.";
+    let like_the_new_one_only = "The poll sleeps under a lock.";
+    let closest = found(&[
+        (1, older),
+        (2, closer),
+        (3, new),
+        (4, like_the_new_one_only),
+    ]);
+    assert_eq!(rows(&closest), [("the retry sleeps", 2, 2)]);
+    assert_eq!(closest.matched_no_other_unit, 2);
+
+    let as_close = "It sleeps under the lock.";
+    for [first, second] in [[closer, as_close], [as_close, closer]] {
+        let tied = found(&[(1, first), (2, second), (3, new)]);
+        let units: Vec<i64> = tied.friction[0]
+            .examples
+            .iter()
+            .map(|example| example.unit)
+            .collect();
+        assert_eq!((tied.friction.len(), units), (1, vec![1, 3]), "{tied:?}");
+    }
+}
+
+#[test]
+fn a_sentence_that_wraps_is_compared_whole() {
+    let gained = [
+        "1. The new helper in `crates/a/src/a.rs`\n   gained a comment.",
+        "- In `crates/b/src/b.rs` a\n  comment was\n  added.",
+        "`src/c.rs` gained\na comment.",
+    ];
+    let reviews: Vec<(i64, &str)> = (1..).zip(gained).collect();
+    let comments = found(&reviews);
+    assert_eq!(
+        rows(&comments),
+        [("the new helper in <text> gained a comment", 3, 3)]
+    );
+    assert_eq!(
+        comments.friction[0].examples[0].line.as_deref(),
+        Some("1. The new helper in `crates/a/src/a.rs` gained a comment.")
+    );
+
+    let unlike = found(&[
+        (1, "1. The new helper in `a.rs`\n   sleeps under a lock."),
+        (2, "1. The new helper in `b.rs`\n   gained a comment."),
+    ]);
+    assert_eq!((rows(&unlike), unlike.findings), (vec![], 2));
+}
+
+#[test]
+fn a_blank_line_a_nested_item_and_a_bold_title_end_a_sentence_without_a_full_stop() {
+    for review in [
+        "1. The lock is never released\n\n   The parser keeps it past a panic.",
+        "1. The lock is never released\n   - The parser keeps it past a panic.",
+        "1. The lock is never released\n   1. The parser keeps it past a panic.",
+        "1. **The lock is never released**\n   The parser keeps it past a panic.",
+        "1. **The lock is\n   never released**\n   The parser keeps it past a panic.",
+        "**1. The lock is never released**\nThe parser keeps it past a panic.",
+        "**1.** **The lock is never released**:\nThe parser keeps it past a panic.",
+        "- **The lock is never released**\n  The parser keeps it past a panic.",
+        "**The lock is never released**\nThe parser keeps it past a panic.",
+    ] {
+        let found = found(&[(1, "The lock was never released."), (2, review)]);
+        assert_eq!(
+            (rows(&found), found.findings),
+            (vec![("the lock was never released", 2, 2)], 2),
+            "{review}"
+        );
+    }
+    let bold_word = found(&[
+        (1, "The lock is **never**\nreleased by the parser."),
+        (2, "The lock is never released by the parser."),
+        (3, "The lock is slow."),
+    ]);
+    assert_eq!(
+        rows(&bold_word),
+        [("the lock is never released by the parser", 2, 2)]
+    );
 }
 
 #[test]

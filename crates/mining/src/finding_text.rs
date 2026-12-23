@@ -7,8 +7,12 @@ use crate::telling::Rules;
 const NUMBERED: &str = r"^(?:\*\*)?\d+\.(?:\*\*)?\s";
 const BULLET: &str = r"^[-*]\s";
 const HEADING: &str = r"^#+\s";
+const NESTED_ITEM: &str = r"^\s*(?:\*\*)?(?:\d+\.|[-*])(?:\*\*)?\s";
+const BOLD_TITLE: &str =
+    r"^\s*(?:(?:\d+\.|[-*]|\*\*\d+\.\*\*)\s+)?\*\*(?:[^*]|\*[^*])+\*\*[.:]?[ \t]*\n";
 const MARKER: &str = r"^\s*(?:\*\*)?(?:(?:\d+\.|[-*])(?:\*\*)?\s+)?";
 const SENTENCE_END: &str = r"[.!?][*_)\]]*\s+";
+const NEGATED: &str = "n't";
 const WORD: &str = r"<(?:path|text|n)>|[\w']+";
 const SAY_LITTLE: &str = "
 a about above after again all already also always an and another any are as at away back be because
@@ -37,6 +41,8 @@ pub(crate) struct Reader {
     numbered: Regex,
     bullet: Regex,
     heading: Regex,
+    nested_item: Regex,
+    bold_title: Regex,
     marker: Regex,
     sentence_end: Regex,
     word: Regex,
@@ -50,6 +56,8 @@ impl Reader {
             numbered: Regex::new(NUMBERED)?,
             bullet: Regex::new(BULLET)?,
             heading: Regex::new(HEADING)?,
+            nested_item: Regex::new(NESTED_ITEM)?,
+            bold_title: Regex::new(BOLD_TITLE)?,
             marker: Regex::new(MARKER)?,
             sentence_end: Regex::new(SENTENCE_END)?,
             word: Regex::new(WORD)?,
@@ -86,42 +94,80 @@ impl Reader {
     }
 
     fn claim(&self, finding: &[&str]) -> Option<Claim> {
-        let said = |line: &str| {
-            let unmarked = self.marker.replace(line, "");
+        let passages = self.passages(finding);
+        let said = |passage: &str| {
+            let unmarked = self.marker.replace(passage, "");
             self.varies.without_what_varies(&unmarked).to_lowercase()
         };
-        let mut sentences = finding.iter().flat_map(|line| {
-            let text = said(line);
+        let mut sentences = passages.iter().flat_map(|passage| {
+            let text = said(passage);
             let sentences: Vec<String> = self
                 .sentence_end
                 .split(&text)
                 .map(|sentence| tidy(&sentence.replace("**", "")))
                 .collect();
-            sentences.into_iter().map(move |sentence| (line, sentence))
+            sentences
+                .into_iter()
+                .map(move |sentence| (passage, sentence))
         });
-        let says_something = sentences.find_map(|(line, text)| {
+        let says_something = sentences.find_map(|(passage, text)| {
             let words = self.words(&text);
             (!words.is_empty()).then(|| Claim {
-                line: line.trim().to_owned(),
+                line: passage.clone(),
                 text,
                 words,
             })
         });
         says_something.or_else(|| {
-            let line = finding.iter().find(|line| !line.trim().is_empty())?;
+            let passage = passages.first()?;
             Some(Claim {
-                line: line.trim().to_owned(),
-                text: tidy(&said(line)),
+                line: passage.clone(),
+                text: tidy(&said(passage)),
                 words: BTreeSet::new(),
             })
         })
     }
 
+    fn passages(&self, finding: &[&str]) -> Vec<String> {
+        let mut paragraphs: Vec<String> = Vec::new();
+        let mut is_open = false;
+        for line in finding {
+            if line.trim().is_empty() {
+                is_open = false;
+                continue;
+            }
+            match paragraphs.last_mut() {
+                Some(paragraph) if is_open && !self.nested_item.is_match(line) => {
+                    paragraph.push('\n');
+                    paragraph.push_str(line.trim());
+                }
+                _ => paragraphs.push(line.trim().to_owned()),
+            }
+            is_open = true;
+        }
+        paragraphs
+            .iter()
+            .flat_map(|paragraph| {
+                let title_end = self
+                    .bold_title
+                    .find(paragraph)
+                    .map_or(0, |title| title.end());
+                let (title, rest) = paragraph.split_at(title_end);
+                [title, rest]
+            })
+            .filter(|passage| !passage.is_empty())
+            .map(|passage| passage.trim().replace('\n', " "))
+            .collect()
+    }
+
     fn words(&self, normalized: &str) -> BTreeSet<String> {
+        let normalized = normalized.to_lowercase().replace('’', "'");
         self.word
-            .find_iter(&normalized.to_lowercase())
+            .find_iter(&normalized)
             .map(|word| word.as_str())
-            .filter(|word| !word.starts_with('<') && is_a_plain_word(word))
+            .filter(|word| !word.starts_with('<') && !word.ends_with(NEGATED))
+            .map(before_the_apostrophe)
+            .filter(|word| is_a_plain_word(word))
             .map(stem)
             .filter(|word| !self.say_little.contains(word))
             .collect()
@@ -134,12 +180,16 @@ fn tidy(sentence: &str) -> String {
         .to_owned()
 }
 
+fn before_the_apostrophe(word: &str) -> &str {
+    word.split('\'').next().unwrap_or(word)
+}
+
 fn is_a_plain_word(word: &str) -> bool {
-    word.chars().count() > 1 && word.chars().all(|c| c.is_alphabetic() || c == '\'')
+    word.chars().count() > 1 && word.chars().all(char::is_alphabetic)
 }
 
 fn stem(word: &str) -> String {
-    let mut word = word.split('\'').next().unwrap_or(word);
+    let mut word = word;
     for ending in ["ings", "ing", "ed", "es", "s"] {
         if let Some(rest) = word.strip_suffix(ending).filter(|rest| rest.len() > 2) {
             word = rest;
