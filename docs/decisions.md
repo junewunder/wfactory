@@ -864,9 +864,9 @@ A run can need attention precisely because no lane is making progress. Putting s
 
 Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a model loop the thread only steered. Threads that took over never knew their job or how to wake, and the watch's messages never reached the owner. So the thread the owner talks to is the overseer: it gets `docs/overseer.md` as its job and a wait command that wakes it. The watch's crate is removed, since each behaviour has a home. Lanes idle beside takeable work are a standing fault in `status`, with one wake each. Whether a requeue worked is in `news`. What was tried is shown on the stuck unit, so nothing need be tried twice. The journal is now `report decisions`.
 
-### An owner who is away is reached by another thread's finished turn
+### What an owner who is away must see gets a thread of its own
 
-T3 Code notifies when a top-level thread finishes, and an overseer's never does: its background wait keeps it running. A dialog there would notify, but it holds back every wake until it is answered. So each decision gets a thread of its own. The daily report is a scheduled task because an overseer that has died cannot report its own death. Its facts come from a command, so they do not rest on what a fresh thread thinks to look up. It leaves out waits that ended as superseded, since a replaced thread's leftover wait would make a dead overseer look alive.
+An overseer's own thread never finishes, so T3 Code never announces it, and a dialog there holds back every wake. So each decision gets a thread the owner can find by its title. Whether a phone hears of it is not wf's to promise: in the trial on 2026-12-23 both threads finished and the owner did not see both, and T3 Code turned out to have no link to its relay. So the overseer checks, and says when nothing can arrive. The daily report is a scheduled task because a dead overseer cannot report its own death. It leaves out superseded waits, since a replaced thread's leftover wait would make a dead overseer look alive.
 
 ### The overseer is the last to attend, not the last to wait
 

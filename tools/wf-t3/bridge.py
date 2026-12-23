@@ -230,14 +230,14 @@ def wait_command():
 
 def daily_report():
     """The call that schedules the daily report. Its title is the same for every overseer of ROOT, so a later one finds the task."""
-    prompt = (f'Write the daily report on the factory run in {ROOT} for its owner. They may be away, and see the end of your turn as a '
-              f'notification on a phone. Run this command once, in the foreground:\n\n{own_command("report")}\n\n'
+    prompt = (f'Write the daily report on the factory run in {ROOT} for its owner, who may be away and '
+              f'read it on a phone. Run this command once, in the foreground:\n\n{own_command("report")}\n\n'
               'Your reply is the report, in at most ten short lines. Start with "All is well" or with what is not, what needs the owner first. '
               'Name each unit and question by what it is about, with its number after it in parentheses. Always say when the overseer\'s last wait ended. '
               'If a run is unattended, say that its overseer has stopped, and that asking a new thread to take over as the overseer starts another. '
               'If the command fails, that is what is not well: give its error.\n\n'
               'Change nothing: do not take over, act, answer a question or start anything. Ask nothing with a dialog and leave nothing running '
-              'in the background, since either holds the notification back. End your turn once the report is written.')
+              'in the background, since either keeps this thread from finishing. End your turn once the report is written.')
     return dict(tool='schedule_task', arguments=dict(title=f'Daily report: {ROOT.name} factory', prompt=prompt, bindToCurrentThread=False,
                                                      schedule=dict(type='fixed_time', timeOfDay=DAILY_REPORT_AT)))
 

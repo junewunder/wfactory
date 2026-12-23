@@ -292,7 +292,7 @@ with tempfile.TemporaryDirectory() as tmp:
         scheduled = started['daily_report']['arguments']
         assert scheduled.keys() == {'title', 'prompt', 'schedule', 'bindToCurrentThread'}, 'only fields schedule_task takes'
         assert scheduled['schedule'] == {'type': 'fixed_time', 'timeOfDay': '09:00'}, 'every day at one local time'
-        assert scheduled['bindToCurrentThread'] is False, 'the report needs a thread of its own: the overseer\'s shows as running and notifies nobody'
+        assert scheduled['bindToCurrentThread'] is False, 'the report needs a thread of its own: the overseer\'s never finishes'
         told = report()
         assert told.startswith('All is well.\n') and 'No wait of an overseer is on record.' in told, told
         assert f'local ({socket.gethostname()}): run 7 is open: 1 claimed\n' in told and 'other (fakehost): run 7 is open' in told, told
