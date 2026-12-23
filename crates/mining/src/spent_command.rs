@@ -46,7 +46,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             format!("no unit has the id or key {named}: tracker list shows every unit's id")
         })?;
     let snapshot = store.sql()?.unchecked_transaction()?;
-    let spent = unit_spent(&snapshot, &unit, now)?;
+    let spent = unit_spent(&snapshot, &unit, hand.scopes(), now)?;
     drop(snapshot);
     hand.show(&spent.human(), &serde_json::to_value(&spent)?)
 }

@@ -5,10 +5,10 @@ use mining::{Part, Parts, UnitSpent, unit_spent};
 use serde_json::json;
 use store::Store;
 use tracker::{
-    BuildWait, HandOff, LanderTakes, LaneWaits, On, QuestionId, QuestionRef, RoomWait, Tracker,
-    WAIT_STEP, WaitInput, WaitsOn,
+    BuildWait, CandidateId, HandOff, LanderTakes, LaneWaits, On, QuestionId, QuestionRef, RoomWait,
+    Tracker, WAIT_STEP, WaitInput, WaitsOn,
 };
-use wf::{SignedDuration, Timestamp, UnitId};
+use wf::{Scope, Scopes, SignedDuration, Timestamp, UnitId};
 
 const LANE: &str = "lane-1";
 const MINUTE_MS: i64 = 60_000;
@@ -22,6 +22,7 @@ struct History {
     store: Store,
     unit: UnitId,
     seq: i64,
+    scopes: Option<Scopes>,
 }
 
 impl History {
@@ -37,6 +38,7 @@ impl History {
             store,
             unit,
             seq: 0,
+            scopes: None,
         }
     }
 
@@ -122,10 +124,36 @@ impl History {
         assert!(waits.end(lane, WaitsOn::Usage, || at(until)).unwrap());
     }
 
+    fn lander_takes(&mut self, scope: Option<&str>, handed: i64, taken: i64) -> CandidateId {
+        let unit = self.unit;
+        let hand_off = HandOff {
+            commit: String::from("c"),
+            base: String::from("b"),
+            checked: json!([]),
+            checks: json!([]),
+            scope: scope.map(String::from),
+        };
+        let (_, candidate) = self
+            .tracker()
+            .hand_off(unit, 1, &hand_off, at(handed))
+            .unwrap();
+        self.tracker()
+            .take(at(taken), None, &LanderTakes::Every)
+            .unwrap()
+            .unwrap();
+        candidate
+    }
+
     fn spent(&mut self, now: i64) -> UnitSpent {
         let unit = self.unit;
         let unit = self.tracker().show(unit).unwrap().0;
-        let spent = unit_spent(self.store.sql().unwrap(), &unit, at(now)).unwrap();
+        let spent = unit_spent(
+            self.store.sql().unwrap(),
+            &unit,
+            self.scopes.as_ref(),
+            at(now),
+        )
+        .unwrap();
         assert_eq!(spent.parts.sum(), spent.wall_ms, "{spent:?}");
         for attempt in &spent.attempts {
             assert_eq!(attempt.parts.sum(), attempt.wall_ms, "{attempt:?}");
@@ -355,6 +383,68 @@ fn a_pause_for_usage_counts_only_where_it_kept_the_units_own_lane_from_a_session
     );
 }
 
+fn scopes(named: &[&str]) -> Scopes {
+    let scopes = named
+        .iter()
+        .map(|name| Scope::new(name, [format!("{name}/**")]).unwrap())
+        .chain([Scope::shared(["*"]).unwrap()])
+        .collect();
+    Scopes::new(scopes, |_| String::from(wf::SHARED_SCOPE)).unwrap()
+}
+
+#[test]
+fn a_pause_for_usage_in_a_landing_counts_only_for_the_lander_that_took_the_unit() {
+    let both = || Some(scopes(&["zelda", "link"]));
+    for (scopes, handed_scope, lander) in [
+        (both(), Some("zelda"), "lander.zelda"),
+        (both(), Some(wf::SHARED_SCOPE), "lander"),
+        (Some(scopes(&["link"])), Some("zelda"), "lander"),
+        (None, Some("zelda"), "lander"),
+        (None, None, "lander"),
+    ] {
+        let mut history = History::new();
+        history.scopes = scopes;
+        history.claim(0);
+        history.step(1, SESSION_STEP, 0, Some(10));
+        history.lander_takes(handed_scope, 10, 10);
+        history.step(1, REVIEW_STEP, 10, Some(140));
+        history.pauses(lander, 10, 130);
+        for other in ["lander", "lander.zelda", "lander.link", LANE] {
+            if other != lander {
+                history.pauses(other, 125, 138);
+            }
+        }
+        let spent = history.spent(140);
+        assert_eq!(
+            minutes(&spent.parts),
+            [
+                (Part::Sessions, 10),
+                (Part::Reviews, 10),
+                (Part::Usage, 120)
+            ],
+            "{handed_scope:?} taken by {lander}"
+        );
+    }
+}
+
+#[test]
+fn a_pause_still_open_at_a_recall_counts_until_the_lander_notices_the_recall() {
+    let mut history = History::new();
+    let unit = history.unit;
+    history.scopes = Some(scopes(&["zelda"]));
+    history.claim(0);
+    let candidate = history.lander_takes(Some("zelda"), 0, 0);
+    history.step(1, REVIEW_STEP, 0, None);
+    history.pauses("lander.zelda", 0, 30);
+    history.tracker().recall(unit, "not yet", at(20)).unwrap();
+    history
+        .tracker()
+        .stop(unit, candidate, "recalled", at(30))
+        .unwrap();
+    let spent = history.spent(30);
+    assert_eq!(minutes(&spent.parts), [(Part::Usage, 30)]);
+}
+
 #[test]
 fn a_wait_for_a_build_and_the_wait_for_the_lander_have_parts_of_their_own() {
     let mut history = History::new();
@@ -369,22 +459,7 @@ fn a_wait_for_a_build_and_the_wait_for_the_lander_have_parts_of_their_own() {
     let mut waits = LaneWaits::new(&mut history.store);
     waits.waits_for_build(LANE, &wait, || at(5)).unwrap();
     assert!(waits.end(LANE, WaitsOn::Build, || at(12)).unwrap());
-    let hand_off = HandOff {
-        commit: String::from("c"),
-        base: String::from("b"),
-        checked: json!([]),
-        checks: json!([]),
-        scope: None,
-    };
-    let (_, candidate) = history
-        .tracker()
-        .hand_off(unit, 1, &hand_off, at(20))
-        .unwrap();
-    history
-        .tracker()
-        .take(at(50), None, &LanderTakes::Every)
-        .unwrap()
-        .unwrap();
+    let candidate = history.lander_takes(None, 20, 50);
     history.step(1, "push", 50, Some(52));
     history
         .tracker()

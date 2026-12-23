@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter::Sum;
 use std::ops::AddAssign;
 
@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use strum::{EnumIter, IntoEnumIterator};
 use tracker::{LaneWait, On, WAIT_STEP, WaitInput, WaitsOn};
-use wf::{SignedDuration, Timestamp, Unit, UnitEvent, UnitId, UnitState};
+use wf::{LanderOf, Scopes, SignedDuration, Timestamp, Unit, UnitEvent, UnitId, UnitState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, EnumIter)]
 #[serde(rename_all = "snake_case")]
@@ -207,7 +207,27 @@ fn is_last(state: UnitState) -> bool {
     !UnitState::TABLE.iter().any(|(from, _, _)| *from == state)
 }
 
-fn stretches(conn: &Connection, unit: UnitId, now: Timestamp) -> anyhow::Result<Vec<Stretch>> {
+fn landers_by_attempt(
+    conn: &Connection,
+    unit: UnitId,
+    scopes: Option<&Scopes>,
+) -> anyhow::Result<BTreeMap<u32, LanderOf>> {
+    Ok(conn
+        .prepare("SELECT attempt, scope FROM candidate WHERE unit = ?1")?
+        .query_map(params![unit.0], |row| {
+            let scope: Option<String> = row.get(1)?;
+            Ok((row.get(0)?, LanderOf::taking(scopes, scope.as_deref())))
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
+fn stretches(
+    conn: &Connection,
+    unit: UnitId,
+    scopes: Option<&Scopes>,
+    now: Timestamp,
+) -> anyhow::Result<Vec<Stretch>> {
+    let landers = landers_by_attempt(conn, unit, scopes)?;
     let mut stretches: Vec<Stretch> = Vec::new();
     for moved in store::transitions(conn, UnitState::NAME, unit.0)? {
         let event: UnitEvent = moved
@@ -231,10 +251,16 @@ fn stretches(conn: &Connection, unit: UnitId, now: Timestamp) -> anyhow::Result<
             before.until = at;
             attempt = before.attempt + u32::from(event == UnitEvent::Claim);
         }
+        let holder = match state {
+            UnitState::Landing | UnitState::Recalling => {
+                landers.get(&attempt).map_or(moved.actor, LanderOf::holder)
+            }
+            _ => moved.actor,
+        };
         stretches.push(Stretch {
             attempt,
             state,
-            holder: moved.actor,
+            holder,
             from: at,
             until: at,
         });
@@ -357,8 +383,13 @@ fn still_running(last: &Stretch, steps: &[Step]) -> anyhow::Result<Option<StillR
         .transpose()
 }
 
-pub fn unit_spent(conn: &Connection, unit: &Unit, now: Timestamp) -> anyhow::Result<UnitSpent> {
-    let stretches = stretches(conn, unit.id, now)?;
+pub fn unit_spent(
+    conn: &Connection,
+    unit: &Unit,
+    scopes: Option<&Scopes>,
+    now: Timestamp,
+) -> anyhow::Result<UnitSpent> {
+    let stretches = stretches(conn, unit.id, scopes, now)?;
     let (Some(first), Some(last)) = (stretches.first(), stretches.last()) else {
         return Ok(UnitSpent {
             title: unit.title.clone(),

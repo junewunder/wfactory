@@ -7,7 +7,7 @@ use crate::land::{Landed, Refusal};
 use crate::lander_of::LanderOf;
 use crate::preview::{Fate, fate_of_end, fate_reached};
 use crate::review::Reviewed;
-use crate::scope::{SHARED_SCOPE, Scopes};
+use crate::scope::Scopes;
 use crate::session::{Candidate, SaidRecord};
 use crate::usage::{USAGE_RECHECK, Unserved};
 use crate::work::{Mode, expire_lapsed, record_pause, tidy, usage_pause};
@@ -50,19 +50,14 @@ impl Entry {
             .map_err(|_| corrupt("checked", candidate.checked.to_string()))?;
         let handed_off: Vec<Check> = serde_json::from_value(candidate.checks.clone())
             .map_err(|_| corrupt("checks", candidate.checks.to_string()))?;
-        let (scope, checks) = match scopes {
-            None => (None, handed_off),
-            Some(scopes) => {
-                let scope = candidate
-                    .scope
-                    .as_deref()
-                    .filter(|scope| scopes.named(scope).is_some())
-                    .unwrap_or(SHARED_SCOPE);
-                let mut checks = scopes.landing_checks(scope)?;
-                checks.extend(handed_off);
-                (Some(scope.to_owned()), checks)
-            }
+        let scope = LanderOf::taking(scopes, candidate.scope.as_deref())
+            .scope()
+            .map(String::from);
+        let mut checks = match scopes.zip(scope.as_deref()) {
+            None => Vec::new(),
+            Some((scopes, scope)) => scopes.landing_checks(scope)?,
         };
+        checks.extend(handed_off);
         let steps_from = candidate
             .steps_from
             .ok_or_else(|| corrupt("steps_from", String::from("NULL")))?;
