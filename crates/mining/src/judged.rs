@@ -20,7 +20,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    fn human(&self) -> String {
+    pub(crate) fn human(&self) -> String {
         match self {
             Reason::CallsMissing => String::from("calls missing"),
             Reason::InputCut => String::from("input cut at the limit, with no match"),
@@ -175,7 +175,7 @@ impl<'a> Findings<'a> {
             && (!self.cut.contains_key(&session) || self.matched.contains(&session))
     }
 
-    fn not_judged(&self, matched: &BTreeSet<Session>) -> BTreeMap<Session, Reason> {
+    pub fn not_judged(&self, matched: &BTreeSet<Session>) -> BTreeMap<Session, Reason> {
         let cut = self
             .cut
             .keys()

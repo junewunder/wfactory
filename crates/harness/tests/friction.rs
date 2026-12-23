@@ -129,6 +129,34 @@ fn the_factory_shows_the_checks_run_again_by_the_name_the_list_gives() {
     assert_eq!(shown, listed["check_reruns"]);
 }
 
+#[test]
+fn the_factory_compares_a_friction_across_two_periods() {
+    let state = state_with_friction();
+    let listed = said(friction(state.path(), &["list", "--json"]));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let name = listed["friction"][0]["name"].as_str().unwrap();
+    let compared = said(friction(
+        state.path(),
+        &[
+            "compare",
+            name,
+            "--before",
+            "2000-01-01..2000-01-02",
+            "--after",
+            "2000-01-02..2900-01-01",
+            "--json",
+        ],
+    ));
+    let compared: Value = serde_json::from_str(&compared).unwrap();
+    assert_eq!(compared["title"], "just check");
+    assert_eq!(compared["min_sessions"], 8);
+    assert_eq!(compared["before"]["sessions_judged"], 0);
+    assert_eq!(compared["after"]["sessions_judged"], 3);
+    assert_eq!(compared["after"]["sessions"], 3);
+    assert_eq!(compared["after"]["units"], 2);
+    assert_eq!(compared["verdict"], "too_few_sessions_to_say");
+}
+
 fn state_with_gathers(
     titles: &[&str],
     gathers: &[(i64, i64, &str, Option<&str>)],

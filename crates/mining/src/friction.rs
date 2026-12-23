@@ -199,7 +199,7 @@ pub(crate) fn name_of(kind: Kind, shape: &str) -> String {
     format!("{}:{hash}", kind.as_str())
 }
 
-fn title_of(kind: Kind, shape: String) -> String {
+pub(crate) fn title_of(kind: Kind, shape: String) -> String {
     if kind.is_sleep_poll(&shape) {
         String::from(sleep_poll::TITLE)
     } else {

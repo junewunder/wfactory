@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use wf::report::Step;
 
-use crate::calls::{Calls, SessionCalls, StateLog};
+use crate::calls::{Call, Calls, SessionCalls, StateLog};
 use crate::detectors::{DETECTORS, Detector};
 use crate::friction::{HASH_DIGITS, Kind, name_of};
 use crate::judged::Findings;
@@ -40,6 +40,21 @@ pub struct Counted {
 impl FrictionName {
     pub fn as_str(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) fn findings<'a>(&self, calls: &'a Calls) -> Findings<'a> {
+        Findings::of(self.detector, calls)
+    }
+
+    pub(crate) fn shape_in<'f, 'a>(
+        &self,
+        found: &'f Findings<'a>,
+    ) -> Option<(&'f str, &'f [&'a Call])> {
+        found
+            .by_shape
+            .iter()
+            .find(|(shape, _)| name_of(found.kind, shape) == self.name)
+            .map(|(shape, behind)| (shape.as_str(), behind.as_slice()))
     }
 }
 
@@ -89,12 +104,10 @@ impl StateLog {
         if calls.sessions.is_empty() {
             return Ok(Counted::default());
         }
-        let found = Findings::of(friction.detector, &calls);
-        let matching = found
-            .by_shape
-            .iter()
-            .find(|(shape, _)| name_of(found.kind, shape) == friction.name)
-            .map(|(_, behind)| behind.as_slice())
+        let found = friction.findings(&calls);
+        let matching = friction
+            .shape_in(&found)
+            .map(|(_, behind)| behind)
             .unwrap_or_default();
         let logged = calls.sessions.iter().map(|session| session.calls.len());
         Ok(Counted {
