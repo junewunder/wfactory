@@ -119,6 +119,7 @@ impl Rehearsal {
     }
 
     pub fn report(&self) -> anyhow::Result<Report> {
+        let units_before_the_clone = self.units()?;
         let landed = self.root.join("landed");
         git::said(
             &self.root,
@@ -139,7 +140,7 @@ impl Rehearsal {
             ran_for: self.ran_for,
             red: failure_of_the_check(&landed)?,
         };
-        for (state, unit) in self.units()? {
+        for (state, unit) in units_before_the_clone {
             match state {
                 UnitState::Done => report.landed.push(unit),
                 UnitState::Stuck => report.stuck.push(unit),
@@ -155,6 +156,7 @@ impl Rehearsal {
 
     fn up(&self) -> anyhow::Result<()> {
         let mut command = Command::new(&self.exe);
+        self.cleaner.also_waits_for(&mut command)?;
         for (inherited, _) in std::env::vars_os() {
             if inherited
                 .to_str()

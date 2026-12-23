@@ -108,6 +108,31 @@ fn path_without_gh(links: &Path) -> OsString {
     std::env::join_paths(dirs).unwrap()
 }
 
+fn on_path(program: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join(program))
+        .find(|at| at.is_file())
+        .unwrap()
+}
+
+fn path_with(bin: &Path, program: &str, script: &str) -> OsString {
+    std::fs::create_dir(bin).unwrap();
+    os::write_program(bin.join(program), script).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    std::env::join_paths(std::iter::once(bin.to_owned()).chain(std::env::split_paths(&path)))
+        .unwrap()
+}
+
+fn until_nothing_is_left_of(temporary: &Path) {
+    until("the directories are gone", || {
+        std::fs::read_dir(temporary).unwrap().count() == 0
+    });
+    until("the processes are gone", || {
+        processes_naming(temporary).is_empty()
+    });
+    assert_nothing_is_left_of(temporary);
+}
+
 #[test]
 fn two_lanes_each_take_units_and_every_change_is_on_a_default_branch_that_passes() {
     let asked = asked(Duration::from_secs(1), PATIENCE);
@@ -224,11 +249,94 @@ fn a_killed_rehearsal_is_cleaned_up_after() {
     until("a session works", || a_session_works_in(&temporary));
     command.kill().unwrap();
     command.wait().unwrap();
-    until("the directories are gone", || {
-        std::fs::read_dir(&temporary).unwrap().count() == 0
-    });
-    until("the processes are gone", || {
-        processes_naming(&temporary).is_empty()
-    });
-    assert_nothing_is_left_of(&temporary);
+    until_nothing_is_left_of(&temporary);
+}
+
+#[test]
+fn a_rehearsal_killed_while_its_lanes_are_being_started_is_cleaned_up_once_they_are() {
+    let around = tempfile::tempdir().unwrap();
+    let temporary = around.path().join("tmp");
+    std::fs::create_dir(&temporary).unwrap();
+    let [starting, killed, calls] =
+        ["starting", "killed", "calls"].map(|name| around.path().join(name));
+    let long_enough_for_a_cleanup_that_does_not_wait = 1;
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in *" enable "*)
+    touch '{starting}'
+    until [ -e '{killed}' ]; do sleep 0.05; done
+    sleep {long_enough_for_a_cleanup_that_does_not_wait}
+esac
+echo "$*" >>'{calls}'
+exec '{systemctl}' "$@"
+"#,
+        starting = starting.display(),
+        killed = killed.display(),
+        calls = calls.display(),
+        systemctl = on_path("systemctl").display(),
+    );
+    let mut command = Command::new(FACTORY)
+        .args(["rehearse", "--session-time", "1h", "--time-limit", "1h"])
+        .current_dir(around.path())
+        .env("TMPDIR", &temporary)
+        .env(
+            "PATH",
+            path_with(&around.path().join("bin"), "systemctl", &script),
+        )
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    until("the lanes are being started", || starting.exists());
+    command.kill().unwrap();
+    command.wait().unwrap();
+    std::fs::write(&killed, "").unwrap();
+    until_nothing_is_left_of(&temporary);
+
+    let calls = std::fs::read_to_string(&calls).unwrap();
+    let first = |verb: &str| {
+        calls.lines().position(|call| {
+            call.contains("wf-keeper-") && call.split(' ').any(|word| word == verb)
+        })
+    };
+    let (started, stopped) = (first("restart"), first("stop"));
+    assert!(started.is_some() && started < stopped, "{calls}");
+}
+
+#[test]
+fn every_change_reported_as_landed_is_in_the_tree_that_was_checked() {
+    let around = tempfile::tempdir().unwrap();
+    let temporary = around.path().join("tmp");
+    std::fs::create_dir(&temporary).unwrap();
+    let held = around.path().join("held");
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in "clone -q "*/landed) ;; *) exec '{git}' "$@" ;; esac
+'{git}' "$@" || exit
+merged() {{ '{git}' -C "$1" rev-list --count --merges --first-parent main; }}
+merged "$4" >'{held}'
+until [ "$(merged "$3")" -ge 2 ]; do sleep 0.05; done
+"#,
+        git = on_path("git").display(),
+        held = held.display(),
+    );
+    let ran = Command::new(FACTORY)
+        .args(["rehearse", "--lanes", "1", "--changes", "2"])
+        .args(["--time-limit", "1ms"])
+        .current_dir(around.path())
+        .env("TMPDIR", &temporary)
+        .env(
+            "PATH",
+            path_with(&around.path().join("bin"), "git", &script),
+        )
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let said = String::from_utf8_lossy(&ran.stdout);
+    let landed: u32 = said.split(' ').next().unwrap().parse().unwrap();
+    let held: u32 = std::fs::read_to_string(&held)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(landed <= held, "the checked tree holds {held}: {said}");
 }

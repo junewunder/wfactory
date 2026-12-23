@@ -84,7 +84,7 @@ The comparison does not ask what the case is opened for. It judges no harness an
 
 ### A rehearsal is cleaned up by a process that waits for it to end
 
-A rehearsal's lanes are services, so they outlive the command that started them, and code in the command cannot run once it is killed. A second process therefore holds a pipe from it and cleans up when the pipe closes, which happens however the command ends. The normal end goes the same way, so there is one cleanup and every run exercises it. The keeper is stopped first, as it would start a stopped lane again. The reaper the tests use lives on for a second or more after its owner, so it would itself be a process left running.
+A rehearsal's lanes are services, so they outlive the command that started them, and code in the command cannot run once it is killed. A second process therefore holds a pipe from it and cleans up when the pipe closes, which happens however the command ends. `up` holds the pipe too, as it outlives a killed command and would start the keeper after the cleanup. The normal end goes the same way, so there is one cleanup and every run exercises it. The keeper is stopped first, as it would start a stopped lane again. The reaper the tests use lives on for a second or more after its owner, so it would itself be a process left running.
 
 ### A rehearsal's mix of changes follows from their number
 
