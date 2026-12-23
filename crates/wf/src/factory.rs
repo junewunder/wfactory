@@ -98,6 +98,7 @@ pub struct Factory {
     max_attempts: u32,
     max_sessions: Option<u32>,
     max_refusals: u32,
+    checks_run_again: u32,
     queue_cap: u32,
     lease: SignedDuration,
     owner_lease: SignedDuration,
@@ -148,6 +149,7 @@ impl Factory {
             max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
             max_sessions: None,
             max_refusals: tracker::DEFAULT_MAX_REFUSALS,
+            checks_run_again: lane::DEFAULT_CHECKS_RUN_AGAIN,
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
             lease: DEFAULT_LEASE_TTL,
             owner_lease: lane::DEFAULT_OWNER_LEASE,
@@ -681,6 +683,11 @@ impl Factory {
 
     pub fn max_refusals(mut self, n: u32) -> Factory {
         self.max_refusals = n;
+        self
+    }
+
+    pub fn checks_run_again(mut self, times: u32) -> Factory {
+        self.checks_run_again = times;
         self
     }
 
@@ -1611,6 +1618,7 @@ impl Factory {
             max_attempts: self.max_attempts,
             max_sessions: self.max_sessions,
             max_refusals: self.max_refusals,
+            checks_run_again: self.checks_run_again,
             queue_cap: self.queue_cap,
             memory_reserve: self.memory_reserve,
             poll: self.poll,
@@ -3301,6 +3309,14 @@ mod tests {
                 .memory_reserve,
             1 << 30
         );
+    }
+
+    #[test]
+    fn a_factory_sets_once_how_often_its_checks_run_again_and_may_say_never() {
+        let runs_again = |factory: Factory| factory.settings("lane", Vec::new()).checks_run_again;
+        assert_eq!(runs_again(Factory::new("f")), 3);
+        assert_eq!(runs_again(Factory::new("f").checks_run_again(5)), 5);
+        assert_eq!(runs_again(Factory::new("f").checks_run_again(0)), 0);
     }
 
     #[test]

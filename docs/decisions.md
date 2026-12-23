@@ -192,6 +192,10 @@ SQLite's own busy handler backs off to sleeping 100 ms between tries, so when ma
 
 A release whose error is the store's lock (busy or locked) says nothing about the work, so, like a hand-back for another build's journal, it does not count toward a unit's attempts. A full disk or a missing file still counts, so a fault that lasts makes the unit stuck rather than loop. A unit requeued with its attempts used up has none to spare, so an attempt that is not counted returns it to the queue whatever the earlier count. Otherwise a second short outage would undo a requeue made because of the first.
 
+### A check that could not run is run again in its attempt, except where that would mislead
+
+The change is written and committed by then, and a full disk or a service that did not start passes within minutes, while a new attempt pays for a whole session. The pause is a step in the journal, so a killed lane waits out only what is left of it and counts the tries it already made. A stop is somebody's decision, and running the check again would undo it. A measurement gets one run, because a proof exits 75 to say it cannot tell and would say so again. So does a comparison at the base, because what reads the journal knows that run by its place right after the step that asked for it.
+
 ### A unit's sessions have a ceiling of their own
 
 An attempt that does not count can repeat forever: a limit misread from a session's output could run the same long session all week. Counting such attempts would make units stuck for faults that say nothing about their work. So a factory may bound a unit's sessions and reviews over every attempt, counted or not. A landing at the ceiling goes stuck too, since putting it back would only meet the ceiling again. Requeueing starts the count again, because the owner has then seen the unit and wants it tried further.

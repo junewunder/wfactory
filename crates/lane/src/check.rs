@@ -4,7 +4,7 @@ use std::path::Path;
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use jiff::SignedDuration;
-use jobs::Ended;
+use jobs::{Ended, Job};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -331,6 +331,12 @@ pub fn fenced_verdict(ended: &Ended, judged: Judged) -> Judged {
     }
 }
 
+pub(crate) fn was_stopped(job: &Job) -> bool {
+    job.ending
+        .as_ref()
+        .is_some_and(|ending| ending.ended == Ended::Stopped)
+}
+
 pub fn verdict_of(ended: &Ended, timed_out: bool, limit: SignedDuration) -> Judged {
     match ended {
         Ended::Exited { code: 0 } => Judged::Pass,
@@ -358,7 +364,11 @@ enum PassedBefore {
 
 enum NotBuilt {
     Failed(Findings),
-    NoVerdict { build: String, why: String },
+    NoVerdict {
+        build: String,
+        why: String,
+        stopped: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -429,6 +439,8 @@ pub(crate) struct CheckRecord {
     pub(crate) outside: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failures: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) stopped: bool,
 }
 
 impl CheckRecord {
@@ -450,6 +462,7 @@ impl CheckRecord {
             key,
             outside: Vec::new(),
             failures: None,
+            stopped: false,
         }
     }
 }
@@ -487,7 +500,7 @@ impl Cx<'_> {
         let mut red_at_base = Vec::new();
         for check in checks {
             let record = match check {
-                Check::Run(run) => self.check_by_running(workspace, candidate, run)?,
+                Check::Run(run) => self.check_until_it_runs(workspace, candidate, run)?,
                 Check::MayChange(may_change) => {
                     self.check_what_changed(workspace, candidate, may_change)?
                 }
@@ -585,19 +598,23 @@ impl Cx<'_> {
         build: &Build,
     ) -> Result<Option<(NotBuilt, Option<String>)>, Stop> {
         let record = self.build_with_uses(candidate, build)?;
-        let ran_with = match record.job() {
-            Some(job) => {
-                jobs::load_job(self.store.sql()?, jobs::JobId(job))
-                    .map_err(Error::from)?
-                    .spec
-                    .env_sha256
-            }
-            None => None,
-        };
+        let job = record
+            .job()
+            .map(|job| jobs::load_job(self.store.sql()?, jobs::JobId(job)).map_err(Error::from))
+            .transpose()?;
+        let stopped = job.as_ref().is_some_and(was_stopped);
+        let ran_with = job.and_then(|job| job.spec.env_sha256);
         Ok(match Built::from(record) {
             Built::There(_) => None,
             Built::Failed(findings) => Some((NotBuilt::Failed(findings), ran_with)),
-            Built::NoVerdict { build, why } => Some((NotBuilt::NoVerdict { build, why }, ran_with)),
+            Built::NoVerdict { build, why } => Some((
+                NotBuilt::NoVerdict {
+                    build,
+                    why,
+                    stopped,
+                },
+                ran_with,
+            )),
         })
     }
 
@@ -636,14 +653,21 @@ impl Cx<'_> {
                     Some(key),
                 )
             },
-            NotBuilt::NoVerdict { build, why } => CheckRecord::of(
-                check,
-                tree,
-                Judged::NoVerdict {
-                    why: format!("the build {build} it uses gave no verdict: {why}"),
-                },
-                Some(key),
-            ),
+            NotBuilt::NoVerdict {
+                build,
+                why,
+                stopped,
+            } => CheckRecord {
+                stopped,
+                ..CheckRecord::of(
+                    check,
+                    tree,
+                    Judged::NoVerdict {
+                        why: format!("the build {build} it uses gave no verdict: {why}"),
+                    },
+                    Some(key),
+                )
+            },
         };
         self.log_check(&check.name, &record, 0);
         Ok(record)
@@ -785,6 +809,7 @@ impl Cx<'_> {
             job: Some(waited.job.id.0),
             output_tail,
             failures,
+            stopped: !waited.timed_out && was_stopped(&waited.job),
             ..CheckRecord::of(check, tree, judged, key)
         };
         self.log_check(&check.name, &record, run_ms(&waited.job));
@@ -950,6 +975,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             outside: Vec::new(),
             key: None,
             failures: None,
+            stopped: false,
         };
     }
     let mut listed = String::from("Changed outside what this unit may change:\n");
@@ -975,6 +1001,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         key: None,
         outside: outside.iter().map(|path| String::from(*path)).collect(),
         failures: None,
+        stopped: false,
     }
 }
 
