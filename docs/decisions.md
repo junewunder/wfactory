@@ -108,6 +108,10 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 
 What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber. A gap in the ids is refused because a deleted experiment looks like one nobody tried; one given up is closed as abandoned instead.
 
+### An experiment's text is limited field by field
+
+A record is public and read by sessions that pay for each word. A limit on the whole file would let one pasted transcript use the room the other fields left, so each field has its own. A path from the filesystem root or a home directory means nothing in another clone and may name a person. Trial evidence stays under the state directory, where length and such paths do no harm.
+
 ### A started experiment's design is held by a fingerprint in its own record
 
 A record is edited by hand, so only the loader the gate runs can see a design change under trials already counted. The fingerprint is over the parsed values, not the file's bytes, so tidying the file is free. How the arms are compared is part of it, because a pass mark moved after the results are in is drift too. A record closed before it ever started has no fingerprint, so deleting the line from a closed record goes unrefused and is left to whoever reads the diff.

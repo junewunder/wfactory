@@ -12,6 +12,7 @@ mod problem;
 mod record;
 mod records;
 mod rules;
+mod text;
 mod trial;
 mod trials;
 
@@ -27,6 +28,7 @@ pub use crate::plan::{PlanError, PlannedTrial, Side};
 pub use crate::problem::{Problem, Problems};
 pub use crate::record::{Arms, Outcome, Parent, Record, Relation};
 pub use crate::records::{DIRECTORY, Error, New, Records};
+pub use crate::text::{FINDING_MAX_WORDS, MAX_FINDINGS};
 pub use crate::trial::{Arm, Ending, Slot, Trial, Usage, Verdict, Worker};
 pub use crate::trials::{TRIALS_DIRECTORY, TrialError, Trials};
 pub use machines::experiment::{Event, State};
