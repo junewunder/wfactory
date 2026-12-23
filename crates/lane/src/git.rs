@@ -316,6 +316,9 @@ impl Git<'_> {
             return Ok(false);
         }
         self.run(dir, &["add", "-A"])?;
+        if self.is_clean(dir)? && !crate::pull_request::merging(self, dir)? {
+            return Ok(false);
+        }
         let mut args: Vec<&str> = AUTHOR.to_vec();
         args.extend(["commit", "-q", "-m", message]);
         self.run(dir, &args)?;
@@ -454,10 +457,61 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use super::{ToolError, held_by_another_git};
+    use super::{AUTHOR, Git, ToolError, held_by_another_git};
+
+    const GIT: Git = Git::limited_to(Duration::from_secs(60));
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        GIT.run(dir, &[&AUTHOR[..], args].concat()).unwrap()
+    }
+
+    fn a_file_changed_from_first_to_second() -> tempfile::TempDir {
+        let made = tempfile::tempdir().unwrap();
+        let dir = made.path();
+        git(dir, &["init", "-q", "-b", "main"]);
+        for content in ["first", "second"] {
+            std::fs::write(dir.join("greeting.txt"), content).unwrap();
+            assert!(GIT.commit_all(dir, content).unwrap());
+        }
+        made
+    }
+
+    #[test]
+    fn a_change_undone_in_the_index_and_made_again_leaves_nothing_to_commit() {
+        let made = a_file_changed_from_first_to_second();
+        let dir = made.path();
+        let head = GIT.head(dir).unwrap();
+        git(
+            dir,
+            &["restore", "--source=HEAD~1", "--staged", "--worktree", ":/"],
+        );
+        std::fs::write(dir.join("greeting.txt"), "second").unwrap();
+        assert!(!GIT.is_clean(dir).unwrap());
+        assert!(!GIT.commit_all(dir, "again").unwrap());
+        assert_eq!(GIT.head(dir).unwrap(), head);
+        assert!(GIT.is_clean(dir).unwrap());
+    }
+
+    #[test]
+    fn a_merge_settled_as_our_side_had_it_is_still_committed() {
+        let made = a_file_changed_from_first_to_second();
+        let dir = made.path();
+        git(dir, &["switch", "-q", "-c", "theirs", "HEAD~1"]);
+        std::fs::write(dir.join("greeting.txt"), "third").unwrap();
+        assert!(GIT.commit_all(dir, "third").unwrap());
+        git(dir, &["switch", "-q", "main"]);
+        let merge = [&AUTHOR[..], &["merge", "-q", "theirs"]].concat();
+        assert_eq!(GIT.ran(dir, &merge).unwrap().code, Some(1));
+        std::fs::write(dir.join("greeting.txt"), "second").unwrap();
+        assert!(GIT.commit_all(dir, "merged").unwrap());
+        assert_eq!(
+            git(dir, &["rev-parse", "HEAD^2"]),
+            git(dir, &["rev-parse", "theirs"])
+        );
+    }
 
     #[test]
     fn a_call_past_its_limit_is_unanswered_only_when_it_asks_a_remote() {

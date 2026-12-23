@@ -15,7 +15,7 @@ use crate::intake::{
 use crate::observed::Observed;
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
-use crate::{READINESS, check, corrections, lists, lock, settings, unit_usage};
+use crate::{READINESS, check, corrections, lists, lock, settings, trial, unit_usage};
 
 use rounds::{Rounds, rounds};
 
@@ -66,6 +66,11 @@ pub fn maintain_with(
             });
         }
     };
+    if arm.plan_first.is_some() {
+        return Ok(Outcome::Cant {
+            why: trial::only_a_trial_takes_a_plan(&arm),
+        });
+    }
     maintain_under(cx, unit, &arm, gh, share, red_base)
 }
 
