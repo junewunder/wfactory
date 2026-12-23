@@ -500,6 +500,70 @@ fn every_unit_left_waiting_on_the_owner_is_told_once_something_moved() {
     );
 }
 
+fn job_moves(
+    store: &mut Store,
+    from: machines::job::State,
+    event: machines::job::Event,
+    second: i64,
+) {
+    let mut change = store.change().unwrap();
+    change
+        .transition(1, from, event, "jobs", "", json!({}), at(second))
+        .unwrap();
+    change.commit().unwrap();
+}
+
+#[test]
+fn a_job_that_starts_and_ends_does_not_tell_again_that_every_unit_left_waits_on_the_owner() {
+    use machines::job::{Event as JobEvent, State as JobState};
+
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let parked = add(&mut tracker, "deploy staging", &[], 0);
+    tracker.park(parked, "not this week", at(1)).unwrap();
+    let stuck = add(&mut tracker, "rename the module", &[], 2);
+    stick(&mut tracker, Cause::NeedsOwner, "two modules match", 3);
+    assert_eq!(
+        kinds(&store, Cursor::START, 4),
+        [NewsKind::UnitStuck, NewsKind::AllWaitOnTheOwner]
+    );
+    let told = Cursor::now(store.sql().unwrap(), Cursor::START, at(4)).unwrap();
+
+    job_moves(&mut store, JobState::Launching, JobEvent::Started, 10);
+    assert_eq!(kinds(&store, told, 11), [], "a job's start moves no unit");
+    let started = Cursor::now(store.sql().unwrap(), told, at(11)).unwrap();
+    assert!(started.transition > told.transition);
+    job_moves(&mut store, JobState::Running, JobEvent::Exited, 20);
+    assert_eq!(kinds(&store, started, 21), [], "a job's end moves no unit");
+    assert_eq!(kinds(&store, told, 21), []);
+    let ended = Cursor::now(store.sql().unwrap(), started, at(21)).unwrap();
+
+    let mut tracker = Tracker::new(&mut store);
+    tracker.requeue(stuck, "take the first", at(30)).unwrap();
+    stick(&mut tracker, Cause::NeedsOwner, "the first is gone", 31);
+    job_moves(&mut store, JobState::Launching, JobEvent::Started, 32);
+    let again = news(store.sql().unwrap(), ended, at(33), USAGE).unwrap();
+    let all_wait: Vec<_> = again
+        .items
+        .iter()
+        .filter(|item| item.kind == NewsKind::AllWaitOnTheOwner)
+        .map(|item| item.at)
+        .collect();
+    assert_eq!(
+        all_wait,
+        [at(31)],
+        "told once, as of the unit's move and not the job's"
+    );
+    assert_eq!(kinds(&store, again.cursor, 34), []);
+
+    ask(&mut Tracker::new(&mut store), "which", "Which module?", 40);
+    assert_eq!(
+        kinds(&store, again.cursor, 41),
+        [NewsKind::QuestionAsked, NewsKind::AllWaitOnTheOwner]
+    );
+}
+
 fn stick(tracker: &mut Tracker<'_>, cause: Cause, why: &str, second: i64) {
     let claimed = claim(tracker, second);
     tracker
