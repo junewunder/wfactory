@@ -140,6 +140,10 @@ A few dozen trials kept whole would fill the disk the lanes need. A verdict nobo
 
 A trial's sessions are the dear part, and its own factory loses none when the runner dies. So experiment, case, arm and repeat name one directory, and a runner that finds a unit there works it on instead of paying again. The unit is noted only once added, before any lane runs, so a directory without the note cost no session and is made afresh. One with the note but no readable state did cost sessions: starting over in silence would hide that, and a fail would charge the arm for the loss, so it gives no verdict. Trials outside any experiment count repeats too, since otherwise trying again could not be told from going on.
 
+### A candidate branch works a trial and never judges it
+
+A build that judged its own trial could pass with one edit to a case or to the comparison. So the build the command was started as judges, and it refuses a branch that changes what it reads, though it would not run that code: the branch would land with its evaluator untried. The candidate's log fills in sessions, usage and how the work ended, never the arm or a pass. Its arm is named after its commit, because the same name under another build is another arm, and an experiment compares arms by name. This guards against mistakes, not hostile code: a candidate runs as the owner and could write to the real state directory by its path.
+
 ### An experiment's trials run in rounds, in an order drawn from its id
 
 Usage windows and the machine's load drift during a run, so the two arms of a case run back to back and a coin per pair says which goes first. Every case runs once before any is repeated, so an experiment its stop rule ends early has still tried its cases about equally often. Each draw is a hash of the seed, the repeat and the case, not a step of a generator: a program that replays gets the same order from any build, and raising the repeats or adding a case leaves the other pairs in the order they had.

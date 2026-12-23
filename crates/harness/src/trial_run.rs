@@ -1,3 +1,4 @@
+mod candidate;
 mod log;
 mod place;
 mod tidy;
@@ -11,6 +12,7 @@ use wf::anyhow::{Context, Result, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Judged, Timestamp, UnitState, json};
 
+use crate::trial_run::candidate::{Built, CandidateBranch};
 use crate::trial_run::log::Told;
 use crate::trial_run::place::Place;
 use crate::trial_run::tidy::Tidy;
@@ -27,6 +29,7 @@ const FINGERPRINT_SHOWN: usize = 12;
 
 const ASKED_UNANSWERED: &str = "asked_unanswered";
 const QUESTIONS: &str = "questions";
+const CANDIDATE: &str = "candidate";
 const HANDED_IN: &str = "handed_in";
 const CANT: &str = "cant";
 const HANDED_BACK: &str = "handed_back";
@@ -41,7 +44,7 @@ enum Trial {
 #[derive(Args)]
 #[command(
     about = "Run one arm on one case in a repository of its own and record what the case's sealed check says",
-    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
+    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nWith --candidate the trial's sessions run under the factory a branch builds, and --arm is looked up in that factory. This build still writes the case, runs the sealed check and writes the record. A branch that changes what a trial is judged by is refused, naming the paths: the experiment records, the cases, the case's sealed files, and the sources of trial run and of the comparison. The branch's commit is built once, as a job, and kept in trial-candidates/ under the state directory. The record names the arm ARM@COMMIT, with the commit's first 12 digits, so it is never taken for this build's arm of that name, and a new commit on the branch is another arm. An arm the branch's factory does not have gives no verdict.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
 )]
 struct Run {
     #[arg(
@@ -62,6 +65,12 @@ struct Run {
         help = "Which run of this arm on this case it is, from 1, counted apart in each experiment and outside any. Give the next number to try the arm on the case again"
     )]
     repeat: NonZeroU32,
+    #[arg(
+        long,
+        value_name = "BRANCH",
+        help = "Run the trial's sessions under the factory built from this branch of the checkout or its remote, and judge them with this build"
+    )]
+    candidate: Option<String>,
 }
 
 pub fn register(factory: Factory) -> Factory {
@@ -85,6 +94,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         arm = asked.arm,
         experiment = asked.experiment.map(tracing::field::display),
         repeat = asked.repeat,
+        candidate = asked.candidate,
     );
     let _entered = span.enter();
     asked.run(hand)
@@ -96,7 +106,12 @@ impl Run {
         let records = Records::of_checkout(root);
         let trials = Trials::of_state_dir(hand.state_dir());
         let title = cases::known_title(root, &self.case)?;
-        let slot = self.slot()?;
+        let candidate = self
+            .candidate
+            .as_deref()
+            .map(|branch| CandidateBranch::of(root, branch))
+            .transpose()?;
+        let slot = self.slot(candidate.as_ref())?;
         let named = self.named(&title);
         let shows_a_recorded = || -> Result<bool> {
             let Some((path, trial)) = trials.recorded(self.experiment, &slot)? else {
@@ -117,13 +132,21 @@ impl Run {
         }
         let purpose = self.purpose(&trials, &records, &slot)?;
         cases::refuse_held_out(root, &self.case, purpose)?;
+        if let Some(candidate) = &candidate {
+            let sealed = cases::sealed_paths(root, &self.case, purpose)?;
+            candidate.refuse_what_the_evaluator_reads(root, &sealed)?;
+        }
 
         let worlds = worlds_in(hand.state_dir())?;
         let place = Place::hold(&worlds, &self.world_name(&slot), &named)?;
         if shows_a_recorded()? {
             return Ok(());
         }
-        let (started, worked) = self.work(hand, root, &place, purpose).with_context(|| {
+        let built = candidate
+            .as_ref()
+            .map(|candidate| candidate.build(root, hand.state_dir()))
+            .transpose()?;
+        let (started, worked) = self.work(hand, root, &place, purpose, built.as_ref()).with_context(|| {
             format!(
                 "no trial is recorded; what it left is in {}, and the same command goes on from there",
                 place.at.display()
@@ -131,7 +154,7 @@ impl Run {
         })?;
         let ended = hand.now();
         let Scored {
-            told,
+            mut told,
             ending,
             verdict,
         } = self
@@ -142,6 +165,10 @@ impl Run {
                     place.at.display()
                 )
             })?;
+        if let (Some(candidate), Some(built)) = (&candidate, &built) {
+            told.facts
+                .insert(CANDIDATE.into(), candidate.as_fact(built));
+        }
         let trial = experiments::Trial {
             experiment: self.experiment,
             case: self.case,
@@ -197,12 +224,17 @@ impl Run {
         root: &Path,
         place: &Place,
         purpose: Use,
+        candidate: Option<&Built>,
     ) -> Result<(Timestamp, Resumed)> {
         let case_at = place.at.join(CASE_DIR);
         let world = place.at.join(WORLD_DIR);
         let recorded_answer = cases::recorded_answer(root, &self.case, purpose)?;
+        let factory = match candidate {
+            Some(built) => built.program.clone(),
+            None => os::executable()?,
+        };
         let trial = cases::Trial {
-            factory: &os::executable()?,
+            factory: &factory,
             repository: &case_at.join(REPO_DIR),
             base: AT_THE_BASE,
             assignment: &case_at.join(ASSIGNMENT_DIR).join(ASSIGNMENT),
@@ -239,7 +271,10 @@ impl Run {
             Resumed::Ended(ended) => ended,
             Resumed::CannotResume { why, state_dir } => {
                 return Ok(Scored {
-                    told: Told::by_what_is_left(&state_dir, asked),
+                    told: match self.candidate {
+                        Some(_) => Told::by_a_candidate(&state_dir, asked),
+                        None => Told::by_what_is_left(&state_dir, asked),
+                    },
                     ending: Ending {
                         how: CANNOT_RESUME.to_owned(),
                         why: None,
@@ -248,8 +283,12 @@ impl Run {
                 });
             }
         };
-        let mut told = Told::by(&ended.state_dir, asked)
-            .with_context(|| format!("it ended {} ({})", ended.state, ended.note))?;
+        let mut told = if self.candidate.is_some() {
+            Told::by_a_candidate(&ended.state_dir, asked)
+        } else {
+            Told::by(&ended.state_dir, asked)
+                .with_context(|| format!("it ended {} ({})", ended.state, ended.note))?
+        };
         let how = how_it_ended(&ended, &told);
         if !ended.asked.is_empty() {
             told.facts.insert(QUESTIONS.into(), json!(ended.asked));
@@ -280,8 +319,13 @@ impl Run {
             .experiment
             .map(|id| format!(" of {id}"))
             .unwrap_or_default();
+        let from = self
+            .candidate
+            .as_ref()
+            .map(|branch| format!(" of the branch {branch}"))
+            .unwrap_or_default();
         format!(
-            "{title} ({}) under arm {}, repeat {}{of}",
+            "{title} ({}) under arm {}{from}, repeat {}{of}",
             self.case, self.arm, self.repeat
         )
     }
@@ -302,14 +346,19 @@ impl Run {
         )
     }
 
-    fn slot(&self) -> Result<Slot> {
-        let arm = arm::named(Some(self.arm.clone())).map_err(wf::anyhow::Error::msg)?;
+    fn slot(&self, candidate: Option<&CandidateBranch>) -> Result<Slot> {
+        let arm = match candidate {
+            Some(candidate) => candidate.arm(&self.arm)?,
+            None => Arm {
+                name: self.arm.clone(),
+                fingerprint: arm::named(Some(self.arm.clone()))
+                    .map_err(wf::anyhow::Error::msg)?
+                    .fingerprint(&worker::claude()),
+            },
+        };
         Ok(Slot {
             case: self.case.clone(),
-            arm: Arm {
-                name: self.arm.clone(),
-                fingerprint: arm.fingerprint(&worker::claude()),
-            },
+            arm,
             repeat: self.repeat,
         })
     }

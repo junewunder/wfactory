@@ -38,3 +38,12 @@ pub fn recorded_answer(
 ) -> anyhow::Result<Option<RecordedAnswer>> {
     Manifest::open(root, id, purpose).map(|manifest| manifest.recorded_answer)
 }
+
+pub fn sealed_paths(root: &Path, id: &str, purpose: Use) -> anyhow::Result<Vec<String>> {
+    Manifest::open(root, id, purpose).map(|manifest| {
+        manifest
+            .sealed_check
+            .map(|check| check.files)
+            .unwrap_or_default()
+    })
+}
