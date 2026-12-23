@@ -571,6 +571,58 @@ mod tests {
     }
 
     #[test]
+    fn the_experiment_step_names_the_arm_whose_verdicts_do_not_add_up() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(experiments::DIRECTORY);
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("E-001.toml");
+        let closed = r##"id = "E-001"
+name = "Made-up"
+status = "closed"
+goal = "#12"
+question = "Does it help?"
+outcome = "inconclusive"
+learned = ["results varied"]
+uncertain = "why"
+next = "repeat"
+sessions_used = 13
+
+[usage]
+trials = 10
+trials_without_usage = 10
+
+[[trial_counts]]
+arm = "plain"
+trials = 4
+passes = 4
+fails = 0
+no_verdict = 0
+sessions = 5
+
+[[trial_counts]]
+arm = "reminded"
+trials = 6
+passes = 3
+fails = 2
+no_verdict = 1
+sessions = 8
+"##;
+        std::fs::write(&path, closed).unwrap();
+        check_experiments(root.path()).unwrap();
+        std::fs::write(&path, closed.replace("trials = 6", "trials = 5")).unwrap();
+        let refused = check_experiments(root.path()).unwrap_err().to_string();
+        for part in [
+            "E-001.toml",
+            "reminded",
+            "add up",
+            "5 trials",
+            "Correct trials",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    }
+
+    #[test]
     fn the_experiment_step_refuses_a_hand_edit_to_a_running_design() {
         let root = tempfile::tempdir().unwrap();
         let records = experiments::Records::of_checkout(root.path());
@@ -625,7 +677,7 @@ mod tests {
             uncertain: String::from("nothing"),
             next: String::from("nothing"),
         };
-        records.close(id, &closing).unwrap();
+        records.close(id, &closing, &[]).unwrap();
         experiments::Adoptions::of_checkout(root.path())
             .adopt(&experiments::NewAdoption {
                 title: String::from("Made-up reminder"),

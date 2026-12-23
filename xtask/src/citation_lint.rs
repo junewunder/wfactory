@@ -215,7 +215,7 @@ mod tests {
                     uncertain: String::from("nothing"),
                     next: String::from("nothing"),
                 };
-                records.close(id, &closing).unwrap();
+                records.close(id, &closing, &[]).unwrap();
             }
             tree
         }
