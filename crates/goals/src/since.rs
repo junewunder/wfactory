@@ -9,8 +9,7 @@ use wf::{UnitId, anyhow};
 
 use crate::grouped::Goal;
 use crate::listing::{Listed, Listing};
-use crate::names::Name;
-use crate::report::with_those_that_filed_it;
+use crate::owner_needs::with_those_that_filed_it;
 
 const LIST_WITHOUT_TIMES: &str = "the issue list kept here does not say when issues were created and closed: run goals refresh, then give --since again";
 
@@ -18,35 +17,18 @@ const LIST_WITHOUT_TIMES: &str = "the issue list kept here does not say when iss
 pub struct Unchanged {
     pub since: Cursor,
     pub goals: usize,
-    pub decision_needed: Vec<StillOpen>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StillOpen {
-    pub goal: Name,
-    pub questions: Vec<Name>,
 }
 
 impl Unchanged {
-    pub(crate) fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> [String; 2] {
         let goals = match self.goals {
             1 => String::from("1 goal"),
             goals => format!("{goals} goals"),
         };
-        let mut lines = vec![
+        [
             format!("{goals} did not change since {}", self.since),
             String::new(),
-        ];
-        if !self.decision_needed.is_empty() {
-            lines.push(String::from("Decision still needed in those"));
-            lines.extend(self.decision_needed.iter().flat_map(|open| {
-                open.questions
-                    .iter()
-                    .map(|question| format!("- {}: {question}", open.goal))
-            }));
-            lines.push(String::new());
-        }
-        lines
+        ]
     }
 }
 

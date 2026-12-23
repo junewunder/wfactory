@@ -11,6 +11,11 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
                                            "woke: news" or "woke: time". Always exit 0.
                                            With NAME, wait as that overseer: once the local factory says
                                            another attends, print the superseded line and move no cursor
+  python3 bridge.py waiting ROOT FACTORY --attended-by NAME
+                                           say whether a wait of the overseer NAME is running now. Print one of
+                                           "waiting:", "superseded:" (the local factory says another attends)
+                                           or "not waiting:", the last followed by what NAME's last wait
+                                           printed, since the cursors have moved past it. Exit 0 for all three
   python3 bridge.py wakes ROOT FACTORY [--since TIME]
                                            print the record of every wait of ROOT, one JSON object a line, oldest
                                            first; --since leaves out the waits that ended before an ISO time
@@ -33,6 +38,7 @@ State lives in BASE = DIR/wf-oversee-<hash of ROOT>: cursors.json holds each mac
 which overseer_start and overseer_take_over set to the present and each wait moves on. faults.json holds the
 keys of the standing faults each machine's waits have told, which those two tools forget. Who the overseer is
 lives in the factories, not here: those two tools attend every machine's run under a new name.
+waiting-NAME.lock is locked by every wait of the overseer NAME for as long as its process lives.
 wakes.jsonl is only ever appended to: each wait adds one line, under the lock that guards the cursors, with
   began, ended    UTC times
   minutes, overseer
@@ -51,7 +57,7 @@ Each factory listed for a root is another machine of its runs: its command is an
 factory arguments are appended, often bridge.py remote HOST DIR PROG.
 """
 import datetime as dt, queue, threading
-import argparse, fcntl, hashlib, json, os, pathlib, secrets, shlex, shutil, signal, socket, subprocess, sys, time
+import argparse, fcntl, hashlib, json, os, pathlib, secrets, shlex, shutil, signal, socket, subprocess, sys, time, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from mmap import ACCESS_READ, mmap
@@ -63,11 +69,12 @@ ROOT = FACTORY = NAME = BASE = None
 OVERSEER = None
 FAULTS_EVERY = 5*60
 WAIT_MINUTES = (30, 60, 120, 240)
+BACKSTOP_EVERY = 60*60
 
 
 def superseded_line(by):
     return (f'superseded: another thread{f", {by}," if by else ""} has taken over as the overseer. Stop waiting, run nothing more '
-            'for this run, and tell the owner in one line that this thread has handed over.')
+            'for this run, delete the backstop task this thread scheduled, and tell the owner in one line that this thread has handed over.')
 
 
 def config():
@@ -215,8 +222,25 @@ def attend():
     return missed
 
 
+def overseer_command(verb):
+    return shlex.join([sys.executable, str(Path(__file__).resolve()), verb, str(ROOT), FACTORY, '--attended-by', OVERSEER])
+
+
 def wait_command():
-    return shlex.join([sys.executable, str(Path(__file__).resolve()), 'wait', str(ROOT), FACTORY, '--attended-by', OVERSEER])
+    return overseer_command('wait')
+
+
+def backstop():
+    """The T3 schedule_task call that wakes this thread again after a turn that failed before it started the next wait."""
+    prompt = (f'Backstop for {OVERSEER}, the overseer of the factory run in {ROOT}. Run this first:\n\n{overseer_command("waiting")}\n\n'
+              'If it prints "waiting:", do nothing: run no other command, report nothing and end the turn.\n'
+              'If it prints "superseded:", do what that line says and nothing else.\n'
+              'If it prints "not waiting:", an earlier turn ended before it started the next wait. Handle the news it prints as step 4 of the '
+              'overseer guide says, checking the factory\'s status first for what was already handled. If the run has ended, go to step 5. '
+              f'Otherwise start the next wait in the background so its exit wakes you, as step 3 says:\n\n{wait_command()}')
+    return dict(tool='schedule_task', arguments=dict(
+        title=f'Overseer backstop: {ROOT.name} ({OVERSEER})', prompt=prompt, schedule=dict(type='interval', everyMs=BACKSTOP_EVERY*1000),
+        bindToCurrentThread=True, clientRequestId=f'backstop-{OVERSEER}'))
 
 
 def attended_by(s):
@@ -332,6 +356,39 @@ def recent_wakes():
     return recent[::-1]
 
 
+def wait_lock(overseer):
+    return (BASE/f'waiting-{urllib.parse.quote(overseer, safe="")}.lock').open('a')
+
+
+def hold_wait_lock(overseer):
+    """Show that this overseer waits until the returned file closes, which the kernel does however the process ends."""
+    lock = wait_lock(overseer)
+    fcntl.flock(lock, fcntl.LOCK_SH)
+    return lock
+
+
+def wait_running(overseer):
+    with exclusive(), wait_lock(overseer) as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def waiting(overseer):
+    """Say whether this overseer has a wait running, and what its last one told if not."""
+    if by := superseded_now(overseer):
+        return superseded_line(by)
+    if wait_running(overseer):
+        return f'waiting: a wait of {overseer} is running and wakes its thread when it exits.'
+    last = next((w for w in reversed(recent_wakes()) if w.get('overseer') == overseer), None)
+    if last is None:
+        return f'not waiting: no wait of {overseer} is running, and none has ended yet.'
+    return (f'not waiting: no wait of {overseer} is running. The last ended at {last.get("ended")} ({last.get("ended_by")}). The next wait '
+            f'will not repeat what it printed:\n{last.get("text") or "(nothing)"}')
+
+
 def keep(record, cursors, told):
     """Move the cursors and the faults told on, and record the wait, under one lock."""
     with exclusive():
@@ -413,9 +470,10 @@ def handoff(s, *, retired):
     not_attended = attend()
     unreachable = mark_now()
     result = dict(guide=guide(), project_notes=notes.read_text() if notes.exists() else None,
-                  run=s.get('run'), machines=views(s), wait_command=wait_command(),
+                  run=s.get('run'), machines=views(s), wait_command=wait_command(), backstop=backstop(),
                   next='Follow the guide as your job: orient from the notes and machines, report once to the owner, '
-                       'then run wait_command in the background so its exit wakes you, and handle what it prints.')
+                       'call the tool in backstop with its arguments, then run wait_command in the background so its exit wakes you, '
+                       'and handle what it prints.')
     if retired:
         result['retired_watch'] = retired
     if not_attended:
@@ -497,9 +555,9 @@ def tool(name, description, fields=None, required=None):
 count = {'type': 'integer', 'minimum': 1, 'maximum': 1000}
 string = {'type': 'string', 'minLength': 1}
 tools = [
-    tool('overseer_start', 'Use when the owner asks, in any words, for you to be the overseer and start the factory. Runs the factory\'s up when no run is open (one lane for 8h unless given lanes, until, or only labels); attaches to an open run without changing it. Returns the guide, the project notes, every machine\'s status and the wait command: follow the guide as your job from then on.',
+    tool('overseer_start', 'Use when the owner asks, in any words, for you to be the overseer and start the factory. Runs the factory\'s up when no run is open (one lane for 8h unless given lanes, until, or only labels); attaches to an open run without changing it. Returns the guide, the project notes, every machine\'s status, the wait command and the backstop, a ready schedule_task call: follow the guide as your job from then on.',
          dict(lanes=count, until=string, only={'type': 'array', 'items': string, 'minItems': 1})),
-    tool('overseer_take_over', 'Use when the owner asks, in any words, for you to take over as the overseer or to oversee a run that is already going. Attaches to the open run only, and errors without starting anything when none is open. Returns the guide, the project notes, every machine\'s status and the wait command: follow the guide as your job from then on.'),
+    tool('overseer_take_over', 'Use when the owner asks, in any words, for you to take over as the overseer or to oversee a run that is already going. Attaches to the open run only, and errors without starting anything when none is open. Returns the guide, the project notes, every machine\'s status, the wait command and the backstop, a ready schedule_task call: follow the guide as your job from then on.'),
     tool('overseer_status', 'Every machine\'s run, lanes, counts and what waits on the owner, for check-ins. Changes nothing.'),
     tool('overseer_stop', 'Only on an explicit owner request to stop the factory: runs the factory\'s down, which drains the current run.'),
     tool('overseer_act', f'Run a factory command as the attached overseer on machine (default local) and return its output. Give args as one string per argument, e.g. ["tracker", "requeue", "32"], and the reason in why. The bridge supplies --by and --note. Choose one of {ACTION_NAMES}. {WAIT_IN_SHELL}',
@@ -538,7 +596,7 @@ def call(name, a):
 
 INSTRUCTIONS = ('When the owner asks you, in any words, to be the overseer, to start the factory and oversee it, call overseer_start. '
                 'When they ask you to take over as the overseer, or to oversee a run already going, call overseer_take_over; it never starts a run. '
-                'Either returns a guide: from then on it is your job in this thread. Follow it: orient, report once, then run its wait_command '
+                'Either returns a guide: from then on it is your job in this thread. Follow it: orient, report once, schedule its backstop, then run its wait_command '
                 'in the background so its exit wakes you, handle what it prints, and run it again. overseer_status is for check-ins; '
                 'overseer_stop only when the owner explicitly asks to stop the factory. Use overseer_act for factory commands on the owner\'s behalf.')
 
@@ -626,8 +684,9 @@ def wait(minutes=None, overseer=None, before_names=False):
     before_names marks a wait command from when the bridge counted generations: its overseer has no name, so it is superseded."""
     minutes = wait_minutes(recent_wakes(), overseer) if minutes is None else max(1, minutes)
     record = dict(began=now(), ended=None, minutes=minutes, overseer=overseer, ended_by=None, machines={}, text='')
-    cursors, told = {}, {}
+    cursors, told, lock = {}, {}, None
     try:
+        lock = hold_wait_lock(overseer) if overseer else None
         cursors, told = watch(record, minutes, overseer, before_names)
     except Exception as e:
         fail(record, e)
@@ -640,6 +699,8 @@ def wait(minutes=None, overseer=None, before_names=False):
             keep(record, cursors, told)
         except Exception as e:
             print(f'wait not recorded: {e}', file=sys.stderr, flush=True)
+        if lock:
+            lock.close()
 
 
 def watch(record, minutes, overseer, before_names):
@@ -899,6 +960,14 @@ if __name__ == '__main__':
         a = parser.parse_args(argv[1:])
         setup(a.root, a.factory)
         wait(a.minutes, a.attended_by, before_names=a.generation is not None)
+    elif argv[0] == 'waiting':
+        parser = argparse.ArgumentParser(prog='bridge.py waiting')
+        parser.add_argument('root')
+        parser.add_argument('factory')
+        parser.add_argument('--attended-by', metavar='NAME', required=True)
+        a = parser.parse_args(argv[1:])
+        setup(a.root, a.factory)
+        print(waiting(a.attended_by))
     elif argv[0] == 'wakes':
         parser = argparse.ArgumentParser(prog='bridge.py wakes')
         parser.add_argument('root')
