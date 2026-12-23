@@ -61,6 +61,20 @@ struct RawParent {
     url: String,
 }
 
+pub(crate) fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let partial = path.with_extension(format!("{}.partial", std::process::id()));
+    std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, path))
+}
+
+pub(crate) fn read_if_kept(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        read => read
+            .map(Some)
+            .with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
 impl Listing {
     pub fn ask(
         gh: &Gh,
@@ -120,9 +134,7 @@ impl Listing {
 
     pub fn keep(&self, state_dir: &Path) -> anyhow::Result<()> {
         let path = state_dir.join(LISTING_FILE);
-        let partial = path.with_extension(format!("{}.partial", std::process::id()));
-        std::fs::write(&partial, serde_json::to_string(self)?)
-            .and_then(|()| std::fs::rename(&partial, &path))
+        write_whole(&path, &serde_json::to_string(self)?)
             .with_context(|| format!("cannot keep the issue list in {}", path.display()))?;
         tracing::info!(
             name: "goals.refreshed",
@@ -136,9 +148,8 @@ impl Listing {
 
     pub fn kept(state_dir: &Path) -> anyhow::Result<Option<Listing>> {
         let path = state_dir.join(LISTING_FILE);
-        let text = match std::fs::read(&path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            read => read.with_context(|| format!("cannot read {}", path.display()))?,
+        let Some(text) = read_if_kept(&path)? else {
+            return Ok(None);
         };
         serde_json::from_slice(&text).map(Some).with_context(|| {
             format!(

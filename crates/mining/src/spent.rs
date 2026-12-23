@@ -454,7 +454,7 @@ fn attempt_spent(
     })
 }
 
-fn in_words(ms: i64) -> String {
+pub(crate) fn in_words(ms: i64) -> String {
     format!("{:#}", SignedDuration::from_secs(ms / 1000))
 }
 

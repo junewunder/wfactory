@@ -236,6 +236,10 @@ A count means nothing later without the sessions it was taken from, so the basel
 
 A list of what secrets look like misses a name or a home directory, and nobody sees what it missed. So `friction sample` adds only what it knows: common programs, subcommands and flags, and paths inside the work tree. The shapes `friction list` counts by keep a host after `ssh`, so they are no base for it. The cost is that a factory's own program reads `<program>`, as does `scripts/x` unless run as `./scripts/x`: an entry of an array or a `case` pattern looks the same and may name another repository. After a `cd` that cannot be followed, relative paths read `<outside>`. A path inside the tree can still be private, so the owner reads the file first.
 
+### A draft issue names a check only if it was offered, and asks for as many judged sessions
+
+The name in a `run_check` call is whatever the session typed, so `friction draft` writes it only when it is one the factory offered. The title says what kind of friction it is and gives its name, since the shape it is counted by can hold a path or a host. The comparison in its **Done when** asks for as many sessions as were judged, not as many as had the friction: a friction in 5 of 200 sessions is easily missing from the next 5.
+
 ### A replaced experiment's own file does not say so
 
 The replacement is found in the record that says `replaces`. Written in both files, the link could be changed in one and not the other, and a branch that starts a replacement would edit a finished record. Only a closed experiment can be replaced, so that what it taught is written down before readers are sent past it, and by one other at most, so that they are sent to one place. The cost: a replaced file read by itself looks current.
@@ -243,6 +247,10 @@ The replacement is found in the record that says `replaces`. Written in both fil
 ### An adoption is a record beside its experiments, not a field in one
 
 One decision may rest on two experiments, and be made long after both closed. Stored in the experiment, it would edit a finished record and exist twice. What would reopen it is required because a line of guidance outlives the memory of why it is there. The adopted text is held to its file, so changing it there fails the gate until someone looks at the record again. Reopening an experiment it cites does not, since that would punish writing down a doubt. The adopted text alone may name a path outside the repo, since the tracked file already does. No check can tell that an adoption changed the default arm without giving its fingerprints; whoever reads the diff must.
+
+### An adoption due for review is found on reading and fails nothing
+
+Nobody rereads what would reopen an adoption when a later experiment overturns the one behind it. So the experiments' own records say when it is due. A mark stored in the adoption would need someone to remember it. Only a contradicting experiment closed as supported counts, since an open or inconclusive one has shown nothing yet. Failing the gate would punish whoever closed the later experiment honestly, and stop unrelated work until the adoption was settled. The cost: it surfaces only to someone who lists adoptions or shows the experiment.
 
 ### An adoption is looked back at by the sessions given its arm, not by a date
 
@@ -361,6 +369,10 @@ A review is split by one plain rule, though it splits some layouts wrongly. Rule
 ### A unit's time is split by moment, never summed by row
 
 A wait for room lies inside the step that needed it, and a lane's pause can lie across several steps, so adding up rows gives more than the wall time. `spent unit` asks of each moment what held the unit: its state, then a wait of its lane, then the step. So the parts always add up, and unexplained time shows. A pause for usage names a lane and no unit, so it counts only where it kept that lane from a session: a lane may finish other steps while it is paused. The log names every lander the same, so a landing's comes from its candidate's scope and today's scopes.
+
+### A job's memory is the sum of its kept minutes, inside the period asked about
+
+Peak times run time would charge a check that links for one minute and then waits on tests as if it linked throughout, and send the owner to the wrong check. The minutes wf keeps say what the job used. A job nobody followed has none, and zero would rank it as the cheapest, so `spent jobs` says its memory was not kept. A lane runs for days, so a job counts only for its time and minutes within the period: counted whole, one lane would top every short report.
 
 ### Logging is `tracing`, stored in SQLite
 
@@ -934,7 +946,11 @@ A merge changes the branch, and the run keeps its own copy, so calling merged wo
 
 ### The report names ids inside the text it quotes
 
-The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end.
+The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end. What to try is the exception: it is mostly a command, and a title put inside a command would stop it from running. A path of the machine still goes: better a command to mend than a path others can read.
+
+### What to try comes from the attempt that landed
+
+A unit's newest recording may describe work that was handed back and never merged, so the owner would run a command the landed change does not have. An attempt that landed without a recording reads "nothing recorded", even when an earlier attempt left one.
 
 ### A report's cursor carries the time its issue list was read
 
@@ -947,3 +963,7 @@ The report is to be posted where others read it, and a stuck unit's reason often
 ### The report prints a command for each option, not one for the question
 
 One command for a question has to name some option, and an owner who pastes it takes that option without having chosen it. So each option carries its own, ready to paste. A question without options has nothing to choose, so its command leaves the note empty, which `tracker answer` refuses: a placeholder pasted as it stands would settle the question with the placeholder.
+
+### A run's summary is written before it closes, and one that is missing is never replaced by an older one
+
+Whether a landing is active is asked of the open run's copy, and once the run has closed nothing can say. The questions and stuck units also change as the owner acts on them. So the summary is a file written at the end, and never worked out later from the store. When the last run left none, showing the one before it would tell the owner about the wrong night, so the command names the run that has none. An `up` that takes the run back at the last moment leaves a file for a run that goes on: the command passes over it, and the run's real end writes it again.

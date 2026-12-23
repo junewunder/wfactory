@@ -4,6 +4,7 @@ use machines::experiment::State;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumIter, EnumString, IntoEnumIterator};
 
+use crate::decisions::is_supported;
 use crate::files::Filed;
 use crate::id::OfExperiments;
 use crate::problem::ways_to_change_design;
@@ -157,9 +158,18 @@ impl Record {
     }
 
     pub(crate) fn replaces(&self) -> Option<Id> {
+        self.parent_by(Relation::Replaces)
+    }
+
+    pub(crate) fn has_contradicted(&self) -> Option<Id> {
+        self.parent_by(Relation::Contradicts)
+            .filter(|_| is_supported(self))
+    }
+
+    fn parent_by(&self, relation: Relation) -> Option<Id> {
         self.parent
             .as_ref()
-            .filter(|parent| parent.relation == Relation::Replaces)
+            .filter(|parent| parent.relation == relation)
             .map(|parent| parent.id)
     }
 

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
@@ -702,6 +703,13 @@ pub struct PublicShell {
     work_tree: Option<PathBuf>,
     starts_in_work_tree: bool,
     moved_to: Option<PathBuf>,
+    paths_shown: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicCommand {
+    pub text: String,
+    pub paths: BTreeSet<String>,
 }
 
 fn normal(path: &Path) -> PathBuf {
@@ -824,6 +832,7 @@ impl PublicShell {
             work_tree: work_tree.is_absolute().then(|| normal(work_tree)),
             starts_in_work_tree: true,
             moved_to: None,
+            paths_shown: BTreeSet::new(),
         }
     }
 
@@ -832,13 +841,27 @@ impl PublicShell {
             work_tree: work_tree.filter(|tree| tree.is_absolute()).map(normal),
             starts_in_work_tree: false,
             moved_to: None,
+            paths_shown: BTreeSet::new(),
         }
     }
 
     pub fn path(&self, path: &str) -> String {
+        self.path_inside(path)
+            .unwrap_or_else(|| String::from(OUTSIDE))
+    }
+
+    pub fn path_inside(&self, path: &str) -> Option<String> {
         match self.locate(path, self.start(true).as_ref()) {
-            Location::Inside(relative) if !relative.contains(char::is_control) => relative,
-            _ => String::from(OUTSIDE),
+            Location::Inside(relative) if !relative.contains(char::is_control) => Some(relative),
+            _ => None,
+        }
+    }
+
+    pub fn command_with_its_paths(&mut self, command: &str) -> PublicCommand {
+        self.paths_shown.clear();
+        PublicCommand {
+            text: self.command(command),
+            paths: std::mem::take(&mut self.paths_shown),
         }
     }
 
@@ -897,15 +920,20 @@ impl PublicShell {
         Some(normal(&from.directory.join(written)))
     }
 
-    fn operand(&self, word: &Word, from: Option<&Place>) -> String {
+    fn showing(&mut self, path: String) -> String {
+        self.paths_shown.insert(path.clone());
+        path
+    }
+
+    fn operand(&mut self, word: &Word, from: Option<&Place>) -> String {
         match self.locate(&word.text, from) {
             Location::Outside => String::from(OUTSIDE),
-            Location::Inside(relative) if is_plain(&relative) => relative,
+            Location::Inside(relative) if is_plain(&relative) => self.showing(relative),
             Location::Inside(_) => String::from(UNCLEAR_PATH),
         }
     }
 
-    fn after(&self, simple: &Simple, place: Option<Place>, sure: bool) -> Option<Place> {
+    fn after(&mut self, simple: &Simple, place: Option<Place>, sure: bool) -> Option<Place> {
         let (_, words) = self.before_the_program(simple, place.as_ref());
         let Some((program, args)) = words.split_first() else {
             return place;
@@ -942,7 +970,7 @@ impl PublicShell {
     }
 
     fn before_the_program<'a>(
-        &self,
+        &mut self,
         simple: &'a Simple,
         place: Option<&Place>,
     ) -> (Vec<String>, &'a [Word]) {
@@ -981,7 +1009,7 @@ impl PublicShell {
         (shown, words)
     }
 
-    fn simple(&self, simple: &Simple, place: Option<&Place>) -> String {
+    fn simple(&mut self, simple: &Simple, place: Option<&Place>) -> String {
         if simple.words.first().is_some_and(|word| word.is_data) {
             let mut parts = Vec::new();
             for word in &simple.words {
@@ -1020,7 +1048,7 @@ impl PublicShell {
         parts.join(" ")
     }
 
-    fn redirects(&self, simple: &Simple, place: Option<&Place>, parts: &mut Vec<String>) {
+    fn redirects(&mut self, simple: &Simple, place: Option<&Place>, parts: &mut Vec<String>) {
         for (op, target) in &simple.redirects {
             let target = match target {
                 Some(word) if word.quoted => String::from(QUOTED),
@@ -1032,7 +1060,7 @@ impl PublicShell {
         }
     }
 
-    fn program(&self, word: &Word, place: Option<&Place>) -> String {
+    fn program(&mut self, word: &Word, place: Option<&Place>) -> String {
         let text = word.text.as_str();
         if word.quoted {
             String::from(QUOTED)
@@ -1043,7 +1071,7 @@ impl PublicShell {
             .any(|start| text.starts_with(start))
         {
             match self.locate(text, place) {
-                Location::Inside(relative) if is_plain(&relative) => relative,
+                Location::Inside(relative) if is_plain(&relative) => self.showing(relative),
                 Location::Inside(_) => String::from(UNKNOWN_PROGRAM),
                 Location::Outside => String::from(OUTSIDE),
             }
@@ -1053,7 +1081,7 @@ impl PublicShell {
     }
 
     fn arguments(
-        &self,
+        &mut self,
         program: &Word,
         args: &[Word],
         place: Option<&Place>,
@@ -1120,7 +1148,7 @@ impl PublicShell {
         }
     }
 
-    fn flag(&self, word: &Word, known: Option<&Known>, place: Option<&Place>) -> String {
+    fn flag(&mut self, word: &Word, known: Option<&Known>, place: Option<&Place>) -> String {
         let text = word.text.as_str();
         if text == ENDS_THE_FLAGS {
             return text.to_owned();
@@ -1210,6 +1238,27 @@ mod tests {
             ),
         ] {
             assert_eq!(shown(command), public, "{command}");
+        }
+    }
+
+    #[test]
+    fn the_paths_given_with_a_command_are_those_its_public_form_shows() {
+        for (command, paths) in [
+            (
+                "cat /w/t1/src/a.rs src/b.rs ~/acme.md | grep -n src/acme.rs crates",
+                vec!["crates", "src/a.rs", "src/b.rs"],
+            ),
+            (
+                "./scripts/run --at=/w/t1/a.toml src/acme.rs > out.log",
+                vec!["a.toml", "out.log", "scripts/run"],
+            ),
+            ("cargo test 'src/acme.rs' /elsewhere/acme", vec![]),
+        ] {
+            let mut shell = PublicShell::starting_in(Path::new("/w/t1"));
+            shell.command("cat src/acme.rs");
+            let public = shell.command_with_its_paths(command);
+            assert_eq!(Vec::from_iter(&public.paths), paths, "{command}");
+            assert_eq!(public.text, shown(command));
         }
     }
 

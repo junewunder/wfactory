@@ -8,6 +8,7 @@ mod command;
 mod comparison;
 mod count;
 mod detectors;
+mod draft;
 mod empty_inputs;
 mod events;
 mod finding_text;
@@ -29,6 +30,7 @@ mod sightings;
 mod sleep_poll;
 mod spent;
 mod spent_command;
+mod spent_jobs;
 mod telling;
 mod unit_work;
 
@@ -45,6 +47,7 @@ pub use crate::comparison::{
 };
 pub use crate::count::{Counted, FrictionName, NoFrictionName};
 pub use crate::detectors::{ASSIGNMENT_REREAD, DETECTORS, Detector, Finds};
+pub use crate::draft::{Draft, MAX_DRAFTED_EXAMPLES};
 pub use crate::empty_inputs::{EmptyInput, GatherUnit};
 pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
 pub use crate::friction::{
@@ -68,4 +71,8 @@ pub use crate::shared_fixes::{
     Carried, LINES_IN_WORDS, MIN_SHARED_LINES, SharedFix, SharedFixes, shared_by, shared_fixes,
 };
 pub use crate::spent::{AttemptSpent, Part, Parts, StillRunning, UnitSpent, unit_spent};
+pub use crate::spent_jobs::{
+    JobRun, JobsSpent, RankedBy, UnitJobsSpent, UnitsSpent, Used, Work, WorkSpent, job_runs,
+    jobs_spent, units_spent,
+};
 pub use crate::unit_work::{Checkout, NamedUnit, Unread, is_in_flight};
