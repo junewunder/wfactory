@@ -187,6 +187,12 @@ pub struct Unsure {
     pub why: FreeText,
 }
 
+pub(crate) struct Reached {
+    pub landed: usize,
+    pub active: usize,
+    pub may_be_active: usize,
+}
+
 struct OfUnits<T> {
     units: Vec<UnitId>,
     entry: T,
@@ -696,7 +702,7 @@ impl Evidence {
 }
 
 impl NotShown {
-    fn words(&self) -> String {
+    fn said(&self) -> String {
         let state = match (self.state, &self.landed) {
             (Furthest::Proposed, _) => String::from("proposed"),
             (Furthest::Demonstrated, _) => String::from("demonstrated, not landed"),
@@ -712,7 +718,7 @@ impl NotShown {
         } else {
             ""
         };
-        format!("- {}: {state}{closed}", self.issue)
+        format!("{state}{closed}")
     }
 }
 
@@ -725,23 +731,47 @@ impl Known {
 }
 
 impl Departure {
-    fn words(&self) -> String {
-        format!("- {}: {}", self.issue, self.scope.words())
+    fn said(&self) -> String {
+        self.scope.words()
     }
 }
 
 impl Unsure {
+    fn said(&self) -> String {
+        format!("cannot tell {}. {}", self.what, self.why.brief())
+    }
+
     fn words(&self) -> String {
-        format!(
-            "- {}: cannot tell {}. {}",
-            self.about,
-            self.what,
-            self.why.brief()
-        )
+        format!("- {}: {}", self.about, self.said())
     }
 }
 
 impl Uncertain {
+    pub(crate) fn points(&self) -> impl Iterator<Item = (&Name, String)> {
+        let issues = self.issues.iter().map(|issue| (&issue.issue, issue.said()));
+        let not_as_asked = self
+            .not_as_asked
+            .iter()
+            .map(|departure| (&departure.issue, departure.said()));
+        let experiments = self
+            .experiments
+            .iter()
+            .map(|asked| (&asked.experiment, asked.said()));
+        let stuck = self
+            .stuck
+            .iter()
+            .map(|stuck| (&stuck.unit, format!("stuck. {}", stuck.why.brief())));
+        let unknown = self
+            .unknown
+            .iter()
+            .map(|unsure| (&unsure.about, unsure.said()));
+        issues
+            .chain(not_as_asked)
+            .chain(experiments)
+            .chain(stuck)
+            .chain(unknown)
+    }
+
     fn experiments_unread(&self) -> Option<&Unsure> {
         self.unknown
             .iter()
@@ -749,19 +779,8 @@ impl Uncertain {
     }
 
     fn lines(&self) -> Vec<String> {
-        let issues = self.issues.iter().map(NotShown::words);
-        let not_as_asked = self.not_as_asked.iter().map(Departure::words);
-        let experiments = self.experiments.iter().map(StillAsked::words);
-        let stuck = self
-            .stuck
-            .iter()
-            .map(|stuck| format!("- {}: stuck. {}", stuck.unit, stuck.why.brief()));
-        let unknown = self.unknown.iter().map(Unsure::words);
-        issues
-            .chain(not_as_asked)
-            .chain(experiments)
-            .chain(stuck)
-            .chain(unknown)
+        self.points()
+            .map(|(about, said)| format!("- {about}: {said}"))
             .collect()
     }
 }
@@ -853,16 +872,29 @@ impl GoalReport {
         usage.flat_map(|line| [String::new(), line]).collect()
     }
 
-    fn in_one_line(&self) -> String {
+    pub(crate) fn reached(&self) -> Reached {
         let works = &self.what_you_can_do_now;
-        let uncertain = &self.what_remains_uncertain.issues;
-        let on_the_branch = uncertain.iter().filter(|issue| issue.landed.is_some());
-        let landed = works.len() + on_the_branch.count();
-        let active = works
+        let may_be_active = self
+            .what_remains_uncertain
+            .issues
             .iter()
-            .filter(|works| works.state == Furthest::Active)
+            .filter(|issue| issue.landed.is_some())
             .count();
-        let unknown = uncertain
+        Reached {
+            landed: works.len() + may_be_active,
+            active: works
+                .iter()
+                .filter(|works| works.state == Furthest::Active)
+                .count(),
+            may_be_active,
+        }
+    }
+
+    fn in_one_line(&self) -> String {
+        let Reached { landed, active, .. } = self.reached();
+        let unknown = self
+            .what_remains_uncertain
+            .issues
             .iter()
             .filter(|issue| issue.state == Furthest::Unknown)
             .count();
@@ -898,13 +930,17 @@ impl GoalReport {
 }
 
 impl Report {
+    pub(crate) fn goals_heading(&self) -> String {
+        format!(
+            "Goals of {}, by the issue list read at {}",
+            self.repo, self.read_at
+        )
+    }
+
     pub fn human(&self) -> String {
         let mut lines = self.needs_the_owner.lines();
         lines.push(String::new());
-        lines.push(format!(
-            "Goals of {}, by the issue list read at {}",
-            self.repo, self.read_at
-        ));
+        lines.push(self.goals_heading());
         for goals in self.goals.chunk_by(|one, next| one.group == next.group) {
             let group = goals.first().map(|goal| goal.group);
             lines.extend(group.map(|group| format!("\n{}", group.heading())));

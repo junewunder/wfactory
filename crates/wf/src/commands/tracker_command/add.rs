@@ -17,7 +17,7 @@ pub(super) fn add(
 ) -> anyhow::Result<()> {
     let now = call.now;
     refuse_unregistered_probes(new.needs, call.factory.probes)?;
-    let start = from.map(resolve_start).transpose()?;
+    let start = from.map(|rev| resolve_start("--from", rev)).transpose()?;
     let new = NewUnit {
         starts_from: start.as_ref().map(|start| start.commit.as_str()),
         ..new
@@ -54,15 +54,17 @@ pub(super) fn add(
     }
 }
 
-struct Start {
+pub(super) struct Start {
     checkout: PathBuf,
-    commit: String,
+    pub(super) commit: String,
 }
 
-fn resolve_start(rev: &str) -> anyhow::Result<Start> {
-    let checkout = crate::logging::git_toplevel().context(
-        "--from names a commit in the factory's checkout, and this directory is not in a git checkout: run tracker add from the checkout the lanes work",
-    )?;
+pub(super) fn resolve_start(named_by: &str, rev: &str) -> anyhow::Result<Start> {
+    let checkout = crate::logging::git_toplevel().with_context(|| {
+        format!(
+            "{named_by} names a commit in the factory's checkout, and this directory is not in a git checkout: run tracker add from the checkout the lanes work"
+        )
+    })?;
     let resolved = std::process::Command::new("git")
         .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
         .arg(format!("{rev}^{{commit}}"))
@@ -72,14 +74,14 @@ fn resolve_start(rev: &str) -> anyhow::Result<Start> {
     let commit = String::from_utf8_lossy(&resolved.stdout).trim().to_owned();
     if !resolved.status.success() || commit.is_empty() {
         anyhow::bail!(
-            "--from {rev:?} does not resolve to a commit in {}: name a branch, tag or commit id that git rev-parse finds there",
+            "{named_by} {rev:?} does not resolve to a commit in {}: name a branch, tag or commit id that git rev-parse finds there",
             checkout.display()
         );
     }
     Ok(Start { checkout, commit })
 }
 
-fn pin_start(start: &Start, id: UnitId) -> anyhow::Result<()> {
+pub(super) fn pin_start(start: &Start, id: UnitId) -> anyhow::Result<()> {
     let name = lane::start_ref(id);
     let pinned = std::process::Command::new("git")
         .args(["update-ref", &name, &start.commit])

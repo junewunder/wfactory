@@ -6,6 +6,7 @@ mod list;
 mod needs;
 mod note;
 mod park;
+mod plan;
 mod prioritize;
 mod questions;
 mod recall;
@@ -13,6 +14,7 @@ mod requeue;
 mod show;
 mod units;
 
+use anyhow::Context;
 use tracker::{NewUnit, UnitId};
 
 use super::Call;
@@ -36,6 +38,11 @@ pub use needs::PLAIN_WF_RUNS_NO_PROBES;
 pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyhow::Result<()> {
     match command {
         TrackerCommand::Add {
+            file: Some(file),
+            dry_run,
+            ..
+        } => plan::add_plan(file, *dry_run, call),
+        TrackerCommand::Add {
             title,
             body,
             kind,
@@ -45,7 +52,11 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
             key,
             labels,
             priority,
+            ..
         } => {
+            let title = title
+                .as_deref()
+                .context("give the unit a title, or a plan of units with --file")?;
             let new = NewUnit {
                 title,
                 body,
@@ -60,7 +71,7 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         }
         TrackerCommand::Label { id, changes } => label(UnitId(*id), changes, call),
         TrackerCommand::Prioritize { id, priority, .. } => prioritize(UnitId(*id), *priority, call),
-        TrackerCommand::List { state, labels } => list(*state, labels, call),
+        TrackerCommand::List { state, labels, .. } => list(*state, labels, call),
         TrackerCommand::Show { id } => show(UnitId(*id), call),
         TrackerCommand::Need { id, on } => need(UnitId(*id), on, call),
         TrackerCommand::Unneed { id, on } => unneed(UnitId(*id), on, call),

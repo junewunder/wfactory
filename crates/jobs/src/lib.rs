@@ -125,11 +125,15 @@ impl<'a> Jobs<'a> {
         let began = os::call_began();
         let running = self.os.promised();
         self.room_read.set(Some(began.elapsed()));
+        let running = running.map_err(|unreachable| {
+            format!("the service manager did not answer: {}", unreachable.why)
+        });
         let read = reserved_before_running_is_read
+            .map_err(|unreachable| unreachable.why)
             .and_then(|reserved| running.map(|running| (running, reserved)));
         let ((running, reserved), unseen) = match read {
             Ok(read) => (read, None),
-            Err(unreachable) => (<(Vec<_>, Vec<_>)>::default(), Some(unreachable.why)),
+            Err(why) => (<(Vec<_>, Vec<_>)>::default(), Some(why)),
         };
         let counted = Counted::of(
             running,

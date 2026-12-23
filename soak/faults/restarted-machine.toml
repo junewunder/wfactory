@@ -1,7 +1,7 @@
 fault = "The machine restarts, and the keeper, every lane, the lander and every job end at once"
-promises = ["one-holder-at-a-time", "only-checked-work-lands", "a-check-runs-once", "a-crash-loses-nothing"]
+promises = ["one-holder-at-a-time", "only-checked-work-lands", "a-check-runs-once", "a-check-that-could-not-run-runs-again", "a-crash-loses-nothing"]
 recovers = "alone"
-why = "The lane and the lander resume from the journal and find their job gone, so it ends as lost. When the program hands such an attempt back, a session or gate check in flight costs one attempt, and the next one starts from the commits of the first, with a session and a gate check of its own. A landing check in flight costs its candidate one put-back and no attempt, and only the landing check runs again. Each cost counts: a unit already at its last attempt or put-back goes stuck and waits for a person."
+why = "The lane and the lander resume from the journal and find their job gone, so it ends as lost. When the program hands such an attempt back, a session in flight costs one attempt, and the next one starts from the commits of the first, with a session of its own. That cost counts: a unit already at its last attempt goes stuck and waits for a person. A gate or landing check in flight is run again after a pause and costs neither an attempt nor a put-back, unless the factory sets `Factory::checks_run_again` to 0."
 not_shown = "That the run starts again with the machine. Its keeper is a service of the user, so with lingering off it waits for the next login, which `up` warns of. Nor is a file or store that a power cut left half written."
 
 [[tests]]
@@ -10,8 +10,8 @@ function = "a_restart_while_a_session_runs_costs_an_attempt_and_keeps_the_sessio
 
 [[tests]]
 file = "crates/lane/tests/restart.rs"
-function = "a_restart_while_a_gate_check_runs_costs_an_attempt_and_keeps_the_sessions_work"
+function = "a_restart_while_a_gate_check_runs_costs_only_another_run_of_it"
 
 [[tests]]
 file = "crates/lane/tests/restart.rs"
-function = "a_restart_while_a_landing_check_runs_costs_a_put_back_and_no_attempt"
+function = "a_restart_while_a_landing_check_runs_costs_only_another_run_of_it"

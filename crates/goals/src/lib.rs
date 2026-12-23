@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod digest;
 mod free_text;
 mod gate_passes;
 mod grouped;
@@ -18,6 +19,7 @@ mod tried;
 mod usage;
 mod work;
 
+pub use crate::digest::Digest;
 pub use crate::free_text::{FreeText, Places};
 pub use crate::gate_passes::GatePasses;
 pub use crate::grouped::{Goal, GoalIssue, Goals, goal_in_the_same_repo};

@@ -532,18 +532,6 @@ impl NoRoom {
             .as_ref()
             .filter(|expected| self.lock_busy.is_none() && !self.room.has_memory_for(expected))
     }
-
-    fn only_its_turn(&self) -> bool {
-        self.lock_busy.is_some() && !self.room.disk.refuses()
-    }
-
-    pub fn what_it_waits_for(&self) -> String {
-        if self.only_its_turn() {
-            format!("it waits for its turn, as {self}")
-        } else {
-            format!("it waits for memory, {self}")
-        }
-    }
 }
 
 impl Display for NoRoom {
@@ -552,14 +540,6 @@ impl Display for NoRoom {
         let mut reasons: Vec<String> = Vec::new();
         if room.disk.refuses() {
             reasons.push(room.disk.to_string());
-        }
-        if let Some(unseen) = &room.unseen {
-            reasons.push(format!(
-                "the jobs running on this machine cannot be read: {unseen}"
-            ));
-        }
-        if let Some(busy) = &self.lock_busy {
-            reasons.push(format!("the machine's admission lock was busy: {busy}"));
         }
         if room.unseen.is_none()
             && let Some(expected) = self.lacks_memory()
@@ -603,11 +583,16 @@ impl Display for NoRoom {
                 holders.join(", ")
             ));
         }
-        let reasons = reasons.join("; ");
-        if self.only_its_turn() {
-            write!(f, "{reasons}")
-        } else {
-            write!(f, "no room: {reasons}")
-        }
+        let no_room = (!reasons.is_empty()).then(|| format!("no room: {}", reasons.join("; ")));
+        let busy = self
+            .lock_busy
+            .as_ref()
+            .map(|why| format!("the machine's admission lock was busy: {why}"));
+        let unread = room
+            .unseen
+            .as_ref()
+            .map(|why| format!("the jobs running on this machine cannot be read: {why}"));
+        let said: Vec<String> = no_room.into_iter().chain(busy).chain(unread).collect();
+        f.write_str(&said.join("; "))
     }
 }

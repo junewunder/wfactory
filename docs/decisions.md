@@ -353,6 +353,14 @@ A full disk or a missing file still counts, so a fault that lasts makes the unit
 A unit requeued with its attempts used up has none to spare, so an attempt that is not counted returns it to the queue whatever the earlier count.
 Otherwise a second short outage would undo a requeue made because of the first.
 
+### A check that could not run is run again in its attempt, except where that would mislead
+
+The change is written and committed by then, and a full disk or a service that did not start passes within minutes, while a new attempt pays for a whole session.
+The pause is a step in the journal, so a killed lane waits out only what is left of it and counts the tries it already made.
+A stop is somebody's decision, and running the check again would undo it.
+A measurement gets one run, because a proof exits 75 to say it cannot tell and would say so again.
+So does a comparison at the base, because what reads the journal knows that run by its place right after the step that asked for it.
+
 ### A unit's sessions have a ceiling of their own
 
 An attempt that does not count can repeat forever: a limit misread from a session's output could run the same long session all week.
@@ -701,6 +709,17 @@ So the parts always add up, and unexplained time shows.
 A pause for usage names a lane and no unit, so it counts only where it kept that lane from a session: a lane may finish other steps while it is paused.
 The log names every lander the same, so a landing's comes from its candidate's scope and today's scopes.
 
+### A lane runs while its process does, and silence is a fault only beside work
+
+A lane sleeps outside the span of each poll, so `spent lanes` takes the span around those as the time it ran.
+A killed process closes nothing.
+Counting its open run to now would give a dead lane hours, so only a live lane's newest process counts to now.
+A restarted lane may run overdue functions before it polls, so their spans show it too.
+An idle poll may log no event, so its span can be the last thing logged.
+Reasons such as a full landing queue are the harness at work.
+Silence, a unit that does not fit and other labels are what an owner can mend, but only when work was there.
+Ten minutes is many polls.
+
 ### A job's memory is the sum of its kept minutes, inside the period asked about
 
 Peak times run time would charge a check that links for one minute and then waits on tests as if it linked throughout, and send the owner to the wrong check.
@@ -788,6 +807,14 @@ Chosen by the owner.
 A helper a session starts shares the session's tree and claim, and the harness sees neither it nor what it touched; in wfactory 1 such helpers, each rebuilding the same installed copy of what they were all changing, undid one another's work.
 A child is a unit like any other: its own tree, attempts, gate and landing, shown in the tracker and retried alone.
 A program files one with `cx.add_unit` and waits on it as on anything else.
+
+### A plan file is JSON Lines, and a preview is an add taken back
+
+One entry a line lets a refusal name the line exactly, and a payload is JSON already.
+TOML would need a second reading to find an entry's line.
+`--dry-run` writes the plan in the same transaction as an add and rolls it back, so the two cannot disagree about what is refused.
+An entry whose key is open stands for that unit, as `tracker add --key` has it, and gets no needs from the file: a lane may be working it, so the answer names the needs it lacks instead.
+Ids are checked before the first write, or a mistyped one could mean one of the plan's own units.
 
 ### Nothing cascades from a parent to its children
 
@@ -1142,6 +1169,15 @@ Replayed, this rule leaves at most 8,259 of them, the log halves, and a night's 
 A stalled service manager still shows a read over a second with how long it took, a read with no answer as a warning with why, `job.unknown`, and each followed job's and wait's read count and slowest read.
 Given up: a stall under a second, and the count of a follower that dies, or reads nothing more, before it sees its job end.
 
+### The harness's tests run their jobs from a stand-in for systemd
+
+A full check started about 1,400 real services, and under several checks the user's service manager answered nobody in time, so healthy changes failed.
+The tests of `crates/harness` ask what a program does, so a python program in the test's folder runs their jobs.
+One table of jobs runs on it and on real systemd, or it could drift into what a test hopes to hear.
+A job waits there until its starter has ended, or a lane killed in between never logs its session.
+A memory cap is taken and not enforced, because every stack gate has one.
+A fence or a user service is refused with the way to the real systemd, where one landing still runs.
+
 ### A launch waits out a stall in one long try, and its unit name is what stops a second job
 
 A try killed at 5 seconds may already have been sent, so asking again at once adds work to a stalled manager.
@@ -1159,6 +1195,14 @@ Now each need is a file beside the lock, counted with the running jobs and read 
 The launcher keeps its file locked, so a file nobody holds was left by a dead one, and counts until a launch that old is called lost.
 After a stall a job can be loaded and still queued: its file is gone by then, so its unit counts as a running one.
 Given up: a killed launcher's memory stays held for up to 30 seconds, and an older wf counts no reservation.
+
+### A read of the service manager is asked twice, the second time for longer
+
+A read changes nothing, so asking again is safe, and a short first try finds a call that was lost.
+The second try waits longer instead of being followed by a third, which would only add work to a stalled manager.
+Both together outlast the stall a launch does, and stay short enough that the next launch, waiting behind this one's admission, does not give up.
+The look inside a launch is asked once, as the launch has already waited out the stall.
+Given up: a gone manager is reported after 16 seconds for each read.
 
 ### A followed job keeps the most memory it used each minute
 
@@ -1659,6 +1703,14 @@ On a broken branch it waits for the next round, since one that mends the branch 
 A failure of the branch by itself holds for one round only: kept longer, one flake would stop a running lander.
 While the branch is really broken and finished work waits, that costs one gate a round.
 
+### A stack without a verdict is split only once the branch gets one
+
+A check that could not run says nothing about any change, so its halves would find out nothing and load a machine already in trouble.
+Most such trouble passes, so the stack is tried once more before the branch is asked.
+Only a run of the branch made now tells a sick machine from a change too heavy for it.
+Any such run in the round counts, even one made because another change failed: a broken branch has one every round, and a stack that holds its mend would else stay whole for ever.
+Once the machine is the cause, each try asks the branch alone, since one check then says as much as two.
+
 ### A stack lander ends itself, and nothing locks out a second machine
 
 A keeper that stopped the stack lander for a new build could not see whether a gate had just passed and its push was still to come, and would throw that gate away.
@@ -1875,6 +1927,12 @@ Passing the time into each query instead would give two sets of conditions to ke
 A need and a draft pull request that failed to close keep no time, and a probe keeps only its latest check.
 The first two are read as they are now, less what cannot have been there yet, and an earlier check is lost, so the reading names what may be wrong.
 
+### A wrong word is answered after the parse, and only if someone was seen to try it
+
+The table of guesses is read once no command has answered to the word, so a factory's own `show` or `queue` runs as if the table were not there.
+Hidden subcommands would have taken those names from every factory.
+Each second name is one more thing to keep true, so a spelling gets in when session transcripts show it was tried, not because it might be.
+
 ### Attention is counted over accepted issues, those corrected first among them
 
 Most corrections come after an issue lands.
@@ -1951,6 +2009,14 @@ A question without options has nothing to choose, so its command leaves the note
 A question shown under the goal of the unit's own issue and under the goal of the unit that filed it helps whoever reads either.
 Tokens counted under both would make the goals add up to more than was spent.
 So a filed unit's sessions go to the goal of its own issue, and to its filer's only when it has none.
+
+### The digest prints one command for a question, and passes its bound before it drops one
+
+A command for each option would fill the digest with commands.
+One command has to leave the choice open, so it says OPTION, which `tracker answer` refuses because an option's key is lowercase.
+A question left out of the digest might wait for days unseen, while a digest that is too long is only slower to read, so the bound gives way.
+A goal's own tracking issue is open until all of the goal is done.
+As the first uncertain point it would say nothing about most goals, so the digest names it only when the report has no other.
 
 ### A run's summary is written before it closes, and one that is missing is never replaced by an older one
 

@@ -16,12 +16,14 @@ mod friction;
 mod given;
 mod jobs_directory;
 mod judged;
+mod lanes_spent;
 mod looks;
 mod measured;
 mod offered;
 mod offered_commands;
 mod offers;
 mod owners;
+mod queued;
 mod review_findings;
 mod sample;
 mod sent_back;
@@ -31,6 +33,7 @@ mod sleep_poll;
 mod spent;
 mod spent_command;
 mod spent_jobs;
+mod subcommands;
 mod telling;
 mod unit_work;
 
@@ -55,6 +58,9 @@ pub use crate::friction::{
 };
 pub use crate::given::{ArmsGiven, SessionsGiven};
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};
+pub use crate::lanes_spent::{
+    IDLE_FLOOR_MS, Idle, IdleBesideWork, LaneParts, LaneSpent, LanesSpent, QueuedUnit, lanes_spent,
+};
 pub use crate::looks::{LookedInOn, LookedWith};
 pub use crate::measured::Measured;
 pub use crate::offered::{OfferKind, OfferUse, OfferedReport};

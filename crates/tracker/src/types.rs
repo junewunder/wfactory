@@ -673,6 +673,16 @@ impl Needed {
             Needed::Time { at, .. } => On::Time(*at),
         }
     }
+
+    pub fn is_on(&self, on: &On) -> bool {
+        match (self, on) {
+            (Needed::Question { id, .. }, On::Question(QuestionRef::Id(asked))) => id == asked,
+            (Needed::Time { at, .. }, On::Time(asked)) => {
+                at.as_millisecond() == asked.as_millisecond()
+            }
+            _ => self.on() == *on,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

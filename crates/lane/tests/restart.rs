@@ -96,13 +96,16 @@ fn world(in_flight: &'static str) -> Harness {
 
 fn lane_then_lander(harness: &Harness, clock: &dyn Clock) {
     let mut store = harness.store();
+    let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
+    setup.settings.checks_run_again = lane::DEFAULT_CHECKS_RUN_AGAIN;
     lane::work(
-        &mut harness.setup_on(&mut store, &harness.worker, clock),
+        &mut setup,
         &Programs::new().with("unit", fix_and_hand_off),
         Mode::UntilEmpty,
     )
     .unwrap();
     let mut setup = harness.setup_on(&mut store, &harness.worker, clock);
+    setup.settings.checks_run_again = lane::DEFAULT_CHECKS_RUN_AGAIN;
     setup.settings.holder = String::from(lane::LANDER_HOLDER);
     lane::land_queue(
         &mut setup,
@@ -245,15 +248,15 @@ fn a_restart_while_a_session_runs_costs_an_attempt_and_keeps_the_sessions_work()
 }
 
 #[test]
-fn a_restart_while_a_gate_check_runs_costs_an_attempt_and_keeps_the_sessions_work() {
+fn a_restart_while_a_gate_check_runs_costs_only_another_run_of_it() {
     let harness = restarted_while_running(GATE_CHECK);
     assert_landed_once_with_the_first_sessions_work(&harness);
     assert_eq!(
         cost(&harness),
         Cost {
-            attempt: 2,
+            attempt: 1,
             put_backs: 0,
-            sessions: 2,
+            sessions: 1,
             gate_checks: 2,
             landing_checks: 1,
         }
@@ -261,14 +264,14 @@ fn a_restart_while_a_gate_check_runs_costs_an_attempt_and_keeps_the_sessions_wor
 }
 
 #[test]
-fn a_restart_while_a_landing_check_runs_costs_a_put_back_and_no_attempt() {
+fn a_restart_while_a_landing_check_runs_costs_only_another_run_of_it() {
     let harness = restarted_while_running(LANDING_CHECK);
     assert_landed_once_with_the_first_sessions_work(&harness);
     assert_eq!(
         cost(&harness),
         Cost {
             attempt: 1,
-            put_backs: 1,
+            put_backs: 0,
             sessions: 1,
             gate_checks: 1,
             landing_checks: 2,

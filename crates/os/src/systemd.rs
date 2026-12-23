@@ -11,6 +11,7 @@ use crate::promised::{
     ADMISSION_LOCK, ADMISSION_WAIT, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
     runtime_dir,
 };
+use crate::read::{READ_LIMITS, ReadLimits, read};
 use crate::reservation::{read_reservations, reservations_beside};
 use crate::run::{Ran, RunError, run};
 use crate::show::{
@@ -24,6 +25,8 @@ use crate::{
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
+
+const OBSERVE: [&str; 4] = ["show", "--timestamp=us+utc", "-p", SHOWN_PROPERTIES];
 
 const NOT_LOADED: &str = "not loaded";
 
@@ -52,6 +55,7 @@ pub struct Systemd {
     admission_lock: PathBuf,
     promised_prefix: String,
     limit: Duration,
+    read_limits: ReadLimits,
     pub(crate) launch_limits: LaunchLimits,
     unit_dir: Option<PathBuf>,
     linger_dir: PathBuf,
@@ -74,6 +78,7 @@ impl Default for Systemd {
             admission_lock: runtime_dir().join(ADMISSION_LOCK),
             promised_prefix: JOB_PREFIX.to_owned(),
             limit: DEFAULT_LIMIT,
+            read_limits: READ_LIMITS,
             launch_limits: LAUNCH_LIMITS,
             unit_dir: None,
             linger_dir: PathBuf::from(LINGER_DIR),
@@ -158,7 +163,13 @@ impl Systemd {
 
     pub fn with_limit(mut self, limit: Duration) -> Systemd {
         self.limit = limit;
-        self.with_launch_limits(LaunchLimits::each(limit))
+        self.with_read_limits(ReadLimits::each(limit))
+            .with_launch_limits(LaunchLimits::each(limit))
+    }
+
+    pub fn with_read_limits(mut self, limits: ReadLimits) -> Systemd {
+        self.read_limits = limits;
+        self
     }
 
     pub fn with_launch_limits(mut self, limits: LaunchLimits) -> Systemd {
@@ -166,21 +177,13 @@ impl Systemd {
         self
     }
 
-    pub(crate) fn observe_within(&self, name: &JobName, limit: Duration) -> Observed {
+    pub(crate) fn observe_in_one_try(&self, name: &JobName, limit: Duration) -> Observed {
         let unit = name.systemd_unit();
-        let args = ["show", "--timestamp=us+utc", "-p", SHOWN_PROPERTIES];
-        match self.systemctl_within(&args, &unit, limit) {
-            Err(error) => Observed::Unknown { why: error.why() },
-            Ok(ran) if !ran.succeeded() => Observed::Unknown {
-                why: refusal(&format!("systemctl show {unit}"), &ran),
-            },
-            Ok(ran) => parse_show(&ran.stdout),
-        }
+        observed(&unit, self.systemctl_within(&OBSERVE, &unit, limit))
     }
 
     fn systemctl(&self, args: &[&str], unit: &str) -> Result<Ran, Unreachable> {
-        self.systemctl_within(args, unit, self.limit)
-            .map_err(|error| Unreachable { why: error.why() })
+        Ok(self.systemctl_within(args, unit, self.limit)?)
     }
 
     fn systemctl_within(
@@ -189,10 +192,11 @@ impl Systemd {
         unit: &str,
         limit: Duration,
     ) -> Result<Ran, RunError> {
-        let mut all: Vec<OsString> = vec![OsString::from("--user")];
-        all.extend(args.iter().map(OsString::from));
-        all.push(OsString::from(unit));
-        run(&self.systemctl, &all, limit)
+        run(&self.systemctl, &user_args(args, unit), limit)
+    }
+
+    fn systemctl_reads(&self, args: &[&str], unit: &str) -> Result<Ran, RunError> {
+        read(&self.systemctl, &user_args(args, unit), self.read_limits)
     }
 
     fn forget_call(
@@ -214,8 +218,7 @@ impl Systemd {
 
     fn stop_timeout_of(&self, name: &JobName) -> Result<Duration, ForgetError> {
         let unit = name.systemd_unit();
-        let ran =
-            self.systemctl_within(&["show", "-p", STOP_TIMEOUT_PROPERTY], &unit, self.limit)?;
+        let ran = self.systemctl_reads(&["show", "-p", STOP_TIMEOUT_PROPERTY], &unit)?;
         if !ran.succeeded() {
             return Err(ForgetError::Failed {
                 why: refusal(&format!("systemctl show {unit}"), &ran),
@@ -240,7 +243,7 @@ impl Systemd {
         let unit = name.systemd_unit();
         let mut looks_left = UNLOAD_LOOKS;
         loop {
-            let ran = self.systemctl_within(&["show", "-p", "LoadState"], &unit, self.limit)?;
+            let ran = self.systemctl_reads(&["show", "-p", "LoadState"], &unit)?;
             if !ran.succeeded() {
                 return Err(ForgetError::Failed {
                     why: refusal(&format!("systemctl show {unit}"), &ran),
@@ -260,6 +263,25 @@ impl Systemd {
             looks_left -= 1;
             std::thread::sleep(UNLOAD_POLL);
         }
+    }
+}
+
+fn user_args(args: &[&str], unit: &str) -> Vec<OsString> {
+    ["--user"]
+        .iter()
+        .chain(args)
+        .chain([&unit])
+        .map(OsString::from)
+        .collect()
+}
+
+fn observed(unit: &str, ran: Result<Ran, RunError>) -> Observed {
+    match ran {
+        Err(error) => Observed::Unknown { why: error.why() },
+        Ok(ran) if !ran.succeeded() => Observed::Unknown {
+            why: refusal(&format!("systemctl show {unit}"), &ran),
+        },
+        Ok(ran) => parse_show(&ran.stdout),
     }
 }
 
@@ -384,7 +406,8 @@ impl Os for Systemd {
     }
 
     fn observe(&self, name: &JobName) -> Observed {
-        self.observe_within(name, self.limit)
+        let unit = name.systemd_unit();
+        observed(&unit, self.systemctl_reads(&OBSERVE, &unit))
     }
 
     fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
@@ -403,7 +426,8 @@ impl Os for Systemd {
 
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
         let pattern = format!("{prefix}*.service");
-        let ran = self.systemctl(&["list-units", "--all", "--plain", "--no-legend"], &pattern)?;
+        let ran =
+            self.systemctl_reads(&["list-units", "--all", "--plain", "--no-legend"], &pattern)?;
         if !ran.succeeded() {
             return Err(Unreachable {
                 why: refusal(&format!("systemctl list-units {pattern}"), &ran),
@@ -432,8 +456,8 @@ impl Os for Systemd {
 
     fn memory_held(&self, name: &JobName) -> Memory {
         let unit = name.systemd_unit();
-        match self.systemctl(&["show", "-p", HELD_PROPERTY], &unit) {
-            Err(Unreachable { why }) => Memory::Unknown { why },
+        match self.systemctl_reads(&["show", "-p", HELD_PROPERTY], &unit) {
+            Err(error) => Memory::Unknown { why: error.why() },
             Ok(ran) if !ran.succeeded() => Memory::Unknown {
                 why: refusal(&format!("systemctl show {unit}"), &ran),
             },
@@ -443,7 +467,7 @@ impl Os for Systemd {
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
         let pattern = format!("{}*.service", self.promised_prefix);
-        let ran = self.systemctl(&["show", "-p", PROMISED_PROPERTIES], &pattern)?;
+        let ran = self.systemctl_reads(&["show", "-p", PROMISED_PROPERTIES], &pattern)?;
         if !ran.succeeded() {
             return Err(Unreachable {
                 why: refusal(&format!("systemctl show {pattern}"), &ran),
@@ -542,7 +566,7 @@ impl Os for Systemd {
     }
 
     fn manager_answers(&self) -> Result<(), Unreachable> {
-        let ran = self.systemctl(&["show", "--property"], MANAGER_VERSION)?;
+        let ran = self.systemctl_reads(&["show", "--property"], MANAGER_VERSION)?;
         if !ran.succeeded() {
             return Err(Unreachable {
                 why: refusal("systemctl --user show", &ran),
@@ -562,9 +586,7 @@ impl Os for Systemd {
     }
 
     fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
-        let args = ["--user", "show-environment"].map(OsString::from);
-        let ran = run(&self.systemctl, &args, self.limit)
-            .map_err(|error| Unreachable { why: error.why() })?;
+        let ran = self.systemctl_reads(&[], "show-environment")?;
         if !ran.succeeded() {
             return Err(Unreachable {
                 why: refusal("systemctl show-environment", &ran),

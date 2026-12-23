@@ -27,6 +27,7 @@ mod left_running;
 mod needs;
 mod news;
 mod outside;
+mod plan;
 mod probes;
 mod questions;
 mod requeues;
@@ -85,7 +86,7 @@ pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};
 pub use crate::lane_waits::{
     BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, WaitsOn,
-    lane_waits_during, open_lane_waits, pauses_started,
+    lane_waits_during, open_lane_waits, pauses_started, waits_of_every_lane_during,
 };
 pub use crate::left_running::LeftRunning;
 pub use crate::news::{
@@ -94,6 +95,9 @@ pub use crate::news::{
     last_run_start, news, news_up_to, run_start_as_of,
 };
 pub use crate::outside::{Outside, UnderKey, under_key};
+pub use crate::plan::{
+    DEFAULT_KIND, PLAN_NAME_RULE, PlanEntry, PlanFault, PlanNeed, PlannedNeed, PlannedUnit,
+};
 pub use crate::probes::{
     OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, Probing, STILL_BEING_ASKED,
     refuse_unregistered, waits_on_the_owner,

@@ -71,7 +71,7 @@ const LIST: &[Rule] = &[
         sentence: "Let wf wait for room.",
         held_by: HeldBy::WfWords {
             file: "crates/lane/src/session_jobs.rs",
-            phrase: "{}. Make the same start_job call to try again.",
+            phrase: "has not started: {no_room}. Make the same start_job call to try again.",
         },
     },
     Rule {
