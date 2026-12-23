@@ -24,7 +24,7 @@ pub use crate::comparison::{
     Answer, CompareError, ComparedCase, ComparedFriction, Comparison, FEWEST_CLEAN_CASES, Reading,
     Summary,
 };
-pub use crate::counts::{SessionCount, TrialCounts, count_trials};
+pub use crate::counts::{SessionCount, TrialCounts, UsageCount, count_trials};
 pub use crate::design::{Design, Lack};
 pub use crate::find::{Found, Matched};
 pub use crate::finding::{Finding, Recommendation};

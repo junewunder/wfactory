@@ -160,6 +160,10 @@ A trial points at sessions and evidence that exist only on the machine that ran 
 
 An arm edited after its held-out results and run again under its old name was designed on the cases that judge it. So the first record holds, not the latest, which would let the second edit in once one had slipped through. The record is checked again when a trial is written, since two runners can start before either has one. Development trials in the experiment fix the arm too: which case came first should not decide whether an edit is seen. A candidate branch opens a held-out case only when the record names its arm with the commit. Matching the bare name would let every new commit try it again.
 
+### A session budget stops the next trial, never the one that runs
+
+A budget checked by the program that loops over trials would not hold for a trial run by hand, so `trial run` checks it. How many sessions a trial takes is not known until it ends, and one cut short would have spent its sessions for no verdict. So the last trial may pass the budget. One whose runner died goes on for the same reason. The cost: trials that run at the same time do not see each other's sessions, so each of them can pass it.
+
 ### A trial is one attempt, and only the work can fail it
 
 A second attempt starts from what the first left and what ended it, so it is no longer the arm on the case. So a unit handed back ends its trial, and a usage limit is not waited out. A session that was lost, silent or stopped by a limit says nothing about the arm, and counting it as a fail would charge the arm for the machine's bad day; giving up, by the worker or by running out of rounds, is the arm's own doing. What an experiment would refuse at the end is refused before the first session, because by then the sessions are spent.

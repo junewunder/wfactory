@@ -1,4 +1,4 @@
-use experiments::{Id, Lineage, Record, Trials};
+use experiments::{Id, Lineage, Record, Trials, UsageCount};
 use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value, json};
@@ -18,7 +18,7 @@ const SHOWN_OTHERWISE: [&str; 9] = [
 #[derive(Args)]
 #[command(
     about = "Show everything the record of one experiment holds, the chain it follows from and what follows from it",
-    long_about = "Show everything the record of one experiment holds, then the chain it follows from, first ancestor first, then the experiments that follow directly from it. One that another replaces says so in its first line. Each distinct session id across its trials in this state directory counts once toward its session budget."
+    long_about = "Show everything the record of one experiment holds, then the chain it follows from, first ancestor first, then the experiments that follow directly from it. One that another replaces says so in its first line. Each distinct session id across its trials in this state directory counts once toward its session budget. The tokens are the sums its trials reported, with how many trials reported none."
 )]
 pub struct Show {
     #[arg(help = "The experiment's id, such as E-001")]
@@ -28,7 +28,9 @@ pub struct Show {
 impl Show {
     pub fn run(&self, hand: &Hand<'_>) -> Result<()> {
         let lineage = super::records(hand)?.lineage(self.id)?;
-        let sessions = Trials::of_state_dir(hand.state_dir()).session_count(&lineage.record)?;
+        let trials = Trials::of_state_dir(hand.state_dir());
+        let sessions = trials.session_count(&lineage.record)?;
+        let usage = UsageCount::of(&trials.of_experiment(self.id)?);
         let json = as_json(&lineage)?;
         let mut lines = vec![super::line_with(&lineage.record, lineage.replacement())];
         for (key, value) in json.as_object().into_iter().flatten() {
@@ -38,10 +40,32 @@ impl Show {
                 lines.extend(described(&key.replace('_', " "), value));
             }
         }
+        let mut json = super::with_sessions(json, sessions);
+        if usage.trials > 0 {
+            lines.extend(used(&usage));
+            json["usage"] = json!(usage);
+        }
         lines.extend(chain(&lineage));
         lines.extend(children(&lineage));
-        hand.show(&lines.join("\n"), &super::with_sessions(json, sessions))
+        hand.show(&lines.join("\n"), &json)
     }
+}
+
+fn used(usage: &UsageCount) -> [String; 2] {
+    let known =
+        |tokens: Option<u64>| tokens.map_or_else(|| "unknown".to_owned(), |sum| sum.to_string());
+    [
+        format!(
+            "tokens reported: {} in, {} cached, {} out",
+            known(usage.reported.input_tokens),
+            known(usage.reported.cached_input_tokens),
+            known(usage.reported.output_tokens)
+        ),
+        format!(
+            "{} of {} trials reported no usage",
+            usage.trials_without_usage, usage.trials
+        ),
+    ]
 }
 
 pub fn chain(lineage: &Lineage) -> Vec<String> {
