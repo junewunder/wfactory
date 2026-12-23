@@ -11,7 +11,6 @@ use super::{NeedsTheOwner, RoomLine, Status};
 
 const IDLE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const ROOM_LIMIT: SignedDuration = SignedDuration::from_mins(10);
-const LANDING_LIMIT: SignedDuration = SignedDuration::from_mins(45);
 const SHORT_QUEUE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const GITHUB_LIMIT: SignedDuration = SignedDuration::from_hours(1);
 const RUNS_THAT_SHOW_A_LENGTH: usize = 3;
@@ -288,7 +287,7 @@ fn finished_not_landing(status: &Status) -> Option<Fault> {
         .evidence
         .unlanded
         .iter()
-        .filter(|unit| unit.seen_unlanded_at.duration_since(unit.passed_at) >= LANDING_LIMIT)
+        .filter(|unit| unit.seen_unlanded_at.duration_since(unit.passed_at) >= lane::LANDING_LIMIT)
         .collect();
     let oldest = late.first()?;
     let how_many = match late.len() {
@@ -307,7 +306,7 @@ fn finished_not_landing(status: &Status) -> Option<Fault> {
         since: oldest.passed_at,
         reason: format!(
             "{how_many} not landed {} minutes after first passing the gate; the oldest is #{} {:?} (unit {}). {lands}",
-            LANDING_LIMIT.as_mins(),
+            lane::LANDING_LIMIT.as_mins(),
             oldest.pull_request,
             oldest.title,
             oldest.unit

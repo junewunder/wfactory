@@ -12,6 +12,7 @@ mod progress;
 mod records;
 mod report;
 mod run_summary;
+mod since;
 mod told;
 mod tried;
 mod work;
@@ -38,6 +39,7 @@ pub use crate::run_summary::{
     LandedForGoal, LandedInRun, RUN_SUMMARIES_DIR, RunSummary, StillOpen, last_run_summary,
     run_summary, summarize_run,
 };
+pub use crate::since::Unchanged;
 pub use crate::told::{Scope, TOLD_OWNER, Told};
-pub use crate::tried::{Experiments, StillAsked, Tried};
+pub use crate::tried::{Experiments, OnRecord, StillAsked, Tried};
 pub use crate::work::{PullRequest, UnitWork, Work};

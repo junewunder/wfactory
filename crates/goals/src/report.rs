@@ -4,7 +4,7 @@ use std::path::Path;
 use experiments::Record;
 use rusqlite::Connection;
 use serde::{Serialize, Serializer};
-use tracker::Question;
+use tracker::{Cursor, Question};
 use wf::{Timestamp, UnitId, anyhow};
 
 use crate::free_text::{FreeText, Places};
@@ -14,8 +14,10 @@ use crate::names::{Name, Names, issue_id};
 use crate::owner_needs::{Asking, NeedsTheOwner, with_those_that_filed_it};
 use crate::progress::{Fact, Furthest, InTheRun, Landed, Progress, Sources, last_landed};
 use crate::records::Records;
+use crate::since::{Moved, Unchanged};
 use crate::told::{Scope, Told, told_in};
-use crate::tried::{Experiments, StillAsked, Tried};
+use crate::tried::{Experiments, OnRecord, StillAsked, Tried};
+use crate::work::opened;
 
 const ASKED: &str = "What you asked for";
 const CAN_DO: &str = "What you can do now";
@@ -35,6 +37,8 @@ pub struct Report {
     pub read_at: Timestamp,
     pub goals: Vec<GoalReport>,
     pub experiments_without_a_goal: Experiments,
+    pub unchanged: Option<Unchanged>,
+    pub cursor: Cursor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -345,12 +349,7 @@ impl Reading<'_> {
         let names = &self.names;
         let experiments = self.experiments_where(|record| self.is_about(record, goal));
         let name = names.name(goal.title.as_ref().map(FreeText::as_str), goal.reference());
-        let units: BTreeSet<UnitId> = goal
-            .issues
-            .iter()
-            .flat_map(|issue| &issue.units)
-            .map(|work| work.unit)
-            .collect();
+        let units = goal.units();
         let mut report = GoalReport {
             what_you_can_do_now: Vec::new(),
             how_we_know: Known {
@@ -441,15 +440,23 @@ pub fn report(
     places: &Places,
     listing: &Listing,
     sources: &Sources<'_>,
-    experiments: Result<&[Record], &str>,
+    experiments: Result<&OnRecord, &str>,
+    since: Option<Cursor>,
 ) -> anyhow::Result<Report> {
+    let on_record = experiments.map_or(&[][..], |experiments| &experiments.records);
+    let store = opened(state_dir)?;
+    let cursor = Cursor::now(
+        store.sql()?,
+        since.unwrap_or(Cursor::START),
+        listing.read_at,
+    )?;
     let Records {
         store,
         questions,
         names,
         goals,
         ..
-    } = Records::read(state_dir, listing, experiments.unwrap_or_default(), places)?;
+    } = Records::read(store, listing, on_record, places)?;
     let conn = store.sql()?;
     let waiting = Waiting::read(conn, &questions, &names)?;
     let needs_the_owner = Asking {
@@ -467,23 +474,47 @@ pub fn report(
         waiting,
         sources,
         places,
-        experiments,
+        experiments: experiments.map(|_| on_record),
+    };
+    let told_again = |record: &Record| {
+        since.is_none_or(|since| {
+            experiments.is_ok_and(|experiments| experiments.changed_after(record, since))
+        })
+    };
+    let experiments_without_a_goal = reading.experiments_where(|record| {
+        told_again(record)
+            && !goals
+                .goals
+                .iter()
+                .any(|goal| reading.is_about(record, goal))
+    });
+    let (shown, unchanged) = match since {
+        None => (goals.goals, None),
+        Some(since) => {
+            let moved = Moved::after(since, conn, listing, &questions)?;
+            let (shown, still): (Vec<Goal>, Vec<Goal>) =
+                goals.goals.into_iter().partition(|goal| {
+                    moved.touched(goal)
+                        || experiments.is_err()
+                        || on_record
+                            .iter()
+                            .any(|record| reading.is_about(record, goal) && told_again(record))
+                });
+            let goals = still.len();
+            (shown, Some(Unchanged { since, goals }))
+        }
     };
     Ok(Report {
         needs_the_owner,
         repo: listing.repo.clone(),
         read_at: listing.read_at,
-        goals: goals
-            .goals
+        goals: shown
             .iter()
             .map(|goal| reading.report(goal))
             .collect::<Result<_, _>>()?,
-        experiments_without_a_goal: reading.experiments_where(|record| {
-            !goals
-                .goals
-                .iter()
-                .any(|goal| reading.is_about(record, goal))
-        }),
+        experiments_without_a_goal,
+        unchanged,
+        cursor,
     })
 }
 
@@ -660,6 +691,9 @@ impl Report {
             lines.extend([String::new(), BETWEEN_GOALS.to_owned(), String::new()]);
             lines.extend(without_a_goal);
         }
+        lines.extend([String::new(), BETWEEN_GOALS.to_owned(), String::new()]);
+        lines.extend(self.unchanged.iter().flat_map(Unchanged::lines));
+        lines.push(format!("cursor: {}", self.cursor));
         lines.join("\n")
     }
 }

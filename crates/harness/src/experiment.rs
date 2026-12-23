@@ -10,6 +10,7 @@ mod list;
 mod look_back;
 mod new;
 mod plan;
+mod proposing;
 mod relate;
 mod rename;
 mod reopen;
@@ -70,6 +71,9 @@ pub fn register(factory: Factory) -> Factory {
         .every(admission::FUNCTION, admission::EVERY, admission::admit)
         .every(look_back::FUNCTION, look_back::EVERY, |hand| {
             look_back::record_what_can_be_told(hand).map_err(|error| format!("{error:#}"))
+        })
+        .every(proposing::FUNCTION, proposing::EVERY, |hand| {
+            proposing::propose(hand).map_err(|error| format!("{error:#}"))
         })
 }
 

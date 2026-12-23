@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use experiments::Record;
 use store::Store;
 use tracker::Question;
@@ -9,7 +7,7 @@ use crate::free_text::Places;
 use crate::grouped::Goals;
 use crate::listing::Listing;
 use crate::names::Names;
-use crate::work::{Work, opened};
+use crate::work::Work;
 
 pub(crate) struct Records<'a> {
     pub store: Store,
@@ -21,12 +19,11 @@ pub(crate) struct Records<'a> {
 
 impl<'a> Records<'a> {
     pub(crate) fn read(
-        state_dir: &Path,
+        mut store: Store,
         listing: &Listing,
         experiments: &[Record],
         places: &'a Places,
     ) -> anyhow::Result<Records<'a>> {
-        let mut store = opened(state_dir)?;
         let work = Work::of(&mut store)?;
         let units = Tracker::new(&mut store).list(None)?;
         let questions = Tracker::new(&mut store).questions()?;

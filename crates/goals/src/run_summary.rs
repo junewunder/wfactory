@@ -164,7 +164,7 @@ pub fn summarize_run(
         questions,
         names,
         goals,
-    } = Records::read(state_dir, &listing, experiments, places)?;
+    } = Records::read(opened(state_dir)?, &listing, experiments, places)?;
     let conn = store.sql()?;
     let run = tracker::open_run_in(conn)?.context("no run is open to write a summary of")?;
     let landings = Landings {

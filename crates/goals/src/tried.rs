@@ -1,5 +1,9 @@
-use experiments::{Outcome, Record, State};
+use std::path::Path;
+
+use experiments::{Outcome, Problems, Record, Records, State};
 use serde::Serialize;
+use tracker::Cursor;
+use wf::Timestamp;
 
 use crate::free_text::FreeText;
 use crate::names::{Name, Names};
@@ -24,6 +28,29 @@ pub struct StillAsked {
     pub experiment: Name,
     pub state: String,
     pub question: FreeText,
+}
+
+pub struct OnRecord {
+    pub records: Vec<Record>,
+    files: Records,
+}
+
+impl OnRecord {
+    pub fn in_checkout(root: &Path) -> Result<OnRecord, Problems> {
+        let files = Records::of_checkout(root);
+        Ok(OnRecord {
+            records: files.all()?,
+            files,
+        })
+    }
+
+    pub(crate) fn changed_after(&self, record: &Record, since: Cursor) -> bool {
+        std::fs::metadata(self.files.path(record.id()))
+            .and_then(|file| file.modified())
+            .ok()
+            .and_then(|written| Timestamp::try_from(written).ok())
+            .is_none_or(|written| written.as_millisecond() > since.at)
+    }
 }
 
 impl Experiments {

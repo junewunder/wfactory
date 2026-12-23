@@ -12,7 +12,6 @@ use crate::judged::{Coverage, session_in_words};
 use crate::measured::whole_seconds_around;
 use crate::offered::{OfferKind, counted};
 use crate::offered_commands::offered_and_used;
-use crate::offers::once_each;
 use crate::sample::{public_call, public_tool};
 
 pub const MAX_DRAFTED_EXAMPLES: usize = 3;
@@ -37,14 +36,16 @@ pub struct Draft {
 
 impl StateLog {
     pub fn draft(&self, friction: &FrictionName, min_sessions: usize) -> anyhow::Result<Draft> {
-        let mut calls = self.calls(None, &[])?;
-        calls.sessions = once_each(&calls.sessions).cloned().collect();
-        Draft::of(&calls, friction, min_sessions)
+        Draft::of(&self.each_session_once()?, friction, min_sessions)
     }
 }
 
 impl Draft {
-    fn of(calls: &Calls, friction: &FrictionName, min_sessions: usize) -> anyhow::Result<Draft> {
+    pub fn of(
+        calls: &Calls,
+        friction: &FrictionName,
+        min_sessions: usize,
+    ) -> anyhow::Result<Draft> {
         let name = friction.as_str();
         let found = friction.findings(calls);
         let (_, behind) = friction.shape_in(&found).with_context(|| {
@@ -96,10 +97,15 @@ impl Draft {
     }
 
     pub fn text(&self) -> String {
-        let mut paragraphs = vec![
-            format!("# Sessions {} ({})", self.sessions_do, self.name),
-            self.situation(),
-        ];
+        format!("# {}\n\n{}", self.title(), self.body())
+    }
+
+    pub fn title(&self) -> String {
+        format!("Sessions {} ({})", self.sessions_do, self.name)
+    }
+
+    pub fn body(&self) -> String {
+        let mut paragraphs = vec![self.situation()];
         if !self.units.is_empty() {
             paragraphs.push(String::from("The units:"));
             paragraphs.push(bullets(&self.units));
