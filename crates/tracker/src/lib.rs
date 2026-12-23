@@ -82,7 +82,7 @@ pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
     BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, WaitsOn,
-    open_lane_waits, pauses_started,
+    lane_waits_during, open_lane_waits, pauses_started,
 };
 pub use crate::left_running::LeftRunning;
 pub use crate::news::{
@@ -1067,6 +1067,22 @@ impl<'store> Tracker<'store> {
         let unit = apply(&mut change, id, event, actor, note, now, Keeps::Nothing)?;
         change.commit()?;
         Ok(unit)
+    }
+
+    pub fn unit_named(&self, id_or_key: &str) -> Result<Option<Unit>, Error> {
+        self.store
+            .sql()?
+            .query_row(
+                &format!(
+                    "SELECT {UNIT_COLUMNS} FROM unit WHERE id = ?1 OR key = ?2
+                     ORDER BY (id IS ?1) DESC, state = 'dropped', id DESC LIMIT 1"
+                ),
+                params![id_or_key.parse::<i64>().ok(), id_or_key],
+                UnitRow::read,
+            )
+            .optional()?
+            .map(UnitRow::into_unit)
+            .transpose()
     }
 
     pub fn list(&self, state: Option<State>) -> Result<Vec<Unit>, Error> {

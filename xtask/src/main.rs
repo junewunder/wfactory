@@ -11,6 +11,7 @@ mod machine_diagrams;
 mod machine_first;
 mod machine_list;
 mod migration_lint;
+mod pinned_texts;
 mod program_lint;
 mod state_lint;
 mod test_items;
@@ -42,6 +43,7 @@ const STEPS: &[Step] = &[
     Step::reads("docs lint", check_docs),
     Step::reads("experiment records", check_experiments),
     Step::reads("guidance citations", citation_lint::check),
+    Step::reads("pinned texts", pinned_texts::check),
     Step::reads("fault records", |root| {
         ledger::check(root, ledger::PROMISES)
     }),
@@ -571,6 +573,58 @@ mod tests {
     }
 
     #[test]
+    fn the_experiment_step_names_the_arm_whose_verdicts_do_not_add_up() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(experiments::DIRECTORY);
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("E-001.toml");
+        let closed = r##"id = "E-001"
+name = "Made-up"
+status = "closed"
+goal = "#12"
+question = "Does it help?"
+outcome = "inconclusive"
+learned = ["results varied"]
+uncertain = "why"
+next = "repeat"
+sessions_used = 13
+
+[usage]
+trials = 10
+trials_without_usage = 10
+
+[[trial_counts]]
+arm = "plain"
+trials = 4
+passes = 4
+fails = 0
+no_verdict = 0
+sessions = 5
+
+[[trial_counts]]
+arm = "reminded"
+trials = 6
+passes = 3
+fails = 2
+no_verdict = 1
+sessions = 8
+"##;
+        std::fs::write(&path, closed).unwrap();
+        check_experiments(root.path()).unwrap();
+        std::fs::write(&path, closed.replace("trials = 6", "trials = 5")).unwrap();
+        let refused = check_experiments(root.path()).unwrap_err().to_string();
+        for part in [
+            "E-001.toml",
+            "reminded",
+            "add up",
+            "5 trials",
+            "Correct trials",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    }
+
+    #[test]
     fn the_experiment_step_refuses_a_hand_edit_to_a_running_design() {
         let root = tempfile::tempdir().unwrap();
         let records = experiments::Records::of_checkout(root.path());
@@ -625,7 +679,7 @@ mod tests {
             uncertain: String::from("nothing"),
             next: String::from("nothing"),
         };
-        records.close(id, &closing).unwrap();
+        records.close(id, &closing, &[]).unwrap();
         experiments::Adoptions::of_checkout(root.path())
             .adopt(&experiments::NewAdoption {
                 title: String::from("Made-up reminder"),
@@ -636,6 +690,8 @@ mod tests {
                 replaces: String::from("nothing"),
                 evidence: vec![id],
                 reopen_when: String::from("a made-up model needs no reminder"),
+                issue: None,
+                rewords: Vec::new(),
                 default_arm: None,
             })
             .unwrap();
@@ -669,5 +725,31 @@ mod tests {
         }
         std::fs::remove_file(&tool).unwrap();
         check_experiments(root.path()).unwrap();
+    }
+
+    #[test]
+    fn the_experiment_step_refuses_a_route_moved_without_evidence_and_two_of_one_name() {
+        let root = tempfile::tempdir().unwrap();
+        let migrations = root.path().join(experiments::MIGRATIONS_DIRECTORY);
+        std::fs::create_dir_all(&migrations).unwrap();
+        let writes = |routes: &str| {
+            let text = format!(
+                "title = \"Made-up line counter\"\nold = {{ name = \"count-v1\", path = \"v1\" }}\nnew = {{ name = \"count-v2\", path = \"v2\" }}\n{routes}"
+            );
+            std::fs::write(migrations.join("count.toml"), text).unwrap();
+        };
+        let on_old = "[[route]]\nname = \"ascii\"\nauthoritative = \"old\"\nadvance_when = \"it is counted\"\n";
+        writes(on_old);
+        check_experiments(root.path()).unwrap();
+        writes(&format!(
+            "{on_old}{on_old}[[route]]\nname = \"crlf\"\nauthoritative = \"new\"\n"
+        ));
+        let refused = check_experiments(root.path()).unwrap_err().to_string();
+        for part in [
+            "count.toml lists the route ascii twice",
+            "the route crlf on the new side without evidence",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
     }
 }

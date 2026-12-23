@@ -227,8 +227,8 @@ fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
             &["job build"],
         ),
         (
-            |arm| arm.jobs.truncate(4),
-            &["job land_ten", "job land_thirty"],
+            |arm| arm.jobs.truncate(5),
+            &["job land_thirty", "job rehearse_discard"],
         ),
         (
             |arm| arm.checks[0].command.push("--fast".into()),
@@ -329,7 +329,7 @@ fn each_ask_logs_what_the_arm_gave() {
             "fingerprint": fingerprint,
             "worker": worker,
             "checks": "xtask_check",
-            "jobs": "test,build,clippy,land_fifty,land_ten,land_thirty",
+            "jobs": "test,build,clippy,land_fifty,land_ten,land_thirty,rehearse_discard",
             "first_inputs": inputs,
             "first_inputs_bytes": bytes,
             "guides": "",

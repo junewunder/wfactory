@@ -24,6 +24,7 @@ const OFFERED_SO_FAR: &[(Kind, &[&str])] = &[
             "land_fifty",
             "land_ten",
             "land_thirty",
+            "rehearse_discard",
             "test",
         ],
     ),
@@ -238,6 +239,7 @@ fn checkout_with_one_retirement() -> tempfile::TempDir {
             evidence: Vec::new(),
             observed: Some("Nobody used them.".into()),
             return_when: "They are missed.".into(),
+            rewords: Vec::new(),
         })
         .unwrap();
     assert_eq!(retired.retirement.id().to_string(), "R-001");

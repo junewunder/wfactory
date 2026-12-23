@@ -1,4 +1,4 @@
-use experiments::{AdoptionId, Id, NewRetirement, Retirements, Retires, Scope};
+use experiments::{AdoptionId, Id, NewRetirement, Retirements, Retires, Rewording, Scope};
 use wf::Hand;
 use wf::anyhow::Result;
 use wf::clap::{self, ArgGroup, Args};
@@ -46,6 +46,12 @@ pub struct Retire {
     observed: Option<String>,
     #[arg(long, value_name = "TEXT", help = "What would bring it back")]
     return_when: String,
+    #[arg(
+        long,
+        value_name = "TEXT=BEFORE..AFTER",
+        help = "If it changes the wording of the ground rules or AGENTS.md: ground-rules or agents-md with that text's fingerprints, as the gate prints them; repeat for each"
+    )]
+    rewords: Vec<Rewording>,
 }
 
 impl Retire {
@@ -64,6 +70,7 @@ impl Retire {
             evidence: self.evidence,
             observed: self.observed,
             return_when: self.return_when,
+            rewords: self.rewords,
         })?;
         hand.show(
             &format!(

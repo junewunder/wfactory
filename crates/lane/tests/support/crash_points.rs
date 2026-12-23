@@ -1,6 +1,9 @@
+use std::collections::BTreeSet;
 use std::num::NonZero;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex};
+
+use super::{Harness, PanicAt};
 
 static THREADS: LazyLock<usize> = LazyLock::new(|| {
     std::env::var("RUST_TEST_THREADS")
@@ -81,4 +84,69 @@ pub fn at_no_point_and_then_every_point<T: Send>(
         assert!(swept.crashed, "clock read {at} of {points} did not crash");
         swept.found
     })
+}
+
+pub fn panic_at(harness: &Harness, at: Option<u32>) -> PanicAt {
+    PanicAt {
+        inner: harness.clock.clone(),
+        calls: AtomicU32::new(0),
+        at,
+    }
+}
+
+pub fn interrupted(harness: &Harness) -> String {
+    let rows: Vec<(String, bool)> = harness
+        .sql()
+        .prepare("SELECT kind, result IS NOT NULL FROM effect ORDER BY seq")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    match rows.iter().find(|(_, finished)| !finished) {
+        Some((kind, _)) => kind.clone(),
+        None => match rows.last() {
+            Some((kind, _)) => format!("after {kind}"),
+            None => String::from("before any step"),
+        },
+    }
+}
+
+pub fn every_one_resumed<At: Ord + std::fmt::Debug + std::borrow::Borrow<str>>(
+    swept: &str,
+    points: &[(At, Result<(), String>)],
+    inside: &[&str],
+) {
+    let n = points.len();
+    let crashed_in: BTreeSet<&At> = points.iter().map(|(at, _)| at).collect();
+    let failures: Vec<String> = points
+        .iter()
+        .enumerate()
+        .filter_map(|(k, (at, checked))| {
+            let why = checked.as_ref().err()?;
+            Some(format!(
+                "crash at clock read {k} of {n}, {}: {why}",
+                at.borrow()
+            ))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    for at in inside {
+        assert!(
+            crashed_in.iter().any(|crashed| (*crashed).borrow() == *at),
+            "no crash {at}: {crashed_in:?}"
+        );
+    }
+    println!("{swept}: {n} clock reads, every one crashed: {crashed_in:?}");
+}
+
+pub fn unit_events(harness: &Harness) -> Vec<(i64, String)> {
+    harness
+        .sql()
+        .prepare("SELECT subject, event FROM transition WHERE machine = 'unit' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
