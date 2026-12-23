@@ -12,9 +12,22 @@ pub(crate) enum Begins {
     OnceAny { done: Vec<usize>, at: Option<i64> },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Lane {
+    pub(crate) free_at: i64,
+    pub(crate) paused_until: Option<i64>,
+}
+
+impl Lane {
+    fn claims_new_work(&self, at: i64) -> bool {
+        self.paused_until.is_none_or(|until| at >= until)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Work {
     pub(crate) seed: u64,
+    pub(crate) is_new: bool,
     pub(crate) begins: Begins,
     pub(crate) lanes: Vec<usize>,
     pub(crate) last_claim: Option<i64>,
@@ -33,8 +46,9 @@ impl Work {
         }
     }
 
-    fn is_claimed_by(&self, lane: usize, ends: &[Option<i64>], at: i64) -> bool {
-        self.lanes.contains(&lane)
+    fn is_claimed_by(&self, place: usize, lane: &Lane, ends: &[Option<i64>], at: i64) -> bool {
+        self.lanes.contains(&place)
+            && (!self.is_new || lane.claims_new_work(at))
             && self.last_claim.is_none_or(|last| at <= last)
             && self.is_ready(ends, at)
     }
@@ -68,28 +82,20 @@ impl SplitMix64 {
     }
 }
 
-pub(crate) fn play(works: &[Work], lanes_free_at: &[i64], now: i64) -> Vec<Vec<Option<i64>>> {
+pub(crate) fn play(works: &[Work], lanes: &[Lane], now: i64) -> Vec<Vec<Option<i64>>> {
     let drawn: Vec<Vec<Length>> = works.iter().map(Work::drawn).collect();
     let mut ends = vec![Vec::with_capacity(ROUNDS); works.len()];
     for round in 0..ROUNDS {
         let lengths: Vec<Length> = drawn.iter().map(|drawn| drawn[round]).collect();
-        for (ends, end) in ends
-            .iter_mut()
-            .zip(play_once(works, &lengths, lanes_free_at, now))
-        {
+        for (ends, end) in ends.iter_mut().zip(play_once(works, &lengths, lanes, now)) {
             ends.push(end);
         }
     }
     ends
 }
 
-fn play_once(
-    works: &[Work],
-    lengths: &[Length],
-    lanes_free_at: &[i64],
-    now: i64,
-) -> Vec<Option<i64>> {
-    let mut free_at: Vec<i64> = lanes_free_at.to_vec();
+fn play_once(works: &[Work], lengths: &[Length], lanes: &[Lane], now: i64) -> Vec<Option<i64>> {
+    let mut lanes = lanes.to_vec();
     let mut ends = vec![None; works.len()];
     let mut unclaimed = Vec::new();
     let mut looks = BinaryHeap::from([Reverse(now)]);
@@ -100,8 +106,8 @@ fn play_once(
                 ends[index] = Some(end);
                 looks.push(Reverse(end));
                 if let Some(lane) = lane {
-                    free_at[*lane] =
-                        free_at[*lane].max(now.saturating_add(lengths[index].on_a_lane));
+                    let free_at = &mut lanes[*lane].free_at;
+                    *free_at = (*free_at).max(now.saturating_add(lengths[index].on_a_lane));
                 }
             }
             Begins::OnceAll { at, .. } => {
@@ -114,7 +120,10 @@ fn play_once(
             }
         }
     }
-    looks.extend(free_at.iter().copied().map(Reverse));
+    for lane in &lanes {
+        looks.push(Reverse(lane.free_at));
+        looks.extend(lane.paused_until.map(Reverse));
+    }
     while let Some(Reverse(at)) = looks.pop() {
         if unclaimed.is_empty() {
             break;
@@ -123,18 +132,18 @@ fn play_once(
             looks.pop();
         }
         let at = at.max(now);
-        for (lane, free_at) in free_at.iter_mut().enumerate() {
-            while *free_at <= at
+        for (place, lane) in lanes.iter_mut().enumerate() {
+            while lane.free_at <= at
                 && let Some(next) = unclaimed
                     .iter()
-                    .position(|index| works[*index].is_claimed_by(lane, &ends, at))
+                    .position(|index| works[*index].is_claimed_by(place, lane, &ends, at))
             {
                 let index = unclaimed.remove(next);
                 let end = at.saturating_add(lengths[index].whole);
-                *free_at = at.saturating_add(lengths[index].on_a_lane);
+                lane.free_at = at.saturating_add(lengths[index].on_a_lane);
                 ends[index] = Some(end);
                 looks.push(Reverse(end));
-                looks.push(Reverse(*free_at));
+                looks.push(Reverse(lane.free_at));
             }
         }
     }
@@ -149,12 +158,13 @@ pub(crate) fn by_which(mut ends: Vec<Option<i64>>, tenths: usize) -> Option<i64>
 
 #[cfg(test)]
 mod tests {
-    use super::{Begins, ROUNDS, Work, by_which, play, play_once};
+    use super::{Begins, Lane, ROUNDS, Work, by_which, play, play_once};
     use crate::lengths::Length;
 
     fn work(begins: Begins, lanes: &[usize]) -> Work {
         Work {
             seed: 1,
+            is_new: true,
             begins,
             lanes: lanes.to_vec(),
             last_claim: None,
@@ -170,12 +180,23 @@ mod tests {
         work(begins, lanes)
     }
 
+    fn free_from(free_at: i64) -> Lane {
+        Lane {
+            free_at,
+            paused_until: None,
+        }
+    }
+
     fn once(works: &[Work], lengths: &[(i64, i64)], lanes: usize) -> Vec<Option<i64>> {
+        once_over(works, lengths, &vec![free_from(100); lanes])
+    }
+
+    fn once_over(works: &[Work], lengths: &[(i64, i64)], lanes: &[Lane]) -> Vec<Option<i64>> {
         let lengths: Vec<Length> = lengths
             .iter()
             .map(|&(whole, on_a_lane)| Length { whole, on_a_lane })
             .collect();
-        play_once(works, &lengths, &vec![100; lanes], 100)
+        play_once(works, &lengths, lanes, 100)
     }
 
     #[test]
@@ -210,6 +231,27 @@ mod tests {
         assert_eq!(
             once(&works, &[(40, 30), (10, 10), (5, 5), (7, 7)], 2),
             [Some(140), Some(140), Some(105), Some(112)]
+        );
+    }
+
+    #[test]
+    fn a_paused_lane_resumes_what_waited_but_claims_nothing_new_until_its_pause_ends() {
+        let resumed = Work {
+            is_new: false,
+            ..queued(&[0, 1])
+        };
+        let paused = Lane {
+            free_at: 100,
+            paused_until: Some(500),
+        };
+        let works = [queued(&[0]), resumed, queued(&[0, 1])];
+        assert_eq!(
+            once_over(
+                &works,
+                &[(10, 10), (20, 20), (30, 30)],
+                &[paused, free_from(110)]
+            ),
+            [Some(510), Some(120), Some(140)]
         );
     }
 
@@ -261,7 +303,7 @@ mod tests {
                 .collect(),
             ..queued(&[0])
         };
-        let ends = play(&[first], &[0], 0).remove(0);
+        let ends = play(&[first], &[free_from(0)], 0).remove(0);
         assert_eq!(ends.len(), ROUNDS);
         assert_eq!(by_which(ends.clone(), 5), Some(10));
         assert_eq!(by_which(ends, 9), Some(18));

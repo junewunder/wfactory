@@ -6,10 +6,13 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::lengths::{LEAST_FINISHED, Length, finished_lengths, left_after, length_so_far};
-use crate::play::{Begins, Work, by_which, play};
+use crate::play::{Begins, Lane, Work, by_which, play};
 use crate::types::as_text;
 use crate::waits::wait_of;
-use crate::{Error, Need, Needed, On, Run, Stands, Tracker, Unit, UnitId, lane_of_holder, load};
+use crate::{
+    Error, Need, Needed, On, Run, Stands, Tracker, Unit, UnitId, WaitsOn, lane_of_holder, load,
+    open_lane_waits,
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct ClaimRules {
@@ -70,20 +73,25 @@ pub struct When {
 
 struct Lanes {
     seats: Vec<u32>,
-    free_at: Vec<i64>,
+    lanes: Vec<Lane>,
     run: Option<Run>,
 }
 
 impl Lanes {
-    fn of(run: Option<Run>, now: Timestamp) -> Lanes {
+    fn now_in(conn: &Connection, now: Timestamp) -> Result<Lanes, Error> {
         let mut lanes = Lanes {
             seats: Vec::new(),
-            free_at: Vec::new(),
-            run,
+            lanes: Vec::new(),
+            run: crate::open_run_in(conn)?,
         };
         let Some(run) = &lanes.run else {
-            return lanes;
+            return Ok(lanes);
         };
+        let paused_until: BTreeMap<u32, i64> = open_lane_waits(conn)?
+            .into_iter()
+            .filter(|wait| wait.waits_on == WaitsOn::Usage)
+            .filter_map(|wait| Some((lane_of_holder(&wait.holder)?, wait.until?.as_millisecond())))
+            .collect();
         for seat in 1..=run.lanes {
             let free_at = if run.left_down.contains_key(&seat) {
                 run.next_try(seat, now)
@@ -92,10 +100,13 @@ impl Lanes {
             };
             if let Some(free_at) = free_at {
                 lanes.seats.push(seat);
-                lanes.free_at.push(free_at.max(now).as_millisecond());
+                lanes.lanes.push(Lane {
+                    free_at: free_at.max(now).as_millisecond(),
+                    paused_until: paused_until.get(&seat).copied(),
+                });
             }
         }
-        lanes
+        Ok(lanes)
     }
 
     fn held_by(&self, holder: Option<&str>) -> Option<usize> {
@@ -343,6 +354,7 @@ impl Foresight<'_> {
         };
         Ok(Work {
             seed: unit.id.0.unsigned_abs(),
+            is_new: unit.state == State::Queued,
             begins,
             lanes: self.lanes.that_take(unit, self.rules),
             last_claim: self.lanes.last_claim(unit, self.rules),
@@ -387,7 +399,7 @@ impl Tracker<'_> {
             conn,
             now,
             rules,
-            lanes: Lanes::of(crate::open_run_in(conn)?, now),
+            lanes: Lanes::now_in(conn, now)?,
             needs,
             lengths: finished_lengths(conn)?,
             judged: BTreeMap::new(),
@@ -413,7 +425,7 @@ impl Tracker<'_> {
             .iter()
             .map(|unit| foresight.work(unit, &places, &every_kinds))
             .collect::<Result<_, _>>()?;
-        let ends = play(&works, &foresight.lanes.free_at, now.as_millisecond());
+        let ends = play(&works, &foresight.lanes.lanes, now.as_millisecond());
         let mut units = Vec::new();
         let mut last_ends: Option<Vec<Option<i64>>> = None;
         let mut with_a_time = 0;
@@ -424,16 +436,19 @@ impl Tracker<'_> {
                 (None, None) => Foreseen::NoLaneTakesIt,
                 (None, Some(place)) => {
                     let ends = &ends[*place];
-                    with_a_time += 1;
-                    last_ends = Some(match last_ends {
-                        None => ends.clone(),
-                        Some(last) => last
-                            .into_iter()
-                            .zip(ends)
-                            .map(|(last, end)| Some(last?.max((*end)?)))
-                            .collect(),
-                    });
-                    foresight.foreseen_in(ends.clone())
+                    let foreseen = foresight.foreseen_in(ends.clone());
+                    if matches!(foreseen, Foreseen::By { .. }) {
+                        with_a_time += 1;
+                        last_ends = Some(match last_ends {
+                            None => ends.clone(),
+                            Some(last) => last
+                                .into_iter()
+                                .zip(ends)
+                                .map(|(last, end)| Some(last?.max((*end)?)))
+                                .collect(),
+                        });
+                    }
+                    foreseen
                 }
             };
             units.push(UnitForeseen {

@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
 use tracker::{
-    ClaimRules, Foreseen, NewQuestion, On, Only, QuestionRef, Runs, StopTime, Tracker, UnitId, Up,
-    WaitInput, When,
+    ClaimRules, Foreseen, LaneWaits, NewQuestion, On, Only, QuestionRef, Runs, StopTime, Tracker,
+    UnitId, Up, WaitInput, When,
 };
 use uuid::Uuid;
 
@@ -106,6 +106,12 @@ impl Factory {
             lanes: Some(lanes),
             ..Up::default()
         });
+    }
+
+    fn paused(&mut self, lane: &str, minutes: i64) {
+        LaneWaits::new(&mut self.store)
+            .paused_for_usage(lane, at(NOW + minutes), "the limit", || at(NOW))
+            .unwrap();
     }
 
     fn when_under(&mut self, asked: &[UnitId], rules: ClaimRules) -> When {
@@ -406,6 +412,70 @@ fn what_no_lane_would_claim_before_the_stop_time_has_no_time() {
             until: Some(at(NOW + 50))
         }
     );
+    assert_eq!(when.together, None, "only one of them has a time");
+}
+
+#[test]
+fn only_units_with_a_time_are_taken_together() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let queue = [
+        factory.queued("unit"),
+        factory.queued("unit"),
+        factory.queued("unit"),
+    ];
+    factory.up(Up {
+        lanes: Some(1),
+        until: StopTime::At(at(NOW + 50)),
+        ..Up::default()
+    });
+    let when = factory.when(&queue);
+    assert_eq!(when.units[1].foreseen, by(60, 60));
+    assert!(matches!(
+        when.units[2].foreseen,
+        Foreseen::NotBeforeTheRunStops { .. }
+    ));
+    let together = when.together.unwrap();
+    assert_eq!((together.units, together.foreseen), (2, by(60, 60)));
+}
+
+#[test]
+fn a_lane_paused_for_usage_claims_nothing_queued_until_its_pause_ends() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let first = factory.queued("unit");
+    let second = factory.queued("unit");
+    factory.lanes(1);
+    factory.paused("lane-1", 300);
+    assert_eq!(factory.foreseen(first), by(330, 330));
+    assert_eq!(factory.foreseen(second), by(360, 360));
+    factory.lanes(2);
+    assert_eq!(
+        factory.foreseen(second),
+        by(60, 60),
+        "the lane that is not paused takes both"
+    );
+    factory.up(Up {
+        lanes: Some(1),
+        until: StopTime::At(at(NOW + 200)),
+        ..Up::default()
+    });
+    assert_eq!(
+        factory.foreseen(first),
+        Foreseen::NotBeforeTheRunStops {
+            until: Some(at(NOW + 200))
+        }
+    );
+}
+
+#[test]
+fn a_lane_paused_for_usage_still_resumes_a_session_whose_wait_is_over() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    factory.queued("unit");
+    let resumed = factory.suspended("lane-1", NOW, vec![On::Time(at(NOW + 5))]);
+    let queued = factory.queued("unit");
+    factory.lanes(1);
+    factory.paused("lane-1", 300);
+    assert_eq!(factory.foreseen(resumed), by(35, 35));
+    assert_eq!(factory.foreseen(queued), by(330, 330));
 }
 
 #[test]
@@ -464,4 +534,37 @@ fn a_session_that_waits_is_foreseen_by_what_ends_its_wait_first() {
         )]
     );
     assert_eq!(factory.foreseen(on_either), by(130, 130));
+}
+
+#[test]
+fn a_session_suspended_on_a_probe_has_what_is_left_unless_the_probe_waits_on_the_owner() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let probe = |name: &str| On::Probe {
+        name: String::from(name),
+        arg: String::from("foo@2.0"),
+    };
+    factory.queued("unit");
+    let on_a_probe = factory.suspended("lane-1", NOW - 20, vec![probe("crate-published")]);
+    factory.queued("unit");
+    let on_the_owner = factory.suspended("lane-1", NOW - 20, vec![probe("owner-approves")]);
+    let needs_it = factory.queued("unit");
+    factory
+        .tracker()
+        .need(needs_it, &On::Unit(on_a_probe), at(0))
+        .unwrap();
+    let needs_a_probe = factory.queued("unit");
+    factory
+        .tracker()
+        .need(needs_a_probe, &probe("crate-published"), at(0))
+        .unwrap();
+    factory.lanes(1);
+    assert_eq!(factory.foreseen(on_a_probe), by(10, 10));
+    assert_eq!(factory.foreseen(needs_it), by(40, 40));
+    for (unit, name) in [
+        (on_the_owner, "owner-approves"),
+        (needs_a_probe, "crate-published"),
+    ] {
+        let on = factory.waits_on(unit);
+        assert!(on.len() == 1 && on[0].contains(name), "{on:?}");
+    }
 }
