@@ -28,6 +28,8 @@ fn issue(number: u64, parent: Option<(&str, u64)>) -> Listed {
             url: url(repo, number),
             title: None,
         }),
+        created_at: Some(at(0)),
+        closed_at: None,
     }
 }
 

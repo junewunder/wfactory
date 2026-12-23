@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1056,7 +1056,7 @@ fn an_incident_marks_the_unit_that_is_stuck_again_with_its_requeue() {
 
 #[test]
 fn each_wake_kind_ends_a_wait_at_the_next_look() {
-    let wakes: [(NewsKind, Change); 7] = [
+    let wakes: [(NewsKind, Change); 9] = [
         (NewsKind::QuestionAsked, |store| {
             ask(store, "which", "Which way?", 20);
         }),
@@ -1084,6 +1084,18 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
             let down = Runs::new(store).down(true, at(20)).unwrap();
             assert!(Runs::new(store).close(&down, || at(20)).unwrap());
         }),
+        (NewsKind::LandingStalled, |store| {
+            let run = Runs::new(store).open_run().unwrap().unwrap();
+            let stalled = tracker::StalledLanding {
+                since: at(2),
+                says: String::from("none has landed"),
+            };
+            assert!(
+                tracker::LandingWatch::new(store)
+                    .stall(run.id, &stalled, at(20))
+                    .unwrap()
+            );
+        }),
         (NewsKind::AllWaitOnTheOwner, |store| {
             let key = ask(store, "which", "Which way?", 20);
             add(store, "deploy staging", &[key], 20);
@@ -1094,7 +1106,33 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
                 .escalate(held[0].id, held[0].attempt, "needs the owner", at(20))
                 .unwrap();
         }),
+        (NewsKind::ConflictsAgain, |store| {
+            let held = Tracker::new(store)
+                .list(Some(machines::unit::State::Claimed))
+                .unwrap();
+            let holder = (held[0].id, held[0].attempt);
+            for head in ["c1", "c2"] {
+                let input = json!({ "number": 7, "head": head, "merge_base_branch": true });
+                let result = json!({ "head": head, "conflicted": ["src/parser.rs"] });
+                begin_step(
+                    store,
+                    holder,
+                    tracker::PULL_REQUEST_SYNC_STEP,
+                    &input.to_string(),
+                    20,
+                );
+                end_step(store, holder, &result.to_string(), 20);
+            }
+        }),
     ];
+    assert_eq!(
+        wakes.iter().map(|(kind, _)| *kind).collect::<BTreeSet<_>>(),
+        NewsKind::ALL
+            .into_iter()
+            .filter(|kind| kind.tier() == Tier::Wake)
+            .collect::<BTreeSet<_>>(),
+        "add a change that causes each new wake kind to this test, so it is proved to end a wait"
+    );
     for (kind, change) in wakes {
         let (shown, took) = waited(change, &BTreeMap::new());
         assert!(shown.woke, "{kind} did not wake: {:?}", shown.items);
@@ -1540,6 +1578,7 @@ fn listed_issues(numbers: &[u64], second: i64) -> super::Listed {
                     .unwrap()
                 })
                 .collect(),
+            complete: true,
         },
     }
 }
@@ -1816,20 +1855,23 @@ fn tracker_list_orders_a_factorys_issue_units_by_number_and_leaves_the_rest_in_p
 }
 
 #[test]
-fn a_full_listing_calls_nothing_stale() {
+fn a_listing_cut_short_calls_nothing_stale_and_names_the_limit() {
     let db = Db::new();
     let mut store = db.store();
     issue_unit(&mut store, 500, &[], 1);
-    let full: Vec<u64> = (1..=u64::from(lane::ISSUE_LIST_LIMIT)).collect();
+    let mut cut_short = listed_issues(&[1, 2, 3], 8);
+    cut_short.listing.complete = false;
     let seen = super::QueueSeen {
-        listed: vec![listed_issues(&full, 8)],
+        listed: vec![cut_short],
         ..super::QueueSeen::default()
     };
     let queue = super::queue(&mut store, at(9), &seen).unwrap();
     assert_eq!(queue.queued.stale, 0);
     assert_eq!(queue.queued.takeable, 1);
+    assert!(!queue.listed[0].complete);
     assert!(
-        queue.unknown[0].contains("as many as one listing holds"),
+        queue.unknown[0].contains("oldest 3 open issues")
+            && queue.unknown[0].contains(&format!("{} pages", lane::ISSUE_PAGES_LIMIT)),
         "{:?}",
         queue.unknown
     );
@@ -2797,7 +2839,7 @@ fn work_sent_back_and_work_waiting_on_the_owner_is_not_late() {
         r#"{"number":7}"#,
         10,
     );
-    step(&store, fixing, lane::PULL_REQUEST_SYNC_STEP, "{}", 11);
+    step(&store, fixing, tracker::PULL_REQUEST_SYNC_STEP, "{}", 11);
     begin_step(&store, fixing, "session", "{}", 12);
     assert_eq!(not_landing(&mut store, 10 + LATE), None);
     end_step(&store, fixing, "{}", 11 + LATE);
@@ -3022,6 +3064,176 @@ fn finished_work_is_late_with_a_word_on_whether_this_run_keeps_the_stack_lander(
     says(
         &running_lanes(&mut store, 10 + LATE),
         "This run keeps the stack lander that lands them: check that it is up and not stuck.",
+    );
+}
+
+const MERGED: &str = r#"{"pr":"merged","commit":"abc123"}"#;
+
+fn members_that_keep_running() -> os::Scripted {
+    let os = os::Scripted::new();
+    os.on_start(|_| {
+        vec![os::Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }]
+    });
+    os
+}
+
+fn keeper_looks(db: &Db, os: &os::Scripted, second: i64) -> super::Status {
+    let mut store = db.store();
+    let output = db.path.with_file_name("jobs");
+    let build = os::Build::of(b"the build this test runs");
+    let clock = VirtualClock::new(at(second));
+    let launch = |_: lane::Member, _: &tracker::Run| job_request("member", "/", &output);
+    let installed = |_: &Path| Ok(build.clone());
+    lane::Keeper::new(&mut store, os, &clock, &launch, build.clone(), &installed)
+        .keep(&mut || Ok(()))
+        .unwrap();
+    status(&mut store, os, at(second), None, &NO_SCOPES, None).unwrap()
+}
+
+fn stalls_told(store: &Store, after: Cursor, second: i64) -> Vec<String> {
+    read_news(store, after, at(second), &BTreeMap::new())
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|told| told.item.kind == NewsKind::LandingStalled)
+        .map(|told| told.item.says)
+        .collect()
+}
+
+#[test]
+fn landing_that_stalls_with_no_stack_lander_here_wakes_a_wait_once_and_one_landing_clears_it() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let first = passes_and_waits(&mut store, "Repair parser", probe, 10);
+    let (second, _) = passes_and_waits(&mut store, "Update guide", probe, 20);
+    let late = 10 + LATE;
+    asked_github(&store, first.0, probe, None, late - 1);
+    asked_github(&store, second, probe, None, late - 1);
+    assert_eq!(keeper_looks(&db, &os, late - 1).landing_stalled, None);
+    asked_github(&store, first.0, probe, None, late);
+    assert_eq!(
+        keeper_looks(&db, &os, late).landing_stalled,
+        None,
+        "the second may have landed since GitHub was last asked about it"
+    );
+    let before = Cursor::now(store.sql().unwrap(), Cursor::START, at(late)).unwrap();
+    asked_github(&store, second, probe, None, late);
+
+    let shown = keeper_looks(&db, &os, late);
+    let stalled = shown.landing_stalled.clone().unwrap();
+    assert_eq!(stalled.since, at(10));
+    assert_eq!(
+        stalled.says,
+        format!(
+            "after 45 minutes with none landed, 2 finished pull requests were waiting for a stack lander, the oldest #7 \"Repair parser\" (unit {}). This run keeps no stack lander: check that the machine whose run does is awake and on the network, and that its stack lander is up and not stuck.",
+            first.0
+        )
+    );
+    let line = format!(
+        "  landing has stalled since {}: {}\n",
+        super::clock_time(at(10)),
+        stalled.says
+    );
+    let text = crate::output::Render::human(&shown);
+    assert!(text.contains(&line), "{text}");
+
+    let clock = VirtualClock::new(at(late));
+    let woken = wait_for_news(&store, before, WAIT, &clock, &BTreeMap::new()).unwrap();
+    assert!(woken.woke);
+    assert_eq!(clock.now(), at(late), "it wakes at once");
+    assert_eq!(stalls_told(&store, before, late), [stalled.says]);
+    asked_github(&store, second, probe, None, late + 60);
+    assert!(keeper_looks(&db, &os, late + 60).landing_stalled.is_some());
+    let again = wait_for_news(&store, woken.cursor, WAIT, &clock, &BTreeMap::new()).unwrap();
+    assert!(!again.woke, "told once: {:?}", again.items);
+
+    let landed = late + 100;
+    asked_github(&store, first.0, probe, Some(MERGED), landed);
+    assert_eq!(keeper_looks(&db, &os, landed).landing_stalled, None);
+    assert_eq!(
+        stalls_told(&store, before, landed),
+        Vec::<String>::new(),
+        "a stall that is over wakes nobody"
+    );
+
+    end_step(&store, first, MERGED, landed + LATE - 10);
+    begin_step(
+        &store,
+        first,
+        tracker::PULL_REQUEST_LANDED_STEP,
+        r#"{"number":7,"commit":"abc123"}"#,
+        landed + LATE - 10,
+    );
+    end_step(&store, first, r#"{"commit":"abc123"}"#, landed + LATE - 10);
+    asked_github(&store, second, probe, None, landed + LATE);
+    let stalled = keeper_looks(&db, &os, landed + LATE)
+        .landing_stalled
+        .unwrap();
+    assert_eq!(
+        stalled.since,
+        at(landed),
+        "a landing counts from when GitHub said so, not from when a lane got to it"
+    );
+    assert_eq!(
+        stalls_told(&store, woken.cursor, landed + LATE),
+        [stalled.says],
+        "landing that stalls anew is told anew"
+    );
+}
+
+#[test]
+fn landing_has_not_stalled_while_github_does_not_answer_or_no_stack_lander_elsewhere_is_waited_for()
+{
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    let late = 10 + LATE;
+    let (merged_by_its_lane, _) = passes_and_waits(&mut store, "Merge itself", lane::PR_PROBE, 10);
+    asked_github(&store, merged_by_its_lane, lane::PR_PROBE, None, late);
+    assert_eq!(keeper_looks(&db, &os, late).landing_stalled, None);
+
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let (unit, _) = passes_and_waits(&mut store, "Repair parser", probe, 20);
+    let late = 20 + LATE;
+    asked_github(&store, unit, probe, None, late);
+    let answers = |error: Option<&str>| {
+        store
+            .sql()
+            .unwrap()
+            .execute(
+                "UPDATE probe SET error = ?1 WHERE name = ?2",
+                rusqlite::params![error, probe],
+            )
+            .unwrap();
+    };
+    answers(Some("could not resolve host: api.github.com"));
+    assert_eq!(
+        keeper_looks(&db, &os, late).landing_stalled,
+        None,
+        "this machine may be the one that lost its network"
+    );
+    answers(None);
+    assert!(keeper_looks(&db, &os, late).landing_stalled.is_some());
+
+    let keeps = |stack_lander: bool, second: i64| {
+        let up = Up {
+            stack_lander: Some(stack_lander),
+            ..Up::default()
+        };
+        Runs::new(&mut db.store()).up(&up, at(second)).unwrap();
+    };
+    keeps(true, late + 1);
+    assert_eq!(
+        keeper_looks(&db, &os, late + 1).landing_stalled,
+        None,
+        "a run that keeps the stack lander shows it down or stuck itself"
     );
 }
 
@@ -3586,4 +3798,52 @@ fn a_refused_sign_in_is_one_fault_from_the_first_refusal_until_a_session_is_serv
     );
     lane::take_served(&file, at(9000), at(9000)).unwrap();
     assert!(faults(&mut store, 9001).is_empty());
+}
+
+#[test]
+fn status_says_that_claims_are_held_and_reports_no_idle_lane_for_it_then_or_right_after() {
+    let db = Db::new();
+    let mut store = db.store();
+    add(&mut store, "Repair parser", &[], 0);
+    up_with_lanes(&mut store, 3, 1);
+    let keys = |store: &mut Store, second: i64| -> Vec<String> {
+        let shown = with_all_work_listed(store, &[], second);
+        shown.faults.into_iter().map(|fault| fault.key).collect()
+    };
+    assert_eq!(keys(&mut store, 5000), ["idle_with_work", "queue_short"]);
+    let clock = VirtualClock::new(at(4000));
+    let hold = lane::ClaimHold::begin(
+        store.state_dir(),
+        "up waits to move the run onto wf build b",
+        at(9000),
+        &clock,
+    )
+    .unwrap();
+    let shown = with_all_work_listed(&mut store, &[], 5000);
+    assert_eq!(shown.faults, []);
+    let until = super::clock_time(at(9000) + lane::LAST_LOOK_TAKES);
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains(&format!(
+            "  new claims are held until {until} at the latest, since {}: up waits to move the run onto wf build b.",
+            super::clock_time(at(4000))
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("idle: new claims are held until {until}")),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::to_value(&shown).unwrap()["claims_held"]["since"],
+        json!(at(4000))
+    );
+    clock.advance(SignedDuration::from_secs(1000));
+    drop(hold);
+    assert_eq!(
+        keys(&mut store, 5001),
+        ["queue_short"],
+        "a lane held until a second ago is not one that sat idle since the run began"
+    );
+    assert_eq!(keys(&mut store, 5600), ["idle_with_work", "queue_short"]);
 }

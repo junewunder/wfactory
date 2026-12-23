@@ -440,7 +440,7 @@ fn a_renamed_event_or_a_dropped_field_names_the_event_the_field_and_the_reader()
 
 #[test]
 fn a_renamed_span_or_its_dropped_field_names_the_span_the_field_and_the_reader() {
-    let path = "crates/wf/src/factory.rs";
+    let path = "crates/wf/src/factory/mcp.rs";
     let source = read(&root().join(path));
     let span = r#"info_span!("owner_session", owner_session)"#;
     assert!(source.contains(span), "{path} holds no {span}");

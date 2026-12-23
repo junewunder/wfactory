@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
-use wf::Timestamp;
+use wf::{Timestamp, UnitId};
 
 use crate::free_text::{FreeText, Places};
 use crate::listing::{Listed, Listing};
@@ -173,12 +173,33 @@ impl Goal {
             .any(|issue| repo_url(&issue.url) != repo_url(&self.url))
     }
 
+    pub(crate) fn units(&self) -> BTreeSet<UnitId> {
+        self.issues
+            .iter()
+            .flat_map(|issue| &issue.units)
+            .map(|work| work.unit)
+            .collect()
+    }
+
     pub(crate) fn reference(&self) -> String {
         if self.elsewhere() {
             self.url.clone()
         } else {
             issue_id(self.number)
         }
+    }
+
+    pub(crate) fn is_named_by(&self, reference: &str, repo_here: &str) -> bool {
+        let mut parts = repo_url(&self.url).rsplit('/');
+        let by_url = match (parts.next(), parts.next()) {
+            (Some(name), Some(owner)) => format!("{owner}/{name}#{}", self.number),
+            _ => return false,
+        };
+        let here = issue_id(self.number);
+        reference.eq_ignore_ascii_case(&by_url)
+            || !self.elsewhere()
+                && (reference == here
+                    || reference.eq_ignore_ascii_case(&format!("{repo_here}{here}")))
     }
 
     pub(crate) fn name(&self) -> String {

@@ -152,7 +152,7 @@ impl OwnerCheckRun {
                 output.display()
             ),
             OwnerCheckRun::WaitingForRoom { check, no_room } => format!(
-                "the check {check} has not started: it waits for memory, {no_room}. Call run_check with the same check to try again."
+                "the check {check} has not started: {no_room}. Call run_check with the same check to try again."
             ),
         }
     }

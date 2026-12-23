@@ -6,9 +6,10 @@ use lane::{Cx, Outcome, Stop};
 use os::{Call, Scripted};
 use tracker::{Runs, Tracker, Unit};
 
-use super::tests::Sleeps;
-use super::{Factory, open_store};
+use super::Factory;
+use super::up::tests::Sleeps;
 use crate::cli::{FactoryCli, FactoryCommand};
+use crate::commands::open_store;
 use crate::output::Render;
 use crate::up::Upped;
 

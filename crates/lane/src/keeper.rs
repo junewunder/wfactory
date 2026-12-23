@@ -139,6 +139,27 @@ pub fn unit_scopes_to_land(store: &Store, scopes: Option<&Scopes>) -> Result<Vec
         .collect())
 }
 
+pub fn lanes_left_from_before_the_move(
+    store: &mut Store,
+    os: &dyn Os,
+    run: &Run,
+) -> Result<usize, Error> {
+    let Some(moved) = &run.build else {
+        return Ok(0);
+    };
+    let jobs = Jobs::new(store, os).tagged_from(&MemberTag::of_run(run.id))?;
+    Ok(jobs
+        .into_iter()
+        .filter(|job| {
+            let tag = job.tag.as_deref().and_then(MemberTag::parse);
+            tag.is_some_and(|tag| tag.seat != LANDER_SEAT && tag.seat < STACK_LANDER_SEAT)
+                && !job.state.is_final()
+                && job.state != machines::job::State::Stopping
+                && job.launched_at < moved.since
+        })
+        .count())
+}
+
 pub type Launch<'a> = &'a dyn Fn(Member, &Run) -> Request;
 pub type FileBuild<'a> = &'a dyn Fn(&Path) -> Result<os::Build, os::BuildUnread>;
 
@@ -347,6 +368,9 @@ impl<'a> Keeper<'a> {
             ControlFlow::Continue(wanted) => wanted,
             ControlFlow::Break(ended) => return Ok(ended),
         };
+        if let Err(why) = crate::landing_watch::watch_landings(self.store, &run, now) {
+            tracing::warn!(name: "keeper.landings_unread", run = run.id.0, why = %why, "keeper.landings_unread");
+        }
         let anything_alive = stack_gate_left || seen.values().any(Seen::alive);
         if run.past_until(now) && !anything_alive && !lander_wanted && !scope_lander_wanted {
             if let Err(why) = on_down() {

@@ -839,7 +839,7 @@ impl Cx<'_> {
         );
         let judged = fenced_verdict(
             &ended,
-            verdict_of(&ended, waited.timed_out, build.time_limit),
+            verdict_of(&ended, waited.timed_out(), build.time_limit),
         );
         let row = entry_of(self.store.sql()?, key)?;
         let ours = row

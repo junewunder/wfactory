@@ -31,6 +31,7 @@ mod sleep_poll;
 mod spent;
 mod spent_command;
 mod spent_jobs;
+mod subcommands;
 mod telling;
 mod unit_work;
 

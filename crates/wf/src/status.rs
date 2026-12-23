@@ -477,6 +477,8 @@ pub struct Status {
     pub disk_usage: Option<crate::disk_usage::DiskUsage>,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claims_held: Option<lane::ClaimsHeld>,
     pub attended: Option<AttendedLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lingering: Option<os::Lingering>,
@@ -486,6 +488,8 @@ pub struct Status {
     pub scope_landers: Vec<LaneLine>,
     pub stack_lander: Option<LaneLine>,
     pub no_stack_lander: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landing_stalled: Option<tracker::StalledLanding>,
     pub may_sleep: Vec<MaySleep>,
     pub branch: String,
     pub turns: Vec<TurnLine>,
@@ -580,7 +584,10 @@ impl Status {
             .map(|run| tracker::LabelFilter::only(&run.only))
             .unwrap_or_default();
         queue.runs_dry = self.runs_dry(&queue, &labels);
-        let idle = queue.idle_because(&labels);
+        let idle = match &self.claims_held {
+            Some(held) => format!("{} ({})", held_until(held), held.why),
+            None => queue.idle_because(&labels),
+        };
         queue.order_only(&labels);
         for lane in &mut self.lanes {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
@@ -628,6 +635,13 @@ impl WorkForLanes {
             _ => String::new(),
         }
     }
+}
+
+fn held_until(held: &lane::ClaimsHeld) -> String {
+    format!(
+        "new claims are held until {} at the latest",
+        clock_time(held.until)
+    )
 }
 
 fn clock_time(at: Timestamp) -> String {
@@ -814,6 +828,14 @@ impl Render for Status {
             )),
             None => text.push_str("no run is open\n"),
         }
+        if let Some(held) = &self.claims_held {
+            text.push_str(&format!(
+                "  {}, since {}: {}. What is in flight goes on, and lanes claim again once up moves the run, gives up or ends\n",
+                held_until(held),
+                clock_time(held.since),
+                held.why
+            ));
+        }
         if let Some(way_back) = &self.way_back {
             text.push_str(&format!("  {}\n", way_back.line()));
         }
@@ -825,6 +847,13 @@ impl Render for Status {
         }
         if self.no_stack_lander {
             text.push_str(&format!("  {}\n", crate::up::NO_STACK_LANDER));
+        }
+        if let Some(stalled) = &self.landing_stalled {
+            text.push_str(&format!(
+                "  landing has stalled since {}: {}\n",
+                clock_time(stalled.since),
+                stalled.says
+            ));
         }
         if let Some(warning) = self.lingering.as_ref().and_then(crate::up::logout_warning) {
             text.push_str(&format!("  {warning}\n"));
@@ -1348,7 +1377,14 @@ pub fn status(
                 .map(|attended| AttendedLine::at(attended, now)),
             None => None,
         },
+        landing_stalled: match &run {
+            Some(run) => tracker::stalled_landing(store.sql()?, run.id)?,
+            None => None,
+        },
         lingering: run.as_ref().map(|_| os.lingering()),
+        claims_held: run
+            .as_ref()
+            .and_then(|_| lane::claims_held(store.state_dir(), now)),
         run,
         unit_scopes: landers
             .scopes
@@ -1676,6 +1712,17 @@ pub fn read_news(
     Ok(in_tiers(news, tiers))
 }
 
+pub fn cursor_since(store: &Store, since: Since, now: Timestamp) -> anyhow::Result<Cursor> {
+    let from = since
+        .at(now, &TimeZone::system())
+        .map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        from <= now,
+        "--since {from} is still to come: give a time that has passed, or --wait to block until something happens"
+    );
+    Ok(Cursor::before(store.sql()?, from)?)
+}
+
 pub fn read_news_up_to(
     store: &Store,
     after: Option<Cursor>,
@@ -1777,6 +1824,10 @@ pub fn parse_since(text: &str) -> Result<Since, String> {
 
 pub fn parse_upto(text: &str) -> Result<Since, String> {
     parse_past(text, "read news up to")
+}
+
+pub fn parse_news_since(text: &str) -> Result<Since, String> {
+    parse_past(text, "read news since")
 }
 
 fn parse_past(text: &str, to: &str) -> Result<Since, String> {

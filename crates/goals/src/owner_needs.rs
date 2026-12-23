@@ -72,6 +72,16 @@ pub(crate) fn worked_by(goals: &Goals, unit: UnitId) -> Option<(&Goal, &GoalIssu
         .find(|(_, issue)| issue.units.iter().any(|work| work.unit == unit))
 }
 
+pub(crate) fn served_by<'g>(
+    conn: &Connection,
+    goals: &'g Goals,
+    unit: UnitId,
+) -> Result<Option<(&'g Goal, &'g GoalIssue)>, tracker::Error> {
+    Ok(with_those_that_filed_it(conn, unit)?
+        .into_iter()
+        .find_map(|unit| worked_by(goals, unit)))
+}
+
 pub(crate) struct Asking<'a> {
     pub conn: &'a Connection,
     pub factory: &'a str,
@@ -120,9 +130,7 @@ impl Asking<'_> {
     }
 
     fn belongs_to(&self, unit: UnitId) -> Result<Option<BelongsTo>, tracker::Error> {
-        let found = with_those_that_filed_it(self.conn, unit)?
-            .into_iter()
-            .find_map(|unit| worked_by(self.goals, unit));
+        let found = served_by(self.conn, self.goals, unit)?;
         Ok(found.map(|(goal, issue)| BelongsTo {
             goal: self
                 .names

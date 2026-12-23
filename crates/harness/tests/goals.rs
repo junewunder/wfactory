@@ -34,7 +34,8 @@ fn issue(number: u64, title: &str, body: &str, state: &str, parent: Option<&str>
     let parent = parent.map(
         |title| json!({"id": "I_1", "number": 1, "state": "OPEN", "title": title, "url": url(1)}),
     );
-    json!({"id": format!("I_{number}"), "number": number, "title": title, "body": body, "state": state, "url": url(number), "parent": parent})
+    let closed = (state == "CLOSED").then_some("2026-12-02T08:00:00Z");
+    json!({"id": format!("I_{number}"), "number": number, "title": title, "body": body, "state": state, "url": url(number), "parent": parent, "createdAt": "2026-12-01T08:00:00Z", "closedAt": closed})
 }
 
 impl Checkout {
@@ -606,6 +607,46 @@ fn measures_count_the_gates_the_harness_runs_and_read_the_same_without_the_log()
     assert_eq!(measured(), with_the_log);
 }
 
+#[test]
+fn a_report_ends_with_the_cursor_that_leaves_out_what_it_told_and_keeps_nothing() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let kept = || {
+        let mut names: Vec<_> = std::fs::read_dir(checkout.at().join("state"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let words = checkout.says(&["goals", "report"]);
+    let files = kept();
+    let cursor = words.lines().last().unwrap().strip_prefix("cursor: ");
+    let cursor = cursor.unwrap_or_else(|| panic!("no cursor at the end: {words}"));
+
+    checkout.lands(4);
+    let since = ["goals", "report", "--since", cursor];
+    let told = checkout.says(&since);
+    assert!(
+        told.contains("Tidy up (#4)") && told.contains("1 goal did not change since "),
+        "{told}"
+    );
+    assert!(!told.contains("Release on Fridays"), "{told}");
+    assert_eq!(checkout.says(&since), told);
+    let shown: Value =
+        serde_json::from_str(&checkout.says(&[&since[..], &["--json"]].concat())).unwrap();
+    assert_eq!(shown["unchanged"]["goals"], json!(1));
+    let next = shown["cursor"].as_str().unwrap();
+    assert!(told.ends_with(&format!("cursor: {next}\n")), "{told}");
+    assert_eq!(kept(), files, "A report keeps nothing between readers");
+
+    let refused = checkout.refuses(&["goals", "report", "--since", "yesterday"]);
+    assert!(
+        refused.contains("last line of an earlier goals report"),
+        "{refused}"
+    );
+}
+
 struct Delivered {
     checkout: Checkout,
     checked: String,
@@ -876,7 +917,7 @@ fn the_report_says_what_works_now_by_what_the_open_run_has() {
         |goals: &Value| [0, 1].map(|goal| goals[goal]["what_you_can_do_now"][0]["state"].clone());
     assert_eq!(states(&goals), [json!("landed"), json!("active")]);
     assert_eq!(
-        goals[1]["how_we_know"],
+        goals[1]["how_we_know"]["issues"],
         json!([{
             "issue": {"title": "Tidy up", "id": "#4"},
             "check": {"fact": "known", "check": "xtask_check", "commit": world.checked},
@@ -975,6 +1016,56 @@ fn names_an_absolute_path(shown: &str) -> bool {
 }
 
 #[test]
+fn the_report_tells_what_the_experiments_on_record_in_the_checkout_found() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let tries = |name: &str, goal: &str| {
+        let question = format!("Does {name} help?");
+        checkout.says(&[
+            "experiment",
+            "new",
+            "--name",
+            name,
+            "--question",
+            &question,
+            "--goal",
+            goal,
+        ]);
+    };
+    tries("a checklist", "o/r#1");
+    tries("a stray", "#77");
+    checkout.says(&[
+        "experiment",
+        "close",
+        "E-001",
+        "--outcome",
+        "refuted",
+        "--learned",
+        "It slowed the release",
+        "--uncertain",
+        "nothing",
+        "--next",
+        "nothing",
+    ]);
+    let words = checkout.says(&["goals", "report"]);
+    let refuted = "- a checklist (E-001): experiment refuted. It slowed the release";
+    let known = words.split("\nHow we know\n").nth(1).unwrap();
+    assert_eq!(known.lines().next(), Some(refuted), "{words}");
+    assert!(
+        words.contains(
+            "\n--------\n\nExperiments that name no goal in the list\n- a stray (E-002): experiment open. Does a stray help?\n\n--------\n\ncursor: "
+        ),
+        "{words}"
+    );
+    let shown: Value =
+        serde_json::from_str(&checkout.says(&["goals", "report", "--json"])).unwrap();
+    assert_eq!(
+        shown["goals"][0]["how_we_know"]["experiments"][0]["outcome"],
+        json!("refuted")
+    );
+}
+
+#[test]
 fn no_report_digest_or_list_shows_a_transcript_or_a_path_of_the_machine() {
     let world = Delivered::with_one_issue_in_each_state();
     let checkout = &world.checkout;
@@ -995,13 +1086,6 @@ fn no_report_digest_or_list_shows_a_transcript_or_a_path_of_the_machine() {
         "Keep /home/ada/hall/c.log?\nsecond line",
         "It moves to /home/ada/hall/e.log\nsecond line",
     );
-    checkout.says(&[
-        "goals",
-        "correct",
-        "1",
-        "--misunderstood",
-        "Read /home/ada/hall/d.log\nsecond line",
-    ]);
     let main = "refs/remotes/origin/main";
     checkout.git(&["update-ref", main, &world.built]);
     std::fs::remove_file(world.copy()).unwrap();
@@ -1030,6 +1114,7 @@ fn no_report_digest_or_list_shows_a_transcript_or_a_path_of_the_machine() {
     let asked = format!("Keep {outside}?");
     let unfetched = "origin/main in the checkout does not hold";
     let corrected = format!("Read {outside}");
+    let wanted = format!("Write {outside}");
     let changes = format!("It moves to {outside}");
     let reported = [why.as_str(), &asked, &changes, unfetched, "is gone from"];
     says(&["goals", "report"], &reported);
@@ -1037,9 +1122,65 @@ fn no_report_digest_or_list_shows_a_transcript_or_a_path_of_the_machine() {
     let digested = [why.as_str(), &asked, "keep: The keep one"];
     says(&["goals", "digest"], &digested);
     says(&["goals", "digest", "--json"], &digested);
-    let listed = [corrected.as_str(), unfetched, "is gone from"];
+
+    checkout.says(&[
+        "goals",
+        "correct",
+        "1",
+        "--misunderstood",
+        "Read /home/ada/hall/d.log\nsecond line",
+        "--wanted",
+        "Write /home/ada/hall/f.log\nsecond line",
+    ]);
+    let answered = [corrected.as_str(), &wanted, &why, &asked, &changes];
+    says(&["goals", "report"], &answered);
+    says(&["goals", "report", "--json"], &answered);
+    let listed = [corrected.as_str(), &wanted, unfetched, "is gone from"];
     says(&["goals", "list"], &listed);
     says(&["goals", "list", "--json"], &listed);
+}
+
+#[test]
+fn printing_the_report_moves_no_view_and_only_goals_seen_does() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    checkout.says(&["goals", "correct", "4", "--misunderstood", "Not the dust"]);
+    let groups = || -> Vec<Value> {
+        let shown = checkout.says(&["goals", "report", "--json"]);
+        let shown: Value = serde_json::from_str(&shown).unwrap();
+        let goals = shown["goals"].as_array().unwrap().iter();
+        goals
+            .map(|goal| {
+                json!([
+                    goal["what_you_asked_for"]["goal"]["id"],
+                    goal["view"],
+                    goal["group"]
+                ])
+            })
+            .collect()
+    };
+    let before = [
+        json!(["#4", "corrected", "corrected"]),
+        json!(["#1", "not_seen", "not_seen"]),
+    ];
+    let words = checkout.says(&["goals", "report"]);
+    assert_eq!(checkout.says(&["goals", "report"]), words);
+    assert_eq!(groups(), before);
+    assert_eq!(groups(), before);
+    assert!(checkout.events(1).is_empty());
+    assert_eq!(checkout.events(4), ["correct"]);
+
+    checkout.says(&["goals", "seen", "1"]);
+    assert_eq!(
+        groups(),
+        [
+            json!(["#4", "corrected", "corrected"]),
+            json!(["#1", "seen", "seen"])
+        ]
+    );
+    let words = checkout.says(&["goals", "report"]);
+    let end = "\n== Goals you have seen ==\n- Release on Fridays (#1): 0 landed, 0 of them active\n\n--------\n\ncursor: ";
+    assert!(words.contains(end), "{words}");
 }
 
 #[test]

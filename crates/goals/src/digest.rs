@@ -1,8 +1,7 @@
 use serde::Serialize;
 
 use crate::owner_needs::{Choice, OpenQuestion, ToRequeue, answer_command, counted};
-use crate::progress::Furthest;
-use crate::report::{GoalReport, Report};
+use crate::report::{GoalReport, Reached, Report};
 
 const MOST_CHARS: usize = 4000;
 
@@ -58,19 +57,13 @@ impl ToRequeue {
 impl GoalReport {
     fn digested(&self) -> String {
         let goal = &self.what_you_asked_for.goal;
-        let works = &self.what_you_can_do_now;
         let uncertain = &self.what_remains_uncertain;
-        let active = works
-            .iter()
-            .filter(|issue| issue.state == Furthest::Active)
-            .count();
-        let may_be_active = uncertain
-            .issues
-            .iter()
-            .filter(|issue| issue.landed.is_some())
-            .count();
-        let landed = works.len() + may_be_active;
-        let issues = works.len() + uncertain.issues.len();
+        let Reached {
+            landed,
+            active,
+            may_be_active,
+        } = self.reached();
+        let issues = self.what_you_can_do_now.len() + uncertain.issues.len();
         let noun = if issues == 1 { "issue" } else { "issues" };
         let unsure = match may_be_active {
             0 => String::new(),
