@@ -1,6 +1,7 @@
 mod branch_lint;
 #[cfg(test)]
 mod build_profile;
+mod citation_lint;
 mod code_words;
 mod comment_lint;
 mod docs_lint;
@@ -12,6 +13,7 @@ mod machine_list;
 mod migration_lint;
 mod program_lint;
 mod state_lint;
+mod test_items;
 mod test_run;
 #[cfg(test)]
 mod workspace_members;
@@ -39,6 +41,7 @@ const STEPS: &[Step] = &[
     Step::reads("store migration lint", check_migrations),
     Step::reads("docs lint", check_docs),
     Step::reads("experiment records", check_experiments),
+    Step::reads("guidance citations", citation_lint::check),
     Step::reads("fault records", |root| {
         ledger::check(root, ledger::PROMISES)
     }),
@@ -577,6 +580,7 @@ mod tests {
                 question: String::from("Does it help?"),
                 goal: "#12".parse().unwrap(),
                 parent: None,
+                targets: None,
             })
             .unwrap()
             .id();
@@ -611,6 +615,7 @@ mod tests {
                 question: String::from("Does it help?"),
                 goal: "#12".parse().unwrap(),
                 parent: None,
+                targets: None,
             })
             .unwrap()
             .id();

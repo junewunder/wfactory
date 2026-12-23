@@ -5,7 +5,7 @@ use wf::{Ask, ClaudeCode, Effort, Factory, Gathered, Hand, Run, SignedDuration, 
 
 use crate::arm::change::{all_but_models, listed};
 use crate::arm::differences::Differences;
-use crate::arm::{Arm, Built, CURRENT, Session, THEN, Task, bases, current, how_to_name, named};
+use crate::arm::{Arm, Built, CURRENT, Catalog, Session, THEN, Task, bases, how_to_name, named};
 use crate::effort;
 use crate::guide::Moment;
 use crate::issue_work::ASSIGNMENT;
@@ -296,7 +296,7 @@ impl Shown {
                 let tool = plan.tool();
                 tool.description.len() + tool.input_schema.to_string().len()
             }),
-            differences_from_current: Differences::between(&current(), arm),
+            differences_from_current: Differences::between(&Catalog::offered().current(), arm),
             prompt_bytes: ask.prompt.len(),
             sent_prompt_bytes: sent_prompt.len(),
             sent_prompt,

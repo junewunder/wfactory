@@ -9,6 +9,7 @@ mod git;
 mod given;
 mod journal;
 mod known;
+mod leaks;
 mod linked;
 mod list;
 mod manifest;
@@ -37,6 +38,7 @@ pub use cut::{Cut, CutCase, cut};
 pub use evidence::keep_only_evidence;
 pub use given::{Field, GIVEN_FILE, Given};
 pub use known::{known_title, recorded_answer, refuse_held_out, sealed_paths, trial_gate};
+pub use leaks::{Answer, Bounds, Leak, Reached, Reason, bounds_of, reached};
 pub use linked::{Linked, LinkedIssue, Listed, Parent};
 pub use materialize::{
     ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize, materialize_at,
@@ -45,7 +47,7 @@ pub use materialize::{
 pub use pack::{GIVEN_CHECKSUM_FILE, Packed, pack};
 pub use show::{Shown, show};
 pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
-pub use trial::{Begun, Resumed, TRIAL_ARM, Trial, TrialEnded, begun};
+pub use trial::{Begun, Resumed, TRIAL_ARM, Trial, TrialEnded, begun, reached_in_trial};
 pub use validate::{Expected, Run, Standing, VALIDITY_FILE, Validity, validate};
 
 pub fn register(factory: Factory) -> Factory {
@@ -64,6 +66,7 @@ pub fn register(factory: Factory) -> Factory {
             (check::command(), WithStore(check::run)),
             (seal::command(), WithStore(seal::run)),
             (validate::command(), WithStore(validate::run)),
+            (leaks::command(), WithoutStore(leaks::run)),
         ],
     )
 }

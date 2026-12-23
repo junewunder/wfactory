@@ -2,6 +2,7 @@ use serde::Serialize;
 
 use crate::arm::change::{self, Change, listed};
 use crate::arm::{Arm, Input};
+use crate::retired::RETIRED;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Differences {
@@ -15,7 +16,7 @@ impl Differences {
         let mut changes = change::between(from, to);
         changes.retain(|written| {
             Change::parse(written)
-                .and_then(|change| change.apply(&mut made))
+                .and_then(|change| change.apply(&mut made, RETIRED))
                 .is_ok()
         });
         Differences {

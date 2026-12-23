@@ -76,7 +76,7 @@ impl Checkout {
         std::fs::write(
             path,
             format!(
-                "{written}cases = {CASES:?}\n[arms]\nbaseline = \"minimal\"\nchanged = \"current\"\nrepeats = 1\n{limit}\n"
+                "{written}cases = {CASES:?}\n[arms]\nbaseline = \"minimal\"\nchanged = \"current\"\nrepeats = 1\ncompare_whole_arms = true\n{limit}\n"
             ),
         )
         .unwrap();

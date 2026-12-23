@@ -3,21 +3,41 @@ use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value, json};
 
+use super::look_back::{self, Looks};
+
 #[derive(Args)]
 #[command(
-    about = "List what was adopted from experiments, each with where it was adopted, the experiments it rests on and what retired it, if anything did"
+    about = "List what was adopted from experiments, each with where it was adopted, the experiments it rests on, what retired it, if anything did, and whether the friction it targeted fell",
+    long_about = "List what was adopted from experiments, each with where it was adopted, the experiments it rests on and what retired it, if anything did.\n\nAn adoption that gives the default arm's fingerprints is looked back at for each friction its experiments name: how many of the worker sessions started under each fingerprint had it. The answer is not active yet until a session has started under the later one, and too few sessions until enough were judged on each side. The scheduled function look-back-at-adoptions records the comparison once, when both sides first have enough. A session that made no call, or whose calls cannot all be read, is started and not judged."
 )]
 pub struct List {}
 
 impl List {
     pub fn run(&self, hand: &Hand<'_>) -> Result<()> {
         let all = Adoptions::of_checkout(hand.root()?).all()?;
+        let looks = look_back::at_each(&all, hand.state_dir())?;
         let human = if all.is_empty() {
             String::from("no adoptions in this checkout: experiment adopt records one")
         } else {
-            all.iter().map(lines).collect::<Vec<_>>().join("\n")
+            all.iter()
+                .zip(&looks)
+                .flat_map(|(adopted, looks)| {
+                    std::iter::once(lines(adopted)).chain(looks.iter().flat_map(Looks::lines))
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         };
-        let json = all.iter().map(as_json).collect::<Result<Vec<Value>>>()?;
+        let json = all
+            .iter()
+            .zip(&looks)
+            .map(|(adopted, looks)| {
+                let mut shown = as_json(adopted)?;
+                if let Some(looks) = looks {
+                    shown["look_backs"] = looks.as_json();
+                }
+                Ok(shown)
+            })
+            .collect::<Result<Vec<Value>>>()?;
         hand.show(&human, &Value::Array(json))
     }
 }

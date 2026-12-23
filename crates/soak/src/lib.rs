@@ -7,6 +7,7 @@ mod kill;
 mod landed;
 mod leftovers;
 mod on_disk;
+mod pairs;
 mod plan;
 mod promises;
 mod random;
@@ -31,7 +32,7 @@ use jiff::{SignedDuration, Timestamp};
 
 pub use breach::Breach;
 pub use landed::{Remote, unchecked_landings};
-pub use plan::Plan;
+pub use plan::{Number, Plan};
 pub use promises::breaches;
 pub use report::{Ended, Report};
 pub use rig::scripted_worker;
@@ -40,6 +41,7 @@ pub use solutions::functions;
 use fault::Run;
 use injector::Injector;
 use leftovers::Leftovers;
+use pairs::{Candidates, PairResult};
 use reproduction::Reproductions;
 use rig::Rig;
 
@@ -47,7 +49,7 @@ use rig::Rig;
 #[command(
     bin_name = "cargo xtask soak",
     about = "Run the toy factory with scripted workers for a bounded time and report what became of every unit",
-    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes any reversible fault and, unless the queue drained, waits for the run to settle. Then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. A kill sends SIGKILL to the selected service or pair of services and has no undo. Lane kills require a claim held by that lane. The toy normally rebases in the lander. With --faults, prints the fault plan first and each fault as it is injected and undone, and reports for each when it was injected and undone and how long after that the store has its unit taken up, handed off, finished or landed. A recovery longer than the recovers_within of the fault's record in soak/faults is slow, and a unit that did not move again before the run stopped is not recovered. After the run has stopped, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Then lists the processes, services, unit files, git locks and work trees of done units the run left behind, and removes only the services, their files and its own temporary directory. Exits non-zero on any of those, or when a unit is neither done nor explained, or when a recovery is slow or never came. With --reproductions, writes a file for each promise the run broke and each unit neither done nor explained and each thing it left behind, which reads as an issue: the plan, what broke, what the log said about its unit, if it has one, from the fault to the breach, and the command that reruns it. It prints where each file is and files nothing. The last line printed is the command that runs the same plan again."
+    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes any reversible fault and, unless the queue drained, waits for the run to settle. Then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. A kill sends SIGKILL to the selected service or pair of services and has no undo. Lane kills require a claim held by that lane. The toy normally rebases in the lander. With --faults, prints the fault plan first and each fault as it is injected and undone, and reports for each when it was injected and undone and how long after that the store has its unit taken up, handed off, finished or landed. With --pairs, times the recovery of both faults of a pair from the end of the later one, and says for each pair when both were active and whether the checks passed: a breach counts against the last pair to strike its unit, or else the last pair of all, and one that names no unit against every pair before it. A recovery longer than the recovers_within of the fault's record in soak/faults is slow, and a unit that did not move again before the run stopped is not recovered. After the run has stopped, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Then lists the processes, services, unit files, git locks and work trees of done units the run left behind, and removes only the services, their files and its own temporary directory. Exits non-zero on any of those, or when a unit is neither done nor explained, or when a recovery is slow or never came. With --reproductions, writes a file for each promise the run broke and each unit neither done nor explained and each thing it left behind, which reads as an issue: the plan, what broke, what the log said about its unit, if it has one, from the fault to the breach, and the command that reruns it. It prints where each file is and files nothing. The last line printed is the command that runs the same plan again."
 )]
 pub struct Options {
     #[arg(
@@ -85,9 +87,17 @@ pub struct Options {
         value_name = "NAME,NAME",
         value_delimiter = ',',
         value_parser = fault_name,
-        help = "Inject stalled-worker, store-locked, store-moved, tree-deleted, lock-left, worker-fails, starts-refused, starts-slow or kill-TARGET@STEP when the selected unit has the step open. store-locked holds a write transaction on the state database, by default for longer than a writer waits for it. store-moved sets the version of the state database one past what the toy understands, then restores it and runs up. tree-deleted deletes the directory of the unit's work tree during its session. lock-left leaves an empty lock file as a killed git would: beside the index of the unit's work tree when the plan strikes its session, beside the unit's branch when it strikes a check. The factory removes the branch's lock only when it is in the way and two minutes old, so a run that ends sooner lists it as left behind. worker-fails makes every worker exit non-zero at once. starts-refused makes the service manager refuse every start, and starts-slow makes it take longer over each. Say how long a fault stands with NAME:LENGTH, such as store-locked:90s, except tree-deleted, lock-left and the kills, which nothing undoes. Name a fault twice to inject it twice, one at a time. A tree already gone or a lock already there cannot be struck again, so tree-deleted and lock-left then wait, for the unit's next attempt or for the lock to go. Use --faults kill alone to list the kills without starting a run"
+        help = "Inject stalled-worker, remote-away, remote-rewound, store-locked, store-moved, tree-deleted, lock-left, worker-fails, starts-refused, starts-slow or kill-TARGET@STEP when the selected unit has the step open. remote-away takes the bare remote away for a second by default. remote-rewound needs a prior landing. It records the commit it removes and fails the run if it comes back. A unit stopped for carrying that commit is expected to be stuck and name it. store-locked holds a write transaction on the state database, by default for longer than a writer waits for it. store-moved sets the version of the state database one past what the toy understands, then restores it and runs up. tree-deleted deletes the directory of the unit's work tree during its session. lock-left leaves an empty lock file as a killed git would: beside the index of the unit's work tree when the plan strikes its session, beside the unit's branch when it strikes a check. The factory removes the branch's lock only when it is in the way and two minutes old, so a run that ends sooner lists it as left behind. worker-fails makes every worker exit non-zero at once. starts-refused makes the service manager refuse every start, and starts-slow makes it take longer over each. Say how long a fault stands with NAME:LENGTH, such as store-locked:90s, except remote-rewound, tree-deleted, lock-left and the kills, which nothing undoes. Name a fault twice to inject it twice, one at a time. A tree already gone or a lock already there cannot be struck again, so tree-deleted and lock-left then wait, for the unit's next attempt or for the lock to go. Use --faults kill alone to list the kills without starting a run"
     )]
     pub faults: Vec<String>,
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "faults",
+        value_parser = clap::value_parser!(u32).range(1..),
+        help = "Inject N pairs drawn from --faults instead of each fault alone. Two faults that can strike at one step wait until both can, a kill for its target to run and a fault on disk for a tree to delete or room for its lock, and are injected in the same look at the store. The second fault of any other pair is injected before the undo of the first, or within a few seconds of a first fault that nothing undoes, or not at all. No pair holds one fault twice or two that a never_paired_with in soak/faults keeps apart. N may be no more than fit in --for at the longest a pair of these faults can stand, with time for each to recover"
+    )]
+    pub pairs: Option<u32>,
     #[arg(
         long,
         help = "Seed the toy in this directory and leave it there, instead of in a temporary one removed at the end"
@@ -148,7 +158,13 @@ impl Options {
             faults.is_empty() || !not_held.is_empty(),
             "--faults has no unit to strike, as --hold holds the worker of every one: hold fewer, or add --function"
         );
-        Plan::draw(self.seed, &faults, &not_held)
+        let Some(pairs) = self.pairs else {
+            return Plan::draw(self.seed, &faults, &not_held);
+        };
+        let pairs = usize::try_from(pairs)?;
+        let candidates = Candidates::among(&faults)?;
+        candidates.refuse_more_than_fit(pairs, self.bound)?;
+        Plan::draw_pairs(self.seed, pairs, candidates, &not_held)
     }
 
     pub fn rerun(&self) -> anyhow::Result<String> {
@@ -165,6 +181,9 @@ impl Options {
         }
         if !self.faults.is_empty() {
             command.push_str(&format!(" --faults {}", self.faults.join(",")));
+        }
+        if let Some(pairs) = self.pairs {
+            command.push_str(&format!(" --pairs {pairs}"));
         }
         Ok(command)
     }
@@ -254,9 +273,16 @@ pub fn run(
     let Finished {
         report,
         leftovers,
+        pairs,
         reproductions,
     } = finished;
     write!(out, "{report}{leftovers}")?;
+    if !pairs.is_empty() {
+        writeln!(out, "each pair of faults:")?;
+    }
+    for pair in pairs {
+        writeln!(out, "  {pair}")?;
+    }
     for written in reproductions {
         match written {
             Ok(path) => writeln!(out, "to start a fix from: {}", path.display())?,
@@ -274,6 +300,7 @@ pub fn run(
 struct Finished {
     report: Report,
     leftovers: Leftovers,
+    pairs: Vec<PairResult>,
     reproductions: Vec<anyhow::Result<PathBuf>>,
 }
 
@@ -301,6 +328,7 @@ fn soak(
     let mut injector = Injector::new(
         plan,
         &faulted,
+        rig.remote()?,
         function_of,
         rig.read_store()?,
         clock.wall,
@@ -316,14 +344,20 @@ fn soak(
         .context("the last faults could not be ended");
     let ended = ended?;
     undone?;
-    let verdict = rig.judged_once_settled(chosen);
+    let verdict = rig.judged_once_settled(chosen, &injector.remote);
     let judged_at = (clock.wall)();
     let recoveries = injector.recoveries();
     rig.down()?;
-    let report = Report::new(ended, verdict?, recoveries?, rig.breaches()?);
+    let report = Report::new(
+        ended,
+        verdict?,
+        recoveries?,
+        rig.breaches(&injector.remote)?,
+    );
     let leftovers = rig.leftovers()?;
     let mut broken = report.broken_promises(judged_at);
     broken.extend(leftovers.breaches());
+    let pairs = PairResult::of_each(report.recoveries(), &broken)?;
     let reproductions = match &options.reproductions {
         Some(into) => Reproductions {
             options,
@@ -338,6 +372,7 @@ fn soak(
     Ok(Finished {
         report,
         leftovers,
+        pairs,
         reproductions,
     })
 }
@@ -370,11 +405,19 @@ mod tests {
             vec![],
             vec![
                 "--faults",
-                "kill-lane@rebase,stalled-worker,starts-slow,store-locked:90s,worker-fails:5s,store-moved,starts-refused,kill-lane-with-job@session",
+                "kill-lane@rebase,remote-away:2s,remote-rewound,stalled-worker,starts-slow,store-locked:90s,worker-fails:5s,store-moved,starts-refused,kill-lane-with-job@session",
             ],
             vec![
                 "--faults",
                 "store-locked:1m 30s,store-moved:1 minute 30 seconds",
+            ],
+            vec![
+                "--faults",
+                "stalled-worker,store-locked:20s,kill-lane@session,kill-lander@push",
+                "--pairs",
+                "3",
+                "--seed",
+                "4",
             ],
             vec![
                 "--for",
@@ -444,6 +487,32 @@ mod tests {
     }
 
     #[test]
+    fn pairs_need_faults_and_no_more_of_them_than_fit_in_the_run() {
+        assert!(parsed(&["--pairs", "1"]).is_err());
+        assert!(
+            parsed(&[
+                "--faults",
+                "stalled-worker,kill-lane@session",
+                "--pairs",
+                "0"
+            ])
+            .is_err()
+        );
+        let refused = |faults, pairs| {
+            parsed(&["--for", "5m", "--faults", faults, "--pairs", pairs])
+                .unwrap()
+                .plan()
+                .map(|plan| plan.to_string())
+                .map_err(|error| error.to_string())
+        };
+        assert!(refused("store-locked,kill-lane@session", "5").is_ok());
+        let past = refused("store-locked,kill-lane@session", "6").unwrap_err();
+        assert!(past.contains("the cap of 5 for --for 300s"), "{past}");
+        let apart = refused("store-locked,store-moved", "1").unwrap_err();
+        assert!(apart.contains("never_paired_with"), "{apart}");
+    }
+
+    #[test]
     fn listing_the_kills_never_starts_the_toy_and_every_choice_plans_the_named_step() {
         let options = parsed(&["--faults", "kill"]).unwrap();
         let clock = Clock {
@@ -475,7 +544,7 @@ mod tests {
         }
         for choice in listed.lines() {
             let plan = parsed(&["--faults", choice]).unwrap().plan().unwrap();
-            let planned = &plan.faults[0];
+            let planned = &plan.entries[0].first;
             assert_eq!(
                 choice,
                 format!("{}@{}", planned.fault.name, planned.trigger.step)
@@ -517,7 +586,7 @@ mod tests {
             let seed = seed.to_string();
             let args = [&two[..], &["--faults", "stalled-worker", "--seed", &seed]].concat();
             let plan = parsed(&args).unwrap().plan().unwrap();
-            assert_eq!(plan.faults[0].trigger.unit, 2);
+            assert_eq!(plan.entries[0].first.trigger.unit, 2);
         }
         let all = [&two[..], &["--hold", "roman", "--faults", "stalled-worker"]].concat();
         let refused = parsed(&all).unwrap().plan().unwrap_err().to_string();

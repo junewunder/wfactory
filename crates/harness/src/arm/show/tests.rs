@@ -13,6 +13,10 @@ fn arm(name: &str) -> Arm {
     named(Some(name.to_owned())).unwrap()
 }
 
+fn current() -> Arm {
+    Catalog::offered().current()
+}
+
 fn shown(name: &str) -> Shown {
     Shown::of(&arm(name)).unwrap()
 }

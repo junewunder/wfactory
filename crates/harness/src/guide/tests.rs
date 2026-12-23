@@ -21,6 +21,25 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     GUIDES.iter().map(|guide| guide.name)
 }
 
+impl Guides {
+    pub fn of(guides: &'static [Guide], moment: Moment) -> Guides {
+        Guides(
+            guides
+                .iter()
+                .map(|guide| Placed { guide, moment })
+                .collect(),
+        )
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &'static str> {
+        self.0.iter().map(|placed| placed.guide.name)
+    }
+
+    pub fn take_away(&mut self, name: &str) {
+        self.0.retain(|placed| placed.guide.name != name);
+    }
+}
+
 fn stated() -> Guide {
     Guide {
         name: "greet",

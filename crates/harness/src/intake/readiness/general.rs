@@ -3,7 +3,7 @@ use super::phrases::{PHRASES, says_any};
 use super::places::place;
 use super::prerequisites::prerequisites;
 use super::reserved::unanswered_choice;
-use super::{Answer, Question, Quote, Reading};
+use super::{Answer, AskedOf, Question, Quote, Reading};
 use crate::intake::Assignment;
 
 pub const GENERAL: &[Question] = &[
@@ -11,30 +11,35 @@ pub const GENERAL: &[Question] = &[
         key: "acceptance",
         asks: "Does the body have an acceptance section with an item someone can observe?",
         ready: Answer::Yes,
+        asked_of: AskedOf::EveryIssue,
         read: acceptance,
     },
     Question {
         key: "place",
         asks: "Does the body name where, as a path or symbol in code formatting?",
         ready: Answer::Yes,
+        asked_of: AskedOf::EveryIssue,
         read: place,
     },
     Question {
         key: "prerequisites",
         asks: "Is every prerequisite stated in the body or a comment also a native blocker?",
         ready: Answer::Yes,
+        asked_of: AskedOf::EveryIssue,
         read: prerequisites,
     },
     Question {
         key: "one-change",
         asks: "Is it one change?",
         ready: Answer::Yes,
+        asked_of: AskedOf::EveryIssue,
         read: one_change,
     },
     Question {
         key: "unanswered-choice",
         asks: "Does the issue mark a choice for the owner that nobody has answered?",
         ready: Answer::No,
+        asked_of: AskedOf::EveryIssue,
         read: unanswered_choice,
     },
 ];

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+mod defects;
 mod reserved;
 
 use std::collections::BTreeSet;
@@ -7,7 +8,9 @@ use std::collections::BTreeSet;
 use wf::{Value, json};
 
 use super::phrases::{PHRASES, Phrases};
-use super::{Answer, GENERAL, HOUSE, KeyAskedTwice, Question, Quote, Reading, review};
+use super::{
+    Answer, AskedOf, GENERAL, HOUSE, KeyAskedTwice, Question, Quote, Reading, of_defects, review,
+};
 use crate::intake::Assignment;
 use crate::intake::tests::{from_raw, raw_answer};
 use crate::propose::PROPOSED;
@@ -353,6 +356,7 @@ const POLITE: Question = Question {
     key: "polite",
     asks: "Does the body say please?",
     ready: Answer::Yes,
+    asked_of: AskedOf::EveryIssue,
     read: |record| Reading {
         answer: if record.body.contains("please") {
             Answer::Yes
@@ -561,6 +565,11 @@ fn names_of_this_repo_in(questions: &[Question]) -> Vec<String> {
         reserved_for_the_owner,
         declares,
         before_declares,
+        observed_titles,
+        reproduce_titles,
+        expected_titles,
+        cause_titles,
+        may_state_a_cause,
     } = PHRASES;
     let phrases = [
         acceptance_titles,
@@ -570,6 +579,11 @@ fn names_of_this_repo_in(questions: &[Question]) -> Vec<String> {
         reserved_for_the_owner,
         declares,
         before_declares,
+        observed_titles,
+        reproduce_titles,
+        expected_titles,
+        cause_titles,
+        may_state_a_cause,
     ]
     .concat();
     let words = questions
@@ -582,6 +596,7 @@ fn names_of_this_repo_in(questions: &[Question]) -> Vec<String> {
     [
         crate::check().command.join(" "),
         crate::READY.to_owned(),
+        crate::DEFECT.to_owned(),
         PROPOSED.to_owned(),
         Provider::Claude.label(),
         Provider::Codex.label(),
@@ -594,6 +609,10 @@ fn names_of_this_repo_in(questions: &[Question]) -> Vec<String> {
 #[test]
 fn the_general_set_names_neither_the_gate_nor_a_label_of_this_repo() {
     assert_eq!(names_of_this_repo_in(GENERAL), Vec::<String>::new());
+    assert_eq!(
+        names_of_this_repo_in(&of_defects(crate::DEFECT)),
+        Vec::<String>::new()
+    );
     assert_eq!(
         names_of_this_repo_in(&[GENERAL, HOUSE].concat()),
         [crate::check().command.join(" ")],
