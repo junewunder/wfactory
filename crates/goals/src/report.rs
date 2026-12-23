@@ -6,11 +6,12 @@ use serde::Serialize;
 use tracker::{Cursor, Question};
 use wf::{Timestamp, Tracker, UnitId, anyhow};
 
+use crate::free_text::{FreeText, Places};
 use crate::grouped::{Goal, GoalIssue, Goals};
 use crate::listing::Listing;
-use crate::names::{Name, Names, Prose, issue_id};
+use crate::names::{Name, Names, issue_id};
 use crate::owner_needs::{Asking, NeedsTheOwner, with_those_that_filed_it};
-use crate::progress::{Fact, Furthest, Landed, Progress, Sources, last_landed};
+use crate::progress::{Fact, Furthest, InTheRun, Landed, Progress, Sources, last_landed};
 use crate::since::{Moved, Unchanged};
 use crate::work::{Work, opened};
 
@@ -48,7 +49,7 @@ pub struct GoalReport {
 pub struct Asked {
     pub goal: Name,
     pub url: String,
-    pub reason: Option<Prose>,
+    pub reason: Option<FreeText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -97,14 +98,14 @@ pub struct NotShown {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Stuck {
     pub unit: Name,
-    pub why: Prose,
+    pub why: FreeText,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Unsure {
     pub about: Name,
     pub what: &'static str,
-    pub why: Prose,
+    pub why: FreeText,
 }
 
 struct OfUnits<T> {
@@ -129,7 +130,7 @@ impl Waiting {
     fn read(
         conn: &Connection,
         questions: &[Question],
-        names: &Names,
+        names: &Names<'_>,
     ) -> Result<Waiting, tracker::Error> {
         let stuck = tracker::stuck_units(conn)?
             .into_iter()
@@ -158,10 +159,10 @@ impl Waiting {
     }
 }
 
-fn unknowns_of(issue: &Name, progress: &Progress, names: &Names) -> Vec<Unsure> {
+fn unknowns_of(issue: &Name, progress: &Progress, names: &Names<'_>) -> Vec<Unsure> {
     let run = match &progress.active {
-        Some(wf::Holds::CannotTell { why }) => Some(why),
-        Some(wf::Holds::Held | wf::Holds::NotHeld) | None => None,
+        Some(InTheRun::CannotTell { why }) => Some(why),
+        Some(InTheRun::Held | InTheRun::NotHeld) | None => None,
     };
     [
         (
@@ -172,21 +173,21 @@ fn unknowns_of(issue: &Name, progress: &Progress, names: &Names) -> Vec<Unsure> 
             "whether it is on the default branch",
             progress.landed.why_unknown(),
         ),
-        ("whether the run has it", run.map(String::as_str)),
+        ("whether the run has it", run),
     ]
     .into_iter()
     .filter_map(|(what, why)| {
         Some(Unsure {
             about: issue.clone(),
             what,
-            why: names.prose(why?),
+            why: names.prose(why?.as_str()),
         })
     })
     .collect()
 }
 
-fn evidence_of(issue: &GoalIssue, name: Name, progress: Progress, names: &Names) -> Evidence {
-    let spelled = |why: String| names.prose(&why).to_string();
+fn evidence_of(issue: &GoalIssue, name: Name, progress: Progress, names: &Names<'_>) -> Evidence {
+    let spelled = |why: FreeText| names.prose(why.as_str());
     Evidence {
         issue: name,
         check: progress.demonstrated.map(
@@ -200,7 +201,10 @@ fn evidence_of(issue: &GoalIssue, name: Name, progress: Progress, names: &Names)
         pull_request: last_landed(&issue.units)
             .and_then(|(unit, _)| unit.pull_request.as_ref())
             .map(|merged| Merged {
-                name: names.name(issue.title.as_deref(), issue_id(merged.number)),
+                name: names.name(
+                    issue.title.as_ref().map(FreeText::as_str),
+                    issue_id(merged.number),
+                ),
                 url: merged.url.clone(),
             }),
         run_has_it: progress.state == Furthest::Active,
@@ -209,9 +213,10 @@ fn evidence_of(issue: &GoalIssue, name: Name, progress: Progress, names: &Names)
 
 struct Reading<'a> {
     listing: &'a Listing,
-    names: Names,
+    names: Names<'a>,
     waiting: Waiting,
     sources: &'a Sources<'a>,
+    places: &'a Places,
 }
 
 impl Reading<'_> {
@@ -243,7 +248,7 @@ impl Reading<'_> {
 
     fn report(&self, goal: &Goal) -> GoalReport {
         let names = &self.names;
-        let name = names.name(goal.title.as_deref(), goal.reference());
+        let name = names.name(goal.title.as_ref().map(FreeText::as_str), goal.reference());
         let units = goal.units();
         let mut report = GoalReport {
             what_you_can_do_now: Vec::new(),
@@ -257,12 +262,18 @@ impl Reading<'_> {
             what_you_asked_for: Asked {
                 goal: name,
                 url: goal.url.clone(),
-                reason: goal.reason.as_deref().map(|reason| names.prose(reason)),
+                reason: goal
+                    .reason
+                    .as_ref()
+                    .map(|reason| names.prose(reason.as_str())),
             },
         };
         for issue in &goal.issues {
-            let name = names.name(issue.title.as_deref(), issue_id(issue.number));
-            let progress = Progress::of(&issue.url, &issue.units, self.sources);
+            let name = names.name(
+                issue.title.as_ref().map(FreeText::as_str),
+                issue_id(issue.number),
+            );
+            let progress = Progress::of(&issue.url, &issue.units, self.sources, self.places);
             let uncertain = &mut report.what_remains_uncertain;
             if issue.title.is_none() && issue.url != goal.url {
                 uncertain.unknown.push(Unsure {
@@ -304,6 +315,7 @@ impl Reading<'_> {
 pub fn report(
     state_dir: &Path,
     factory: &str,
+    places: &Places,
     listing: &Listing,
     sources: &Sources<'_>,
     since: Option<Cursor>,
@@ -317,8 +329,8 @@ pub fn report(
     let work = Work::of(&mut store)?;
     let units = Tracker::new(&mut store).list(None)?;
     let questions = Tracker::new(&mut store).questions()?;
-    let names = Names::read(listing, &work, &units, &questions)?;
-    let goals = Goals::of(listing, &work);
+    let names = Names::read(listing, &work, &units, &questions, places)?;
+    let goals = Goals::of(listing, &work, places);
     let conn = store.sql()?;
     let waiting = Waiting::read(conn, &questions, &names)?;
     let needs_the_owner = Asking {
@@ -333,6 +345,7 @@ pub fn report(
         names,
         waiting,
         sources,
+        places,
     };
     let (shown, unchanged) = match since {
         None => (goals.goals, None),
@@ -457,7 +470,7 @@ impl GoalReport {
     fn lines(&self) -> Vec<String> {
         let asked = &self.what_you_asked_for;
         let mut request = vec![asked.goal.to_string()];
-        request.extend(asked.reason.iter().map(Prose::to_string));
+        request.extend(asked.reason.iter().map(FreeText::to_string));
         let works = self.what_you_can_do_now.iter().map(Works::words);
         let evidence = self.how_we_know.iter().flat_map(Evidence::lines);
         let decisions = self

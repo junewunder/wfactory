@@ -728,6 +728,65 @@ sessions = 8
     }
 
     #[test]
+    fn the_experiment_step_refuses_to_retire_the_old_path_while_one_route_of_three_needs_it() {
+        let root = tempfile::tempdir().unwrap();
+        let records = experiments::Records::of_checkout(root.path());
+        let id = records
+            .create(&experiments::New {
+                name: String::from("Made-up count"),
+                question: String::from("Do both count alike?"),
+                goal: "#12".parse().unwrap(),
+                parent: None,
+                targets: None,
+            })
+            .unwrap()
+            .id();
+        let closing = experiments::Closing {
+            outcome: String::from("supported"),
+            learned: vec![String::from("they do")],
+            uncertain: String::from("nothing"),
+            next: String::from("nothing"),
+        };
+        records.close(id, &closing, &[]).unwrap();
+        let writes = |directory: &str, name: &str, text: &str| {
+            let directory = root.path().join(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(directory.join(name), text).unwrap();
+        };
+        let new = |route: &str| {
+            format!(
+                "[[route]]\nname = \"{route}\"\nauthoritative = \"new\"\nevidence = [\"E-001\"]\n"
+            )
+        };
+        let old = "[[route]]\nname = \"empty-file\"\nauthoritative = \"old\"\nadvance_when = \"it is counted\"\n";
+        let migrates = |last: &str| {
+            let text = format!(
+                "title = \"Made-up line counter\"\nold = {{ name = \"count-v1\", path = \"v1\" }}\nnew = {{ name = \"count-v2\", path = \"v2\" }}\n{}{}{last}",
+                new("ascii"),
+                new("crlf")
+            );
+            writes(experiments::MIGRATIONS_DIRECTORY, "count.toml", &text);
+        };
+        migrates(old);
+        check_experiments(root.path()).unwrap();
+        writes(
+            experiments::RETIREMENTS_DIRECTORY,
+            "R-001.toml",
+            "id = \"R-001\"\ntitle = \"Made-up removal\"\nobserved = \"nobody ran it\"\nreturn_when = \"it is missed\"\n[retires]\npath = \"v1\"\n",
+        );
+        let refused = check_experiments(root.path()).unwrap_err().to_string();
+        for part in [
+            "Made-up removal (R-001) retires v1",
+            "Made-up line counter (count)",
+            "for the route empty-file:",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+        migrates(&new("empty-file"));
+        check_experiments(root.path()).unwrap();
+    }
+
+    #[test]
     fn the_experiment_step_refuses_a_route_moved_without_evidence_and_two_of_one_name() {
         let root = tempfile::tempdir().unwrap();
         let migrations = root.path().join(experiments::MIGRATIONS_DIRECTORY);

@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use wf::{Timestamp, UnitId};
 
+use crate::free_text::{FreeText, Places};
 use crate::listing::{Listed, Listing};
-use crate::names::{Name, issue_id};
+use crate::names::{issue_id, titled};
 use crate::owner_view::Correction;
 use crate::progress::{Progress, Sources};
 use crate::work::{UnitWork, Work};
@@ -23,10 +24,10 @@ pub struct Goals {
 pub struct Goal {
     pub number: u64,
     pub url: String,
-    pub title: Option<String>,
-    pub reason: Option<String>,
+    pub title: Option<FreeText>,
+    pub reason: Option<FreeText>,
     pub view: Option<String>,
-    pub corrections: Vec<Correction>,
+    pub corrections: Vec<Correction<FreeText>>,
     pub issues: Vec<GoalIssue>,
 }
 
@@ -34,7 +35,7 @@ pub struct Goal {
 pub struct GoalIssue {
     pub number: u64,
     pub url: String,
-    pub title: Option<String>,
+    pub title: Option<FreeText>,
     pub state: String,
     pub units: Vec<UnitWork>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42,7 +43,8 @@ pub struct GoalIssue {
 }
 
 impl Goals {
-    pub fn of(listing: &Listing, work: &Work) -> Goals {
+    pub fn of(listing: &Listing, work: &Work, places: &Places) -> Goals {
+        let told = |text: &String| FreeText::of(text, places);
         let listed: BTreeMap<&str, &Listed> = listing
             .issues
             .iter()
@@ -59,10 +61,11 @@ impl Goals {
                 .or_insert_with(|| Goal {
                     number,
                     url: url.clone(),
-                    title: title.clone(),
+                    title: title.as_ref().map(told),
                     reason: listed
                         .get(url.as_str())
-                        .and_then(|goal| goal.reason.clone()),
+                        .and_then(|goal| goal.reason.as_ref())
+                        .map(told),
                     view: None,
                     corrections: Vec::new(),
                     issues: Vec::new(),
@@ -71,7 +74,7 @@ impl Goals {
                 .push(GoalIssue {
                     number: issue.number,
                     url: issue.url.clone(),
-                    title: issue.title.clone(),
+                    title: issue.title.as_ref().map(told),
                     state: issue.state.clone(),
                     units: work.on(&listing.repo, issue.number).to_vec(),
                     progress: None,
@@ -82,7 +85,12 @@ impl Goals {
             goal.issues.sort_by_key(|issue| issue.number);
             if !goal.elsewhere() {
                 goal.view = Some(work.owner_views.view(goal).to_string());
-                goal.corrections = work.owner_views.open_corrections(goal.number).to_vec();
+                goal.corrections = work
+                    .owner_views
+                    .open_corrections(goal.number)
+                    .iter()
+                    .map(|correction| correction.told(places))
+                    .collect();
             }
         }
         Goals {
@@ -98,9 +106,9 @@ impl Goals {
         }
     }
 
-    pub fn with_progress(mut self, sources: &Sources<'_>) -> Goals {
+    pub fn with_progress(mut self, sources: &Sources<'_>, places: &Places) -> Goals {
         for issue in self.goals.iter_mut().flat_map(|goal| &mut goal.issues) {
-            issue.progress = Some(Progress::of(&issue.url, &issue.units, sources));
+            issue.progress = Some(Progress::of(&issue.url, &issue.units, sources, places));
         }
         self
     }
@@ -182,7 +190,7 @@ impl Goal {
     }
 
     pub(crate) fn name(&self) -> String {
-        Name::of(self.title.as_deref(), self.reference()).to_string()
+        titled(self.title.as_ref(), &self.reference())
     }
 }
 
@@ -196,7 +204,7 @@ impl GoalIssue {
         };
         format!(
             "{}: {}, {units}",
-            Name::of(self.title.as_deref(), issue_id(self.number)),
+            titled(self.title.as_ref(), &issue_id(self.number)),
             self.state
         )
     }

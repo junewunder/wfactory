@@ -2,12 +2,11 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use strum::Display;
 
 use crate::decisions::{is_supported, malformed, misworded};
 use crate::files::Loaded;
 use crate::text::texts_of_migration;
-use crate::{Error, Id, Problem, Record, Scope, Slug};
+use crate::{Error, Id, Problem, Record, RouteSide, Scope, Slug};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Migration {
@@ -30,21 +29,33 @@ pub struct Implementation {
 pub enum Route {
     Old {
         name: Slug,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         advance_when: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        returned: Vec<Returned>,
     },
     New {
         name: Slug,
         #[serde(default)]
         evidence: Vec<Id>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        advance_when: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        returned: Vec<Returned>,
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]
-#[strum(serialize_all = "snake_case")]
-pub enum RouteSide {
-    Old,
-    New,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Returned {
+    pub evidence: Vec<Id>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Moved<'a> {
+    Advanced { evidence: Id },
+    Returned { reason: &'a str },
 }
 
 #[derive(Deserialize)]
@@ -96,16 +107,61 @@ impl Route {
         }
     }
 
+    pub fn advance_when(&self) -> &str {
+        match self {
+            Route::Old { advance_when, .. } | Route::New { advance_when, .. } => advance_when,
+        }
+    }
+
+    pub fn returned(&self) -> &[Returned] {
+        match self {
+            Route::Old { returned, .. } | Route::New { returned, .. } => returned,
+        }
+    }
+
+    pub(crate) fn moved_to(&self, side: RouteSide, moved: Moved<'_>) -> Route {
+        let name = self.name().clone();
+        let advance_when = self.advance_when().to_owned();
+        let mut returned = self.returned().to_vec();
+        let evidence = match moved {
+            Moved::Advanced { evidence } => vec![evidence],
+            Moved::Returned { reason } => {
+                returned.push(Returned {
+                    evidence: self.evidence().to_vec(),
+                    reason: reason.trim().to_owned(),
+                });
+                Vec::new()
+            }
+        };
+        match side {
+            RouteSide::Old => Route::Old {
+                name,
+                advance_when,
+                returned,
+            },
+            RouteSide::New => Route::New {
+                name,
+                evidence,
+                advance_when,
+                returned,
+            },
+        }
+    }
+
     fn unjustified(&self, path: &Path) -> Option<Problem> {
         let path = path.to_path_buf();
         match self {
-            Route::Old { name, advance_when } if advance_when.trim().is_empty() => {
+            Route::Old {
+                name,
+                advance_when,
+                returned,
+            } if advance_when.trim().is_empty() && returned.is_empty() => {
                 Some(Problem::OldWithoutAdvance {
                     path,
                     route: name.clone(),
                 })
             }
-            Route::New { name, evidence } if evidence.is_empty() => {
+            Route::New { name, evidence, .. } if evidence.is_empty() => {
                 Some(Problem::NewWithoutEvidence {
                     path,
                     route: name.clone(),
@@ -115,20 +171,54 @@ impl Route {
         }
     }
 
-    fn unsupported(&self, path: &Path, experiments: &Loaded<Record>) -> Vec<Problem> {
+    fn unknown_evidence(&self, path: &Path, experiments: &Loaded<Record>) -> Vec<Problem> {
+        let earlier = self.returned().iter().flat_map(|it| &it.evidence);
+        let cited: BTreeSet<&Id> = self.evidence().iter().chain(earlier).collect();
+        cited
+            .into_iter()
+            .filter(|id| !experiments.ids.contains(id))
+            .map(|id| Problem::NoEvidence {
+                path: path.to_path_buf(),
+                evidence: *id,
+            })
+            .collect()
+    }
+
+    fn unexplained_returns(&self, path: &Path) -> Vec<Problem> {
+        (1..)
+            .zip(self.returned())
+            .filter_map(|(nth, returned)| {
+                let missing: Vec<&'static str> = [
+                    ("evidence", returned.evidence.is_empty()),
+                    ("reason", returned.reason.trim().is_empty()),
+                ]
+                .into_iter()
+                .filter_map(|(field, unstated)| unstated.then_some(field))
+                .collect();
+                (!missing.is_empty()).then(|| Problem::ReturnedWithout {
+                    path: path.to_path_buf(),
+                    route: self.name().clone(),
+                    nth,
+                    missing,
+                })
+            })
+            .collect()
+    }
+
+    fn unsupported(
+        &self,
+        path: &Path,
+        migration: &Slug,
+        experiments: &Loaded<Record>,
+    ) -> Vec<Problem> {
         self.evidence()
             .iter()
             .filter_map(|id| {
                 let path = path.to_path_buf();
-                if !experiments.ids.contains(id) {
-                    return Some(Problem::NoEvidence {
-                        path,
-                        evidence: *id,
-                    });
-                }
                 let record = experiments.records.get(id)?;
                 (!is_supported(record)).then(|| Problem::UnsupportedRoute {
                     path,
+                    migration: migration.clone(),
                     route: self.name().clone(),
                     title: record.title(),
                     standing: record.standing(),
@@ -148,15 +238,30 @@ impl Migration {
     }
 
     pub fn authoritative(&self, route: &Slug) -> Result<RouteSide, Error> {
+        self.route(route).map(Route::side)
+    }
+
+    pub(crate) fn route(&self, route: &Slug) -> Result<&Route, Error> {
         self.routes
             .iter()
             .find(|listed| listed.name() == route)
-            .map(Route::side)
-            .ok_or_else(|| Error::UnlistedRoute {
-                title: self.titled(),
-                slug: self.slug.clone(),
-                route: route.clone(),
-            })
+            .ok_or_else(|| self.unlisted(route))
+    }
+
+    pub(crate) fn unlisted(&self, route: &Slug) -> Error {
+        Error::UnlistedRoute {
+            title: self.titled(),
+            slug: self.slug.clone(),
+            route: route.clone(),
+        }
+    }
+
+    pub(crate) fn on_the_old_side(&self) -> Vec<Slug> {
+        self.routes
+            .iter()
+            .filter(|route| route.side() == RouteSide::Old)
+            .map(|route| route.name().clone())
+            .collect()
     }
 
     pub fn implementation(&self, side: RouteSide) -> &Implementation {
@@ -192,7 +297,9 @@ impl Migration {
                 });
             }
             problems.extend(route.unjustified(path));
-            problems.extend(route.unsupported(path, experiments));
+            problems.extend(route.unexplained_returns(path));
+            problems.extend(route.unknown_evidence(path, experiments));
+            problems.extend(route.unsupported(path, &self.slug, experiments));
         }
         problems
     }

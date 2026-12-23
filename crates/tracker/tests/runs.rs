@@ -654,7 +654,7 @@ fn a_claim_of_one_kind_waits_for_that_kind_and_not_for_other_queued_work() {
     let (_dir, mut store) = store();
     let quick_claimed = |store: &mut Store, too_long: &[&str], labels: LabelFilter| {
         Tracker::new(store)
-            .with_only_kind(Some("quick"))
+            .with_only_kinds(Some(&[String::from("quick")]))
             .with_too_long(too_long.iter().map(|&kind| kind.to_owned()).collect())
             .with_labels(labels)
             .claim("lane-1", TTL, at(1))

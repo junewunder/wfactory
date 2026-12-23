@@ -404,7 +404,11 @@ fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_th
     assert!(toy.units().is_empty());
     let lane = toy.lane();
     let printed = String::from_utf8(lane.stdout).unwrap();
-    assert_eq!(printed.lines().count(), 3, "{printed}");
+    let units_ran = printed
+        .lines()
+        .filter(|line| !line.starts_with("scheduled function file-unwritten ran (run "))
+        .count();
+    assert_eq!(units_ran, 2, "{printed}");
     assert!(
         printed.starts_with("scheduled function file-unwritten ran (run 1)\n"),
         "{printed}"
