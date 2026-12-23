@@ -4,11 +4,12 @@ mod support;
 
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use experiments::{Arm, Ending, Records, Trial, Trials, Usage, Verdict, Worker};
 use serde_json::{Value, json};
 use support::github::GitHub;
-use support::runner::{Runner, wait_until};
+use support::runner::{Runner, Waited, looks_until};
 use support::synthetic_case::{READY_GATE, adds_a_synthetic_case};
 use support::{answers, git, succeeds};
 
@@ -202,8 +203,8 @@ impl Checkout {
         self.workers_give_up_at_once();
         std::fs::write(self.github.world.at("saw.waits"), "").unwrap();
         self.queues_it();
-        let runner = Runner::starts(self.lane());
-        wait_until("a second trial started", || self.sessions_started() == 2);
+        let mut runner = Runner::starts(self.lane());
+        runner.wait_until("a second trial started", || self.sessions_started() == 2);
         assert_eq!(self.trials().len(), 1);
         runner
     }
@@ -422,8 +423,8 @@ fn the_issue_that_asked_hears_once_how_the_experiment_ended_though_its_lane_died
     checkout.workers_give_up_at_once();
     checkout.is_asked_for_by_an_issue();
     std::fs::write(checkout.github.world.at("gh/comment_waits"), "").unwrap();
-    let runner = Runner::starts(checkout.lane());
-    wait_until("the comment was posted", || {
+    let mut runner = Runner::starts(checkout.lane());
+    runner.wait_until("the comment was posted", || {
         !checkout.github.comments_on_the_issue().is_empty()
     });
     runner.dies_with_its_lane();
@@ -468,4 +469,42 @@ fn approval_withdrawn_since_the_function_last_ran_starts_no_session() {
     );
     assert_eq!(checkout.sessions_started(), 0);
     assert!(checkout.github.comments_on_the_issue().is_empty());
+}
+
+#[test]
+fn a_wait_on_a_started_factory_outlasts_a_minute_and_ends_with_the_commands_own_limit() {
+    let waits = |needed: Duration| {
+        let paused = std::cell::Cell::new(Duration::ZERO);
+        let waited = looks_until(
+            || paused.get() >= needed,
+            || None,
+            |pause| paused.set(paused.get() + pause),
+        );
+        (waited, paused.get())
+    };
+    let past_a_minute = Duration::from_secs(200);
+    assert_eq!(waits(past_a_minute), (Waited::Held, past_a_minute));
+    assert_eq!(
+        waits(Duration::MAX),
+        (Waited::TooLong, support::COMMAND_TIME_LIMIT)
+    );
+}
+
+#[test]
+#[should_panic(
+    expected = "never a trial started: the process waited on ended first, exit status: 3\nno room"
+)]
+fn a_factory_that_ends_early_fails_the_wait_with_its_exit_status_and_what_it_said() {
+    let mut ends_early = Command::new("sh");
+    ends_early.args(["-c", "echo 'no room' >&2; exit 3"]);
+    Runner::starts(ends_early).wait_until("a trial started", || false);
+}
+
+#[test]
+fn what_a_factory_did_just_before_it_ended_still_counts() {
+    let ended = Command::new("true").status().unwrap();
+    assert_eq!(
+        looks_until(|| true, || Some(ended), |_| panic!("waited for nothing")),
+        Waited::Held
+    );
 }
