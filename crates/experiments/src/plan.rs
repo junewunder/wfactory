@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::problem::ways_to_change_design;
-use crate::{Arms, Id, Record, Trial};
+use crate::{Arms, Id, Record, Slot, Trial};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{title} {flaw}{}", self.remedy())]
@@ -88,7 +88,11 @@ pub struct PlannedTrial {
 
 impl PlannedTrial {
     pub fn is_recorded_by(&self, trial: &Trial) -> bool {
-        trial.case == self.case && trial.repeat == self.repeat && trial.arm.name == self.arm
+        self.takes(&trial.slot())
+    }
+
+    pub fn takes(&self, slot: &Slot) -> bool {
+        slot.case == self.case && slot.repeat == self.repeat && slot.arm.name == self.arm
     }
 }
 

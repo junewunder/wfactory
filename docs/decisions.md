@@ -44,6 +44,14 @@ A lane looks up `systemd-run` on the path it was started with, so a fault that p
 
 wf tells a newer build's store by its version and nothing else, so raising that number shows the run what a migration would, and setting it back leaves every row as it was. A made-up migration would need one of its own to undo. The rig reads the queue with the toy's own commands. Those wait for a lock the rig itself holds, and refuse a store it has moved, so the rig lists no units until the fault is undone.
 
+### A soak's fault on disk finds the tree by the lanes' own rule, and the step it strikes picks the lock
+
+The tree is where `lane::work_tree` puts the attempt whose step the same look saw open. Git's list of trees would do, but it also names trees of older attempts and is what a deleted tree leaves wrong. The seed draws the step, so the step tells which lock is left and a rerun leaves the same one. During a session it is the tree's index lock, which the session's own git would leave. A check may run in the lander's tree with the unit's own tree gone, so there it is the branch's. The lock is made only where none is, since writing over one a git holds would empty the file that git is about to rename into place.
+
+### A soak's fault on disk that finds nothing to strike waits for a later look
+
+It finds the tree gone or a lock already there, and waits as a kill waits for its target. Neither fault is undone, so the next one planned for the same unit often comes while the first still stands. An error there would end the soak and lose its report.
+
 ### A soak looks for what its run left in the process table, and leaves the keeper's unit file out
 
 A process that left its service is the one the service manager cannot name, so the sweep reads every command line for the run's directory. It skips processes older than the soak, such as the shell that was given `--dir`. It looks again for up to a minute, since a keeper ends seconds after its run closes. The keeper's own unit file is not a leftover: `down` keeps it for the next login, one to a factory. Only git's directory is searched for locks, because a work tree may hold files such as `Cargo.lock`.
@@ -245,6 +253,10 @@ Two pass rates can agree while cases moved both ways, so the comparison names ea
 ### An experiment's unit decides each trial from the records, not from its journal
 
 A later attempt starts a new journal, and a trial run by hand is in none. So before each trial the unit reads which planned trials have a record, how many sessions they used and which cases flipped, and journals that reading. No trial is paid for twice, and a budget already spent stops the unit before it starts one. The record is read at the tip of the default branch, so an experiment spends sessions only as it landed. A trial that leaves no record hands the unit back, since the same command goes on from what it left. A limit of no flipped case stops at the first one, since stopping before any would compare nothing.
+
+### A trial with a model worker needs an experiment unit and room under two ceilings
+
+A session has a shell, so asking only for some unit would let any worker spend usage nobody approved. The unit must work the experiment and its plan must hold the trial, so an agent cannot widen what was admitted. A record that does not say a script stood in counts, because a miscount should cost a trial and not usage. Experiments worked side by side can pass a ceiling by the trials then running, since records are written at the end. This stops a mistake, not a worker that clears `WF_UNIT`. `job start` hands it on, since a trial is often detached; the variables every job gets leave it out, because they key kept results that units share.
 
 ### An experiment is approved by a label of its own
 
@@ -448,6 +460,10 @@ A session continued after a job it waited on is a new step in the same conversat
 
 A candidate is built from the name an experiment's record or a unit's payload holds, so there is no list of candidates to keep, and a name cannot stand for more changes than it says. A change that would change nothing is refused, and changes stand in alphabetical order, because trials are counted by name and fingerprint and a second name for one arm would split its repeats. The words are joined with `+` and hold only letters, digits, dashes and underscores, since a trial's directory is named after its arm and builds run in it. `minimal` keeps the wording around the rules, because a different wording would be one more difference no name declares.
 
+### An arm hides one of wf's tools through a worker of its own
+
+wf serves its own tools to every lane's session by rule, so no field of the `Ask` leaves one out. Emptying `read_first` would take away `read_inputs`, but the inputs with it. So the harness registers the default worker again for each tool, with that tool disallowed, and the worker's name is all that differs. The prompt and `tools.offered` still name the tool, because wf does serve it: `hidden_tool` on `arm.given` says it was hidden. A trial's stand-in answers to these names too, or such an arm would start Claude in a trial meant to run without it. `submit` is never hidden, since a session ends through it.
+
 ### A plan is asked for by a tool, in a factory started for one arm
 
 Whether an early plan changes what workers do is open, so the arms must differ in nothing else. The tool's description says all a session is told, and its text is in the arm's fingerprint. A factory registers its tools once for every session, so `trial run` names the arm in `WFACTORY_TRIAL_ARM`, and a unit of another arm is refused there. No plan is taken over a changed tree: it would describe choices already built in. So a worker that skipped it is told how to put the tree back, which costs one of its rounds. The record lies in the work tree, where a session could forge it: this guards against a slip, not a cheat.
@@ -632,6 +648,14 @@ A run can stop after GitHub made an issue and before the answer arrived, so what
 
 Two sessions word one defect differently, so a title cannot tell that they met the same one. The command that reproduces it and the first line it printed can, once temporary roots, work trees, counts and plurals are taken out. What follows a temporary root stays, because the file's name may be all that tells two defects apart. A number in the command stays too, since it can make another command. A wrong match hides a defect inside another's issue, while a missed one only files it twice, so whatever is in doubt is kept. Given up: two exit statuses count as one.
 
+### A declared split is acted on when its session says done or cannot
+
+A session that says it cannot do the issue has still said how to cut it, so its split is filed. One that needs an answer or hands the issue back has not finished with it, so its split is not. After an answer, a new session starts in the same tree knowing nothing of the split, so a split counts only when the session that declared it finishes. One continued after a job is the same session. The record lies where a session can write, so the program validates it again. Filing is journaled as a gathered input, not an observation, because an observation would keep GitHub's rate limit as the unit's failure.
+
+### Only a debug build can rehearse splitting
+
+Whether a session may split an approved issue is the owner's decision (#636), so a constant holds it off. The offline rehearsal runs the built factory and needs it on. `WFACTORY_REHEARSE_SPLITTING=on` does that in a debug build only. The factory in use is a release build and obeys the constant alone.
+
 ### A reading is graded against everything its reader was given
 
 A trial graded readings against the issue's text alone, and marked readers wrong for knowing the ground rules and the state of a blocker. A choice in a body the factory wrote is still the owner's to make, and a later comment can replace an earlier one. So a grader's reference holds everything in the assignment but GitHub's internal ids, with whose words each text is and when each comment was written, plus the rules and the task, each labelled with its source and quoted so that issue text cannot pass for a label. A reader answers in JSON, because code can then name a missing part, where a grader would have to guess whether prose left it out.
@@ -739,6 +763,10 @@ The cheapest way through a gate is to delete the test that fails. The list of ju
 ### Test proofs are asked for by label, and only the one on new tests sends work back
 
 On every issue the two proofs would cost about three more runs of the workspace's tests per candidate, so an issue asks for them with `wf-prove`. An old test that fails may cover behaviour the issue asked to change, which the reviewer can tell and the harness cannot. A proof that could not tell says nothing about the work, so it neither stops nor returns it. Each table reaches the record through a file the proof writes once the tests have ended: the tests' output surrounds it in the job's, whose end is kept only for a failure. A proof that ends without its table gets no verdict, since a factory that fails to start also exits 1.
+
+### A fix a reviewer asked for is measured from the commit they read, and only told
+
+Counted from where the unit's changes began, the first round's tests would pass for proof of the fix. The answer goes in the round whose review asked, because that is where a reader sees what was found. It sends nothing back, since some findings cannot be tested. It is measured only on a candidate that goes on to review, so one sent back sooner costs no run. When the branch was merged in since the review, another change's test could be counted for the fix, so the answer is no verdict.
 
 ### The overseer sits outside the factories it watches
 

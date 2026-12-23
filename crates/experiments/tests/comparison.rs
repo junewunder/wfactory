@@ -43,6 +43,7 @@ fn trial(case: &str, arm: &str, repeat: u32, verdict: Verdict) -> Trial {
             name: String::from("made-up-worker"),
             model: None,
             settings: Map::new(),
+            scripted: false,
         },
         factory_build: String::from("made-up-build"),
         sessions: Vec::new(),

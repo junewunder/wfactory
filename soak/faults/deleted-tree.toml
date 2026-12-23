@@ -1,0 +1,13 @@
+fault = "A unit's work tree is deleted while its session works in it"
+promises = ["a-crash-loses-nothing", "an-unlanded-attempt-keeps-its-cause"]
+recovers = "alone"
+rig_fault = "tree-deleted"
+why = "What the session had not committed is lost, and nothing can prevent that. The unit is handed back, and its next attempt clears git's stale registration of the tree and starts from the unit's branch."
+
+[[tests]]
+file = "crates/lane/tests/run.rs"
+function = "a_unit_whose_tree_is_deleted_under_its_session_is_handed_back_and_starts_again_from_its_branch"
+
+[[tests]]
+file = "crates/soak/src/on_disk.rs"
+function = "a_deleted_tree_leaves_the_branch_and_a_registration_for_prune_to_clear"

@@ -53,6 +53,8 @@ pub struct Worker {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub settings: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scripted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +98,10 @@ impl std::fmt::Display for FrictionCount {
 impl Trial {
     pub fn friction_count(&self) -> FrictionCount {
         FrictionCount::deserialize(&self.facts).unwrap_or(FrictionCount::UNKNOWN)
+    }
+
+    pub fn has_a_model_worker(&self) -> bool {
+        !self.worker.scripted
     }
 
     pub fn slot(&self) -> Slot {
