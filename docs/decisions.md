@@ -887,3 +887,7 @@ A failed gate may run again at the merge base under the same check name, and tha
 ### A landed issue whose run cannot be read is unknown, and its last landing speaks for it
 
 A merge changes the branch, and the run keeps its own copy, so calling merged work active would tell the owner something works that the run does not have. With no run open, or a copy that is gone, `goals list` could still say landed. A reader would take that for not active, which nobody checked, so the issue is unknown and the landing stays in its evidence. An issue that landed twice is judged by its last landing, since a run that holds only the first lacks what the second one put right.
+
+### The report names ids inside the text it quotes
+
+The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end.

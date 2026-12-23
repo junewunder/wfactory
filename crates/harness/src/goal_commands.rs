@@ -23,6 +23,11 @@ enum GoalCommand {
     )]
     List,
     #[command(
+        about = "Report each goal as what was asked, what works now, how we know, what remains uncertain and what needs a decision",
+        after_help = "Each goal has five parts, in this order. What you asked for: the goal and the first paragraph of its issue. What you can do now: its issues that are landed or active, as goals list judges them. How we know: for each of those, the gate check that passed, the commit it landed as, its pull request and whether the open run has it. What remains uncertain: its other issues with their state, its stuck units and why, and each fact nothing here can tell, with the reason. Decision needed: the open questions its units asked. A unit filed by one of the goal's units counts as the goal's.\n\nEverything is named by its title with its id after it, also inside text quoted from an issue or a unit. A long reason is cut at 240 characters; --json has all of it.\n\nWith --json it prints one object with the fields repo, read_at and goals. Each goal has what_you_asked_for (goal, url and reason), what_you_can_do_now (issue and state), how_we_know (issue, check, commit, pull_request and run_has_it), what_remains_uncertain (issues, stuck and unknown) and decision_needed. Each name has title and id. Each of check and commit has fact (known, none or unknown)."
+    )]
+    Report,
+    #[command(
         about = "Record that the owner has seen these goals as they stand, which closes their open corrections"
     )]
     Seen {
@@ -151,6 +156,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             )
         }
         GoalCommand::List => list(hand),
+        GoalCommand::Report => report(hand),
         GoalCommand::Seen { goals } => seen(hand, &goals),
         GoalCommand::Correct(correct) => correct.run(hand),
         GoalCommand::Measures { since } => measures(hand, since),
@@ -223,12 +229,11 @@ fn refresh(hand: &Hand<'_>) -> anyhow::Result<Listing> {
     Ok(listing)
 }
 
-fn list(hand: &mut Hand<'_>) -> anyhow::Result<()> {
-    let goals = Goals::of(&kept(hand)?, &Work::read(hand.state_dir())?);
+fn judged<T>(hand: &mut Hand<'_>, judge: impl FnOnce(&Sources<'_>) -> T) -> T {
     let passes = GatePasses::read(hand.state_dir(), &crate::check().name);
     let copy = hand.run_copy();
     let hand = &*hand;
-    let goals = goals.with_progress(&Sources {
+    judge(&Sources {
         demonstrated: &|unit| passes.demonstrated(unit),
         landed: &|commit| match hand.root() {
             Ok(root) => goals::landed_on(root, crate::red_tip::TIP, commit),
@@ -237,7 +242,19 @@ fn list(hand: &mut Hand<'_>) -> anyhow::Result<()> {
             },
         },
         active: &|commit| hand.run_holds(&copy, commit),
-    });
+    })
+}
+
+fn report(hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let listing = kept(hand)?;
+    let state_dir = hand.state_dir().to_path_buf();
+    let report = judged(hand, |sources| goals::report(&state_dir, &listing, sources))?;
+    hand.show(&report.human(), &serde_json::to_value(&report)?)
+}
+
+fn list(hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let goals = Goals::of(&kept(hand)?, &Work::read(hand.state_dir())?);
+    let goals = judged(hand, |sources| goals.with_progress(sources));
     hand.show(&goals.human(), &serde_json::to_value(&goals)?)
 }
 
