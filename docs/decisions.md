@@ -686,6 +686,10 @@ A session trying its own branch's build once could end the run, and if that bran
 
 Since steps named the binary that began them and lanes began keeping builds, "build" meant both in what wf says to a person: "another build" could be the binary or a kept output. Chosen by the owner: the kept build keeps the plain word, because a factory's author declares and names it, and the binary is always "wf build" in status, `up`, the keeper's reasons, tool answers, hand-backs and errors. A message about a kept build names it, "the build out", so neither reading is left to guess. Identifiers, columns and log event names keep `build` for both.
 
+### A running executable's digest is kept for the user, and never for one changed that second
+
+Reading a debug build whole took most of what a short command cost. The digest is kept in the user's cache folder and not in a state directory, because the checks start one executable on many new states. The change time is what tells apart two contents of one file, as a program can put a modification time back but not a change time. Some filesystems count it in whole seconds, so an executable changed in the second it is read is read again at the next start. A copy that is verified is always read whole: its content is what is in question.
+
 ### A session begun by another build keeps the input it began with
 
 `up` onto a build that only changed a prompt handed back every session in flight, losing an hour of work each. The replay promises a program what its steps returned, and a session's result is what it said under the ask it started with, as its tools already read it from the journal. So a session another build began, whose job started or result is written, and whose journaled ask this build reads back exactly and differs only in its words, replays or resumes under that ask; the new words apply from the next step. Any other difference, or any other step, is still handed back.
