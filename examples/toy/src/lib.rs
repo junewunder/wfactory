@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod audit;
 mod bench;
 
+pub use audit::{Audit, Reading, Review, Row, Said, Stricter, Totals};
 pub use bench::{Bench, Implementation, OwnTests, Tests, Verdict, Wrong};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -450,6 +452,11 @@ def roman(number):
 ];
 
 impl Function {
+    pub fn implementations(&self) -> impl Iterator<Item = &'static Implementation> {
+        let wrong = self.wrong.iter().map(|wrong| &wrong.implementation);
+        self.right.iter().chain(wrong)
+    }
+
     pub fn stub(&self) -> String {
         format!(
             "def {}({}):\n    raise NotImplementedError(\"{}\")\n",
@@ -494,6 +501,7 @@ if __name__ == "__main__":
 }
 
 pub const REVIEWED: &str = "reviewed";
+pub const IMPLEMENTER_ENV: &str = "TOY_IMPLEMENTER";
 
 pub const WHOLE: &str = "whole";
 
