@@ -57,9 +57,8 @@ pub fn measure(
     let check = cx.observe(workspace, "acceptance", |tree| -> wf::anyhow::Result<_> {
         let base = repo.own_changes_start(&tree.base, commit)?;
         let exe = os::executable()?;
-        Ok(RunCheck {
-            name: "acceptance".into(),
-            command: [
+        Ok(check_running(
+            [
                 &exe.to_string_lossy(),
                 "proof",
                 "goal-check",
@@ -72,12 +71,20 @@ pub fn measure(
             ]
             .map(String::from)
             .into(),
-            time_limit: SignedDuration::from_mins(30),
-            ..crate::check()
-        })
+        ))
     })?;
     let measured = cx.measure(workspace, &[check])?;
     Ok(answer(commit, &measured))
+}
+
+pub fn check_running(command: Vec<String>) -> RunCheck {
+    RunCheck {
+        name: "acceptance".into(),
+        command,
+        time_limit: SignedDuration::from_mins(30),
+        slots: Vec::new(),
+        ..crate::check()
+    }
 }
 
 fn answer(commit: &str, measured: &[Measured]) -> Judged {
