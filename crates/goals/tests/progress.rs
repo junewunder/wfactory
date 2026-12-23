@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use goals::{Demonstrated, Fact, Furthest, GatePasses, Goals, Landed, Listed, Listing, Progress};
-use goals::{Sources, Work};
+use goals::{Places, Sources, Work};
+use lane::REVIEW_STEP;
 use store::Store;
 use tracker::{GATE_BASE_STEP, NewUnit, Outside, PULL_REQUEST_LANDED_STEP};
 use wf::{Holds, SignedDuration, Timestamp, Tracker, UnitId, Value, issue_key, json};
@@ -77,7 +78,7 @@ impl Journal {
         self.step(unit, PULL_REQUEST_LANDED_STEP, &input, &json!(commit));
     }
 
-    fn demonstrated(&self, unit: UnitId) -> Fact<Demonstrated> {
+    fn demonstrated(&self, unit: UnitId) -> Fact<Demonstrated, String> {
         GatePasses::read(self.dir.path(), GATE).demonstrated(unit)
     }
 
@@ -97,7 +98,7 @@ impl Journal {
         };
         let passes = GatePasses::read(self.dir.path(), GATE);
         let work = Work::read(self.dir.path()).unwrap();
-        let mut goals = Goals::of(&listing, &work).with_progress(&Sources {
+        let sources = Sources {
             demonstrated: &|unit| passes.demonstrated(unit),
             landed: &|commit| {
                 Fact::Known(Landed {
@@ -106,12 +107,14 @@ impl Journal {
                 })
             },
             active,
-        });
+        };
+        let places = Places::of(self.dir.path(), None).unwrap();
+        let mut goals = Goals::of(&listing, &work, &places).with_progress(&sources, &places);
         goals.goals[0].issues[0].progress.take().unwrap()
     }
 }
 
-fn passed(unit: UnitId, commit: &str) -> Fact<Demonstrated> {
+fn passed<Why>(unit: UnitId, commit: &str) -> Fact<Demonstrated, Why> {
     Fact::Known(Demonstrated {
         commit: commit.to_owned(),
         check: String::from(GATE),
@@ -146,7 +149,21 @@ fn a_pass_that_cannot_be_read_is_unknown_and_not_missing() {
     let Fact::Unknown { why } = progress.demonstrated else {
         panic!("{progress:?}");
     };
-    assert!(why.contains("names no commit"), "{why}");
+    assert!(why.as_str().contains("names no commit"), "{why}");
+
+    journal.step(
+        unit,
+        REVIEW_STEP,
+        &json!({"commit": null}),
+        &json!({"found": "quoted transcript"}),
+    );
+    let Fact::Unknown { why } = journal.demonstrated(unit) else {
+        panic!("a review of another shape was read");
+    };
+    assert!(
+        why.contains("effect") && !why.contains("quoted transcript"),
+        "{why}"
+    );
 
     std::fs::write(journal.dir.path().join("state.db"), "no database").unwrap();
     let unread = journal.demonstrated(unit);

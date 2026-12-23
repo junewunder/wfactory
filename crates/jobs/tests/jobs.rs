@@ -18,8 +18,8 @@ use machines::Machine;
 use machines::job::State;
 use machines::room_wait;
 use os::{
-    Admission, AnotherLooksFirst, Call, Cores, End, ForgetError, How, JobName, JobSpec, Memory,
-    Observed, Os, Promised, Scripted, StartError, Unreachable,
+    Admission, AnotherLooksFirst, Call, Cores, End, ForgetError, How, JobName, JobSpec,
+    LaunchLimits, Memory, Observed, Os, Promised, Scripted, StartError, Systemd, Unreachable,
 };
 use store::Store;
 use tracing::field::{Field, Visit};
@@ -348,6 +348,182 @@ fn a_start_the_os_refuses_is_lost_with_the_error() {
         ("launch_failed", "lost")
     );
     assert_eq!(fixture.os.forgets(), vec![job.name]);
+}
+
+const GIVES_UP: Duration = Duration::from_millis(300);
+const WAITS_FOR_A_FAKE_THAT_ANSWERS: Duration = Duration::from_secs(60);
+
+struct StallingManager {
+    fixture: Fixture,
+    limits: LaunchLimits,
+}
+
+impl StallingManager {
+    fn new(systemd_run: &str, systemctl: &str) -> StallingManager {
+        let fixture = Fixture::new();
+        for (name, body) in [("systemd-run", systemd_run), ("systemctl", systemctl)] {
+            let script = format!(
+                "#!/bin/sh\ncd '{}'\nstalls() {{ exec sleep 60; }}\n{body}\n",
+                fixture.dir.path().display()
+            );
+            os::write_program(fixture.dir.path().join(name), script).unwrap();
+        }
+        StallingManager {
+            fixture,
+            limits: LaunchLimits {
+                first_try: GIVES_UP,
+                look: WAITS_FOR_A_FAKE_THAT_ANSWERS,
+                second_try: WAITS_FOR_A_FAKE_THAT_ANSWERS,
+            },
+        }
+    }
+
+    fn launches(&self, then: impl FnOnce(&mut Jobs<'_>, Job)) -> Fields {
+        let os = Systemd::new()
+            .with_systemd_run(self.fixture.dir.path().join("systemd-run"))
+            .with_systemctl(self.fixture.dir.path().join("systemctl"))
+            .with_limit(self.limits.look)
+            .with_launch_limits(self.limits);
+        let capture = Capture::default();
+        let subscriber = Registry::default().with(capture.clone());
+        every_callsite_stays_interesting();
+        let mut store = self.fixture.store();
+        let mut jobs = Jobs::new(&mut store, &os);
+        let request = Request {
+            stop_timeout: GIVES_UP,
+            ..self.fixture.request()
+        };
+        let job = tracing::subscriber::with_default(subscriber, || {
+            jobs.launch(&request, "owner", at(0)).unwrap()
+        });
+        then(&mut jobs, job);
+        let logged = capture.named("os.launch");
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        logged[0].clone()
+    }
+
+    fn has(&self, file: &str) -> bool {
+        self.fixture.dir.path().join(file).exists()
+    }
+
+    fn jobs_started(&self) -> usize {
+        std::fs::read_to_string(self.fixture.dir.path().join("started"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+}
+
+const SHOWS_IT_RUNNING: &str = "echo 'LoadState=loaded
+ActiveState=active
+SubState=running
+Result=success
+ExecMainStatus=0
+ExecMainCode=0
+MainPID=7'";
+
+fn is_followed(jobs: &mut Jobs<'_>, job: &Job) {
+    assert_eq!(job.state, State::Launching, "{:?}", job.ending);
+    assert_eq!(
+        jobs.observe(job.id, at(1)).unwrap().state,
+        State::Running,
+        "a job whose launch was answered late is followed as any other"
+    );
+}
+
+fn lost_because(job: &Job) -> &str {
+    assert_eq!(job.state, State::Lost);
+    match &job.ending.as_ref().unwrap().ended {
+        Ended::Lost { why } => why,
+        other => panic!("not lost: {other:?}"),
+    }
+}
+
+#[test]
+fn a_launch_with_no_answer_whose_job_did_start_is_followed_and_never_launched_again() {
+    let manager = StallingManager::new(
+        "[ -e looked ] && touch launched-twice\nstalls",
+        &format!("touch looked\n{SHOWS_IT_RUNNING}"),
+    );
+    let logged = manager.launches(|jobs, job| is_followed(jobs, &job));
+    assert!(!manager.has("launched-twice"));
+    assert_eq!(
+        (&*logged["tries"], &*logged["ended"]),
+        ("1", "found_by_name")
+    );
+    let took: u128 = logged["took_ms"].parse().unwrap();
+    assert!(took >= GIVES_UP.as_millis(), "{logged:?}");
+}
+
+#[test]
+fn a_launch_with_no_answer_whose_job_is_not_there_is_launched_once_more_and_one_job_runs() {
+    let manager = StallingManager::new(
+        "[ -e looked ] || stalls\necho \"$3\" >> started",
+        &format!(
+            "touch looked\nif [ -e started ]; then {SHOWS_IT_RUNNING}; else echo LoadState=not-found; fi"
+        ),
+    );
+    let logged = manager.launches(|jobs, job| is_followed(jobs, &job));
+    assert_eq!(manager.jobs_started(), 1);
+    assert_eq!((&*logged["tries"], &*logged["ended"]), ("2", "answered"));
+}
+
+#[test]
+fn a_first_launch_that_gets_through_after_the_look_is_the_one_job_and_the_second_is_refused() {
+    let manager = StallingManager::new(
+        "[ -e looked ] || stalls\necho \"$3\" >> started\necho \"Unit $3.service was already loaded or has a fragment file.\" >&2\nexit 1",
+        &format!(
+            "touch looked\nif [ -e started ]; then {SHOWS_IT_RUNNING}; else echo LoadState=not-found; fi"
+        ),
+    );
+    let logged = manager.launches(|jobs, job| is_followed(jobs, &job));
+    assert_eq!(manager.jobs_started(), 1);
+    assert_eq!(
+        (&*logged["tries"], &*logged["ended"]),
+        ("2", "found_by_name")
+    );
+}
+
+#[test]
+fn a_second_launch_the_manager_refuses_is_lost_with_its_words() {
+    let manager = StallingManager::new(
+        "[ -e looked ] || stalls\necho 'no such directory' >&2\nexit 1",
+        "touch looked\necho LoadState=not-found",
+    );
+    let logged = manager.launches(|_, job| {
+        let why = lost_because(&job);
+        assert!(why.starts_with("launch_failed: "), "{why}");
+        assert!(why.contains("no such directory"), "{why}");
+    });
+    assert_eq!((&*logged["tries"], &*logged["ended"]), ("2", "refused"));
+}
+
+#[test]
+fn a_manager_that_never_answers_ends_in_launch_failed_after_one_try_and_one_look() {
+    let mut manager = StallingManager::new("stalls", "stalls");
+    manager.limits = LaunchLimits::each(GIVES_UP);
+    let logged = manager.launches(|jobs, job| {
+        let why = lost_because(&job);
+        assert!(
+            why.starts_with("launch_failed: the service manager could not be asked: "),
+            "{why}"
+        );
+        assert!(why.contains("no answer"), "{why}");
+        assert_eq!(steps(jobs, job.id)[0].1, "launch_failed");
+    });
+    assert_eq!((&*logged["tries"], &*logged["ended"]), ("1", "unreachable"));
+}
+
+#[test]
+fn a_manager_that_answers_looks_but_no_launch_ends_in_launch_failed_after_two_tries() {
+    let mut manager = StallingManager::new("stalls", "echo LoadState=not-found");
+    manager.limits.second_try = GIVES_UP;
+    let logged = manager.launches(|_, job| {
+        let why = lost_because(&job);
+        assert!(why.starts_with("launch_failed: "), "{why}");
+        assert!(why.contains("tried twice"), "{why}");
+    });
+    assert_eq!((&*logged["tries"], &*logged["ended"]), ("2", "unreachable"));
 }
 
 #[test]
@@ -2368,6 +2544,7 @@ fn a_promise_is_read_from_the_running_job_so_it_ends_when_the_job_does() {
 
 struct SlowToRead {
     os: Scripted,
+    takes: Duration,
     reading: Mutex<u32>,
     most_at_once: Mutex<u32>,
 }
@@ -2400,7 +2577,7 @@ impl Os for SlowToRead {
             let mut most = self.most_at_once.lock().unwrap();
             *most = (*most).max(*reading);
         }
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(self.takes);
         *self.reading.lock().unwrap() -= 1;
         self.os.memory_available()
     }
@@ -2422,11 +2599,94 @@ impl Os for SlowToRead {
     }
 }
 
+fn while_it_is_launching(
+    launcher: &Scripted,
+    path: PathBuf,
+    acts: impl Fn(&mut Jobs<'_>, JobId) + Send + Sync + 'static,
+) {
+    launcher.on_start(move |_| {
+        let not_there_yet = Scripted::new();
+        let mut store = Store::open(&path, Uuid::from_u128(STORE_ID)).unwrap();
+        let mut others = Jobs::new(&mut store, &not_there_yet);
+        let launching = others.list(None).unwrap()[0].id;
+        acts(&mut others, launching);
+        Vec::new()
+    });
+}
+
+#[test]
+fn time_spent_waiting_for_admission_is_not_taken_from_the_time_a_launch_may_take() {
+    let fixture = Fixture::new();
+    let machine = SlowToRead {
+        os: Scripted::new(),
+        takes: Duration::from_millis(1100),
+        reading: Mutex::new(0),
+        most_at_once: Mutex::new(0),
+    };
+    machine.os.set_available(gib(13));
+    while_it_is_launching(&machine.os, fixture.path(), |others, launching| {
+        assert_eq!(
+            others.observe(launching, at(31)).unwrap().state,
+            State::Launching,
+            "asked for at 0 and admitted a second later, so at 31 it has been launching for 30"
+        );
+    });
+    let mut store = fixture.store();
+    let job = Jobs::new(&mut store, &machine)
+        .launch(&fixture.needing(10), "lane", at(0))
+        .unwrap();
+    assert_eq!(job.state, State::Launching);
+    assert!(job.launched_at >= at(1), "{}", job.launched_at);
+}
+
+#[test]
+fn a_wait_whose_first_read_of_the_machine_is_slow_is_still_counted_from_when_it_asked() {
+    let fixture = Fixture::new();
+    let machine = SlowToRead {
+        os: Scripted::new(),
+        takes: Duration::from_millis(1100),
+        reading: Mutex::new(0),
+        most_at_once: Mutex::new(0),
+    };
+    machine.os.set_available(gib(1));
+    let mut store = fixture.store();
+    let mut wait = WaitForRoom::new();
+    let refused = Jobs::new(&mut store, &machine).launch_or_wait(
+        &fixture.needing(10),
+        "lane",
+        &mut wait,
+        at(0),
+    );
+    assert!(matches!(refused, Err(Error::NoRoom(_))), "{refused:?}");
+    assert_eq!(wait.began(), Some(at(0)));
+}
+
+#[test]
+fn a_job_stopped_while_its_launch_waited_for_an_answer_is_not_left_running() {
+    let fixture = Fixture::new();
+    while_it_is_launching(&fixture.os, fixture.path(), |others, launching| {
+        others
+            .stop(launching, "owner", "not needed", at(1))
+            .unwrap();
+        assert_eq!(
+            others.observe(launching, at(2)).unwrap().state,
+            State::Stopped
+        );
+    });
+    let mut store = fixture.store();
+    let job = Jobs::new(&mut store, &fixture.os)
+        .launch(&fixture.request(), "owner", at(0))
+        .unwrap();
+    assert_eq!(job.state, State::Stopped);
+    assert_eq!(fixture.os.forgets(), vec![job.name]);
+}
+
 #[test]
 fn two_admissions_on_one_machine_never_overlap_so_two_factories_are_not_promised_the_same_memory() {
     let fixture = Fixture::new();
     let machine = SlowToRead {
         os: Scripted::new(),
+        takes: Duration::from_millis(150),
         reading: Mutex::new(0),
         most_at_once: Mutex::new(0),
     };
