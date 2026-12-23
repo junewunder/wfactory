@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use machines::experiment::State;
 
 use crate::text::SCOPE_TEXT_MAX_WORDS;
-use crate::{BadId, Id, MAX_FINDINGS};
+use crate::{AdoptionId, BadId, Id, MAX_FINDINGS};
 
 const KEEP_LONG_MATERIAL: &str =
     "keep long material with the trial evidence under the state directory";
@@ -34,7 +34,7 @@ pub enum Problem {
     )]
     OtherId { path: PathBuf, says: String },
     #[error(
-        "{} is not an {noun} record: correct it where the message points, adding a key it lacks and removing or respelling one it does not know: {why}", path.display()
+        "{} is not {} record: correct it where the message points, adding a key it lacks and removing or respelling one it does not know: {why}", path.display(), with_article(noun)
     )]
     Unparsed {
         path: PathBuf,
@@ -162,15 +162,16 @@ pub enum Problem {
     )]
     NoEvidence { path: PathBuf, evidence: Id },
     #[error(
-        "{} has the evidence {title}, which is {standing}: an adoption rests only on experiments closed as supported or refuted, so cite others, or adopt once this one has such an outcome", path.display()
+        "{} has the evidence {title}, which is {standing}: only an experiment closed as supported or refuted is evidence, so cite others, or {otherwise}", path.display()
     )]
     UnsettledEvidence {
         path: PathBuf,
         title: String,
         standing: String,
+        otherwise: &'static str,
     },
     #[error(
-        "{} has the scope {scope:?}, which is no path from the repo's root: write it as git ls-files does there, such as docs/harness.md", path.display()
+        "{} names {scope:?}, which is no path from the repo's root: write it as git ls-files does there, such as docs/harness.md", path.display()
     )]
     ScopeNotFromRoot { path: PathBuf, scope: String },
     #[error(
@@ -178,7 +179,7 @@ pub enum Problem {
     )]
     NoScope { path: PathBuf, scope: String },
     #[error(
-        "{} has the scope {scope}, which cannot be read: name a file of text, or a path without a text: {why}", path.display()
+        "{} names {scope}, which cannot be read: name a file of text, or a path without a text: {why}", path.display()
     )]
     UnreadableScope {
         path: PathBuf,
@@ -205,6 +206,48 @@ pub enum Problem {
         "{} gives the default arm one fingerprint before and after, so the arm did not change: correct one of the two, or leave both out", path.display()
     )]
     SameArm { path: PathBuf },
+    #[error(
+        "{} does not say its {}: write what is missing. A retirement says what it retires, that this is no longer needed, by experiments in evidence or a sentence in observed, and what would bring it back in return_when", path.display(), missing.join(", ")
+    )]
+    UnstatedRetirement {
+        path: PathBuf,
+        missing: Vec<&'static str>,
+    },
+    #[error(
+        "{title} retires {scope}, which still exists: delete it, or drop the retirement by deleting {} if {scope} is needed after all. It was to return when: {return_when}", path.display()
+    )]
+    StillExists {
+        path: PathBuf,
+        title: String,
+        scope: String,
+        return_when: String,
+    },
+    #[error(
+        "{claim}, but {scope} still contains it: take the text out of that file, or drop the retirement by deleting {} if it is needed after all. It was to return when: {return_when}. The text: {text:?}", path.display()
+    )]
+    StillInFile {
+        path: PathBuf,
+        claim: String,
+        scope: String,
+        text: String,
+        return_when: String,
+    },
+    #[error(
+        "{} retires the adoption {adoption}, which does not exist: a retired adoption keeps its file, so restore {} if it was deleted, or correct the id to one that experiment adoptions shows", path.display(), file.display()
+    )]
+    NoAdoption {
+        path: PathBuf,
+        adoption: AdoptionId,
+        file: PathBuf,
+    },
+    #[error(
+        "{} retires {adoption}, which {first} retires too: keep one of the two", path.display()
+    )]
+    RetiredTwice {
+        path: PathBuf,
+        adoption: String,
+        first: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -219,6 +262,15 @@ impl Problems {
             Err(Problems(problems))
         }
     }
+}
+
+fn with_article(noun: &str) -> String {
+    let article = if noun.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {noun}")
 }
 
 fn paths(count: usize) -> String {
