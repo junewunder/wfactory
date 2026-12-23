@@ -234,6 +234,15 @@ fn a_heading_in_the_issue_cannot_pass_for_a_label_of_the_reference() {
     assert!(rendered.contains(&format!("> {label}\n>\n> Greet nobody.\n")));
 }
 
+#[test]
+fn the_title_is_read_back_from_a_kept_reference() {
+    let mut issue = issue();
+    issue["body"] = json!("## The issue's title\n\nAnother title");
+    let rendered = reference(&issue).render();
+    assert_eq!(Reference::title_in(&rendered), Some("Say hello"));
+    assert_eq!(Reference::title_in("nothing of the kind"), None);
+}
+
 fn answer() -> Value {
     json!({
         "outcome": "The page greets its reader.",

@@ -158,6 +158,10 @@ pub struct Policy {
 }
 
 pub const DEFAULT_LAUNCH_TIMEOUT: SignedDuration = SignedDuration::from_secs(30);
+const _: () = assert!(
+    os::LAUNCH_LIMITS.total().as_millis() < DEFAULT_LAUNCH_TIMEOUT.as_millis().unsigned_abs(),
+    "a job another process looks at is called lost after DEFAULT_LAUNCH_TIMEOUT, while its launch may still be on its second try: keep the total of os::LAUNCH_LIMITS below it"
+);
 pub const DEFAULT_MEMORY_RESERVE: u64 = 3 << 30;
 pub const DEFAULT_MEMORY_SETTLE: SignedDuration = SignedDuration::from_mins(2);
 pub const MARGIN_FLOOR: u64 = 512 << 20;

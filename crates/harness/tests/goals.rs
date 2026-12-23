@@ -903,6 +903,141 @@ fn the_report_says_what_works_now_by_what_the_open_run_has() {
     assert!(unknown["why"].as_str().unwrap().contains("is gone from"));
 }
 
+const SEEDED: &str = "quoted-from-a-transcript";
+
+impl Checkout {
+    fn seeds_what_the_report_may_not_show(&self, unit: i64) {
+        let seen = json!({"commit": null, "input": SEEDED, "prompt": SEEDED});
+        self.records(unit, 7, "session", &seen, &json!({"said": SEEDED}));
+        self.records(
+            unit,
+            8,
+            "review",
+            &seen,
+            &json!({"reviewed": "fix", "findings": SEEDED}),
+        );
+        let store = self.store();
+        store
+            .sql()
+            .unwrap()
+            .execute(
+                "INSERT INTO submission (effect, outcome, report, at) SELECT max(id), 'done', ?1, 0 FROM effect",
+                [SEEDED],
+            )
+            .unwrap();
+        let log = wf::log_path(&self.at().join("state"));
+        drop(logdb::open(&log, "fixture".into(), |error| panic!("{error}")).unwrap());
+        let called = json!({"unit": unit, "attempt": 1, "tool": "Bash", "input": SEEDED});
+        rusqlite::Connection::open(log)
+            .unwrap()
+            .execute(
+                "INSERT INTO event (at, level, target, name, invocation, fields) VALUES (0, 'DEBUG', 'fixture', 'session.tool', 'fixture', ?1)",
+                [called.to_string()],
+            )
+            .unwrap();
+    }
+
+    fn sticks(&self, unit: i64, why: &str) {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        Tracker::new(&mut self.store())
+            .escalate(wf::UnitId(unit), 1, why, now)
+            .unwrap();
+    }
+
+    fn asks(&self, unit: i64, title: &str, changes: &str) {
+        let options = ["keep", "drop"].map(|key| QuestionOption {
+            key: key.to_owned(),
+            label: format!("The {key} one\nsecond line"),
+            changes: changes.to_owned(),
+        });
+        let question = NewQuestion {
+            title,
+            options: &options,
+            detail: SEEDED,
+            asked_by: Some(AskedBy {
+                unit: wf::UnitId(unit),
+                attempt: 1,
+            }),
+            ..NewQuestion::default()
+        };
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        Tracker::new(&mut self.store())
+            .add_question(&question, now)
+            .unwrap();
+    }
+}
+
+fn names_an_absolute_path(shown: &str) -> bool {
+    shown
+        .split(|c: char| c.is_whitespace() || "\"'`(=:".contains(c))
+        .any(|word| word.starts_with('/') && !word.starts_with("//"))
+}
+
+#[test]
+fn neither_the_report_nor_the_list_shows_a_transcript_or_a_path_of_the_machine() {
+    let world = Delivered::with_one_issue_in_each_state();
+    let checkout = &world.checkout;
+    let [stuck, landed, _] = world.units;
+    let state = checkout.at().join("state");
+    let state = state.display();
+    checkout.seeds_what_the_report_may_not_show(stuck);
+    checkout.sticks(
+        stuck,
+        &format!(
+            "The gate failed in /home/ada/hall/a.log and {state}/jobs/7.out at {state}/work/unit-{stuck}-a1/src/a.rs:3\n\
+             second line in /home/ada/hall/b.log\n\
+             third line in {state}/jobs/8.out"
+        ),
+    );
+    checkout.asks(
+        landed,
+        "Keep /home/ada/hall/c.log?\nsecond line",
+        "It moves to /home/ada/hall/e.log\nsecond line",
+    );
+    checkout.says(&[
+        "goals",
+        "correct",
+        "1",
+        "--misunderstood",
+        "Read /home/ada/hall/d.log\nsecond line",
+    ]);
+    let main = "refs/remotes/origin/main";
+    checkout.git(&["update-ref", main, &world.built]);
+    std::fs::remove_file(world.copy()).unwrap();
+
+    let outside = "[path outside the checkout]";
+    let why = format!("The gate failed in {outside} and {outside} at src/a.rs:3");
+    let says = |args: &[&str], all: &[&str]| {
+        let shown = checkout.says(args);
+        for said in all {
+            assert!(shown.contains(said), "{args:?} lacks {said:?}: {shown}");
+        }
+        for hidden in [
+            SEEDED,
+            "second line",
+            "third line",
+            "/home/",
+            &checkout.at().display().to_string(),
+        ] {
+            assert!(
+                !shown.contains(hidden),
+                "{args:?} shows {hidden:?}: {shown}"
+            );
+        }
+        assert!(!names_an_absolute_path(&shown), "{args:?}: {shown}");
+    };
+    let asked = format!("Keep {outside}?");
+    let unfetched = "origin/main in the checkout does not hold";
+    let corrected = format!("Read {outside}");
+    let changes = format!("It moves to {outside}");
+    let reported = [why.as_str(), &asked, &changes, unfetched, "is gone from"];
+    says(&["goals", "report"], &reported);
+    says(&["goals", "report", "--json"], &reported);
+    let listed = [corrected.as_str(), unfetched, "is gone from"];
+    says(&["goals", "list"], &listed);
+    says(&["goals", "list", "--json"], &listed);
+}
+
 #[test]
 fn the_commands_the_report_prints_settle_what_waits_on_the_owner_as_they_stand() {
     let checkout = Checkout::new();

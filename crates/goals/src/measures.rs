@@ -5,6 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 use wf::{Merges, Timestamp, Tracker, UnitId, anyhow};
 
+use crate::free_text::Places;
 use crate::gate_passes::{GatePass, gate_passes};
 use crate::grouped::Goals;
 use crate::listing::Listing;
@@ -504,7 +505,7 @@ pub fn measures(
 ) -> anyhow::Result<Measures> {
     let mut store = opened(state_dir)?;
     let work = Work::of(&mut store)?;
-    let goals = Goals::of(listing, &work);
+    let goals = Goals::of(listing, &work, &Places::of(state_dir, None)?);
     let asked_by: Vec<UnitId> = Tracker::new(&mut store)
         .questions()?
         .into_iter()

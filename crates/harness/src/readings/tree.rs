@@ -1,15 +1,18 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-
-use crate::issue_work::ASSIGNMENT;
 
 const STATUS_AND_SPACE: usize = 3;
 
-pub fn changed(tree: &Path, start: &str, issue_text: &str) -> Result<Vec<String>, String> {
+pub fn changed(tree: &Path, start: &str, inputs: &[(&str, &str)]) -> Result<Vec<String>, String> {
     unless_another_tree_answers(tree)?;
     let gathered = lane::gathered_dir(Path::new(""));
-    let harness_wrote = [".gitignore", ASSIGNMENT].map(|name| gathered.join(name));
+    let inputs: Vec<(PathBuf, &str)> = inputs
+        .iter()
+        .map(|(name, text)| (gathered.join(name), *text))
+        .collect();
+    let ignore = gathered.join(".gitignore");
+    let harness_wrote = |path: &Path| path == ignore || inputs.iter().any(|(at, _)| at == path);
     let since_start = git(tree, &["diff", "--name-only", "--no-renames", start, "--"])?;
     let status = [
         "status",
@@ -23,12 +26,13 @@ pub fn changed(tree: &Path, start: &str, issue_text: &str) -> Result<Vec<String>
     changed.extend(
         now.lines()
             .filter_map(|line| line.get(STATUS_AND_SPACE..))
-            .filter(|path| !harness_wrote.iter().any(|wrote| wrote == Path::new(path)))
+            .filter(|path| !harness_wrote(Path::new(path)))
             .map(String::from),
     );
-    let issue = &harness_wrote[1];
-    if !std::fs::read(tree.join(issue)).is_ok_and(|now| now == issue_text.as_bytes()) {
-        changed.insert(issue.display().to_string());
+    for (input, text) in &inputs {
+        if !std::fs::read(tree.join(input)).is_ok_and(|now| now == text.as_bytes()) {
+            changed.insert(input.display().to_string());
+        }
     }
     if git(tree, &["rev-parse", "HEAD"])?.trim() != start {
         changed.insert(String::from("HEAD"));
@@ -83,6 +87,7 @@ mod tests {
     use wf::anyhow::{Error, Result, ensure};
 
     use super::*;
+    use crate::issue_work::ASSIGNMENT;
 
     const ISSUE: &str = "{}";
 
@@ -132,7 +137,7 @@ mod tests {
         }
 
         fn changed(&self) -> Result<Vec<String>> {
-            changed(self.at(), &self.start, ISSUE).map_err(Error::msg)
+            changed(self.at(), &self.start, &[(ASSIGNMENT, ISSUE)]).map_err(Error::msg)
         }
     }
 
@@ -174,7 +179,7 @@ mod tests {
         fixture.runs("mkdir ignored && echo mine > kept")?;
         let inside = fixture.at().join("ignored");
         for refused in [
-            changed(&inside, &fixture.start, ISSUE).map(|_| ()),
+            changed(&inside, &fixture.start, &[(ASSIGNMENT, ISSUE)]).map(|_| ()),
             restore(&inside, &fixture.start),
         ] {
             assert!(refused.is_err_and(|why| why.contains("no work tree any more")));
