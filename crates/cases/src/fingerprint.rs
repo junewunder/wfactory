@@ -9,7 +9,7 @@ use toml::Spanned;
 use crate::check::sealed_files;
 use crate::given::Given;
 use crate::journal::{self, Assignment};
-use crate::manifest::{Manifest, SealedCheck};
+use crate::manifest::{Manifest, Origin, SealedCheck};
 use crate::{ASSIGNMENT_DIR, git};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -56,8 +56,11 @@ impl Fingerprint {
         manifest: &Manifest,
     ) -> anyhow::Result<Fingerprint> {
         manifest.refuse_short_revisions()?;
-        let journaled = journal::assignment(state_dir, manifest)?;
-        Fingerprint::of(root, manifest, &journaled.assignment)
+        let assignment = match &manifest.origin {
+            Origin::Past(past) => journal::assignment(state_dir, past)?.assignment,
+            Origin::Synthetic(synthetic) => synthetic.assignment(root)?,
+        };
+        Fingerprint::of(root, manifest, &assignment)
     }
 
     pub(crate) fn of(
@@ -65,7 +68,13 @@ impl Fingerprint {
         manifest: &Manifest,
         assignment: &Assignment,
     ) -> anyhow::Result<Fingerprint> {
-        git::refuse_missing(root, "base", &manifest.base)?;
+        let base_tree = match &manifest.origin {
+            Origin::Past(past) => {
+                git::refuse_missing(root, "base", &past.base)?;
+                git::tree_of(root, &past.base)?
+            }
+            Origin::Synthetic(synthetic) => synthetic.base_tree(root)?,
+        };
         let files: BTreeMap<&str, String> = assignment
             .files
             .iter()
@@ -73,7 +82,7 @@ impl Fingerprint {
             .collect();
         let assignment_digest = digest_of(json!(files));
         let given = digest_of(journaled(&assignment.given));
-        let base_tree = digest_of(json!(git::tree_of(root, &manifest.base)?));
+        let base_tree = digest_of(json!(base_tree));
         let sealed_check = digest_of(sealed(root, manifest)?);
         Ok(Fingerprint {
             whole: digest_of(json!([assignment_digest, given, base_tree, sealed_check])),

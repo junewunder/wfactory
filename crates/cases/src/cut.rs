@@ -7,7 +7,7 @@ use wf::clap::{Arg, ArgMatches, Command, value_parser};
 use wf::{Hand, json};
 
 use crate::journal::{self, Worked};
-use crate::manifest::Manifest;
+use crate::manifest::{AsWritten, Manifest};
 use crate::materialize::ID;
 use crate::split::{Split, assigned_split, refuse_goals_split_among};
 use crate::trial::ASSIGNMENT;
@@ -175,12 +175,13 @@ fn write(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<CutCa
         Some(goal) => goal.to_owned(),
         None => goal_of(asked.unit, issue.as_ref())?,
     };
-    let manifest = Manifest {
+    let written = AsWritten {
         title: issue.map_or(unit_title, |issue| issue.title),
-        unit: asked.unit.to_owned(),
-        attempt: asked.attempt,
-        base,
-        landed,
+        synthetic: false,
+        unit: Some(asked.unit.to_owned()),
+        attempt: Some(asked.attempt),
+        base: Some(base.clone()),
+        landed: landed.clone(),
         split: asked.split.unwrap_or_else(|| assigned_split(&goal)),
         goal,
         test_paths: None,
@@ -188,6 +189,8 @@ fn write(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<CutCa
         sealed_check: None,
         recorded_answer: None,
     };
+    let text = written.to_toml()?;
+    let manifest = Manifest::described_by(asked.id, &text)?;
     manifest.refuse_goal_that_is_no_key(asked.id)?;
     manifest.refuse_short_revisions()?;
     let cases = Manifest::read_all(root)?;
@@ -197,13 +200,13 @@ fn write(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<CutCa
             .map(|(id, case)| (id.as_str(), case))
             .chain(std::iter::once((asked.id, &manifest))),
     )?;
-    manifest.write_new(&at)?;
+    Manifest::write_new(&at, &text)?;
     Ok(CutCase {
         at,
         title: manifest.title,
         goal: manifest.goal,
-        base: manifest.base,
-        landed: manifest.landed,
+        base,
+        landed,
         split: manifest.split,
     })
 }

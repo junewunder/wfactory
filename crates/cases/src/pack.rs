@@ -10,7 +10,7 @@ use wf::{Hand, json};
 use crate::fingerprint::Fingerprint;
 use crate::given::{Field, Given};
 use crate::journal::{self, Assignment};
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, Past};
 use crate::materialize::{
     FROM, ID, RECORD, id, keep_the_sent_prompt, refuse_drift, started_at_its_base, write_inputs,
 };
@@ -93,8 +93,8 @@ pub fn pack(
     let span = tracing::info_span!(
         "case",
         case = id,
-        key = manifest.unit,
-        attempt = manifest.attempt
+        key = manifest.unit(),
+        attempt = manifest.past().map(|past| past.attempt)
     );
     let _entered = span.enter();
     let case = state_dir.join(CASES_DIR).join(id);
@@ -118,8 +118,11 @@ fn write_packed(
     case: &Path,
     out: &Path,
 ) -> anyhow::Result<Packed> {
+    let past = manifest.past().context(
+        "it is synthetic, so any checkout that has its file holds its inputs too: run case materialize there",
+    )?;
     manifest.refuse_short_revisions()?;
-    let mut assignment = started_at_its_base(root, state_dir, manifest)?;
+    let mut assignment = started_at_its_base(root, state_dir, past)?;
     let fingerprint = Fingerprint::of(root, manifest, &assignment)?;
     refuse_drift(manifest, &fingerprint)?;
     keep_the_sent_prompt(case, &mut assignment.given);
@@ -160,6 +163,7 @@ pub(crate) fn carried(
     root: &Path,
     state_dir: &Path,
     manifest: &Manifest,
+    past: &Past,
     from: &Path,
 ) -> anyhow::Result<(Assignment, Fingerprint)> {
     let recorded = manifest.fingerprint.as_ref().with_context(|| {
@@ -181,8 +185,8 @@ pub(crate) fn carried(
         differs.join(", ")
     );
     refuse_given_not_as_packed(from)?;
-    if journal::holds_unit(state_dir, &manifest.unit)? {
-        let journaled = journal::assignment(state_dir, manifest)
+    if journal::holds_unit(state_dir, &past.unit)? {
+        let journaled = journal::assignment(state_dir, past)
             .with_context(|| {
                 format!(
                     "the journal holds its unit, so it must agree with {}, and it does not give the case",

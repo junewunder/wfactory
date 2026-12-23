@@ -10,7 +10,7 @@ use wf::{Hand, Judged, json};
 
 use crate::check::{Candidate, Ended, carry_out};
 use crate::git;
-use crate::manifest::{Manifest, SealedCheck, Written};
+use crate::manifest::{Manifest, Past, SealedCheck, Written};
 use crate::materialize::{ID, id};
 use crate::named_results::NamedResults;
 use crate::test_paths::{DEFAULT_TEST_PATH, TestPaths};
@@ -100,15 +100,15 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
     let root = hand.root()?;
     let asked = asked(matches)?;
     let (manifest, written) = Manifest::as_written(root, id)?;
-    let span = tracing::info_span!("case", case = id, key = manifest.unit);
+    let span = tracing::info_span!("case", case = id, key = manifest.unit());
     let _entered = span.enter();
     let derived = seal(root, &manifest, &written, asked)
         .with_context(|| format!("cannot seal {} ({id})", manifest.title))?;
     tracing::info!(
         name: "case.sealed",
         case = id,
-        base = manifest.base,
-        landed = manifest.landed,
+        base = manifest.past().map(|past| past.base.as_str()),
+        landed = manifest.past().and_then(|past| past.landed.as_deref()),
         files = ?derived.check.files,
         results = derived.names.len(),
         "case.sealed"
@@ -144,15 +144,18 @@ fn seal(
         manifest.sealed_check.is_none(),
         "it has a sealed check already: remove the table sealed_check from its file to derive one"
     );
-    let files = landed_tests(root, manifest)?;
-    let derived = derive(root, manifest, files, asked)?;
+    let past = manifest.past().context(
+        "it is synthetic, so no landed tests can seal it: put the sealed files in its directory sealed/ and name them in a table sealed_check in its file",
+    )?;
+    let files = landed_tests(root, manifest, past)?;
+    let derived = derive(root, manifest, past, files, asked)?;
     written.add_sealed_check(&derived.check)?;
     Ok(derived)
 }
 
-fn landed_tests(root: &Path, manifest: &Manifest) -> anyhow::Result<Vec<String>> {
+fn landed_tests(root: &Path, manifest: &Manifest, past: &Past) -> anyhow::Result<Vec<String>> {
     manifest.refuse_short_revisions()?;
-    let (base, landed) = (&manifest.base, manifest.landed()?);
+    let (base, landed) = (&past.base, past.landed()?);
     git::refuse_missing(root, "base", base)?;
     git::refuse_missing(root, "landed revision", landed)?;
     ensure!(
@@ -160,7 +163,7 @@ fn landed_tests(root: &Path, manifest: &Manifest) -> anyhow::Result<Vec<String>>
         "its landed revision {landed} does not descend from its base {base}, so what changed between them is not the landed work: correct the revisions in its file"
     );
     let default;
-    let test_paths = match &manifest.test_paths {
+    let test_paths = match &past.test_paths {
         Some(given) => given,
         None => {
             default = TestPaths::by_default()?;
@@ -180,6 +183,7 @@ fn landed_tests(root: &Path, manifest: &Manifest) -> anyhow::Result<Vec<String>>
 fn derive(
     root: &Path,
     manifest: &Manifest,
+    past: &Past,
     files: Vec<String>,
     asked: Asked,
 ) -> anyhow::Result<Derived> {
@@ -200,7 +204,7 @@ fn derive(
     };
 
     let Ended { judged, output } =
-        ran_on(&check, manifest.landed()?).context("cannot check the landed revision")?;
+        ran_on(&check, past.landed()?).context("cannot check the landed revision")?;
     refuse_unless_landed_passes(judged)?;
     let (Some(results), Some(mut output)) = (&mut check.results, output) else {
         bail!("the output of the command on the landed revision was not kept");
@@ -214,8 +218,7 @@ fn derive(
     refuse_unless_landed_passes(results.judge_exit_0(&mut output)?)?;
     let names = results.names().iter().cloned().collect();
 
-    let Ended { judged, output } =
-        ran_on(&check, &manifest.base).context("cannot check the base")?;
+    let Ended { judged, output } = ran_on(&check, &past.base).context("cannot check the base")?;
     let tests = check.files.join(", ");
     let base_failed_with = match judged {
         Judged::Fail { why, .. } => why,

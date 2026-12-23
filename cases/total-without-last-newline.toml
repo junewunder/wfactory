@@ -1,0 +1,19 @@
+title = "Count the last amount when the list does not end in a newline"
+synthetic = true
+goal = "synthetic:total-without-last-newline"
+split = "development"
+
+[sealed_check]
+command = ["sh", "tests/last-line.sh"]
+time_limit = "1m"
+files = ["tests/last-line.sh"]
+
+[sealed_check.results]
+names = [
+    "a list that ends in a newline",
+    "a list that does not end in a newline",
+    "one line and no newline",
+    "an empty list",
+]
+passed = '^ok (.+)$'
+failed = '^not ok (.+)$'
