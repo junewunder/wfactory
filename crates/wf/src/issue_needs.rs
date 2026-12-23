@@ -239,6 +239,7 @@ mod tests {
             clock: &|| now,
             root: None,
             gh: Gh::default(),
+            scopes: None,
             out: crate::output::Output { json: false },
         };
         let queue = IssueQueue {
@@ -360,6 +361,7 @@ mod tests {
             clock: &|| now,
             root: None,
             gh: Gh::default(),
+            scopes: None,
             out: crate::output::Output { json: false },
         };
         let seen = crate::status::QueueSeen {
@@ -442,6 +444,7 @@ mod tests {
             clock: &|| now,
             root: None,
             gh: Gh::default(),
+            scopes: None,
             out: crate::output::Output { json: false },
         };
         let queue = IssueQueue {

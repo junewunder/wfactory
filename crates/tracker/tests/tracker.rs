@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::{Event, State};
 use store::Store;
-use tracker::{Claim, Error, Tracker, Unit, UnitId, Wait};
+use tracker::{Claim, Error, NewUnit, Tracker, Unit, UnitId, Wait};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
@@ -902,4 +902,27 @@ fn a_requeue_starts_the_count_of_lapses_again() {
     assert_eq!(lapse(&mut tracker, "lane-1", 300).state, State::Queued);
     assert_eq!(lapse(&mut tracker, "lane-1", 400).state, State::Queued);
     assert_eq!(lapse(&mut tracker, "lane-1", 500).state, State::Parked);
+}
+
+#[test]
+fn a_unit_is_named_by_its_id_or_by_its_key_and_a_dropped_one_gives_way() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let new = NewUnit {
+        title: "a",
+        kind: "issue",
+        ..NewUnit::default()
+    };
+    let first = tracker.ensure("issue#7", &new, at(0)).unwrap().id();
+    tracker.drop_unit(first, "", at(1)).unwrap();
+    let named =
+        |tracker: &Tracker<'_>, text: &str| tracker.unit_named(text).unwrap().map(|unit| unit.id);
+    assert_eq!(named(&tracker, "issue#7"), Some(first));
+    let second = tracker.ensure("issue#7", &new, at(2)).unwrap().id();
+    assert_ne!(first, second);
+    assert_eq!(named(&tracker, "issue#7"), Some(second));
+    assert_eq!(named(&tracker, &first.to_string()), Some(first));
+    assert_eq!(named(&tracker, "issue#8"), None);
+    assert_eq!(named(&tracker, "99"), None);
 }

@@ -27,7 +27,7 @@ const BEFORE_BUILD: &str = "before-build";
 const AFTER_BUILD: &str = "after-build";
 
 pub fn register(factory: Factory, owner_jobs: &[String]) -> Factory {
-    factory
+    crate::spent_command::register(factory)
         .command(command(owner_jobs), run)
         .every(LOOK_FOR_SHARED_FIXES, LOOK_EVERY, |hand| {
             look_for_shared_fixes(hand).map_err(|error| format!("{error:#}"))
