@@ -310,6 +310,12 @@ impl Mcp {
             .collect()
     }
 
+    fn end(mut self) {
+        drop(self.stdin.take());
+        let status = self.child.wait().unwrap();
+        assert!(status.success(), "{status}");
+    }
+
     fn kill(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -1252,6 +1258,236 @@ fn a_t3_thread_with_a_claude_code_session_id_too_has_its_calls_read_from_t3s_sto
             "SELECT COUNT(*) AS calls, COUNT(json_extract(fields, '$.thread')) AS from_the_thread FROM event WHERE name = 'session.tool'",
         ),
         json!([{"calls": 4, "from_the_thread": 4}])
+    );
+}
+
+struct ClaudeSession {
+    factory: Factory,
+    checkout: PathBuf,
+    config: PathBuf,
+    calls: Vec<(&'static str, Value, jiff::Timestamp)>,
+}
+
+impl ClaudeSession {
+    fn new() -> ClaudeSession {
+        let factory = Factory::new();
+        ClaudeSession {
+            checkout: factory.session_checkout("session"),
+            config: factory.root.parent().unwrap().join("claude"),
+            factory,
+            calls: Vec::new(),
+        }
+    }
+
+    fn server(&self) -> Mcp {
+        mcp_with(
+            &self.checkout,
+            &[
+                ("CLAUDE_CODE_SESSION_ID", SESSION),
+                ("CLAUDE_CONFIG_DIR", self.config.to_str().unwrap()),
+            ],
+        )
+    }
+
+    fn calls(&mut self, tool: &'static str, input: Value) {
+        self.calls.push((tool, input, wall_clock()));
+        claude_transcript(&self.config, &self.checkout, &self.calls);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    fn runs(&mut self, command: &str) {
+        self.calls("Bash", json!({"command": command}));
+    }
+
+    fn takes(&mut self, mcp: &mut Mcp, unit: i64) -> PathBuf {
+        self.calls("mcp__wf__take", json!({"unit": unit}));
+        let asked = mcp.answered("take", json!({"unit": unit, "wait_seconds": 60}));
+        work_tree_asked(&asked)
+    }
+
+    fn submits(&mut self, mcp: &mut Mcp, tree: &Path) {
+        commit_notes(tree, "done\n");
+        self.calls("mcp__wf__submit", json!({"outcome": "done"}));
+        let ended = mcp.answered(
+            "submit",
+            json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
+        );
+        assert!(ended.contains("landed"), "{ended}");
+    }
+
+    fn owners_commands(&self) -> Value {
+        logged(
+            &self.factory,
+            "SELECT json_extract(fields, '$.input') AS ran FROM event WHERE name = 'owner_session.tool' AND json_extract(fields, '$.tool') = 'Bash' ORDER BY id",
+        )
+    }
+}
+
+fn sessions_and_calls_by_kind(factory: &Factory) -> Value {
+    let report = factory.factory(&["--json", "report", "tools"]);
+    assert!(report.status.success(), "{report:?}");
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    report["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|kind| json!([kind["kind"], kind["sessions"], kind["calls"]]))
+        .collect()
+}
+
+#[test]
+fn a_claude_code_session_that_took_no_unit_has_its_calls_in_the_report_once_its_server_ends() {
+    let mut session = ClaudeSession::new();
+    session.runs("git fetch");
+    let mcp = session.server();
+    session.runs("git log");
+    let notes = session.checkout.join("notes.txt");
+    session.calls("Read", json!({"file_path": notes}));
+    session.runs("cat notes.txt");
+    assert_eq!(sessions_and_calls_by_kind(&session.factory), json!([]));
+    mcp.end();
+
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["owner-session", 1, 3]]),
+        "the call before the server started is not its to copy"
+    );
+    let report = session.factory.factory(&["--json", "report", "tools"]);
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(
+        report["kinds"][0]["reads"][0]["shape"], "notes.txt",
+        "reads are relative to the session's checkout: {report}"
+    );
+    assert_eq!(
+        logged(
+            &session.factory,
+            "SELECT json_extract(fields, '$.holder') AS holder, json_extract(fields, '$.tool_calls') AS calls FROM event WHERE name = 'owner_session.ended'",
+        ),
+        json!([{"holder": format!("claude-session-{SESSION}"), "calls": 3}])
+    );
+}
+
+#[test]
+fn a_session_that_went_on_after_its_submit_has_each_call_once_under_the_unit_or_the_owner() {
+    let mut session = ClaudeSession::new();
+    let id = session.factory.add_notes();
+    let mut mcp = session.server();
+    session.runs("git log");
+    let tree = session.takes(&mut mcp, id);
+    session.runs("cat notes.txt");
+    session.submits(&mut mcp, &tree);
+    session.runs("git status");
+    session.runs("git diff");
+    mcp.end();
+
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["notes", 1, 2], ["owner-session", 1, 4]])
+    );
+    assert_eq!(
+        session.owners_commands(),
+        json!([{"ran": "git log"}, {"ran": "git status"}, {"ran": "git diff"}])
+    );
+}
+
+#[test]
+fn two_servers_for_one_session_in_turn_log_each_call_once() {
+    let mut session = ClaudeSession::new();
+    for command in ["git log", "git status"] {
+        let mcp = session.server();
+        session.runs(command);
+        mcp.end();
+    }
+    assert_eq!(
+        session.owners_commands(),
+        json!([{"ran": "git log"}, {"ran": "git status"}])
+    );
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["owner-session", 1, 2]])
+    );
+}
+
+#[test]
+fn of_two_servers_running_at_once_for_one_session_only_the_one_with_its_lock_copies_its_calls() {
+    let mut session = ClaudeSession::new();
+    let first = session.server();
+    let second = session.server();
+    session.runs("git log");
+    second.end();
+    first.end();
+    assert_eq!(session.owners_commands(), json!([{"ran": "git log"}]));
+}
+
+#[test]
+fn a_unit_held_when_a_server_ends_leaves_its_calls_to_the_submit_through_the_next_server() {
+    let mut session = ClaudeSession::new();
+    let id = session.factory.add_notes();
+    let mut first = session.server();
+    session.runs("git log");
+    let tree = session.takes(&mut first, id);
+    session.runs("cat notes.txt");
+    first.end();
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["owner-session", 1, 2]])
+    );
+
+    let mut second = session.server();
+    second.answered("take", json!({"wait_seconds": 60}));
+    session.submits(&mut second, &tree);
+    second.end();
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["notes", 1, 2], ["owner-session", 1, 2]])
+    );
+}
+
+#[test]
+fn a_t3_thread_that_took_no_unit_has_its_calls_in_the_report_once_its_server_ends() {
+    let factory = Factory::new();
+    let checkout = factory.session_checkout("thread");
+    let home = factory.root.parent().unwrap().join("t3");
+    let mcp = mcp_with(
+        &checkout,
+        &[
+            ("T3CODE_THREAD_ID", THREAD),
+            ("T3CODE_HOME", home.to_str().unwrap()),
+        ],
+    );
+    let now = wall_clock();
+    t3_store_recording(&home, now - jiff::SignedDuration::from_hours(1), now);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    mcp.end();
+    assert_eq!(
+        sessions_and_calls_by_kind(&factory),
+        json!([["owner-session", 1, 4]])
+    );
+    assert_eq!(
+        logged(
+            &factory,
+            "SELECT DISTINCT json_extract(fields, '$.holder') AS holder FROM event WHERE name = 'owner_session.tool'",
+        ),
+        json!([{"holder": format!("t3-thread-{THREAD}")}])
+    );
+}
+
+#[test]
+fn a_server_with_no_session_id_logs_once_that_it_had_nothing_to_read() {
+    let factory = Factory::new();
+    let checkout = factory.session_checkout("session");
+    mcp_in(&checkout, None).end();
+    let why = logged(
+        &factory,
+        "SELECT json_extract(fields, '$.why') AS why FROM event WHERE name LIKE 'owner_session.%'",
+    );
+    assert_eq!(why.as_array().unwrap().len(), 1, "{why}");
+    assert!(
+        why[0]["why"]
+            .as_str()
+            .unwrap()
+            .starts_with("it had nothing to read"),
+        "{why}"
     );
 }
 
