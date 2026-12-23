@@ -1,0 +1,18 @@
+fault = "The provider serves no session for a while, so every worker fails at once"
+promises = ["one-holder-at-a-time", "a-crash-loses-nothing", "an-unlanded-attempt-keeps-its-cause"]
+recovers = "alone"
+rig_fault = "worker-fails"
+why = "No unit loses an attempt. The lanes of the failing provider wait, with a pause that doubles from one minute to thirty, and claim again after the first session the worker serves."
+not_shown = "That recovery in the rig. Its scripted worker belongs to no provider and writes nothing, so wf cannot tell the outage from a worker that failed by itself: each failed session costs an attempt. One second of it can use up all three attempts of a unit, which is then stuck and waits for a person to requeue it."
+
+[[tests]]
+file = "crates/soak/src/rig.rs"
+function = "a_failing_worker_exits_at_once_and_writes_nothing_and_works_again_after_the_undo"
+
+[[tests]]
+file = "crates/lane/tests/outage.rs"
+function = "an_overloaded_provider_costs_no_attempt_and_each_outage_in_a_row_doubles_the_wait"
+
+[[tests]]
+file = "crates/lane/tests/outage.rs"
+function = "an_outage_of_one_provider_leaves_a_lane_on_the_other_claiming"

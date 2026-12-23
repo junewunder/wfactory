@@ -3538,7 +3538,7 @@ fn listed(held: &HeldQueue) -> Result<lane::IssueListing, lane::TakeFailed> {
     let gh = held.gh();
     let issues = Issues::new(&gh, &held.harness.root, REPO);
     let queue = held.kind.issue_queue().unwrap();
-    queue.listing(&issues, &held.harness.store())
+    queue.listing(&issues, &held.harness.store(), held.harness.clock.now())
 }
 
 #[test]

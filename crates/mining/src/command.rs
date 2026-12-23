@@ -1,11 +1,13 @@
 use std::num::NonZeroUsize;
 
 use anyhow::Context;
-use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 use jiff::{SignedDuration, Timestamp};
 use wf::{Factory, Hand};
 
 use crate::calls::StateLog;
+use crate::comparison::{Asked, Period, Sides, ToolName, parse_friction};
+use crate::count::FrictionName;
 use crate::friction::friction;
 use crate::shared_fixes::shared_fixes;
 use crate::sightings::{News, sight};
@@ -14,6 +16,10 @@ use crate::unit_work::is_in_flight;
 const OWNER_JOB: &str = "owner-job";
 const LOOK_FOR_SHARED_FIXES: &str = "shared-fixes";
 const LOOK_EVERY: SignedDuration = SignedDuration::from_mins(15);
+const BEFORE: &str = "before";
+const AFTER: &str = "after";
+const BEFORE_BUILD: &str = "before-build";
+const AFTER_BUILD: &str = "after-build";
 
 pub fn register(factory: Factory, owner_jobs: &[String]) -> Factory {
     factory
@@ -49,7 +55,7 @@ fn command(owner_jobs: &[String]) -> Command {
         .subcommand(
             Command::new("shared")
                 .about("Find runs of added lines that two or more units carry to the same file")
-                .after_help("Reads every claimed, waiting or ready unit, uncommitted and untracked files included, and writes nothing. A unit's work is compared with where it started, both as it stands and as it stood before each merge of the default branch, so a fix that another unit landed first still counts for each unit that had made it. A unit that landed is read from the commit it landed as.\n\nTwo lines are the same when they differ only in whitespace: indentation, the width of a gap and blank lines do not count. A run needs three lines, blank ones and leading ones that only close something not counted, and three of them must hold a letter or a digit, or two if the run holds a whole block: a line that ends in an opening bracket and a later one that begins with a closing bracket. So one value, one line beside it and the bracket that ends their block, shared by two otherwise different changes, are no run. A shorter run that a listed one already shows is left out. Most units first, then most lines. A name is a hash of the path and the lines, so it stays the same from run to run.")
+                .after_help("Reads every claimed, waiting, ready or landing unit, uncommitted and untracked files included, and writes nothing. A unit's work is compared with where it started, both as it stands and as it stood before each merge of the default branch, so a fix that another unit landed first still counts for each unit that had made it. A unit that landed is read from the commit it landed as.\n\nTwo lines are the same when they differ only in whitespace: indentation, the width of a gap and blank lines do not count. A run needs three lines, blank ones and leading ones that only close something not counted, and three of them must hold a letter or a digit, or two if the run holds a whole block: a line that ends in an opening bracket and a later one that begins with a closing bracket. So one value, one line beside it and the bracket that ends their block, shared by two otherwise different changes, are no run. A shorter run that a listed one already shows is left out. Most units first, then most lines. A name is a hash of the path and the lines, so it stays the same from run to run.")
                 .arg(
                     Arg::new("since")
                         .long("since")
@@ -96,6 +102,78 @@ fn command(owner_jobs: &[String]) -> Command {
                         .help("The name friction list gives, such as command:1a2b3c4d"),
                 ),
         )
+        .subcommand(compare())
+}
+
+fn compare() -> Command {
+    let period = |name: &'static str, other: &'static str| {
+        Arg::new(name)
+            .long(name)
+            .value_name("FROM..TO")
+            .requires(other)
+            .conflicts_with_all([BEFORE_BUILD, AFTER_BUILD])
+            .value_parser(str::parse::<Period>)
+    };
+    let build = |name: &'static str, other: &'static str| {
+        Arg::new(name)
+            .long(name)
+            .value_name("BUILD")
+            .requires(other)
+    };
+    Command::new("compare")
+        .about("Compare one friction across two periods or two wf builds and say whether it went away")
+        .after_help("Each side gives the sessions judged, how many of them had the friction, and the units of those. One call is enough for a session to have it, also where friction list names a shape only from its second call. A session is judged as friction list judges it for that one friction, and only judged sessions count toward --min-sessions. A session logged twice counts once.\n\nThe verdict is \"too few sessions to say\" when either side has fewer than --min-sessions judged sessions, \"gone\" when no judged session after had the friction, and otherwise \"still there\". It says what changed, not why.\n\nIn a period, a session belongs to the side in which it ended, FROM included and TO not. With builds, it belongs to the wf build that began its step, whenever it ran, and sessions of an unknown build are on neither side and counted.\n\nWith --tool, each side also gives the sessions offered that check, job or tool and those that called it, counted as friction offered counts them, sessions and reviews together. It reads \"used\" when a session after called it, and otherwise \"not used\".\n\ndetour:check-rerun-unchanged and empty-input:NAME count runs and gathers, not sessions, and cannot be compared.\n\nWith --json it prints one object: verdict is too_few_sessions_to_say, gone or still_there, before and after each have sessions_judged, sessions and units, and tool.verdict is used or not_used.")
+        .arg(
+            Arg::new("name")
+                .value_name("NAME")
+                .required(true)
+                .value_parser(parse_friction)
+                .help("The name friction list gives, such as command:1a2b3c4d"),
+        )
+        .arg(period(BEFORE, AFTER).help("The period before the change: two dates or times, such as 2026-12-01..2026-12-08T07:30"))
+        .arg(period(AFTER, BEFORE).help("The period after the change, which starts no earlier than the one before ends"))
+        .arg(build(BEFORE_BUILD, AFTER_BUILD).help("The wf build before the change, by enough of its first digits to tell it from others"))
+        .arg(build(AFTER_BUILD, BEFORE_BUILD).help("The wf build after the change"))
+        .group(ArgGroup::new("sides").args([BEFORE, BEFORE_BUILD]).required(true))
+        .arg(
+            Arg::new("tool")
+                .long("tool")
+                .value_name("NAME")
+                .value_parser(str::parse::<ToolName>)
+                .help("The check, job or tool meant to replace the detour. Write check:NAME, job:NAME or tool:NAME when sessions were offered more than one kind of that name"),
+        )
+        .arg(
+            Arg::new("min-sessions")
+                .long("min-sessions")
+                .value_parser(clap::value_parser!(NonZeroUsize))
+                .default_value("8")
+                .help("How many judged sessions each side needs for a verdict"),
+        )
+}
+
+fn asked_to_compare(asked: &ArgMatches) -> anyhow::Result<Asked> {
+    let period = |name| asked.get_one::<Period>(name).copied();
+    let build = |name| asked.get_one::<String>(name).cloned();
+    let sides = match (
+        period(BEFORE).zip(period(AFTER)),
+        build(BEFORE_BUILD).zip(build(AFTER_BUILD)),
+    ) {
+        (Some((before, after)), None) => Sides::Periods { before, after },
+        (None, Some((before, after))) => Sides::Builds { before, after },
+        _ => anyhow::bail!("friction compare needs two periods or two wf builds"),
+    };
+    Ok(Asked {
+        friction: asked
+            .get_one::<FrictionName>("name")
+            .context("friction compare needs a NAME")?
+            .clone(),
+        sides,
+        tool: asked.get_one::<ToolName>("tool").cloned(),
+        min_sessions: asked
+            .get_one::<NonZeroUsize>("min-sessions")
+            .context("friction compare needs a minimum session count")?
+            .get(),
+    })
 }
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
@@ -143,7 +221,11 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             })?;
             hand.show(&shown.human(), &serde_json::to_value(shown)?)
         }
-        _ => anyhow::bail!("friction needs list, shared, news, offered or show"),
+        Some(("compare", asked)) => {
+            let found = log.compare(&asked_to_compare(asked)?, &owner_jobs)?;
+            hand.show(&found.human(), &serde_json::to_value(&found)?)
+        }
+        _ => anyhow::bail!("friction needs list, shared, news, offered, show or compare"),
     }
 }
 
@@ -181,7 +263,71 @@ fn look_for_shared_fixes(hand: &mut Hand<'_>) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OWNER_JOB, command};
+    use super::{OWNER_JOB, asked_to_compare, command};
+    use crate::comparison::Sides;
+
+    fn compared(sides: &[&str]) -> Result<Sides, String> {
+        let words = ["friction", "compare", "detour:sleep-poll"];
+        let matches = command(&[])
+            .try_get_matches_from(words.iter().chain(sides))
+            .map_err(|error| error.to_string())?;
+        let (_, asked) = matches.subcommand().unwrap();
+        Ok(asked_to_compare(asked).unwrap().sides)
+    }
+
+    #[test]
+    fn a_comparison_takes_two_periods_or_two_builds_and_never_a_mix_or_half() {
+        let first = ["--before", "2026-12-01..2026-12-08"];
+        let second = ["--after", "2026-12-08..2026-12-15T07:30:00Z"];
+        let old = ["--before-build", "aa"];
+        let new = ["--after-build", "bb"];
+        assert!(matches!(
+            compared(&[first, second].concat()),
+            Ok(Sides::Periods { .. })
+        ));
+        assert!(matches!(
+            compared(&[old, new].concat()),
+            Ok(Sides::Builds { .. })
+        ));
+        for refused in [
+            vec![],
+            first.to_vec(),
+            second.to_vec(),
+            old.to_vec(),
+            new.to_vec(),
+            [first, new].concat(),
+            [old, second].concat(),
+            [first, second, old, new].concat(),
+            [first, second, new].concat(),
+        ] {
+            assert!(compared(&refused).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_period_that_holds_no_time_or_is_no_period_says_how_to_write_one() {
+        for (before, why) in [
+            ("2026-12-08..2026-12-01", "FROM must be earlier than TO"),
+            ("2026-12-08..2026-12-08", "FROM must be earlier than TO"),
+            ("2026-12-08", "write FROM..TO"),
+            ("7d..2026-12-08", "give a date such as 2026-12-10"),
+        ] {
+            let said =
+                compared(&["--before", before, "--after", "2026-12-09..2026-12-10"]).unwrap_err();
+            assert!(said.contains(why), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_friction_that_counts_no_sessions_is_sent_to_friction_show() {
+        for name in ["detour:check-rerun-unchanged", "empty-input:issue.json"] {
+            let said = command(&[])
+                .try_get_matches_from(["friction", "compare", name])
+                .unwrap_err()
+                .to_string();
+            assert!(said.contains(&format!("friction show {name}")), "{said}");
+        }
+    }
 
     #[test]
     fn the_owner_jobs_given_at_registration_reach_the_command_that_runs() {

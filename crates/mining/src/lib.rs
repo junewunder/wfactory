@@ -5,6 +5,7 @@ mod assignment;
 mod calls;
 mod check_reruns;
 mod command;
+mod comparison;
 mod count;
 mod detectors;
 mod empty_inputs;
@@ -29,6 +30,10 @@ pub use crate::check_reruns::{
     After, CHECK_RERUN_UNCHANGED, CheckRerun, CheckReruns, RerunTotal, RunsNotJudged,
 };
 pub use crate::command::register;
+pub use crate::comparison::{
+    Asked, Comparison, Period, Side, SideOf, Sides, ToolName, ToolRead, ToolSide, ToolVerdict,
+    Verdict,
+};
 pub use crate::count::{Counted, FrictionName, NoFrictionName};
 pub use crate::detectors::{ASSIGNMENT_REREAD, DETECTORS, Detector, Finds};
 pub use crate::empty_inputs::{EmptyInput, GatherUnit};

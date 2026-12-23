@@ -7,6 +7,7 @@ mod culprit;
 mod effort;
 mod experiment;
 mod flaky_tests;
+mod gate_time;
 mod goal_commands;
 mod guide;
 mod intake;
@@ -36,9 +37,10 @@ mod trial_run;
 mod unit_usage;
 mod worker;
 
+use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
 
-use wf::{Factory, Gh, IssueQueue, Run, RunCheck, SignedDuration, WordsFrom};
+use wf::{Factory, Gh, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom};
 
 use crate::effort::Efforts;
 #[cfg(test)]
@@ -63,6 +65,7 @@ const READINESS: &[&[readiness::Question]] = &[readiness::GENERAL, readiness::HO
 const WORDS_FROM: WordsFrom = WordsFrom::SignedInAccount;
 const KIND: &str = "issue";
 const PREVIOUS: &str = "previous.json";
+const GATE_TIME_LIMIT: SignedDuration = SignedDuration::from_mins(30);
 const GATE_STATUS: &str = "wfactory/xtask";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
@@ -156,6 +159,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = readiness_command::register(factory);
     factory = culprit::register(factory);
     factory = landings::register(factory);
+    factory = gate_time::register(factory);
     factory
 }
 
@@ -240,8 +244,17 @@ const QUEUE: IssueQueue = IssueQueue {
             .ok_or_else(|| "Set origin to this checkout's GitHub SSH or HTTPS URL".to_owned())
     },
     prerequisites: None,
-    holds: Some(red_tip::holds),
+    holds: Some(holds),
 };
+
+fn holds(listed: &ListedIssues<'_>) -> Result<BTreeMap<u64, String>, String> {
+    let by_red_tip = red_tip::holds(listed)?;
+    if by_red_tip.is_empty() {
+        overlap::holds(listed)
+    } else {
+        Ok(by_red_tip)
+    }
+}
 
 fn stack_gate() -> RunCheck {
     RunCheck {
@@ -258,7 +271,7 @@ fn check() -> RunCheck {
     RunCheck {
         name: String::from("xtask_check"),
         command: ["cargo", "xtask", "check"].map(String::from).into(),
-        time_limit: SignedDuration::from_mins(30),
+        time_limit: GATE_TIME_LIMIT,
         memory_max: None,
         memory_needed: None,
         slots: Vec::new(),
