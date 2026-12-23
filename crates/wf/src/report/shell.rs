@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,7 +15,32 @@ enum Token {
 struct Word {
     text: String,
     quoted: bool,
-    literal: bool,
+    substitutions: Vec<String>,
+    variables: Vec<VariableUse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VariableUse {
+    name: String,
+    at: Range<usize>,
+}
+
+pub type Variables = BTreeMap<String, String>;
+
+impl Word {
+    fn expanded(&self, variables: &Variables) -> String {
+        let mut expanded = String::new();
+        let mut copied = 0;
+        for used in &self.variables {
+            if let Some(value) = variables.get(&used.name) {
+                expanded.push_str(&self.text[copied..used.at.start]);
+                expanded.push_str(value);
+                copied = used.at.end;
+            }
+        }
+        expanded.push_str(&self.text[copied..]);
+        expanded
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -21,7 +48,7 @@ pub struct Simple {
     words: Vec<Word>,
     heredoc: Option<String>,
     here_string: Option<String>,
-    redirects: Vec<(String, Option<String>)>,
+    redirects: Vec<(String, Option<Word>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +79,17 @@ struct Lexer {
 }
 
 impl Lexer {
+    fn new(chars: Vec<char>, at: usize) -> Lexer {
+        Lexer {
+            chars,
+            at,
+            tokens: Vec::new(),
+            bodies: Vec::new(),
+            word: None,
+            pending: Vec::new(),
+        }
+    }
+
     fn peek(&self, ahead: usize) -> Option<char> {
         self.chars.get(self.at + ahead).copied()
     }
@@ -66,48 +104,107 @@ impl Lexer {
         }
     }
 
-    fn take_until(&mut self, close: char, escapes: bool) -> String {
+    fn take_until(&mut self, close: char) -> String {
         let mut text = String::new();
         while let Some(c) = self.peek(0) {
             self.at += 1;
             if c == close {
                 break;
             }
-            if escapes
-                && c == '\\'
-                && let Some(next) = self.peek(0)
-            {
-                self.at += 1;
-                if !matches!(next, '"' | '\\' | '$' | '`') {
-                    text.push('\\');
-                }
-                text.push(next);
-                continue;
-            }
             text.push(c);
         }
         text
     }
 
-    fn take_substitution(&mut self) -> String {
-        let mut text = String::from("$(");
-        self.at += 2;
-        let mut depth = 1;
+    fn take_double_quoted(&mut self) {
+        self.at += 1;
+        self.word().quoted = true;
         while let Some(c) = self.peek(0) {
-            self.at += 1;
-            text.push(c);
             match c {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
+                '"' => {
+                    self.at += 1;
+                    break;
+                }
+                '\\' => {
+                    self.at += 1;
+                    let next = self.peek(0);
+                    if !matches!(next, Some('"' | '\\' | '$' | '`')) {
+                        self.word().text.push('\\');
+                    }
+                    if let Some(next) = next {
+                        self.at += 1;
+                        self.word().text.push(next);
                     }
                 }
-                _ => {}
+                '`' => self.take_backticks(),
+                '$' => self.take_dollar(),
+                c => {
+                    self.at += 1;
+                    self.word().text.push(c);
+                }
             }
         }
-        text
+    }
+
+    fn take_backticks(&mut self) {
+        self.at += 1;
+        let script = self.take_until('`');
+        let word = self.word();
+        word.text.push('`');
+        word.text.push_str(&script);
+        word.text.push('`');
+        word.substitutions.push(script);
+    }
+
+    fn take_dollar(&mut self) {
+        if self.peek(1) == Some('(') {
+            self.take_substitution();
+            return;
+        }
+        let braced = self.peek(1) == Some('{');
+        let before_name = if braced { 2 } else { 1 };
+        let name: String = self
+            .chars
+            .iter()
+            .skip(self.at + before_name)
+            .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+            .collect();
+        let after_name = before_name + name.len();
+        let closed = !braced || self.peek(after_name) == Some('}');
+        if !is_variable_name(&name) || !closed {
+            self.at += 1;
+            self.word().text.push('$');
+            return;
+        }
+        let end = self.at + after_name + usize::from(braced);
+        let written: String = self.chars[self.at..end].iter().collect();
+        self.at = end;
+        let word = self.word();
+        let start = word.text.len();
+        word.text.push_str(&written);
+        word.variables.push(VariableUse {
+            name,
+            at: start..word.text.len(),
+        });
+    }
+
+    fn take_substitution(&mut self) {
+        let start = self.at + 2;
+        let mut inside = Lexer::new(std::mem::take(&mut self.chars), start);
+        let closed = inside.scan_to_closing_paren();
+        self.chars = inside.chars;
+        self.at = inside.at;
+        let script_end = if closed { self.at - 1 } else { self.at };
+        let script: String = self.chars[start..script_end].iter().collect();
+        let word = self.word();
+        word.text.push_str("$(");
+        word.text.push_str(&script);
+        if closed {
+            word.text.push(')');
+            if !is_arithmetic(&script) {
+                word.substitutions.push(script);
+            }
+        }
     }
 
     fn take_delimiter(&mut self) -> String {
@@ -119,7 +216,7 @@ impl Lexer {
             match c {
                 '\'' | '"' => {
                     self.at += 1;
-                    delimiter.push_str(&self.take_until(c, false));
+                    delimiter.push_str(&self.take_until(c));
                 }
                 '\\' => self.at += 1,
                 c if c.is_whitespace() || matches!(c, ';' | '&' | '|' | '<' | '>' | ')') => break,
@@ -221,6 +318,17 @@ impl Lexer {
     }
 
     fn run(mut self) -> (Vec<Token>, Vec<String>) {
+        while self.scan_to_closing_paren() {
+            self.end_word();
+            self.tokens.push(Token::Separator);
+        }
+        self.end_word();
+        self.read_bodies();
+        (self.tokens, self.bodies)
+    }
+
+    fn scan_to_closing_paren(&mut self) -> bool {
+        let mut open = 0;
         while let Some(c) = self.peek(0) {
             match c {
                 '\n' => {
@@ -244,32 +352,31 @@ impl Lexer {
                         None => {}
                     }
                 }
-                '\'' | '"' => {
+                '"' => self.take_double_quoted(),
+                '\'' => {
                     self.at += 1;
-                    let text = self.take_until(c, c == '"');
+                    let text = self.take_until('\'');
                     let word = self.word();
                     word.text.push_str(&text);
                     word.quoted = true;
-                    word.literal |= c == '\'';
                 }
-                '`' => {
-                    self.at += 1;
-                    let text = self.take_until('`', false);
-                    let word = self.word();
-                    word.text.push('`');
-                    word.text.push_str(&text);
-                    word.text.push('`');
-                }
-                '$' if self.peek(1) == Some('(') => {
-                    let text = self.take_substitution();
-                    self.word().text.push_str(&text);
-                }
+                '`' => self.take_backticks(),
+                '$' => self.take_dollar(),
                 '#' if self.word.is_none() => {
                     while self.peek(0).is_some_and(|c| c != '\n') {
                         self.at += 1;
                     }
                 }
+                ')' if open == 0 => {
+                    self.at += 1;
+                    return true;
+                }
                 ';' | '(' | ')' => {
+                    match c {
+                        '(' => open += 1,
+                        ')' => open -= 1,
+                        _ => {}
+                    }
                     self.end_word();
                     self.at += 1;
                     self.tokens.push(Token::Separator);
@@ -316,22 +423,12 @@ impl Lexer {
                 }
             }
         }
-        self.end_word();
-        self.read_bodies();
-        (self.tokens, self.bodies)
+        false
     }
 }
 
 pub fn pipelines(command: &str) -> Vec<Pipeline> {
-    let (tokens, bodies) = Lexer {
-        chars: command.chars().collect(),
-        at: 0,
-        tokens: Vec::new(),
-        bodies: Vec::new(),
-        word: None,
-        pending: Vec::new(),
-    }
-    .run();
+    let (tokens, bodies) = Lexer::new(command.chars().collect(), 0).run();
     let mut found = Vec::new();
     let mut commands = vec![Simple::default()];
     let mut text: Vec<String> = Vec::new();
@@ -387,7 +484,7 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
                 if op == "<<<" {
                     simple.here_string = target.map(|word| word.text);
                 } else {
-                    simple.redirects.push((op, target.map(|word| word.text)));
+                    simple.redirects.push((op, target));
                 }
             }
         }
@@ -406,23 +503,39 @@ fn shown(word: &Word) -> String {
     }
 }
 
+fn is_arithmetic(script: &str) -> bool {
+    script.starts_with('(') && script.ends_with(')')
+}
+
+fn is_variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+}
+
 fn is_assignment(word: &Word) -> bool {
-    match word.text.split_once('=') {
-        Some((name, _)) => {
-            !name.is_empty()
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && !name.starts_with(|c: char| c.is_ascii_digit())
-        }
-        None => false,
+    word.text
+        .split_once('=')
+        .is_some_and(|(name, _)| is_variable_name(name))
+}
+
+fn assign(word: &Word, variables: &mut Variables) {
+    if is_assignment(word)
+        && let Some((name, value)) = word.expanded(variables).split_once('=')
+    {
+        variables.insert(name.to_owned(), value.to_owned());
     }
 }
 
 fn program_of(word: &Word) -> String {
-    word.text
-        .rsplit('/')
+    program_named(&word.text)
+}
+
+fn program_named(text: &str) -> String {
+    text.rsplit('/')
         .next()
         .filter(|name| !name.is_empty())
-        .unwrap_or(&word.text)
+        .unwrap_or(text)
         .to_owned()
 }
 
@@ -592,49 +705,6 @@ impl Simple {
     }
 }
 
-const KEYWORDS_BEFORE_A_COMMAND: [&str; 10] = [
-    "do", "then", "else", "if", "elif", "while", "until", "time", "{", "!",
-];
-
-fn substituted(text: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find(['$', '`']) {
-        let from = &rest[at..];
-        let inside = if let Some(quoted) = from.strip_prefix('`') {
-            quoted.split_once('`').map(|(inside, _)| inside)
-        } else if from.starts_with("$((") {
-            None
-        } else {
-            from.strip_prefix("$(").and_then(up_to_the_closing_paren)
-        };
-        match inside {
-            Some(inside) => {
-                found.push(inside.to_owned());
-                let past_the_opening = if from.starts_with('`') { 1 } else { 2 };
-                rest = &from[past_the_opening + inside.len() + 1..];
-            }
-            None => rest = &from[1..],
-        }
-    }
-    found
-}
-
-fn up_to_the_closing_paren(text: &str) -> Option<&str> {
-    let mut depth = 1;
-    for (at, c) in text.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 {
-            return Some(&text[..at]);
-        }
-    }
-    None
-}
-
 const SHORT_SEARCH_FLAGS_TAKING_A_NUMBER: [char; 7] = ['A', 'B', 'C', 'm', 'j', 'M', 'd'];
 const LONG_SEARCH_FLAGS_TAKING_A_NUMBER: [&str; 9] = [
     "--after-context",
@@ -648,8 +718,26 @@ const LONG_SEARCH_FLAGS_TAKING_A_NUMBER: [&str; 9] = [
     "--depth",
 ];
 
+const SEARCH_FLAGS_TAKING_A_NAME: [&str; 9] = [
+    "-g",
+    "-t",
+    "--glob",
+    "--iglob",
+    "--type",
+    "--type-not",
+    "--include",
+    "--exclude",
+    "--exclude-dir",
+];
+
 fn is_flag(word: &Word) -> bool {
-    !word.quoted && word.text.starts_with('-') && word.text.len() > 1
+    let gives_its_own_value = word.text.starts_with("--") && word.text.contains('=');
+    (!word.quoted || gives_its_own_value) && word.text.starts_with('-') && word.text.len() > 1
+}
+
+fn long_flag_is(word: &Word, names: &[&str]) -> bool {
+    let name = word.text.split('=').next().unwrap_or_default();
+    is_flag(word) && names.contains(&name)
 }
 
 fn takes_the_next_number(flag: &Word) -> bool {
@@ -663,13 +751,62 @@ fn takes_the_next_number(flag: &Word) -> bool {
         .ends_with(SHORT_SEARCH_FLAGS_TAKING_A_NUMBER.as_slice())
 }
 
-fn search_pattern(args: &[Word]) -> Option<&Word> {
+fn takes_the_next_name(flag: &Word) -> bool {
+    is_flag(flag) && SEARCH_FLAGS_TAKING_A_NAME.contains(&flag.text.as_str())
+}
+
+fn takes_the_next_pattern(flag: &Word) -> bool {
+    flag.text == "--regexp"
+        || (short_flag_has(flag, 'e') && flag.text.find('e') == Some(flag.text.len() - 1))
+}
+
+fn search_patterns(args: &[Word]) -> Vec<&Word> {
+    let no_operand_is_one = args.iter().any(|word| {
+        short_flag_has(word, 'e')
+            || short_flag_has(word, 'f')
+            || long_flag_is(word, &["--regexp", "--file", "--files"])
+    });
     let mut before: Option<&Word> = None;
-    args.iter().find(|word| {
-        let is_a_flag_value = is_number(&word.text) && before.is_some_and(takes_the_next_number);
-        before = Some(word);
-        !is_flag(word) && !is_a_flag_value
-    })
+    if no_operand_is_one {
+        return args
+            .iter()
+            .filter(|word| {
+                let follows_its_flag = before.is_some_and(takes_the_next_pattern);
+                before = Some(word);
+                follows_its_flag || long_flag_is(word, &["--regexp"])
+            })
+            .collect();
+    }
+    args.iter()
+        .find(|word| {
+            let is_a_flag_value = before.is_some_and(|flag| {
+                takes_the_next_name(flag) || (is_number(&word.text) && takes_the_next_number(flag))
+            });
+            before = Some(word);
+            !is_flag(word) && !is_a_flag_value
+        })
+        .into_iter()
+        .collect()
+}
+
+fn paths_among(program: &str, args: &[Word], variables: &Variables) -> Vec<String> {
+    let patterns = match program {
+        "echo" | "printf" => return Vec::new(),
+        "grep" | "egrep" | "fgrep" | "zgrep" | "rg" | "ag" => search_patterns(args),
+        _ => Vec::new(),
+    };
+    let (flags, operands): (Vec<&Word>, Vec<&Word>) = args
+        .iter()
+        .filter(|word| !patterns.iter().any(|pattern| std::ptr::eq(*pattern, *word)))
+        .partition(|word| is_flag(word));
+    flags
+        .iter()
+        .filter_map(|word| {
+            let flag = word.expanded(variables);
+            flag.split_once('=').map(|(_, value)| value.to_owned())
+        })
+        .chain(operands.iter().map(|word| word.expanded(variables)))
+        .collect()
 }
 
 impl Simple {
@@ -677,7 +814,7 @@ impl Simple {
         let words = self.command_words();
         let skip = words
             .iter()
-            .take_while(|word| KEYWORDS_BEFORE_A_COMMAND.contains(&word.text.as_str()))
+            .take_while(|word| LEADING_KEYWORDS.contains(&word.text.as_str()))
             .count();
         &words[skip..]
     }
@@ -694,35 +831,7 @@ impl Simple {
         let Some((program, args)) = self.after_keywords().split_first() else {
             return Vec::new();
         };
-        let program = program_of(program);
-        if matches!(program.as_str(), "echo" | "printf") {
-            return Vec::new();
-        }
-        let (flags, mut operands): (Vec<&Word>, Vec<&Word>) =
-            args.iter().partition(|word| is_flag(word));
-        let takes_a_pattern = matches!(
-            program.as_str(),
-            "grep" | "egrep" | "fgrep" | "zgrep" | "rg" | "ag"
-        );
-        let pattern_in_a_flag = flags.iter().any(|word| {
-            short_flag_has(word, 'e')
-                || short_flag_has(word, 'f')
-                || ["--regexp", "--file"]
-                    .iter()
-                    .any(|flag| word.text.starts_with(flag))
-        });
-        if takes_a_pattern
-            && !pattern_in_a_flag
-            && let Some(pattern) = search_pattern(args)
-        {
-            operands.retain(|word| !std::ptr::eq(*word, pattern));
-        }
-        flags
-            .iter()
-            .filter_map(|word| word.text.split_once('=').map(|(_, value)| value))
-            .chain(operands.iter().map(|word| word.text.as_str()))
-            .map(String::from)
-            .collect()
+        paths_among(&program_of(program), args, &Variables::new())
     }
 
     pub fn changes_directory_to(&self) -> Option<String> {
@@ -753,9 +862,8 @@ impl Simple {
     pub fn substitutions(&self) -> Vec<Pipeline> {
         self.words
             .iter()
-            .filter(|word| !word.literal)
-            .flat_map(|word| substituted(&word.text))
-            .flat_map(|command| pipelines(&command))
+            .flat_map(|word| &word.substitutions)
+            .flat_map(|command| pipelines(command))
             .collect()
     }
 }
@@ -819,8 +927,8 @@ impl Simple {
         let redirected = self.redirects.iter().any(|(op, target)| {
             op.contains('>')
                 && target
-                    .as_deref()
-                    .is_some_and(|path| in_work_tree(path, workspace))
+                    .as_ref()
+                    .is_some_and(|path| in_work_tree(&path.text, workspace))
         });
         if redirected {
             return true;
@@ -887,6 +995,104 @@ impl SubmitCommand {
                     .all(|(word, said)| &word.text == said)
         })
     }
+}
+
+const LEADING_KEYWORDS: [&str; 10] = [
+    "do", "then", "else", "elif", "if", "while", "until", "!", "{", "time",
+];
+const DECLARES: [&str; 5] = ["export", "declare", "local", "readonly", "typeset"];
+const WRAPPERS: [&str; 6] = ["timeout", "nohup", "env", "command", "exec", "nice"];
+const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    pub program: String,
+    pub args: Vec<String>,
+    pub paths_named: Vec<String>,
+    pub read_from: Vec<String>,
+}
+
+pub fn everything_ran(pipelines: &[Pipeline], mut variables: Variables) -> Vec<Ran> {
+    let mut everything = Vec::new();
+    for simple in pipelines.iter().flat_map(|pipeline| &pipeline.commands) {
+        let (ran, assigned) = simple.ran(&variables);
+        let script = ran.as_ref().and_then(|ran| simple.shell_script(ran));
+        let only_assigns = ran.is_none();
+        everything.extend(ran);
+        for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
+            everything.extend(everything_ran(
+                &self::pipelines(substitution),
+                variables.clone(),
+            ));
+        }
+        if let Some(script) = script {
+            everything.extend(everything_ran(&self::pipelines(&script), assigned.clone()));
+        }
+        if only_assigns {
+            variables = assigned;
+        }
+    }
+    everything
+}
+
+impl Simple {
+    fn ran(&self, variables: &Variables) -> (Option<Ran>, Variables) {
+        let mut assigned = variables.clone();
+        let mut words = self.words.as_slice();
+        while let Some((first, rest)) = words.split_first() {
+            let keyword = !first.quoted && LEADING_KEYWORDS.contains(&first.text.as_str());
+            if keyword || is_assignment(first) {
+                assign(first, &mut assigned);
+                words = rest;
+                continue;
+            }
+            let program = program_named(&first.expanded(variables));
+            if DECLARES.contains(&program.as_str()) {
+                for word in rest {
+                    assign(word, &mut assigned);
+                }
+                return (None, assigned);
+            }
+            if !WRAPPERS.contains(&program.as_str()) {
+                let ran = Ran {
+                    paths_named: paths_among(&program, rest, variables),
+                    program,
+                    args: rest.iter().map(|word| word.expanded(variables)).collect(),
+                    read_from: self
+                        .redirects
+                        .iter()
+                        .filter(|(op, _)| op.ends_with('<'))
+                        .filter_map(|(_, target)| target.as_ref())
+                        .map(|target| target.expanded(variables))
+                        .collect(),
+                };
+                return (Some(ran), assigned);
+            }
+            let its_own = rest
+                .iter()
+                .take_while(|word| word.text.starts_with('-') || is_duration(&word.text))
+                .count();
+            words = &rest[its_own..];
+        }
+        (None, assigned)
+    }
+
+    fn shell_script(&self, ran: &Ran) -> Option<String> {
+        if !SHELLS.contains(&ran.program.as_str()) {
+            return None;
+        }
+        let takes_script =
+            |arg: &String| arg.starts_with('-') && !arg.starts_with("--") && arg.ends_with('c');
+        match ran.args.iter().position(takes_script) {
+            Some(flag) => ran.args.get(flag + 1).cloned(),
+            None => self.heredoc.clone(),
+        }
+    }
+}
+
+fn is_duration(text: &str) -> bool {
+    let number = text.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(text);
+    is_number(number)
 }
 
 pub fn writes_file(command: &str, workspace: Option<&Path>) -> bool {
@@ -1172,6 +1378,75 @@ mod tests {
     }
 
     #[test]
+    fn what_ran_is_found_behind_keywords_wrappers_shells_and_substitutions() {
+        let ran = |command: &str| {
+            super::everything_ran(&pipelines(command), super::Variables::new())
+                .into_iter()
+                .map(|ran| ran.program)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ran("until ! grep -q x a.log; do sleep 5; done"),
+            ["grep", "sleep", "done"]
+        );
+        assert_eq!(ran("timeout -k 5 10m nohup /bin/sleep 5"), ["sleep"]);
+        assert_eq!(
+            ran("timeout 60 bash -lc 'sleep 5 && tail a.log'"),
+            ["bash", "sleep", "tail"]
+        );
+        assert_eq!(ran("bash <<'EOF'\nsleep 5\nEOF"), ["bash", "sleep"]);
+        assert_eq!(
+            ran("last=$(tail -1 a.log); echo \"$(head -1 $(ls))\" `pwd`"),
+            ["tail", "echo", "head", "ls", "pwd"]
+        );
+        assert_eq!(ran("git commit -m 'sleep 5'"), ["git"]);
+        assert_eq!(ran("echo $HOME '$(' $"), ["echo"]);
+        assert_eq!(
+            ran("echo \"$(grep -c \"a b)\" \"$(ls)\")\"; pwd"),
+            ["echo", "grep", "ls", "pwd"]
+        );
+        assert_eq!(
+            ran("git commit -m \"$(cat <<'EOF'\ndon't :(\nEOF\n)\"; pwd"),
+            ["git", "cat", "pwd"]
+        );
+        for only_text in [
+            "git commit -m 'Stop the `sleep 60` loop'",
+            "git commit -m \"Stop the \\`sleep 60\\` loop\"",
+            "git commit -m 'Stop $(sleep 60)'",
+            "git commit -m \"Stop \\$(sleep 60)\"",
+            "git commit -m \\`sleep 60\\`",
+        ] {
+            assert_eq!(ran(only_text), ["git"], "{only_text}");
+        }
+        assert_eq!(
+            ran("git commit -m \"Stop `sleep 60`\""),
+            ["git", "sleep"],
+            "double quotes leave backticks live"
+        );
+    }
+
+    #[test]
+    fn a_variable_set_earlier_in_the_call_is_put_in_where_the_shell_would() {
+        let args = |command: &str| {
+            super::everything_ran(&pipelines(command), super::Variables::new())
+                .into_iter()
+                .flat_map(|ran| ran.args.into_iter().chain(ran.read_from))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(args("d=/a; f=$d/b; cat \"$f\" ${f}c"), ["/a/b", "/a/bc"]);
+        assert_eq!(args("export f=/a; cat < $f"), ["/a"]);
+        assert_eq!(args("f=/a bash -c 'cat $f'"), ["-c", "cat $f", "/a"]);
+        assert_eq!(args("f=/a; f=/b; cat $f"), ["/b"]);
+        assert_eq!(args("f=/a; cat '$f' \\$f \"\\$f\""), ["$f", "$f", "$f"]);
+        assert_eq!(
+            args("cat $f ${f:-x}; f=/a"),
+            ["$f", "${f:-x}"],
+            "a variable not set yet stays as written"
+        );
+        assert_eq!(args("f=/a cat $f; cat $f"), ["$f", "$f"]);
+    }
+
+    #[test]
     fn a_command_names_its_operands_and_flag_values_but_not_a_pattern_or_printed_text() {
         let named = |command: &str| pipelines(command)[0].commands[0].paths_named();
         assert_eq!(named("ls -t out"), ["out"]);
@@ -1182,7 +1457,24 @@ mod tests {
         assert_eq!(named("grep -rnA 3 463 out"), ["3", "out"]);
         assert_eq!(named("grep -rn -A3 463 out"), ["out"]);
         assert_eq!(named("rg --max-depth 1 101 out"), ["1", "out"]);
-        assert_eq!(named("grep -rne FAILED out"), ["FAILED", "out"]);
+        for one_path in [
+            "grep -rne FAILED out",
+            "grep -rn -e FAILED -e '-x=y' out",
+            "grep --regexp FAILED out",
+            "grep --regexp=FAILED out",
+            "grep --regexp=\"FAILED\" out",
+            "grep --files-with-matches FAILED out",
+            "grep --count -- '-x' out",
+            "rg --files out",
+        ] {
+            assert_eq!(named(one_path), ["out"], "{one_path}");
+        }
+        assert_eq!(
+            named("grep -rn --include='*.md' FAILED out"),
+            ["*.md", "out"]
+        );
+        assert_eq!(named("rg -t rust FAILED out"), ["rust", "out"]);
+        assert_eq!(named("grep -f patterns out"), ["patterns", "out"]);
         assert_eq!(named("rg out"), Vec::<String>::new());
         assert_eq!(named("echo out"), Vec::<String>::new());
         assert_eq!(named("do cat out"), ["out"]);
@@ -1201,9 +1493,10 @@ mod tests {
             inside("tail $(ls -t out | head -1)"),
             ["ls -t out | head -1"]
         );
-        assert_eq!(inside("tail \"$(ls \"out\")\""), ["ls out"]);
+        assert_eq!(inside("tail \"$(ls \"out\")\""), ["ls 'out'"]);
         assert_eq!(inside("X=`ls out`"), ["ls out"]);
         assert_eq!(inside("echo '$(ls out)'"), Vec::<String>::new());
+        assert_eq!(inside("echo \"\\$(ls out)\""), Vec::<String>::new());
         assert_eq!(inside("echo $((1 + 2)) $("), Vec::<String>::new());
     }
 }

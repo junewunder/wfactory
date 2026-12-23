@@ -109,7 +109,9 @@ impl<'a> Findings<'a> {
                 continue;
             }
             let looked_at: Vec<&Call> = match detector.finds {
-                Finds::InEachCall(_) => session.calls.iter().collect(),
+                Finds::InEachCall(_) | Finds::InEachCallBesideTheNext { .. } => {
+                    session.calls.iter().collect()
+                }
                 Finds::BeforeFirstEdit { .. } => calls.before_first_edit(session),
             };
             let cut: Vec<&Call> = looked_at
@@ -130,6 +132,22 @@ impl<'a> Findings<'a> {
                             found.matched.insert(session.session);
                             found.by_shape.entry(shape).or_default().push(call);
                         }
+                    }
+                }
+                Finds::InEachCallBesideTheNext { detour, is_taken } => {
+                    let behind: Vec<&Call> = looked_at
+                        .iter()
+                        .enumerate()
+                        .filter(|(at, call)| is_taken(calls, call, looked_at.get(at + 1).copied()))
+                        .map(|(_, call)| *call)
+                        .collect();
+                    if !behind.is_empty() {
+                        found.matched.insert(session.session);
+                        found
+                            .by_shape
+                            .entry(detour.to_owned())
+                            .or_default()
+                            .extend(behind);
                     }
                 }
                 Finds::BeforeFirstEdit {

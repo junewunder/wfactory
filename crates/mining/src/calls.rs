@@ -3,13 +3,16 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use lane::IssueRef;
-use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
+use wf::report::shell::{Pipeline, SubmitCommand, Variables, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
 use crate::check_reruns::CheckReruns;
 use crate::empty_inputs::EmptyInput;
+use crate::looks::LookedInOn;
 use crate::offers::Offered;
 use crate::owners::OwnerSessions;
+
+pub(crate) const HOME: &str = "HOME";
 
 pub struct StateLog {
     pub(crate) reader: logdb::Reader,
@@ -51,6 +54,7 @@ pub struct Calls {
     pub owner_jobs: Vec<String>,
     pub state_dir: PathBuf,
     pub home: Option<PathBuf>,
+    pub looked_in_on_while_running: Vec<LookedInOn>,
     pub owner_sessions: OwnerSessions,
     pub check_reruns: CheckReruns,
     pub empty_inputs: Vec<EmptyInput>,
@@ -91,6 +95,7 @@ impl StateLog {
             state_dir: std::path::absolute(&self.state_dir)
                 .with_context(|| format!("cannot make {} absolute", self.state_dir.display()))?,
             home: std::env::home_dir(),
+            looked_in_on_while_running: self.looked_in_on_while_running(since_micros)?,
             owner_sessions: self.owner_sessions(since_micros, owner_jobs)?,
         })
     }
@@ -147,6 +152,16 @@ impl Calls {
         of_the_run
             .map(PathBuf::as_path)
             .or_else(|| call.logged.directory(&self.workspaces))
+    }
+
+    pub(crate) fn variables_given_to_the_shell(&self) -> Variables {
+        let state_dir = Some((lane::WF_STATE_DIR, &self.state_dir));
+        let home = self.home.as_ref().map(|home| (HOME, home));
+        state_dir
+            .into_iter()
+            .chain(home)
+            .map(|(name, path)| (name.to_owned(), path.display().to_string()))
+            .collect()
     }
 
     pub fn in_work_tree(&self, call: &Call, path: &str) -> String {

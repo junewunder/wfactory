@@ -673,6 +673,24 @@ fn listing_and_searching_the_jobs_directory_is_a_detour_and_tailing_one_output_i
 }
 
 #[test]
+fn one_call_can_be_both_detours_and_only_the_sleep_poll_is_listed_when_it_happened_once() {
+    let list = |calls: usize| {
+        let fixture = Fixture::at(".wf");
+        let command = format!("sleep 30; ls -t {}", fixture.jobs());
+        fixture.log(&[(1, 10, vec![bash(&command); calls])]).found()
+    };
+    let once = list(1);
+    assert!(once.named("detour:sleep-poll").is_some());
+    assert_eq!(once.named(DETOUR), None);
+
+    let twice = list(2);
+    let poll = twice.named("detour:sleep-poll").unwrap();
+    assert_eq!((poll.calls, poll.loops_by_session[0].loops), (2, 2));
+    let search = twice.named(DETOUR).unwrap();
+    assert_eq!((search.calls, search.loops_by_session.len()), (2, 0));
+}
+
+#[test]
 fn every_way_to_name_the_jobs_directory_counts_whatever_the_state_directory_is_called() {
     for state in [".wf", "factory-state"] {
         for command in [

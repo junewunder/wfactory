@@ -24,7 +24,8 @@ pub struct ReadSpan {
 const CALLS: &str = "StateLog::calls in crates/mining/src/calls.rs";
 const SESSIONS: &str = "StateLog::logged_sessions in crates/mining/src/offers.rs and StateLog::calls in crates/mining/src/calls.rs";
 const DETECTORS: &str = "any detector in crates/mining/src/detectors.rs that counts it";
-const CHECK_RERUNS: &str = "StateLog::check_reruns in crates/mining/src/check_reruns.rs";
+const CHECKS_TRIED: &str = "StateLog::check_reruns in crates/mining/src/check_reruns.rs and StateLog::looked_in_on_while_running in crates/mining/src/looks.rs";
+const LOOKS: &str = "StateLog::looked_in_on_while_running in crates/mining/src/looks.rs";
 const OWNER_SESSIONS: &str = "StateLog::owner_sessions in crates/mining/src/owners.rs";
 
 const WORKER_SESSIONS_STARTED: &str =
@@ -92,7 +93,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         name: "check.tried",
         fields: &["unit", "attempt", "effect", "check", "job", "verdict"],
         writer: CHECK_TOOLS,
-        reader: CHECK_RERUNS,
+        reader: CHECKS_TRIED,
     },
     ReadEvent {
         name: "check.passed_on_tree",
@@ -104,7 +105,19 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         name: "job.looked_in_on",
         fields: &["unit", "attempt", "effect", "job", "state"],
         writer: Writer::PrivateCodeIn("crates/lane/src/session_jobs.rs"),
-        reader: DETECTORS,
+        reader: LOOKS,
+    },
+    ReadEvent {
+        name: "job.looked_in_on",
+        fields: &["owner_session", "job", "state"],
+        writer: Writer::PrivateCodeIn("crates/lane/src/owner.rs"),
+        reader: LOOKS,
+    },
+    ReadEvent {
+        name: "check.tried_by_owner_session",
+        fields: &["owner_session", "check", "job", "verdict"],
+        writer: Writer::PrivateCodeIn("crates/lane/src/owner_check.rs"),
+        reader: LOOKS,
     },
     ReadEvent {
         name: "tool.called",
