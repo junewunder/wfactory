@@ -15,6 +15,7 @@ mod goal;
 mod id;
 mod lineage;
 mod look_backs;
+mod pinned;
 mod plan;
 mod problem;
 mod record;
@@ -44,6 +45,7 @@ pub use crate::look_backs::{
     ArmSessions, FEWEST_JUDGED_SESSIONS, LOOK_BACKS_DIRECTORY, LookBack, LookBackError, LookBacks,
     LookedBack,
 };
+pub use crate::pinned::{BadRewording, Pinned, Rewording};
 pub use crate::plan::{PlanError, PlannedTrial, Side};
 pub use crate::problem::{Problem, Problems};
 pub use crate::record::{Arms, Outcome, Parent, Record, Relation};

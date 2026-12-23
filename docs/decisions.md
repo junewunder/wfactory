@@ -248,6 +248,10 @@ A merge changes nothing until `up` moves the run onto a build that has it, so co
 
 A pilot's note in a rule or a prompt reads like a decision, and every session pays for it. So an experiment's id there needs an adoption scoped to that file or to a directory that holds it: an adoption for one prompt says nothing about the next. A retired adoption keeps its file but no longer counts. This file and tests may cite freely, since neither is given to every session. A command's help may show what an id looks like, but not cite one. The gate sees ids only, so a finding repeated without its id passes; whoever reads the diff must catch that.
 
+### A change to what every session reads costs a record
+
+Chosen by the owner. The citation lint sees ids only, so a note from one experiment could reach every session as a plain sentence. The ground rules and `AGENTS.md` are both pinned, since a pin on one would send the line to the other. A record names the fingerprint it starts from as well as the one it leaves, or an old record would let a dropped line back in unseen. The tracked fingerprints are only where the records start: if a change could move them, moving them would be the easy way past. An issue is evidence enough here, because the owner's own edits have no experiment behind them.
+
 ### A retirement is held to the removal, and a dropped one leaves its number empty
 
 A removal keeps no trace of its reason, so a later session adds the thing back. The record holds the reason, and while what it retires is there the gate refuses it with the condition for its return, so whoever brings it back reads that first. A retired adoption keeps its file, or the next adoption would take its number and every mention of the old one would point at the new. A retirement's own number may be missing, because dropping the record is how a thing returns. What it retires is gone by then, so no check can tell a misspelled path or text from a removed one; whoever reads the diff must.

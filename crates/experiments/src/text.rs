@@ -1,4 +1,4 @@
-use crate::{Adoption, Arms, DefaultArm, EarlierClosing, Record, Retirement};
+use crate::{Adoption, Arms, DefaultArm, EarlierClosing, Record, Retirement, Rewording};
 
 pub const FINDING_MAX_WORDS: usize = 120;
 pub const MAX_FINDINGS: usize = 7;
@@ -112,8 +112,10 @@ pub fn texts_of_adoption(adoption: &Adoption) -> Vec<Text<'_>> {
         title,
         replaces,
         evidence: _,
+        issue: _,
         reopen_when,
         scope: _,
+        rewords,
         default_arm,
     } = adoption;
     let mut texts = vec![
@@ -133,7 +135,18 @@ pub fn texts_of_adoption(adoption: &Adoption) -> Vec<Text<'_>> {
             texts.push(one(field, FINGERPRINT_MAX_WORDS, text));
         }
     }
+    texts.extend(fingerprints(rewords));
     texts
+}
+
+fn fingerprints(rewords: &[Rewording]) -> impl Iterator<Item = Text<'_>> {
+    rewords.iter().flat_map(|rewording| {
+        [
+            ("rewords.fingerprint_before", &rewording.fingerprint_before),
+            ("rewords.fingerprint_after", &rewording.fingerprint_after),
+        ]
+        .map(|(field, text)| one(field, FINGERPRINT_MAX_WORDS, text))
+    })
 }
 
 pub fn texts_of_retirement(retirement: &Retirement) -> Vec<Text<'_>> {
@@ -144,6 +157,7 @@ pub fn texts_of_retirement(retirement: &Retirement) -> Vec<Text<'_>> {
         observed,
         return_when,
         retires: _,
+        rewords,
     } = retirement;
     let mut texts = vec![
         one("title", NAME_MAX_WORDS, title),
@@ -154,6 +168,7 @@ pub fn texts_of_retirement(retirement: &Retirement) -> Vec<Text<'_>> {
             .iter()
             .map(|text| one("observed", OBSERVED_MAX_WORDS, text)),
     );
+    texts.extend(fingerprints(rewords));
     texts
 }
 

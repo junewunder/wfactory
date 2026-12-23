@@ -11,6 +11,7 @@ mod machine_diagrams;
 mod machine_first;
 mod machine_list;
 mod migration_lint;
+mod pinned_texts;
 mod program_lint;
 mod state_lint;
 mod test_items;
@@ -42,6 +43,7 @@ const STEPS: &[Step] = &[
     Step::reads("docs lint", check_docs),
     Step::reads("experiment records", check_experiments),
     Step::reads("guidance citations", citation_lint::check),
+    Step::reads("pinned texts", pinned_texts::check),
     Step::reads("fault records", |root| {
         ledger::check(root, ledger::PROMISES)
     }),
@@ -636,6 +638,8 @@ mod tests {
                 replaces: String::from("nothing"),
                 evidence: vec![id],
                 reopen_when: String::from("a made-up model needs no reminder"),
+                issue: None,
+                rewords: Vec::new(),
                 default_arm: None,
             })
             .unwrap();

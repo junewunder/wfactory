@@ -3,7 +3,7 @@ use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value, json};
 
-use super::adoptions::{evidence, scope};
+use super::adoptions::{evidence, rewording, scope};
 
 #[derive(Args)]
 #[command(
@@ -32,6 +32,7 @@ pub fn lines(retired: &Retired) -> String {
         .chain(retired.evidence.iter().map(evidence))
         .chain(observed.map(|text| format!("  observed: {text}")))
         .chain([format!("  returns when: {}", retirement.return_when)])
+        .chain(retirement.rewords.iter().map(rewording))
         .collect::<Vec<_>>()
         .join("\n")
 }
