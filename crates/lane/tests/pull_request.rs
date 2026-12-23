@@ -1883,6 +1883,23 @@ fn a_pull_request_the_base_keeps_moving_into_a_conflict_goes_stuck_after_its_con
         starts_of(&harness, "claude").len(),
         1 + CONFLICT_ROUNDS as usize
     );
+    let told: Vec<_> = tracker::news(
+        harness.store().sql().unwrap(),
+        tracker::Cursor::START,
+        harness.clock.now() + tracker::SETTLED_AFTER + SignedDuration::from_secs(1),
+        lane::USAGE_LIMIT_ENDED,
+    )
+    .unwrap()
+    .items
+    .into_iter()
+    .filter(|item| item.kind == tracker::NewsKind::ConflictsAgain)
+    .map(|item| (item.pull_request, item.files))
+    .collect();
+    assert_eq!(
+        told,
+        [(Some(1), Some(vec![String::from(GREETING)]))],
+        "told at the second conflict and never again"
+    );
 }
 
 #[test]

@@ -12,6 +12,7 @@ mod branches;
 mod carried;
 mod checks;
 mod children;
+mod conflicts_again;
 mod error;
 mod fences;
 mod flaky_tests;
@@ -67,7 +68,7 @@ pub use crate::branches::{
 };
 pub use crate::carried::{
     CarriedUnit, Settles, becomes, bring_back_seats, carried_unit, live_job_tags, log_moved_back,
-    settle_carried, state_in_the_kept_store,
+    recorded_pull_requests, settle_carried, state_in_the_kept_store,
 };
 pub use crate::checks::{
     CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, VerdictRun, verdict_at_commit,
@@ -1180,6 +1181,7 @@ pub const PULL_REQUEST_STEP: &str = "pull_request";
 pub const AT_BASE_STEP: &str = "at_base";
 pub const GATE_BASE_STEP: &str = "gate_base";
 pub const PULL_REQUEST_LANDED_STEP: &str = "pull_request_landed";
+pub const PULL_REQUEST_SYNC_STEP: &str = "pull_request_sync";
 
 struct WaitingToLand {
     units: Vec<UnitId>,
