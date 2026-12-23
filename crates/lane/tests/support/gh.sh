@@ -198,7 +198,17 @@ case "$command" in
     esac
     if [[ "$*" == *--cache* ]]; then cat "$S/listing"; else cat "$S/fresh"; fi ;;
 "issue list")
-    or_empty "$S/issues"
+    if [ ! -f "$S/issues-by-second" ]; then
+        or_empty "$S/issues"
+        exit 0
+    fi
+    from=$(flag --search "$@" | sed -n 's/.*created:>=//p')
+    if [ -n "$from" ] && [ -f "$S/refuse_further_pages" ]; then cat "$S/refuse_further_pages" >&2; exit 1; fi
+    limit=$(flag --limit "$@")
+    if [ "$limit" -gt 1000 ]; then limit=1000; fi
+    sort -t "$(printf '\t')" -k1,1 -k2,2"${from:+r}" "$S/issues-by-second" | awk -F '\t' -v from="$from" -v limit="$limit" '
+        $1 >= from && shown < limit { printf "%s%s", shown++ ? "," : "[", $2 }
+        END { print shown ? "]" : "[]" }'
     ;;
 "issue comment")
     n="$1"

@@ -2821,6 +2821,18 @@ fn idle_capped(
     queue_cap: u32,
     on_sleep: impl Fn(SignedDuration) + Send + Sync + 'static,
 ) {
+    let kind = listing_kind(&fake.gh());
+    idle_in(harness, fake, kind, stretch, queue_cap, on_sleep);
+}
+
+fn idle_in(
+    harness: &Harness,
+    fake: &FakeGh,
+    kind: LaneKind,
+    stretch: SignedDuration,
+    queue_cap: u32,
+    on_sleep: impl Fn(SignedDuration) + Send + Sync + 'static,
+) {
     let started = harness.clock.now();
     harness.clock.on_sleep(move |now| {
         let since = now.duration_since(started);
@@ -2837,8 +2849,8 @@ fn idle_capped(
         let mut setup = harness.setup(&mut store, &harness.worker);
         setup.repo = machine.repo();
         setup.state_dir = machine.state_dir.clone();
-        setup.settings.gh = gh.clone();
-        setup.kind = Some(listing_kind(&gh));
+        setup.settings.gh = gh;
+        setup.kind = Some(kind);
         setup.settings.queue_cap = queue_cap;
         lane::work(&mut setup, &just_works(), Mode::Forever { idle: IDLE })
     }));
@@ -4184,12 +4196,200 @@ fn a_prioritized_issue_past_the_listing_limit_is_still_taken_first() {
     let now = harness.clock.now();
     let full: Vec<u64> = (1..=u64::from(lane::ISSUE_LIST_LIMIT)).collect();
     ready_on_github(&fake, &full, &[], &[500]);
+    created_in_order(&fake, &full);
     prioritized(&machine, 500, 10, now);
     prioritized(&machine, 501, 20, now);
     assert_eq!(
         taken_in_order(&harness, &fake.gh()),
         [key(500), key(1), key(2)],
         "#501 cannot be read on GitHub and keeps no other issue back"
+    );
+}
+
+fn ready_by_second(fake: &FakeGh, created: &[(u64, i64)], free: &[u64]) {
+    let numbers: Vec<u64> = created.iter().map(|(number, _)| *number).collect();
+    let blocked: Vec<u64> = numbers
+        .iter()
+        .copied()
+        .filter(|number| !free.contains(number))
+        .collect();
+    ready_on_github(fake, &numbers, &blocked, &[]);
+    write_by_second(fake, created);
+}
+
+fn created_in_order(fake: &FakeGh, numbers: &[u64]) {
+    let created: Vec<(u64, i64)> = numbers.iter().copied().zip(1..).collect();
+    write_by_second(fake, &created);
+}
+
+fn write_by_second(fake: &FakeGh, created: &[(u64, i64)]) {
+    let rows: String = created
+        .iter()
+        .map(|(number, second)| {
+            let created = Timestamp::from_second(1_700_000_000 + second).unwrap();
+            let mut row = serde_json::json!(issue(*number));
+            row["createdAt"] = serde_json::json!(created);
+            format!("{created}\t{row}\n")
+        })
+        .collect();
+    std::fs::write(fake.state.join("issues-by-second"), rows).unwrap();
+}
+
+fn one_a_second(last: u64) -> Vec<(u64, i64)> {
+    (1..=last).zip(1..).collect()
+}
+
+fn works_ready_once(harness: &Harness, gh: &Gh) -> Vec<Settled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = gh.clone();
+    setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
+    lane::work(&mut setup, &just_works(), Mode::Once).unwrap()
+}
+
+fn shown_from(harness: &Harness, gh: &Gh) -> lane::Listing {
+    let issues = Issues::new(gh, &harness.root, REPO);
+    READY_QUEUE
+        .listed_to_show(&issues, SignedDuration::from_mins(5))
+        .unwrap()
+}
+
+#[test]
+fn a_lane_reads_on_only_until_a_page_gives_it_an_issue_to_take() {
+    for (open, free, pages) in [
+        (101, vec![101], 2),
+        (250, vec![7, 250], 1),
+        (250, vec![150, 250], 2),
+        (1200, vec![1200], 13),
+        (250, vec![], 3),
+    ] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        ready_by_second(&fake, &one_a_second(open), &free);
+        let settled = works_ready_once(&harness, &fake.gh());
+        assert_eq!(settled.len(), free.len().min(1), "{settled:?}");
+        if let Some(first) = free.first() {
+            let taken = Machine::first(&harness).unit_under(*first).unwrap();
+            assert_eq!(taken.state, State::Done);
+        }
+        assert_eq!(
+            fake.called("issue list"),
+            pages,
+            "{open} open issues, of which {free:?} are free"
+        );
+        let calls = fake.calls();
+        let mut listings = calls.iter().filter(|call| call.starts_with("issue list"));
+        assert!(
+            listings.all(|call| call.contains("--limit 100 ")),
+            "ask for a hundred at a time: {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn issues_created_in_one_second_across_a_page_edge_are_listed_once_each() {
+    let at_the_edge = |number: u64| if number < 99 { number as i64 } else { 99 };
+    for (open, second) in [
+        (103, &at_the_edge as &dyn Fn(u64) -> i64),
+        (100, &at_the_edge),
+        (350, &|_| 1),
+        (450, &|number| (number / 150) as i64),
+    ] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        let created: Vec<(u64, i64)> = (1..=open).map(|number| (number, second(number))).collect();
+        ready_by_second(&fake, &created, &[open]);
+        let listing = shown_from(&harness, &fake.gh());
+        let mut numbers: Vec<u64> = listing.issues.iter().map(|issue| issue.number).collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, (1..=open).collect::<Vec<_>>());
+        assert!(listing.complete);
+        assert_eq!(works_ready_once(&harness, &fake.gh()).len(), 1);
+    }
+}
+
+#[test]
+fn lanes_and_status_share_every_page_until_the_page_before_it_ends_elsewhere() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    ready_by_second(&fake, &one_a_second(250), &[]);
+    let together = Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                together.wait();
+                assert_eq!(shown_from(&harness, &fake.shared()).issues.len(), 250);
+            });
+        }
+    });
+    assert!(works_ready_once(&harness, &fake.shared()).is_empty());
+    assert_eq!(fake.called("issue list"), 3, "ask once for each page");
+
+    let first_page = std::fs::read_dir(&fake.state)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.to_string_lossy().ends_with(".json")
+                && std::fs::read_to_string(path)
+                    .unwrap()
+                    .contains(r#""number":1,"#)
+        })
+        .unwrap();
+    std::fs::remove_file(first_page).unwrap();
+    let without_the_first: Vec<(u64, i64)> = one_a_second(250).split_off(1);
+    ready_by_second(&fake, &without_the_first, &[]);
+    let listing = shown_from(&harness, &fake.shared());
+    assert_eq!(
+        listing.issues.len(),
+        249,
+        "no issue at the moved edge is lost"
+    );
+    assert_eq!(fake.called("issue list"), 6);
+}
+
+#[test]
+fn a_lane_whose_next_page_fails_looks_again_at_its_next_poll() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    ready_by_second(&fake, &one_a_second(101), &[1, 101]);
+    hand_run_pull_request(&harness, &fake, 1);
+    let refusal = fake.state.join("refuse_further_pages");
+    std::fs::write(&refusal, "the search broke\n").unwrap();
+    let issues = Issues::new(&fake.gh(), &harness.root, REPO);
+    let shown = READY_QUEUE.listed_to_show(&issues, SignedDuration::ZERO);
+    assert!(shown.is_err(), "status calls no partial list the whole one");
+    let machine = Machine::first(&harness);
+    idle_in(
+        &harness,
+        &fake,
+        LaneKind::issues("issues", READY_QUEUE),
+        IDLE * 3,
+        u32::MAX,
+        move |_| {
+            let _ = std::fs::remove_file(&refusal);
+        },
+    );
+    assert_eq!(
+        machine.unit_under(101).unwrap().state,
+        State::Done,
+        "every issue on the first page is blocked or held elsewhere, which earns no five-minute wait while a page is unread"
+    );
+}
+
+#[test]
+fn a_listing_stops_at_its_limit_of_pages_and_says_it_is_not_complete() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let most = u64::from(lane::ISSUE_LIST_LIMIT * lane::ISSUE_PAGES_LIMIT);
+    ready_by_second(&fake, &one_a_second(most + 1), &[most + 1]);
+    let listing = shown_from(&harness, &fake.gh());
+    let read_again_at_each_edge = u64::from(lane::ISSUE_PAGES_LIMIT - 1);
+    assert_eq!(listing.issues.len() as u64, most - read_again_at_each_edge);
+    assert!(!listing.complete);
+    assert!(works_ready_once(&harness, &fake.gh()).is_empty());
+    assert_eq!(
+        fake.called("issue list"),
+        2 * lane::ISSUE_PAGES_LIMIT as usize
     );
 }
 
@@ -4205,6 +4405,7 @@ fn another_accounts_issue_stays_held_wherever_its_priority_puts_it() {
     let now = harness.clock.now();
     let full: Vec<u64> = (1..=u64::from(lane::ISSUE_LIST_LIMIT)).collect();
     ready_on_github(&fake, &full, &[], &[500, 501, 502]);
+    created_in_order(&fake, &full);
     for file in ["listing", "fresh"] {
         let at = fake.state.join(file);
         let mut answer: serde_json::Value =

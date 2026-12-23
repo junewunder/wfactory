@@ -1539,7 +1539,16 @@ The lane still checks the issue before and after claiming it.
 Each search has its own lock because a refusal during a search needs the machine's GitHub lock.
 A draft's state takes one REST call from a separate budget.
 The full probe keeps its GraphQL call because checks, reviews and comments would take several REST calls.
-A search stops at a hundred issues, so a lane also reads prioritized ones past that, or raising them would do nothing.
+One page holds a hundred issues, so a lane also reads prioritized ones past it, or raising them would do nothing.
+
+### A lane reads past the first hundred issues only when they give it nothing
+
+A hundred blocked issues once left lanes idle beside newer free ones.
+Asking for a thousand at once would make every take pay for a rare case, so the next page waits until the last gave nothing to take.
+Each page starts at the second its predecessor ended in, not at an offset, because issues close between two calls and a search stops at a thousand results.
+A failed page fails the whole look, since a partial list would read as an empty queue.
+Lanes share each page under its place in the listing, so a moved edge replaces a file and leaves none behind.
+The limit on pages bounds what an idle machine asks each minute.
 
 ### Lanes share the wait for an issue held elsewhere
 

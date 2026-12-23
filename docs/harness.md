@@ -245,13 +245,15 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    For a GitHub queue like this repo’s, use `Factory::issue_lane` and schedule `Hand::issue_needs` for status and local waits.
    Only an open issue with the configured label is eligible.
    Its lanes take issues by the priority of their unit in this machine's store, highest first, then by number; `status` shows that order.
+   A lane lists a hundred issues at a time, oldest first, and reads the next page only when the pages so far gave it nothing to take, up to `ISSUE_PAGES_LIMIT` pages.
+   A listing that stops there logs `issues.listing_cut_short`, and `status` says it is not complete.
    Anyone or anything able to apply that label can admit work, so leave it off public issue forms.
    The label does not cover the text: an issue written or last edited by an account outside `Gh::words_from` is held back, also from an owner's take, until the owner copies it into an issue of their own.
    A blocker must be closed as completed or its link removed.
    Approval never spreads to prerequisites.
    The lane checks again before a new claim, including a retry.
    Removing approval does not cancel a running attempt.
-   To hold listed issues back for a reason of the factory's own, set `IssueQueue::holds`: it is called at each listing, and again when nothing it left could be taken, and returns reasons by issue number.
+   To hold listed issues back for a reason of the factory's own, set `IssueQueue::holds`: it is called at each page a lane reads, with every issue read so far, and again when nothing it left could be taken, and returns reasons by issue number.
    `ListedIssues::takeable` names the issues the lane that asks could take now.
    A hook that must never idle a lane leaves one of those free.
    It may read the store but not write to it, and `ListedIssues::failed_at` tells it whether a check last failed at a commit.
