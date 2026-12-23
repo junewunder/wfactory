@@ -93,6 +93,8 @@ impl Journal {
                 title: None,
                 reason: None,
                 parent: None,
+                created_at: Some(now()),
+                closed_at: None,
             }],
         };
         let passes = GatePasses::read(self.dir.path(), GATE);

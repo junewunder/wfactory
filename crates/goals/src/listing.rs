@@ -8,7 +8,7 @@ use wf::{Gh, Timestamp, Trusted};
 use crate::grouped::goal_in_the_same_repo;
 
 pub const LISTING_FILE: &str = "goals.json";
-const FIELDS: &str = "id,number,title,body,state,url,parent";
+const FIELDS: &str = "id,number,title,body,state,url,parent,createdAt,closedAt";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listing {
@@ -26,6 +26,8 @@ pub struct Listed {
     pub title: Option<String>,
     pub reason: Option<String>,
     pub parent: Option<Parent>,
+    pub created_at: Option<Timestamp>,
+    pub closed_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +38,7 @@ pub struct Parent {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawIssue {
     id: String,
     number: u64,
@@ -45,6 +48,9 @@ struct RawIssue {
     url: String,
     #[serde(deserialize_with = "Option::deserialize")]
     parent: Option<RawParent>,
+    created_at: Timestamp,
+    #[serde(deserialize_with = "Option::deserialize")]
+    closed_at: Option<Timestamp>,
 }
 
 #[derive(Deserialize)]
@@ -157,6 +163,8 @@ impl RawIssue {
                 url: parent.url,
                 title: trusted.text(&parent.id).then_some(parent.title),
             }),
+            created_at: Some(self.created_at),
+            closed_at: self.closed_at,
         }
     }
 }

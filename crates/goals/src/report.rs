@@ -3,13 +3,14 @@ use std::path::Path;
 
 use rusqlite::Connection;
 use serde::Serialize;
-use tracker::Question;
+use tracker::{Cursor, Question};
 use wf::{Timestamp, Tracker, UnitId, anyhow};
 
 use crate::grouped::{Goal, GoalIssue, Goals};
 use crate::listing::Listing;
 use crate::names::{Name, Names, Prose, issue_id};
 use crate::progress::{Fact, Furthest, Landed, Progress, Sources, last_landed};
+use crate::since::{Moved, StillOpen, Unchanged};
 use crate::work::{Work, opened};
 
 const ASKED: &str = "What you asked for";
@@ -28,6 +29,8 @@ pub struct Report {
     pub repo: String,
     pub read_at: Timestamp,
     pub goals: Vec<GoalReport>,
+    pub unchanged: Option<Unchanged>,
+    pub cursor: Cursor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -112,7 +115,7 @@ struct Waiting {
     questions: Vec<OfUnits<Name>>,
 }
 
-fn with_those_that_filed_it(
+pub(crate) fn with_those_that_filed_it(
     conn: &Connection,
     unit: UnitId,
 ) -> Result<BTreeSet<UnitId>, tracker::Error> {
@@ -248,15 +251,22 @@ impl Reading<'_> {
         .collect()
     }
 
+    fn name_of(&self, goal: &Goal) -> Name {
+        self.names.name(goal.title.as_deref(), goal.reference())
+    }
+
+    fn still_open(&self, goal: &Goal) -> Option<StillOpen> {
+        let questions = of_goal(&self.waiting.questions, &goal.units());
+        (!questions.is_empty()).then(|| StillOpen {
+            goal: self.name_of(goal),
+            questions,
+        })
+    }
+
     fn report(&self, goal: &Goal) -> GoalReport {
         let names = &self.names;
-        let name = names.name(goal.title.as_deref(), goal.reference());
-        let units: BTreeSet<UnitId> = goal
-            .issues
-            .iter()
-            .flat_map(|issue| &issue.units)
-            .map(|work| work.unit)
-            .collect();
+        let name = self.name_of(goal);
+        let units = goal.units();
         let mut report = GoalReport {
             what_you_can_do_now: Vec::new(),
             how_we_know: Vec::new(),
@@ -317,8 +327,14 @@ pub fn report(
     state_dir: &Path,
     listing: &Listing,
     sources: &Sources<'_>,
+    since: Option<Cursor>,
 ) -> anyhow::Result<Report> {
     let mut store = opened(state_dir)?;
+    let cursor = Cursor::now(
+        store.sql()?,
+        since.unwrap_or(Cursor::START),
+        listing.read_at,
+    )?;
     let work = Work::of(&mut store)?;
     let units = Tracker::new(&mut store).list(None)?;
     let questions = Tracker::new(&mut store).questions()?;
@@ -330,14 +346,30 @@ pub fn report(
         waiting,
         sources,
     };
+    let goals = Goals::of(listing, &work).goals;
+    let (shown, unchanged) = match since {
+        None => (goals, None),
+        Some(since) => {
+            let moved = Moved::after(since, store.sql()?, listing, &questions)?;
+            let (shown, still): (Vec<Goal>, Vec<Goal>) =
+                goals.into_iter().partition(|goal| moved.touched(goal));
+            let unchanged = Unchanged {
+                since,
+                goals: still.len(),
+                decision_needed: still
+                    .iter()
+                    .filter_map(|goal| reading.still_open(goal))
+                    .collect(),
+            };
+            (shown, Some(unchanged))
+        }
+    };
     Ok(Report {
         repo: listing.repo.clone(),
         read_at: listing.read_at,
-        goals: Goals::of(listing, &work)
-            .goals
-            .iter()
-            .map(|goal| reading.report(goal))
-            .collect(),
+        goals: shown.iter().map(|goal| reading.report(goal)).collect(),
+        unchanged,
+        cursor,
     })
 }
 
@@ -471,6 +503,9 @@ impl Report {
             lines.push(BETWEEN_GOALS.to_owned());
             lines.extend(goal.lines());
         }
+        lines.extend([String::new(), BETWEEN_GOALS.to_owned(), String::new()]);
+        lines.extend(self.unchanged.iter().flat_map(Unchanged::lines));
+        lines.push(format!("cursor: {}", self.cursor));
         lines.join("\n")
     }
 }

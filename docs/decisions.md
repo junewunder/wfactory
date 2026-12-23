@@ -903,3 +903,7 @@ A merge changes the branch, and the run keeps its own copy, so calling merged wo
 ### The report names ids inside the text it quotes
 
 The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end.
+
+### A report's cursor carries the time its issue list was read
+
+GitHub's changes reach `goals report` only through the list the last refresh kept, which can be half an hour old. Had the cursor carried the report's own time, an issue closed between that refresh and the report would be before the cursor by the time a newer list showed it, and no report would ever tell it. The transitions and questions are read from the store itself, so their ids need no such care.

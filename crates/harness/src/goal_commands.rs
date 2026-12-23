@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
+use tracker::Cursor;
 use wf::anyhow::Context;
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, SignedDuration, Timestamp, anyhow, json};
@@ -24,9 +25,17 @@ enum GoalCommand {
     List,
     #[command(
         about = "Report each goal as what was asked, what works now, how we know, what remains uncertain and what needs a decision",
-        after_help = "Each goal has five parts, in this order. What you asked for: the goal and the first paragraph of its issue. What you can do now: its issues that are landed or active, as goals list judges them. How we know: for each of those, the gate check that passed, the commit it landed as, its pull request and whether the open run has it. What remains uncertain: its other issues with their state, its stuck units and why, and each fact nothing here can tell, with the reason. Decision needed: the open questions its units asked. A unit filed by one of the goal's units counts as the goal's.\n\nEverything is named by its title with its id after it, also inside text quoted from an issue or a unit. A long reason is cut at 240 characters; --json has all of it.\n\nWith --json it prints one object with the fields repo, read_at and goals. Each goal has what_you_asked_for (goal, url and reason), what_you_can_do_now (issue and state), how_we_know (issue, check, commit, pull_request and run_has_it), what_remains_uncertain (issues, stuck and unknown) and decision_needed. Each name has title and id. Each of check and commit has fact (known, none or unknown)."
+        after_help = "Each goal has five parts, in this order. What you asked for: the goal and the first paragraph of its issue. What you can do now: its issues that are landed or active, as goals list judges them. How we know: for each of those, the gate check that passed, the commit it landed as, its pull request and whether the open run has it. What remains uncertain: its other issues with their state, its stuck units and why, and each fact nothing here can tell, with the reason. Decision needed: the open questions its units asked. A unit filed by one of the goal's units counts as the goal's.\n\nEverything is named by its title with its id after it, also inside text quoted from an issue or a unit. A long reason is cut at 240 characters; --json has all of it.\n\nThe last line is the cursor to pass to the next report's --since. With --since, only the goals that changed after that report are shown: a unit of theirs moved or asked a question, or one of their issues was created or closed. An issue counts once the list the last refresh kept shows it, and one from the seconds before that list was read may be shown twice. Then comes how many goals did not change, with their questions that are still open. Nothing is remembered between reports, so each reader keeps a cursor of their own, and the same cursor gives the same report unless something changed.\n\nWith --json it prints one object with the fields repo, read_at, goals, unchanged and cursor. unchanged is null without --since, else it has since, goals (how many) and decision_needed (goal and questions, for each that still has any open). Each goal has what_you_asked_for (goal, url and reason), what_you_can_do_now (issue and state), how_we_know (issue, check, commit, pull_request and run_has_it), what_remains_uncertain (issues, stuck and unknown) and decision_needed. Each name has title and id. Each of check and commit has fact (known, none or unknown)."
     )]
-    Report,
+    Report {
+        #[arg(
+            long,
+            value_name = "CURSOR",
+            value_parser = parse_cursor,
+            help = "The cursor an earlier report printed: show only the goals that changed after it"
+        )]
+        since: Option<Cursor>,
+    },
     #[command(
         about = "Record that the owner has seen these goals as they stand, which closes their open corrections"
     )]
@@ -61,6 +70,14 @@ enum GoalCommand {
 enum Since {
     At(Timestamp),
     Ago(SignedDuration),
+}
+
+fn parse_cursor(text: &str) -> Result<Cursor, String> {
+    text.parse().map_err(|_: tracker::Error| {
+        format!(
+            "{text:?} is not a cursor: pass back the one on the last line of an earlier goals report, three numbers joined by dots such as 4812.7.1765500000000, or leave --since out to report every goal"
+        )
+    })
 }
 
 fn parse_since(text: &str) -> Result<Since, String> {
@@ -156,7 +173,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             )
         }
         GoalCommand::List => list(hand),
-        GoalCommand::Report => report(hand),
+        GoalCommand::Report { since } => report(hand, since),
         GoalCommand::Seen { goals } => seen(hand, &goals),
         GoalCommand::Correct(correct) => correct.run(hand),
         GoalCommand::Measures { since } => measures(hand, since),
@@ -245,10 +262,12 @@ fn judged<T>(hand: &mut Hand<'_>, judge: impl FnOnce(&Sources<'_>) -> T) -> T {
     })
 }
 
-fn report(hand: &mut Hand<'_>) -> anyhow::Result<()> {
+fn report(hand: &mut Hand<'_>, since: Option<Cursor>) -> anyhow::Result<()> {
     let listing = kept(hand)?;
     let state_dir = hand.state_dir().to_path_buf();
-    let report = judged(hand, |sources| goals::report(&state_dir, &listing, sources))?;
+    let report = judged(hand, |sources| {
+        goals::report(&state_dir, &listing, sources, since)
+    })?;
     hand.show(&report.human(), &serde_json::to_value(&report)?)
 }
 

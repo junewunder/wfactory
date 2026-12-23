@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
-use wf::Timestamp;
+use wf::{Timestamp, UnitId};
 
 use crate::listing::{Listed, Listing};
 use crate::names::{Name, issue_id};
@@ -163,6 +163,14 @@ impl Goal {
         self.issues
             .iter()
             .any(|issue| repo_url(&issue.url) != repo_url(&self.url))
+    }
+
+    pub(crate) fn units(&self) -> BTreeSet<UnitId> {
+        self.issues
+            .iter()
+            .flat_map(|issue| &issue.units)
+            .map(|work| work.unit)
+            .collect()
     }
 
     pub(crate) fn reference(&self) -> String {

@@ -8,6 +8,7 @@ mod names;
 mod owner_view;
 mod progress;
 mod report;
+mod since;
 mod work;
 
 pub use crate::gate_passes::GatePasses;
@@ -26,4 +27,5 @@ pub use crate::report::{
     Asked, Evidence, GoalReport, Merged, NotShown, Passed, Report, Stuck, Uncertain, Unsure, Works,
     report,
 };
+pub use crate::since::{StillOpen, Unchanged};
 pub use crate::work::{PullRequest, UnitWork, Work};

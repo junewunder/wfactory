@@ -30,7 +30,8 @@ fn issue(number: u64, title: &str, body: &str, state: &str, parent: Option<&str>
     let parent = parent.map(
         |title| json!({"id": "I_1", "number": 1, "state": "OPEN", "title": title, "url": url(1)}),
     );
-    json!({"id": format!("I_{number}"), "number": number, "title": title, "body": body, "state": state, "url": url(number), "parent": parent})
+    let closed = (state == "CLOSED").then_some("2026-12-02T08:00:00Z");
+    json!({"id": format!("I_{number}"), "number": number, "title": title, "body": body, "state": state, "url": url(number), "parent": parent, "createdAt": "2026-12-01T08:00:00Z", "closedAt": closed})
 }
 
 impl Checkout {
@@ -589,6 +590,46 @@ fn measures_count_the_gates_the_harness_runs_and_read_the_same_without_the_log()
         let _ = std::fs::remove_file(checkout.at().join("state").join(beside));
     }
     assert_eq!(measured(), with_the_log);
+}
+
+#[test]
+fn a_report_ends_with_the_cursor_that_leaves_out_what_it_told_and_keeps_nothing() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let kept = || {
+        let mut names: Vec<_> = std::fs::read_dir(checkout.at().join("state"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let words = checkout.says(&["goals", "report"]);
+    let files = kept();
+    let cursor = words.lines().last().unwrap().strip_prefix("cursor: ");
+    let cursor = cursor.unwrap_or_else(|| panic!("no cursor at the end: {words}"));
+
+    checkout.lands(4);
+    let since = ["goals", "report", "--since", cursor];
+    let told = checkout.says(&since);
+    assert!(
+        told.contains("Tidy up (#4)") && told.contains("1 goal did not change since "),
+        "{told}"
+    );
+    assert!(!told.contains("Release on Fridays"), "{told}");
+    assert_eq!(checkout.says(&since), told);
+    let shown: Value =
+        serde_json::from_str(&checkout.says(&[&since[..], &["--json"]].concat())).unwrap();
+    assert_eq!(shown["unchanged"]["goals"], json!(1));
+    let next = shown["cursor"].as_str().unwrap();
+    assert!(told.ends_with(&format!("cursor: {next}\n")), "{told}");
+    assert_eq!(kept(), files, "A report keeps nothing between readers");
+
+    let refused = checkout.refuses(&["goals", "report", "--since", "yesterday"]);
+    assert!(
+        refused.contains("last line of an earlier goals report"),
+        "{refused}"
+    );
 }
 
 struct Delivered {

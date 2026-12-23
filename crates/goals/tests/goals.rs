@@ -20,7 +20,7 @@ fn parent(repo: &str, number: u64, title: &str) -> Value {
 }
 
 fn issue(number: u64, title: &str, body: &str, parent: Value) -> Value {
-    json!({"id": format!("I_{REPO}_{number}"), "number": number, "title": title, "body": body, "state": "OPEN", "url": url(REPO, number), "parent": parent})
+    json!({"id": format!("I_{REPO}_{number}"), "number": number, "title": title, "body": body, "state": "OPEN", "url": url(REPO, number), "parent": parent, "createdAt": "2026-12-01T08:00:00Z", "closedAt": null})
 }
 
 fn written_by(id: &str, login: &str) -> Value {
