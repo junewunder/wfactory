@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use goals::{Demonstrated, Fact, Landed, Listed, Listing, Parent, Report, Sources, report};
+use goals::{Demonstrated, Fact, Landed, Listed, Listing, Parent, Places, Report, Sources, report};
 use regex::Regex;
 use store::Store;
 use tracker::{
@@ -151,6 +151,7 @@ impl World {
         report(
             self.dir.path(),
             "factory",
+            &Places::of(self.dir.path(), None).unwrap(),
             &self.listing,
             &Sources {
                 demonstrated: &|unit| {
@@ -327,7 +328,7 @@ fn no_id_appears_without_its_title_before_it_even_in_quoted_text() {
     world.asks(announced, Some("release-day"), "Does unit 1 wait for #3?");
     world.sticks(
         announced,
-        "Unit 1 \"Sign the archive\" and\nunit 77 wait on q:release-day, q:gone, #12, #404 and \"Sign the archive\" (unit 1, done)",
+        "Unit 1 \"Sign the archive\" and unit 77 wait on q:release-day, q:gone, #12, #404 and \"Sign the archive\" (unit 1, done)",
     );
     let report = world.reports(&|_| Holds::CannotTell {
         why: String::from("unit 1 moved the copy for #9"),
@@ -468,6 +469,7 @@ fn every_unknown_fact_is_under_what_remains_uncertain_with_its_reason() {
         report(
             world.dir.path(),
             "factory",
+            &Places::of(world.dir.path(), None).unwrap(),
             &world.listing,
             &Sources {
                 demonstrated: &|_| Fact::Unknown {
@@ -566,7 +568,7 @@ fn a_question_or_a_stuck_unit_of_a_filed_child_counts_as_the_goals() {
     drop(store);
     world.asks(child, None, "Which tone?");
     world.asks(stray, None, "Which stray?");
-    world.sticks(child, &format!("{} end", "word ".repeat(100)));
+    world.sticks(child, &format!("{} end", "word ".repeat(90)));
     world.sticks(stray, "it strayed");
     let report = world.reports(&holds_the_upload);
     let words = report.human();
@@ -589,7 +591,7 @@ fn a_question_or_a_stuck_unit_of_a_filed_child_counts_as_the_goals() {
         .lines()
         .find(|line| line.starts_with(&stuck))
         .unwrap();
-    assert!(line.len() < 300 && line.ends_with("word"), "{line}");
+    assert!(line.len() < 300 && line.ends_with("word…"), "{line}");
     let whole = &json_of(&report)["goals"][0]["what_remains_uncertain"]["stuck"][0]["why"];
     assert!(whole.as_str().unwrap().ends_with("word end"), "{whole}");
 }
@@ -609,7 +611,7 @@ fn what_waits_on_the_owner_stands_before_the_first_goal_with_all_it_takes_to_dec
     let signed = world.works_on(2, "Sign the archive");
     let options = [
         option("friday", "On Friday", "It goes out with the release"),
-        option("monday", "On Monday", "It waits for\n#3"),
+        option("monday", "On Monday", "\nIt waits for #3\nand more"),
         option("never", "Not at all", "Nobody is told"),
     ];
     let which_day = NewQuestion {
