@@ -377,7 +377,9 @@ fn a_check_that_needs_more_memory_than_is_left_answers_that_it_waits_for_room_an
     );
     let words = answer.in_words();
     assert!(
-        words.starts_with("the check build has not started: it waits for memory, no room: it needs 10.0 GiB free, and 2.0 GiB is left"),
+        words.starts_with(
+            "the check build has not started: no room: it needs 10.0 GiB free, and 2.0 GiB is left"
+        ),
         "{words}"
     );
     assert!(
@@ -411,7 +413,7 @@ fn a_check_asked_for_with_no_wait_is_refused_once_and_is_no_wait_for_room() {
     assert!(
         answer
             .in_words()
-            .starts_with("the check build has not started: it waits for memory"),
+            .starts_with("the check build has not started: no room: "),
         "{}",
         answer.in_words()
     );

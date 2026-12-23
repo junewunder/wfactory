@@ -19,7 +19,8 @@ use machines::job::State;
 use machines::room_wait;
 use os::{
     Admission, AnotherLooksFirst, Call, Cores, End, ForgetError, How, JobName, JobSpec,
-    LaunchLimits, Memory, Observed, Os, Promised, Scripted, StartError, Systemd, Unreachable,
+    LaunchLimits, Memory, Observed, Os, Promised, ReadLimits, Scripted, StartError, Systemd,
+    Unreachable,
 };
 use store::Store;
 use tracing::field::{Field, Visit};
@@ -356,6 +357,7 @@ const WAITS_FOR_A_FAKE_THAT_ANSWERS: Duration = Duration::from_secs(60);
 struct StallingManager {
     fixture: Fixture,
     limits: LaunchLimits,
+    reads: ReadLimits,
 }
 
 impl StallingManager {
@@ -375,15 +377,40 @@ impl StallingManager {
                 look: WAITS_FOR_A_FAKE_THAT_ANSWERS,
                 second_try: WAITS_FOR_A_FAKE_THAT_ANSWERS,
             },
+            reads: ReadLimits {
+                first_try: GIVES_UP,
+                second_try: WAITS_FOR_A_FAKE_THAT_ANSWERS,
+            },
         }
     }
 
-    fn launches(&self, then: impl FnOnce(&mut Jobs<'_>, Job)) -> Fields {
-        let os = Systemd::new()
-            .with_systemd_run(self.fixture.dir.path().join("systemd-run"))
-            .with_systemctl(self.fixture.dir.path().join("systemctl"))
+    fn os(&self) -> Systemd {
+        let dir = self.fixture.dir.path();
+        Systemd::new()
+            .with_systemd_run(dir.join("systemd-run"))
+            .with_systemctl(dir.join("systemctl"))
+            .with_admission_lock(dir.join("admission.lock"))
             .with_limit(self.limits.look)
-            .with_launch_limits(self.limits);
+            .with_launch_limits(self.limits)
+    }
+
+    fn launches_after_reading_the_running_jobs(
+        &self,
+        then: impl FnOnce(&mut Jobs<'_>, Result<Job, Error>),
+    ) {
+        let os = self.os().with_read_limits(self.reads);
+        let mut store = self.fixture.store();
+        let mut jobs = Jobs::new(&mut store, &os);
+        let launched = jobs.launch(&self.fixture.taking(&["heavy"]), "owner", at(0));
+        then(&mut jobs, launched);
+    }
+
+    fn reads_of_the_running_jobs(&self) -> usize {
+        self.lines_of("asked")
+    }
+
+    fn launches(&self, then: impl FnOnce(&mut Jobs<'_>, Job)) -> Fields {
+        let os = self.os();
         let capture = Capture::default();
         let subscriber = Registry::default().with(capture.clone());
         every_callsite_stays_interesting();
@@ -407,7 +434,11 @@ impl StallingManager {
     }
 
     fn jobs_started(&self) -> usize {
-        std::fs::read_to_string(self.fixture.dir.path().join("started"))
+        self.lines_of("started")
+    }
+
+    fn lines_of(&self, file: &str) -> usize {
+        std::fs::read_to_string(self.fixture.dir.path().join(file))
             .unwrap_or_default()
             .lines()
             .count()
@@ -524,6 +555,43 @@ fn a_manager_that_answers_looks_but_no_launch_ends_in_launch_failed_after_two_tr
         assert!(why.contains("tried twice"), "{why}");
     });
     assert_eq!((&*logged["tries"], &*logged["ended"]), ("2", "unreachable"));
+}
+
+const STARTS_IT: &str = "echo \"$3\" >> started";
+
+fn asked_for_the_running_jobs(answers: &str) -> String {
+    format!(
+        "case \"$*\" in *'*.service') echo asked >> asked; {answers};; esac\n{SHOWS_IT_RUNNING}"
+    )
+}
+
+#[test]
+fn a_launch_goes_ahead_after_a_stall_while_the_running_jobs_are_read() {
+    let manager = StallingManager::new(
+        STARTS_IT,
+        &asked_for_the_running_jobs("[ $(wc -l < asked) -gt 1 ] || stalls; exit 0"),
+    );
+    manager.launches_after_reading_the_running_jobs(|jobs, launched| {
+        is_followed(jobs, &launched.unwrap());
+    });
+    assert_eq!(manager.reads_of_the_running_jobs(), 2);
+    assert_eq!(manager.jobs_started(), 1);
+}
+
+#[test]
+fn a_launch_whose_read_of_the_running_jobs_got_no_answer_says_so_and_not_that_there_is_no_room() {
+    let mut manager = StallingManager::new(STARTS_IT, &asked_for_the_running_jobs("stalls"));
+    manager.reads = ReadLimits::each(GIVES_UP);
+    manager.launches_after_reading_the_running_jobs(|_, launched| {
+        let said = no_room(launched).to_string();
+        assert!(
+            said.contains("the service manager did not answer: ") && said.contains("no answer"),
+            "{said}"
+        );
+        assert!(!said.contains("no room"), "{said}");
+    });
+    assert_eq!(manager.reads_of_the_running_jobs(), 2);
+    assert_eq!(manager.jobs_started(), 0);
 }
 
 #[test]
@@ -2817,9 +2885,9 @@ fn a_machine_that_cannot_list_its_jobs_admits_nothing_that_promises() {
     let mut jobs = Jobs::new(&mut store, &fixture.os);
     fixture.os.unreachable("jammed");
     let refused = no_room(jobs.launch(&fixture.taking(&["heavy"]), "lane", at(0)));
-    assert!(
-        refused.to_string().contains("cannot be read: jammed"),
-        "{refused}"
+    assert_eq!(
+        refused.to_string(),
+        "the jobs running on this machine cannot be read: jammed"
     );
     fixture.os.reachable();
     jobs.launch(&fixture.taking(&["heavy"]), "lane", at(1))
