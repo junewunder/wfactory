@@ -1736,6 +1736,17 @@ impl Factory {
         let root = crate::logging::main_checkout().context(
             "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
+        if args.back {
+            let line = self.back_on(
+                &crate::up::systemd(),
+                root,
+                acting,
+                state_dir,
+                (&SystemClock, args.dry_run),
+            )?;
+            out.show(&line)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         let exe = os::executable()?;
         let exe = exe.canonicalize().unwrap_or(exe);
         let built_from = std::env::var_os(crate::install::BUILT_FROM_ENV)
@@ -1763,6 +1774,29 @@ impl Factory {
             }
         }
         Ok(ExitCode::SUCCESS)
+    }
+
+    fn back_on(
+        &self,
+        os: &dyn Os,
+        root: std::path::PathBuf,
+        acting: &Acting,
+        state_dir: &Path,
+        (clock, dry_run): (&dyn Clock, bool),
+    ) -> anyhow::Result<crate::move_back::BackLine> {
+        crate::move_back::move_back(
+            &crate::move_back::Ground {
+                os,
+                clock,
+                factory: &self.name,
+                state_dir: &std::path::absolute(state_dir)?,
+                repo: &self.repo(root),
+                gh: &self.gh,
+                passed_env: self.passed_env(),
+                acting,
+            },
+            dry_run,
+        )
     }
 
     fn up_on(
@@ -2292,6 +2326,8 @@ mod owner_act_tests;
 #[cfg(test)]
 mod settings_tests;
 
+#[cfg(test)]
+mod move_back_tests;
 #[cfg(test)]
 mod way_back_tests;
 

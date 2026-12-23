@@ -1,0 +1,210 @@
+use jiff::Timestamp;
+use machines::unit::{Event, State};
+use rusqlite::{Connection, OptionalExtension, params};
+use store::Change;
+
+use crate::acting::{Stood, log_owner_action};
+use crate::{
+    Acting, Cause, Error, Hold, Keeps, OwnerAction, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP,
+    Run, RunId, TRACKER_ACTOR, Unit, UnitId, apply, load, runs,
+};
+
+pub const LANDING_PUSH_STEP: &str = "push";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settles {
+    Landed { commit: String },
+    Resumes,
+    NeedsTheOwner,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarriedUnit {
+    pub unit: Unit,
+    pub branch: String,
+    pub may_have_landed_as: Vec<String>,
+    pub asked_github: bool,
+}
+
+pub fn carried_unit(conn: &Connection, id: UnitId) -> Result<CarriedUnit, Error> {
+    let unit = load(conn, id)?;
+    let mut commits: Vec<String> = conn
+        .prepare(
+            "SELECT landed FROM candidate WHERE unit = ?1 AND landed IS NOT NULL ORDER BY id DESC",
+        )?
+        .query_map([id.0], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let pushed: Vec<Option<String>> = conn
+        .prepare(
+            "SELECT json_extract(input, '$.commit') FROM effect
+             WHERE unit = ?1 AND kind IN (?2, ?3) ORDER BY id DESC",
+        )?
+        .query_map(
+            params![id.0, LANDING_PUSH_STEP, PULL_REQUEST_LANDED_STEP],
+            |row| row.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    commits.extend(pushed.into_iter().flatten());
+    let asked_github = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM fence WHERE unit = ?1)
+             OR EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND kind = ?2)",
+        params![id.0, PULL_REQUEST_STEP],
+        |row| row.get(0),
+    )?;
+    Ok(CarriedUnit {
+        branch: crate::branch_of(conn, id)?,
+        may_have_landed_as: commits,
+        asked_github,
+        unit,
+    })
+}
+
+fn way(from: State, to: &Settles) -> &'static [Event] {
+    use Event as E;
+    match (to, from) {
+        (_, State::Done | State::Dropped) => &[],
+        (Settles::Landed { .. }, State::Queued) => &[E::Claim, E::Finish],
+        (Settles::Landed { .. }, State::Claimed) => &[E::Finish],
+        (Settles::Landed { .. }, State::Waiting) => &[E::Resume, E::Finish],
+        (Settles::Landed { .. }, State::ReadyToLand) => &[E::Take, E::Land],
+        (Settles::Landed { .. }, State::Landing | State::Recalling) => &[E::Land],
+        (Settles::Landed { .. }, State::Stuck) => &[E::Requeue, E::Claim, E::Finish],
+        (Settles::Landed { .. }, State::Parked) => &[E::Unpark, E::Claim, E::Finish],
+        (_, State::Parked | State::Stuck) => &[],
+        (_, State::Recalling) => &[E::Stop],
+        (Settles::Resumes, State::Queued) => &[],
+        (Settles::Resumes, State::Claimed) => &[E::Release],
+        (Settles::Resumes, State::Waiting) => &[E::Resume, E::Release],
+        (Settles::Resumes, State::ReadyToLand) => &[E::Park, E::Unpark],
+        (Settles::Resumes, State::Landing) => &[E::PutBack, E::Park, E::Unpark],
+        (Settles::NeedsTheOwner, State::Queued) => &[E::Claim, E::Escalate],
+        (Settles::NeedsTheOwner, State::Claimed | State::Landing) => &[E::Escalate],
+        (Settles::NeedsTheOwner, State::Waiting) => &[E::Resume, E::Escalate],
+        (Settles::NeedsTheOwner, State::ReadyToLand) => &[E::Take, E::Escalate],
+    }
+}
+
+pub fn becomes(from: State, to: &Settles) -> Result<State, Error> {
+    way(from, to)
+        .iter()
+        .try_fold(from, |state, event| machines::step(state, *event))
+        .map_err(Error::Illegal)
+}
+
+pub fn settle_carried(
+    change: &mut Change<'_>,
+    id: UnitId,
+    to: &Settles,
+    note: &str,
+    now: Timestamp,
+) -> Result<Unit, Error> {
+    let mut unit = load(change.sql(), id)?;
+    let candidate = unit.candidate;
+    let stood = unit.state;
+    if matches!(stood, State::Claimed | State::Waiting) && *to == Settles::Resumes {
+        runs::mark_not_counted(change.sql(), id, unit.attempt, note, None, now)?;
+        runs::log_not_counted(id, unit.attempt, note);
+    }
+    for event in way(stood, to) {
+        let keeps = match event {
+            Event::Claim | Event::Resume => Keeps::Lease(Hold {
+                holder: TRACKER_ACTOR.to_owned(),
+                until: now,
+            }),
+            Event::Escalate => Keeps::Cause(Cause::NeedsOwner),
+            _ => Keeps::Nothing,
+        };
+        unit = apply(change, id, *event, TRACKER_ACTOR, note, now, keeps)?;
+    }
+    if let (Settles::Landed { commit }, Some(candidate)) = (to, candidate) {
+        change.sql().execute(
+            "UPDATE candidate SET landed = ?1 WHERE id = ?2",
+            params![commit, candidate.0],
+        )?;
+    }
+    if unit.state == State::Queued {
+        change.sql().execute(
+            "INSERT OR IGNORE INTO need (unit, on_question)
+             SELECT asked_by_unit, id FROM question WHERE asked_by_unit = ?1 AND resolved_at IS NULL",
+            [id.0],
+        )?;
+    }
+    Ok(unit)
+}
+
+pub fn live_job_tags(conn: &Connection) -> Result<Vec<(String, String)>, Error> {
+    Ok(conn
+        .prepare(
+            "SELECT name, tag FROM job WHERE ended_at IS NULL AND tag IS NOT NULL ORDER BY id",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?)
+}
+
+pub fn state_in_the_kept_store(conn: &Connection, id: UnitId) -> Result<Option<String>, Error> {
+    Ok(conn
+        .query_row("SELECT state FROM kept.unit WHERE id = ?1", [id.0], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
+pub fn bring_back_seats(
+    change: &mut Change<'_>,
+    run: RunId,
+    acting: &Acting,
+    now: Timestamp,
+) -> Result<(), Error> {
+    crate::seats::up_brings_back(change, run, acting.name(), now)
+}
+
+pub fn log_moved_back(acting: &Acting, from: &Run, to: &os::Build) {
+    tracing::info!(
+        name: "run.moved_back",
+        run = from.id.0,
+        build = %to,
+        from = from.build.as_ref().map(|from| from.build.to_string()),
+        actor = acting.name(),
+        reason = acting.reason(),
+        "run.moved_back"
+    );
+    log_owner_action(
+        acting.name(),
+        OwnerAction::MoveBack,
+        acting.reason(),
+        &[],
+        &Stood::Run {
+            before: Some(from),
+            after: from,
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use machines::Machine;
+    use machines::unit::State;
+    use strum::IntoEnumIterator;
+
+    use super::{Settles, becomes};
+
+    #[test]
+    fn every_unit_settles_by_moves_the_machine_allows_and_none_is_left_in_flight() {
+        let landed = Settles::Landed {
+            commit: String::from("c"),
+        };
+        for state in State::iter() {
+            let ends = becomes(state, &landed).unwrap();
+            assert!(ends == State::Done || state == State::Dropped, "{state}");
+            let at_rest = |state: State| {
+                matches!(state, State::Queued | State::Stuck | State::Parked) || state.is_final()
+            };
+            assert!(
+                at_rest(becomes(state, &Settles::Resumes).unwrap()),
+                "{state}"
+            );
+            let handed = becomes(state, &Settles::NeedsTheOwner).unwrap();
+            assert!(at_rest(handed) && handed != State::Queued, "{state}");
+        }
+    }
+}

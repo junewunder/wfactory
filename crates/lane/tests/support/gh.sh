@@ -80,6 +80,7 @@ number_of() { echo "${1##*/}"; }
 now_iso() { if [ -f "$S/now" ]; then cat "$S/now"; else date -u +%Y-%m-%dT%H:%M:%SZ; fi; }
 draft_of() { if [ -f "$S/pr/$1/draft" ]; then echo true; else echo false; fi; }
 fork_of() { if [ -f "$S/pr/$1/fork" ]; then echo true; else echo false; fi; }
+merge_of() { if [ -s "$S/pr/$1/merge_commit" ]; then echo "{\"oid\":\"$(cat "$S/pr/$1/merge_commit")\"}"; else echo null; fi; }
 list_open() {
     out=""
     for dir in "$S"/pr/*/; do
@@ -113,7 +114,7 @@ case "$command" in
         if [ "${wanted:-open}" = open ] && [ "$state" != OPEN ]; then continue; fi
         if [ "$wanted" = closed ] && [ "$state" = OPEN ]; then continue; fi
         [ -n "$out" ] && out="$out,"
-        out="$out{\"number\":$n,\"url\":\"$(url "$n")\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"createdAt\":\"$(cat "$dir/created" 2>/dev/null || now_iso)\"}"
+        out="$out{\"number\":$n,\"url\":\"$(url "$n")\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"state\":\"$state\",\"baseRefName\":\"main\",\"mergeCommit\":$(merge_of "$n"),\"createdAt\":\"$(cat "$dir/created" 2>/dev/null || now_iso)\"}"
     done
     echo "[$out]"
     ;;

@@ -13,6 +13,7 @@ mod issue_needs;
 mod job;
 mod logging;
 mod mcp;
+mod move_back;
 mod output;
 mod owner_take;
 #[cfg(test)]

@@ -12,7 +12,7 @@ const OPEN_RETRY: Duration = Duration::from_millis(20);
 
 pub const VERSION: i64 = version_after(MIGRATIONS);
 
-const SCHEMA_REV_KEY: &str = "schema_wfactory_rev";
+pub const SCHEMA_REV_KEY: &str = "schema_wfactory_rev";
 
 pub const STORE_ID_KEY: &str = "store_id";
 
@@ -1412,7 +1412,7 @@ fn migrate_after(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if found < 0 {
-        return Err(Error::SchemaUnknown { found });
+        return Err(Error::MovingBack);
     }
     if found > supported {
         let recorded = tx
