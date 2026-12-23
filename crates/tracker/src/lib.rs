@@ -24,11 +24,13 @@ mod landing_watch;
 mod lane_waits;
 mod left;
 mod left_running;
+mod lengths;
 mod made_like;
 mod needs;
 mod news;
 mod outside;
 mod plan;
+mod play;
 mod probes;
 mod questions;
 mod requeues;
@@ -40,6 +42,7 @@ mod take_unit;
 mod types;
 mod wait_input;
 mod waits;
+mod when;
 
 use std::str::FromStr;
 
@@ -90,6 +93,7 @@ pub use crate::lane_waits::{
     lane_waits_during, open_lane_waits, pauses_started, waits_of_every_lane_during,
 };
 pub use crate::left_running::LeftRunning;
+pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, NotAsOf,
     SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks, landed_since,
@@ -136,6 +140,7 @@ pub use crate::waits::{
     WaitingSince, Woke, landed_commit, last_landing, refuse_wait_cycle, resolve_wait, wait_of,
     waiting_since,
 };
+pub use crate::when::{ClaimRules, Foreseen, Together, UnitForeseen, When};
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 pub const DEFAULT_MAX_REFUSALS: u32 = 3;

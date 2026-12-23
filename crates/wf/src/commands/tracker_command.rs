@@ -13,6 +13,7 @@ mod recall;
 mod requeue;
 mod show;
 mod units;
+mod when;
 
 use tracker::UnitId;
 
@@ -32,6 +33,7 @@ use questions::{answer, question, withdraw};
 use recall::recall;
 use requeue::requeue;
 use show::show;
+use when::{Asked, when};
 
 pub use needs::PLAIN_WF_RUNS_NO_PROBES;
 
@@ -76,6 +78,11 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         TrackerCommand::Prioritize { id, priority, .. } => prioritize(UnitId(*id), *priority, call),
         TrackerCommand::List { state, labels, .. } => list(*state, labels, call),
         TrackerCommand::Show { id } => show(UnitId(*id), call),
+        TrackerCommand::When { all: true, .. } => when(&Asked::EverythingQueued, call),
+        TrackerCommand::When { ids, all: false } => when(
+            &Asked::Units(ids.iter().copied().map(UnitId).collect()),
+            call,
+        ),
         TrackerCommand::Need { id, on } => need(UnitId(*id), on, call),
         TrackerCommand::Unneed { id, on } => unneed(UnitId(*id), on, call),
         TrackerCommand::Question(command) => question(command, call),
