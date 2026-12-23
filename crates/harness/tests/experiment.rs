@@ -132,6 +132,9 @@ fn new_numbers_experiments_and_show_and_list_name_each_with_its_status_and_goal(
     let listed = checkout.json(at, &["experiment", "list"]);
     let shown = checkout.json(at, &["experiment", "show", "E-002"]);
     assert_eq!(listed[1], shown);
+    assert!(shown.get("session_budget").is_none());
+    assert_eq!(shown["sessions_used"], 0);
+    assert_eq!(shown["over_budget"], false);
     for (key, value) in [
         ("title", "Made-up nudge (E-002)"),
         ("id", "E-002"),
@@ -381,6 +384,48 @@ fn trial_record() -> Value {
         "evidence": "/made-up/evidence",
         "facts": {"reviews": 2},
     })
+}
+
+#[test]
+fn show_and_list_count_distinct_sessions_and_mark_only_an_overrun() {
+    let checkout = Checkout::new();
+    let at = &checkout.second;
+    checkout.says(at, &NEW);
+    checkout.says(at, &START);
+    let show = ["experiment", "show", "E-001"];
+    let list = ["experiment", "list"];
+    let mut trial = trial_record();
+    for (repeat, ids, used) in [(1, 1..=9, 9), (2, 9..=12, 12), (3, 13..=13, 13)] {
+        trial["repeat"] = json!(repeat);
+        trial["sessions"] = json!(ids.map(|id| format!("session-{id}")).collect::<Vec<_>>());
+        let added = checkout.adds_trial(at, &trial);
+        assert!(
+            added.status.success(),
+            "keep trials even past the budget: {added:?}"
+        );
+
+        let shown = checkout.says(at, &show);
+        let listed = checkout.says(at, &list);
+        let count = format!("{used} of 12 sessions");
+        assert!(
+            shown.contains("stop rule: stop after two failures"),
+            "{shown}"
+        );
+        for text in [&shown, &listed] {
+            assert!(
+                text.contains(&count),
+                "show the distinct session count: {text}"
+            );
+            assert_eq!(text.contains("over budget"), used > 12, "{text}");
+        }
+        let shown = checkout.json(at, &show);
+        let listed = checkout.json(at, &list);
+        for record in [&shown, &listed[0]] {
+            assert_eq!(record["sessions_used"], used, "{record}");
+            assert_eq!(record["session_budget"], 12, "{record}");
+            assert_eq!(record["over_budget"], used > 12, "{record}");
+        }
+    }
 }
 
 #[test]

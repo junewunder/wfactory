@@ -10,6 +10,7 @@ mod goal_commands;
 mod guide;
 mod intake;
 mod judge_changes;
+mod landings;
 mod lists;
 mod lock;
 mod no_change;
@@ -150,6 +151,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = propose::register(factory);
     factory = readiness_command::register(factory);
     factory = culprit::register(factory);
+    factory = landings::register(factory);
     factory
 }
 
