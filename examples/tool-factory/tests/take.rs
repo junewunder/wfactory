@@ -88,16 +88,13 @@ impl Factory {
         self.command(args).output().unwrap()
     }
 
-    fn start_job(&self, command: &[&str]) -> (String, String) {
+    fn start_job(&self, command: &[&str]) -> String {
         let mut args = vec!["--json", "job", "start", "--"];
         args.extend_from_slice(command);
         let started = self.factory(&args);
         assert!(started.status.success(), "{started:?}");
         let job: Value = serde_json::from_slice(&started.stdout).unwrap();
-        (
-            job["id"].to_string(),
-            job["name"].as_str().unwrap().to_owned(),
-        )
+        job["name"].as_str().unwrap().to_owned()
     }
 
     fn add_notes(&self) -> i64 {
@@ -196,6 +193,22 @@ fn services_left(job_name: &str) -> String {
         .unwrap();
     assert!(listed.status.success(), "{listed:?}");
     String::from_utf8(listed.stdout).unwrap()
+}
+
+fn systemd_shows(job_name: &str, active_state: &str) {
+    let service = format!("{job_name}.service");
+    let mut listed = String::new();
+    for _ in 0..150 {
+        listed = services_left(job_name);
+        if listed.lines().any(|line| {
+            let mut columns = line.split_whitespace();
+            columns.next() == Some(service.as_str()) && columns.nth(1) == Some(active_state)
+        }) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("systemd never listed {service} as {active_state}, only:\n{listed}");
 }
 
 struct Mcp {
@@ -361,10 +374,10 @@ impl Checkout {
 #[test]
 fn a_test_that_panics_leaves_no_service_of_its_factorys_running_or_failed_jobs() {
     let factory = Factory::new();
-    let (failed, _) = factory.start_job(&["false"]);
-    factory.factory(&["job", "wait", &failed, "--timeout", "15s"]);
-    let (_, running) = factory.start_job(&["sleep", "600"]);
-    assert!(services_left(&running).contains(&running));
+    let running = factory.start_job(&["sleep", "600"]);
+    let failed = factory.start_job(&["false"]);
+    systemd_shows(&failed, "failed");
+    systemd_shows(&running, "active");
 
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _dropped_as_the_panic_unwinds = factory;
