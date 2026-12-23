@@ -3,7 +3,8 @@ use std::path::Path;
 
 use clap::error::ErrorKind;
 use clap::{Command, CommandFactory, FromArgMatches};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
+use tracing_subscriber::prelude::*;
 use tracker::{NewQuestion, Tracker};
 
 use super::{Factory, open_store};
@@ -56,6 +57,19 @@ fn asks_at(state_dir: &Path, seconds: &[i64]) {
     }
 }
 
+fn runs(command: &crate::cli::Command, state_dir: &Path, now: Timestamp) -> anyhow::Result<String> {
+    let code = crate::commands::execute(
+        command,
+        state_dir,
+        &|| now,
+        0,
+        &crate::commands::FactoryKnows::default(),
+        &tracker::Acting::default(),
+        Output { json: true },
+    )?;
+    Ok(format!("{code:?}"))
+}
+
 fn does(state_dir: &Path, words: &[&str]) -> Result<String, String> {
     let cli = parsed(words).map_err(|refused| refused.to_string())?;
     let failed = |error: anyhow::Error| format!("{error:#}");
@@ -76,17 +90,7 @@ fn does(state_dir: &Path, words: &[&str]) -> Result<String, String> {
             ..
         })) => Ok(format!("lists {state:?} {labels:?}")),
         FactoryCommand::Wf(command @ crate::cli::Command::Log { .. }) => {
-            let code = crate::commands::execute(
-                command,
-                state_dir,
-                &|| at(NOW),
-                0,
-                &crate::commands::FactoryKnows::default(),
-                &tracker::Acting::default(),
-                Output { json: true },
-            )
-            .map_err(failed)?;
-            Ok(format!("{code:?}"))
+            runs(command, state_dir, at(NOW)).map_err(failed)
         }
         command => Ok(format!("{command:?}")),
     }
@@ -119,7 +123,7 @@ fn every_spelling_people_reach_for_works_or_names_the_right_one() {
         ),
         (
             &["log", "--since", "2h", "--sql", QUERY],
-            Gives::Says("`at >= 1799992800000000`"),
+            Gives::Says("`at >= 1799992800000000` on event"),
         ),
         (
             &["tracker", "take"],
@@ -152,6 +156,92 @@ fn every_spelling_people_reach_for_works_or_names_the_right_one() {
                 did.as_ref().is_err_and(|refused| refused.contains(what)),
                 "{said:?}: {did:?}"
             ),
+        }
+    }
+}
+
+fn count(state_dir: &Path, table: &str, condition: &str) -> i64 {
+    let state = state_dir.join(crate::commands::DATABASE_FILE);
+    let reader = logdb::Reader::open(&crate::log_path(state_dir), Some(&state)).unwrap();
+    let query = format!("SELECT count(*) FROM {table} WHERE {condition}");
+    let rows = reader.query(&query).unwrap().rows;
+    rows[0][0].as_i64().unwrap()
+}
+
+fn writes_a_row_to_every_table(state_dir: &Path) -> Timestamp {
+    let mut store = open_store(state_dir, at(NOW)).unwrap();
+    let log = crate::log_path(state_dir);
+    let (layer, guard) =
+        logdb::open(&log, String::from("test"), |error| panic!("{error}")).unwrap();
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        let _span = tracing::info_span!("cmd", command = "log").entered();
+        tracing::info!(name: "transition", machine = "unit", id = 1);
+    });
+    drop(guard);
+    let newest = logdb::Reader::open(&log, None)
+        .unwrap()
+        .query("SELECT max(at) FROM event")
+        .unwrap();
+    let written = Timestamp::from_microsecond(newest.rows[0][0].as_i64().unwrap()).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    let unit = tracker.add("Fold the map", "", "task", written).unwrap();
+    tracker.drop_unit(unit, "moot", written).unwrap();
+    let change = store.change().unwrap();
+    change
+        .sql()
+        .execute(
+            "INSERT INTO job (name, state, spec, launched_at) VALUES ('job-1', 'running', '{}', ?1)",
+            [written.as_millisecond()],
+        )
+        .unwrap();
+    change.commit().unwrap();
+    written
+}
+
+#[test]
+fn every_condition_shown_for_since_with_sql_splits_its_table_at_that_moment() {
+    let dir = tempfile::tempdir().unwrap();
+    let written = writes_a_row_to_every_table(dir.path());
+    let FactoryCommand::Wf(log) = parsed(&["log", "--since", "2h", "--sql", QUERY])
+        .unwrap()
+        .command
+    else {
+        panic!("log is wf's own command");
+    };
+    for (hours_later, finds_the_row) in [(1, true), (3, false)] {
+        let now = written + SignedDuration::from_hours(hours_later);
+        let refused = runs(&log, dir.path(), now).unwrap_err().to_string();
+        let pieces: Vec<&str> = refused.split('`').skip(1).collect();
+        let shown: Vec<(&str, &str)> = pieces
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[condition, after]| {
+                let table = after.trim_start_matches(" on ");
+                (*condition, table.split([',', ';']).next().unwrap())
+            })
+            .collect();
+        let tables: Vec<&str> = shown.iter().map(|(_, table)| *table).collect();
+        assert_eq!(
+            tables,
+            [
+                "event",
+                "transition",
+                "span",
+                "command",
+                "state.unit",
+                "state.job",
+                "state.transition"
+            ],
+            "{refused}"
+        );
+        for (condition, table) in shown {
+            assert_eq!(count(dir.path(), table, "true"), 1, "{table}");
+            assert_eq!(
+                count(dir.path(), table, condition) == 1,
+                finds_the_row,
+                "`{condition}` on {table}, for a row written {hours_later}h before now: give the time in the unit that table keeps"
+            );
         }
     }
 }

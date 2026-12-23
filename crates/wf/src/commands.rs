@@ -70,9 +70,10 @@ pub fn execute(
             limit,
             sql,
         } => {
-            if let (Some(_), Some(from)) = (sql, since_micros(now, *since)?) {
+            if let (Some(_), Some(from)) = (sql, since_moment(now, *since)?) {
                 anyhow::bail!(
-                    "--sql runs its query as written, so --since cannot narrow it: leave out --since and write the time into the query, as `at >= {from}` on event or transition, or `opened_at >= {from}` on span or command"
+                    "--sql runs its query as written, so --since cannot narrow it: leave out --since and write the time into the query, as {}; the log counts in microseconds and the state in milliseconds",
+                    conditions_from(from)
                 );
             }
             let state = state_dir.join(DATABASE_FILE);
@@ -210,14 +211,35 @@ fn tools_in_log(
     ))
 }
 
-pub fn since_micros(now: Timestamp, since: Option<SignedDuration>) -> anyhow::Result<Option<i64>> {
+fn since_moment(
+    now: Timestamp,
+    since: Option<SignedDuration>,
+) -> anyhow::Result<Option<Timestamp>> {
     since
         .map(|since| {
             now.checked_sub(since)
-                .map(|from| from.as_microsecond())
                 .with_context(|| format!("--since {since} reaches before any time wf can name"))
         })
         .transpose()
+}
+
+pub fn since_micros(now: Timestamp, since: Option<SignedDuration>) -> anyhow::Result<Option<i64>> {
+    Ok(since_moment(now, since)?.map(Timestamp::as_microsecond))
+}
+
+fn conditions_from(from: Timestamp) -> String {
+    let (micros, millis) = (from.as_microsecond(), from.as_millisecond());
+    [
+        ("event", "at", micros),
+        ("transition", "at", micros),
+        ("span", "opened_at", micros),
+        ("command", "opened_at", micros),
+        ("state.unit", "created_at", millis),
+        ("state.job", "launched_at", millis),
+        ("state.transition", "at", millis),
+    ]
+    .map(|(table, column, from)| format!("`{column} >= {from}` on {table}"))
+    .join(", ")
 }
 
 pub const PLAIN_WF_RUNS_NO_PROBES: &str = "plain wf knows no factory's probes: add a need on a probe with the factory's own command, which refuses a name it does not register";
