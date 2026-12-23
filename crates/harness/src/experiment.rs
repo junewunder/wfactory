@@ -10,6 +10,7 @@ mod rename;
 mod show;
 mod start;
 mod trial;
+mod trials;
 
 use experiments::{Record, Records, State};
 use wf::anyhow::Result;
@@ -28,6 +29,7 @@ enum Experiment {
     Show(show::Show),
     Start(start::Start),
     Plan(plan::Plan),
+    Trials(trials::Trials),
     Compare(compare::Compare),
     Close(close::Close),
     #[command(subcommand)]
@@ -57,6 +59,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         Experiment::Show(show) => show.run(hand),
         Experiment::Start(start) => start.run(hand),
         Experiment::Plan(plan) => plan.run(hand),
+        Experiment::Trials(trials) => trials.run(hand),
         Experiment::Compare(compare) => compare.run(hand),
         Experiment::Close(close) => close.run(hand),
         Experiment::Trial(trial) => trial.run(hand),
