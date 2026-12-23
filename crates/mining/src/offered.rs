@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiff::Timestamp;
 use serde::Serialize;
@@ -7,7 +7,7 @@ use wf::report::{SessionKey, Step};
 use crate::calls::{SessionCalls, StateLog, sessions_of};
 use crate::detectors::requested;
 use crate::judged::{Coverage, Reason};
-use crate::offers::{Offered, session_id};
+use crate::offers::{Offered, once_each};
 
 const TOOLS_OFFERED: &str = "tools.offered";
 
@@ -42,14 +42,16 @@ pub struct OfferedReport {
     pub never_called: Vec<OfferUse>,
 }
 
+pub(crate) type Uses = BTreeMap<(OfferKind, String), CallCount>;
+
 #[derive(Default)]
-struct ToolOffers {
+pub(crate) struct ToolOffers {
     first_at_micros: Option<i64>,
     by_effect: HashMap<(SessionKey, Step, i64), BTreeSet<String>>,
 }
 
 impl StateLog {
-    fn tool_offers(&self) -> anyhow::Result<ToolOffers> {
+    pub(crate) fn tool_offers(&self) -> anyhow::Result<ToolOffers> {
         let mut offers = ToolOffers::default();
         for row in self.reader.events(&logdb::Filter {
             name: Some(TOOLS_OFFERED.to_owned()),
@@ -91,21 +93,13 @@ impl StateLog {
         let offers = self.known_offers(&sessions)?;
         let tools = self.tool_offers()?;
         let mut totals = BTreeMap::new();
-        let mut seen = HashSet::new();
         let mut skipped = Vec::new();
         let mut examined = 0;
-        for logged in &sessions {
+        for logged in once_each(&sessions) {
             let step = logged.session.step;
             let key = logged.session.key;
-            if session_id(step, key, logged.effect).is_some_and(|id| !seen.insert(id)) {
-                continue;
-            }
             examined += 1;
-            let counted = offers
-                .get(&logged.session)
-                .ok_or(Reason::OfferUnknown)
-                .and_then(|offer| uses(logged, offer, tools.for_session(logged)?));
-            let counts = match counted {
+            let counts = match tools.uses(logged, offers.get(&logged.session)) {
                 Ok(counts) => counts,
                 Err(reason) => {
                     skipped.push(reason);
@@ -139,6 +133,15 @@ impl StateLog {
 }
 
 impl ToolOffers {
+    pub(crate) fn uses(
+        &self,
+        logged: &SessionCalls,
+        offered: Option<&Offered>,
+    ) -> Result<Uses, Reason> {
+        let offered = offered.ok_or(Reason::OfferUnknown)?;
+        uses(logged, offered, self.for_session(logged)?)
+    }
+
     fn for_session(&self, logged: &SessionCalls) -> Result<&BTreeSet<String>, Reason> {
         let key = logged.session.key.without_job();
         let step = logged.session.step;
@@ -160,8 +163,8 @@ impl ToolOffers {
 }
 
 #[derive(Default)]
-struct CallCount {
-    count: usize,
+pub(crate) struct CallCount {
+    pub count: usize,
     last_at_micros: Option<i64>,
 }
 
@@ -176,7 +179,7 @@ fn uses(
     logged: &SessionCalls,
     offered: &Offered,
     tools: &BTreeSet<String>,
-) -> Result<BTreeMap<(OfferKind, String), CallCount>, Reason> {
+) -> Result<Uses, Reason> {
     if logged.calls_missing() {
         return Err(Reason::CallsMissing);
     }
@@ -271,19 +274,23 @@ impl Total {
     }
 }
 
+impl OfferKind {
+    pub(crate) const ALL: [OfferKind; 3] = [OfferKind::Check, OfferKind::Job, OfferKind::Tool];
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            OfferKind::Check => "check",
+            OfferKind::Job => "job",
+            OfferKind::Tool => "tool",
+        }
+    }
+}
+
 impl OfferUse {
     fn step(&self) -> &'static str {
         match self.step {
             Step::Session => "session",
             Step::Review => "review",
-        }
-    }
-
-    fn kind(&self) -> &'static str {
-        match self.kind {
-            OfferKind::Check => "check",
-            OfferKind::Job => "job",
-            OfferKind::Tool => "tool",
         }
     }
 }
@@ -316,7 +323,7 @@ impl OfferedReport {
                 };
                 [
                     row.step().to_owned(),
-                    row.kind().to_owned(),
+                    row.kind.as_str().to_owned(),
                     row.name.clone(),
                     format!("{} of {}", row.sessions_called, row.sessions_offered),
                     row.calls.to_string(),
@@ -336,7 +343,7 @@ impl OfferedReport {
             format!(
                 "  {} {} {}, 0 of {}, {}, {} to {}",
                 row.step(),
-                row.kind(),
+                row.kind.as_str(),
                 row.name,
                 counted(row.sessions_offered, "session"),
                 counted(row.units, "unit"),
@@ -348,7 +355,7 @@ impl OfferedReport {
     }
 }
 
-fn counted(n: usize, noun: &str) -> String {
+pub(crate) fn counted(n: usize, noun: &str) -> String {
     let plural = if n == 1 { "" } else { "s" };
     format!("{n} {noun}{plural}")
 }

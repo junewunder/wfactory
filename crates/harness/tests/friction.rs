@@ -112,7 +112,7 @@ examples:
     assert!(!missing.status.success());
     let why = String::from_utf8(missing.stderr).unwrap();
     assert!(
-        why.contains("no friction is named command:00000000: friction list shows every name"),
+        why.contains("no friction is named command:00000000: friction list shows every name, and friction shared shows each shared-fix whole"),
         "{why}"
     );
 }
@@ -127,6 +127,34 @@ fn the_factory_shows_the_checks_run_again_by_the_name_the_list_gives() {
     let shown = said(friction(state.path(), &["show", name, "--json"]));
     let shown: Value = serde_json::from_str(&shown).unwrap();
     assert_eq!(shown, listed["check_reruns"]);
+}
+
+#[test]
+fn the_factory_compares_a_friction_across_two_periods() {
+    let state = state_with_friction();
+    let listed = said(friction(state.path(), &["list", "--json"]));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let name = listed["friction"][0]["name"].as_str().unwrap();
+    let compared = said(friction(
+        state.path(),
+        &[
+            "compare",
+            name,
+            "--before",
+            "2000-01-01..2000-01-02",
+            "--after",
+            "2000-01-02..2900-01-01",
+            "--json",
+        ],
+    ));
+    let compared: Value = serde_json::from_str(&compared).unwrap();
+    assert_eq!(compared["title"], "just check");
+    assert_eq!(compared["min_sessions"], 8);
+    assert_eq!(compared["before"]["sessions_judged"], 0);
+    assert_eq!(compared["after"]["sessions_judged"], 3);
+    assert_eq!(compared["after"]["sessions"], 3);
+    assert_eq!(compared["after"]["units"], 2);
+    assert_eq!(compared["verdict"], "too_few_sessions_to_say");
 }
 
 fn state_with_gathers(

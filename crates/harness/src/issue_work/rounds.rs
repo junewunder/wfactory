@@ -15,11 +15,20 @@ use crate::no_change::{self, Trees};
 use crate::observed::Observed;
 use crate::providers::{Attempt, CodexShare};
 use crate::tell_owner::{self, Told};
-use crate::{PREVIOUS, acceptance};
+use crate::{PREVIOUS, acceptance, test_proofs};
 
 struct Began {
     guides_called_for: Vec<CalledFor>,
     assignment: Assignment,
+}
+
+impl Began {
+    fn wants_test_proofs(&self) -> bool {
+        self.assignment
+            .labels
+            .iter()
+            .any(|label| label == test_proofs::LABEL)
+    }
 }
 
 #[derive(Default)]
@@ -202,10 +211,22 @@ pub fn rounds(
                 }
             }
         }
+        let mut base_tests = None;
+        if began.wants_test_proofs() {
+            let proofs = test_proofs::measure(cx, workspace, &candidate)?;
+            observed.proof(candidate.commit(), &proofs.new_tests);
+            observed.proof(candidate.commit(), &proofs.base_tests);
+            if let Some(findings) = proofs.findings() {
+                ended = Ended::NewTests;
+                feedback = findings;
+                continue;
+            }
+            base_tests = proofs.gather_base_tests(cx, workspace)?;
+        }
         let judge_changes = gather_judge_changes(cx, workspace, &candidate, &mut observed)?;
         let reviewer = ReviewAsk {
             worker: attempt.next_reviewer(cx, workspace)?,
-            ..review(at, given, &judge_changes)
+            ..test_proofs::shown_to_the_reviewer(review(at, given, &judge_changes), base_tests)
         };
         let reviewed = cx.review(workspace, &candidate, &reviewer)?;
         observed.review(candidate.commit(), &reviewed);
@@ -286,6 +307,7 @@ fn gather_judge_changes(
 
 pub const GATE_FAILED: &str = "gate failed";
 pub const ACCEPTANCE_FAILED: &str = "acceptance failed";
+pub const NEW_TESTS_FAILED: &str = "no new test fails without the change";
 pub const REVIEW_ROUNDS: &str = "review rounds";
 pub const SESSION_ENDED: &str = "session ended";
 
@@ -293,6 +315,7 @@ enum Ended {
     Unjudged(String),
     Gate(String),
     Acceptance(String),
+    NewTests(String),
     Review(String),
     Session(Outcome),
 }
@@ -302,6 +325,7 @@ fn named(ended: Ended) -> (Option<&'static str>, Outcome) {
         Ended::Unjudged(why) => (None, Outcome::Cant { why }),
         Ended::Gate(why) => (Some(GATE_FAILED), Outcome::Cant { why }),
         Ended::Acceptance(why) => (Some(ACCEPTANCE_FAILED), Outcome::Cant { why }),
+        Ended::NewTests(why) => (Some(NEW_TESTS_FAILED), Outcome::Cant { why }),
         Ended::Review(why) => (Some(REVIEW_ROUNDS), Outcome::Cant { why }),
         Ended::Session(outcome) => (Some(SESSION_ENDED), outcome),
     }
@@ -344,6 +368,10 @@ mod tests {
         assert_eq!(
             named(Ended::Acceptance(why())),
             (Some("acceptance failed"), cant())
+        );
+        assert_eq!(
+            named(Ended::NewTests(why())),
+            (Some("no new test fails without the change"), cant())
         );
         assert_eq!(named(Ended::Review(why())), (Some("review rounds"), cant()));
         assert_eq!(named(Ended::Unjudged(why())), (None, cant()));

@@ -1,6 +1,8 @@
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use wf::{Candidate, Cx, Judged, Measured, RunCheck, SignedDuration, Stop, Workspace};
 
+use crate::test_proofs::answer_on;
+
 const ONE_LINE: &str =
     "Put exactly one nonempty command line in the acceptance block and close the fence.";
 
@@ -84,25 +86,16 @@ fn answer(commit: &str, measured: &[Measured]) -> Judged {
             why: "expected one acceptance measurement".into(),
         };
     };
-    if one.commit != commit {
-        return Judged::NoVerdict {
-            why: format!("measured {} instead of {commit}", one.commit),
-        };
-    }
-    match &one.judged {
-        Judged::Pass => Judged::Pass,
-        Judged::Fail { exit: Some(1), why } => Judged::Fail {
-            exit: Some(1),
+    match answer_on(commit, one) {
+        Judged::Fail { exit, why } => Judged::Fail {
+            exit,
             why: one
                 .output_tail
                 .as_deref()
                 .and_then(|output| output.trim_end().lines().next_back())
-                .unwrap_or(why)
-                .to_owned(),
+                .map_or(why, String::from),
         },
-        Judged::Fail { why, .. } | Judged::NoVerdict { why } => {
-            Judged::NoVerdict { why: why.clone() }
-        }
+        answered => answered,
     }
 }
 

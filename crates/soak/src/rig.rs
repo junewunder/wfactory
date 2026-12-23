@@ -13,17 +13,22 @@ use test_services::{OwnedServices, own_services};
 use tracker::UnitId;
 
 use crate::breach::Breach;
+use crate::injector::Awaits;
 use crate::kill::{Kills, keeper};
 use crate::landed::{Remote, unchecked_landings};
 use crate::leftovers::{self, Leftovers, StartedAt};
 use crate::promises;
 use crate::report::Ended;
+use crate::service_manager::{
+    STARTS_REFUSED, STARTS_SLOW, path_through_the_shim, put_shim_ahead_of, starter_on,
+};
 use crate::settled::{SETTLE, Verdict, Watch, World};
 use crate::solutions::SOLUTIONS;
 use crate::{Clock, Programs};
 
 const POLL: Duration = Duration::from_millis(250);
 const STEP_POLL: Duration = Duration::from_millis(10);
+pub const WORKER_FAILS: &str = "worker-fails";
 const CLOSES_WITHIN: Duration = Duration::from_secs(120);
 const CLEARS_WITHIN: Duration = Duration::from_secs(60);
 
@@ -69,6 +74,7 @@ struct Toy {
     repo: PathBuf,
     origin: PathBuf,
     service_dir: PathBuf,
+    path: OsString,
 }
 
 impl<'a> Rig<'a> {
@@ -83,6 +89,8 @@ impl<'a> Rig<'a> {
         said_by(Command::new(&programs.toy_seed).arg(&world).args(functions))?;
         let remote = Remote::just_seeded(&world.join("origin.git"))?;
         scripted_worker(root, held)?;
+        let path = std::env::var_os("PATH").context("PATH is not set")?;
+        put_shim_ahead_of(&starter_on(&path)?, root)?;
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .context("XDG_RUNTIME_DIR is not set: run this in a systemd user session")?;
         let toy = Toy {
@@ -91,6 +99,7 @@ impl<'a> Rig<'a> {
             repo: world.join("repo"),
             origin: world.join("origin.git"),
             service_dir: PathBuf::from(runtime).join("systemd").join("user"),
+            path: path_through_the_shim(root, &path)?,
         };
         toy.json::<IgnoredAny>(&["schedule", "run", "file-unwritten"])?;
         let jobs = jobs::name_prefix(&toy.store()?.id().to_string());
@@ -118,6 +127,15 @@ impl<'a> Rig<'a> {
         Ok(())
     }
 
+    pub fn up_again(&self) -> anyhow::Result<()> {
+        self.toy.json::<IgnoredAny>(&["up"])?;
+        Ok(())
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.toy.database()
+    }
+
     pub fn read_store(&self) -> anyhow::Result<Connection> {
         Ok(self.toy.store()?.read_only()?)
     }
@@ -125,19 +143,23 @@ impl<'a> Rig<'a> {
     pub fn until_drained(
         &self,
         bound: Duration,
-        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<bool>,
+        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<Awaits>,
     ) -> anyhow::Result<Ended> {
         let mut list_at = (self.clock.elapsing)();
         let drained = until(self.clock.elapsing, bound, || {
             let now = (self.clock.elapsing)();
-            let watching_for_kill = at_each_look(now)?;
-            if now >= list_at {
+            let awaits = at_each_look(now)?;
+            if now >= list_at && awaits != Awaits::Undo {
                 if self.toy.units()?.iter().all(Unit::runs_no_further) {
                     return Ok(None);
                 }
                 list_at = now + POLL;
             }
-            Ok(Some(if watching_for_kill { STEP_POLL } else { POLL }))
+            Ok(Some(if awaits == Awaits::ItsStep {
+                STEP_POLL
+            } else {
+                POLL
+            }))
         })?;
         Ok(if drained {
             Ended::Drained
@@ -225,6 +247,7 @@ impl Toy {
             .env("WF_SERVICE_DIR", &self.service_dir)
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
+            .env("TOY_KEEPER_PATH", &self.path)
             .env("TOY_POLL_MS", "100")
             .env("TOY_IDLE_MS", "100")
             .env("TOY_WORKER", worker(&self.root));
@@ -351,16 +374,24 @@ pub fn scripted_worker(root: &Path, to_hold: &[String]) -> anyhow::Result<PathBu
     let worker = worker(root);
     os::write_program(
         &worker,
-        r#"#!/bin/bash
+        format!(
+            r#"#!/bin/bash
 set -eu
 root=$(dirname "$0")
 name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
-looks() { cat "$root/looks" 2>/dev/null || echo 0; }
-until_seen_at_work() {
+looks() {{ cat "$root/looks" 2>/dev/null || echo 0; }}
+is_served() {{ [ ! -e "$root/{WORKER_FAILS}" ] || exit 1; }}
+meets_the_starts_fault() {{ grep -qsxF "$name" "$root/{STARTS_REFUSED}" "$root/{STARTS_SLOW}"; }}
+until_seen_at_work() {{
   local first
   first=$(looks)
-  while [ -e "$root/looks" ] && [ "$(looks)" -lt $((first + 2)) ]; do sleep 0.05; done
-}
+  while [ -e "$root/looks" ] && [ "$(looks)" -lt $((first + 2)) ] && ! meets_the_starts_fault; do
+    is_served
+    sleep 0.05
+  done
+  is_served
+}}
+is_served
 until_seen_at_work
 while [ -e "$root/held/$name" ]; do
   sleep 0.2
@@ -368,7 +399,8 @@ while [ -e "$root/held/$name" ]; do
 done
 cp "$root/solutions/$name.py" "src/toy/$name.py"
 eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
-"#,
+"#
+        ),
     )?;
     Ok(worker)
 }
@@ -401,4 +433,73 @@ fn until(
         std::thread::sleep(delay.min(left));
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fault::{Inject, does_to_a_run_in, named};
+
+    #[test]
+    fn a_failing_worker_exits_at_once_and_writes_nothing_and_works_again_after_the_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let worker = scripted_worker(root, &[]).unwrap();
+        let written = root.join("src/toy/clamp.py");
+        std::fs::create_dir_all(root.join("src/toy")).unwrap();
+        std::fs::write(root.join("prompt"), "Implement the function `clamp`").unwrap();
+        Looks::of(root).count(0).unwrap();
+        let works = || {
+            Command::new(&worker)
+                .current_dir(root)
+                .env("WF_PROMPT_FILE", root.join("prompt"))
+                .env("WF_SUBMIT", "echo")
+                .output()
+                .unwrap()
+        };
+        let fault = named(WORKER_FAILS).unwrap();
+        let Inject::Do(inject) = fault.inject else {
+            panic!("{WORKER_FAILS} raises a flag")
+        };
+        does_to_a_run_in(root, "chunks", inject).unwrap();
+        let failed = works();
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(
+            failed.stdout.is_empty() && failed.stderr.is_empty(),
+            "{failed:?}"
+        );
+        assert!(!written.exists());
+        does_to_a_run_in(root, "chunks", fault.undo.unwrap().does).unwrap();
+        Looks::of(root).end().unwrap();
+        assert!(works().status.success());
+        assert!(written.exists());
+    }
+
+    #[test]
+    fn the_struck_worker_goes_on_to_the_next_start_while_a_starts_fault_stands() {
+        for flag in [STARTS_REFUSED, STARTS_SLOW] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let worker = scripted_worker(root, &[]).unwrap();
+            std::fs::create_dir_all(root.join("src/toy")).unwrap();
+            std::fs::write(root.join("prompt"), "Implement the function `clamp`").unwrap();
+            Looks::of(root).count(0).unwrap();
+            let Inject::Do(inject) = named(flag).unwrap().inject else {
+                panic!("{flag} raises a flag")
+            };
+            does_to_a_run_in(root, "clamp", inject).unwrap();
+            let worked = Command::new("timeout")
+                .arg("20")
+                .arg(&worker)
+                .current_dir(root)
+                .env("WF_PROMPT_FILE", root.join("prompt"))
+                .env("WF_SUBMIT", "echo")
+                .status()
+                .unwrap();
+            assert!(
+                worked.success(),
+                "the injector counts no look while {flag} stands, so its worker must not wait for one"
+            );
+        }
+    }
 }

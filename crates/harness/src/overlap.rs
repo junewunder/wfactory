@@ -1,35 +1,56 @@
+mod hold;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
-use std::path::{Path, PathBuf};
 
+use mining::{Checkout, NamedUnit, Unread, is_in_flight};
 use serde::Serialize;
 use store::Store;
-use wf::anyhow::{self, Context, bail};
-use wf::clap::{ArgMatches, Command};
+use wf::anyhow;
+use wf::clap::{Arg, ArgMatches, Command};
 use wf::{
-    DATABASE_FILE, Factory, Hand, Issue, Issues, NOT_THE_FACTORYS_WORDS, Unit, UnitId, UnitState,
+    DATABASE_FILE, Factory, Hand, Issue, Issues, NOT_THE_FACTORYS_WORDS, Unit, UnitState,
     issue_key, json,
 };
 
+pub use hold::holds;
+
 const MOST_IN_DEMAND: usize = 10;
 const BETWEEN_WORDS: &str = "`'\"“”‘’()[],;:|#—–";
+const HOLD: &str = "hold";
+const ON: &str = "on";
+const OFF: &str = "off";
 const NONE_SHARED: &str = "No waiting issue names a file that a unit in flight has changed.";
 
 pub fn register(factory: Factory) -> Factory {
     factory.command(
         Command::new("overlap")
-            .about("List the waiting issues that name files a unit in flight has changed")
-            .after_help("Compares each listed issue that no unit has taken with every claimed, waiting or ready unit, uncommitted work included. An issue names a file by its whole path from the top of the repo, as it stands at the last fetched tip of the default branch. A directory stands for the files under it: write it with a slash, as in docs/ or crates/lane, or alone in backquotes. Only reports: it holds nothing back."),
+            .about("List the waiting issues that name files a unit in flight has changed, or switch holding them back on or off")
+            .arg(
+                Arg::new(HOLD)
+                    .long(HOLD)
+                    .value_name("on|off")
+                    .value_parser([ON, OFF])
+                    .help("Switch whether lanes hold such issues back, and list nothing. It is off until switched on, and stays as set for every lane of this state directory"),
+            )
+            .after_help("Compares each listed issue that no unit has taken with every claimed, waiting, ready or landing unit, uncommitted work included. An issue names a file by its whole path from the top of the repo, as it stands at the last fetched tip of the default branch. A directory stands for the files under it: write it with a slash, as in docs/ or crates/lane, or alone in backquotes. The list alone holds nothing back.\n\nWith --hold on, lanes pass over an issue while at least half of the existing files it names are being changed in flight, and status says which units and files it waits on. The hold lifts when those units land or stop. When it would leave a lane nothing to take, the issue with the smallest share of such files is let through. A take by key passes the hold."),
         run,
     )
 }
 
-fn run(_: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    if let Some(asked) = matches.get_one::<String>(HOLD) {
+        return hold::switch(hand, asked == ON);
+    }
     let root = hand.root()?.to_path_buf();
     let repo = (crate::QUEUE.repository)(&root).map_err(anyhow::Error::msg)?;
     let store = Store::open(&hand.state_dir().join(DATABASE_FILE), uuid::Uuid::nil())?;
-    let listing = crate::QUEUE.listing(&Issues::new(&crate::github(), &root, &repo), &store)?;
+    let listing = crate::QUEUE.listing(
+        &Issues::new(&crate::github(), &root, &repo),
+        &store,
+        hand.now(),
+    )?;
     let units = hand.tracker().list(None)?;
 
     let listing_cut = listing.open.len() >= lane::ISSUE_LIST_LIMIT as usize;
@@ -50,41 +71,40 @@ fn run(_: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         });
 
     let checkout = Checkout::at(&root, hand.state_dir())?;
-    let mut in_flight = Vec::new();
-    let mut unread = Vec::new();
-    for unit in units.iter().filter(|unit| is_in_flight(unit)) {
-        let named = NamedUnit {
-            title: unit.title.clone(),
-            unit: unit.id,
-        };
-        match checkout.changed_by(&store, unit) {
-            Ok(files) => in_flight.push((named, files)),
-            Err(why) => unread.push(Unread {
-                unit: named,
-                why: format!("{why:#}"),
-            }),
-        }
-    }
+    let in_flight = InFlight::read(&checkout, &store, &units);
     let report = Report {
         left_out: left_out.len(),
         listing_cut,
-        unread,
-        ..Report::of(&waiting, &in_flight, &checkout.files_at_tip()?)
+        unread: in_flight.unread,
+        holding: hold::is_on(hand.state_dir()),
+        ..Report::of(&waiting, &in_flight.changed, &checkout.files_at_tip()?)
     };
     hand.show(&report.words(), &json!(report))
 }
 
-fn is_in_flight(unit: &Unit) -> bool {
-    matches!(
-        unit.state,
-        UnitState::Claimed | UnitState::Waiting | UnitState::ReadyToLand
-    )
+struct InFlight {
+    changed: Vec<(NamedUnit, BTreeSet<String>)>,
+    unread: Vec<Unread>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct NamedUnit {
-    title: String,
-    unit: UnitId,
+impl InFlight {
+    fn read(checkout: &Checkout, store: &Store, units: &[Unit]) -> InFlight {
+        let mut in_flight = InFlight {
+            changed: Vec::new(),
+            unread: Vec::new(),
+        };
+        for unit in units.iter().filter(|unit| is_in_flight(unit)) {
+            let named = NamedUnit::of(unit);
+            match checkout.changed_by(store, unit) {
+                Ok(files) => in_flight.changed.push((named, files)),
+                Err(why) => in_flight.unread.push(Unread {
+                    unit: named,
+                    why: format!("{why:#}"),
+                }),
+            }
+        }
+        in_flight
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -107,13 +127,6 @@ struct Demand {
     units: usize,
 }
 
-#[derive(Debug, Serialize)]
-struct Unread {
-    #[serde(flatten)]
-    unit: NamedUnit,
-    why: String,
-}
-
 #[derive(Debug, Default, Serialize)]
 struct Report {
     issues: Vec<Overlapping>,
@@ -121,6 +134,7 @@ struct Report {
     listing_cut: bool,
     unread: Vec<Unread>,
     most_in_demand: Vec<Demand>,
+    holding: bool,
 }
 
 impl Report {
@@ -184,7 +198,7 @@ impl Report {
         for issue in &self.issues {
             lines.push(format!("{} (#{})", issue.title, issue.number));
             for file in &issue.files {
-                let units: Vec<String> = file.units.iter().map(NamedUnit::words).collect();
+                let units: Vec<String> = file.units.iter().map(NamedUnit::human).collect();
                 lines.push(format!("  - {}: {}", file.path, units.join(", ")));
             }
         }
@@ -200,13 +214,7 @@ impl Report {
                 lane::ISSUE_LIST_LIMIT
             ));
         }
-        for unread in &self.unread {
-            lines.push(format!(
-                "Not compared: {}, since its changes could not be read: {}",
-                unread.unit.words(),
-                unread.why
-            ));
-        }
+        lines.extend(self.unread.iter().map(Unread::human));
         if !self.most_in_demand.is_empty() {
             lines.push(String::from("Files most in demand"));
         }
@@ -218,13 +226,10 @@ impl Report {
                 counted(file.units, "unit")
             ));
         }
+        if self.holding {
+            lines.push(hold::SWITCHED_ON.to_owned());
+        }
         lines.join("\n")
-    }
-}
-
-impl NamedUnit {
-    fn words(&self) -> String {
-        format!("{} (unit {})", self.title, self.unit)
     }
 }
 
@@ -260,145 +265,6 @@ fn files_named_in<'t>(body: &str, at_tip: &'t BTreeSet<String>) -> BTreeSet<&'t 
         );
     }
     named
-}
-
-struct Checkout {
-    root: PathBuf,
-    state_dir: PathBuf,
-    remote: String,
-    tip: String,
-}
-
-impl Checkout {
-    fn at(root: &Path, state_dir: &Path) -> anyhow::Result<Checkout> {
-        let repo = lane::Repo::new(root);
-        let tracking = format!("refs/remotes/{}/{}", repo.remote, repo.branch);
-        let tip = commit_at(root, &tracking)?.with_context(|| {
-            format!(
-                "{tracking} is not in {}: run git fetch {}",
-                root.display(),
-                repo.remote
-            )
-        })?;
-        Ok(Checkout {
-            root: repo.root,
-            state_dir: std::path::absolute(state_dir)?,
-            remote: repo.remote,
-            tip,
-        })
-    }
-
-    fn files_at_tip(&self) -> anyhow::Result<BTreeSet<String>> {
-        files(
-            &self.root,
-            &[
-                "ls-tree",
-                "-r",
-                "-z",
-                "--name-only",
-                "--full-tree",
-                &self.tip,
-            ],
-        )
-    }
-
-    fn changed_by(&self, store: &Store, unit: &Unit) -> anyhow::Result<BTreeSet<String>> {
-        let tree = lane::work_tree(&self.state_dir, unit.id, unit.attempt);
-        if is_work_tree(&tree) {
-            let head = commit_at(&tree, "HEAD")?.context("its work tree has no commit")?;
-            let merging = commit_at(&tree, "MERGE_HEAD")?;
-            let untracked = files(&tree, &["ls-files", "-z", "--others", "--exclude-standard"])?;
-            return self.changed_since_each_start(unit, &head, merging, |start| {
-                let mut changed =
-                    files(&tree, &["diff", "--name-only", "--no-renames", "-z", start])?;
-                changed.extend(untracked.iter().cloned());
-                Ok(changed)
-            });
-        }
-        let branch = lane::unit_branch(store, unit.id)?;
-        for name in [
-            lane::candidate_ref(unit.id, unit.attempt),
-            format!("refs/heads/{branch}"),
-            format!("refs/remotes/{}/{branch}", self.remote),
-        ] {
-            if let Some(head) = commit_at(&self.root, &name)? {
-                return self.changed_since_each_start(unit, &head, None, |start| {
-                    files(
-                        &self.root,
-                        &["diff", "--name-only", "--no-renames", "-z", start, &head],
-                    )
-                });
-            }
-        }
-        Ok(BTreeSet::new())
-    }
-
-    fn changed_since_each_start(
-        &self,
-        unit: &Unit,
-        head: &str,
-        merging: Option<String>,
-        changed_since: impl Fn(&str) -> anyhow::Result<BTreeSet<String>>,
-    ) -> anyhow::Result<BTreeSet<String>> {
-        let met_the_default_branch = git(&self.root, &["merge-base", &self.tip, head])?;
-        let mut changed = changed_since(met_the_default_branch.trim())?;
-        let started_from = commit_at(&self.root, &lane::start_ref(unit.id))?;
-        for start in [started_from, merging].into_iter().flatten() {
-            let since = changed_since(&start)?;
-            changed.retain(|file| since.contains(file));
-        }
-        Ok(changed)
-    }
-}
-
-fn is_work_tree(tree: &Path) -> bool {
-    let (Ok(top), Ok(tree)) = (
-        git(tree, &["rev-parse", "--show-toplevel"]),
-        tree.canonicalize(),
-    ) else {
-        return false;
-    };
-    Path::new(top.trim_end())
-        .canonicalize()
-        .is_ok_and(|top| top == tree)
-}
-
-fn commit_at(dir: &Path, name: &str) -> anyhow::Result<Option<String>> {
-    let commit = format!("{name}^{{commit}}");
-    let ran = ran(dir, &["rev-parse", "--verify", "--quiet", &commit])?;
-    Ok(ran
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&ran.stdout).trim().to_owned()))
-}
-
-fn files(dir: &Path, args: &[&str]) -> anyhow::Result<BTreeSet<String>> {
-    Ok(git(dir, args)?
-        .split_terminator('\0')
-        .map(String::from)
-        .collect())
-}
-
-fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let ran = ran(dir, args)?;
-    if !ran.status.success() {
-        bail!(
-            "git {} in {} failed: {}",
-            args.join(" "),
-            dir.display(),
-            String::from_utf8_lossy(&ran.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&ran.stdout).into_owned())
-}
-
-fn ran(dir: &Path, args: &[&str]) -> anyhow::Result<std::process::Output> {
-    std::process::Command::new("git")
-        .current_dir(dir)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(args)
-        .output()
-        .with_context(|| format!("cannot run git in {}", dir.display()))
 }
 
 #[cfg(test)]

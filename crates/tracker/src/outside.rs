@@ -9,8 +9,8 @@ use crate::branches::NamedBy;
 use crate::fences::{NewFence, record_fence};
 use crate::needs::CLAIMABLE;
 use crate::{
-    Claim, Error, Hold, Keeps, LabelFilter, NewUnit, Tracker, UnitId, Wait, apply, lease_until,
-    queue_full, waiting_to_land,
+    Claim, Error, Hold, Keeps, LabelFilter, NewUnit, Tracker, Unit, UnitId, Wait, apply,
+    lease_until, load, queue_full, waiting_to_land,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +48,13 @@ impl Outside {
             ..NewUnit::default()
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UnderKey {
+    NoUnit,
+    Claimable(Box<Unit>),
+    NotClaimable,
 }
 
 enum Found {
@@ -186,6 +193,14 @@ impl Tracker<'_> {
             unit,
         }))
     }
+}
+
+pub fn under_key(conn: &Connection, key: &str, now: Timestamp) -> Result<UnderKey, Error> {
+    Ok(match found_under(conn, key, now)? {
+        Found::New => UnderKey::NoUnit,
+        Found::Again { id, .. } => UnderKey::Claimable(Box::new(load(conn, id)?)),
+        Found::Taken | Found::LeftRunning(_) => UnderKey::NotClaimable,
+    })
 }
 
 fn found_under(conn: &Connection, key: &str, now: Timestamp) -> Result<Found, Error> {

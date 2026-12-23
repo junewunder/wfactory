@@ -36,6 +36,14 @@ The plan is what a rerun can repeat, so it must not change with a dependency: a 
 
 Otherwise a rerun could inject them in another order. The units they strike rise along the plan, since lanes take units about in that order and a fault waiting on a late unit would let the earlier ones pass. A fault can still miss its moment, and the run then says it was never injected. A scripted worker waits until the rig has looked at the store twice since the worker started: without that, a worker that takes milliseconds could finish between two looks.
 
+### A soak's start faults raise a flag for a shim that never leaves the path
+
+A lane looks up `systemd-run` on the path it was started with, so a fault that put the shim there or took it away would reach only lanes started later, and an undo would leave the running ones broken. The shim therefore stands ahead of `systemd-run` in every run, and only a flag file comes and goes. The flag names the struck unit's function: the rig counts no looks while a fault stands, and that worker must go on without them or its unit would meet no start before the undo.
+
+### A soak moves the store by its version number alone, and asks nothing of the store while a fault stands
+
+wf tells a newer build's store by its version and nothing else, so raising that number shows the run what a migration would, and setting it back leaves every row as it was. A made-up migration would need one of its own to undo. The rig reads the queue with the toy's own commands. Those wait for a lock the rig itself holds, and refuse a store it has moved, so the rig lists no units until the fault is undone.
+
 ### A soak looks for what its run left in the process table, and leaves the keeper's unit file out
 
 A process that left its service is the one the service manager cannot name, so the sweep reads every command line for the run's directory. It skips processes older than the soak, such as the shell that was given `--dir`. It looks again for up to a minute, since a keeper ends seconds after its run closes. The keeper's own unit file is not a leftover: `down` keeps it for the next login, one to a factory. Only git's directory is searched for locks, because a work tree may hold files such as `Cargo.lock`.
@@ -116,6 +124,12 @@ A journal that never held the unit says nothing about a directory brought from e
 
 The prompt as sent and the reasons a field is unknown are outside the fingerprint, so a packed directory also holds a checksum of the given record. It catches a changed copy. It does not stop someone who rewrites both, but nothing they can change that way decides the work or its judging.
 
+### A case's public summary is built up, never cut down
+
+A copy of the record with the private keys removed still holds what nobody thought of: a prompt names a home directory in the middle of a sentence. So the summary has a fixed list of fields, and a new private one stays out by default. Only a URL shaped like an issue's is taken from the gathered issue, since that text came from outside.
+
+The export does not ask what the case is opened for. It judges no harness, and logging it as an evaluation would mark a held-out case as used. An error can name a sealed file, so a refused held-out case gives no reason.
+
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.
@@ -180,6 +194,10 @@ A conclusion that was acted on and later doubted explains what was done in betwe
 
 The replacement is found in the record that says `replaces`. Written in both files, the link could be changed in one and not the other, and a branch that starts a replacement would edit a finished record. Only a closed experiment can be replaced, so that what it taught is written down before readers are sent past it, and by one other at most, so that they are sent to one place. The cost: a replaced file read by itself looks current.
 
+### An adoption is a record beside its experiments, not a field in one
+
+One decision may rest on two experiments, and be made long after both closed. Stored in the experiment, it would edit a finished record and exist twice. What would reopen it is required because a line of guidance outlives the memory of why it is there. The adopted text is held to its file, so changing it there fails the gate until someone looks at the record again. Reopening an experiment it cites does not, since that would punish writing down a doubt. The adopted text alone may name a path outside the repo, since the tracked file already does. No check can tell that an adoption changed the default arm without giving its fingerprints; whoever reads the diff must.
+
 ### A trial record stays in the state directory
 
 A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
@@ -187,6 +205,10 @@ A trial points at sessions and evidence that exist only on the machine that ran 
 ### The first trial fixes an arm for its experiment
 
 An arm edited after its held-out results and run again under its old name was designed on the cases that judge it. So the first record holds, not the latest, which would let the second edit in once one had slipped through. The record is checked again when a trial is written, since two runners can start before either has one. Development trials in the experiment fix the arm too: which case came first should not decide whether an edit is seen. A candidate branch opens a held-out case only when the record names its arm with the commit. Matching the bare name would let every new commit try it again.
+
+### A session budget stops the next trial, never the one that runs
+
+A budget checked by the program that loops over trials would not hold for a trial run by hand, so `trial run` checks it. How many sessions a trial takes is not known until it ends, and one cut short would have spent its sessions for no verdict. So the last trial may pass the budget. One whose runner died goes on for the same reason. The cost: trials that run at the same time do not see each other's sessions, so each of them can pass it.
 
 ### A trial is one attempt, and only the work can fail it
 
@@ -227,6 +249,10 @@ A later attempt starts a new journal, and a trial run by hand is in none. So bef
 ### A trial's friction is counted as it is recorded, and what cannot be told is unknown
 
 An arm aimed at wasted calls can leave every verdict as it was, so the comparison shows the count beside the verdicts and lets it change none of them. Only the worker's calls count: the arm is judged on the work, and a reviewer's calls would hide a small change. A log with calls missing or cut short would read as an arm with less of the friction, so the count is then unknown, even where other calls matched. A session that started and never logged its end leaves its calls missing. A friction no detector could name is refused before the first session for the same reason: it would match nothing in either arm.
+
+### A shared fix is looked for as it stood before each merge
+
+Once one unit lands a fix, every other unit that made it merges the default branch, and its own diff no longer shows the fix. The units that met the conflict would be left out, so `friction shared` also reads each unit's work as it stood before each such merge. Three shared lines are not always a fix: two migrations that take one version number also share the line beside it and the end of the entry. Asking that three lines hold a letter or a digit drops those, but also a one-line helper that ends in a brace. The helper opens its block and closes it, so two such lines are enough around a whole block.
 
 ### Logging is `tracing`, stored in SQLite
 
@@ -289,6 +315,14 @@ wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--uni
 ### A factory's hold on an issue is asked again at each listing, never stored as a need
 
 A need row outlives the reason it was written for: something must notice that the reason is gone and remove it. The hook's answer is the whole state of its holds, so an issue is free at the first listing where the hook no longer names it. A hook that fails holds nothing. Its reasons only choose a better moment to start, so an error in it may cost a badly timed attempt but must not idle every lane. Blockers are GitHub's and still hold when it fails.
+
+### A lane that took nothing asks the hold hook again
+
+A hook that always leaves one issue free can still idle a lane, if that issue then turns out to be held elsewhere and is the pick at every listing. So the lane asks again about what is left before it goes idle. The cost: with every issue held elsewhere the hook runs once for each.
+
+### This factory's hold on overlapping issues starts off, and gives way before a lane idles
+
+A path in an issue's text is a guess at what its change will touch, so holding on it can delay work that would never have met a conflict. The owner turns it on once the `overlap` list shows it is worth that. The switch is a file in the state directory, because an environment variable reaches running lanes only when they start again. A conflict round costs less than an idle lane, so when only overlapping issues are left the one with the smallest share goes ahead.
 
 ### The harness never deletes work it has not committed
 
@@ -574,6 +608,10 @@ A comment's creation time misses an edit, and GitHub's edited flag stays set fro
 
 Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template differ in a word or two and must stay apart. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
 
+### A piece of a split is found again by its mark, in a full listing
+
+A run can stop after GitHub made an issue and before the answer arrived, so what a run remembers cannot say what is filed. The mark on the issue can: it names the piece's key and the split issue's number. It leaves out the repository's name, which a rename changes. A title is the owner's to edit, a piece may not be a sub-issue yet when a run stops, and GitHub's search index lags, so none of these decides it. Anyone can copy a mark, so only an issue whose words the factory reads counts as a piece. A closed piece is reused too, since closing it is the owner's no.
+
 ### A reading is graded against everything its reader was given
 
 A trial graded readings against the issue's text alone, and marked readers wrong for knowing the ground rules and the state of a blocker. A choice in a body the factory wrote is still the owner's to make, and a later comment can replace an earlier one. So a grader's reference holds everything in the assignment but GitHub's internal ids, with whose words each text is and when each comment was written, plus the rules and the task, each labelled with its source and quoted so that issue text cannot pass for a label. A reader answers in JSON, because code can then name a missing part, where a grader would have to guess whether prose left it out.
@@ -677,6 +715,10 @@ The gate runs in the candidate's own tree, so work can pass a gate it weakened. 
 ### A lost test is named, not counted
 
 The cheapest way through a gate is to delete the test that fails. The list of judge edits names each one, because a count per file hides a test swapped for an easier one. It reads both revisions' sources and builds neither, so a test that stopped running because its file is no longer compiled, or that a macro wrote, is not on it. A test whose name turns up as new elsewhere reads as moved even when its body changed: the list gives both places, and the reviewer compares them.
+
+### Test proofs are asked for by label, and only the one on new tests sends work back
+
+On every issue the two proofs would cost about three more runs of the workspace's tests per candidate, so an issue asks for them with `wf-prove`. An old test that fails may cover behaviour the issue asked to change, which the reviewer can tell and the harness cannot. A proof that could not tell says nothing about the work, so it neither stops nor returns it. Each table reaches the record through a file the proof writes once the tests have ended: the tests' output surrounds it in the job's, whose end is kept only for a failure. A proof that ends without its table gets no verdict, since a factory that fails to start also exits 1.
 
 ### The overseer sits outside the factories it watches
 

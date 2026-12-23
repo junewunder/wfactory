@@ -16,7 +16,9 @@ use crate::old_tests::{
 };
 use crate::results::{Outcome, Results};
 use crate::rust_tests::RustTests;
+use crate::table::{self, Table};
 
+pub const BASE_TESTS: &str = "base-tests";
 const BASE: &str = "base";
 const COMMAND: &str = "command";
 const ALL_STILL_PASS: u8 = 0;
@@ -61,7 +63,7 @@ struct Placed {
 }
 
 pub fn command() -> Command {
-    Command::new("base-tests")
+    Command::new(BASE_TESTS)
         .about("Run the tests the candidate changed or removed as they were at the base, on the candidate's source")
         .long_about("Run the Rust tests the checked-out candidate changed or removed as they were at the base, on the candidate's source, then put the tree and index back.\n\nChanged or removed test files (tests.rs, and everything under a tests directory) and the test modules that end changed source files are written as they were at the base. Test files the candidate added to a package's tests directory do not exist while the command runs. The base is taken as given: name the commit the candidate started from, or changes made since on its branch count as the candidate's.\n\nFor each test whose text the candidate changed or removed, it prints one of: still passes, fails on the candidate, does not build on the candidate, could not tell. It reads the command's output for lines such as `test NAME ... ok` and for where the compiler's errors point. That output is passed on to stderr once the command has ended. A change to what tests share, such as a helper or a snapshot, is named but not judged. Tests written inside an item macro such as proptest! cannot be named: when that macro's text changed, it says could not tell. It knows such a macro by a test attribute in it, or in the macro_rules! of the same file that it calls.\n\nThe tree must be clean, and whatever the command changes is undone, except in files git ignores.\n\nExits with 0 when every such test still passes or the candidate changed none, in which case the command is not run; with 1 when one fails or does not build; with 75 when it could not tell or could not run. A failure is no verdict on the work, since behaviour may be meant to change.")
         .arg(
@@ -71,6 +73,7 @@ pub fn command() -> Command {
                 .required(true)
                 .help("The revision to take the tests from"),
         )
+        .arg(table::arg())
         .arg(
             Arg::new(COMMAND)
                 .value_name("COMMAND")
@@ -93,6 +96,7 @@ pub fn run(matches: &ArgMatches) -> anyhow::Result<u8> {
         .cloned()
         .collect();
     let dir = std::env::current_dir().context("cannot read the current directory")?;
+    let table = Table::begin(BASE_TESTS, &dir, matches)?;
     let report = base_tests(
         &dir,
         &BaseTests {
@@ -102,8 +106,8 @@ pub fn run(matches: &ArgMatches) -> anyhow::Result<u8> {
     )?;
     std::io::stderr()
         .write_all(&report.output)
-        .and_then(|()| std::io::stdout().write_all(report.to_text().as_bytes()))
-        .context("cannot print the report")?;
+        .context("cannot show the command's output")?;
+    table.print(&report.to_text())?;
     Ok(report.exit_code())
 }
 

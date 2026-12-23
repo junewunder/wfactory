@@ -15,6 +15,14 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
                                            print the record of every wait of ROOT, one JSON object a line, oldest
                                            first; --since leaves out the waits that ended before an ISO time
                                            (local unless it names an offset)
+  python3 bridge.py replay FACTORY STATE-COPY --from TIME --to TIME
+                                           print the wakes one factory's news would have given an overseer
+                                           between two past ISO times, had each wait begun as the one before
+                                           ended: a line on what is left out, then one line per wake in the
+                                           format of wakes.jsonl. STATE-COPY is a copy of the factory's state
+                                           directory, since reading it with a newer FACTORY can change it.
+                                           Each wait is read as of its limit, so a question or a break that
+                                           ended before then is told only if another item woke that wait first
   python3 bridge.py install [DIR]          copy bridge.py, test_bridge.py and docs/overseer.md into DIR
                                            (default ~/.local/share/wf-t3), backing up the old bridge.py
   python3 bridge.py remote HOST DIR PROG [ARGS...]
@@ -263,8 +271,12 @@ def save_cursors(new):
         write(BASE/'cursors.json', read(BASE/'cursors.json') | new)
 
 
+def utc(at):
+    return at.astimezone(dt.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+
 def now():
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    return utc(dt.datetime.now(dt.timezone.utc))
 
 
 def end(record, ended_by, text):
@@ -784,6 +796,65 @@ def watch(record, minutes, overseer, before_names):
     return {name: o[1]['cursor'] for name, o in outcome.items() if o[0] == 'news' and o[1].get('cursor')}, updated
 
 
+def in_tier(items, wake):
+    return [i for i in items if (i.get('tier') == 'wake') == wake]
+
+
+def replayed_text(command, items):
+    """What wait prints for one machine's news when no fault is new or cleared."""
+    lines = [f'local ({host("local", command)}):'] + ([] if items else ['  nothing new'])
+    for tier in ('wake', 'summary'):
+        if chosen := in_tier(items, tier == 'wake'):
+            lines += [f'  {tier}:', *map(describe, chosen)]
+    return '\n'.join(lines + ['woke: news' if in_tier(items, True) else 'woke: time'])
+
+
+def first_wake(read_to, clock, limit):
+    """When a wait begun at clock would have ended, and the news it would have told.
+    An earlier reading can hold a question that was answered before a later one, so each earlier wake is looked past in turn.
+    --upto leaves out its own instant, so an item is read one tick after its time."""
+    tick = dt.timedelta(milliseconds=1)
+    ended, upto, news = limit, limit, read_to(limit)
+    while True:
+        for at in sorted({max(instant(i['at']), clock) for i in in_tier(news['items'], True)}):
+            if at + tick < upto and in_tier((earlier := read_to(at + tick))['items'], True):
+                ended, upto, news = at, at + tick, earlier
+                break
+        else:
+            return ended, news
+
+
+def replay(factory, state, start, to):
+    if not (state/'state.db').is_file():
+        raise ValueError(f'{state} holds no state.db. Give a copy of a factory\'s state directory.')
+    command = [str(Path(factory).resolve())]
+
+    def read_to(upto, after=None):
+        return json.loads(run(*command, 'news', '--json', '--state-dir', str(state.resolve()),
+                              *(['--after', after] if after else []), '--upto', utc(upto), timeout=300))
+
+    print('Faults from status are not replayed, since status is not recorded. Nor is a question or a break that ended '
+          'before its wait\'s limit, unless another item woke that wait first.', flush=True)
+    clock, cursor, history = start, read_to(start)['cursor'], []
+    while clock < to:
+        minutes = wait_minutes(history)
+        limit = clock + dt.timedelta(minutes=minutes)
+        ended, news = first_wake(lambda upto: read_to(upto, cursor), clock, min(limit, to))
+        items = news['items']
+        woke = bool(in_tier(items, True))
+        for lost in news.get('not_as_of') or []:
+            if lost.get('what') == 'lane_left_down':
+                print(f'not replayed: {lost["lane"]} was left down at {lost["at"]} and brought back since: {lost["why"]}', file=sys.stderr, flush=True)
+        if not woke and limit > to:
+            break
+        history.append(dict(began=utc(clock), ended=utc(ended), minutes=minutes, overseer=None, ended_by='news' if woke else 'time',
+                            machines=dict(local=dict(host=host('local', command), cursor_before=cursor, cursor_after=news['cursor'],
+                                                     state='news', items=items, new_faults=[], cleared_faults=[])),
+                            text=replayed_text(command, items)))
+        print(json.dumps(history[-1]), flush=True)
+        clock, cursor = ended, news['cursor']
+
+
 def remote(host, directory, program, *args):
     line = 'cd ' + shlex.quote(directory) + ' && exec ' + ' '.join(shlex.quote(x) for x in (program, *args))
     os.execvp('ssh', ['ssh', '-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '--', host, line])
@@ -836,6 +907,19 @@ if __name__ == '__main__':
         a = parser.parse_args(argv[1:])
         setup(a.root, a.factory)
         wakes(a.since)
+    elif argv[0] == 'replay':
+        parser = argparse.ArgumentParser(prog='bridge.py replay')
+        parser.add_argument('factory')
+        parser.add_argument('state', type=Path, metavar='STATE-COPY')
+        parser.add_argument('--from', dest='start', type=moment, metavar='TIME', required=True)
+        parser.add_argument('--to', type=moment, metavar='TIME', required=True)
+        a = parser.parse_args(argv[1:])
+        if a.start >= a.to:
+            parser.error('--from must be before --to')
+        try:
+            replay(a.factory, a.state, a.start, a.to)
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
+            sys.exit(f'replay stopped: {e}')
     else:
         setup(argv[0], argv[1])
         serve()
