@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::path::PathBuf;
+
 use experiments::{Closing, Design, Id, New, Records};
 use goals::{Demonstrated, Fact, Landed, Listed, Listing, Parent, Places, Report, Sources, report};
 use regex::Regex;
@@ -49,8 +51,10 @@ struct World {
 
 impl World {
     fn with(issues: Vec<Listed>) -> World {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".wf")).unwrap();
         World {
-            dir: tempfile::tempdir().unwrap(),
+            dir,
             listing: Listing {
                 read_at: now(),
                 repo: String::from(REPO),
@@ -76,8 +80,16 @@ impl World {
         ])
     }
 
+    fn state_dir(&self) -> PathBuf {
+        self.dir.path().join(".wf")
+    }
+
+    fn places(&self) -> Places {
+        Places::of(&self.state_dir(), Some(self.dir.path())).unwrap()
+    }
+
     fn store(&self) -> Store {
-        Store::open(&self.dir.path().join("state.db"), uuid::Uuid::nil()).unwrap()
+        Store::open(&self.state_dir().join("state.db"), uuid::Uuid::nil()).unwrap()
     }
 
     fn works_on(&self, number: u64, title: &str) -> UnitId {
@@ -187,9 +199,9 @@ impl World {
     fn reports(&self, active: &dyn Fn(&str) -> Holds) -> Report {
         let experiments = self.experiments().all().map_err(|error| error.to_string());
         report(
-            self.dir.path(),
+            &self.state_dir(),
             "factory",
-            &Places::of(self.dir.path(), None).unwrap(),
+            &self.places(),
             &self.listing,
             &Sources {
                 demonstrated: &|unit| {
@@ -506,9 +518,9 @@ fn every_unknown_fact_is_under_what_remains_uncertain_with_its_reason() {
     let unknown = |why: &str| why.to_owned();
     let report = |world: &World| {
         report(
-            world.dir.path(),
+            &world.state_dir(),
             "factory",
-            &Places::of(world.dir.path(), None).unwrap(),
+            &world.places(),
             &world.listing,
             &Sources {
                 demonstrated: &|_| Fact::Unknown {
@@ -923,23 +935,78 @@ fn a_goal_without_an_experiment_says_nothing_of_experiments() {
 }
 
 #[test]
-fn records_that_cannot_be_read_leave_every_goal_uncertain_and_the_report_whole() {
+fn records_that_cannot_be_read_leave_every_goal_uncertain_with_the_readers_own_words() {
     let world = World::of_two_goals();
     let torn = world.tries("Checklist", "#1", "Does it help?");
+    let running = world.tries("Two readers", "#1", "Do two readers find more?");
+    world.starts(running);
+    let is_told = |expected: &str| {
+        let report = world.reports(&holds_the_upload);
+        let words = report.human();
+        let goals = goals_in(&words);
+        let names = ["Release on Fridays (#1)", "Tidy up (#9)"];
+        assert_eq!(goals.len(), names.len(), "{words}");
+        for (nth, name) in names.into_iter().enumerate() {
+            let line = format!("- {name}: cannot tell which experiments it has. {expected}");
+            assert!(parts_of(goals[nth])[3].contains(&line), "{line}: {words}");
+            let unknown = &json_of(&report)["goals"][nth]["what_remains_uncertain"]["unknown"];
+            let why = unknown[0]["why"].as_str().unwrap();
+            assert!(why.starts_with(expected), "{why}");
+            assert!(!why.contains("not on record here"), "{why}");
+        }
+        assert!(!words.contains(OF_NO_GOAL), "{words}");
+        report
+    };
+
+    let design = world.experiments().path(running);
+    let as_started = std::fs::read_to_string(&design).unwrap();
+    let changed = as_started.replace("no checklist", "a short checklist");
+    assert_ne!(changed, as_started);
+    std::fs::write(&design, changed).unwrap();
+    let report = is_told(
+        "Two readers (E-002) is running, but its design is not the one it started with: its question, ",
+    );
+    let shown = json_of(&report);
+    let why = &shown["goals"][0]["what_remains_uncertain"]["unknown"][0]["why"];
+    let why = why.as_str().unwrap();
+    assert!(
+        why.contains(" in experiments/E-002.toml no longer"),
+        "{why}"
+    );
+    assert!(why.contains("run experiment reopen E-002 with"), "{why}");
+
+    std::fs::write(&design, as_started).unwrap();
     std::fs::write(world.experiments().path(torn), "id = ").unwrap();
-    let words = world.reports(&holds_the_upload).human();
-    for (goal, name) in goals_in(&words)
-        .into_iter()
-        .zip(["Release on Fridays (#1)", "Tidy up (#9)"])
-    {
-        let line = format!("- {name}: cannot tell which experiments it has. ");
-        let said = parts_of(goal)[3]
-            .lines()
-            .find_map(|said| said.strip_prefix(&line));
-        assert!(
-            said.is_some_and(|why| why.contains("is not an experiment record")),
-            "{words}"
-        );
+    is_told(
+        "experiments/E-001.toml is not an experiment record: correct it where the message points, adding a key it lacks",
+    );
+}
+
+#[test]
+fn an_experiment_id_in_a_path_or_file_name_is_left_as_it_is() {
+    let world = World::of_two_goals();
+    world.tries("Checklist", "#9", "Does it help?");
+    world.tries("Two readers", "#9", "Do two find more?");
+    for (learned, told) in [
+        (
+            "Correct experiments/E-001.toml:3, E-001.toml or notes-E-001.md.",
+            "Correct experiments/E-001.toml:3, E-001.toml or notes-E-001.md.",
+        ),
+        (
+            "See https://o.test/blob/main/experiments/E-001.toml and trials/E-001/a",
+            "See https://o.test/blob/main/experiments/E-001.toml and trials/E-001/a",
+        ),
+        (
+            "It is like E-001. So is \"E-002\".",
+            "It is like Checklist (E-001). So is \"Two readers (E-002)\".",
+        ),
+        ("E-001/E-002 agree", "E-001/E-002 agree"),
+    ] {
+        let tried = world.tries(learned, "#1", "Is it so?");
+        world.closes(tried, "refuted", &[learned]);
+        let report = json_of(&world.reports(&holds_the_upload));
+        let known = report["goals"][0]["how_we_know"]["experiments"].as_array();
+        let last = known.unwrap().last().unwrap();
+        assert_eq!(last["learned"], told);
     }
-    assert!(!words.contains(OF_NO_GOAL), "{words}");
 }

@@ -102,6 +102,19 @@ pub(crate) struct Names<'a> {
     titles: BTreeMap<String, Titled>,
 }
 
+fn may_be_in_a_file_name(c: char) -> bool {
+    c.is_alphanumeric() || "._-~%+@/".contains(c)
+}
+
+fn is_in_a_path(text: &str, at: &Range<usize>) -> bool {
+    let start = text[..at.start]
+        .trim_end_matches(may_be_in_a_file_name)
+        .len();
+    let after = &text[at.end..];
+    let end = text.len() - after.trim_start_matches(may_be_in_a_file_name).len();
+    text[start..end].trim_end_matches('.').contains(['/', '.'])
+}
+
 fn unit_id(unit: UnitId) -> String {
     format!("unit {unit}")
 }
@@ -209,6 +222,11 @@ impl<'a> Names<'a> {
     fn citations(&self, text: &str) -> Vec<Cited> {
         self.citation
             .captures_iter(text)
+            .filter(|found| {
+                found
+                    .name("experiment")
+                    .is_none_or(|id| !is_in_a_path(text, &id.range()))
+            })
             .filter_map(|found| Some(self.cited(found.get(0)?.range(), &found)))
             .collect()
     }

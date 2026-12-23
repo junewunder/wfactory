@@ -254,7 +254,7 @@ impl Reading<'_> {
         .map(|(_, what, why)| Unsure {
             about: name.clone(),
             what,
-            why: self.names.prose(why),
+            why: FreeText::of(why, self.places),
         })
         .collect()
     }
