@@ -927,3 +927,7 @@ The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reas
 ### The report prints a command for each option, not one for the question
 
 One command for a question has to name some option, and an owner who pastes it takes that option without having chosen it. So each option carries its own, ready to paste. A question without options has nothing to choose, so its command leaves the note empty, which `tracker answer` refuses: a placeholder pasted as it stands would settle the question with the placeholder.
+
+### A run's summary is written before it closes, and one that is missing is never replaced by an older one
+
+Whether a landing is active is asked of the open run's copy, and once the run has closed nothing can say. The questions and stuck units also change as the owner acts on them. So the summary is a file written at the end, and never worked out later from the store. When the last run left none, showing the one before it would tell the owner about the wrong night, so the command names the run that has none. An `up` that takes the run back at the last moment leaves a file for a run that goes on: the command passes over it, and the run's real end writes it again.

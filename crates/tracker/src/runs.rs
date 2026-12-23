@@ -807,6 +807,16 @@ pub fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     }
 }
 
+pub fn last_ended_run(conn: &Connection) -> Result<Option<RunId>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM run WHERE ended_at IS NOT NULL ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0).map(RunId),
+        )
+        .optional()?)
+}
+
 pub(crate) fn load(conn: &Connection, id: RunId) -> Result<Option<Run>, Error> {
     let Some(found) = conn
         .query_row(

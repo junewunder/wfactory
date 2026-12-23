@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use lane::issue_of_key;
 use regex::{Captures, Regex};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tracker::Question;
 use wf::{Unit, UnitId, anyhow};
 
@@ -18,7 +18,7 @@ const ISSUE_ELSEWHERE: &str = "An issue in another repo";
 const CITATION: &str = r"(?:(?:github:)?(?P<repo>[\w.-]+/[\w.-]+))?#(?P<issue>\d+)\b|\b(?i:unit) #?(?P<unit>\d+)\b|\bq:(?P<question>[a-z0-9-]+)";
 const MOST_BRIEF_CHARS: usize = 240;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Name {
     title: String,
     id: String,
@@ -39,7 +39,7 @@ impl Display for Name {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Prose(String);
 

@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wf::{Holds, UnitId};
 
 use crate::work::UnitWork;
@@ -50,7 +50,7 @@ pub struct Landed {
     pub branch: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Furthest {
     Proposed,
@@ -107,7 +107,7 @@ pub fn landed_on(checkout: &Path, tracking: &str, commit: &str) -> Fact<Landed> 
     }
 }
 
-fn furthest(
+pub(crate) fn furthest(
     demonstrated: &Fact<Demonstrated>,
     landed: &Fact<Landed>,
     active: Option<&Holds>,
