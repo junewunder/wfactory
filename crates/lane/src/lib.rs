@@ -37,6 +37,7 @@ mod journal;
 mod keeper;
 mod keyed;
 mod land;
+mod landed_change;
 mod lander;
 mod lander_of;
 mod landing_watch;
@@ -76,6 +77,7 @@ mod t3;
 mod take;
 mod taken_by;
 mod tools;
+mod undo;
 mod unlanded;
 mod usage;
 mod wait;
@@ -255,6 +257,7 @@ pub use crate::tools::{
     START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered, all_served_tools,
     no_room_within, past_its_limit, served_name, session_scope,
 };
+pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
 pub use crate::unlanded::{LANDING_LIMIT, Unlanded, unlanded};
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LONGEST_OUTAGE_WAIT, LimitHit, Outage, PROVIDER_OUTAGE_ENDED,

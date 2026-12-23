@@ -836,6 +836,14 @@ Nothing keeps templates, which would be a second description of work to hold in 
 A key stays behind because it names one piece of work, and the starting commit because the branch has moved since.
 A unit made from a GitHub issue is not copied: its key is what claims the issue across machines, so a copy without it could work an issue another machine holds.
 
+### A landed change is undone as the difference it made, not commit by commit
+
+The store keeps one commit for a landing: a squash, the last of several, or a merge with other units.
+So the revert is one three-way merge from the branch after the unit to the branch without it.
+Reverting each commit in turn would stop on conflicts between the unit's own commits, and would lose what was settled in its merge.
+A commit in the same merge that wf does not know as the unit's stays in and is named: leaving some of a change in can be seen, while taking out someone else's work might not be.
+A second undo names the first even after that one landed, since the way back is to undo the undo.
+
 ### A lane stops only by being killed
 
 There is no graceful shutdown to get wrong.

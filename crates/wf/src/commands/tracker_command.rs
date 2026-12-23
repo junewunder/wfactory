@@ -12,6 +12,7 @@ mod questions;
 mod recall;
 mod requeue;
 mod show;
+mod undo;
 mod units;
 mod when;
 
@@ -33,6 +34,7 @@ use questions::{answer, question, withdraw};
 use recall::recall;
 use requeue::requeue;
 use show::show;
+use undo::undo;
 use when::{Asked, when};
 
 pub use needs::PLAIN_WF_RUNS_NO_PROBES;
@@ -110,6 +112,7 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         TrackerCommand::Recall { id, note } => recall(UnitId(*id), note, call),
         TrackerCommand::Park { id, note } => park(UnitId(*id), note, call),
         TrackerCommand::Unpark { id, note } => unpark(UnitId(*id), note, call),
+        TrackerCommand::Undo { id, note } => undo(UnitId(*id), note, call),
         TrackerCommand::Drop { id, note } => drop_unit(UnitId(*id), note, call),
     }
 }

@@ -8,6 +8,7 @@ use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 
+use crate::landings::LANDED;
 use crate::needs::{IN_FLIGHT, NEEDS_MET, WAITING_ON_BROKEN_BASE};
 use crate::probes::OWNER_PROBE;
 use crate::questions::load_question;
@@ -358,11 +359,11 @@ pub struct LastLanding {
 pub fn last_landing(conn: &Connection, id: UnitId) -> Result<Option<LastLanding>, Error> {
     Ok(conn
         .query_row(
-            "SELECT attempt, json_extract(input, '$.commit') FROM effect
-             WHERE unit = ?1 AND result IS NOT NULL
-               AND ((kind = 'push' AND json_extract(result, '$.push') = 'landed') OR kind = ?2)
-             ORDER BY id DESC LIMIT 1",
-            params![id.0, crate::PULL_REQUEST_LANDED_STEP],
+            &format!(
+                "SELECT attempt, json_extract(input, '$.commit') FROM effect
+                 WHERE unit = ?1 AND {LANDED} ORDER BY id DESC LIMIT 1"
+            ),
+            params![id.0],
             |row| {
                 Ok(LastLanding {
                     attempt: row.get(0)?,

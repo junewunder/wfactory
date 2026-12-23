@@ -70,7 +70,7 @@ pub(super) fn add(
 }
 
 pub(super) struct Start {
-    checkout: PathBuf,
+    pub(super) checkout: PathBuf,
     pub(super) commit: String,
 }
 

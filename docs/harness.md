@@ -94,6 +94,13 @@ Everything it promises nothing about is the factory's own Rust.
   If it cannot fetch such a tip, nothing lands that round and it tries again.
   If the remote says it no longer has the tip, commits known only through that tip go unseen.
   A commit a session itself rebased has a new id, so wf does not see it.
+- `tracker undo ID --note WHY` takes what one landed unit changed out of the branch by a new unit, checked and landed like any other.
+  The revert covers that unit's commits only, however it landed: as several, squashed, rebased, or in a merge with other units.
+  Where the revert conflicts, none is made: the new unit starts from the branch and names the files.
+  Name the kind for such units with `Factory::undoes_with`, and give it a program that works from the unit's body and lets a session change nothing.
+  A program made for a GitHub issue would read the issue and build the change again, so the factory refuses such a kind.
+  A factory that names no kind, as this repo's does, gets the revert on a ref and no unit.
+  wf knows only the units in its own store, so a later change another machine's lanes landed on the same files is not named.
 - A check runs once on the same files for a unit.
   The check step takes a pass of the same check and command on the candidate's commit, or a session's `run_check` pass whose work tree, with ignored files left out as a commit leaves them, was the commit's tree both when the run started and when the session saw it pass, under a time limit and memory cap no looser than the gate's.
   wf reads the tree only at those two moments, so a file changed and changed back while the check ran goes unseen.

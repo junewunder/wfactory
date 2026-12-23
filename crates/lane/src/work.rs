@@ -233,6 +233,11 @@ pub fn unit_of_ref(name: &str) -> Option<UnitId> {
     Some(UnitId(digits.parse().ok()?))
 }
 
+fn undone_of_ref(name: &str) -> Option<UnitId> {
+    let digits = name.strip_prefix(crate::UNDO_REFS)?.strip_prefix('t')?;
+    Some(UnitId(digits.parse().ok()?))
+}
+
 pub fn work_tree_of(name: &str) -> Option<(UnitId, u32)> {
     let rest = name.strip_prefix("unit-")?;
     let (unit, attempt) = rest.split_once("-a")?;
@@ -481,17 +486,22 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             "--format=%(refname)",
             CANDIDATE_REFS,
             START_REFS,
+            crate::UNDO_REFS,
             crate::PR_REFS,
             &branches,
         ],
     )?;
     let owners = tracker::branch_owners(setup.store.sql()?)?;
+    let undos = tracker::newest_undo_of_each(setup.store.sql()?)?;
     let porcelain = git.run(root, &["worktree", "list", "--porcelain"])?;
     drop(trees);
     for name in listed.lines() {
         let owner = match name.strip_prefix("refs/heads/") {
             Some(branch) => owners.get(branch).copied(),
-            None => unit_of_ref(name),
+            None => match undone_of_ref(name) {
+                Some(undone) => undos.get(&undone).copied(),
+                None => unit_of_ref(name),
+            },
         };
         let Some(unit) = owner else {
             continue;
