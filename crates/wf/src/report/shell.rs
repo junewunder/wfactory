@@ -2,6 +2,10 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
+mod public;
+
+pub use public::PublicShell;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     Word(Word),
@@ -15,6 +19,7 @@ enum Token {
 struct Word {
     text: String,
     quoted: bool,
+    is_data: bool,
     substitutions: Vec<String>,
     variables: Vec<VariableUse>,
 }
@@ -76,6 +81,8 @@ struct Lexer {
     bodies: Vec<String>,
     word: Option<Word>,
     pending: Vec<Pending>,
+    data_since_paren: Option<usize>,
+    in_a_test: bool,
 }
 
 impl Lexer {
@@ -87,6 +94,8 @@ impl Lexer {
             bodies: Vec::new(),
             word: None,
             pending: Vec::new(),
+            data_since_paren: None,
+            in_a_test: false,
         }
     }
 
@@ -99,8 +108,34 @@ impl Lexer {
     }
 
     fn end_word(&mut self) {
-        if let Some(word) = self.word.take() {
+        if let Some(mut word) = self.word.take() {
+            word.is_data |= self.in_a_test || self.data_since_paren.is_some();
+            if !word.quoted {
+                match word.text.as_str() {
+                    TEST_OPENS => self.in_a_test = true,
+                    TEST_CLOSES => self.in_a_test = false,
+                    _ => {}
+                }
+            }
             self.tokens.push(Token::Word(word));
+        }
+    }
+
+    fn open_paren(&mut self, already_open: usize) {
+        let follows_a_word = self.word.is_some();
+        if let Some(word) = &mut self.word {
+            word.is_data |= !is_assignment(word);
+        }
+        self.end_word();
+        if follows_a_word || self.peek(1) == Some('(') {
+            self.data_since_paren.get_or_insert(already_open);
+        }
+    }
+
+    fn close_paren(&mut self, still_open: usize) {
+        self.end_word();
+        if self.data_since_paren == Some(still_open) {
+            self.data_since_paren = None;
         }
     }
 
@@ -142,6 +177,25 @@ impl Lexer {
                     self.at += 1;
                     self.word().text.push(c);
                 }
+            }
+        }
+    }
+
+    fn take_dollar_quoted(&mut self) {
+        self.at += 2;
+        self.word().quoted = true;
+        while let Some(c) = self.peek(0) {
+            self.at += 1;
+            match c {
+                '\'' => break,
+                '\\' => {
+                    self.word().text.push('\\');
+                    if let Some(escaped) = self.peek(0) {
+                        self.at += 1;
+                        self.word().text.push(escaped);
+                    }
+                }
+                c => self.word().text.push(c),
             }
         }
     }
@@ -361,6 +415,7 @@ impl Lexer {
                     word.quoted = true;
                 }
                 '`' => self.take_backticks(),
+                '$' if self.peek(1) == Some('\'') => self.take_dollar_quoted(),
                 '$' => self.take_dollar(),
                 '#' if self.word.is_none() => {
                     while self.peek(0).is_some_and(|c| c != '\n') {
@@ -373,11 +428,16 @@ impl Lexer {
                 }
                 ';' | '(' | ')' => {
                     match c {
-                        '(' => open += 1,
-                        ')' => open -= 1,
-                        _ => {}
+                        '(' => {
+                            self.open_paren(open);
+                            open += 1;
+                        }
+                        ')' => {
+                            open -= 1;
+                            self.close_paren(open);
+                        }
+                        _ => self.end_word(),
                     }
-                    self.end_word();
                     self.at += 1;
                     self.tokens.push(Token::Separator);
                 }
@@ -1003,6 +1063,8 @@ const LEADING_KEYWORDS: [&str; 10] = [
 const DECLARES: [&str; 5] = ["export", "declare", "local", "readonly", "typeset"];
 const WRAPPERS: [&str; 6] = ["timeout", "nohup", "env", "command", "exec", "nice"];
 const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+const TEST_OPENS: &str = "[[";
+const TEST_CLOSES: &str = "]]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {

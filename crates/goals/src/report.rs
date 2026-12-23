@@ -10,6 +10,7 @@ use wf::{Timestamp, Tracker, UnitId, anyhow};
 use crate::grouped::{Goal, GoalIssue, Goals};
 use crate::listing::Listing;
 use crate::names::{Name, Names, Prose, issue_id};
+use crate::owner_needs::{Asking, NeedsTheOwner, with_those_that_filed_it};
 use crate::owner_view::OwnerViews;
 use crate::progress::{Fact, Furthest, Landed, Progress, Sources, last_landed};
 use crate::work::{Work, opened};
@@ -31,6 +32,7 @@ const SHORT_COMMIT: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
+    pub needs_the_owner: NeedsTheOwner,
     pub repo: String,
     pub read_at: Timestamp,
     pub goals: Vec<GoalReport>,
@@ -128,7 +130,7 @@ pub struct Unsure {
 }
 
 struct OfUnits<T> {
-    units: BTreeSet<UnitId>,
+    units: Vec<UnitId>,
     entry: T,
 }
 
@@ -137,22 +139,10 @@ struct Waiting {
     questions: Vec<OfUnits<Name>>,
 }
 
-fn with_those_that_filed_it(
-    conn: &Connection,
-    unit: UnitId,
-) -> Result<BTreeSet<UnitId>, tracker::Error> {
-    let mut units = BTreeSet::new();
-    let mut next = Some(unit);
-    while let Some(unit) = next.filter(|unit| units.insert(*unit)) {
-        next = tracker::parent_of(conn, unit)?.map(|parent| parent.unit.id);
-    }
-    Ok(units)
-}
-
 fn of_goal<T: Clone>(entries: &[OfUnits<T>], units: &BTreeSet<UnitId>) -> Vec<T> {
     entries
         .iter()
-        .filter(|of| !of.units.is_disjoint(units))
+        .filter(|of| of.units.iter().any(|unit| units.contains(unit)))
         .map(|of| of.entry.clone())
         .collect()
 }
@@ -386,6 +376,7 @@ impl Reading<'_> {
 
 pub fn report(
     state_dir: &Path,
+    factory: &str,
     listing: &Listing,
     sources: &Sources<'_>,
 ) -> anyhow::Result<Report> {
@@ -394,7 +385,16 @@ pub fn report(
     let units = Tracker::new(&mut store).list(None)?;
     let questions = Tracker::new(&mut store).questions()?;
     let names = Names::read(listing, &work, &units, &questions)?;
-    let waiting = Waiting::read(store.sql()?, &questions, &names)?;
+    let goals = Goals::of(listing, &work);
+    let conn = store.sql()?;
+    let waiting = Waiting::read(conn, &questions, &names)?;
+    let needs_the_owner = Asking {
+        conn,
+        factory,
+        goals: &goals,
+        names: &names,
+    }
+    .read(&questions)?;
     let reading = Reading {
         listing,
         owner_views: &work.owner_views,
@@ -402,13 +402,14 @@ pub fn report(
         waiting,
         sources,
     };
-    let mut goals: Vec<GoalReport> = Goals::of(listing, &work)
+    let mut goals: Vec<GoalReport> = goals
         .goals
         .iter()
         .map(|goal| reading.report(goal))
         .collect();
     goals.sort_by_key(|goal| goal.group);
     Ok(Report {
+        needs_the_owner,
         repo: listing.repo.clone(),
         read_at: listing.read_at,
         goals,
@@ -606,10 +607,12 @@ impl GoalReport {
 
 impl Report {
     pub fn human(&self) -> String {
-        let mut lines = vec![format!(
+        let mut lines = self.needs_the_owner.lines();
+        lines.push(String::new());
+        lines.push(format!(
             "Goals of {}, by the issue list read at {}",
             self.repo, self.read_at
-        )];
+        ));
         for goals in self.goals.chunk_by(|one, next| one.group == next.group) {
             let group = goals.first().map(|goal| goal.group);
             lines.extend(group.map(|group| format!("\n{}", group.heading())));
