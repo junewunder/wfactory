@@ -40,11 +40,11 @@ pub struct Planned {
 
 impl fmt::Display for Planned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} for {:?} once {}",
-            self.fault.name, self.fault.lasts, self.trigger
-        )
+        write!(f, "{}", self.fault.name)?;
+        if let Some(undo) = &self.fault.undo {
+            write!(f, " for {:?}", undo.after)?;
+        }
+        write!(f, " once {}", self.trigger)
     }
 }
 
@@ -105,14 +105,18 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::fault::Undo;
 
     const fn made_up(name: &'static str) -> Fault {
         Fault {
             name,
             while_open: &["session", "check", "push"],
-            lasts: Duration::from_secs(2),
+            record: "",
             inject: |_| Ok(()),
-            undo: |_| Ok(()),
+            undo: Some(Undo {
+                after: Duration::from_secs(2),
+                does: |_| Ok(()),
+            }),
         }
     }
 

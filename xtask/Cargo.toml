@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 experiments.workspace = true
+jiff.workspace = true
 machines.workspace = true
 ra-ap-rustc_lexer.workspace = true
 serde.workspace = true

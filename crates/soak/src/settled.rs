@@ -831,7 +831,7 @@ mod tests {
             assert_eq!(verdict.vanished, [missing]);
             assert!(verdict.units.iter().all(|unit| unit.stands == Stands::Done));
             assert_eq!(verdict.units.len(), usize::from(beside_a_done_unit));
-            let report = Report::new(Ended::Drained, verdict, Vec::new());
+            let report = Report::new(Ended::Drained, verdict, Vec::new(), Vec::new());
             assert_eq!(report.exit(), ExitCode::FAILURE);
         }
     }

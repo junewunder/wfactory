@@ -40,6 +40,10 @@ Otherwise a rerun could inject them in another order. The units they strike rise
 
 The keeper looks for a killed lane every 2 seconds, and the lane then needs a look or two of its own. Judged the moment its bound passes, a run in recovery would read as a loss. So the check looks many times over 10 seconds, and an idle lane, a lapsed claim with its holder gone or a commit on no branch counts only if every look saw it. A lease lasts 30 minutes, too long to wait out, so a claim whose lease still runs is listed as still moving. The check reads the store itself, since `toy status` records jobs it finds ended and would change what is judged.
 
+### A soak times a recovery to the unit's next move, not to the service's return
+
+A restarted lane has recovered nothing until it takes work, so a job running again ends no measure. Nor does a renewed lease, which a lane stuck on its work also writes, a unit back in the queue, or one gone stuck, which waits for a person. The end is the store's row, so how often the rig looks does not blur it. The rig writes nothing to the store it judges, so no row tells of a fault: the start is read just before the rig acts, on the wall clock that dates the rows. Rows are read before the run is stopped, so the stop is no recovery. A unit done before the undo has nothing to recover.
+
 ### A soak proves a landing from its own attempt's checks after the last rebase
 
 The branch can move until the last rebase, so an earlier pass may be on a commit that never landed. For a lander's candidate, each landing check it was handed off with must have passed there; with none, each gate check. A lane landing its own work leaves no list, so its checks after the rebase count, or the gate's when it ran none. The push step says where a landing begins, so a stray commit beneath it is not taken for the unit's. A push cut off before it was recorded is no breach while its attempt can still record it. A scope's checks are not in the store, so a soak refuses to judge its landings.

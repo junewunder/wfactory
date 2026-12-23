@@ -6,6 +6,7 @@ mod landed;
 mod plan;
 mod promises;
 mod random;
+mod recovery;
 mod report;
 mod rig;
 mod settled;
@@ -37,7 +38,7 @@ use rig::Rig;
 #[command(
     bin_name = "cargo xtask soak",
     about = "Run the toy factory with scripted workers for a bounded time and report what became of every unit",
-    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes every fault and, unless the queue drained, waits for the run to settle; then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. With --faults, prints the fault plan first and each fault as it is injected and undone. After the run has stopped, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Exits non-zero on any of those, or when a unit is neither done nor explained. The last line printed is the command that runs the same plan again."
+    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes every fault and, unless the queue drained, waits for the run to settle; then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. With --faults, prints the fault plan first and each fault as it is injected and undone, and reports for each when it was injected and undone and how long after that the store has its unit taken up, handed off, finished or landed. A recovery longer than the recovers_within of the fault's record in soak/faults is slow, and a unit that did not move again before the run stopped is not recovered. After the run has stopped, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Exits non-zero on any of those, or when a unit is neither done nor explained, or when a recovery is slow or never came. The last line printed is the command that runs the same plan again."
 )]
 pub struct Options {
     #[arg(
@@ -215,7 +216,7 @@ fn soak(
             .zip(chosen)
             .find_map(|(id, function)| (id == unit).then_some(*function))
     };
-    let mut injector = Injector::new(plan, dir, function_of, rig.read_store()?)?;
+    let mut injector = Injector::new(plan, dir, function_of, rig.read_store()?, clock.wall)?;
     rig.up(options.lanes)?;
     let ended = rig.until_drained(options.bound, |now| injector.look(now, out));
     let undone = injector
@@ -224,8 +225,9 @@ fn soak(
     let ended = ended?;
     undone?;
     let verdict = rig.judged_once_settled(chosen);
+    let recoveries = injector.recoveries();
     rig.down()?;
-    Ok(Report::new(ended, verdict?, rig.breaches()?))
+    Ok(Report::new(ended, verdict?, recoveries?, rig.breaches()?))
 }
 
 #[cfg(test)]
