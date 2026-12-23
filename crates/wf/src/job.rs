@@ -73,7 +73,7 @@ pub fn execute(
                 sandbox: None,
                 command: command.clone(),
                 dir,
-                env: job_env(env),
+                env: job_env_naming_the_unit(env),
                 output_dir,
                 memory_max: *memory_max,
                 memory_needed: *memory_needed,
@@ -265,7 +265,15 @@ pub fn start_when_room(
 }
 
 pub fn job_env(given: &[(String, String)]) -> BTreeMap<String, String> {
-    let mut env: BTreeMap<String, String> = PASSED_THROUGH
+    from_this_shell(&PASSED_THROUGH, given)
+}
+
+fn job_env_naming_the_unit(given: &[(String, String)]) -> BTreeMap<String, String> {
+    from_this_shell(&[&PASSED_THROUGH[..], &[lane::WF_UNIT]].concat(), given)
+}
+
+fn from_this_shell(names: &[&str], given: &[(String, String)]) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<String, String> = names
         .iter()
         .filter_map(|key| {
             std::env::var(key)

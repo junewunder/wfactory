@@ -34,6 +34,31 @@ fn an_issue_is_gated_reviewed_and_given_its_status_before_its_pull_request_opens
 }
 
 #[test]
+fn an_issue_whose_arm_hides_a_tool_is_worked_by_the_claude_registered_to_hide_it() {
+    let github = GitHub::with_a_ready_issue();
+    github.world.claude_records_its_calls();
+    let payload =
+        serde_json::json!({"repo": "o/r", "number": 42, "arm": "current+no-tool-read_inputs"});
+    wf::ensure_unit(
+        &github.world.at("state"),
+        "github:o/r#42",
+        &wf::NewUnit {
+            title: "Say hello",
+            body: "",
+            kind: "issue",
+            needs: &[],
+            starts_from: None,
+            payload: Some(&payload),
+            labels: &[],
+            priority: 0,
+        },
+    )
+    .unwrap();
+    github.works_the_issue();
+    support::only_the_work_session_lacks(&github.world.claude_calls(), "read_inputs");
+}
+
+#[test]
 fn what_the_reviewer_finds_reaches_the_next_session_before_anything_is_published() {
     let github = GitHub::with_a_ready_issue();
     let findings = "Greet the reader twice: \"hello\" isn't enough.";

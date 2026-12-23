@@ -181,7 +181,7 @@ pub fn below(report: &str, told: Option<&Told>) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use wf::Unit;
+    use wf::{Submitter, Unit};
 
     pub fn call(unit: &Unit, workspace: &Path, arguments: &Value) -> Result<String, String> {
         let ToolFn::OnUnit(call) = tool().call else {
@@ -191,6 +191,8 @@ pub mod tests {
             &ToolScope {
                 unit,
                 attempt: unit.attempt,
+                submitter: Submitter::Session,
+                session: "a session",
                 workspace,
                 answers: &[],
             },

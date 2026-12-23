@@ -94,6 +94,8 @@ impl StartedHere {
 pub struct ToolScope<'a> {
     pub unit: &'a Unit,
     pub attempt: u32,
+    pub submitter: Submitter,
+    pub session: &'a str,
     pub workspace: &'a Path,
     pub answers: &'a [tracker::Answer],
 }
@@ -1338,6 +1340,8 @@ impl Server<'_> {
                         &ToolScope {
                             unit: &scope.unit,
                             attempt: scope.attempt,
+                            submitter: scope.submitter,
+                            session: &scope.session,
                             workspace: &scope.workspace,
                             answers: &answers,
                         },
@@ -1821,6 +1825,7 @@ mod tests {
             },
             attempt: 1,
             effect: 1,
+            session: String::from("a session"),
             ask: Ask {
                 prompt: String::new(),
                 time_limit: limit,

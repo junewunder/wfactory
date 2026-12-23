@@ -254,6 +254,10 @@ Two pass rates can agree while cases moved both ways, so the comparison names ea
 
 A later attempt starts a new journal, and a trial run by hand is in none. So before each trial the unit reads which planned trials have a record, how many sessions they used and which cases flipped, and journals that reading. No trial is paid for twice, and a budget already spent stops the unit before it starts one. The record is read at the tip of the default branch, so an experiment spends sessions only as it landed. A trial that leaves no record hands the unit back, since the same command goes on from what it left. A limit of no flipped case stops at the first one, since stopping before any would compare nothing.
 
+### A trial with a model worker needs an experiment unit and room under two ceilings
+
+A session has a shell, so asking only for some unit would let any worker spend usage nobody approved. The unit must work the experiment and its plan must hold the trial, so an agent cannot widen what was admitted. A record that does not say a script stood in counts, because a miscount should cost a trial and not usage. Experiments worked side by side can pass a ceiling by the trials then running, since records are written at the end. This stops a mistake, not a worker that clears `WF_UNIT`. `job start` hands it on, since a trial is often detached; the variables every job gets leave it out, because they key kept results that units share.
+
 ### An experiment is approved by a label of its own
 
 An experiment spends sessions and opens no pull request, so the label that queues code work must not queue one. An issue lane would claim a branch and open a draft for work that lands nothing, so a scheduled function files the unit, under the experiment's id: two issues cannot pay for the same trials. With both labels either reading could be wrong, so each side refuses. Whoever edits the line naming the experiment chooses what is spent, so its writer is checked before it is used or quoted. A lane can take the unit between two runs, so it asks again before its first trial. An ended experiment is not run again; another run needs another issue.
@@ -460,6 +464,10 @@ A candidate is built from the name an experiment's record or a unit's payload ho
 
 A target found slow is given a job again if nothing says why the last one went. So a removed name moves to a list with what replaces it, and the gate wants the retirement record there. The replacement is in words, since a check or a line of wf's own may take a rule's place. The names offered so far are pinned beside the tests: without that second list, deleting a job would look like it never existed. Whoever deletes from both at once is left to the reader of the diff. A thing on trial is not marked, because the arm without it already says so.
 
+### An arm hides one of wf's tools through a worker of its own
+
+wf serves its own tools to every lane's session by rule, so no field of the `Ask` leaves one out. Emptying `read_first` would take away `read_inputs`, but the inputs with it. So the harness registers the default worker again for each tool, with that tool disallowed, and the worker's name is all that differs. The prompt and `tools.offered` still name the tool, because wf does serve it: `hidden_tool` on `arm.given` says it was hidden. A trial's stand-in answers to these names too, or such an arm would start Claude in a trial meant to run without it. `submit` is never hidden, since a session ends through it.
+
 ### A plan is asked for by a tool, in a factory started for one arm
 
 Whether an early plan changes what workers do is open, so the arms must differ in nothing else. The tool's description says all a session is told, and its text is in the arm's fingerprint. A factory registers its tools once for every session, so `trial run` names the arm in `WFACTORY_TRIAL_ARM`, and a unit of another arm is refused there. No plan is taken over a changed tree: it would describe choices already built in. So a worker that skipped it is told how to put the tree back, which costs one of its rounds. The record lies in the work tree, where a session could forge it: this guards against a slip, not a cheat.
@@ -639,6 +647,14 @@ Closing a proposal is the owner's no, so a search of open issues alone would ask
 ### A piece of a split is found again by its mark, in a full listing
 
 A run can stop after GitHub made an issue and before the answer arrived, so what a run remembers cannot say what is filed. The mark on the issue can: it names the piece's key and the split issue's number. It leaves out the repository's name, which a rename changes. A title is the owner's to edit, a piece may not be a sub-issue yet when a run stops, and GitHub's search index lags, so none of these decides it. Anyone can copy a mark, so only an issue whose words the factory reads counts as a piece. A closed piece is reused too, since closing it is the owner's no.
+
+### A declared split is acted on when its session says done or cannot
+
+A session that says it cannot do the issue has still said how to cut it, so its split is filed. One that needs an answer or hands the issue back has not finished with it, so its split is not. After an answer, a new session starts in the same tree knowing nothing of the split, so a split counts only when the session that declared it finishes. One continued after a job is the same session. The record lies where a session can write, so the program validates it again. Filing is journaled as a gathered input, not an observation, because an observation would keep GitHub's rate limit as the unit's failure.
+
+### Only a debug build can rehearse splitting
+
+Whether a session may split an approved issue is the owner's decision (#636), so a constant holds it off. The offline rehearsal runs the built factory and needs it on. `WFACTORY_REHEARSE_SPLITTING=on` does that in a debug build only. The factory in use is a release build and obeys the constant alone.
 
 ### A reading is graded against everything its reader was given
 

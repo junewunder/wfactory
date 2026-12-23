@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use cases::TRIAL_ARM;
 use serde::Deserialize;
-use wf::{Cause, Cx, Factory, Gh, Outcome, RunCheck, Script, Stop, Unit};
+use wf::{Cause, Cx, Factory, Gh, Outcome, RunCheck, Stop, Unit};
 
 use crate::arm::{self, Arm};
 use crate::intake::Assignment;
@@ -107,10 +107,10 @@ impl Trial {
             .program(KIND, work);
         let factory = self.with_its_arms_tools(factory);
         offered_to_sessions(match self.worker {
-            Some(program) => factory.env(TRIAL_WORKER, &program).worker(Script {
-                command: vec![program],
-            }),
-            None => factory.requires("claude").worker(worker::claude()),
+            Some(program) => {
+                worker::register_stand_in(factory.env(TRIAL_WORKER, &program), program)
+            }
+            None => worker::register(factory.requires("claude")),
         })
     }
 }
@@ -179,6 +179,7 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         issue,
         corrections: None,
         case_gate: gate.map(case_gate),
+        files_pieces_with: None,
     };
     Ok(
         match rounds(
