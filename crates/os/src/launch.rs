@@ -17,11 +17,11 @@ pub const LAUNCH_LIMITS: LaunchLimits = LaunchLimits {
     second_try: Duration::from_secs(5),
 };
 
-pub const STALL_A_LAUNCH_OUTLASTS: Duration = Duration::from_secs(15);
+pub const STALL_A_CALL_OUTLASTS: Duration = Duration::from_secs(15);
 
 const _: () = assert!(
-    LAUNCH_LIMITS.first_try.as_millis() > STALL_A_LAUNCH_OUTLASTS.as_millis(),
-    "a busy machine's service manager stalls this long and then answers: raise LAUNCH_LIMITS.first_try above STALL_A_LAUNCH_OUTLASTS"
+    LAUNCH_LIMITS.first_try.as_millis() > STALL_A_CALL_OUTLASTS.as_millis(),
+    "a busy machine's service manager stalls this long and then answers: raise LAUNCH_LIMITS.first_try above STALL_A_CALL_OUTLASTS"
 );
 
 impl LaunchLimits {
@@ -109,7 +109,7 @@ impl Systemd {
     }
 
     fn is_loaded(&self, name: &JobName) -> Result<bool, Unreachable> {
-        match self.observe_within(name, self.launch_limits.look) {
+        match self.observe_in_one_try(name, self.launch_limits.look) {
             Observed::Absent => Ok(false),
             Observed::Unknown { why } => Err(Unreachable { why }),
             Observed::NotStarted

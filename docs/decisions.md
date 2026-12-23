@@ -1169,6 +1169,14 @@ A look with no answer ends the launch: a stall that long cannot be told from a m
 All of it ends before another process would call the job lost, as that clock starts after admission.
 Given up: a gone manager is reported after 19 seconds.
 
+### A read of the service manager is asked twice, the second time for longer
+
+A read changes nothing, so asking again is safe, and a short first try finds a call that was lost.
+The second try waits longer instead of being followed by a third, which would only add work to a stalled manager.
+Both together outlast the stall a launch does, and stay short enough that the next launch, waiting behind this one's admission, does not give up.
+The look inside a launch is asked once, as the launch has already waited out the stall.
+Given up: a gone manager is reported after 16 seconds for each read.
+
 ### A followed job keeps the most memory it used each minute
 
 The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed.
