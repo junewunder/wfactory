@@ -298,7 +298,9 @@ Grouping by the check alone would put every failure of a gate in one row, and by
 
 ### Review findings match by the sentence that states them, and join the first one like them
 
-Two long findings share the words of any review, so comparing them whole matched unrelated work. The first sentence that says something is the claim. In a factory's own reviews, unrelated claims shared at most two fifths of their words, so half is the line. Paths and quoted names are not compared: two findings about one file are not one finding. Each finding is held against the first of a group and not against every member, so a chain of near matches cannot tie unlike findings together, and a later finding never renames a group.
+Two long findings share the words of any review, so only the first sentence that says something is compared. In a factory's own reviews, unrelated ones shared at most two fifths of their words, so half is the line. Paths and quoted names are not compared: two findings about one file are not one finding. Holding each against the first of a group keeps a chain of near matches from tying unlike findings together, and the group's name from changing.
+
+A finding lost in the splitting shows nowhere, so only what a review says it found right is left out. A heading that names a topic is no claim: two reviews may share it and nothing else.
 
 ### A unit started after a fix was seen only if its first claim came later
 

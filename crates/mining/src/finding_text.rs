@@ -10,12 +10,31 @@ const HEADING: &str = r"^(?<level>#+)\s";
 const BOLD: &str = r"^\*\*(?<said>[^*]+)\*\*(?<colon>:?)";
 const BULLET: &str = r"^[-*]\s";
 const MARKER: &str = r"^\s*(?:#+\s+)?(?:\*\*)?(?:(?:\d+[.)]|[-*])\s+)?";
-const FOUND_RIGHT: &str = r"(?ix)^[*\#_\s]*(?:
-    (?:what\ i\ )?(?:also\ )?checked
-  | read,?\ (?:and\ found|with\ no)
-  | (?:i\ read\ |by\ reading,\ )?the\ rest
-  | everything\ else | nothing\ else | no\ other | i\ found\ no\ fault | not\ verified
+const NUMBERS_A_FINDING: &str = r"^[*#\s]*(?:\w+\s+)?\d+(?:[.):]|[*#\s]*$)";
+const SPEAKS_OF_WHAT_WAS_READ: &str = r"(?ix)^(?:\#+\s+)?[*_]*(?:by\ reading,\ )?(?:
+    (?:what\ i\ )?(?:also\ )?(?:checked|read)
+  | i\ (?:checked|read)\ the\ rest
+  | the\ rest(?:\ of\ (?:it|what\ i\ read|the\ (?:change|code|diff|work)))?
+  | everything\ else | nothing\ else | no\ other | no\ (?:problem|fault|finding)s? | i\ found\ no
 )\b";
+const FINDS_IT_RIGHT: &str = r"(?ix)
+    \b(?:and|found|is|are|looks?|seems?)\ (?:all\ )?(?:right|sound|fine|correct|good)\b
+  | \bholds?\ up(?:\ (?:on|by)\b|\s*(?:[.,;:()*]|$))
+  | \bno\ (?:other\ |further\ )?(?:problem|fault|finding|issue)s?
+      (?:\ (?:(?:was|were)\ )?found\b|\ (?:with|in)\b|\s*(?:[.,;:()*]|$))
+  | \bno\ (?:other\ |further\ )?(?:change|fix)(?:es|s)?\ (?:(?:is|was)\ )?(?:needed|asked)\b
+  | \bnothing\ (?:else\ )?(?:found|to\ (?:change|fix))\b
+";
+const NAMES_WHAT_WAS_READ: &str = r"(?ix)^(?:\#+\s+)?[*_]*(?:
+    what\ i\ (?:also\ )?checked\b.*
+  | (?:also\ )?checked | the\ rest | everything\ else | not\ verified
+)[*_:.\s]*$";
+const TAKES_IT_BACK: &str = r"(?i)\b(?:but|except|however|if|unless|until|when)\b";
+const VERBS_OF_A_STATEMENT: &str = "is are was were has have had do does did can cannot never no";
+const SAY_WHETHER_IT_LANDS: &str = "
+accept address approve blocker critical high land low major medium merge nit priority ready reject
+request require resolve severity verdict
+";
 const SENTENCE_END: &str = r"[.!?][*_)\]]*\s+";
 const WORD: &str = r"<(?:path|text|n)>|[\w']+";
 const SAY_LITTLE: &str = "
@@ -47,6 +66,12 @@ enum Mark {
     Bold,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FoundRight {
+    Statement,
+    Section { level: Option<usize> },
+}
+
 pub(crate) struct Reader {
     varies: Rules,
     numbered: Regex,
@@ -54,10 +79,15 @@ pub(crate) struct Reader {
     bold: Regex,
     bullet: Regex,
     marker: Regex,
-    found_right: Regex,
+    numbers_a_finding: Regex,
+    speaks_of_what_was_read: Regex,
+    finds_it_right: Regex,
+    names_what_was_read: Regex,
+    takes_it_back: Regex,
     sentence_end: Regex,
     word: Regex,
     say_little: BTreeSet<String>,
+    say_whether_it_lands: BTreeSet<String>,
 }
 
 impl Reader {
@@ -69,10 +99,15 @@ impl Reader {
             bold: Regex::new(BOLD)?,
             bullet: Regex::new(BULLET)?,
             marker: Regex::new(MARKER)?,
-            found_right: Regex::new(FOUND_RIGHT)?,
+            numbers_a_finding: Regex::new(NUMBERS_A_FINDING)?,
+            speaks_of_what_was_read: Regex::new(SPEAKS_OF_WHAT_WAS_READ)?,
+            finds_it_right: Regex::new(FINDS_IT_RIGHT)?,
+            names_what_was_read: Regex::new(NAMES_WHAT_WAS_READ)?,
+            takes_it_back: Regex::new(TAKES_IT_BACK)?,
             sentence_end: Regex::new(SENTENCE_END)?,
             word: Regex::new(WORD)?,
             say_little: SAY_LITTLE.split_whitespace().map(stem).collect(),
+            say_whether_it_lands: SAY_WHETHER_IT_LANDS.split_whitespace().map(stem).collect(),
         })
     }
 
@@ -85,34 +120,96 @@ impl Reader {
 
     fn split<'t>(&self, review: &'t str) -> Vec<Vec<&'t str>> {
         let lines = outside_code_blocks(review);
-        let marks: Vec<Option<Mark>> = lines.iter().map(|line| self.mark(line)).collect();
+        let findings = self.split_at_marks(&self.without_what_was_found_right(&lines));
+        if findings.is_empty() {
+            return self.split_at_marks(&lines);
+        }
+        findings
+    }
+
+    fn split_at_marks<'t>(&self, lines: &[&'t str]) -> Vec<Vec<&'t str>> {
+        let marks: Vec<Option<Mark>> = (0..lines.len())
+            .map(|at| {
+                self.mark(lines[at])
+                    .filter(|_| !self.is_a_section_name(lines, at))
+            })
+            .collect();
         let starts: Vec<usize> = if let Some(first) = marks.iter().flatten().next() {
             positions(&marks, |mark| mark.as_ref() == Some(first))
         } else if lines.iter().any(|line| self.bullet.is_match(line)) {
-            positions(&lines, |line| self.bullet.is_match(line))
+            positions(lines, |line| self.bullet.is_match(line))
         } else {
+            let is_between = |at: usize| {
+                lines[at].trim().is_empty()
+                    || self.mark(lines[at]).is_some() && self.is_a_section_name(lines, at)
+            };
             (0..lines.len())
-                .filter(|at| {
-                    !lines[*at].trim().is_empty()
-                        && at
-                            .checked_sub(1)
-                            .is_none_or(|before| lines[before].trim().is_empty())
-                })
+                .filter(|at| !is_between(*at) && at.checked_sub(1).is_none_or(is_between))
                 .collect()
         };
-        let Some(first) = starts.first() else {
-            return Vec::new();
-        };
-        let end = (first + 1..lines.len())
-            .find(|at| self.found_right.is_match(lines[*at]))
-            .unwrap_or(lines.len());
-        let ends = starts.iter().skip(1).copied().chain([end]);
+        let ends = starts.iter().skip(1).copied().chain([lines.len()]);
         starts
             .iter()
             .zip(ends)
-            .filter(|(start, _)| **start < end)
-            .map(|(start, next)| lines[*start..next.min(end)].to_vec())
+            .map(|(start, end)| lines[*start..end].to_vec())
             .collect()
+    }
+
+    fn without_what_was_found_right<'t>(&self, lines: &[&'t str]) -> Vec<&'t str> {
+        let mut inside = None;
+        lines
+            .iter()
+            .enumerate()
+            .map(|(at, line)| {
+                inside = inside
+                    .filter(|opened| !self.ends(*opened, line))
+                    .or_else(|| self.opens_what_was_found_right(lines, at));
+                if inside.is_some() { "" } else { *line }
+            })
+            .collect()
+    }
+
+    fn opens_what_was_found_right(&self, lines: &[&str], at: usize) -> Option<FoundRight> {
+        let line = lines[at];
+        let says_so = self.names_what_was_read.is_match(line)
+            || self.speaks_of_what_was_read.is_match(line)
+                && self.finds_it_right.is_match(line)
+                && !self.takes_it_back.is_match(line);
+        if !says_so {
+            return None;
+        }
+        let level = match self.mark(line) {
+            Some(Mark::Heading { level }) => Some(level),
+            _ => None,
+        };
+        let is_above_a_list = lines[at + 1..]
+            .iter()
+            .find(|line| !line.trim().is_empty())
+            .is_some_and(|next| self.bullet.is_match(next));
+        let introduces = line.trim_end_matches(['*', '_', ' ']).ends_with(':')
+            || self.mark(line).is_some()
+            || is_above_a_list;
+        let opens_a_paragraph = at
+            .checked_sub(1)
+            .is_none_or(|before| lines[before].trim().is_empty());
+        if introduces {
+            Some(FoundRight::Section { level })
+        } else {
+            opens_a_paragraph.then_some(FoundRight::Statement)
+        }
+    }
+
+    fn ends(&self, opened: FoundRight, line: &str) -> bool {
+        match (opened, self.mark(line)) {
+            (FoundRight::Statement, mark) => mark.is_some() || line.trim().is_empty(),
+            (FoundRight::Section { level }, Some(Mark::Heading { level: next })) => {
+                level.is_none_or(|level| next <= level)
+            }
+            (FoundRight::Section { level: None }, Some(Mark::Bold)) => self
+                .words(&self.varies.without_what_varies(line))
+                .is_empty(),
+            (FoundRight::Section { .. }, _) => false,
+        }
     }
 
     fn mark(&self, line: &str) -> Option<Mark> {
@@ -121,20 +218,65 @@ impl Reader {
                 bold: numbered.name("bold").is_some(),
             });
         }
-        let mark = if let Some(heading) = self.heading.captures(line) {
-            Mark::Heading {
+        if let Some(heading) = self.heading.captures(line) {
+            return Some(Mark::Heading {
                 level: heading["level"].len(),
-            }
-        } else {
-            let bold = self.bold.captures(line)?;
-            let is_a_label = !bold["colon"].is_empty() || bold["said"].trim_end().ends_with(':');
-            if is_a_label {
-                return None;
-            }
-            Mark::Bold
-        };
+            });
+        }
+        let bold = self.bold.captures(line)?;
+        let is_a_label = !bold["colon"].is_empty() || bold["said"].trim_end().ends_with(':');
+        (!is_a_label).then_some(Mark::Bold)
+    }
+
+    fn is_a_section_name(&self, lines: &[&str], at: usize) -> bool {
+        let line = lines[at];
+        if self.numbers_a_finding.is_match(line) {
+            return false;
+        }
+        if self.says_nothing_of_a_finding(line) {
+            return true;
+        }
+        let below = lines[at + 1..]
+            .iter()
+            .find(|line| !line.trim().is_empty() && !self.says_nothing_of_a_finding(line));
+        let is_above_findings =
+            below.is_some_and(|below| match (self.mark(line), self.mark(below)) {
+                (_, Some(Mark::Numbered { .. })) => true,
+                (Some(Mark::Heading { level }), Some(Mark::Heading { level: next })) => {
+                    next > level
+                }
+                (Some(Mark::Heading { .. }), Some(Mark::Bold)) => true,
+                _ => false,
+            });
         let normalized = self.varies.without_what_varies(line);
-        (normalized != line || !self.words(&normalized).is_empty()).then_some(mark)
+        let says_whether_it_lands = normalized == line
+            && self
+                .words(&normalized)
+                .is_subset(&self.say_whether_it_lands);
+        let is_a_statement = self.is_a_statement(&normalized);
+        let ends_a_sentence = line.trim_end_matches(['*', '_', ' ']).ends_with('.');
+        says_whether_it_lands && (is_above_findings || !is_a_statement)
+            || is_above_findings && !is_a_statement && !ends_a_sentence
+    }
+
+    fn says_nothing_of_a_finding(&self, line: &str) -> bool {
+        let is_a_name = matches!(self.mark(line), Some(Mark::Heading { .. } | Mark::Bold));
+        let normalized = self.varies.without_what_varies(line);
+        is_a_name
+            && normalized == line
+            && (self.words(line).is_empty() || self.word.find_iter(line).count() == 1)
+    }
+
+    fn is_a_statement(&self, normalized: &str) -> bool {
+        self.word
+            .find_iter(&normalized.to_lowercase())
+            .map(|word| word.as_str())
+            .any(|word| {
+                word.ends_with("n't")
+                    || VERBS_OF_A_STATEMENT
+                        .split_whitespace()
+                        .any(|verb| verb == word)
+            })
     }
 
     fn claim(&self, finding: &[&str]) -> Option<Claim> {

@@ -194,6 +194,173 @@ A comment was added.
 }
 
 #[test]
+fn a_sentence_that_opens_like_a_found_right_section_ends_no_finding() {
+    let numbered = "1. No test covers the new branch in `src/a.rs`.
+   No other test reaches it.
+2. The retry sleeps under a lock.
+The rest of the function still holds the lock.
+Nothing else in the gate catches this.
+3. A comment was added to `src/b.rs`.
+";
+    let paragraphs = "The retry sleeps under a lock.
+
+No other test covers the new branch.
+
+Nothing else in the gate catches a dropped row.
+
+The rest looks right, but the seat is never freed.
+
+A comment was added to `src/b.rs`.
+";
+    let bold = "**The retry sleeps under a lock.**
+It waits a minute.
+
+**No other caller releases the lock.**
+- The lane ends first.
+
+**Nothing else checks the seat.**
+
+**Checked arithmetic is skipped.**
+
+**A comment was added to `src/b.rs`.**
+";
+    for (review, findings) in [(numbered, 3), (paragraphs, 5), (bold, 5)] {
+        assert_eq!(count_of(review), findings, "{review}");
+        let with_another = found(&[(1, review), (2, "`src/c.rs` gained a comment.")]);
+        assert_eq!(rows(&with_another).len(), 1, "{review}\n{with_another:?}");
+    }
+}
+
+#[test]
+fn only_what_was_found_right_is_left_out_and_not_what_comes_before_or_after_it() {
+    let one_finding = "The lock is never released.\n";
+    for closing in [
+        "Checked and found right:\n- The migration keeps old rows.\n- The help is current.",
+        "**What I checked and found right**\n\n- The migration keeps old rows.",
+        "## Checked\n\n### Migration\n\nIt keeps old rows.",
+        "**Read, with no other problem found**\n- The migration keeps old rows.",
+        "I found no fault in these, so they need no change:\n- The help is current.",
+        "The rest of the change looks right.\n\n- The migration keeps old rows.",
+        "Everything else holds up.",
+        "No other problem found in what I read.",
+        "**Not verified**\n- The help is current.",
+    ] {
+        let review = format!("{one_finding}\n{closing}\n");
+        let with_another = found(&[(1, &review), (2, "The lock was never released.")]);
+        assert_eq!(with_another.findings, 2, "{review}\n{with_another:?}");
+        assert_eq!(with_another.matched_no_other_unit, 0, "{review}");
+    }
+
+    let right_first = "Two findings.
+
+**Checked and found right**
+- The migration keeps old rows.
+
+**Findings**
+1. The lock is never released.
+
+The rest looks right.
+
+2. A comment was added.
+";
+    assert_eq!(count_of(right_first), 2);
+    assert_eq!(count_of("Checked and found right: the help."), 1);
+}
+
+#[test]
+fn a_heading_or_verdict_above_a_list_of_findings_is_not_a_finding() {
+    for section in [
+        "## Correctness",
+        "## Locks and retries",
+        "# Review of the change\n\n## Correctness",
+        "**Request changes**",
+        "**Request changes.** Two findings.",
+        "**Must fix before landing**",
+        "**This is not ready to land.**",
+        "**Verdict: request changes**\n\nBoth pass the gate.",
+        "### `src/a.rs`",
+        "## 2 findings",
+    ] {
+        let numbered =
+            |first: &str, second: &str| format!("{section}\n\n1. {first}\n2. {second}\n");
+        let one = numbered(
+            "A comment was added to `src/a.rs`.",
+            "No test covers `src/b.rs`.",
+        );
+        let other = numbered("The lock is never released.", "The help names an old flag.");
+        assert_eq!(count_of(&one), 2, "{one}");
+        assert_eq!(count_of(&other), 2, "{other}");
+        assert_eq!(rows(&found(&[(1, &one), (2, &other)])), [], "{one}{other}");
+    }
+}
+
+#[test]
+fn a_section_name_is_no_finding_above_other_kinds_of_findings_either() {
+    for (review, findings) in [
+        (
+            "## Correctness\n- A comment was added.\n- No test covers it.\n",
+            2,
+        ),
+        (
+            "**Request changes**\nA comment was added.\n\nNo test covers it.\n",
+            2,
+        ),
+        (
+            "## Correctness\nA comment was added.\n\n## Tests\nNo test covers it.\n",
+            2,
+        ),
+        (
+            "## Locks\n\n### A comment was added\nGone.\n\n### No test covers it\n",
+            2,
+        ),
+        (
+            "## Lock problems\n\n**A comment was added.**\n\n**No test covers it.**\n",
+            2,
+        ),
+        (
+            "## Correctness\n1. A comment was added.\n## Tests\n1. No test covers it.\n",
+            2,
+        ),
+    ] {
+        assert_eq!(count_of(review), findings, "{review}");
+        let with_another = found(&[(1, review), (2, "`src/c.rs` gained a comment.")]);
+        assert_eq!(rows(&with_another).len(), 1, "{review}\n{with_another:?}");
+    }
+}
+
+#[test]
+fn a_heading_or_bold_line_that_states_a_finding_keeps_what_is_under_it() {
+    for (review, findings) in [
+        (
+            "**The lock is never released.**\n\n1. A lane takes it.\n2. It ends.\n",
+            1,
+        ),
+        (
+            "**The lane keeps the lock.**\n1. A lane takes it.\n2. It ends.\n",
+            1,
+        ),
+        (
+            "### The lock is never released\n1. A lane takes it.\n2. It ends.\n",
+            1,
+        ),
+        (
+            "**Missing regression test**\n- Where: `src/a.rs`\n- Fix: add one.\n",
+            1,
+        ),
+        (
+            "### Finding 1\nThe lock is held.\n\nStill.\n### Finding 2\nA comment.\n",
+            2,
+        ),
+        (
+            "### 1. Lock leak\n1. A lane takes it.\n2. It ends.\n### 2. Old help\n",
+            2,
+        ),
+    ] {
+        assert_eq!(count_of(review), findings, "{review}");
+    }
+}
+
+#[test]
 fn a_period_counts_its_own_findings_and_keeps_the_names_the_whole_history_gives() {
     let [first, second, third] = COMMENTS;
     let reviews = asked(&[(1, first), (2, second), (3, third)]);
