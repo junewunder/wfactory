@@ -24,6 +24,7 @@ const OFFERED_SO_FAR: &[(Kind, &[&str])] = &[
             "land_fifty",
             "land_ten",
             "land_thirty",
+            "rehearse_discard",
             "test",
         ],
     ),

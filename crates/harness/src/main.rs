@@ -205,6 +205,10 @@ fn cargo_jobs() -> Vec<Run> {
             "land_thirty",
             "test -p lane --test script_landing -- --ignored --nocapture thirty_changes_to_the_same_three_files",
         ),
+        (
+            "rehearse_discard",
+            "test -p wfactory --test rehearsal -- --ignored a_change_that_leaves_the_friction_as_it_was",
+        ),
     ]
     .into_iter()
     .map(|(name, args)| Run {
@@ -338,12 +342,35 @@ mod tests {
     }
 
     #[test]
-    fn each_job_that_lands_a_script_runs_one_ignored_test_that_names_the_job() {
-        let tests = include_str!("../../lane/tests/script_landing.rs");
+    fn each_job_that_runs_an_ignored_test_names_a_real_target_and_the_one_test_that_names_the_job()
+    -> Result<(), String> {
+        let files = [
+            (
+                "-p lane --test script_landing",
+                include_str!("../../lane/tests/script_landing.rs"),
+            ),
+            (
+                "-p wfactory --test rehearsal",
+                include_str!("../tests/rehearsal.rs"),
+            ),
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         for job in cargo_jobs() {
             if !job.command.iter().any(|word| word == "--ignored") {
                 continue;
             }
+            let command = job.command.join(" ");
+            let target = command
+                .strip_prefix("cargo test ")
+                .and_then(|rest| rest.split_once(" -- "))
+                .map(|(target, _)| target)
+                .ok_or_else(|| format!("Have the job {} run cargo test", job.name))?;
+            (test_target::job_target().args)(root, target)
+                .map_err(|why| format!("Point the job {} at a test target: {why}", job.name))?;
+            let (_, tests) = files
+                .iter()
+                .find(|(file, _)| *file == target)
+                .ok_or_else(|| format!("Add the file of {target} to this test's files"))?;
             let filter = job.command.last().map(String::as_str).unwrap_or_default();
             let named: Vec<&str> = tests
                 .split("#[test]")
@@ -355,6 +382,7 @@ mod tests {
                 job.name
             );
         }
+        Ok(())
     }
 
     #[test]
