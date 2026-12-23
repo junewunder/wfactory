@@ -56,7 +56,7 @@ impl Place {
 pub(crate) enum Found {
     Module(Place),
     Item(Place),
-    Outside,
+    Outside(Segments),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,7 +124,7 @@ impl Api {
                         names[at..].join("::")
                     ));
                 }
-                Found::Outside => {
+                Found::Outside(_) => {
                     return Some(format!(
                         "{owner} is from outside this workspace, where this check cannot look for {name}"
                     ));
@@ -220,7 +220,7 @@ impl Api {
             name => match self.named(from, name, Sees::All, asked) {
                 Some(found) => found,
                 None if self.read.contains_key(name) => Found::Module(Place::root(name)),
-                None => Found::Outside,
+                None => Found::Outside(vec![name.to_owned()]),
             },
         };
         for name in rest {
@@ -232,23 +232,53 @@ impl Api {
                 }
                 Found::Module(module) => self.named(&module, name, Sees::All, asked)?,
                 Found::Item(_) => return None,
-                Found::Outside => Found::Outside,
+                Found::Outside(mut path) => {
+                    path.push(name.clone());
+                    Found::Outside(path)
+                }
             };
         }
         Some(found)
     }
 
-    pub(crate) fn mentioned(&self, from: &Place, path: &[String]) -> anyhow::Result<Option<Place>> {
-        let mut resolved = None;
-        for end in (1..=path.len()).rev() {
-            resolved = self.at_path(from, &path[..end], &mut Vec::new());
-            if resolved.is_some() {
-                break;
-            }
+    pub(crate) fn resolved(&self, from: &Place, path: &[String]) -> Option<(Found, usize)> {
+        (1..=path.len()).rev().find_map(|end| {
+            let found = self.at_path(from, &path[..end], &mut Vec::new())?;
+            Some((found, end))
+        })
+    }
+
+    pub(crate) fn macro_at(&self, from: &Place, path: &[String]) -> Segments {
+        let imported = path.first().and_then(|first| {
+            self.uses_in(from)
+                .filter(|used| used.called.as_ref() == Some(first))
+                .find_map(
+                    |used| match self.at_path(from, &used.path, &mut Vec::new()) {
+                        Some(Found::Outside(outside)) => Some(outside),
+                        _ => None,
+                    },
+                )
+        });
+        match imported {
+            Some(imported) => imported.into_iter().chain(path[1..].to_vec()).collect(),
+            None => path.to_vec(),
         }
-        match resolved {
-            Some(Found::Item(place)) => Ok(Some(place)),
-            Some(Found::Outside) if !self.imports_what_it_cannot_find(from, &path[0]) => Ok(None),
+    }
+
+    fn uses_in(&self, module: &Place) -> impl Iterator<Item = &Use> {
+        self.read
+            .get(&module.krate)
+            .and_then(|modules| modules.get(&module.path))
+            .into_iter()
+            .flat_map(|module| &module.uses)
+    }
+
+    pub(crate) fn mentioned(&self, from: &Place, path: &[String]) -> anyhow::Result<Option<Place>> {
+        match self.resolved(from, path) {
+            Some((Found::Item(place), _)) => Ok(Some(place)),
+            Some((Found::Outside(_), _)) if !self.imports_what_it_cannot_find(from, &path[0]) => {
+                Ok(None)
+            }
             _ => bail!(
                 "{} mentions {}, and its declaration was not found: declare it outside a macro",
                 from.full(),
@@ -258,11 +288,7 @@ impl Api {
     }
 
     fn imports_what_it_cannot_find(&self, from: &Place, name: &str) -> bool {
-        self.read
-            .get(&from.krate)
-            .and_then(|modules| modules.get(&from.path))
-            .into_iter()
-            .flat_map(|module| &module.uses)
+        self.uses_in(from)
             .filter(|used| used.called.as_deref() == Some(name))
             .any(|used| self.at_path(from, &used.path, &mut Vec::new()).is_none())
     }

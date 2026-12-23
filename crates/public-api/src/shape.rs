@@ -1,22 +1,18 @@
-use quote::ToTokens;
+use quote::{ToTokens, format_ident};
 use syn::visit_mut::{self, VisitMut};
 use syn::{
-    FnArg, Generics, Path, ReceiverKind, ReturnType, Safety, Signature, Token, Type,
-    TypeParamBound, TypePath, punctuated::Punctuated,
+    Expr, FnArg, Generics, NamedArg, Path, PathSegment, ReceiverKind, ReturnType, Safety,
+    Signature, Token, Type, TypeParamBound, TypePath, punctuated::Punctuated,
 };
 
 use crate::api::names_of;
+#[cfg(test)]
+use crate::api::{Api, Place};
+use crate::names::{Called, Names};
 
 struct NamedByLastSegment;
 
 impl VisitMut for NamedByLastSegment {
-    fn visit_type_path_mut(&mut self, path: &mut TypePath) {
-        match &mut path.qself {
-            Some(qself) => self.visit_type_mut(&mut qself.ty),
-            None => self.visit_path_mut(&mut path.path),
-        }
-    }
-
     fn visit_path_mut(&mut self, path: &mut Path) {
         let names = names_of(path);
         let in_modules = names.split_last().is_some_and(|(_, modules)| {
@@ -32,28 +28,82 @@ impl VisitMut for NamedByLastSegment {
     }
 }
 
-pub fn ty(ty: &Type) -> String {
-    let mut ty = ty.clone();
-    NamedByLastSegment.visit_type_mut(&mut ty);
-    spaced(&ty)
-}
+struct NamedByWhatItIs<'n>(&'n Names<'n>);
 
-pub fn constant(ty: &Type) -> String {
-    match ty {
-        Type::Array(array) => format!("[{}; _]", self::ty(&array.elem)),
-        _ => self::ty(ty),
+impl NamedByWhatItIs<'_> {
+    fn rename(&self, path: &mut Path, up_to: usize) -> usize {
+        let names = names_of(path);
+        let Some(Called { names, instead_of }) = self.0.of(&names[..up_to]) else {
+            return up_to;
+        };
+        let arguments = path.segments[instead_of - 1].arguments.clone();
+        let after = path.segments.iter().skip(instead_of).cloned();
+        let length = names.len();
+        let mut called: Vec<PathSegment> = names
+            .iter()
+            .map(|name| PathSegment::from(format_ident!("{name}")))
+            .collect();
+        if let Some(last) = called.last_mut() {
+            last.arguments = arguments;
+        }
+        path.segments = called.into_iter().chain(after).collect();
+        path.leading_colon = None;
+        up_to - instead_of + length
     }
 }
 
-pub fn path(path: &Path) -> String {
+impl VisitMut for NamedByWhatItIs<'_> {
+    fn visit_type_path_mut(&mut self, path: &mut TypePath) {
+        let Some(of) = &mut path.qself else {
+            return self.visit_path_mut(&mut path.path);
+        };
+        self.visit_type_mut(&mut of.ty);
+        if of.position > 0 {
+            of.position = self.rename(&mut path.path, of.position);
+        }
+        for segment in &mut path.path.segments {
+            self.visit_path_arguments_mut(&mut segment.arguments);
+        }
+    }
+
+    fn visit_path_mut(&mut self, path: &mut Path) {
+        self.rename(path, path.segments.len());
+        visit_mut::visit_path_mut(self, path);
+    }
+
+    fn visit_named_arg_mut(&mut self, argument: &mut NamedArg) {
+        argument.name = None;
+        visit_mut::visit_named_arg_mut(self, argument);
+    }
+
+    fn visit_expr_mut(&mut self, expression: &mut Expr) {
+        NamedByLastSegment.visit_expr_mut(expression);
+    }
+}
+
+pub fn ty(names: &Names<'_>, ty: &Type) -> String {
+    let mut ty = ty.clone();
+    NamedByWhatItIs(names).visit_type_mut(&mut ty);
+    spaced(&ty)
+}
+
+pub fn constant(names: &Names<'_>, ty: &Type) -> String {
+    match ty {
+        Type::Array(array) => format!("[{}; _]", self::ty(names, &array.elem)),
+        _ => self::ty(names, ty),
+    }
+}
+
+pub fn path(names: &Names<'_>, path: &Path) -> String {
     let mut path = path.clone();
-    NamedByLastSegment.visit_path_mut(&mut path);
+    NamedByWhatItIs(names).visit_path_mut(&mut path);
     spaced(&path)
 }
 
-pub fn generics(generics: &Generics) -> (String, String) {
+pub fn generics(names: &Names<'_>, generics: &Generics) -> (String, String) {
+    let names = names.within(generics);
     let mut generics = generics.clone();
-    NamedByLastSegment.visit_generics_mut(&mut generics);
+    NamedByWhatItIs(&names).visit_generics_mut(&mut generics);
     let bounds = generics
         .where_clause
         .take()
@@ -63,16 +113,18 @@ pub fn generics(generics: &Generics) -> (String, String) {
 }
 
 pub fn declaration(
+    names: &Names<'_>,
     of: &Generics,
     bounds: Option<&Punctuated<TypeParamBound, Token![+]>>,
 ) -> String {
-    let (parameters, clause) = generics(of);
+    let names = names.within(of);
+    let (parameters, clause) = generics(&names, of);
     let mut bounds: Vec<String> = bounds
         .into_iter()
         .flatten()
         .map(|bound| {
             let mut bound = bound.clone();
-            NamedByLastSegment.visit_type_param_bound_mut(&mut bound);
+            NamedByWhatItIs(&names).visit_type_param_bound_mut(&mut bound);
             spaced(&bound)
         })
         .collect();
@@ -81,8 +133,9 @@ pub fn declaration(
     format!("{parameters}{colon}{}{clause}", bounds.join(" + "))
 }
 
-pub fn signature(signature: &Signature) -> String {
-    let (parameters, bounds) = generics(&signature.generics);
+pub fn signature(names: &Names<'_>, signature: &Signature) -> String {
+    let names = &names.within(&signature.generics);
+    let (parameters, bounds) = generics(names, &signature.generics);
     let takes: Vec<String> = signature
         .inputs
         .iter()
@@ -96,15 +149,15 @@ pub fn signature(signature: &Signature) -> String {
                         .unwrap_or_default(),
                     mutability.map_or("", |_| "mut ")
                 ),
-                ReceiverKind::Typed(_, held) => format!("self: {}", ty(held)),
+                ReceiverKind::Typed(_, held) => format!("self: {}", ty(names, held)),
                 _ => String::from("self"),
             },
-            FnArg::Typed(typed) => ty(&typed.ty),
+            FnArg::Typed(typed) => ty(names, &typed.ty),
         })
         .collect();
     let gives = match &signature.output {
         ReturnType::Default => String::new(),
-        ReturnType::Type(_, given) => format!(" -> {}", ty(given)),
+        ReturnType::Type(_, given) => format!(" -> {}", ty(names, given)),
     };
     let mut said = format!("{parameters}({}){gives}{bounds}", takes.join(", "));
     for (holds, qualifier) in [
@@ -167,35 +220,57 @@ fn spaced(tokens: &impl ToTokens) -> String {
     said
 }
 
+#[cfg(test)]
+fn named_as_written<T>(look: impl FnOnce(&Names<'_>) -> T) -> T {
+    let api = Api {
+        exporter: String::from("front"),
+        read: std::collections::BTreeMap::new(),
+    };
+    look(&Names::new(
+        &api,
+        &std::collections::BTreeMap::new(),
+        &Place::root("front"),
+    ))
+}
+
 #[test]
 fn a_constant_list_may_grow() {
-    let of = |text: &str| constant(&syn::parse_str::<Type>(text).unwrap());
-    assert_eq!(of("[crate::Mood; 3]"), "[Mood; _]");
+    let of = |text: &str| {
+        named_as_written(|names| constant(names, &syn::parse_str::<Type>(text).unwrap()))
+    };
+    assert_eq!(of("[Mood; 3]"), "[Mood; _]");
     assert_eq!(of("[Mood; 4]"), "[Mood; _]");
     assert_eq!(of("&'static str"), "&'static str");
 }
 
 #[test]
-fn a_signature_is_told_by_its_types_and_not_by_names_or_where_types_come_from() {
-    let of = |text: &str| signature(&syn::parse_str::<Signature>(text).unwrap());
+fn a_signature_is_told_by_its_types_and_not_by_the_names_of_its_arguments() {
+    let of = |text: &str| {
+        named_as_written(|names| signature(names, &syn::parse_str::<Signature>(text).unwrap()))
+    };
     for (text, said) in [
         (
-            "fn ask(&mut self, unit: &crate::unit::Unit, why: impl Into<String>) -> anyhow::Result<Vec<u8>>",
-            "(&mut self, &Unit, impl Into<String>) -> Result<Vec<u8>>",
+            "fn ask(&mut self, unit: &jiff::Span, why: impl Into<String>) -> anyhow::Result<std::vec::Vec<u8>>",
+            "(&mut self, &jiff::Span, impl Into<String>) -> anyhow::Result<Vec<u8>>",
         ),
         (
-            "fn hold<'a, T: 'static + Send>(mut self, held: &'a mut [T; 4], all: &'a [T]) where T: std::fmt::Debug,",
-            "<'a, T: 'static + Send>(self, &'a mut [T; 4], &'a [T]) where T: Debug",
+            "fn hold<'a, T: 'static + Send>(mut self, held: &'a mut [T; 4], all: &'a [T]) where T: core::fmt::Debug,",
+            "<'a, T: 'static + Send>(self, &'a mut [T; 4], &'a [T]) where T: std::fmt::Debug",
         ),
         (
             "fn run(work: &dyn for<'a> Fn(&'a str, u8,) -> Option<<Self as Plan>::Step>) -> impl Iterator<Item = (u8, T::Out)>",
             "(&dyn for<'a> Fn(&'a str, u8) -> Option<<Self as Plan>::Step>) -> impl Iterator<Item = (u8, T::Out)>",
         ),
+        (
+            "fn each(work: fn(path: &jiff::Span) -> u8)",
+            "(fn(&jiff::Span) -> u8)",
+        ),
+        (
+            "fn keep(at: [u8; inner::MOST]) -> <u8 as std::ops::Add<std::option::Option<u8>>>::Output",
+            "([u8; MOST]) -> <u8 as std::ops::Add<Option<u8>>>::Output",
+        ),
     ] {
         assert_eq!(of(text), said);
     }
-    assert_eq!(
-        of("fn a(one: std::path::PathBuf)"),
-        of("fn a(another: PathBuf)")
-    );
+    assert_ne!(of("fn a() -> std::fmt::Result"), of("fn a() -> Result"));
 }

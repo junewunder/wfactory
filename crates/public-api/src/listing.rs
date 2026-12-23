@@ -6,6 +6,7 @@ use syn::{Attribute, Fields, Generics, ImplItem, Item, ItemImpl, Signature, Trai
 
 use crate::api::{Api, Found, Place, declared, implementor, is_public, names_of, only_in_tests};
 use crate::mentions::Mentions;
+use crate::names::{DISPLAY, ERROR, Names};
 use crate::shape;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,6 +32,7 @@ impl Mark {
 
 const HEADER: &str = "\
 # What a factory built on wf can name. cargo xtask api writes this file.
+# A type is written by the name wf exports it by, one wf does not export by where it is declared, and one from outside by where it is imported from.
 # open: a factory can write the struct or variant out field by field, or match every variant of the enum.
 # const: a factory can call it in a constant.
 # required: a factory's own implementation of the trait has to have it.
@@ -112,11 +114,15 @@ impl Listing {
         let mut reading = Reading {
             api,
             implementations: implementations(api),
+            awaited: Vec::new(),
             exported: Vec::new(),
+            called: BTreeMap::new(),
             handed_out: BTreeMap::new(),
             listing: Listing::default(),
         };
         reading.module(&Place::root(&api.exporter), "", &mut Vec::new())?;
+        reading.name_the_exported();
+        reading.implementations_for_types_from_outside();
         reading.exported_items()?;
         reading.handed_out_items()?;
         Ok(reading.listing)
@@ -166,8 +172,7 @@ impl Listing {
         let mut breaks = Vec::new();
         for (name, was) in &before.items {
             let what = match self.items.get(name) {
-                None if self.lost_the_owner_of(name) => continue,
-                None if was.is(Mark::Unnamed) && !self.mentions(name.last()) => continue,
+                None if was.is(Mark::Unnamed) || self.lost_a_type_of(name, before) => continue,
                 None => String::from("is gone"),
                 Some(is) if is.text != was.text => format!(
                     "was `{}{}` and is `{}{}`",
@@ -221,30 +226,67 @@ impl Listing {
         let mut moved = self.clone();
         let is_new = |name: &&Name| name.is_a_type() && !self.has_a_type_at(&name.path);
         for (name, shape) in &self.items {
-            if !name.is_a_type() || !shape.is(Mark::Unnamed) || after.has_a_type_at(&name.path) {
+            if !name.is_a_type() || after.has_a_type_at(&name.path) {
                 continue;
             }
             let was = &name.path;
+            let moves = if shape.is(Mark::Unnamed) {
+                Moves::Whole
+            } else {
+                Moves::Mentions
+            };
             let new_place = after
                 .items
                 .keys()
                 .filter(is_new)
-                .filter(|new| new.last() == name.last() && !moved.has_a_type_at(&new.path))
-                .min_by_key(|new| moved.moved(was, &new.path).differences_from(after));
+                .filter(|new| !moved.has_a_type_at(&new.path))
+                .filter(|new| new.last() == name.last() || moved.is_kept_as(was, &new.path, after))
+                .min_by_key(|new| {
+                    let moved = moved.moved(was, &new.path, Moves::Whole);
+                    moved.differences_from(after)
+                });
             if let Some(new_place) = new_place {
-                moved = moved.moved(was, &new_place.path);
+                moved = moved.moved(was, &new_place.path, moves);
             }
         }
         moved
     }
 
-    fn moved(&self, was: &str, is: &str) -> Listing {
+    fn moved(&self, was: &str, is: &str, moves: Moves) -> Listing {
         let items = self.items.iter();
         Listing {
             items: items
-                .map(|(name, shape)| (name.moved(was, is), shape.clone()))
+                .map(|(name, shape)| {
+                    let stays = moves == Moves::Mentions && name.belongs_to(was);
+                    let name = Name {
+                        kind: name.kind.clone(),
+                        path: if stays {
+                            name.path.clone()
+                        } else {
+                            with_the_type_moved(&name.path, was, is)
+                        },
+                    };
+                    let shape = Shape {
+                        text: with_the_type_moved(&shape.text, was, is),
+                        marks: shape.marks.clone(),
+                    };
+                    (name, shape)
+                })
                 .collect(),
         }
+    }
+
+    fn is_kept_as(&self, was: &str, is: &str, after: &Listing) -> bool {
+        self.items.iter().all(|(name, shape)| {
+            let path = with_the_type_moved(&name.path, was, is);
+            let text = with_the_type_moved(&shape.text, was, is);
+            let untouched = path == name.path && text == shape.text;
+            let moved = Name {
+                kind: name.kind.clone(),
+                path,
+            };
+            untouched || after.items.get(&moved).is_some_and(|is| is.text == text)
+        })
     }
 
     fn differences_from(&self, after: &Listing) -> usize {
@@ -270,17 +312,20 @@ impl Listing {
         })
     }
 
-    fn mentions(&self, called: &str) -> bool {
-        self.items.values().any(|shape| {
-            shape
-                .text
-                .split(|c: char| !is_in_a_name(c))
-                .any(|word| word == called)
-        })
-    }
-
-    fn lost_the_owner_of(&self, name: &Name) -> bool {
-        name.owner_path().is_some() && self.owner_of(name).is_none()
+    fn lost_a_type_of(&self, name: &Name, before: &Listing) -> bool {
+        if name.owner_path().is_some()
+            && before.owner_of(name).is_some()
+            && self.owner_of(name).is_none()
+        {
+            return true;
+        }
+        name.kind == IMPLEMENTATION
+            && paths_in(&name.path).any(|path| {
+                before
+                    .type_at(path)
+                    .is_some_and(|was| was.is(Mark::Unnamed))
+                    && !self.has_a_type_at(path)
+            })
     }
 
     fn names_the_owner_of(&self, name: &Name) -> bool {
@@ -304,6 +349,9 @@ impl Listing {
             path: path.to_owned(),
         };
         match self.items.get(&name) {
+            Some(_) if kind == IMPLEMENTATION => bail!(
+                "{kind} {path} would be listed twice, and nothing would tell when one of the two is removed: write one implementation, or name the types they differ in apart"
+            ),
             Some(listed) if *listed != shape => bail!(
                 "{kind} {path} would be listed twice, as `{}` and as `{}`: give one of the two another name",
                 listed.text,
@@ -331,27 +379,13 @@ impl Name {
             .map_or(self.path.as_str(), |(_, last)| last)
     }
 
-    fn moved(&self, was: &str, is: &str) -> Name {
-        let path = if self.kind == IMPLEMENTATION {
-            self.path
-                .strip_suffix(was)
-                .filter(|before| before.ends_with(" for "))
-                .map(|before| format!("{before}{is}"))
-        } else {
-            let (opened, path) = match self.path.strip_prefix('<') {
-                Some(path) => ("<", path),
-                None => ("", self.path.as_str()),
-            };
-            path.strip_prefix(was)
-                .filter(|after| {
-                    after.is_empty() || after.starts_with("::") || after.starts_with(" as ")
-                })
-                .map(|after| format!("{opened}{is}{after}"))
-        };
-        Name {
-            kind: self.kind.clone(),
-            path: path.unwrap_or_else(|| self.path.clone()),
-        }
+    fn belongs_to(&self, owner: &str) -> bool {
+        self.owner_path() == Some(owner)
+            || self.kind != IMPLEMENTATION
+                && self
+                    .path
+                    .strip_prefix(owner)
+                    .is_some_and(|after| after.is_empty() || after.starts_with("::"))
     }
 
     fn owner_path(&self) -> Option<&str> {
@@ -377,16 +411,44 @@ impl Name {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Moves {
+    Whole,
+    Mentions,
+}
+
+fn paths_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !is_in_a_path(c))
+        .map(|path| path.trim_matches(':'))
+}
+
+fn with_the_type_moved(text: &str, was: &str, is: &str) -> String {
+    let mut moved = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(was) {
+        let (before, after) = (&rest[..at], &rest[at + was.len()..]);
+        moved.push_str(before);
+        let is_whole = !moved.ends_with(is_in_a_path) && !after.starts_with(is_in_a_name);
+        moved.push_str(if is_whole { is } else { was });
+        rest = after;
+    }
+    moved + rest
+}
+
 #[derive(Clone)]
 struct Implementation<'a> {
     from: Place,
     block: &'a ItemImpl,
 }
 
-type Implementations<'a> = BTreeMap<Place, Vec<Implementation<'a>>>;
+#[derive(Default)]
+struct Implementations<'a> {
+    of: BTreeMap<Place, Vec<Implementation<'a>>>,
+    for_types_from_outside: Vec<Implementation<'a>>,
+}
 
 fn implementations(api: &Api) -> Implementations<'_> {
-    let mut found = Implementations::new();
+    let mut found = Implementations::default();
     for (krate, modules) in &api.read {
         for (path, module) in modules {
             let from = Place {
@@ -394,19 +456,32 @@ fn implementations(api: &Api) -> Implementations<'_> {
                 path: path.clone(),
             };
             for item in &module.items {
-                if let Item::Impl(block) = item
-                    && let Some(path) = implementor(block)
-                    && let Some(Found::Item(place)) = api.at_path(&from, &path, &mut Vec::new())
-                {
-                    found.entry(place).or_default().push(Implementation {
-                        from: from.clone(),
-                        block,
-                    });
+                let Item::Impl(block) = item else {
+                    continue;
+                };
+                let implementation = Implementation {
+                    from: from.clone(),
+                    block,
+                };
+                let implementor =
+                    implementor(block).and_then(|path| api.at_path(&from, &path, &mut Vec::new()));
+                match implementor {
+                    Some(Found::Item(place)) => {
+                        found.of.entry(place).or_default().push(implementation);
+                    }
+                    _ => found.for_types_from_outside.push(implementation),
                 }
             }
         }
     }
     found
+}
+
+struct Awaited<'a> {
+    implemented: String,
+    called: String,
+    needs: BTreeSet<Place>,
+    by: Option<Implementation<'a>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -436,12 +511,55 @@ impl Listed<'_> {
 struct Reading<'a> {
     api: &'a Api,
     implementations: Implementations<'a>,
+    awaited: Vec<Awaited<'a>>,
     exported: Vec<(Place, String)>,
+    called: BTreeMap<Place, String>,
     handed_out: BTreeMap<Place, Reach>,
     listing: Listing,
 }
 
-impl Reading<'_> {
+impl<'a> Reading<'a> {
+    fn names<'n>(&'n self, from: &'n Place, generics: &Generics) -> Names<'n> {
+        Names::new(self.api, &self.called, from).within(generics)
+    }
+
+    fn name_the_exported(&mut self) {
+        let mut seen = BTreeSet::new();
+        self.exported.retain(|export| seen.insert(export.clone()));
+        let mut exported = self.exported.clone();
+        exported.sort_by_key(|(place, called)| {
+            let names: Vec<&str> = called.split("::").collect();
+            let is_renamed = names.last().copied() != place.path.last().map(String::as_str);
+            (names.len(), is_renamed, called.clone())
+        });
+        for (place, called) in exported {
+            self.called.entry(place).or_insert(called);
+        }
+    }
+
+    fn implementations_for_types_from_outside(&mut self) {
+        let outside = std::mem::take(&mut self.implementations.for_types_from_outside);
+        for by in outside {
+            let Some((implemented, _)) = &by.block.trait_ else {
+                continue;
+            };
+            let mut mentions = Mentions::within(&by.block.generics);
+            mentions.visit_path(implemented);
+            mentions.visit_type(&by.block.self_ty);
+            let Ok(needs) = self.places(&by.from, &mentions) else {
+                continue;
+            };
+            let names = self.names(&by.from, &by.block.generics);
+            let awaited = Awaited {
+                implemented: shape::path(&names, implemented),
+                called: shape::ty(&names, &by.block.self_ty),
+                needs,
+                by: Some(by),
+            };
+            self.awaited.push(awaited);
+        }
+    }
+
     fn module(&mut self, at: &Place, prefix: &str, within: &mut Vec<Place>) -> anyhow::Result<()> {
         if within.contains(at) {
             return Ok(());
@@ -484,7 +602,7 @@ impl Reading<'_> {
                     self.module(&place, &format!("{called}::"), within)?;
                 }
                 (Some(Found::Module(place)), false) => self.module(&place, prefix, within)?,
-                (Some(Found::Outside), true) => {
+                (Some(Found::Outside(_)), true) => {
                     let shape = Shape::of(format!(" from {path}"));
                     self.listing.add("use", &called, shape)?;
                 }
@@ -510,17 +628,29 @@ impl Reading<'_> {
             .iter()
             .map(|(place, _)| place.clone())
             .collect();
-        while let Some((place, reach)) = self
-            .handed_out
-            .iter()
-            .filter(|(place, _)| !listed.contains(place))
-            .min_by_key(|(_, reach)| **reach)
-            .map(|(place, reach)| (place.clone(), *reach))
-        {
-            self.item(&place, &place.full(), reach)?;
-            listed.insert(place);
+        loop {
+            let next = self
+                .handed_out
+                .iter()
+                .filter(|(place, _)| !listed.contains(place))
+                .min_by_key(|(_, reach)| **reach)
+                .map(|(place, reach)| (place.clone(), *reach));
+            if let Some((place, reach)) = next {
+                self.item(&place, &place.full(), reach)?;
+                listed.insert(place);
+                continue;
+            }
+            let (usable, awaited): (Vec<_>, Vec<_>) = std::mem::take(&mut self.awaited)
+                .into_iter()
+                .partition(|awaited| awaited.needs.is_subset(&listed));
+            self.awaited = awaited;
+            if usable.is_empty() {
+                return Ok(());
+            }
+            for usable in usable {
+                self.implements(usable)?;
+            }
         }
-        Ok(())
     }
 
     fn follow(
@@ -591,7 +721,8 @@ impl Reading<'_> {
                 self.constant(listed, called, &item.generics, &item.ty)?;
             }
             Item::Static(item) => {
-                let shape = marked(format!(": {}", shape::ty(&item.ty)));
+                let names = self.names(&from, &Generics::default());
+                let shape = marked(format!(": {}", shape::ty(&names, &item.ty)));
                 self.listing.add("static", called, shape)?;
                 self.follow(&from, &Generics::default(), |mentions| {
                     mentions.visit_type(&item.ty);
@@ -601,8 +732,9 @@ impl Reading<'_> {
                 self.function(listed, called, &Generics::default(), &item.sig, false)?;
             }
             Item::Type(item) => {
-                let (parameters, _) = shape::generics(&item.generics);
-                let shape = marked(format!("{parameters} = {}", shape::ty(&item.ty)));
+                let names = self.names(&from, &item.generics);
+                let (parameters, _) = shape::generics(&names, &item.generics);
+                let shape = marked(format!("{parameters} = {}", shape::ty(&names, &item.ty)));
                 self.listing.add("type", called, shape)?;
                 self.follow_alias(listed, &item.generics, &item.ty)?;
             }
@@ -610,15 +742,17 @@ impl Reading<'_> {
                 let open = listed.can_be_written()
                     && !is_non_exhaustive(&item.attrs)
                     && item.fields.iter().all(|field| is_public(&field.vis));
-                let shape = marked(shape::declaration(&item.generics, None));
+                let names = self.names(&from, &item.generics);
+                let shape = marked(shape::declaration(&names, &item.generics, None));
                 self.listing
                     .add("struct", called, shape.marked(Mark::Open, open))?;
                 self.fields(listed, called, &item.generics, &item.fields, false)?;
-                self.derives(called, &item.attrs)?;
+                self.derives(listed, &item.attrs, has_a_message(&item.attrs))?;
             }
             Item::Enum(item) => {
                 let open = listed.can_be_written() && !is_non_exhaustive(&item.attrs);
-                let shape = marked(shape::declaration(&item.generics, None));
+                let names = self.names(&from, &item.generics);
+                let shape = marked(shape::declaration(&names, &item.generics, None));
                 self.listing
                     .add("enum", called, shape.marked(Mark::Open, open))?;
                 for variant in &item.variants {
@@ -633,10 +767,15 @@ impl Reading<'_> {
                     self.listing.add("variant", &path, shape)?;
                     self.fields(listed, &path, &item.generics, &variant.fields, true)?;
                 }
-                self.derives(called, &item.attrs)?;
+                let mut attributes = item.variants.iter().map(|variant| &variant.attrs);
+                let is_displayed =
+                    has_a_message(&item.attrs) || attributes.any(|of| has_a_message(of));
+                self.derives(listed, &item.attrs, is_displayed)?;
             }
             Item::Trait(item) => {
-                let shape = marked(shape::declaration(&item.generics, Some(&item.supertraits)));
+                let names = self.names(&from, &item.generics);
+                let bounds = Some(&item.supertraits);
+                let shape = marked(shape::declaration(&names, &item.generics, bounds));
                 self.listing.add("trait", called, shape)?;
                 self.follow(&from, &item.generics, |mentions| {
                     for bound in &item.supertraits {
@@ -657,7 +796,10 @@ impl Reading<'_> {
         generics: &Generics,
         ty: &Type,
     ) -> anyhow::Result<()> {
-        let shape = Shape::of(format!(": {}", shape::constant(ty)));
+        let shape = Shape::of(format!(
+            ": {}",
+            shape::constant(&self.names(listed.from, generics), ty)
+        ));
         self.listing.add("const", path, shape)?;
         self.follow(listed.from, generics, |mentions| mentions.visit_type(ty))
     }
@@ -670,9 +812,12 @@ impl Reading<'_> {
         signature: &Signature,
         required: bool,
     ) -> anyhow::Result<()> {
-        let shape = Shape::of(shape::signature(signature))
-            .marked(Mark::Const, signature.constness.is_some())
-            .marked(Mark::Required, required);
+        let shape = Shape::of(shape::signature(
+            &self.names(listed.from, generics),
+            signature,
+        ))
+        .marked(Mark::Const, signature.constness.is_some())
+        .marked(Mark::Required, required);
         self.listing.add("fn", path, shape)?;
         self.follow(listed.from, generics, |mentions| {
             mentions.visit_signature(signature);
@@ -688,12 +833,23 @@ impl Reading<'_> {
         all_public: bool,
     ) -> anyhow::Result<()> {
         for (at, field) in fields.iter().enumerate() {
+            let ty = shape::ty(&self.names(listed.from, generics), &field.ty);
+            if field.attrs.iter().any(|of| of.path().is_ident("from")) {
+                let mut mentions = Mentions::within(generics);
+                mentions.visit_type(&field.ty);
+                self.awaited.push(Awaited {
+                    implemented: format!("From<{ty}>"),
+                    called: listed.called.to_owned(),
+                    needs: self.places(listed.from, &mentions)?,
+                    by: None,
+                });
+            }
             if all_public || is_public(&field.vis) {
                 let name = field
                     .ident
                     .as_ref()
                     .map_or_else(|| at.to_string(), ToString::to_string);
-                let shape = Shape::of(format!(": {}", shape::ty(&field.ty)));
+                let shape = Shape::of(format!(": {ty}"));
                 self.listing
                     .add("field", &format!("{owner}::{name}"), shape)?;
                 self.follow(listed.from, generics, |mentions| {
@@ -704,24 +860,41 @@ impl Reading<'_> {
         Ok(())
     }
 
-    fn derives(&mut self, called: &str, attributes: &[Attribute]) -> anyhow::Result<()> {
-        let mut names = Vec::new();
+    fn places(&self, from: &Place, mentions: &Mentions) -> anyhow::Result<BTreeSet<Place>> {
+        mentions
+            .of_items()
+            .filter_map(|path| self.api.mentioned(from, path).transpose())
+            .collect()
+    }
+
+    fn derives(
+        &mut self,
+        listed: Listed<'_>,
+        attributes: &[Attribute],
+        is_displayed: bool,
+    ) -> anyhow::Result<()> {
+        let mut derived = Vec::new();
         for attribute in attributes {
             if attribute.path().is_ident("derive") {
-                attribute.parse_nested_meta(|derived| {
-                    names.extend(names_of(&derived.path).pop());
+                attribute.parse_nested_meta(|derive| {
+                    derived.push(names_of(&derive.path));
                     Ok(())
                 })?;
             }
         }
-        for name in names {
-            self.implements(&name, called)?;
+        for derive in derived {
+            let names = self.names(listed.from, &Generics::default());
+            let implemented = names.derived(&derive);
+            let display = (implemented == ERROR && is_displayed).then(|| String::from(DISPLAY));
+            for implemented in std::iter::once(implemented).chain(display) {
+                self.lists_implementation(&implemented, listed.called)?;
+            }
         }
         Ok(())
     }
 
-    fn implements(&mut self, name: &str, called: &str) -> anyhow::Result<()> {
-        let path = format!("{name} for {called}");
+    fn lists_implementation(&mut self, implemented: &str, called: &str) -> anyhow::Result<()> {
+        let path = format!("{implemented} for {called}");
         self.listing.add(IMPLEMENTATION, &path, Shape::of(""))
     }
 
@@ -733,6 +906,7 @@ impl Reading<'_> {
     ) -> anyhow::Result<()> {
         let required = |has_default: bool| listed.can_be_written() && !has_default;
         for member in members {
+            let names = self.names(listed.from, generics);
             match member {
                 TraitItem::Fn(member)
                     if listed.can_be_written() || member.sig.receiver().is_some() =>
@@ -742,7 +916,7 @@ impl Reading<'_> {
                     self.function(listed, &path, generics, &member.sig, required)?;
                 }
                 TraitItem::Const(member) if listed.can_be_written() => {
-                    let shape = Shape::of(format!(": {}", shape::constant(&member.ty)))
+                    let shape = Shape::of(format!(": {}", shape::constant(&names, &member.ty)))
                         .marked(Mark::Required, required(member.default.is_some()));
                     self.listing
                         .add("const", &listed.within(&member.ident), shape)?;
@@ -751,7 +925,7 @@ impl Reading<'_> {
                     })?;
                 }
                 TraitItem::Type(member) => {
-                    let text = shape::declaration(&member.generics, Some(&member.bounds));
+                    let text = shape::declaration(&names, &member.generics, Some(&member.bounds));
                     let shape =
                         Shape::of(text).marked(Mark::Required, required(member.default.is_some()));
                     self.listing
@@ -770,15 +944,20 @@ impl Reading<'_> {
     }
 
     fn implementations_of(&mut self, place: &Place, listed: Listed<'_>) -> anyhow::Result<()> {
-        for Implementation { from, block } in
-            self.implementations.get(place).cloned().unwrap_or_default()
+        for by in self
+            .implementations
+            .of
+            .get(place)
+            .cloned()
+            .unwrap_or_default()
         {
+            let block = by.block;
             let listed = Listed {
-                from: &from,
+                from: &by.from,
                 ..listed
             };
             if let Some((implemented, _)) = &block.trait_ {
-                self.implements_with_types(&shape::path(implemented), listed, block)?;
+                self.awaits(implemented, listed.called, by.clone())?;
                 continue;
             }
             for member in &block.items {
@@ -806,25 +985,65 @@ impl Reading<'_> {
         Ok(())
     }
 
-    fn implements_with_types(
+    fn awaits(
         &mut self,
-        implemented: &str,
-        listed: Listed<'_>,
-        block: &ItemImpl,
+        implemented: &syn::Path,
+        called: &str,
+        by: Implementation<'a>,
     ) -> anyhow::Result<()> {
-        self.implements(implemented, listed.called)?;
+        let mut needs = Mentions::within(&by.block.generics);
+        needs.visit_path(implemented);
+        let names = names_of(implemented);
+        let converts = ["From", "TryFrom"].map(Some);
+        let needs = if converts.contains(&names.last().map(String::as_str)) {
+            self.places(&by.from, &needs)?
+        } else {
+            for segment in &implemented.segments {
+                self.follow(&by.from, &by.block.generics, |mentions| {
+                    mentions.visit_path_arguments(&segment.arguments);
+                })?;
+            }
+            self.api.mentioned(&by.from, &names)?.into_iter().collect()
+        };
+        self.awaited.push(Awaited {
+            implemented: shape::path(&self.names(&by.from, &by.block.generics), implemented),
+            called: called.to_owned(),
+            needs,
+            by: Some(by),
+        });
+        Ok(())
+    }
+
+    fn implements(&mut self, awaited: Awaited<'a>) -> anyhow::Result<()> {
+        let Awaited {
+            implemented,
+            called,
+            by,
+            ..
+        } = awaited;
+        self.lists_implementation(&implemented, &called)?;
+        let Some(Implementation { from, block }) = by else {
+            return Ok(());
+        };
         for member in &block.items {
             if let ImplItem::Type(member) = member {
-                let path = format!("<{} as {implemented}>::{}", listed.called, member.ident);
-                let shape = Shape::of(format!(" = {}", shape::ty(&member.ty)));
-                self.listing.add("type", &path, shape)?;
-                self.follow(listed.from, &block.generics, |mentions| {
+                let path = format!("<{called} as {implemented}>::{}", member.ident);
+                let ty = shape::ty(&self.names(&from, &block.generics), &member.ty);
+                self.listing
+                    .add("type", &path, Shape::of(format!(" = {ty}")))?;
+                self.follow(&from, &block.generics, |mentions| {
                     mentions.visit_type(&member.ty);
                 })?;
             }
         }
         Ok(())
     }
+}
+
+fn has_a_message(attributes: &[Attribute]) -> bool {
+    attributes
+        .iter()
+        .any(|attribute| attribute.path().is_ident("error"))
 }
 
 fn is_non_exhaustive(attributes: &[Attribute]) -> bool {
@@ -906,7 +1125,12 @@ mod tests {
         let text = shop.text();
         let handed_out: Vec<&str> = text
             .lines()
-            .filter(|line| !line.starts_with('#') && line.contains("front::"))
+            .filter(|line| {
+                line.contains(" for front::")
+                    || line
+                        .split_once(' ')
+                        .is_some_and(|(_, item)| item.starts_with("front::"))
+            })
             .collect();
         assert_eq!(
             handed_out,
@@ -916,7 +1140,7 @@ mod tests {
                 "field front::hidden::Keys::0: u8",
                 "field front::hidden::Maker::name: String",
                 "field front::hidden::Shut::Night::until: u8",
-                "field front::hidden::Stock::from: Maker",
+                "field front::hidden::Stock::from: front::hidden::Maker",
                 "field front::hidden::Stock::lamps: u8",
                 "field front::hidden::Unread::line: u8",
                 "fn front::hidden::Sorts::before(&self) -> bool",
@@ -932,7 +1156,7 @@ mod tests {
                 "variant front::hidden::Shut::Night {}",
             ]
         );
-        assert!(text.contains("type <Shop as FromStr>::Err = Unread"));
+        assert!(text.contains("type <Shop as std::str::FromStr>::Err = front::hidden::Unread"));
         assert_eq!(Listing::parse(&text).unwrap(), shop);
     }
 
@@ -972,7 +1196,7 @@ mod tests {
             (
                 "type Err = Unread",
                 "type Err = String",
-                "<Shop as FromStr>::Err",
+                "<Shop as std::str::FromStr>::Err",
             ),
         ] {
             let found = broken_in(SHOP, BEHIND, from, to);
@@ -1023,12 +1247,12 @@ mod tests {
     }
 
     #[test]
-    fn a_type_no_longer_handed_out_is_named_only_when_its_name_now_means_another() {
+    fn what_handed_a_type_out_is_named_when_it_hands_out_another_of_that_name() {
         let stock = "pub fn stock(&self) -> &crate::hidden::Stock { todo!() }";
         assert_eq!(broken_in(SHOP, BEHIND, stock, ""), ["Shop::stock"]);
         assert_eq!(
             broken_in(SHOP, BEHIND, "&crate::hidden::Stock", "&jiff::Stock"),
-            ["front::hidden::Stock"]
+            ["Shop::stock"]
         );
     }
 
@@ -1164,6 +1388,243 @@ mod tests {
         ] {
             assert_eq!(broken_by(from, to), [broken], "{from} -> {to}");
         }
+    }
+
+    const STOPS: &str = "
+        mod till; mod safe; mod stops;
+        pub use stops::{Named, Stop, count};
+        pub use safe::Error as SafeError;
+        pub fn close_till() -> Result<u8, till::Error> { todo!() }
+        pub fn both() -> (till::Error, safe::Error) { todo!() }
+    ";
+    const FAILS: &str = "
+        #[derive(Debug, thiserror::Error)]
+        pub enum Error { #[error(transparent)] Read(#[from] std::io::Error), #[error(\"shut\")] Shut }
+    ";
+    const STOPPED: &str = "
+        use std::fmt; use crate::{safe, till::Error};
+        #[derive(Debug, thiserror::Error)]
+        pub enum Stop { #[error(\"till\")] Till(#[from] Error), #[error(\"told\")] Told(String) }
+        impl From<safe::Error> for Stop { fn from(_: safe::Error) -> Stop { todo!() } }
+        impl From<std::io::Error> for Stop { fn from(_: std::io::Error) -> Stop { todo!() } }
+        impl From<fmt::Error> for Stop { fn from(_: fmt::Error) -> Stop { todo!() } }
+        impl From<Unheard> for Stop { fn from(_: Unheard) -> Stop { todo!() } }
+        struct Unheard;
+        #[derive(Clone)] pub struct Named(String);
+        impl From<Named> for String { fn from(_: Named) -> String { todo!() } }
+        impl<'a> IntoIterator for &'a Named { type Item = &'a Error; type IntoIter = std::vec::IntoIter<&'a Error>; }
+        pub fn count(by: fn(which: &Error) -> u8) -> Result<u8, Error> { todo!() }
+    ";
+
+    fn stops(edits: &[(&str, &str)]) -> anyhow::Result<Listing> {
+        let crates = tempfile::tempdir().unwrap();
+        let source = crates.path().join("front/src");
+        std::fs::create_dir_all(&source).unwrap();
+        let files = [
+            ("lib.rs", STOPS),
+            ("till.rs", FAILS),
+            ("safe.rs", FAILS),
+            ("stops.rs", STOPPED),
+        ];
+        for (from, _) in edits {
+            assert!(files.iter().any(|(_, text)| text.contains(from)), "{from}");
+        }
+        for (file, text) in files {
+            let edited = edits.iter().fold(String::from(text), |text, (from, to)| {
+                text.replace(from, to)
+            });
+            std::fs::write(source.join(file), edited).unwrap();
+        }
+        Listing::of(&Api::of(crates.path(), "front").unwrap())
+    }
+
+    fn broken_stops(edits: &[(&str, &str)]) -> Vec<String> {
+        stops(edits)
+            .unwrap()
+            .breaks_since(&stops(&[]).unwrap())
+            .into_iter()
+            .map(|broken| broken.path)
+            .collect()
+    }
+
+    #[test]
+    fn every_conversion_a_factory_can_use_is_listed_by_the_types_it_joins() {
+        let listing = stops(&[]).unwrap();
+        let text = listing.text();
+        let conversions: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("impl From<"))
+            .collect();
+        assert_eq!(
+            conversions,
+            [
+                "impl From<Named> for String",
+                "impl From<SafeError> for Stop",
+                "impl From<front::till::Error> for Stop",
+                "impl From<std::fmt::Error> for Stop",
+                "impl From<std::io::Error> for SafeError",
+                "impl From<std::io::Error> for Stop",
+                "impl From<std::io::Error> for front::till::Error",
+            ]
+        );
+        assert_eq!(Listing::parse(&text).unwrap(), listing);
+    }
+
+    #[test]
+    fn a_conversion_that_is_gone_is_named() {
+        for (from, to, broken) in [
+            (
+                "Till(#[from] Error)",
+                "Till(Error)",
+                "From<front::till::Error> for Stop",
+            ),
+            (
+                "impl From<safe::Error> for Stop { fn from(_: safe::Error) -> Stop { todo!() } }",
+                "",
+                "From<SafeError> for Stop",
+            ),
+            (
+                "impl From<fmt::Error> for Stop { fn from(_: fmt::Error) -> Stop { todo!() } }",
+                "",
+                "From<std::fmt::Error> for Stop",
+            ),
+            (
+                "impl From<Named> for String { fn from(_: Named) -> String { todo!() } }",
+                "",
+                "From<Named> for String",
+            ),
+            ("#[error(\"told\")] Told(String)", "", "Stop::Told"),
+        ] {
+            let found = broken_stops(&[(from, to)]);
+            assert_eq!(found[0], broken, "{from} -> {to}: {found:?}");
+        }
+        assert_eq!(
+            broken_stops(&[(
+                "impl<'a> IntoIterator for &'a Named { type Item = &'a Error; type IntoIter = std::vec::IntoIter<&'a Error>; }",
+                ""
+            )]),
+            [
+                "IntoIterator for &'a Named",
+                "<&'a Named as IntoIterator>::IntoIter",
+                "<&'a Named as IntoIterator>::Item",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_switch_between_two_listed_types_of_one_name_is_named() {
+        for (from, to, broken) in [
+            (
+                "pub fn close_till() -> Result<u8, till::Error>",
+                "pub fn close_till() -> Result<u8, safe::Error>",
+                "close_till",
+            ),
+            (
+                "-> Result<u8, Error>",
+                "-> Result<u8, safe::Error>",
+                "count",
+            ),
+            ("-> Result<u8, Error>", "-> Result<u8, fmt::Error>", "count"),
+            ("Told(String)", "Told(crate::till::String)", "Stop::Told::0"),
+        ] {
+            let edits = [(from, to), ("Shut }", "Shut } pub struct String;")];
+            assert_eq!(broken_stops(&edits), [broken], "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn how_a_type_is_written_where_it_is_declared_or_implemented_breaks_nothing() {
+        let allowed: [&[(&str, &str)]; 10] = [
+            &[
+                (
+                    "use crate::{safe, till::Error}",
+                    "use crate::{safe, till::Error, till}",
+                ),
+                ("#[from] Error", "#[from] till::Error"),
+            ],
+            &[("fmt::Error", "core::fmt::Error")],
+            &[("which: &Error", "whose: &Error")],
+            &[("Told(String)", "Told(std::string::String)")],
+            &[
+                ("#[from] Error", "Error"),
+                (
+                    "struct Unheard;",
+                    "struct Unheard; impl From<Error> for Stop {}",
+                ),
+            ],
+            &[
+                ("#[derive(Clone)]", ""),
+                ("struct Unheard;", "struct Unheard; impl Clone for Named {}"),
+            ],
+            &[
+                (
+                    "#[derive(Debug, thiserror::Error)]\n        pub enum Stop",
+                    "pub enum Stop",
+                ),
+                (
+                    "struct Unheard;",
+                    "struct Unheard; impl fmt::Debug for Stop {} impl std::error::Error for Stop {} impl fmt::Display for Stop {}",
+                ),
+            ],
+            &[(
+                "impl From<Unheard> for Stop { fn from(_: Unheard) -> Stop { todo!() } }",
+                "",
+            )],
+            &[(
+                "pub fn close_till()",
+                "pub use till::Error; pub fn close_till()",
+            )],
+            &[(
+                "pub fn close_till()",
+                "pub use till::Error as TillError; pub fn close_till()",
+            )],
+        ];
+        for edits in allowed {
+            assert_eq!(broken_stops(edits), Vec::<String>::new(), "{edits:?}");
+        }
+    }
+
+    #[test]
+    fn a_type_that_moves_takes_what_mentions_it_along() {
+        let shop = |place: &str| {
+            let front = "mod hidden; pub use hidden::Stop; mod back { TYPE } pub fn shut() -> Result<Vec<PLACE::Shut>, Stop> { todo!() }";
+            let hidden = "pub struct Stop; impl From<PLACE::Shut> for Stop {} TYPE";
+            let shut = "pub struct Shut { pub why: u8, pub next: Option<Box<PLACE::Shut>> }";
+            let (back, stays) = if place == "crate::back" {
+                (shut, "")
+            } else {
+                ("", shut)
+            };
+            listing(
+                &front.replace("TYPE", back).replace("PLACE", place),
+                &hidden.replace("TYPE", stays).replace("PLACE", place),
+            )
+        };
+        let (before, after) = (shop("crate::hidden"), shop("crate::back"));
+        assert!(before.text().contains("From<front::hidden::Shut> for Stop"));
+        assert!(after.text().contains("From<front::back::Shut> for Stop"));
+        assert_eq!(after.breaks_since(&before), []);
+    }
+
+    #[test]
+    fn a_new_name_for_an_exported_type_is_one_break_and_not_one_for_each_mention() {
+        assert_eq!(
+            broken_stops(&[("Error as SafeError", "Error as BoxError")]),
+            ["SafeError"]
+        );
+    }
+
+    #[test]
+    fn two_implementations_that_would_share_one_line_are_refused() {
+        let twice = [(
+            "struct Unheard;",
+            "struct Unheard; pub struct Of<T>(T); impl Clone for Of<u8> {} impl Clone for Of<u16> {} impl Stop { pub fn of(&self) -> Of<u8> { todo!() } }",
+        )];
+        let said = stops(&twice).unwrap_err().to_string();
+        assert!(
+            said.contains("impl Clone for front::stops::Of would be listed twice"),
+            "{said}"
+        );
     }
 
     #[test]

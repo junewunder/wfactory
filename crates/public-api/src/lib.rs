@@ -3,6 +3,7 @@
 mod api;
 mod listing;
 mod mentions;
+mod names;
 mod shape;
 
 pub use api::Api;

@@ -33,7 +33,9 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
             println!("wf API notes: compared with {}", before.commit);
             problems.extend(without_a_note(&listing, &before, &files, &notes));
         }
-        None => println!("wf API notes: compared nothing, since no commit holds {LISTING} yet"),
+        None => println!(
+            "wf API notes: compared nothing, since {LISTING} is not in the commit this work started from"
+        ),
     }
     let committed = std::fs::read_to_string(root.join(LISTING)).unwrap_or_default();
     if committed != listing.text() {
@@ -56,7 +58,9 @@ fn before(root: &Path) -> anyhow::Result<Option<Before>> {
     for branch in default_branch_refs(root)? {
         commits.extend(asked(root, &["merge-base", "HEAD", &branch])?);
     }
-    commits.extend(asked(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?);
+    if commits.is_empty() {
+        commits.extend(asked(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?);
+    }
     for commit in commits {
         let Some(listing) = asked(root, &["show", &format!("{commit}:{LISTING}")])? else {
             continue;
@@ -275,6 +279,19 @@ mod tests {
             std::fs::remove_file(again.with_file_name(name)).unwrap();
         }
         assert!(checkout.refusal().contains("restore the notes"));
+    }
+
+    #[test]
+    fn a_listing_the_branch_itself_brings_is_not_what_its_later_changes_are_compared_with() {
+        let checkout = Checkout::on_a_branch();
+        checkout.git(&["switch", "-q", "main"]);
+        checkout.git(&["rm", "-q", LISTING]);
+        checkout.commit();
+        checkout.git(&["switch", "-q", "-c", "brings-it"]);
+        write(checkout.root()).unwrap();
+        checkout.commit();
+        checkout.change("pub fn new()", "pub fn made()");
+        write(checkout.root()).unwrap();
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use syn::visit::{self, Visit};
-use syn::{Attribute, Expr, Pat, Path, TypeParam, TypePath};
+use syn::{Attribute, Expr, Generics, Pat, Path, TypeParam, TypePath};
 
 use crate::api::{Segments, names_of};
 
@@ -12,6 +12,16 @@ pub struct Mentions {
 }
 
 impl Mentions {
+    pub fn within(generics: &Generics) -> Mentions {
+        Mentions {
+            parameters: generics
+                .type_params()
+                .map(|parameter| parameter.ident.to_string())
+                .collect(),
+            paths: BTreeSet::new(),
+        }
+    }
+
     pub fn of_items(&self) -> impl Iterator<Item = &Segments> {
         self.paths.iter().filter(|path| {
             path.first()
