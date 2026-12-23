@@ -988,8 +988,7 @@ impl<'store> Tracker<'store> {
     }
 
     pub fn note(&mut self, id: UnitId, text: &str, now: Timestamp) -> Result<Unit, Error> {
-        let actor = self.acting.name().to_owned();
-        self.move_as(&actor, id, Event::Note, text, now)
+        self.owner(id, OwnerAction::Note, Event::Note, text, now)
     }
 
     fn owner(
@@ -1017,7 +1016,11 @@ impl<'store> Tracker<'store> {
             Keeps::Nothing,
         )?;
         change.commit()?;
-        log_owner_action(acting.name(), action, note, &used, &Stood::Unit(&stood));
+        let reason = match action {
+            OwnerAction::Note => acting.reason(),
+            _ => note,
+        };
+        log_owner_action(acting.name(), action, reason, &used, &Stood::Unit(&stood));
         Ok(unit)
     }
 

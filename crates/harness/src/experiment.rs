@@ -13,7 +13,7 @@ mod start;
 mod trial;
 mod trials;
 
-use experiments::{Record, Records, State};
+use experiments::{Record, Records, SessionCount, State};
 use wf::anyhow::Result;
 use wf::clap::{self, ArgMatches, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Value, json};
@@ -112,6 +112,12 @@ fn as_json_with(record: &Record, replacement: Option<&Record>) -> Result<Value> 
         shown["replaced_by"] = named(by);
     }
     Ok(shown)
+}
+
+fn with_sessions(mut shown: Value, sessions: SessionCount) -> Value {
+    shown["sessions_used"] = json!(sessions.used);
+    shown["over_budget"] = json!(sessions.over_budget());
+    shown
 }
 
 fn named(record: &Record) -> Value {

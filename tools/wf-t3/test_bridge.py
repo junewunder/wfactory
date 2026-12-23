@@ -8,7 +8,17 @@ GUIDE = HERE/'overseer.md' if (HERE/'overseer.md').exists() else HERE.parent.par
 FACTORY = """#!/bin/sh
 me=$(basename "$(pwd)")
 case "$1" in
-up) echo "$@" >> starts; touch running;;
+status|news|attend) ;;
+*) printf '%s\\0' "$@" >> actions;;
+esac
+case "$1" in
+tracker|resize) echo "result from $me";;
+up) if test -f in-flight; then
+    cat in-flight
+    echo "up changed nothing: units would be handed back as listed above" >&2
+    exit 1
+  fi
+  echo "$@" >> starts; touch running;;
 status) if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
   if test -f faults; then faults=$(cat faults); else faults='[]'; fi
   if test -f attended; then attended='{"by":"'$(cat attended)'"}'; else attended=null; fi
@@ -103,6 +113,14 @@ with tempfile.TemporaryDirectory() as tmp:
     def attends(folder=root):
         return (folder/'attended').read_text().strip()
 
+    def take_actions(folder=root):
+        path = folder/'actions'
+        if not path.exists():
+            return []
+        args = path.read_bytes().decode().split('\0')[:-1]
+        path.unlink()
+        return args
+
     def wait(local, other, *extra, minutes=1):
         (root/'mode').write_text(local)
         (root/'other'/'mode').write_text(other)
@@ -112,11 +130,16 @@ with tempfile.TemporaryDirectory() as tmp:
         return done.stdout, time.monotonic() - began
 
     try:
+        requeue = ['tracker', 'requeue', '32']
+        why = "the proxy's back; try again"
+        assert 'not attached' in call('act', args=requeue, why=why, error=True)
+        assert not take_actions(), 'attach before acting'
         error = call('take_over', error=True)
         assert 'No run is open' in error and 'nothing was started' in error, error
         assert not (root/'starts').exists()
 
         started = call('start', lanes=2, only=['ready', 'small'])
+        assert take_actions() == ['up', '--lanes', '2', '--until', '8h', '--only', 'ready', '--only', 'small']
         assert (root/'starts').read_text().splitlines() == ['up --lanes 2 --until 8h --only ready --only small']
         assert started['guide'] == GUIDE.read_text() and started['project_notes'] == 'Project notes.\n'
         assert started['wait_command'].split()[-5:] == ['wait', str(root), str(root/'factory'), '--attended-by', attends()] and str(root/'bridge.py') in started['wait_command']
@@ -140,6 +163,37 @@ with tempfile.TemporaryDirectory() as tmp:
         assert handed['wait_command'].split()[-1] == attends() != first_name, 'each start or take-over attends under a new name'
         assert 'retired_watch' not in call('take_over')
         assert call('status')['machines']['other']['run']['id'] == 7
+
+        for args in (['lane'], ['install'], ['tracker'], ['tracker', 'add'], ['tracker', 'recall', '32'], ['tracker requeue', '32']):
+            refused = call('act', args=args, why=why, error=True)
+            assert 'tracker requeue, tracker park, tracker unpark, tracker prioritize, tracker answer, tracker drop, tracker note, resize, up, down' in refused, refused
+        for override in (['--by', 'owner'], ['--by=owner'], ['--note', 'another reason'], ['--note=other'], ['--state-dir', 'elsewhere']):
+            assert override[0].split('=')[0] in call('act', args=requeue + override, why=why, error=True)
+        for invalid in (dict(args='up', why=why), dict(args=['tracker', 'park', 32], why=why), dict(args=requeue),
+                        dict(args=[], why=why), dict(args=requeue, why=' '), dict(args=requeue, why=why, by='owner')):
+            call('act', error=True, **invalid)
+        assert 'unknown' in call('act', args=requeue, why=why, machine='unknown', error=True)
+        for machine, args in (('local', ['up', '--when-quiet', '2h']), ('other', ['up', '--lanes', '2', '--when-quiet=2h'])):
+            refused = call('act', args=args, machine=machine, why=why, error=True)
+            assert '--when-quiet' in refused and 'shell' in refused and '--by NAME --note WHY' in refused, refused
+        assert not take_actions() and not take_actions(root/'other'), 'refused arguments must run nothing'
+
+        assert call('act', args=requeue, why=why) == f'result from {root.name}'
+        assert take_actions() == requeue + ['--by', attends(), '--note', why], 'use the latest name from take-over and one whole reason'
+        assert not take_actions(root/'other'), 'the machine defaults to local'
+        note = ['tracker', 'note', '32', "checked 'proxy'; it responds"]
+        assert call('act', args=note, machine='other', why=why) == 'result from other'
+        assert take_actions(root/'other') == note + ['--by', attends(), '--note', why], 'keep each argument intact through remote and ssh'
+        assert not take_actions(), 'a remote action must run only there'
+        call('act', args=['tracker', 'note', '32', '--', '-v worked'], why='--quiet hid the error')
+        assert take_actions() == ['tracker', 'note', '32', '--by', attends(), '--note=--quiet hid the error', '--', '-v worked']
+
+        listed = ''.join(f'unit {unit} would be handed back\n' for unit in range(1, 51))
+        (root/'other'/'in-flight').write_text(listed)
+        refused = call('act', args=['up'], machine='other', why=why, error=True)
+        assert listed + 'up changed nothing: units would be handed back as listed above' in refused, 'return the whole list before the refusal'
+        assert take_actions(root/'other') == ['up', '--by', attends(), '--note', why]
+        (root/'other'/'in-flight').unlink()
 
         out, took = wait('wake', 'sleep')
         assert took < 30, f'wait returns on the first machine to wake, took {took:.0f}s'
@@ -295,6 +349,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
         name, before = attends(), cursors()
         (root/'other'/'attended').write_text('overseer-elsewhere')
+        assert 'other' in call('act', args=requeue, why=why, machine='other', error=True)
+        assert not take_actions(root/'other'), 'do not act on a machine attended by someone else'
         out, _ = wait('quiet', 'quiet', '--attended-by', name)
         assert out.splitlines()[-1] == 'woke: time' and 'overseer-elsewhere attends its run' in out and f'./factory attend {name}' in out, out
         assert cursors() == before | {'local': f'{root.name}-quiet'} and wakes()[-1]['machines']['other']['state'] == 'superseded', 'only the local factory says who is current'
@@ -322,6 +378,10 @@ with tempfile.TemporaryDirectory() as tmp:
             assert out.startswith('superseded:') and attends() in out and took < 30, out
             assert cursors() == before, 'a wait superseded through another copy moves no cursor'
             assert [w['ended_by'] for w in wakes()[-2:]] == ['superseded'] * 2
+            for machine in ('local', 'other'):
+                refused = call('act', args=requeue, why=why, machine=machine, error=True)
+                assert refused + '\n' == out, refused
+            assert not take_actions() and not take_actions(root/'other'), 'a superseded server acts nowhere'
             refused = call('stop', error=True)
             assert refused + '\n' == out and not (root/'downs').exists() and (root/'running').exists(), 'a superseded server stops nothing: ' + refused
         finally:
