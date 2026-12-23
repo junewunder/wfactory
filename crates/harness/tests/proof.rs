@@ -239,3 +239,42 @@ fn new_tests_are_listed_apart_from_the_commands_output_and_the_verdict_is_the_st
         assert_eq!(git(&repo, &["status", "--porcelain"]), "");
     }
 }
+
+#[test]
+fn a_goal_check_says_what_the_command_tells_and_the_verdict_is_the_status() {
+    let candidate = Candidate::new();
+    for (script, status, said) in [
+        (
+            "echo noise; grep -q candidate named",
+            0,
+            "the command judges the goal: it passes on the candidate and fails without the change (exit 1)\n",
+        ),
+        (
+            "echo noise; exit 3",
+            1,
+            "the command fails on the candidate (exit 3)\n",
+        ),
+        (
+            "echo noise; exit 0",
+            1,
+            "the command passes without the change, so it cannot tell the work from no work\n",
+        ),
+        (
+            "echo noise; grep -q candidate named || exit 127",
+            NO_VERDICT,
+            "could not tell: without the change the command exited with 127, which says it did not run or gave no verdict\n",
+        ),
+    ] {
+        let ran = wfactory()
+            .args(["proof", "goal-check", "--base", "base", "--"])
+            .args(["sh", "-c", script])
+            .current_dir(candidate.repo())
+            .env("WF_STATE_DIR", candidate.dir.path().join("state"))
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(status), "{ran:?}");
+        assert_eq!(String::from_utf8(ran.stdout).unwrap(), said);
+        assert!(String::from_utf8_lossy(&ran.stderr).contains("noise"));
+        candidate.assert_put_back();
+    }
+}

@@ -15,6 +15,7 @@ pub struct ReservedDecision<'a> {
     pub passage: String,
     pub stands_in: StandsIn<'a>,
     pub since_then: SinceThen<'a>,
+    pub discussed_before_the_owner: Vec<&'a Comment>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,24 +30,47 @@ pub enum SinceThen<'a> {
     OwnerSpokeAfter(Vec<&'a Comment>),
 }
 
-impl SinceThen<'_> {
-    fn after(record: &Assignment, reserving: Option<usize>) -> SinceThen<'_> {
-        let spoke: Vec<&Comment> = record
-            .comments
-            .iter()
-            .enumerate()
-            .filter(|(at, comment)| {
-                comment.voice == Some(Voice::Owner)
-                    && is_written_after(&record.comments, *at, reserving)
-            })
-            .map(|(_, comment)| comment)
-            .collect();
-        if spoke.is_empty() {
+impl<'a> SinceThen<'a> {
+    fn of(record: &'a Assignment, owners_words: &[usize]) -> SinceThen<'a> {
+        if owners_words.is_empty() {
             SinceThen::Unanswered
         } else {
-            SinceThen::OwnerSpokeAfter(spoke)
+            SinceThen::OwnerSpokeAfter(
+                owners_words
+                    .iter()
+                    .map(|at| &record.comments[*at])
+                    .collect(),
+            )
         }
     }
+}
+
+fn owners_words_after(record: &Assignment, reserving: Option<usize>) -> Vec<usize> {
+    (0..record.comments.len())
+        .filter(|at| {
+            record.comments[*at].voice == Some(Voice::Owner)
+                && is_written_after(&record.comments, *at, reserving)
+        })
+        .collect()
+}
+
+fn discussed_before<'a>(
+    record: &'a Assignment,
+    owners_words: &[usize],
+    reserving: Option<usize>,
+) -> Vec<&'a Comment> {
+    record
+        .comments
+        .iter()
+        .enumerate()
+        .filter(|(at, comment)| {
+            (comment.voice != Some(Voice::Owner) || reserving == Some(*at))
+                && owners_words
+                    .iter()
+                    .any(|word| is_written_after(&record.comments, *word, Some(*at)))
+        })
+        .map(|(_, comment)| comment)
+        .collect()
 }
 
 fn is_written_after(comments: &[Comment], at: usize, reserving: Option<usize>) -> bool {
@@ -148,13 +172,15 @@ pub fn reserved_decisions(record: &Assignment) -> Vec<ReservedDecision<'_>> {
     let mut keys = BTreeSet::new();
     let mut decisions = Vec::new();
     for from in without_the_owners_replies(record, reserving) {
+        let owners_words = owners_words_after(record, from.at);
         for passage in from.passages {
             let wanted = format!("{}/{}", from.place, passage.first_words);
             decisions.push(ReservedDecision {
                 key: unused_key(wanted, &mut keys),
                 passage: passage.text,
                 stands_in: from.stands_in,
-                since_then: SinceThen::after(record, from.at),
+                since_then: SinceThen::of(record, &owners_words),
+                discussed_before_the_owner: discussed_before(record, &owners_words, from.at),
             });
         }
     }

@@ -7,6 +7,7 @@ use anyhow::Context;
 use machines::unit::State;
 use os::{End, How, JobName, Observed, Os};
 
+use crate::breach::Breach;
 use crate::rig::Unit;
 
 const PROC: &str = "/proc";
@@ -40,6 +41,15 @@ pub struct Leftovers(BTreeSet<(Kind, String)>);
 impl Leftovers {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub fn breaches(&self) -> impl Iterator<Item = Breach> {
+        self.0.iter().map(|(kind, what)| Breach {
+            title: "A run that was stopped left something behind",
+            said: format!("{kind}: {what}"),
+            unit: None,
+            at: None,
+        })
     }
 }
 
@@ -335,6 +345,10 @@ mod tests {
             )
         );
         assert!(!left.is_empty());
+        assert_eq!(
+            left.breaches().map(|breach| breach.said).nth(3).unwrap(),
+            format!("git lock: {lock}")
+        );
     }
 
     #[test]

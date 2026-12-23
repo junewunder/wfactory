@@ -13,6 +13,13 @@ struct Word<'a> {
 pub struct TestFunction {
     pub name: String,
     pub code: String,
+    pub ignored: bool,
+}
+
+#[derive(Default)]
+struct Marks {
+    test: bool,
+    ignored: bool,
 }
 
 fn words(source: &str) -> Vec<Word<'_>> {
@@ -91,6 +98,16 @@ fn marks_a_test(attribute: &[Word<'_>]) -> bool {
         .take_while(|word| !matches!(*word, "(" | "]" | "="))
         .last()
         == Some("test")
+}
+
+fn marks_as_ignored(attribute: &[Word<'_>]) -> bool {
+    match text(attribute, 2) {
+        "ignore" => true,
+        "cfg_attr" => attribute
+            .windows(2)
+            .any(|pair| pair[0].text == "," && pair[1].text == "ignore"),
+        _ => false,
+    }
 }
 
 fn test_modules(source: &str) -> Vec<Range<usize>> {
@@ -179,14 +196,15 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
         .collect();
     let mut found = Vec::new();
     let mut inside: Vec<Option<&str>> = Vec::new();
-    let mut is_test = false;
+    let mut marks = Marks::default();
     let mut at = 0;
     while let Some(word) = words.get(at) {
         let next = text(&words, at + 1);
         match (word.text, next) {
             ("#", "[") => {
                 let after = after_group(&words, at + 1);
-                is_test |= marks_a_test(&words[at..after]);
+                marks.test |= marks_a_test(&words[at..after]);
+                marks.ignored |= marks_as_ignored(&words[at..after]);
                 at = after;
                 continue;
             }
@@ -195,8 +213,8 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
                 continue;
             }
             ("async" | "unsafe" | "const" | "extern", _) => {}
-            ("fn", name) if is_test && name != "$" => {
-                is_test = false;
+            ("fn", name) if marks.test && name != "$" => {
+                let ignored = std::mem::take(&mut marks).ignored;
                 let opening = (at..words.len())
                     .find(|at| text(&words, *at) == "{")
                     .unwrap_or(words.len());
@@ -209,25 +227,26 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
                         .map(|word| word.text)
                         .collect::<Vec<_>>()
                         .join(" "),
+                    ignored,
                 });
                 at = after;
                 continue;
             }
             ("mod", name) if text(&words, at + 2) == "{" => {
-                is_test = false;
+                marks = Marks::default();
                 inside.push(Some(name));
                 at += 3;
                 continue;
             }
             ("{", _) => {
-                is_test = false;
+                marks = Marks::default();
                 inside.push(None);
             }
             ("}", _) => {
-                is_test = false;
+                marks = Marks::default();
                 inside.pop();
             }
-            _ => is_test = false,
+            _ => marks = Marks::default(),
         }
         at += 1;
     }
@@ -246,6 +265,26 @@ mod tests {
             .map(|test| test.name)
             .collect();
         assert_eq!(names, ["top", "tests::deep::inner", "tests::after"]);
+    }
+
+    #[test]
+    fn a_test_is_ignored_by_its_own_attribute_in_any_order_and_not_by_a_neighbours() {
+        let source = "#[ignore]\n#[test]\nfn before() {}\n#[test]\n#[ignore = \"slow\"]\nfn after() {}\n#[test]\n#[cfg_attr(unix, ignore = \"slow\")]\nfn on_unix() {}\n#[ignore]\nfn helper() {}\n#[test]\n#[should_panic(expected = \"ignore\")]\nfn runs() {}\n#[test]\n#[cfg_attr(ignore, should_panic)]\nfn runs_too() {}\n";
+        let ignored: Vec<(String, bool)> = test_functions(source)
+            .into_iter()
+            .map(|test| (test.name, test.ignored))
+            .collect();
+        assert_eq!(
+            ignored,
+            [
+                ("before", true),
+                ("after", true),
+                ("on_unix", true),
+                ("runs", false),
+                ("runs_too", false),
+            ]
+            .map(|(name, ignored)| (name.to_owned(), ignored))
+        );
     }
 
     #[test]

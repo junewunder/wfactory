@@ -7,10 +7,12 @@ use machines::unit::State;
 use machines::{Machine, experiment};
 use rusqlite::{Connection, OpenFlags};
 
-const STATE: &str = "state.db";
-const LOG: &str = "log.db";
+use crate::breach::Breach;
 
-pub fn breaches(state_dir: &Path) -> anyhow::Result<Vec<String>> {
+const STATE: &str = "state.db";
+pub const LOG: &str = "log.db";
+
+pub fn breaches(state_dir: &Path) -> anyhow::Result<Vec<Breach>> {
     let state = open(&state_dir.join(STATE))?;
     let log = open(&state_dir.join(LOG))?;
     let titles = Titles::read(&state)?;
@@ -18,8 +20,8 @@ pub fn breaches(state_dir: &Path) -> anyhow::Result<Vec<String>> {
     let mut found = broken_histories(&histories(&state)?, &titles)?;
     found.extend(overlapping_attempts(&jobs, &titles)?);
     found.extend(unmatched(
-        &recorded(&state)?,
-        &recorded(&log)?,
+        &recorded(&state, Timestamp::from_millisecond)?,
+        &recorded(&log, Timestamp::from_microsecond)?,
         &jobs,
         &titles,
     ));
@@ -100,10 +102,10 @@ fn histories(state: &Connection) -> anyhow::Result<BTreeMap<i64, Vec<Move>>> {
 fn broken_histories(
     histories: &BTreeMap<i64, Vec<Move>>,
     titles: &Titles,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<Vec<Breach>> {
     let mut found = Vec::new();
     for (unit, moves) in histories {
-        found.extend(broken_history(&titles.name(*unit), moves)?);
+        found.extend(broken_history(*unit, &titles.name(*unit), moves)?);
     }
     Ok(found)
 }
@@ -154,7 +156,7 @@ impl<'a> Holds<'a> {
     }
 }
 
-fn broken_history(unit: &str, moves: &[Move]) -> anyhow::Result<Vec<String>> {
+fn broken_history(id: i64, unit: &str, moves: &[Move]) -> anyhow::Result<Vec<Breach>> {
     let claimed = State::Claimed.to_string();
     let mut found = Vec::new();
     let mut holds = Holds(Vec::new());
@@ -166,28 +168,36 @@ fn broken_history(unit: &str, moves: &[Move]) -> anyhow::Result<Vec<String>> {
         } else {
             None
         };
+        let at = time(moved.at)?;
+        let mut breaks = |title, said| {
+            found.push(Breach {
+                title,
+                said,
+                unit: Some(id),
+                at: Some(at),
+            });
+        };
         if let Some(first) = still_held {
-            found.push(format!(
-                "{unit} was claimed by {} (attempt {}) at {} while {} still held it (attempt {}, claimed at {})",
+            let said = format!(
+                "{unit} was claimed by {} (attempt {}) at {at} while {} still held it (attempt {}, claimed at {})",
                 moved.actor,
                 moved.attempt(),
-                time(moved.at)?,
                 first.actor,
                 first.attempt(),
                 time(first.at)?,
-            ));
+            );
+            breaks("A unit is claimed while another holder still has it", said);
         } else if let Some(before) = before.filter(|before| before.to != moved.from)
             && !explained
         {
-            found.push(format!(
-                "{unit} went from {} to {} by {} at {}, but the transition before it, {}, left it {}",
-                moved.from,
-                moved.to,
-                moved.event,
-                time(moved.at)?,
-                before.event,
-                before.to,
-            ));
+            let said = format!(
+                "{unit} went from {} to {} by {} at {at}, but the transition before it, {}, left it {}",
+                moved.from, moved.to, moved.event, before.event, before.to,
+            );
+            breaks(
+                "A unit leaves a state that its last transition did not leave it in",
+                said,
+            );
         }
         if moved.to != claimed {
             holds.end(moved);
@@ -249,7 +259,7 @@ fn attempt_jobs(state: &Connection) -> anyhow::Result<Vec<AttemptJob>> {
     Ok(jobs)
 }
 
-fn overlapping_attempts(jobs: &[AttemptJob], titles: &Titles) -> anyhow::Result<Vec<String>> {
+fn overlapping_attempts(jobs: &[AttemptJob], titles: &Titles) -> anyhow::Result<Vec<Breach>> {
     let mut of_unit: BTreeMap<i64, Vec<&AttemptJob>> = BTreeMap::new();
     for job in jobs {
         of_unit.entry(job.unit).or_default().push(job);
@@ -269,7 +279,7 @@ fn overlapping_attempts(jobs: &[AttemptJob], titles: &Titles) -> anyhow::Result<
     pairs
         .into_values()
         .map(|(earlier, later)| {
-            Ok(format!(
+            let said = format!(
                 "{} had jobs of two attempts alive at once: job {} of attempt {} ({}) and job {} of attempt {} ({})",
                 titles.name(earlier.unit),
                 earlier.id,
@@ -278,7 +288,13 @@ fn overlapping_attempts(jobs: &[AttemptJob], titles: &Titles) -> anyhow::Result<
                 later.id,
                 later.attempt,
                 later.span()?,
-            ))
+            );
+            Ok(Breach {
+                title: "Jobs of two attempts of one unit are alive at once",
+                said,
+                unit: Some(earlier.unit),
+                at: Some(time(earlier.launched_at.max(later.launched_at))?),
+            })
         })
         .collect()
 }
@@ -295,14 +311,23 @@ struct Recorded {
     detail: String,
 }
 
-fn recorded(database: &Connection) -> anyhow::Result<BTreeMap<Recorded, usize>> {
-    let mut times = BTreeMap::new();
+#[derive(Clone, Copy, Default)]
+struct Times {
+    count: usize,
+    last: Option<Timestamp>,
+}
+
+fn recorded(
+    database: &Connection,
+    dated: fn(i64) -> Result<Timestamp, jiff::Error>,
+) -> anyhow::Result<BTreeMap<Recorded, Times>> {
+    let mut times: BTreeMap<Recorded, Times> = BTreeMap::new();
     let mut statement = database.prepare(
-        "SELECT machine, subject, from_state, event, to_state, actor, note, detail
+        "SELECT machine, subject, from_state, event, to_state, actor, note, detail, at
          FROM transition WHERE machine != ?1",
     )?;
     let rows = statement.query_map([experiment::State::NAME], |row| {
-        Ok(Recorded {
+        let recorded = Recorded {
             machine: row.get(0)?,
             subject: row.get(1)?,
             from: row.get(2)?,
@@ -311,51 +336,69 @@ fn recorded(database: &Connection) -> anyhow::Result<BTreeMap<Recorded, usize>> 
             actor: row.get(5)?,
             note: row.get(6)?,
             detail: row.get(7)?,
-        })
+        };
+        Ok((recorded, row.get(8)?))
     })?;
     for row in rows {
-        *times.entry(row?).or_insert(0) += 1;
+        let (recorded, at) = row?;
+        let times = times.entry(recorded).or_default();
+        times.count += 1;
+        times.last = times.last.max(Some(dated(at)?));
     }
     Ok(times)
 }
 
 fn unmatched(
-    stored: &BTreeMap<Recorded, usize>,
-    logged: &BTreeMap<Recorded, usize>,
+    stored: &BTreeMap<Recorded, Times>,
+    logged: &BTreeMap<Recorded, Times>,
     jobs: &[AttemptJob],
     titles: &Titles,
-) -> Vec<String> {
-    let times = |rows: &BTreeMap<Recorded, usize>, row| rows.get(row).copied().unwrap_or(0);
+) -> Vec<Breach> {
+    let times = |rows: &BTreeMap<Recorded, Times>, row| rows.get(row).copied().unwrap_or_default();
     let only_logged = logged.keys().filter(|row| !stored.contains_key(row));
     stored
         .keys()
         .chain(only_logged)
         .filter_map(|row| {
             let (in_store, in_log) = (times(stored, row), times(logged, row));
-            (in_store != in_log).then(|| {
-                format!(
-                    "{} went from {} to {} by {} of {} {in_store} times in {STATE} and {in_log} times in {LOG}, with the detail {}",
-                    subject(row, jobs, titles),
-                    row.from,
-                    row.to,
-                    row.event,
-                    row.actor,
-                    row.detail,
-                )
+            (in_store.count != in_log.count).then(|| {
+                let (unit, subject) = subject(row, jobs, titles);
+                Breach {
+                    title: if in_store.count > in_log.count {
+                        "A state change in the store is missing from the log"
+                    } else {
+                        "A state change in the log is missing from the store"
+                    },
+                    said: format!(
+                        "{subject} went from {} to {} by {} of {} {} times in {STATE} and {} times in {LOG}, with the detail {}",
+                        row.from,
+                        row.to,
+                        row.event,
+                        row.actor,
+                        in_store.count,
+                        in_log.count,
+                        row.detail,
+                    ),
+                    unit,
+                    at: in_store.last.max(in_log.last),
+                }
             })
         })
         .collect()
 }
 
-fn subject(row: &Recorded, jobs: &[AttemptJob], titles: &Titles) -> String {
+fn subject(row: &Recorded, jobs: &[AttemptJob], titles: &Titles) -> (Option<i64>, String) {
     if row.machine == State::NAME {
-        return titles.name(row.subject);
+        return (Some(row.subject), titles.name(row.subject));
     }
     let job = jobs
         .iter()
         .find(|job| row.machine == machines::job::State::NAME && job.id == row.subject);
     match job {
-        Some(job) => format!("{}: its job {}", titles.name(job.unit), job.id),
-        None => format!("{} {}", row.machine, row.subject),
+        Some(job) => (
+            Some(job.unit),
+            format!("{}: its job {}", titles.name(job.unit), job.id),
+        ),
+        None => (None, format!("{} {}", row.machine, row.subject)),
     }
 }

@@ -50,6 +50,7 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::Withdraw => &["tracker", "withdraw", "keep-api"],
         OwnerAction::Resize => &["resize", "1", "2", "3"],
         OwnerAction::Up => &["up", "--lanes", "4", "--until", "2027-02-01T00:00:00Z"],
+        OwnerAction::MoveBack => &["up", "--back"],
         OwnerAction::Down => &["down"],
     }
 }
@@ -79,6 +80,7 @@ fn stood(action: OwnerAction) -> Value {
             json!({"question": 1, "title": "Keep the old API?"})
         }
         OwnerAction::Resize => run(3, "none"),
+        OwnerAction::MoveBack => run(2, "none"),
         OwnerAction::Up => run(4, "2027-02-01T00:00:00Z"),
         OwnerAction::Down => run(2, &now().to_string()),
     }
@@ -135,6 +137,10 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
                 .unwrap()
                 .unwrap();
         }
+        OwnerAction::MoveBack => {
+            drop(store);
+            super::move_back_tests::moves_to_this_build(state_dir);
+        }
         _ => {}
     }
 }
@@ -147,6 +153,10 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
     let os = Scripted::new();
     let factory = Factory::new("f");
     let ended = match &cli.command {
+        FactoryCommand::Up(args) if args.back => {
+            factory.back_on(&os, dir.to_owned(), &acting, &state_dir, (&Stands, false))?;
+            ExitCode::SUCCESS
+        }
         FactoryCommand::Up(args) => {
             let exe = Path::new("/bin/f");
             factory.up_on(&os, (dir, exe), args, &acting, &state_dir, &Stands)?;

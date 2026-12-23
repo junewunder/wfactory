@@ -3,9 +3,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, ensure};
+use jiff::Timestamp;
 use rusqlite::{Connection, Row};
 use serde::Deserialize;
 
+use crate::breach::Breach;
 use crate::rig::said_by;
 
 const MAY_CHANGE: &str = "may change";
@@ -41,6 +43,17 @@ struct Branch<'r> {
     tip: String,
     since_the_seed: Vec<String>,
     all: HashSet<String>,
+}
+
+impl Landing<'_> {
+    fn breach(&self, title: &'static str, said: String) -> anyhow::Result<Breach> {
+        Ok(Breach {
+            title,
+            said,
+            unit: Some(self.unit),
+            at: self.at.map(Timestamp::from_millisecond).transpose()?,
+        })
+    }
 }
 
 impl<'r> Branch<'r> {
@@ -86,6 +99,7 @@ struct Push {
     commit: String,
     onto: String,
     ended: bool,
+    at: i64,
 }
 
 struct Candidate {
@@ -125,6 +139,7 @@ struct Landing<'j> {
     commit: &'j str,
     pushed_at: i64,
     recorded: bool,
+    at: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -137,20 +152,20 @@ struct GatePassed {
     checks: Vec<String>,
 }
 
-pub fn unchecked_landings(remote: &Remote, store: &Connection) -> anyhow::Result<Vec<String>> {
+pub fn unchecked_landings(remote: &Remote, store: &Connection) -> anyhow::Result<Vec<Breach>> {
     let branch = Branch::read(remote)?;
     let journal = Journal::read(store)?;
     let landings = journal.landings(&branch);
     let mut breaches = branch.strays(&journal, &landings)?;
     for landing in &landings {
-        breaches.extend(journal.breach_of(landing, &branch));
+        breaches.extend(journal.breach_of(landing, &branch)?);
     }
-    breaches.extend(journal.landed_twice(&landings, &branch));
+    breaches.extend(journal.landed_twice(&landings, &branch)?);
     Ok(breaches)
 }
 
 impl Branch<'_> {
-    fn strays(&self, journal: &Journal, landings: &[Landing<'_>]) -> anyhow::Result<Vec<String>> {
+    fn strays(&self, journal: &Journal, landings: &[Landing<'_>]) -> anyhow::Result<Vec<Breach>> {
         let name = &self.remote.branch;
         let mut brought: HashSet<String> = landings
             .iter()
@@ -161,10 +176,15 @@ impl Branch<'_> {
         }
         let mut breaches = Vec::new();
         if !self.holds(&self.remote.seeded) {
-            breaches.push(format!(
-                "{name} no longer holds the seeded commit {}: its history was rewritten",
-                self.remote.seeded
-            ));
+            breaches.push(Breach {
+                title: "The default branch loses a commit it held",
+                said: format!(
+                    "{name} no longer holds the seeded commit {}: its history was rewritten",
+                    self.remote.seeded
+                ),
+                unit: None,
+                at: None,
+            });
         }
         breaches.extend(
             self.since_the_seed
@@ -176,7 +196,12 @@ impl Branch<'_> {
                     } else {
                         format!("commit {commit} on {name}")
                     };
-                    format!("{which} belongs to no unit's landing")
+                    Breach {
+                        title: "The default branch holds a commit that no unit landed",
+                        said: format!("{which} belongs to no unit's landing"),
+                        unit: None,
+                        at: None,
+                    }
                 }),
         );
         Ok(breaches)
@@ -208,7 +233,7 @@ impl Journal {
         let pushes = rows(
             store,
             "SELECT unit, attempt, seq, json_extract(input, '$.commit'), json_extract(input, '$.onto'),
-               result IS NOT NULL
+               result IS NOT NULL, COALESCE(ended_at, started_at)
              FROM effect
              WHERE kind = 'push' AND (result IS NULL OR json_extract(result, '$.push') = 'landed')
              ORDER BY id",
@@ -220,6 +245,7 @@ impl Journal {
                     commit: row.get(3)?,
                     onto: row.get(4)?,
                     ended: row.get(5)?,
+                    at: row.get(6)?,
                 })
             },
         )?;
@@ -293,21 +319,21 @@ impl Journal {
     fn landings(&self, branch: &Branch<'_>) -> Vec<Landing<'_>> {
         let by_a_lander = self.candidates.iter().filter_map(|candidate| {
             let commit = candidate.landed.as_deref()?;
+            let push = self
+                .pushes
+                .iter()
+                .filter(|push| {
+                    (push.unit, push.attempt) == (candidate.unit, candidate.attempt)
+                        && push.commit == commit
+                })
+                .max_by_key(|push| push.seq);
             Some(Landing {
                 unit: candidate.unit,
                 attempt: candidate.attempt,
                 commit,
-                pushed_at: self
-                    .pushes
-                    .iter()
-                    .filter(|push| {
-                        (push.unit, push.attempt) == (candidate.unit, candidate.attempt)
-                            && push.commit == commit
-                    })
-                    .map(|push| push.seq)
-                    .max()
-                    .unwrap_or(i64::MAX),
+                pushed_at: push.map_or(i64::MAX, |push| push.seq),
                 recorded: true,
+                at: push.map(|push| push.at),
             })
         });
         let mut landings: Vec<Landing<'_>> = by_a_lander.collect();
@@ -322,6 +348,7 @@ impl Journal {
                 commit: &push.commit,
                 pushed_at: push.seq,
                 recorded: push.ended && self.finished_by_its_lane(push),
+                at: Some(push.at),
             })
             .partition(|landing| landing.recorded);
         for landing in recorded.into_iter().chain(unrecorded) {
@@ -354,25 +381,45 @@ impl Journal {
         format!("{title} (unit {unit})")
     }
 
-    fn breach_of(&self, landing: &Landing<'_>, branch: &Branch<'_>) -> Option<String> {
+    fn breach_of(
+        &self,
+        landing: &Landing<'_>,
+        branch: &Branch<'_>,
+    ) -> anyhow::Result<Option<Breach>> {
         let who = self.named(landing.unit);
         let (commit, name) = (landing.commit, &branch.remote.branch);
         if !branch.holds(commit) {
-            return Some(format!(
-                "{who} is recorded as landed at {commit}, which is not on {name}"
-            ));
+            let said = format!("{who} is recorded as landed at {commit}, which is not on {name}");
+            return landing
+                .breach(
+                    "A unit is recorded as landed at a commit the default branch does not hold",
+                    said,
+                )
+                .map(Some);
         }
         if !landing.recorded
             && let Some(unit) = self.units.get(&landing.unit)
             && !(unit.attempt == landing.attempt && STILL_AT_IT.contains(&unit.state.as_str()))
         {
-            return Some(format!(
+            let said = format!(
                 "{who} put {commit} on {name} in attempt {}, and the store records no such landing: the unit is {}",
                 landing.attempt, unit.state
-            ));
+            );
+            return landing
+                .breach(
+                    "A unit's commit reaches the default branch and the store records no landing",
+                    said,
+                )
+                .map(Some);
         }
         self.unproven(landing)
-            .map(|why| format!("{who} landed {commit}, but {why}"))
+            .map(|why| {
+                landing.breach(
+                    "A unit lands a commit that its checks did not pass on",
+                    format!("{who} landed {commit}, but {why}"),
+                )
+            })
+            .transpose()
     }
 
     fn unproven(&self, landing: &Landing<'_>) -> Option<String> {
@@ -436,26 +483,33 @@ impl Journal {
         })
     }
 
-    fn landed_twice(&self, landings: &[Landing<'_>], branch: &Branch<'_>) -> Vec<String> {
-        let mut by_unit: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    fn landed_twice(
+        &self,
+        landings: &[Landing<'_>],
+        branch: &Branch<'_>,
+    ) -> anyhow::Result<Vec<Breach>> {
+        let mut by_unit: BTreeMap<i64, Vec<&Landing<'_>>> = BTreeMap::new();
         for landing in landings {
             if branch.holds(landing.commit) {
-                by_unit
-                    .entry(landing.unit)
-                    .or_default()
-                    .push(format!("{} in attempt {}", landing.commit, landing.attempt));
+                by_unit.entry(landing.unit).or_default().push(landing);
             }
         }
         by_unit
             .into_iter()
             .filter(|(_, landed)| landed.len() > 1)
-            .map(|(unit, landed)| {
-                format!(
+            .filter_map(|(unit, landed)| {
+                let last = landed.iter().max_by_key(|landing| landing.at)?;
+                let each: Vec<String> = landed
+                    .iter()
+                    .map(|landing| format!("{} in attempt {}", landing.commit, landing.attempt))
+                    .collect();
+                let said = format!(
                     "{} landed {} times: {}",
                     self.named(unit),
                     landed.len(),
-                    landed.join(", ")
-                )
+                    each.join(", ")
+                );
+                Some(last.breach("A unit lands more than once", said))
             })
             .collect()
     }

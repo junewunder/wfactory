@@ -148,10 +148,7 @@ impl GateJobs<'_> {
             .with_context(|| format!("cannot create {}", self.output_dir.display()))?;
         let clock = self.clock;
         let began = clock();
-        let tag = self.kept_by.as_ref().map_or_else(
-            || String::from(STACK_GATE_TAG),
-            |kept_by| lane::stack_gate_tag(kept_by.run),
-        );
+        let run = self.kept_by.as_ref().map(|kept_by| kept_by.run);
         let request = Request {
             sandbox: None,
             command: self.check.command.clone(),
@@ -163,7 +160,7 @@ impl GateJobs<'_> {
             slots: self.check.slots.clone(),
             stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
             time_limit: Some(self.check.time_limit),
-            tag: Some(format!("{tag}{}:{}", asked.commit, began.as_millisecond())),
+            tag: Some(lane::stack_gate_job_tag(run, asked.commit, began)),
         };
         let asking = Asking {
             patience: SignedDuration::MAX,

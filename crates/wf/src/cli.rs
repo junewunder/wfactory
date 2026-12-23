@@ -78,6 +78,7 @@ impl FactoryCli {
 impl FactoryCommand {
     pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
         let (action, note) = match self {
+            FactoryCommand::Up(args) if args.back => (OwnerAction::MoveBack, &args.note),
             FactoryCommand::Up(args) => (OwnerAction::Up, &args.note),
             FactoryCommand::Resize { note, .. } => (OwnerAction::Resize, note),
             FactoryCommand::Down(args) => (OwnerAction::Down, &args.note),
@@ -260,6 +261,12 @@ pub struct UpArgs {
         help = "Keep the factory's stack lander with this run, which lands the finished pull requests of every machine: give it to one machine's run only, as a second would gate the same work again and land nothing ungated. A new run keeps none unless told; an open run keeps its answer, and =false hands the job to another machine once the gate running now is through"
     )]
     pub stack_lander: Option<bool>,
+    #[arg(
+        long,
+        conflicts_with_all = ["lanes", "kind", "until", "only", "grace", "hand_back", "when_quiet", "change_setting", "stack_lander"],
+        help = "Move the open run back to the wf build it was on before its last move, and to the store as it stood then, which status names. It stops the lanes, landers and every session started since, brings the kept store up to date from the branches, pull requests, issues and the store it replaces, and starts the lanes on the kept wf build. A unit that landed since is done, and one with work on its branch or a pull request goes on from there or is left stuck for you with the reason. The run keeps the lanes, stop time and settings it has now. The store it replaces is set aside in set-aside in the state directory. Cut off partway, run it again to finish. With --dry-run it changes nothing and lists each unit that changed since and what becomes of it"
+    )]
+    pub back: bool,
     #[arg(long, default_value = "", help = "Why the run starts or changes")]
     pub note: String,
 }

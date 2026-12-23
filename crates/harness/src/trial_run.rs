@@ -1,16 +1,25 @@
+mod candidate;
+mod friction;
 mod log;
+mod place;
+mod tidy;
 
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use cases::{ASSIGNMENT_DIR, Candidate, REPO_DIR, TrialEnded, Use};
-use experiments::{Arm, Ending, Id, Records, Slot, Trials, Verdict};
+use cases::{ASSIGNMENT_DIR, Asked, Candidate, REPO_DIR, Resumed, TrialEnded, Use};
+use experiments::{Arm, Ending, Id, Record, Records, Slot, Trials, Verdict};
 use wf::anyhow::{Context, Result, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
-use wf::{Factory, Hand, Judged, UnitState, json};
+use wf::{Factory, Hand, Judged, Timestamp, UnitState, json};
 
+use crate::trial_run::candidate::{Built, CandidateBranch};
 use crate::trial_run::log::Told;
-use crate::{ASSIGNMENT, GATE_FAILED, REVIEW_ROUNDS, SESSION_ENDED, arm, worker};
+use crate::trial_run::place::Place;
+use crate::trial_run::tidy::Tidy;
+use crate::{
+    ACCEPTANCE_FAILED, ASSIGNMENT, GATE_FAILED, REVIEW_ROUNDS, SESSION_ENDED, arm, worker,
+};
 
 const NAME: &str = "trial";
 const WORLDS_DIR: &str = "trial-worlds";
@@ -18,20 +27,27 @@ const CASE_DIR: &str = "case";
 const WORLD_DIR: &str = "world";
 const AT_THE_BASE: &str = "HEAD";
 
-const FINISHED: &str = "finished";
+const OUTSIDE_ANY_EXPERIMENT: &str = "no-experiment";
+const FINGERPRINT_SHOWN: usize = 12;
+
+const ASKED_UNANSWERED: &str = "asked_unanswered";
+const QUESTIONS: &str = "questions";
+const CANDIDATE: &str = "candidate";
 const HANDED_IN: &str = "handed_in";
 const CANT: &str = "cant";
 const HANDED_BACK: &str = "handed_back";
+const CANNOT_RESUME: &str = "cannot_resume";
 
 #[derive(Subcommand)]
 enum Trial {
     Run(Run),
+    Tidy(Tidy),
 }
 
 #[derive(Args)]
 #[command(
     about = "Run one arm on one case in a repository of its own and record what the case's sealed check says",
-    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner, or a check or review gave no verdict.\n\nExits 0 once a record is appended, whatever its verdict. The record's evidence is the directory that keeps the case, the repository and the trial's own state and log."
+    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. A synthetic case's work is gated by the command its file names as gate, any other's by the factory's own gate. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nWith --candidate the trial's sessions run under the factory a branch builds, and --arm is looked up in that factory. This build still writes the case, runs the sealed check and writes the record. A branch that changes what a trial is judged by is refused, naming the paths: the experiment records, the cases, the case's sealed files, and the sources of trial run, of the friction count and of the comparison. The branch's commit is built once, as a job, and kept in trial-candidates/ under the state directory. The record names the arm ARM@COMMIT, with the commit's first 12 digits, so it is never taken for this build's arm of that name, and a new commit on the branch is another arm. An experiment opens a held-out case to it only when its record names it in full, commit included. An arm the branch's factory does not have gives no verdict.\n\nWhen the experiment's record names a friction, as friction list gives it, the facts say how many of the worker sessions' tool calls in the trial's own log matched it (friction_calls) and how many calls they made (worker_calls). A reviewer's calls are not counted. Each is null, for unknown, when the log cannot tell: the sessions logged no calls, or some are missing or cut short. An experiment whose friction is no such name is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
 )]
 struct Run {
     #[arg(
@@ -39,20 +55,25 @@ struct Run {
         help = "The case's id: the name of its file in cases/ without .toml"
     )]
     case: String,
-    #[arg(long, help = "The arm its sessions run under")]
+    #[arg(long, help = format!("The arm its sessions run under: {}", arm::how_to_name()))]
     arm: String,
     #[arg(
         long,
-        help = "The running experiment the trial belongs to, such as E-001. A case its record names is opened for evaluation, any other for development, which refuses a held-out one"
+        help = "The running experiment the trial belongs to, such as E-001. A case its record names, under an arm its record names, is opened for evaluation, any other for development, which refuses a held-out one. The first trial it records under an arm fixes that arm: once changed, the arm needs a new experiment"
     )]
     experiment: Option<Id>,
     #[arg(
         long,
         default_value = "1",
-        requires = "experiment",
-        help = "Which run of this arm on this case it is in the experiment, from 1"
+        help = "Which run of this arm on this case it is, from 1, counted apart in each experiment and outside any. Give the next number to try the arm on the case again"
     )]
     repeat: NonZeroU32,
+    #[arg(
+        long,
+        value_name = "BRANCH",
+        help = "Run the trial's sessions under the factory built from this branch of the checkout or its remote, and judge them with this build"
+    )]
+    candidate: Option<String>,
 }
 
 pub fn register(factory: Factory) -> Factory {
@@ -66,13 +87,17 @@ fn command() -> Command {
 }
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
-    let Trial::Run(asked) = Trial::from_arg_matches(matches)?;
+    let asked = match Trial::from_arg_matches(matches)? {
+        Trial::Run(asked) => asked,
+        Trial::Tidy(asked) => return asked.run(hand),
+    };
     let span = tracing::info_span!(
         "trial_run",
         case = asked.case,
         arm = asked.arm,
         experiment = asked.experiment.map(tracing::field::display),
         repeat = asked.repeat,
+        candidate = asked.candidate,
     );
     let _entered = span.enter();
     asked.run(hand)
@@ -83,69 +108,87 @@ impl Run {
         let root = hand.root()?;
         let records = Records::of_checkout(root);
         let trials = Trials::of_state_dir(hand.state_dir());
-        cases::refuse_unknown(root, &self.case)?;
-        let purpose = self.purpose(&trials, &records)?;
-
-        let place = hand
-            .state_dir()
-            .canonicalize()
-            .with_context(|| format!("cannot find {}", hand.state_dir().display()))?
-            .join(WORLDS_DIR)
-            .join(uuid::Uuid::now_v7().to_string());
-        let case = cases::materialize_at(
-            root,
-            hand.state_dir(),
-            &place.join(CASE_DIR),
-            &self.case,
-            purpose,
-        )?;
-        ensure!(
-            case.files.iter().any(|name| name == ASSIGNMENT),
-            "{} ({}) has no {ASSIGNMENT} among the files its worker was given ({}), so no trial can hand it on: choose an attempt that gathered one",
-            case.title,
-            self.case,
-            case.files.join(", ")
-        );
-        let started = hand.now();
-        let ended = cases::Trial {
-            factory: &os::executable()?,
-            repository: &case.at.join(REPO_DIR),
-            base: AT_THE_BASE,
-            assignment: &case.at.join(ASSIGNMENT_DIR).join(ASSIGNMENT),
-            arm: Some(&self.arm),
-            world: &place.join(WORLD_DIR),
-            caller_env: std::env::vars_os().collect(),
-        }
-        .run()
-        .with_context(|| {
-            format!(
-                "no trial is recorded; what it left is in {}",
-                place.display()
-            )
-        })?;
-        let ended_at = hand.now();
-        let told = Told::by(&ended.state_dir).with_context(|| {
-            format!(
-                "no trial is recorded, since its log does not say enough; it ended {} ({}) in {}",
-                ended.state,
-                ended.note,
-                place.display()
-            )
-        })?;
-
-        let how = how_it_ended(&told);
-        let mut facts = told.facts.clone();
-        let verdict = match &ended.handed_in {
-            Some(commit) => {
-                facts.insert(HANDED_IN.into(), json!(commit));
-                let judged = self.sealed_check(root, &ended.repo, commit, purpose);
-                if let Judged::Fail { why, .. } = &judged {
-                    facts.insert("sealed_check".into(), json!(why));
-                }
-                verdict_of(judged)
-            }
-            None => without_a_commit(&ended, &told, &how),
+        let title = cases::known_title(root, &self.case)?;
+        let candidate = self
+            .candidate
+            .as_deref()
+            .map(|branch| CandidateBranch::of(root, branch))
+            .transpose()?;
+        let slot = self.slot(candidate.as_ref())?;
+        let named = self.named(&title);
+        let shows_a_recorded = || -> Result<bool> {
+            let Some((path, trial)) = trials.recorded(self.experiment, &slot)? else {
+                return Ok(false);
+            };
+            hand.show(
+                &format!(
+                    "{named}: {}\nalready recorded in {}, so it was not run again",
+                    trial.verdict,
+                    path.display()
+                ),
+                &json!({ "title": title, "path": path, "trial": trial, "already_recorded": true }),
+            )?;
+            Ok(true)
         };
+        if shows_a_recorded()? {
+            return Ok(());
+        }
+        let experiment = self
+            .experiment
+            .map(|id| trials.takes(id, &slot, &records))
+            .transpose()?;
+        let purpose = self.purpose(root, &slot, experiment.as_ref())?;
+        let targeted = experiment
+            .as_ref()
+            .map(friction::targeted_by)
+            .transpose()?
+            .flatten();
+        if let Some(candidate) = &candidate {
+            let sealed = cases::sealed_paths(root, &self.case, purpose)?;
+            candidate.refuse_what_the_evaluator_reads(root, &sealed)?;
+        }
+        let gate = cases::trial_gate(root, &self.case, purpose)?;
+
+        let worlds = worlds_in(hand.state_dir())?;
+        let place = Place::hold(&worlds, &self.world_name(&slot), &named)?;
+        if shows_a_recorded()? {
+            return Ok(());
+        }
+        let built = candidate
+            .as_ref()
+            .map(|candidate| candidate.build(root, hand.state_dir()))
+            .transpose()?;
+        let (started, worked) = self.work(hand, root, &place, purpose, gate.as_deref(), built.as_ref()).with_context(|| {
+            format!(
+                "no trial is recorded; what it left is in {}, and the same command goes on from there",
+                place.at.display()
+            )
+        })?;
+        let ended = hand.now();
+        let trials_own_state_dir = match &worked {
+            Resumed::Ended(ended) => ended.state_dir.clone(),
+            Resumed::CannotResume { state_dir, .. } => state_dir.clone(),
+        };
+        let Scored {
+            mut told,
+            ending,
+            verdict,
+        } = self
+            .score(root, hand.state_dir(), worked, &slot.arm, purpose)
+            .with_context(|| {
+                format!(
+                    "no trial is recorded, since how it ended cannot be read in {}",
+                    place.at.display()
+                )
+            })?;
+        if let Some(targeted) = &targeted {
+            let count = friction::count(&trials_own_state_dir, targeted);
+            told.facts.extend(count.facts()?);
+        }
+        if let (Some(candidate), Some(built)) = (&candidate, &built) {
+            told.facts
+                .insert(CANDIDATE.into(), candidate.as_fact(built));
+        }
         let trial = experiments::Trial {
             experiment: self.experiment,
             case: self.case,
@@ -156,71 +199,255 @@ impl Run {
             factory_build: os::Build::running()?.hex().to_owned(),
             sessions: told.sessions,
             started,
-            ended: ended_at,
+            ended,
+            ending,
+            verdict,
+            usage: told.usage,
+            evidence: place.at.display().to_string(),
+            facts: told.facts,
+        };
+        let path = trials.append(&trial, &records)?;
+        let (gave_back, freed, not_tidied) = match tidy::reduce(&place.at, &trial) {
+            Ok(freed) => (
+                format!("freed {}", jobs::bytes_in_words(freed)),
+                Some(freed),
+                None,
+            ),
+            Err(error) => (
+                format!(
+                    "it still holds its work trees and builds: {error:#}; correct that and run trial tidy"
+                ),
+                None,
+                Some(format!("{error:#}")),
+            ),
+        };
+        hand.show(
+            &format!(
+                "{named}: {}\nwrote {}\n{gave_back}",
+                trial.verdict,
+                path.display()
+            ),
+            &json!({
+                "title": title,
+                "path": path,
+                "trial": trial,
+                "already_recorded": false,
+                "freed_bytes": freed,
+                "not_tidied": not_tidied,
+            }),
+        )
+    }
+
+    fn work(
+        &self,
+        hand: &Hand<'_>,
+        root: &Path,
+        place: &Place,
+        purpose: Use,
+        gate: Option<&[String]>,
+        candidate: Option<&Built>,
+    ) -> Result<(Timestamp, Resumed)> {
+        let case_at = place.at.join(CASE_DIR);
+        let world = place.at.join(WORLD_DIR);
+        let recorded_answer = cases::recorded_answer(root, &self.case, purpose)?;
+        let factory = match candidate {
+            Some(built) => built.program.clone(),
+            None => os::executable()?,
+        };
+        let trial = cases::Trial {
+            factory: &factory,
+            repository: &case_at.join(REPO_DIR),
+            base: AT_THE_BASE,
+            assignment: &case_at.join(ASSIGNMENT_DIR).join(ASSIGNMENT),
+            arm: Some(&self.arm),
+            gate,
+            world: &world,
+            recorded_answer: recorded_answer.as_ref(),
+            caller_env: std::env::vars_os().collect(),
+        };
+        if let Some(begun) = cases::begun(&world)? {
+            return Ok((begun.started, trial.resume(&begun)?));
+        }
+        place.clear()?;
+        let case = cases::materialize_at(root, hand.state_dir(), &case_at, &self.case, purpose)?;
+        ensure!(
+            case.files.iter().any(|name| name == ASSIGNMENT),
+            "{} ({}) has no {ASSIGNMENT} among the files its worker was given ({}), so no trial can hand it on: choose an attempt that gathered one",
+            case.title,
+            self.case,
+            case.files.join(", ")
+        );
+        let started = hand.now();
+        Ok((started, Resumed::Ended(trial.run(started)?)))
+    }
+
+    fn score(
+        &self,
+        root: &Path,
+        state_dir: &Path,
+        worked: Resumed,
+        asked: &Arm,
+        purpose: Use,
+    ) -> Result<Scored> {
+        let ended = match worked {
+            Resumed::Ended(ended) => ended,
+            Resumed::CannotResume { why, state_dir } => {
+                return Ok(Scored {
+                    told: match self.candidate {
+                        Some(_) => Told::by_a_candidate(&state_dir, asked),
+                        None => Told::by_what_is_left(&state_dir, asked),
+                    },
+                    ending: Ending {
+                        how: CANNOT_RESUME.to_owned(),
+                        why: None,
+                    },
+                    verdict: Verdict::NoVerdict { reason: why },
+                });
+            }
+        };
+        let mut told = if self.candidate.is_some() {
+            Told::by_a_candidate(&ended.state_dir, asked)
+        } else {
+            Told::by(&ended.state_dir, asked)
+                .with_context(|| format!("it ended {} ({})", ended.state, ended.note))?
+        };
+        let how = how_it_ended(&ended, &told);
+        if !ended.asked.is_empty() {
+            told.facts.insert(QUESTIONS.into(), json!(ended.asked));
+        }
+        let verdict = match &ended.handed_in {
+            Some(commit) => {
+                told.facts.insert(HANDED_IN.into(), json!(commit));
+                let judged = self.sealed_check(root, state_dir, &ended.repo, commit, purpose);
+                if let Judged::Fail { why, .. } = &judged {
+                    told.facts.insert("sealed_check".into(), json!(why));
+                }
+                verdict_of(judged)
+            }
+            None => without_a_commit(&ended, &told, &how),
+        };
+        Ok(Scored {
+            told,
             ending: Ending {
                 how,
                 why: ended.handed_in.is_none().then_some(ended.note),
             },
             verdict,
-            usage: told.usage,
-            evidence: place.display().to_string(),
-            facts,
-        };
-        let path = trials.append(&trial, &records)?;
-        hand.show(
-            &format!(
-                "{} ({}) under arm {}: {}\nwrote {}",
-                case.title,
-                trial.case,
-                trial.arm.name,
-                trial.verdict,
-                path.display()
-            ),
-            &json!({ "title": case.title, "path": path, "trial": trial }),
-        )
-    }
-
-    fn purpose(&self, trials: &Trials, records: &Records) -> Result<Use> {
-        let arm = arm::arms()
-            .into_iter()
-            .find(|arm| arm.name == self.arm)
-            .with_context(|| {
-                format!(
-                    "this factory has no arm {:?}: name one of its arms: {}",
-                    self.arm,
-                    arm::known()
-                )
-            })?;
-        let Some(id) = self.experiment else {
-            return Ok(Use::Development);
-        };
-        let slot = Slot {
-            case: self.case.clone(),
-            arm: Arm {
-                name: self.arm.clone(),
-                fingerprint: arm.fingerprint(&worker::claude()),
-            },
-            repeat: self.repeat,
-        };
-        let experiment = trials.takes(id, &slot, records)?;
-        Ok(match experiment.cases.contains(&self.case) {
-            true => Use::Evaluation,
-            false => Use::Development,
         })
     }
 
-    fn sealed_check(&self, root: &Path, repo: &Path, commit: &str, purpose: Use) -> Judged {
+    fn named(&self, title: &str) -> String {
+        let of = self
+            .experiment
+            .map(|id| format!(" of {id}"))
+            .unwrap_or_default();
+        let from = self
+            .candidate
+            .as_ref()
+            .map(|branch| format!(" of the branch {branch}"))
+            .unwrap_or_default();
+        format!(
+            "{title} ({}) under arm {}{from}, repeat {}{of}",
+            self.case, self.arm, self.repeat
+        )
+    }
+
+    fn world_name(&self, slot: &Slot) -> String {
+        let experiment = self
+            .experiment
+            .map_or_else(|| OUTSIDE_ANY_EXPERIMENT.to_owned(), |id| id.to_string());
+        let fingerprint: String = slot
+            .arm
+            .fingerprint
+            .chars()
+            .take(FINGERPRINT_SHOWN)
+            .collect();
+        format!(
+            "{experiment}.{}.{}-{fingerprint}.{}",
+            slot.case, slot.arm.name, slot.repeat
+        )
+    }
+
+    fn slot(&self, candidate: Option<&CandidateBranch>) -> Result<Slot> {
+        let arm = match candidate {
+            Some(candidate) => candidate.arm(&self.arm)?,
+            None => Arm {
+                name: self.arm.clone(),
+                fingerprint: arm::named(Some(self.arm.clone()))
+                    .map_err(wf::anyhow::Error::msg)?
+                    .fingerprint(&worker::claude()),
+            },
+        };
+        Ok(Slot {
+            case: self.case.clone(),
+            arm,
+            repeat: self.repeat,
+        })
+    }
+
+    fn purpose(&self, root: &Path, slot: &Slot, experiment: Option<&Record>) -> Result<Use> {
+        let purpose = match experiment {
+            Some(experiment) if experiment.evaluates(&slot.case, &slot.arm.name) => Use::Evaluation,
+            Some(_) | None => Use::Development,
+        };
+        cases::refuse_held_out(root, &self.case, purpose)
+            .with_context(|| how_a_held_out_case_opens(slot, experiment))?;
+        Ok(purpose)
+    }
+
+    fn sealed_check(
+        &self,
+        root: &Path,
+        state_dir: &Path,
+        repo: &Path,
+        commit: &str,
+        purpose: Use,
+    ) -> Judged {
         let candidate = Candidate {
             repo,
             revision: commit,
         };
-        cases::check(root, &self.case, &candidate, purpose).map_or_else(
+        cases::check(root, state_dir, &self.case, &candidate, purpose).map_or_else(
             |error| Judged::NoVerdict {
                 why: format!("{error:#}"),
             },
             |checked| checked.judged,
         )
     }
+}
+
+fn how_a_held_out_case_opens(slot: &Slot, experiment: Option<&Record>) -> String {
+    let Some(experiment) = experiment else {
+        return "a trial outside any experiment runs on development cases only: for a held-out one, give --experiment with a running experiment whose record names the case and the arm".to_owned();
+    };
+    let title = experiment.title();
+    if !experiment.names_case(&slot.case) {
+        return format!(
+            "{title} does not name the case {}: give an experiment that does",
+            slot.case
+        );
+    }
+    let its_arms = experiment.arms.as_ref().map_or_else(
+        || "it names no arms".to_owned(),
+        |arms| format!("its arms are {} and {}", arms.baseline, arms.changed),
+    );
+    format!(
+        "{title} does not name the arm {}, and {its_arms}: give one it names, or an experiment started with this one as --baseline-arm or --changed-arm",
+        slot.arm.name
+    )
+}
+
+fn worlds_in(state_dir: &Path) -> Result<PathBuf> {
+    Ok(state_dir
+        .canonicalize()
+        .with_context(|| format!("cannot find {}", state_dir.display()))?
+        .join(WORLDS_DIR))
+}
+
+struct Scored {
+    told: Told,
+    ending: Ending,
+    verdict: Verdict,
 }
 
 fn verdict_of(judged: Judged) -> Verdict {
@@ -231,10 +458,23 @@ fn verdict_of(judged: Judged) -> Verdict {
     }
 }
 
-fn how_it_ended(told: &Told) -> String {
-    match (told.outcome.as_str(), told.cause.as_deref()) {
-        (FINISHED, _) => HANDED_IN,
-        (CANT, Some(rounds @ (GATE_FAILED | REVIEW_ROUNDS))) => rounds,
+fn left_unanswered(ended: &TrialEnded) -> Option<(&Asked, &str)> {
+    let last = ended.asked.last()?;
+    Some((last, last.unanswered()?))
+}
+
+fn how_it_ended(ended: &TrialEnded, told: &Told) -> String {
+    if left_unanswered(ended).is_some() {
+        return ASKED_UNANSWERED.to_owned();
+    }
+    if ended.handed_in.is_some() {
+        return HANDED_IN.to_owned();
+    }
+    let Some(outcome) = told.outcome.as_deref() else {
+        return ended.state.to_string();
+    };
+    match (outcome, told.cause.as_deref()) {
+        (CANT, Some(rounds @ (GATE_FAILED | ACCEPTANCE_FAILED | REVIEW_ROUNDS))) => rounds,
         (HANDED_BACK, Some(SESSION_ENDED)) => told.last_said.as_deref().unwrap_or(HANDED_BACK),
         (outcome, _) => outcome,
     }
@@ -242,11 +482,16 @@ fn how_it_ended(told: &Told) -> String {
 }
 
 fn without_a_commit(ended: &TrialEnded, told: &Told, how: &str) -> Verdict {
+    if let Some((asked, why)) = left_unanswered(ended) {
+        return Verdict::NoVerdict {
+            reason: format!("it asked {:?} and got no answer: {why}", asked.question),
+        };
+    }
     let gave_up = ended.state == UnitState::Stuck
-        && told.outcome == CANT
+        && told.outcome.as_deref() == Some(CANT)
         && matches!(
             told.cause.as_deref(),
-            Some(GATE_FAILED | REVIEW_ROUNDS | SESSION_ENDED)
+            Some(GATE_FAILED | ACCEPTANCE_FAILED | REVIEW_ROUNDS | SESSION_ENDED)
         );
     if gave_up {
         return Verdict::Fail;
@@ -263,7 +508,7 @@ fn without_a_commit(ended: &TrialEnded, told: &Told, how: &str) -> Verdict {
 mod tests {
     use super::*;
 
-    fn judged(state: UnitState, outcome: &str, cause: Option<&str>) -> (String, bool) {
+    fn judged(state: UnitState, outcome: Option<&str>, cause: Option<&str>) -> (String, bool) {
         let told = Told {
             arm: Arm {
                 name: String::from("current"),
@@ -275,7 +520,7 @@ mod tests {
                 settings: Default::default(),
             },
             sessions: Vec::new(),
-            outcome: outcome.to_owned(),
+            outcome: outcome.map(String::from),
             cause: cause.map(String::from),
             last_said: Some(String::from("lost")),
             usage: experiments::Usage::UNREPORTED,
@@ -285,10 +530,11 @@ mod tests {
             state,
             note: String::from("made-up note"),
             handed_in: None,
+            asked: Vec::new(),
             repo: Default::default(),
             state_dir: Default::default(),
         };
-        let how = how_it_ended(&told);
+        let how = how_it_ended(&ended, &told);
         let fails = without_a_commit(&ended, &told, &how) == Verdict::Fail;
         (how, fails)
     }
@@ -297,22 +543,48 @@ mod tests {
     fn only_a_worker_that_cannot_and_rounds_that_ran_out_fail_without_a_commit() {
         use UnitState::{Queued, Stuck, Waiting};
         for (state, outcome, cause, how, fails) in [
-            (Stuck, "cant", Some(SESSION_ENDED), "cant", true),
-            (Stuck, "cant", Some(GATE_FAILED), GATE_FAILED, true),
-            (Stuck, "cant", Some(REVIEW_ROUNDS), REVIEW_ROUNDS, true),
-            (Stuck, "cant", None, "cant", false),
-            (Queued, "cant", Some(SESSION_ENDED), "cant", false),
-            (Queued, "handed_back", Some(SESSION_ENDED), "lost", false),
-            (Queued, "handed_back", None, "handed_back", false),
-            (Queued, "called_off", None, "called_off", false),
-            (Stuck, "needs", Some(SESSION_ENDED), "needs", false),
-            (Stuck, "sessions_used_up", None, "sessions_used_up", false),
-            (Waiting, "suspended", None, "suspended", false),
+            (Stuck, Some("cant"), Some(SESSION_ENDED), "cant", true),
+            (Stuck, Some("cant"), Some(GATE_FAILED), GATE_FAILED, true),
+            (
+                Stuck,
+                Some("cant"),
+                Some(ACCEPTANCE_FAILED),
+                ACCEPTANCE_FAILED,
+                true,
+            ),
+            (
+                Stuck,
+                Some("cant"),
+                Some(REVIEW_ROUNDS),
+                REVIEW_ROUNDS,
+                true,
+            ),
+            (Stuck, Some("cant"), None, "cant", false),
+            (Queued, Some("cant"), Some(SESSION_ENDED), "cant", false),
+            (
+                Queued,
+                Some("handed_back"),
+                Some(SESSION_ENDED),
+                "lost",
+                false,
+            ),
+            (Queued, Some("handed_back"), None, "handed_back", false),
+            (Queued, Some("called_off"), None, "called_off", false),
+            (Stuck, Some("needs"), Some(SESSION_ENDED), "needs", false),
+            (
+                Stuck,
+                Some("sessions_used_up"),
+                None,
+                "sessions_used_up",
+                false,
+            ),
+            (Stuck, None, None, "stuck", false),
+            (Waiting, Some("suspended"), None, "suspended", false),
         ] {
             assert_eq!(
                 judged(state, outcome, cause),
                 (how.to_owned(), fails),
-                "{state} {outcome} {cause:?}"
+                "{state} {outcome:?} {cause:?}"
             );
         }
     }

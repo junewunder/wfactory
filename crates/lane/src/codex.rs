@@ -5,14 +5,15 @@ use std::path::{Path, PathBuf};
 use crate::claude::{BASH_COMMAND_CHARS, LIMIT_WORDS_CHARS, TOOL_INPUT_CHARS};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 use crate::{
-    PermissionMode, Plan, ProviderLink, SessionEnv, SessionStart, ToolCall, Transcript, Worker,
-    WorkerChoice,
+    Effort, PermissionMode, Plan, ProviderLink, SessionEnv, SessionStart, ToolCall, Transcript,
+    Worker, WorkerChoice,
 };
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
 pub struct Codex {
     pub model: String,
+    pub effort: Option<Effort>,
     pub sessions: Option<PathBuf>,
 }
 
@@ -23,8 +24,14 @@ impl Codex {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")));
         Self {
             model: model.into(),
+            effort: None,
             sessions: home.map(|h| h.join("sessions")),
         }
+    }
+
+    pub fn effort(mut self, effort: Effort) -> Self {
+        self.effort = Some(effort);
+        self
     }
 
     fn model_for<'a>(&'a self, choice: &'a WorkerChoice) -> &'a str {
@@ -158,6 +165,9 @@ impl Worker for Codex {
     fn asked_model<'a>(&'a self, choice: &'a WorkerChoice) -> Option<&'a str> {
         Some(self.model_for(choice))
     }
+    fn asked_effort(&self) -> Option<Effort> {
+        self.effort
+    }
     fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
         Some(self.mode_for(choice))
     }
@@ -225,6 +235,10 @@ impl Worker for Codex {
         args.push(env.workspace.to_string_lossy().into_owned());
         args.push("-c".into());
         args.push(server(env.tools_command.as_deref().unwrap_or_default()));
+        if let Some(effort) = self.effort {
+            args.push("-c".into());
+            args.push(format!(r#"model_reasoning_effort="{}""#, effort.name()));
+        }
         if let SessionStart::Continues { id } = &env.session {
             args.extend(["resume".into(), id.clone()]);
         }
@@ -431,6 +445,16 @@ mod tests {
             .find(|a| a.starts_with("mcp_servers="))
             .map(String::as_str)
             .unwrap_or_default();
+        assert!(!args.iter().any(|a| a.contains("model_reasoning_effort")));
+        env.session = SessionStart::Continues {
+            id: "earlier".into(),
+        };
+        let told = worker.clone().effort(Effort::Xhigh).command("task", &env);
+        let effort_at = told
+            .windows(2)
+            .position(|pair| pair == ["-c", r#"model_reasoning_effort="xhigh""#]);
+        let resume_at = told.iter().position(|a| a == "resume");
+        assert!(effort_at.is_some() && effort_at < resume_at, "{told:?}");
         for word in [
             "WF_UNIT",
             "WF_ATTEMPT",
@@ -564,6 +588,7 @@ mod tests {
         let started = serde_json::json!({"type": "thread.started", "thread_id": id});
         std::fs::write(&output, started.to_string())?;
         let worker = Codex {
+            effort: None,
             model: "test".into(),
             sessions: Some(home.path().to_owned()),
         };

@@ -5,6 +5,7 @@ mod support;
 use std::path::Path;
 use std::process::Output;
 
+use support::hooked;
 use wf::{Value, json};
 
 const TYPED: &str = "cargo test -p lane --test pull_request";
@@ -24,27 +25,8 @@ fn state_with_a_session_offered(jobs: &[Value]) -> tempfile::TempDir {
         "may_run": [],
         "may_start": jobs,
     });
-    rusqlite::Connection::open(state.path().join(wf::DATABASE_FILE))
-        .unwrap()
-        .execute(
-            "INSERT INTO effect (id, unit, attempt, seq, kind, input, started_at) VALUES (7, 1, 2, 1, 'session', ?1, 0)",
-            [ask.to_string()],
-        )
-        .unwrap();
+    support::session_began(state.path(), 7, 1, &ask);
     state
-}
-
-fn hooked(state: &Path, effect: Option<&str>, input: &Value) -> Output {
-    let mut command = support::wfactory();
-    command
-        .args(["refuse-offered", "--quiet"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .env("WF_STATE_DIR", state)
-        .env("WF_GITHUB_FILE", state.join("github.json"));
-    if let Some(effect) = effect {
-        command.env("WF_EFFECT", effect);
-    }
-    support::told(command, input)
 }
 
 fn typed(command: &str) -> Value {
@@ -61,17 +43,7 @@ fn passes(output: &Output) {
 }
 
 fn refusals(state: &Path) -> Vec<Value> {
-    logdb::Reader::open(&wf::log_path(state), None)
-        .unwrap()
-        .events(&logdb::Filter {
-            name: Some(String::from("shell.refused")),
-            limit: 10,
-            ..logdb::Filter::default()
-        })
-        .unwrap()
-        .into_iter()
-        .map(|event| event.fields)
-        .collect()
+    support::logged(state, "shell.refused")
 }
 
 #[test]

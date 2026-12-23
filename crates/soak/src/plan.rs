@@ -1,7 +1,9 @@
 use std::fmt;
 
 use anyhow::Context;
-use rusqlite::{Connection, params};
+use lane::StepTag;
+use rusqlite::{Connection, OptionalExtension, params};
+use tracker::UnitId;
 
 use crate::fault::Fault;
 use crate::random::Random;
@@ -12,17 +14,41 @@ pub struct StepOpen {
     pub step: &'static str,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Effect {
+    pub tag: StepTag,
+    pub holder: Option<String>,
+    pub submitted: bool,
+}
+
 impl StepOpen {
+    pub fn find(&self, store: &Connection) -> rusqlite::Result<Option<Effect>> {
+        store
+            .query_row(
+                "SELECT effect.attempt, effect.seq, unit.holder, submission.effect IS NOT NULL
+                 FROM effect JOIN unit ON unit.id = effect.unit AND unit.attempt = effect.attempt
+                 LEFT JOIN submission ON submission.effect = effect.id
+                 WHERE unit.id = ?1 AND effect.kind = ?2 AND effect.ended_at IS NULL
+                   AND unit.state IN ('claimed', 'landing')
+                 ORDER BY effect.seq DESC LIMIT 1",
+                params![self.unit, self.step],
+                |row| {
+                    Ok(Effect {
+                        tag: StepTag {
+                            unit: UnitId(self.unit),
+                            attempt: row.get(0)?,
+                            seq: row.get(1)?,
+                        },
+                        holder: row.get(2)?,
+                        submitted: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
     pub fn is_met(&self, store: &Connection) -> rusqlite::Result<bool> {
-        store.query_row(
-            "SELECT EXISTS (
-               SELECT 1 FROM effect JOIN unit ON unit.id = effect.unit AND unit.attempt = effect.attempt
-               WHERE unit.id = ?1 AND effect.kind = ?2 AND effect.ended_at IS NULL
-                 AND unit.state IN ('claimed', 'landing')
-             )",
-            params![self.unit, self.step],
-            |row| row.get(0),
-        )
+        Ok(self.find(store)?.is_some())
     }
 }
 
@@ -34,17 +60,17 @@ impl fmt::Display for StepOpen {
 
 #[derive(Debug, Clone)]
 pub struct Planned {
-    pub fault: &'static Fault,
+    pub fault: Fault,
     pub trigger: StepOpen,
 }
 
 impl fmt::Display for Planned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} for {:?} once {}",
-            self.fault.name, self.fault.lasts, self.trigger
-        )
+        write!(f, "{}", self.fault.name)?;
+        if let Some(undo) = &self.fault.undo {
+            write!(f, " for {:?}", undo.after)?;
+        }
+        write!(f, " once {}", self.trigger)
     }
 }
 
@@ -55,7 +81,7 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn draw(seed: u64, faults: &[&'static Fault], units: &[i64]) -> anyhow::Result<Plan> {
+    pub fn draw(seed: u64, faults: &[Fault], units: &[i64]) -> anyhow::Result<Plan> {
         let mut random = Random::from_seed(seed);
         let mut faults = faults.to_vec();
         random.shuffle(&mut faults);
@@ -105,14 +131,18 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::fault::{Inject, Undo};
 
     const fn made_up(name: &'static str) -> Fault {
         Fault {
             name,
             while_open: &["session", "check", "push"],
-            lasts: Duration::from_secs(2),
-            inject: |_| Ok(()),
-            undo: |_| Ok(()),
+            record: "",
+            inject: Inject::Do(|_| Ok(())),
+            undo: Some(Undo {
+                after: Duration::from_secs(2),
+                does: |_| Ok(()),
+            }),
         }
     }
 
@@ -125,8 +155,7 @@ mod tests {
     ];
 
     fn drawn(seed: u64) -> String {
-        let faults: Vec<&'static Fault> = MADE_UP.iter().collect();
-        Plan::draw(seed, &faults, &[1, 2, 3, 4, 5])
+        Plan::draw(seed, &MADE_UP, &[1, 2, 3, 4, 5])
             .unwrap()
             .to_string()
     }
@@ -155,7 +184,7 @@ mod tests {
 
     #[test]
     fn faults_with_no_unit_to_strike_are_refused() {
-        assert!(Plan::draw(7, &[&MADE_UP[0]], &[]).is_err());
+        assert!(Plan::draw(7, &[MADE_UP[0]], &[]).is_err());
         assert!(Plan::draw(7, &[], &[]).unwrap().faults.is_empty());
     }
 

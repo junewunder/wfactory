@@ -1,13 +1,17 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod breach;
 mod fault;
 mod injector;
+mod kill;
 mod landed;
 mod leftovers;
 mod plan;
 mod promises;
 mod random;
+mod recovery;
 mod report;
+mod reproduction;
 mod rig;
 mod settled;
 mod solutions;
@@ -23,6 +27,7 @@ use clap::Parser;
 use clap::builder::PossibleValuesParser;
 use jiff::{SignedDuration, Timestamp};
 
+pub use breach::Breach;
 pub use landed::{Remote, unchecked_landings};
 pub use plan::Plan;
 pub use promises::breaches;
@@ -30,16 +35,16 @@ pub use report::{Ended, Report};
 pub use rig::scripted_worker;
 pub use solutions::functions;
 
-use fault::{FAULTS, Fault};
 use injector::Injector;
 use leftovers::Leftovers;
+use reproduction::Reproductions;
 use rig::Rig;
 
 #[derive(Debug, Parser)]
 #[command(
     bin_name = "cargo xtask soak",
     about = "Run the toy factory with scripted workers for a bounded time and report what became of every unit",
-    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes every fault and, unless the queue drained, waits for the run to settle; then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. With --faults, prints the fault plan first and each fault as it is injected and undone. After the run has stopped, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Then lists the processes, services, unit files, git locks and work trees of done units the run left behind, and removes only the services, their files and its own temporary directory. Exits non-zero on any of those, or when a unit is neither done nor explained. The last line printed is the command that runs the same plan again."
+    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes any reversible fault and, unless the queue drained, waits for the run to settle. Then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. A kill sends SIGKILL to the selected service or pair of services and has no undo. Lane kills require a claim held by that lane. The toy normally rebases in the lander. With --faults, prints the fault plan first and each fault as it is injected and undone, and reports for each when it was injected and undone and how long after that the store has its unit taken up, handed off, finished or landed. A recovery longer than the recovers_within of the fault's record in soak/faults is slow, and a unit that did not move again before the run stopped is not recovered. After the run has stopped, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Then lists the processes, services, unit files, git locks and work trees of done units the run left behind, and removes only the services, their files and its own temporary directory. Exits non-zero on any of those, or when a unit is neither done nor explained, or when a recovery is slow or never came. With --reproductions, writes a file for each promise the run broke and each unit neither done nor explained and each thing it left behind, which reads as an issue: the plan, what broke, what the log said about its unit, if it has one, from the fault to the breach, and the command that reruns it. It prints where each file is and files nothing. The last line printed is the command that runs the same plan again."
 )]
 pub struct Options {
     #[arg(
@@ -76,8 +81,8 @@ pub struct Options {
         long,
         value_name = "NAME,NAME",
         value_delimiter = ',',
-        value_parser = PossibleValuesParser::new(fault::names()),
-        help = "Inject these faults, one at a time, each once a unit the seed picks has a step open; name one twice to inject it twice"
+        value_parser = fault_name,
+        help = "Inject stalled-worker or kill-TARGET@STEP when the selected unit has the step open. Name a fault twice to inject it twice, one at a time. Use --faults kill alone to list the kills without starting a run"
     )]
     pub faults: Vec<String>,
     #[arg(
@@ -85,6 +90,19 @@ pub struct Options {
         help = "Seed the toy in this directory and leave it there, instead of in a temporary one removed at the end"
     )]
     pub dir: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Write a file into this directory for each promise the run broke and each thing it left behind, to start a fix from; a run with neither writes no file"
+    )]
+    pub reproductions: Option<PathBuf>,
+}
+
+fn fault_name(text: &str) -> Result<String, String> {
+    if text != "kill" {
+        fault::named(text)?;
+    }
+    Ok(text.to_owned())
 }
 
 impl Options {
@@ -98,11 +116,15 @@ impl Options {
     }
 
     pub fn plan(&self) -> anyhow::Result<Plan> {
-        let faults: Vec<&'static Fault> = self
+        ensure!(
+            !self.faults.iter().any(|name| name == "kill"),
+            "use --faults kill alone to list the kills, or name each kill with kill-TARGET@STEP"
+        );
+        let faults = self
             .faults
             .iter()
-            .filter_map(|named| FAULTS.iter().find(|fault| fault.name == named))
-            .collect();
+            .map(|name| fault::named(name).map_err(anyhow::Error::msg))
+            .collect::<anyhow::Result<Vec<_>>>()?;
         let not_held: Vec<i64> = (1..)
             .zip(self.chosen())
             .filter(|(_, function)| !self.held.iter().any(|held| held == function))
@@ -169,6 +191,12 @@ pub fn run(
     clock: Clock<'_>,
     out: &mut dyn Write,
 ) -> anyhow::Result<ExitCode> {
+    if options.faults == ["kill"] {
+        for kill in fault::kills() {
+            writeln!(out, "{kill}")?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let chosen = options.chosen();
     for held in &options.held {
         ensure!(
@@ -178,8 +206,12 @@ pub fn run(
     }
     let plan = options.plan()?;
     let rerun = options.rerun()?;
+    if let Some(into) = &options.reproductions {
+        std::fs::create_dir_all(into)
+            .with_context(|| format!("cannot make --reproductions {}", into.display()))?;
+    }
     write!(out, "{plan}")?;
-    let (report, leftovers) = match &options.dir {
+    let finished = match &options.dir {
         Some(dir) => {
             std::fs::create_dir_all(dir)?;
             soak(
@@ -205,13 +237,30 @@ pub fn run(
             )?
         }
     };
+    let Finished {
+        report,
+        leftovers,
+        reproductions,
+    } = finished;
     write!(out, "{report}{leftovers}")?;
+    for written in reproductions {
+        match written {
+            Ok(path) => writeln!(out, "to start a fix from: {}", path.display())?,
+            Err(error) => writeln!(out, "a reproduction could not be written: {error:#}")?,
+        }
+    }
     writeln!(out, "run this plan again: {rerun}")?;
     Ok(if leftovers.is_empty() {
         report.exit()
     } else {
         ExitCode::FAILURE
     })
+}
+
+struct Finished {
+    report: Report,
+    leftovers: Leftovers,
+    reproductions: Vec<anyhow::Result<PathBuf>>,
 }
 
 fn soak(
@@ -222,25 +271,55 @@ fn soak(
     dir: &Path,
     clock: Clock<'_>,
     out: &mut dyn Write,
-) -> anyhow::Result<(Report, Leftovers)> {
+) -> anyhow::Result<Finished> {
     let rig = Rig::seed(programs, dir, chosen, &options.held, clock)?;
     let function_of = |unit| {
         (1..)
             .zip(chosen)
             .find_map(|(id, function)| (id == unit).then_some(*function))
     };
-    let mut injector = Injector::new(plan, dir, function_of, rig.read_store()?)?;
+    let mut injector = Injector::new(
+        plan,
+        dir,
+        function_of,
+        rig.read_store()?,
+        clock.wall,
+        rig.kills(),
+    )?;
     rig.up(options.lanes)?;
-    let ended = rig.until_drained(options.bound, |now| injector.look(now, out));
+    let ended = rig.until_drained(options.bound, |now| {
+        injector.look(now, out)?;
+        Ok(injector.watching_for_kill())
+    });
     let undone = injector
         .end(out)
         .context("the last faults could not be ended");
     let ended = ended?;
     undone?;
     let verdict = rig.judged_once_settled(chosen);
+    let judged_at = (clock.wall)();
+    let recoveries = injector.recoveries();
     rig.down()?;
-    let report = Report::new(ended, verdict?, rig.breaches()?);
-    Ok((report, rig.leftovers()?))
+    let report = Report::new(ended, verdict?, recoveries?, rig.breaches()?);
+    let leftovers = rig.leftovers()?;
+    let mut broken = report.broken_promises(judged_at);
+    broken.extend(leftovers.breaches());
+    let reproductions = match &options.reproductions {
+        Some(into) => Reproductions {
+            options,
+            plan,
+            recoveries: report.recoveries(),
+            root: dir,
+            log: &rig.log(),
+        }
+        .write_each(&broken, into),
+        None => Vec::new(),
+    };
+    Ok(Finished {
+        report,
+        leftovers,
+        reproductions,
+    })
 }
 
 #[cfg(test)]
@@ -270,6 +349,10 @@ mod tests {
         for args in [
             vec![],
             vec![
+                "--faults",
+                "kill-lane@rebase,stalled-worker,kill-lane-with-job@session",
+            ],
+            vec![
                 "--for",
                 "90s",
                 "--seed",
@@ -296,6 +379,8 @@ mod tests {
                 "stalled-worker,stalled-worker",
                 "--dir",
                 "/tmp/left-out",
+                "--reproductions",
+                "/tmp/left-out-too",
             ],
         ] {
             let options = parsed(&args).unwrap();
@@ -307,8 +392,69 @@ mod tests {
                 options.plan().unwrap().to_string()
             );
             again.dir.clone_from(&options.dir);
+            again.reproductions.clone_from(&options.reproductions);
             assert_eq!(format!("{again:?}"), format!("{options:?}"), "{command}");
         }
+    }
+
+    #[test]
+    fn listing_the_kills_never_starts_the_toy_and_every_choice_plans_the_named_step() {
+        let options = parsed(&["--faults", "kill"]).unwrap();
+        let clock = Clock {
+            elapsing: &|| panic!("no run to time"),
+            wall: &|| panic!("no run to time"),
+        };
+        let mut out = Vec::new();
+        let exit = run(
+            &Programs::beside(Path::new("/nowhere")),
+            &options,
+            clock,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(exit, ExitCode::SUCCESS);
+        let listed = String::from_utf8(out).unwrap();
+        for choice in [
+            "kill-keeper@session",
+            "kill-lane@rebase",
+            "kill-lander@push",
+            "kill-session-job@session",
+            "kill-check-job@check",
+            "kill-lane-with-job@session",
+        ] {
+            assert!(
+                listed.lines().any(|line| line == choice),
+                "list {choice} with --faults kill"
+            );
+        }
+        for choice in listed.lines() {
+            let plan = parsed(&["--faults", choice]).unwrap().plan().unwrap();
+            let planned = &plan.faults[0];
+            assert_eq!(
+                choice,
+                format!("{}@{}", planned.fault.name, planned.trigger.step)
+            );
+            assert!(planned.fault.undo.is_none());
+        }
+    }
+
+    #[test]
+    fn a_step_the_toy_never_journals_is_refused_by_name() {
+        let refused = parsed(&["--faults", "kill-lane@invented"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("invented") && refused.contains("rebase"),
+            "{refused}"
+        );
+        assert!(parsed(&["--faults", "kill-session-job@check"]).is_err());
+        assert!(parsed(&["--faults", "kill-keeper"]).is_err());
+        assert!(
+            parsed(&["--faults", "kill,stalled-worker"])
+                .unwrap()
+                .plan()
+                .is_err()
+        );
     }
 
     #[test]

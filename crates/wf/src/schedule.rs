@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
@@ -14,6 +15,11 @@ pub type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>;
 pub type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<ExitCode>;
 pub type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>;
 
+pub enum Handler {
+    WithStore(ExitCodeFn),
+    WithoutStore(fn(&clap::ArgMatches, &Hand<'_, ()>) -> anyhow::Result<ExitCode>),
+}
+
 pub struct OwnCommand {
     pub command: clap::Command,
     pub run: OwnRun,
@@ -21,26 +27,46 @@ pub struct OwnCommand {
 
 pub enum OwnRun {
     Succeeds(CommandFn),
-    Exits { run: ExitCodeFn, on_error: u8 },
+    Exits {
+        run: ExitCodeFn,
+        on_error: u8,
+    },
+    Subcommands {
+        runs: BTreeMap<String, Handler>,
+        on_error: u8,
+    },
 }
 
 impl OwnRun {
     pub fn on_error(&self) -> ExitCode {
         match self {
             OwnRun::Succeeds(_) => ExitCode::FAILURE,
-            OwnRun::Exits { on_error, .. } => ExitCode::from(*on_error),
+            OwnRun::Exits { on_error, .. } | OwnRun::Subcommands { on_error, .. } => {
+                ExitCode::from(*on_error)
+            }
         }
     }
 
-    pub fn call(
-        &self,
-        matches: &clap::ArgMatches,
-        hand: &mut Hand<'_>,
-    ) -> anyhow::Result<ExitCode> {
-        match self {
-            OwnRun::Succeeds(run) => run(matches, hand).map(|()| ExitCode::SUCCESS),
-            OwnRun::Exits { run, .. } => run(matches, hand),
-        }
+    pub fn call(&self, matches: &clap::ArgMatches, hand: Hand<'_, ()>) -> anyhow::Result<ExitCode> {
+        let (run, matches) = match self {
+            OwnRun::Succeeds(run) => {
+                return hand
+                    .with_store(|hand| run(matches, hand))
+                    .map(|()| ExitCode::SUCCESS);
+            }
+            OwnRun::Exits { run, .. } => (run, matches),
+            OwnRun::Subcommands { runs, .. } => {
+                let Some((name, sub)) = matches.subcommand() else {
+                    anyhow::bail!("name a subcommand: see --help");
+                };
+                match runs.get(name) {
+                    Some(Handler::WithoutStore(run)) => return run(sub, &hand),
+                    Some(Handler::WithStore(run)) => (run, sub),
+                    None => anyhow::bail!("unknown subcommand {name}: see --help"),
+                }
+            }
+        };
+        hand.with_store(|hand| run(matches, hand))
     }
 }
 

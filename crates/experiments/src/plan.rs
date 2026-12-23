@@ -1,31 +1,71 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
+use machines::experiment::State;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::{Arms, Record, Trial};
+use crate::problem::ways_to_change_design;
+use crate::{Arms, Id, Record, Trial};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PlanError {
-    #[error(
-        "{title} names no arms: write baseline, changed and repeats under [arms] in its record, or give --baseline-arm, --changed-arm and --repeats to experiment start if it is still open"
-    )]
-    NoArms { title: String },
-    #[error("{title} leaves the arm {key} blank: name it under [arms] in its record")]
-    BlankArm { title: String, key: &'static str },
-    #[error(
-        "{title} has the arm {arm:?} on both sides, so it compares nothing: under [arms] in its record, name the arm without the change as baseline and the arm with it as changed"
-    )]
-    SameArm { title: String, arm: String },
-    #[error("{title} names no cases: write each one in cases in its record")]
-    NoCases { title: String },
-    #[error("{title} has a blank case: name it in cases in its record, or remove it")]
-    BlankCase { title: String },
-    #[error(
-        "{title} names the case {case:?} twice: remove one from cases in its record, and raise repeats under [arms] to run every case more often"
-    )]
-    RepeatedCase { title: String, case: String },
+#[error("{title} {flaw}{}", self.remedy())]
+pub struct PlanError {
+    id: Id,
+    title: String,
+    status: State,
+    flaw: Flaw,
+}
+
+impl PlanError {
+    fn remedy(&self) -> String {
+        let PlanError {
+            id, status, flaw, ..
+        } = self;
+        let fix = flaw.fix();
+        match status {
+            State::Open => format!(": {fix}"),
+            State::Running | State::Closed => format!(
+                ", and it is {status}, so its design cannot be corrected in place. {} The correction to make there: {fix}",
+                ways_to_change_design(*id, *status)
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum Flaw {
+    #[error("names no arms")]
+    NoArms,
+    #[error("leaves the arm {key} blank")]
+    BlankArm { key: &'static str },
+    #[error("has the arm {arm:?} on both sides, so it compares nothing")]
+    SameArm { arm: String },
+    #[error("names no cases")]
+    NoCases,
+    #[error("has a blank case")]
+    BlankCase,
+    #[error("names the case {case:?} twice")]
+    RepeatedCase { case: String },
+}
+
+impl Flaw {
+    fn fix(&self) -> &'static str {
+        match self {
+            Flaw::NoArms => {
+                "write baseline, changed and repeats under [arms] in its record, or give --baseline-arm, --changed-arm and --repeats to experiment start"
+            }
+            Flaw::BlankArm { .. } => "name it under [arms] in its record",
+            Flaw::SameArm { .. } => {
+                "under [arms] in its record, name the arm without the change as baseline and the arm with it as changed"
+            }
+            Flaw::NoCases => "write each one in cases in its record",
+            Flaw::BlankCase => "name it in cases in its record, or remove it",
+            Flaw::RepeatedCase { .. } => {
+                "remove one from cases in its record, and raise repeats under [arms] to run every case more often"
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, strum::Display)]
@@ -52,8 +92,7 @@ impl PlannedTrial {
 
 impl Record {
     pub fn plan(&self, seed: u64) -> Result<Vec<PlannedTrial>, PlanError> {
-        let arms = self.comparable_arms()?;
-        self.check_cases()?;
+        let arms = self.comparable()?;
         let mut plan = Vec::new();
         for repeat in (1..=arms.repeats.get()).filter_map(NonZeroU32::new) {
             let mut round: Vec<(Draw, &String)> = self
@@ -74,44 +113,43 @@ impl Record {
         Ok(plan)
     }
 
-    fn comparable_arms(&self) -> Result<&Arms, PlanError> {
-        let title = || self.title();
-        let arms = self
-            .arms
-            .as_ref()
-            .ok_or_else(|| PlanError::NoArms { title: title() })?;
+    pub(crate) fn comparable(&self) -> Result<&Arms, PlanError> {
+        self.comparable_arms()
+            .and_then(|arms| self.check_cases().map(|()| arms))
+            .map_err(|flaw| PlanError {
+                id: self.id,
+                title: self.title(),
+                status: self.status,
+                flaw,
+            })
+    }
+
+    fn comparable_arms(&self) -> Result<&Arms, Flaw> {
+        let arms = self.arms.as_ref().ok_or(Flaw::NoArms)?;
         for (key, arm) in [("baseline", &arms.baseline), ("changed", &arms.changed)] {
             if arm.trim().is_empty() {
-                return Err(PlanError::BlankArm {
-                    title: title(),
-                    key,
-                });
+                return Err(Flaw::BlankArm { key });
             }
         }
         if arms.baseline.trim() == arms.changed.trim() {
-            return Err(PlanError::SameArm {
-                title: title(),
+            return Err(Flaw::SameArm {
                 arm: arms.baseline.clone(),
             });
         }
         Ok(arms)
     }
 
-    fn check_cases(&self) -> Result<(), PlanError> {
-        let title = || self.title();
+    fn check_cases(&self) -> Result<(), Flaw> {
         if self.cases.is_empty() {
-            return Err(PlanError::NoCases { title: title() });
+            return Err(Flaw::NoCases);
         }
         let mut seen = BTreeSet::new();
         for case in &self.cases {
             if case.trim().is_empty() {
-                return Err(PlanError::BlankCase { title: title() });
+                return Err(Flaw::BlankCase);
             }
             if !seen.insert(case.trim()) {
-                return Err(PlanError::RepeatedCase {
-                    title: title(),
-                    case: case.clone(),
-                });
+                return Err(Flaw::RepeatedCase { case: case.clone() });
             }
         }
         Ok(())
@@ -119,7 +157,7 @@ impl Record {
 }
 
 impl Arms {
-    fn on(&self, side: Side) -> &str {
+    pub(crate) fn on(&self, side: Side) -> &str {
         match side {
             Side::Baseline => &self.baseline,
             Side::Changed => &self.changed,

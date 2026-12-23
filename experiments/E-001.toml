@@ -1,0 +1,17 @@
+id = "E-001"
+name = "issue comprehension pilot"
+status = "closed"
+goal = "junewunder/wfactory#320"
+question = "Does a rewrite that puts scope and acceptance first help a fresh reader understand an assignment?"
+baseline = "six historical assignments as they were written"
+change = "the same assignments rewritten to put scope and acceptance first"
+session_budget = 36
+stop_rule = "Stop when all 36 readings are scored."
+outcome = "refuted"
+learned = [
+    "Both versions scored 94%, so the issue format stays.",
+    "Graders flagged legitimate statements as invented, because their reference left out the shared harness rules.",
+]
+uncertain = "This measured comprehension only."
+next = "Give the graders a fuller reference."
+design_fingerprint = "1b2f5d40202bf063d0b65b570b8aa1a99df3b768be80636f75ef7525d0e482ca"
