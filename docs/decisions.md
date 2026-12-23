@@ -370,6 +370,10 @@ A review is split by one plain rule, though it splits some layouts wrongly. Rule
 
 A wait for room lies inside the step that needed it, and a lane's pause can lie across several steps, so adding up rows gives more than the wall time. `spent unit` asks of each moment what held the unit: its state, then a wait of its lane, then the step. So the parts always add up, and unexplained time shows. A pause for usage names a lane and no unit, so it counts only where it kept that lane from a session: a lane may finish other steps while it is paused. The log names every lander the same, so a landing's comes from its candidate's scope and today's scopes.
 
+### A job's memory is the sum of its kept minutes, inside the period asked about
+
+Peak times run time would charge a check that links for one minute and then waits on tests as if it linked throughout, and send the owner to the wrong check. The minutes wf keeps say what the job used. A job nobody followed has none, and zero would rank it as the cheapest, so `spent jobs` says its memory was not kept. A lane runs for days, so a job counts only for its time and minutes within the period: counted whole, one lane would top every short report.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
