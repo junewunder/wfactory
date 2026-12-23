@@ -2,6 +2,7 @@
 
 mod closing;
 mod comparison;
+mod counts;
 mod design;
 mod find;
 mod fingerprint;
@@ -22,6 +23,7 @@ pub use crate::comparison::{
     Answer, CompareError, ComparedCase, ComparedFriction, Comparison, FEWEST_CLEAN_CASES, Reading,
     Summary,
 };
+pub use crate::counts::{TrialCounts, count_trials};
 pub use crate::design::{Design, Lack};
 pub use crate::find::{Found, Matched};
 pub use crate::goal::{BadGoal, Goal};
