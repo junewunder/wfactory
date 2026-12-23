@@ -444,6 +444,10 @@ A hook that always leaves one issue free can still idle a lane, if that issue th
 
 A path in an issue's text is a guess at what its change will touch, so holding on it can delay work that would never have met a conflict. The owner turns it on once the `overlap` list shows it is worth that. The switch is a file in the state directory, because an environment variable reaches running lanes only when they start again. A conflict round costs less than an idle lane, so when only overlapping issues are left the one with the smallest share goes ahead.
 
+### Another machine's work is known by its open pull request
+
+Machines share no state, so the hold sees a unit of another machine only once GitHub does. The open pull requests come with the queue's own listing query, and their files from the branch as last fetched. This asks GitHub nothing more, at the cost of a view as old as the last fetch. Work the other machine has not pushed yet holds nothing back, so two units started together can still meet.
+
 ### The harness never deletes work it has not committed
 
 In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the earlier ones ended and what the owner wrote. The cost: the landed history keeps those commits.

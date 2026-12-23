@@ -2797,7 +2797,7 @@ fn work_sent_back_and_work_waiting_on_the_owner_is_not_late() {
         r#"{"number":7}"#,
         10,
     );
-    step(&store, fixing, lane::PULL_REQUEST_SYNC_STEP, "{}", 11);
+    step(&store, fixing, tracker::PULL_REQUEST_SYNC_STEP, "{}", 11);
     begin_step(&store, fixing, "session", "{}", 12);
     assert_eq!(not_landing(&mut store, 10 + LATE), None);
     end_step(&store, fixing, "{}", 11 + LATE);
