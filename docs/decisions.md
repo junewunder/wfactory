@@ -308,6 +308,10 @@ A later attempt starts a new journal, and a trial run by hand is in none. So bef
 
 A session has a shell, so asking only for some unit would let any worker spend usage nobody approved. The unit must work the experiment and its plan must hold the trial, so an agent cannot widen what was admitted. A record that does not say a script stood in counts, because a miscount should cost a trial and not usage. Experiments worked side by side can pass a ceiling by the trials then running, since records are written at the end. This stops a mistake, not a worker that clears `WF_UNIT`. `job start` hands it on, since a trial is often detached; the variables every job gets leave it out, because they key kept results that units share.
 
+### One experiment may run 36 trials with a model worker, and any seven days 40
+
+A trial replays an old assignment in full and spends the same usage as the issue queue, and nothing spreads a week's allowance between them. At zero, every run would wait for the owner to start it from a shell. A ceiling per experiment alone would let three labels in one week start more than 90 trials. So the owner chose both (#641): 36 lets the largest run drafted so far, of 32, finish in a week, and 40 holds the worst week to about one such run.
+
 ### An experiment is approved by a label of its own
 
 An experiment spends sessions and opens no pull request, so the label that queues code work must not queue one. An issue lane would claim a branch and open a draft for work that lands nothing, so a scheduled function files the unit, under the experiment's id: two issues cannot pay for the same trials. With both labels either reading could be wrong, so each side refuses. Whoever edits the line naming the experiment chooses what is spent, so its writer is checked before it is used or quoted. A lane can take the unit between two runs, so it asks again before its first trial. An ended experiment is not run again; another run needs another issue.
