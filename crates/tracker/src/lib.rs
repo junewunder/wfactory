@@ -27,6 +27,7 @@ mod left_running;
 mod needs;
 mod news;
 mod outside;
+mod plan;
 mod probes;
 mod questions;
 mod requeues;
@@ -94,6 +95,9 @@ pub use crate::news::{
     last_run_start, news, news_up_to, run_start_as_of,
 };
 pub use crate::outside::{Outside, UnderKey, under_key};
+pub use crate::plan::{
+    DEFAULT_KIND, PLAN_NAME_RULE, PlanEntry, PlanFault, PlanNeed, PlannedNeed, PlannedUnit,
+};
 pub use crate::probes::{
     OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, Probing, STILL_BEING_ASKED,
     refuse_unregistered, waits_on_the_owner,

@@ -305,6 +305,10 @@ impl Factory {
         }
     }
 
+    fn program_kinds(&self) -> Vec<String> {
+        self.programs.kinds().map(str::to_owned).collect()
+    }
+
     fn issue_kinds(&self) -> Vec<String> {
         self.kinds
             .iter()
@@ -796,6 +800,7 @@ impl Factory {
                             probes: Some(&self.probe_names()),
                             drafts: drafts.as_ref(),
                             issue_kinds: &self.issue_kinds(),
+                            kinds: Some(&self.program_kinds()),
                         },
                         &acting,
                         out,
