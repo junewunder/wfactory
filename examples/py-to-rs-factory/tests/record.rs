@@ -365,10 +365,14 @@ def floored(given: float):
 def alone(given: int):
     twice = given
     return twice
+
+def late(given: int):
+    from .numbers import double
+    return double(given)
 ";
 const NUMBERS: &str = "def double(given):\n    return add(given, given)\n\ndef add(one, other):\n    return one + other\n";
 const TEXTS: &str = "def show(given):\n    return str(given)\n\ndef hide(given):\n    return ''\n";
-const TOOL_NAMES: [&str; 5] = ["scaled", "doubled", "shown", "floored", "alone"];
+const TOOL_NAMES: [&str; 6] = ["scaled", "doubled", "shown", "floored", "alone", "late"];
 
 type Digests = BTreeMap<&'static str, (String, BTreeMap<String, String>)>;
 
@@ -398,7 +402,9 @@ fn the_header_names_each_library_function_called_directly_or_through_another() {
     let none: [&str; 0] = [];
     assert_eq!(calls("scaled"), none);
     assert_eq!(calls("alone"), none);
-    assert_eq!(calls("doubled"), ["kit.numbers:add", "kit.numbers:double"]);
+    for name in ["doubled", "late"] {
+        assert_eq!(calls(name), ["kit.numbers:add", "kit.numbers:double"]);
+    }
     assert_eq!(
         calls("shown"),
         [
@@ -410,6 +416,71 @@ fn the_header_names_each_library_function_called_directly_or_through_another() {
     );
 }
 
+#[track_caller]
+fn asked_calls(desk: &Desk, asked: &str, calls: &[&str]) {
+    desk.write("src/kit/asked.py", asked);
+    desk.write("src/kit/numbers.py", NUMBERS);
+    desk.write("src/kit/texts.py", TEXTS);
+    desk.record(&["kit.asked:asked", "--cases", "3"]).exits(0);
+    let recording = desk.recording("kit.asked:asked");
+    let called: Vec<&str> = recording.calls.keys().map(String::as_str).collect();
+    assert_eq!(called, calls, "{asked}");
+}
+
+#[test]
+fn an_import_inside_a_definition_is_followed_however_it_is_written() {
+    let numbers = ["kit.numbers:add", "kit.numbers:double"];
+    let bodies = [
+        "    from . import numbers\n    return numbers.double(given)\n",
+        "    from kit import numbers as sums\n    return sums.double(given)\n",
+        "    import kit.numbers\n    return kit.numbers.double(given)\n",
+        "    import kit.numbers as sums\n    return sums.double(given)\n",
+        "    def inner():\n        from .numbers import double\n        return double(given)\n    return inner()\n",
+        "    class Held:\n        from .numbers import double\n    return Held.double(given)\n",
+        "    global double\n    from .numbers import double\n    return double(given)\n",
+    ];
+    for body in bodies {
+        let asked = format!("def asked(given: int):\n{body}");
+        asked_calls(&Desk::empty(), &asked, &numbers);
+    }
+    asked_calls(
+        &Desk::empty(),
+        "double = None\n\ndef load():\n    global double\n    from .numbers import double\n\ndef asked(given: int):\n    load()\n    return double(given)\n",
+        &["kit.asked:load", "kit.numbers:add", "kit.numbers:double"],
+    );
+}
+
+#[test]
+fn a_package_that_imports_its_own_submodule_is_followed_into_it() {
+    let uses = [
+        "from . import texts\n\ndef asked(given: int):\n    return texts.show(given)\n",
+        "from kit import texts\n\ndef asked(given: int):\n    return texts.show(given)\n",
+        "import kit.texts\n\ndef asked(given: int):\n    return kit.texts.show(given)\n",
+        "def asked(given: int):\n    from . import texts\n    return texts.show(given)\n",
+    ];
+    for package in ["from . import texts\n", "from kit import texts\n"] {
+        for asked in uses {
+            let desk = Desk::empty();
+            desk.write("src/kit/__init__.py", package);
+            asked_calls(&desk, asked, &["kit.texts:show"]);
+        }
+    }
+}
+
+#[test]
+fn modules_that_import_one_name_from_each_other_can_be_recorded() {
+    let desk = Desk::empty();
+    desk.write(
+        "src/kit/other.py",
+        "try:\n    from .asked import shared\nexcept ImportError:\n    shared = None\n",
+    );
+    asked_calls(
+        &desk,
+        "from .other import shared\n\ndef asked(given: int):\n    return shared or given\n",
+        &[],
+    );
+}
+
 #[test]
 fn an_edit_changes_the_digests_of_what_it_reaches_and_of_nothing_else() {
     let before = digests(TOOLS, NUMBERS, TEXTS);
@@ -417,13 +488,13 @@ fn an_edit_changes_the_digests_of_what_it_reaches_and_of_nothing_else() {
         ("SCALE = 3", "SCALE = 5", &["scaled"]),
         ("twice(given)", "twice(-given)", &["doubled", "shown"]),
         ("double as twice", "double as twice, add", &[]),
-        ("one + other", "other + one", &["doubled", "shown"]),
+        ("one + other", "other + one", &["doubled", "late", "shown"]),
         ("return ''", "return '-'", &[]),
         ("import math", "import cmath as math", &["floored"]),
         (
             "SCALE = 3",
             "SCALE = 3\nmath.floor = int",
-            &["alone", "doubled", "floored", "scaled", "shown"],
+            &["alone", "doubled", "floored", "late", "scaled", "shown"],
         ),
     ];
     std::thread::scope(|scope| {

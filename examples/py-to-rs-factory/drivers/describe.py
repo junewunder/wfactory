@@ -26,6 +26,7 @@ class Module:
         self.bound = {}
         self.stars = []
         self.always = []
+        self.bind_what_functions_import_as_globals()
         for node in self.tree.body:
             self.place(node)
 
@@ -46,11 +47,20 @@ class Module:
                     self.place_import(part)
 
     def place_import(self, node):
+        for name, imported in self.imported_by(node):
+            if name == "*":
+                self.stars.append(imported.module)
+            elif imported.module == FUTURE:
+                self.always.append(node)
+            else:
+                self.bind(name, imported)
+
+    def imported_by(self, node):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 first = alias.name.partition(".")[0]
                 target = alias.name if alias.asname else first
-                self.bind(alias.asname or first, Imported(alias.name, target, None))
+                yield alias.asname or first, Imported(alias.name, target, None)
             return
         base = node.module or ""
         if node.level:
@@ -58,12 +68,27 @@ class Module:
             above = package[: len(package) - node.level + 1]
             base = ".".join([*above, *filter(None, [node.module])])
         for alias in node.names:
-            if alias.name == "*":
-                self.stars.append(base)
-            elif base == FUTURE:
-                self.always.append(node)
-            else:
-                self.bind(alias.asname or alias.name, Imported(base, base, alias.name))
+            yield alias.asname or alias.name, Imported(base, base, alias.name)
+
+    def imported_inside(self, node):
+        inside = {}
+        for part in ast.walk(node):
+            if isinstance(part, IMPORTS):
+                for name, imported in self.imported_by(part):
+                    inside.setdefault(name, []).append(imported)
+        return inside
+
+    def bind_what_functions_import_as_globals(self):
+        shared = {
+            symbol.get_name()
+            for table in tables_of(self.text)
+            for symbol in table.get_symbols()
+            if symbol.is_imported() and symbol.is_declared_global()
+        }
+        for name, imports in self.imported_inside(self.tree).items():
+            if name in shared:
+                for imported in imports:
+                    self.bind(name, imported)
 
     def bind(self, name, node):
         self.bound.setdefault(name, []).append(node)
@@ -83,23 +108,39 @@ class Imported:
         self.name = name
 
 
-def names_from_outside(node):
-    names = set()
-    tables = [symtable.symtable(ast.unparse(node), "library", "exec")]
-    while tables:
-        table = tables.pop()
-        tables += table.get_children()
-        at_the_top = table.get_type() == "module"
-        for symbol in table.get_symbols():
-            if symbol.is_referenced() and (at_the_top or symbol.is_global()):
-                names.add(symbol.get_name())
-    return names
+def tables_of(text):
+    waiting = [symtable.symtable(text, "library", "exec")]
+    while waiting:
+        table = waiting.pop()
+        waiting += table.get_children()
+        yield table
+
+
+def names_from_outside(tables):
+    return {
+        symbol.get_name()
+        for table in tables
+        for symbol in table.get_symbols()
+        if symbol.is_referenced() and (table.get_type() == "module" or symbol.is_global())
+    }
+
+
+def names_imported_by_classes(tables):
+    return {
+        symbol.get_name()
+        for table in tables
+        if table.get_type() == "class"
+        for symbol in table.get_symbols()
+        if symbol.is_imported()
+    }
 
 
 class Chains(ast.NodeVisitor):
-    def __init__(self, node):
-        self.names = names_from_outside(node)
-        self.found = set()
+    def __init__(self, node, inside):
+        tables = list(tables_of(ast.unparse(node)))
+        self.outside = names_from_outside(tables)
+        self.names = self.outside | inside.keys()
+        self.found = {(name,) for name in names_imported_by_classes(tables)}
         self.visit(node)
 
     def visit_Name(self, node):
@@ -125,7 +166,7 @@ class Part:
         self.pieces = set()
         self.callees = set()
         self.seen = set()
-        self.starred = set()
+        self.followed = set()
         self.waiting = []
         self.enter(module)
         if name is None:
@@ -137,8 +178,13 @@ class Part:
             home, node = self.waiting.pop()
             if isinstance(node, IMPORTS):
                 continue
-            for name, *attributes in Chains(node).found:
-                self.follow(home, name, attributes)
+            inside = library[home].imported_inside(node)
+            chains = Chains(node, inside)
+            for name, *attributes in chains.found:
+                if name in chains.outside:
+                    self.follow(home, name, attributes)
+                for imported in inside.get(name, []):
+                    self.follow_import(name, imported, attributes)
 
     def enter(self, module):
         names = module.split(".")
@@ -159,7 +205,7 @@ class Part:
             self.enter(module)
             for node in self.library[module].bound[name]:
                 if isinstance(node, Imported):
-                    self.follow_import(name, node, [])
+                    self.follow_bound_import(module, name, node, [])
                 else:
                     self.add(module, node)
 
@@ -168,6 +214,9 @@ class Part:
             self.callees.add((module, name))
 
     def follow(self, module, name, attributes):
+        if (module, name, *attributes) in self.followed:
+            return
+        self.followed.add((module, name, *attributes))
         if self.library[module].defines(name):
             self.call(module, name)
             return
@@ -177,7 +226,7 @@ class Part:
             return
         for node in bound:
             if isinstance(node, Imported):
-                self.follow_import(name, node, attributes)
+                self.follow_bound_import(module, name, node, attributes)
             else:
                 self.take(module, name)
 
@@ -185,10 +234,16 @@ class Part:
         for star in self.library[module].stars:
             if star not in self.library:
                 self.pieces.add(f"from {star} import *")
-            elif (star, name) not in self.starred:
-                self.starred.add((star, name))
+            else:
                 self.enter(star)
                 self.follow(star, name, attributes)
+
+    def follow_bound_import(self, module, name, node, attributes):
+        submodule = f"{module}.{name}"
+        if (node.module, node.name) == (module, name) and submodule in self.library:
+            self.descend(submodule, attributes)
+        else:
+            self.follow_import(name, node, attributes)
 
     def follow_import(self, name, node, attributes):
         if node.loads not in self.library:
@@ -200,6 +255,7 @@ class Part:
     def descend(self, module, attributes):
         if module not in self.library:
             return
+        self.enter(module)
         if attributes and attributes[0] in self.library[module].bound:
             self.follow(module, attributes[0], attributes[1:])
         elif attributes and f"{module}.{attributes[0]}" in self.library:
