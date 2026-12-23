@@ -8,7 +8,7 @@ pub struct Struck<'a> {
     pub function: &'a str,
 }
 
-type Does = fn(&Struck<'_>) -> std::io::Result<()>;
+pub type Does = fn(&Struck<'_>) -> std::io::Result<()>;
 
 #[derive(Debug)]
 pub struct Fault {

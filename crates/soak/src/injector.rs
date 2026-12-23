@@ -7,7 +7,7 @@ use machines::fault::{Event, State};
 use machines::{Machine, step};
 use rusqlite::Connection;
 
-use crate::fault::Struck;
+use crate::fault::{Does, Struck};
 use crate::plan::{Plan, Planned};
 use crate::rig::Looks;
 
@@ -66,11 +66,11 @@ impl<'a> Injector<'a> {
         };
         match turn.injected_at {
             Some(at) if now.saturating_duration_since(at) >= turn.planned.fault.lasts => {
-                turn.moves(Event::Undo, out)
+                turn.undoes(out)
             }
             Some(_) => Ok(()),
             None if turn.planned.trigger.is_met(&self.store)? => {
-                turn.moves(Event::Inject, out)?;
+                turn.injects(out)?;
                 turn.injected_at = Some(now);
                 if self.turns.iter().all(|turn| turn.state != State::Planned) {
                     self.looks.end()?;
@@ -83,10 +83,10 @@ impl<'a> Injector<'a> {
 
     pub fn end(&mut self, out: &mut dyn Write) -> anyhow::Result<()> {
         for turn in &mut self.turns {
-            match turn.state {
-                State::Planned => turn.moves(Event::GiveUp, out)?,
-                State::Injected => turn.moves(Event::Undo, out)?,
-                State::Undone | State::NeverMet => {}
+            if turn.state == State::Planned {
+                turn.gives_up(out)?;
+            } else if turn.state == State::Injected {
+                turn.undoes(out)?;
             }
         }
         Ok(())
@@ -94,23 +94,37 @@ impl<'a> Injector<'a> {
 }
 
 impl Turn<'_> {
-    fn moves(&mut self, event: Event, out: &mut dyn Write) -> anyhow::Result<()> {
+    fn injects(&mut self, out: &mut dyn Write) -> anyhow::Result<()> {
+        self.does(Event::Inject, self.planned.fault.inject, out)
+    }
+
+    fn undoes(&mut self, out: &mut dyn Write) -> anyhow::Result<()> {
+        self.does(Event::Undo, self.planned.fault.undo, out)
+    }
+
+    fn gives_up(&mut self, out: &mut dyn Write) -> anyhow::Result<()> {
+        self.state = step(self.state, Event::GiveUp)?;
+        let why = format!(
+            "never injected, as the run never saw that {}",
+            self.planned.trigger
+        );
+        self.says(&why, out)
+    }
+
+    fn does(&mut self, event: Event, does: Does, out: &mut dyn Write) -> anyhow::Result<()> {
         let to = step(self.state, event)?;
-        let Planned { fault, trigger } = self.planned;
-        let does = match event {
-            Event::Inject => Some(fault.inject),
-            Event::Undo => Some(fault.undo),
-            Event::GiveUp => None,
-        };
-        if let Some(does) = does {
-            does(&self.struck).with_context(|| format!("cannot {event} {}", fault.name))?;
-        }
+        does(&self.struck)
+            .with_context(|| format!("cannot {event} {}", self.planned.fault.name))?;
         self.state = to;
-        let said = match to {
-            State::NeverMet => format!("never injected, as the run never saw that {trigger}"),
-            State::Planned | State::Injected | State::Undone => to.to_string(),
-        };
-        writeln!(out, "fault {}, {}: {said}", self.number, fault.name)?;
+        self.says(&to.to_string(), out)
+    }
+
+    fn says(&self, said: &str, out: &mut dyn Write) -> anyhow::Result<()> {
+        writeln!(
+            out,
+            "fault {}, {}: {said}",
+            self.number, self.planned.fault.name
+        )?;
         Ok(())
     }
 }
