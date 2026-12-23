@@ -23,7 +23,7 @@ pub use crate::progress::{
     Demonstrated, Fact, Furthest, Landed, Progress, Proposed, Sources, landed_on,
 };
 pub use crate::report::{
-    Asked, Evidence, GoalReport, Merged, NotShown, Passed, Report, Stuck, Uncertain, Unsure, Works,
-    report,
+    Answered, Asked, Evidence, GoalReport, Group, Merged, NotShown, Passed, Report, Stuck,
+    Uncertain, Unsure, Works, report,
 };
 pub use crate::work::{PullRequest, UnitWork, Work};

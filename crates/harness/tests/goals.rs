@@ -888,3 +888,48 @@ fn the_report_says_what_works_now_by_what_the_open_run_has() {
     assert_eq!(unknown["what"], json!("whether the run has it"));
     assert!(unknown["why"].as_str().unwrap().contains("is gone from"));
 }
+
+#[test]
+fn printing_the_report_moves_no_view_and_only_goals_seen_does() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    checkout.says(&["goals", "correct", "4", "--misunderstood", "Not the dust"]);
+    let groups = || -> Vec<Value> {
+        let shown = checkout.says(&["goals", "report", "--json"]);
+        let shown: Value = serde_json::from_str(&shown).unwrap();
+        let goals = shown["goals"].as_array().unwrap().iter();
+        goals
+            .map(|goal| {
+                json!([
+                    goal["what_you_asked_for"]["goal"]["id"],
+                    goal["view"],
+                    goal["group"]
+                ])
+            })
+            .collect()
+    };
+    let before = [
+        json!(["#4", "corrected", "corrected"]),
+        json!(["#1", "not_seen", "not_seen"]),
+    ];
+    let words = checkout.says(&["goals", "report"]);
+    assert_eq!(checkout.says(&["goals", "report"]), words);
+    assert_eq!(groups(), before);
+    assert_eq!(groups(), before);
+    assert!(checkout.events(1).is_empty());
+    assert_eq!(checkout.events(4), ["correct"]);
+
+    checkout.says(&["goals", "seen", "1"]);
+    assert_eq!(
+        groups(),
+        [
+            json!(["#4", "corrected", "corrected"]),
+            json!(["#1", "seen", "seen"])
+        ]
+    );
+    let words = checkout.says(&["goals", "report"]);
+    assert_eq!(
+        words.trim_end().lines().last(),
+        Some("- Release on Fridays (#1): 0 landed, 0 of them active")
+    );
+}
