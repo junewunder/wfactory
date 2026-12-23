@@ -59,7 +59,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-fn issue() -> Value {
+pub fn issue() -> Value {
     let none = json!({"nodes": [], "totalCount": 0});
     json!({
         "number": 42,

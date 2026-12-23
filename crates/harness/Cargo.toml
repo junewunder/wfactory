@@ -20,6 +20,7 @@ os.workspace = true
 experiments.workspace = true
 cost.workspace = true
 proof.workspace = true
+pulldown-cmark.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true

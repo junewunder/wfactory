@@ -1,3 +1,4 @@
+mod acceptance;
 mod active;
 mod arm;
 mod corrections;
@@ -33,7 +34,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use wf::{
-    Ask, Candidate, Cause, Check, Checked, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef,
+    Ask, Candidate, Cause, Check, Checked, Cx, Factory, Gathered, Gh, IssueQueue, IssueRef, Judged,
     MergeMethod, Merges, Outcome, PullRequest, Resolver, ReviewAsk, Reviewed, Run, RunCheck, Said,
     SignedDuration, Stop, Unit, UnitId, Verdict, WordsFrom, Workspace,
 };
@@ -89,6 +90,7 @@ fn factory_asked_for() -> Result<Factory, String> {
         Some(trial) => trial.factory(),
         None => usual_factory()?,
     };
+    let factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
     let factory = match share {
         Some(share) => share.register(factory, efforts.codex),
         None => factory,
@@ -142,7 +144,6 @@ fn parts(mut factory: Factory) -> Factory {
     factory = experiment::register(factory);
     factory = trial_run::register(factory);
     factory = cost::register(factory);
-    factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
     factory = flaky_tests::register(factory);
     factory = overlap::register(factory);
     factory = propose::register(factory);
@@ -442,12 +443,14 @@ fn began_with(workspace: &Workspace, issue: &Gathered) -> Result<Assignment, Sto
 }
 
 const GATE_FAILED: &str = "gate failed";
+const ACCEPTANCE_FAILED: &str = "acceptance failed";
 const REVIEW_ROUNDS: &str = "review rounds";
 const SESSION_ENDED: &str = "session ended";
 
 enum Ended {
     Unjudged(String),
     Gate(String),
+    Acceptance(String),
     Review(String),
     Session(Outcome),
 }
@@ -456,6 +459,7 @@ fn named(ended: Ended) -> (Option<&'static str>, Outcome) {
     match ended {
         Ended::Unjudged(why) => (None, Outcome::Cant { why }),
         Ended::Gate(why) => (Some(GATE_FAILED), Outcome::Cant { why }),
+        Ended::Acceptance(why) => (Some(ACCEPTANCE_FAILED), Outcome::Cant { why }),
         Ended::Review(why) => (Some(REVIEW_ROUNDS), Outcome::Cant { why }),
         Ended::Session(outcome) => (Some(SESSION_ENDED), outcome),
     }
@@ -641,6 +645,10 @@ fn rounds(
     } = given;
     let guides_called_for = arm.guides.gather_called_for(cx, workspace, issue)?;
     let first = began_with(workspace, issue)?;
+    let acceptance = match acceptance::command(&first.body) {
+        Ok(command) => command,
+        Err(why) => return Ok(Rounds::Ended(Outcome::HandedBack { why })),
+    };
     let red_base = first.red_base.clone();
     cx.gather_after_first_session(UPDATES, move |cx, tree| {
         let later = latest(&tree.path)?;
@@ -704,6 +712,27 @@ fn rounds(
                 return Ok(Rounds::Ended(Outcome::HandedBack { why }));
             }
         };
+        if let Some(command) = &acceptance {
+            let answer = acceptance::measure(cx, workspace, &candidate, command)?;
+            observed.acceptance(candidate.commit(), command, &answer);
+            match answer {
+                Judged::Pass => {}
+                Judged::Fail { why, .. } => {
+                    ended = Ended::Acceptance;
+                    feedback = format!(
+                        "Fix the change so the issue's acceptance command passes on the candidate and fails without the change. Rerun the gate.\n{command}\n{why}"
+                    );
+                    continue;
+                }
+                Judged::NoVerdict { why } => {
+                    let why = format!(
+                        "Acceptance could not tell on {} ({why})\n{command}",
+                        candidate.commit()
+                    );
+                    return Ok(Rounds::Ended(Outcome::HandedBack { why }));
+                }
+            }
+        }
         let judge_changes = gather_judge_changes(cx, workspace, &candidate, &mut observed)?;
         let reviewer = ReviewAsk {
             worker: attempt.next_reviewer(cx, workspace)?,
@@ -824,6 +853,10 @@ mod tests {
         let why = || String::from("the last words");
         let cant = || Outcome::Cant { why: why() };
         assert_eq!(named(Ended::Gate(why())), (Some("gate failed"), cant()));
+        assert_eq!(
+            named(Ended::Acceptance(why())),
+            (Some("acceptance failed"), cant())
+        );
         assert_eq!(named(Ended::Review(why())), (Some("review rounds"), cant()));
         assert_eq!(named(Ended::Unjudged(why())), (None, cant()));
         for (said, words) in [

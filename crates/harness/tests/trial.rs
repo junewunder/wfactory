@@ -70,6 +70,25 @@ fn a_commit_the_gate_fails_goes_back_to_a_session_that_reads_the_findings() {
 }
 
 #[test]
+fn later_edits_to_the_issue_do_not_replace_the_gathered_acceptance_command() {
+    let world = World::new();
+    let source = world.freezes_an_issue();
+    let mut issue = support::issue();
+    let command = format!(r#"test -f {EDITED} && test "$(wc -l < {EDITED})" -eq 2"#);
+    issue["body"] = json!(format!("```acceptance\n{command}\n```"));
+    std::fs::write(&source, issue.to_string()).unwrap();
+    issue["body"] = json!("```acceptance\nexit 75\n```");
+    world.workers_edit_by(&format!(
+        "echo hello >> {EDITED}\nprintf '%s' '{issue}' > '{}'",
+        source.display()
+    ));
+    let unit = worked_on(&world, &json!({"assignment": source}));
+    assert_eq!(handed_in(&world, &unit), "hello\nhello");
+    assert!(world.prompts()[1].1.contains(&command));
+    assert!(world.gh_calls().is_empty());
+}
+
+#[test]
 fn the_resumed_worker_the_gate_repair_and_the_reviewer_read_the_owners_later_words() {
     let world = World::new();
     let source = world.freezes_an_issue();
