@@ -130,6 +130,61 @@ fn the_factory_shows_the_checks_run_again_by_the_name_the_list_gives() {
 }
 
 #[test]
+fn the_factory_writes_a_sample_to_a_new_file_and_leaves_one_that_exists_alone() {
+    let state = state_with_friction();
+    let listed = said(friction(state.path(), &["list", "--json"]));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let name = listed["friction"][0]["name"].as_str().unwrap();
+    let sample = |name: &str| {
+        friction(
+            state.path(),
+            &["sample", name, "--to", "sample.txt", "--around", "2"],
+        )
+    };
+    let written = said(sample(name));
+    assert_eq!(
+        written,
+        "wrote 3 calls from 3 sessions to sample.txt: read it before you publish it\n"
+    );
+    let file = state.path().join("sample.txt");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "{name}: its calls, marked *, and up to 2 before and after each
+
+session A
+* 0 Bash just check
+
+session B
+* 0 Bash just check
+
+session C
+* 0 Bash just check
+"
+        )
+    );
+
+    for (name, why) in [
+        (name, "give --to a file that does not exist yet"),
+        (
+            "command:00000000",
+            "no session has the friction command:00000000: friction list shows every name",
+        ),
+        (
+            "empty-input:issue.json",
+            "read it with friction show empty-input:issue.json",
+        ),
+    ] {
+        let refused = sample(name);
+        assert!(!refused.status.success(), "{name}");
+        let said = String::from_utf8(refused.stderr).unwrap();
+        assert!(said.contains(why), "{said}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
+#[test]
 fn the_factory_compares_a_friction_across_two_periods() {
     let state = state_with_friction();
     let listed = said(friction(state.path(), &["list", "--json"]));
