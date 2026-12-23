@@ -1,0 +1,14 @@
+fault = "The service manager takes two seconds over every start for a while"
+promises = ["one-holder-at-a-time", "a-crash-loses-nothing"]
+recovers = "alone"
+rig_fault = "starts-slow"
+why = "wf waits up to five seconds for a start to be answered, so each job starts late and no unit loses an attempt."
+not_shown = "A start that takes longer than those five seconds, such as a minute. wf gives up on it and ends the job as lost, as it does for a refused start, and the attempt counts. Nor a service manager that starts the job after wf gave up on it."
+
+[[tests]]
+file = "crates/soak/src/service_manager.rs"
+function = "a_slow_start_goes_through_with_its_arguments_after_the_delay_and_one_with_no_flag_at_once"
+
+[[tests]]
+file = "crates/soak/src/service_manager.rs"
+function = "a_slow_start_ends_before_wf_gives_up_on_the_service_manager"

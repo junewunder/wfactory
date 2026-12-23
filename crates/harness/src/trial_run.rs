@@ -14,7 +14,9 @@ use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Judged, Timestamp, UnitState, json};
 
 use crate::issue_work::ASSIGNMENT;
-use crate::issue_work::rounds::{ACCEPTANCE_FAILED, GATE_FAILED, REVIEW_ROUNDS, SESSION_ENDED};
+use crate::issue_work::rounds::{
+    ACCEPTANCE_FAILED, GATE_FAILED, NEW_TESTS_FAILED, REVIEW_ROUNDS, SESSION_ENDED,
+};
 use crate::trial_run::candidate::{Built, CandidateBranch};
 use crate::trial_run::log::Told;
 use crate::trial_run::place::Place;
@@ -47,7 +49,7 @@ enum Trial {
 #[derive(Args)]
 #[command(
     about = "Run one arm on one case in a repository of its own and record what the case's sealed check says",
-    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. A synthetic case's work is gated by the command its file names as gate, any other's by the factory's own gate. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nWith --candidate the trial's sessions run under the factory a branch builds, and --arm is looked up in that factory. This build still writes the case, runs the sealed check and writes the record. A branch that changes what a trial is judged by is refused, naming the paths: the experiment records, the cases, the case's sealed files, and the sources of trial run, of the friction count and of the comparison. The branch's commit is built once, as a job, and kept in trial-candidates/ under the state directory. The record names the arm ARM@COMMIT, with the commit's first 12 digits, so it is never taken for this build's arm of that name, and a new commit on the branch is another arm. An experiment opens a held-out case to it only when its record names it in full, commit included. An arm the branch's factory does not have gives no verdict.\n\nWhen the experiment's record names a friction, as friction list gives it, the facts say how many of the worker sessions' tool calls in the trial's own log matched it (friction_calls) and how many calls they made (worker_calls). A reviewer's calls are not counted. Each is null, for unknown, when the log cannot tell: the sessions logged no calls, or some are missing or cut short. An experiment whose friction is no such name is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
+    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. A synthetic case's work is gated by the command its file names as gate, any other's by the factory's own gate. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nOnce the experiment's recorded trials have used its session budget, no new trial starts. One that has begun goes on and is recorded, even if it passes the budget.\n\nThe record's usage is what the sessions and reviews in the trial's own log reported. It has none when none of them did.\n\nWith --candidate the trial's sessions run under the factory a branch builds, and --arm is looked up in that factory. This build still writes the case, runs the sealed check and writes the record. A branch that changes what a trial is judged by is refused, naming the paths: the experiment records, the cases, the case's sealed files, and the sources of trial run, of the friction count and of the comparison. The branch's commit is built once, as a job, and kept in trial-candidates/ under the state directory. The record names the arm ARM@COMMIT, with the commit's first 12 digits, so it is never taken for this build's arm of that name, and a new commit on the branch is another arm. An experiment opens a held-out case to it only when its record names it in full, commit included. An arm the branch's factory does not have gives no verdict.\n\nWhen the experiment's record names a friction, as friction list gives it, the facts say how many of the worker sessions' tool calls in the trial's own log matched it (friction_calls) and how many calls they made (worker_calls). A reviewer's calls are not counted. Each is null, for unknown, when the log cannot tell: the sessions logged no calls, or some are missing or cut short. An experiment whose friction is no such name is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
 )]
 struct Run {
     #[arg(
@@ -150,7 +152,16 @@ impl Run {
         let gate = cases::trial_gate(root, &self.case, purpose)?;
 
         let worlds = worlds_in(hand.state_dir())?;
-        let place = Place::hold(&worlds, &self.world_name(&slot), &named)?;
+        let world_name = self.world_name(&slot);
+        let refuse_past_the_budget = || -> Result<()> {
+            let has_begun = cases::begun(&worlds.join(&world_name).join(WORLD_DIR))?.is_some();
+            if let Some(experiment) = experiment.as_ref().filter(|_| !has_begun) {
+                trials.starts_another(experiment)?;
+            }
+            Ok(())
+        };
+        refuse_past_the_budget()?;
+        let place = Place::hold(&worlds, &world_name, &named)?;
         if shows_a_recorded()? {
             return Ok(());
         }
@@ -158,6 +169,7 @@ impl Run {
             .as_ref()
             .map(|candidate| candidate.build(root, hand.state_dir()))
             .transpose()?;
+        refuse_past_the_budget()?;
         let (started, worked) = self.work(hand, root, &place, purpose, gate.as_deref(), built.as_ref()).with_context(|| {
             format!(
                 "no trial is recorded; what it left is in {}, and the same command goes on from there",
@@ -474,7 +486,10 @@ fn how_it_ended(ended: &TrialEnded, told: &Told) -> String {
         return ended.state.to_string();
     };
     match (outcome, told.cause.as_deref()) {
-        (CANT, Some(rounds @ (GATE_FAILED | ACCEPTANCE_FAILED | REVIEW_ROUNDS))) => rounds,
+        (
+            CANT,
+            Some(rounds @ (GATE_FAILED | ACCEPTANCE_FAILED | NEW_TESTS_FAILED | REVIEW_ROUNDS)),
+        ) => rounds,
         (HANDED_BACK, Some(SESSION_ENDED)) => told.last_said.as_deref().unwrap_or(HANDED_BACK),
         (outcome, _) => outcome,
     }
@@ -491,7 +506,9 @@ fn without_a_commit(ended: &TrialEnded, told: &Told, how: &str) -> Verdict {
         && told.outcome.as_deref() == Some(CANT)
         && matches!(
             told.cause.as_deref(),
-            Some(GATE_FAILED | ACCEPTANCE_FAILED | REVIEW_ROUNDS | SESSION_ENDED)
+            Some(
+                GATE_FAILED | ACCEPTANCE_FAILED | NEW_TESTS_FAILED | REVIEW_ROUNDS | SESSION_ENDED
+            )
         );
     if gave_up {
         return Verdict::Fail;
@@ -550,6 +567,13 @@ mod tests {
                 Some("cant"),
                 Some(ACCEPTANCE_FAILED),
                 ACCEPTANCE_FAILED,
+                true,
+            ),
+            (
+                Stuck,
+                Some("cant"),
+                Some(NEW_TESTS_FAILED),
+                NEW_TESTS_FAILED,
                 true,
             ),
             (

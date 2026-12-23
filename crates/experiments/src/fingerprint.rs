@@ -24,6 +24,7 @@ pub(crate) fn of_design(record: &Record) -> String {
         next: _,
         trial_counts: _,
         sessions_used: _,
+        usage: _,
         design_fingerprint: _,
         earlier_closings: _,
         parent: _,

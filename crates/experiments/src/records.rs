@@ -1,6 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use machines::Machine;
@@ -9,17 +7,17 @@ use machines::experiment::{Event, State};
 use crate::closing::{refuse_forgetting, refuse_unclosing, set_aside};
 use crate::counts::{arm_totals, distinct_sessions};
 use crate::design::{lacks, listed};
+use crate::files::{Files, Loaded};
 use crate::fingerprint;
 use crate::lineage::refuse_link;
 use crate::record::folded;
 use crate::rules::Tree;
 use crate::{
-    Closing, Design, Found, Goal, Id, Lack, Lineage, Outcome, Parent, Problem, Problems, Record,
-    Relation, Trial,
+    Closing, Design, Found, Goal, Id, Lack, Lineage, Outcome, Parent, Problems, Record, Relation,
+    Trial,
 };
 
 pub const DIRECTORY: &str = "experiments";
-const EXTENSION: &str = "toml";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -85,8 +83,10 @@ pub enum Error {
     Missing { id: Id, path: PathBuf },
     #[error(transparent)]
     Problems(#[from] Problems),
+    #[error("wrote no adoption, because the gate would refuse it:\n{0}")]
+    Unadopted(Problems),
     #[error("cannot write {id} as TOML: {why}")]
-    Unwritten { id: Id, why: toml::ser::Error },
+    Unwritten { id: String, why: toml::ser::Error },
     #[error("{id}: {why}")]
     Refused { id: Id, why: machines::Illegal },
     #[error(
@@ -136,6 +136,7 @@ impl New {
             next: None,
             trial_counts: Vec::new(),
             sessions_used: None,
+            usage: None,
             design_fingerprint: None,
             earlier_closings: Vec::new(),
             parent: self.parent.clone(),
@@ -146,18 +147,18 @@ impl New {
 
 #[derive(Debug, Clone)]
 pub struct Records {
-    directory: PathBuf,
+    files: Files<Record>,
 }
 
 impl Records {
     pub fn of_checkout(root: &Path) -> Records {
         Records {
-            directory: root.join(DIRECTORY),
+            files: Files::in_directory(root.join(DIRECTORY)),
         }
     }
 
     pub fn path(&self, id: Id) -> PathBuf {
-        self.directory.join(format!("{id}.{EXTENSION}"))
+        self.files.path(id)
     }
 
     pub fn create(&self, new: &New) -> Result<Record, Error> {
@@ -173,16 +174,9 @@ impl Records {
                 self.refuse_link(&records, &record, parent)?;
             }
             self.check_with(records, &record)?;
-            std::fs::create_dir_all(&self.directory)
-                .map_err(|why| io("create", &self.directory, why))?;
-            let path = self.path(id);
-            match self.written(&record)?.persist_noclobber(&path) {
-                Ok(_) => {
-                    tracing::info!(name: "experiment.created", id = %id, goal = %record.goal, "experiment.created");
-                    return Ok(record);
-                }
-                Err(taken) if taken.error.kind() == ErrorKind::AlreadyExists => {}
-                Err(failed) => return Err(io("write", &path, failed.error)),
+            if self.files.add_unless_taken(&record)? {
+                tracing::info!(name: "experiment.created", id = %id, goal = %record.goal, "experiment.created");
+                return Ok(record);
             }
         }
     }
@@ -212,7 +206,7 @@ impl Records {
         record.former_names.push(from.clone());
         refuse_taken(&records, &record)?;
         self.check_with(records, &record)?;
-        self.replace(&record)?;
+        self.files.replace(&record)?;
         tracing::info!(name: "experiment.renamed", id = %id, from, to = record.name, "experiment.renamed");
         Ok(record)
     }
@@ -235,7 +229,7 @@ impl Records {
         let mut record = kept.clone();
         record.parent = Some(parent.clone());
         self.check_with(records, &record)?;
-        self.replace(&record)?;
+        self.files.replace(&record)?;
         tracing::info!(name: "experiment.related", id = %id, relation = %parent.relation, parent = %parent.id, "experiment.related");
         Ok(record)
     }
@@ -257,6 +251,7 @@ impl Records {
         after(&record, Event::Close)?;
         closing.fill(&mut record)?;
         record.trial_counts = arm_totals(trials);
+        record.usage = (!trials.is_empty()).then(|| crate::UsageCount::of(trials));
         record.sessions_used = (!trials.is_empty()).then(|| distinct_sessions(trials));
         self.transition(record, Event::Close)
     }
@@ -298,7 +293,7 @@ impl Records {
         };
         record.status = to;
         self.check_with(records, &record)?;
-        self.replace(&record)?;
+        self.files.replace(&record)?;
         tracing::info!(
             name: "transition",
             machine = State::NAME,
@@ -311,14 +306,6 @@ impl Records {
         Ok(record)
     }
 
-    fn replace(&self, record: &Record) -> Result<(), Error> {
-        let path = self.path(record.id);
-        self.written(record)?
-            .persist(&path)
-            .map_err(|failed| io("write", &path, failed.error))?;
-        Ok(())
-    }
-
     fn missing(&self, id: Id) -> Error {
         Error::Missing {
             id,
@@ -327,25 +314,19 @@ impl Records {
     }
 
     fn load(&self) -> Result<BTreeMap<Id, Record>, Problems> {
-        let mut problems = Vec::new();
-        let files = self.files(&mut problems);
-        let mut records = BTreeMap::new();
-        for &id in &files {
-            match self.parsed(id) {
-                Ok(record) => {
-                    if record.id != id {
-                        problems.push(Problem::OtherId {
-                            path: self.path(id),
-                            says: record.id,
-                        });
-                    }
-                    records.insert(id, record);
-                }
-                Err(problem) => problems.push(problem),
-            }
-        }
-        self.check(&files, &records, problems)?;
-        Ok(records)
+        self.loaded().sound()
+    }
+
+    pub(crate) fn loaded(&self) -> Loaded<Record> {
+        let mut loaded = self.files.load();
+        let tree = Tree {
+            at: self,
+            files: &loaded.ids,
+            records: &loaded.records,
+        };
+        let problems = tree.problems();
+        loaded.problems.extend(problems);
+        loaded
     }
 
     fn check_with(
@@ -354,88 +335,12 @@ impl Records {
         record: &Record,
     ) -> Result<(), Problems> {
         records.insert(record.id, record.clone());
-        let files = records.keys().copied().collect();
-        self.check(&files, &records, Vec::new())
-    }
-
-    fn check(
-        &self,
-        files: &BTreeSet<Id>,
-        records: &BTreeMap<Id, Record>,
-        mut problems: Vec<Problem>,
-    ) -> Result<(), Problems> {
         let tree = Tree {
             at: self,
-            files,
-            records,
+            files: &records.keys().copied().collect(),
+            records: &records,
         };
-        problems.extend(tree.problems());
-        if problems.is_empty() {
-            Ok(())
-        } else {
-            Err(Problems(problems))
-        }
-    }
-
-    fn files(&self, problems: &mut Vec<Problem>) -> BTreeSet<Id> {
-        let unreadable = |why| Problem::Unreadable {
-            path: self.directory.clone(),
-            why,
-        };
-        let mut ids = BTreeSet::new();
-        let entries = match std::fs::read_dir(&self.directory) {
-            Ok(entries) => entries,
-            Err(why) if why.kind() == ErrorKind::NotFound => return ids,
-            Err(why) => {
-                problems.push(unreadable(why));
-                return ids;
-            }
-        };
-        for entry in entries {
-            let path = match entry {
-                Ok(entry) => entry.path(),
-                Err(why) => {
-                    problems.push(unreadable(why));
-                    continue;
-                }
-            };
-            if path.extension().is_none_or(|found| found != EXTENSION) {
-                continue;
-            }
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            match stem.parse() {
-                Ok(id) => {
-                    ids.insert(id);
-                }
-                Err(why) => problems.push(Problem::BadFileName { path, why }),
-            }
-        }
-        ids
-    }
-
-    fn parsed(&self, id: Id) -> Result<Record, Problem> {
-        let path = self.path(id);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(why) => return Err(Problem::Unreadable { path, why }),
-        };
-        toml::from_str(&text).map_err(|why| Problem::Unparsed {
-            path,
-            why: Box::new(why),
-        })
-    }
-
-    fn written(&self, record: &Record) -> Result<tempfile::NamedTempFile, Error> {
-        let text = toml::to_string_pretty(record)
-            .map_err(|why| Error::Unwritten { id: record.id, why })?;
-        let write = || {
-            let mut file = tempfile::Builder::new()
-                .permissions(std::fs::Permissions::from_mode(0o666))
-                .tempfile_in(&self.directory)?;
-            file.write_all(text.as_bytes())?;
-            Ok(file)
-        };
-        write().map_err(|why| io("write in", &self.directory, why))
+        Problems::none_in(tree.problems())
     }
 }
 
@@ -483,12 +388,4 @@ fn refuse_undesigned(record: &Record, lacks: Vec<Lack>) -> Result<(), Error> {
         title: record.title(),
         lacks,
     })
-}
-
-fn io(doing: &'static str, path: &Path, why: std::io::Error) -> Error {
-    Error::Io {
-        doing,
-        path: path.to_path_buf(),
-        why,
-    }
 }

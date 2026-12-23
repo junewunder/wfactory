@@ -13,6 +13,7 @@ mod recovery;
 mod report;
 mod reproduction;
 mod rig;
+mod service_manager;
 mod settled;
 mod solutions;
 
@@ -35,6 +36,7 @@ pub use report::{Ended, Report};
 pub use rig::scripted_worker;
 pub use solutions::functions;
 
+use fault::Run;
 use injector::Injector;
 use leftovers::Leftovers;
 use reproduction::Reproductions;
@@ -82,7 +84,7 @@ pub struct Options {
         value_name = "NAME,NAME",
         value_delimiter = ',',
         value_parser = fault_name,
-        help = "Inject stalled-worker or kill-TARGET@STEP when the selected unit has the step open. Name a fault twice to inject it twice, one at a time. Use --faults kill alone to list the kills without starting a run"
+        help = "Inject stalled-worker, store-locked, store-moved, worker-fails, starts-refused, starts-slow or kill-TARGET@STEP when the selected unit has the step open. store-locked holds a write transaction on the state database, by default for longer than a writer waits for it. store-moved sets the version of the state database one past what the toy understands, then restores it and runs up. worker-fails makes every worker exit non-zero at once. starts-refused makes the service manager refuse every start, and starts-slow makes it take longer over each. Say how long a fault other than a kill stands with NAME:LENGTH, such as store-locked:90s. Name a fault twice to inject it twice, one at a time. Use --faults kill alone to list the kills without starting a run"
     )]
     pub faults: Vec<String>,
     #[arg(
@@ -99,10 +101,21 @@ pub struct Options {
 }
 
 fn fault_name(text: &str) -> Result<String, String> {
-    if text != "kill" {
-        fault::named(text)?;
+    if text == "kill" {
+        return Ok(text.to_owned());
     }
-    Ok(text.to_owned())
+    let fault = fault::named(text)?;
+    match (text.split_once(':'), fault.undo) {
+        (Some((name, _)), Some(undo)) => {
+            let stands = length_in_one_word(undo.after).map_err(|error| error.to_string())?;
+            Ok(format!("{name}:{stands}"))
+        }
+        _ => Ok(text.to_owned()),
+    }
+}
+
+fn length_in_one_word(length: Duration) -> Result<String, jiff::Error> {
+    Ok(format!("{:#}", SignedDuration::try_from(length)?).replace(' ', ""))
 }
 
 impl Options {
@@ -138,7 +151,7 @@ impl Options {
     }
 
     pub fn rerun(&self) -> anyhow::Result<String> {
-        let length = format!("{:#}", SignedDuration::try_from(self.bound)?).replace(' ', "");
+        let length = length_in_one_word(self.bound)?;
         let mut command = format!(
             "cargo xtask soak --for {length} --lanes {} --seed {}",
             self.lanes, self.seed
@@ -278,9 +291,14 @@ fn soak(
             .zip(chosen)
             .find_map(|(id, function)| (id == unit).then_some(*function))
     };
+    let faulted = Run {
+        root: dir,
+        database: rig.database(),
+        up: &|| rig.up_again(),
+    };
     let mut injector = Injector::new(
         plan,
-        dir,
+        &faulted,
         function_of,
         rig.read_store()?,
         clock.wall,
@@ -289,7 +307,7 @@ fn soak(
     rig.up(options.lanes)?;
     let ended = rig.until_drained(options.bound, |now| {
         injector.look(now, out)?;
-        Ok(injector.watching_for_kill())
+        Ok(injector.awaits())
     });
     let undone = injector
         .end(out)
@@ -350,7 +368,11 @@ mod tests {
             vec![],
             vec![
                 "--faults",
-                "kill-lane@rebase,stalled-worker,kill-lane-with-job@session",
+                "kill-lane@rebase,stalled-worker,starts-slow,store-locked:90s,worker-fails:5s,store-moved,starts-refused,kill-lane-with-job@session",
+            ],
+            vec![
+                "--faults",
+                "store-locked:1m 30s,store-moved:1 minute 30 seconds",
             ],
             vec![
                 "--for",
@@ -394,6 +416,27 @@ mod tests {
             again.dir.clone_from(&options.dir);
             again.reproductions.clone_from(&options.reproductions);
             assert_eq!(format!("{again:?}"), format!("{options:?}"), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_fault_given_a_length_stands_that_long_and_a_kill_takes_none() {
+        let planned = |fault| {
+            parsed(&["--function", "clamp", "--faults", fault])
+                .unwrap()
+                .plan()
+                .unwrap()
+                .to_string()
+        };
+        assert!(planned("store-locked:90s").contains("1. store-locked for 90s once unit 1"));
+        assert!(planned("store-locked").contains("1. store-locked for 40s once unit 1"));
+        for (fault, why) in [
+            ("store-moved:0s", "is not a length"),
+            ("kill-lane@session:5s", "without a length"),
+            ("made-up", "stalled-worker, store-locked, store-moved"),
+        ] {
+            let refused = parsed(&["--faults", fault]).unwrap_err().to_string();
+            assert!(refused.contains(why), "{refused}");
         }
     }
 

@@ -730,6 +730,7 @@ fn a_reopen_moves_the_closing_behind_the_earlier_ones_and_changes_nothing_else()
         reopening_evidence: String::from("two did help"),
         trial_counts: Vec::new(),
         sessions_used: None,
+        usage: None,
     });
     expected.outcome = None;
     expected.learned.clear();

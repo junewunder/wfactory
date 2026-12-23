@@ -24,6 +24,8 @@ pub struct EarlierClosing {
     pub trial_counts: Vec<ArmCounts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions_used: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::UsageCount>,
 }
 
 impl EarlierClosing {
@@ -32,6 +34,7 @@ impl EarlierClosing {
             outcome: closed.outcome?,
             trial_counts: closed.trial_counts.clone(),
             sessions_used: closed.sessions_used,
+            usage: closed.usage,
             learned: closed.learned.clone(),
             uncertain: closed.uncertain.clone()?,
             next: closed.next.clone()?,
@@ -49,6 +52,7 @@ pub(crate) fn set_aside(record: &mut Record, evidence: &str) {
     record.next = None;
     record.trial_counts.clear();
     record.sessions_used = None;
+    record.usage = None;
 }
 
 pub(crate) fn refuse_forgetting(kept: &Record, record: &Record, event: Event) -> Result<(), Error> {

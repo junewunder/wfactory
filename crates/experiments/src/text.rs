@@ -1,4 +1,4 @@
-use crate::{Arms, EarlierClosing, Record};
+use crate::{Adoption, Arms, DefaultArm, EarlierClosing, Record};
 
 pub const FINDING_MAX_WORDS: usize = 120;
 pub const MAX_FINDINGS: usize = 7;
@@ -14,6 +14,9 @@ const NEXT_MAX_WORDS: usize = 80;
 const REOPENING_EVIDENCE_MAX_WORDS: usize = 120;
 const ARM_MAX_WORDS: usize = 10;
 const FINGERPRINT_MAX_WORDS: usize = 1;
+const REPLACES_MAX_WORDS: usize = 60;
+const REOPEN_WHEN_MAX_WORDS: usize = 80;
+pub const SCOPE_TEXT_MAX_WORDS: usize = 120;
 
 pub struct Text<'a> {
     pub field: String,
@@ -48,6 +51,7 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
         friction,
         cases,
         sessions_used: _,
+        usage: _,
         session_budget: _,
         stop_rule,
         outcome: _,
@@ -108,6 +112,36 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
     texts
 }
 
+pub fn texts_of_adoption(adoption: &Adoption) -> Vec<Text<'_>> {
+    let Adoption {
+        id: _,
+        title,
+        replaces,
+        evidence: _,
+        reopen_when,
+        scope: _,
+        default_arm,
+    } = adoption;
+    let mut texts = vec![
+        one("title", NAME_MAX_WORDS, title),
+        one("replaces", REPLACES_MAX_WORDS, replaces),
+        one("reopen_when", REOPEN_WHEN_MAX_WORDS, reopen_when),
+    ];
+    if let Some(DefaultArm {
+        fingerprint_before,
+        fingerprint_after,
+    }) = default_arm
+    {
+        for (field, text) in [
+            ("default_arm.fingerprint_before", fingerprint_before),
+            ("default_arm.fingerprint_after", fingerprint_after),
+        ] {
+            texts.push(one(field, FINGERPRINT_MAX_WORDS, text));
+        }
+    }
+    texts
+}
+
 pub fn findings(record: &Record) -> Vec<(String, &[String])> {
     let mut findings = vec![(String::from("learned"), record.learned.as_slice())];
     for (earlier, item) in record.earlier_closings.iter().zip(1..) {
@@ -125,6 +159,7 @@ fn of_earlier(earlier: &EarlierClosing, item: usize) -> Vec<Text<'_>> {
         reopening_evidence,
         trial_counts,
         sessions_used: _,
+        usage: _,
     } = earlier;
     let mut texts = each(&in_earlier(item, "learned"), FINDING_MAX_WORDS, learned);
     for (field, max_words, text) in [

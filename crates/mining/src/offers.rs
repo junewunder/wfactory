@@ -66,7 +66,7 @@ struct Steps {
     effect_by_job: HashMap<i64, i64>,
 }
 
-pub(crate) fn session_id(
+fn session_id(
     step: Step,
     key: SessionKey,
     effect: Option<i64>,
@@ -76,6 +76,14 @@ pub(crate) fn session_id(
         key,
         effect.filter(|_| key.job().is_none()),
     ))
+}
+
+pub(crate) fn once_each(sessions: &[SessionCalls]) -> impl Iterator<Item = &SessionCalls> {
+    let mut seen = HashSet::new();
+    sessions.iter().filter(move |logged| {
+        let Session { key, step, .. } = logged.session;
+        session_id(step, key, logged.effect).is_none_or(|id| seen.insert(id))
+    })
 }
 
 impl StateLog {
@@ -131,6 +139,21 @@ impl StateLog {
                     Offer::Known(offered) => Some((logged.session, offered.clone())),
                     Offer::Unknown => None,
                 }
+            })
+            .collect())
+    }
+
+    pub(crate) fn known_builds(
+        &self,
+        sessions: &[SessionCalls],
+    ) -> anyhow::Result<HashMap<Session, String>> {
+        let steps = self.steps()?;
+        Ok(sessions
+            .iter()
+            .filter_map(|logged| {
+                let Session { key, step, .. } = logged.session;
+                let ran = steps.that_ran(key, step, logged.effect)?;
+                Some((logged.session, ran.build.clone()?))
             })
             .collect())
     }

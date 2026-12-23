@@ -18,6 +18,7 @@ pub const BASH_TOOL: &str = "Bash";
 pub const UNKNOWN_KIND: &str = "unknown";
 pub const TRANSCRIPT_KIND: &str = "transcript";
 pub const SUBAGENT_KIND: &str = "subagent";
+pub const OWNER_KIND: &str = "owner-session";
 const EXAMPLE_CHARS: usize = 400;
 const SHOWN_CHARS: usize = 100;
 
@@ -33,27 +34,30 @@ pub enum SessionKey {
         file: usize,
         by_subagent: bool,
     },
+    OfOwner {
+        holder: usize,
+    },
 }
 
 impl SessionKey {
     pub fn unit(self) -> Option<i64> {
         match self {
             SessionKey::OfUnit { unit, .. } => Some(unit),
-            SessionKey::OfTranscript { .. } => None,
+            SessionKey::OfTranscript { .. } | SessionKey::OfOwner { .. } => None,
         }
     }
 
     pub fn attempt(self) -> Option<i64> {
         match self {
             SessionKey::OfUnit { attempt, .. } => Some(attempt),
-            SessionKey::OfTranscript { .. } => None,
+            SessionKey::OfTranscript { .. } | SessionKey::OfOwner { .. } => None,
         }
     }
 
     pub fn job(self) -> Option<i64> {
         match self {
             SessionKey::OfUnit { job, .. } => job,
-            SessionKey::OfTranscript { .. } => None,
+            SessionKey::OfTranscript { .. } | SessionKey::OfOwner { .. } => None,
         }
     }
 
@@ -64,7 +68,7 @@ impl SessionKey {
                 attempt,
                 job: None,
             },
-            SessionKey::OfTranscript { .. } => self,
+            SessionKey::OfTranscript { .. } | SessionKey::OfOwner { .. } => self,
         }
     }
 }
@@ -157,6 +161,7 @@ impl Sources {
             SessionKey::OfTranscript {
                 by_subagent: true, ..
             } => SUBAGENT_KIND,
+            SessionKey::OfOwner { .. } => OWNER_KIND,
         }
     }
 }
@@ -534,6 +539,8 @@ pub const TOOL_EVENT: &str = "session.tool";
 pub const SESSION_EVENT: &str = "session.ended";
 pub const REVIEW_TOOL_EVENT: &str = "review.tool";
 pub const REVIEW_EVENT: &str = "review.ended";
+pub const OWNER_TOOL_EVENT: &str = "owner_session.tool";
+pub const OWNER_ENDED_EVENT: &str = "owner_session.ended";
 
 fn integer(fields: &Value, name: &str) -> Option<i64> {
     match &fields[name] {
@@ -561,18 +568,21 @@ pub fn session_of(fields: &Value) -> Option<SessionKey> {
     })
 }
 
+fn named(name: &str, since_micros: Option<i64>) -> logdb::Filter {
+    logdb::Filter {
+        name: Some(name.to_owned()),
+        since_micros,
+        limit: u32::MAX,
+        ..logdb::Filter::default()
+    }
+}
+
 pub fn load(
     reader: &logdb::Reader,
     state_attached: bool,
     state_dir: &Path,
     since_micros: Option<i64>,
 ) -> Result<Sources, logdb::Error> {
-    let named = |name: &str, since_micros| logdb::Filter {
-        name: Some(name.to_owned()),
-        since_micros,
-        limit: u32::MAX,
-        ..logdb::Filter::default()
-    };
     let mut calls: Vec<LoggedCall> = Vec::new();
     let mut ends: Vec<LoggedEnd> = Vec::new();
     let mut workspaces: HashMap<SessionKey, PathBuf> = HashMap::new();
@@ -655,6 +665,49 @@ pub fn load(
         workspaces,
         submit_commands,
     })
+}
+
+pub fn add_owner_sessions(
+    sources: &mut Sources,
+    reader: &logdb::Reader,
+    since_micros: Option<i64>,
+) -> Result<(), logdb::Error> {
+    let mut calls_by_holder: BTreeMap<String, Vec<logdb::EventRow>> = BTreeMap::new();
+    for row in reader.events(&named(OWNER_TOOL_EVENT, since_micros))? {
+        calls_by_holder
+            .entry(text(&row.fields, "holder"))
+            .or_default()
+            .push(row);
+    }
+    let checkouts: HashMap<String, PathBuf> = reader
+        .events(&named(OWNER_ENDED_EVENT, None))?
+        .into_iter()
+        .map(|row| {
+            (
+                text(&row.fields, "holder"),
+                PathBuf::from(text(&row.fields, "workspace")),
+            )
+        })
+        .collect();
+    for (index, (holder, rows)) in calls_by_holder.into_iter().enumerate() {
+        let session = SessionKey::OfOwner { holder: index };
+        if let Some(checkout) = checkouts.get(&holder) {
+            sources.workspaces.insert(session, checkout.clone());
+        }
+        sources
+            .calls
+            .extend((0..).zip(rows).map(|(n, row)| LoggedCall {
+                event: Some(row.id),
+                at_micros: Some(row.at_micros),
+                session,
+                step: Step::Session,
+                n,
+                tool: text(&row.fields, "tool"),
+                input: text(&row.fields, "input"),
+                cwd: None,
+            }));
+    }
+    Ok(())
 }
 
 pub fn load_transcripts(

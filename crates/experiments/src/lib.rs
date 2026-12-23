@@ -1,9 +1,12 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod adoption;
+mod adoptions;
 mod closing;
 mod comparison;
 mod counts;
 mod design;
+mod files;
 mod find;
 mod finding;
 mod fingerprint;
@@ -19,17 +22,19 @@ mod text;
 mod trial;
 mod trials;
 
+pub use crate::adoption::{Adoption, DefaultArm, Scope};
+pub use crate::adoptions::{ADOPTIONS_DIRECTORY, Adopted, Adoptions, NewAdoption};
 pub use crate::closing::{Closing, EarlierClosing};
 pub use crate::comparison::{
     Answer, CompareError, ComparedCase, ComparedFriction, Comparison, FEWEST_CLEAN_CASES, Reading,
     Summary,
 };
-pub use crate::counts::{ArmCounts, SessionCount, TrialCounts, count_trials};
+pub use crate::counts::{ArmCounts, SessionCount, TrialCounts, UsageCount, count_trials};
 pub use crate::design::{Design, Lack};
 pub use crate::find::{Found, Matched};
 pub use crate::finding::{Finding, Recommendation};
 pub use crate::goal::{BadGoal, Goal};
-pub use crate::id::{BadId, Id};
+pub use crate::id::{AdoptionId, BadId, Id};
 pub use crate::lineage::{Lineage, replacement};
 pub use crate::plan::{PlanError, PlannedTrial, Side};
 pub use crate::problem::{Problem, Problems};
