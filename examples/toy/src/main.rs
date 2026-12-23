@@ -907,8 +907,5 @@ fn refused(previous: &PreviousRefusal) -> String {
 }
 
 fn failed(findings: &Findings) -> String {
-    format!(
-        "\n\nThe last try did not pass: the check {} failed ({}):\n{}",
-        findings.check, findings.why, findings.output_tail
-    )
+    format!("\n\nThe last try did not pass: {findings}")
 }

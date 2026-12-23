@@ -6,9 +6,9 @@ use serde_json::json;
 use store::Store;
 use tracker::{
     Above, Acting, BeforeAttempt, Blocker, Cause, Claim, Cursor, Error, HandOff, LanderTakes,
-    NewQuestion, NewUnit, NewsKind, OWNER_ACTOR, On, QuestionRef, Runs, Stands, StuckUnit, Tier,
-    Tracker, Tried, UnitId, Up, WaitGraph, WaitInput, WaitsBy, before_attempt, news, news_up_to,
-    stuck_units,
+    LandingWatch, NewQuestion, NewUnit, NewsKind, OWNER_ACTOR, On, QuestionRef, Runs,
+    StalledLanding, Stands, StuckUnit, Tier, Tracker, Tried, UnitId, Up, WaitGraph, WaitInput,
+    WaitsBy, before_attempt, news, news_up_to, stalled_landing, stuck_units,
 };
 use uuid::Uuid;
 
@@ -2243,4 +2243,45 @@ fn a_refused_sign_in_is_told_once_however_many_lanes_units_and_tries_it_holds() 
     let second = (NewsKind::SignInRefused, refused(1000, "no token"));
     assert_eq!(told(cursor, 2000).0, std::slice::from_ref(&second));
     assert_eq!(told(Cursor::START, 2000).0, [first, second]);
+}
+
+#[test]
+fn news_up_to_a_time_tells_a_stall_in_landing_that_has_ended_since_and_only_then() {
+    let db = Db::new();
+    let mut store = db.store();
+    let run = Runs::new(&mut store)
+        .up(
+            &Up {
+                lanes: Some(1),
+                ..Up::default()
+            },
+            at(0),
+        )
+        .unwrap()
+        .run
+        .id;
+    let stalled = StalledLanding {
+        since: at(5),
+        says: String::from("none has landed"),
+    };
+    let mut watch = LandingWatch::new(&mut store);
+    assert!(watch.stall(run, &stalled, at(10)).unwrap());
+    assert!(!watch.stall(run, &stalled, at(11)).unwrap());
+    assert!(watch.resume(run, "a pull request landed", at(20)).unwrap());
+    assert!(!watch.resume(run, "a pull request landed", at(21)).unwrap());
+    assert_eq!(
+        stalled_landing(store.sql().unwrap(), run).unwrap(),
+        None,
+        "it is over"
+    );
+    let told = |upto| -> Vec<(NewsKind, Timestamp, Option<tracker::RunId>)> {
+        up_to(&store, Cursor::START, upto)
+            .items
+            .into_iter()
+            .map(|item| (item.kind, item.at, item.run))
+            .collect()
+    };
+    assert_eq!(told(10), []);
+    assert_eq!(told(15), [(NewsKind::LandingStalled, at(10), Some(run))]);
+    assert_eq!(told(21), []);
 }

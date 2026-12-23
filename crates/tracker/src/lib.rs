@@ -20,6 +20,7 @@ mod grants;
 mod incidents;
 mod labels;
 mod lander_takes;
+mod landing_watch;
 mod lane_waits;
 mod left;
 mod left_running;
@@ -81,6 +82,7 @@ pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
 pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
+pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};
 pub use crate::lane_waits::{
     BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, WaitsOn,
     lane_waits_during, open_lane_waits, pauses_started,

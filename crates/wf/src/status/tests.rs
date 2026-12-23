@@ -1056,7 +1056,7 @@ fn an_incident_marks_the_unit_that_is_stuck_again_with_its_requeue() {
 
 #[test]
 fn each_wake_kind_ends_a_wait_at_the_next_look() {
-    let wakes: [(NewsKind, Change); 8] = [
+    let wakes: [(NewsKind, Change); 9] = [
         (NewsKind::QuestionAsked, |store| {
             ask(store, "which", "Which way?", 20);
         }),
@@ -1083,6 +1083,18 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
         (NewsKind::RunEnded, |store| {
             let down = Runs::new(store).down(true, at(20)).unwrap();
             assert!(Runs::new(store).close(&down, || at(20)).unwrap());
+        }),
+        (NewsKind::LandingStalled, |store| {
+            let run = Runs::new(store).open_run().unwrap().unwrap();
+            let stalled = tracker::StalledLanding {
+                since: at(2),
+                says: String::from("none has landed"),
+            };
+            assert!(
+                tracker::LandingWatch::new(store)
+                    .stall(run.id, &stalled, at(20))
+                    .unwrap()
+            );
         }),
         (NewsKind::AllWaitOnTheOwner, |store| {
             let key = ask(store, "which", "Which way?", 20);
@@ -3048,6 +3060,176 @@ fn finished_work_is_late_with_a_word_on_whether_this_run_keeps_the_stack_lander(
     says(
         &running_lanes(&mut store, 10 + LATE),
         "This run keeps the stack lander that lands them: check that it is up and not stuck.",
+    );
+}
+
+const MERGED: &str = r#"{"pr":"merged","commit":"abc123"}"#;
+
+fn members_that_keep_running() -> os::Scripted {
+    let os = os::Scripted::new();
+    os.on_start(|_| {
+        vec![os::Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }]
+    });
+    os
+}
+
+fn keeper_looks(db: &Db, os: &os::Scripted, second: i64) -> super::Status {
+    let mut store = db.store();
+    let output = db.path.with_file_name("jobs");
+    let build = os::Build::of(b"the build this test runs");
+    let clock = VirtualClock::new(at(second));
+    let launch = |_: lane::Member, _: &tracker::Run| job_request("member", "/", &output);
+    let installed = |_: &Path| Ok(build.clone());
+    lane::Keeper::new(&mut store, os, &clock, &launch, build.clone(), &installed)
+        .keep(&mut || Ok(()))
+        .unwrap();
+    status(&mut store, os, at(second), None, &NO_SCOPES, None).unwrap()
+}
+
+fn stalls_told(store: &Store, after: Cursor, second: i64) -> Vec<String> {
+    read_news(store, after, at(second), &BTreeMap::new())
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|told| told.item.kind == NewsKind::LandingStalled)
+        .map(|told| told.item.says)
+        .collect()
+}
+
+#[test]
+fn landing_that_stalls_with_no_stack_lander_here_wakes_a_wait_once_and_one_landing_clears_it() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let first = passes_and_waits(&mut store, "Repair parser", probe, 10);
+    let (second, _) = passes_and_waits(&mut store, "Update guide", probe, 20);
+    let late = 10 + LATE;
+    asked_github(&store, first.0, probe, None, late - 1);
+    asked_github(&store, second, probe, None, late - 1);
+    assert_eq!(keeper_looks(&db, &os, late - 1).landing_stalled, None);
+    asked_github(&store, first.0, probe, None, late);
+    assert_eq!(
+        keeper_looks(&db, &os, late).landing_stalled,
+        None,
+        "the second may have landed since GitHub was last asked about it"
+    );
+    let before = Cursor::now(store.sql().unwrap(), Cursor::START, at(late)).unwrap();
+    asked_github(&store, second, probe, None, late);
+
+    let shown = keeper_looks(&db, &os, late);
+    let stalled = shown.landing_stalled.clone().unwrap();
+    assert_eq!(stalled.since, at(10));
+    assert_eq!(
+        stalled.says,
+        format!(
+            "after 45 minutes with none landed, 2 finished pull requests were waiting for a stack lander, the oldest #7 \"Repair parser\" (unit {}). This run keeps no stack lander: check that the machine whose run does is awake and on the network, and that its stack lander is up and not stuck.",
+            first.0
+        )
+    );
+    let line = format!(
+        "  landing has stalled since {}: {}\n",
+        super::clock_time(at(10)),
+        stalled.says
+    );
+    let text = crate::output::Render::human(&shown);
+    assert!(text.contains(&line), "{text}");
+
+    let clock = VirtualClock::new(at(late));
+    let woken = wait_for_news(&store, before, WAIT, &clock, &BTreeMap::new()).unwrap();
+    assert!(woken.woke);
+    assert_eq!(clock.now(), at(late), "it wakes at once");
+    assert_eq!(stalls_told(&store, before, late), [stalled.says]);
+    asked_github(&store, second, probe, None, late + 60);
+    assert!(keeper_looks(&db, &os, late + 60).landing_stalled.is_some());
+    let again = wait_for_news(&store, woken.cursor, WAIT, &clock, &BTreeMap::new()).unwrap();
+    assert!(!again.woke, "told once: {:?}", again.items);
+
+    let landed = late + 100;
+    asked_github(&store, first.0, probe, Some(MERGED), landed);
+    assert_eq!(keeper_looks(&db, &os, landed).landing_stalled, None);
+    assert_eq!(
+        stalls_told(&store, before, landed),
+        Vec::<String>::new(),
+        "a stall that is over wakes nobody"
+    );
+
+    end_step(&store, first, MERGED, landed + LATE - 10);
+    begin_step(
+        &store,
+        first,
+        tracker::PULL_REQUEST_LANDED_STEP,
+        r#"{"number":7,"commit":"abc123"}"#,
+        landed + LATE - 10,
+    );
+    end_step(&store, first, r#"{"commit":"abc123"}"#, landed + LATE - 10);
+    asked_github(&store, second, probe, None, landed + LATE);
+    let stalled = keeper_looks(&db, &os, landed + LATE)
+        .landing_stalled
+        .unwrap();
+    assert_eq!(
+        stalled.since,
+        at(landed),
+        "a landing counts from when GitHub said so, not from when a lane got to it"
+    );
+    assert_eq!(
+        stalls_told(&store, woken.cursor, landed + LATE),
+        [stalled.says],
+        "landing that stalls anew is told anew"
+    );
+}
+
+#[test]
+fn landing_has_not_stalled_while_github_does_not_answer_or_no_stack_lander_elsewhere_is_waited_for()
+{
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    let late = 10 + LATE;
+    let (merged_by_its_lane, _) = passes_and_waits(&mut store, "Merge itself", lane::PR_PROBE, 10);
+    asked_github(&store, merged_by_its_lane, lane::PR_PROBE, None, late);
+    assert_eq!(keeper_looks(&db, &os, late).landing_stalled, None);
+
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let (unit, _) = passes_and_waits(&mut store, "Repair parser", probe, 20);
+    let late = 20 + LATE;
+    asked_github(&store, unit, probe, None, late);
+    let answers = |error: Option<&str>| {
+        store
+            .sql()
+            .unwrap()
+            .execute(
+                "UPDATE probe SET error = ?1 WHERE name = ?2",
+                rusqlite::params![error, probe],
+            )
+            .unwrap();
+    };
+    answers(Some("could not resolve host: api.github.com"));
+    assert_eq!(
+        keeper_looks(&db, &os, late).landing_stalled,
+        None,
+        "this machine may be the one that lost its network"
+    );
+    answers(None);
+    assert!(keeper_looks(&db, &os, late).landing_stalled.is_some());
+
+    let keeps = |stack_lander: bool, second: i64| {
+        let up = Up {
+            stack_lander: Some(stack_lander),
+            ..Up::default()
+        };
+        Runs::new(&mut db.store()).up(&up, at(second)).unwrap();
+    };
+    keeps(true, late + 1);
+    assert_eq!(
+        keeper_looks(&db, &os, late + 1).landing_stalled,
+        None,
+        "a run that keeps the stack lander shows it down or stuck itself"
     );
 }
 

@@ -4718,6 +4718,87 @@ fn an_unlanded_pull_request_keeps_its_first_pass_through_a_fix_and_ends_at_the_a
     lands_where_the_stack_did(&harness, &gh, &lane, id);
 }
 
+fn keeper_looks(harness: &Harness, run: tracker::RunId) -> Option<tracker::StalledLanding> {
+    let mut store = harness.store();
+    let launch = |member: lane::Member, _: &tracker::Run| jobs::Request {
+        sandbox: None,
+        command: vec![String::from("member"), member.to_string()],
+        dir: harness.root.clone(),
+        env: Default::default(),
+        output_dir: harness.state_dir.join(lane::JOBS_DIR),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        stop_timeout: Duration::from_secs(1),
+        time_limit: None,
+        tag: None,
+    };
+    lane::Keeper::new(
+        &mut store,
+        &*harness.os,
+        &*harness.clock,
+        &launch,
+        support::first_build(),
+        &support::installed_first_build,
+    )
+    .keep(&mut || Ok(()))
+    .unwrap();
+    tracker::stalled_landing(store.sql().unwrap(), run).unwrap()
+}
+
+#[test]
+fn finished_work_whose_stack_lander_went_silent_stalls_landing_until_its_merge_is_seen() {
+    let harness = Harness::new();
+    for member in ["member lane-1", "member lander"] {
+        harness.check_ends(
+            member,
+            vec![Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            }],
+        );
+    }
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let run = tracker::Runs::new(&mut harness.store())
+        .up(
+            &tracker::Up {
+                lanes: Some(1),
+                ..tracker::Up::default()
+            },
+            harness.clock.now(),
+        )
+        .unwrap()
+        .run
+        .id;
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    waits_for_the_stack_lander(&harness, &gh, id);
+    lane.ask_github();
+    assert_eq!(keeper_looks(&harness, run), None);
+    harness.clock.advance(lane::LANDING_LIMIT);
+    assert_eq!(
+        keeper_looks(&harness, run),
+        None,
+        "it may have landed while GitHub was not asked"
+    );
+    lane.ask_github();
+    let stalled = keeper_looks(&harness, run).unwrap();
+    assert!(stalled.says.contains("the oldest #1 "), "{stalled:?}");
+
+    passes_the_gate(&gh);
+    stack_lander_round(&harness, &gh);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert_eq!(keeper_looks(&harness, run), None);
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
+}
+
 #[test]
 fn a_pull_request_that_conflicts_after_a_stack_landed_goes_to_its_session() {
     let harness = Harness::new();

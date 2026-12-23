@@ -1,4 +1,4 @@
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use store::Store;
 use tracker::{
@@ -7,6 +7,8 @@ use tracker::{
 
 use crate::Error;
 use crate::pull_request::{PR_PROBE, PULL_REQUEST_PUSH_STEP, PrSaid, STACK_LANDER_PR_PROBE};
+
+pub const LANDING_LIMIT: SignedDuration = SignedDuration::from_mins(45);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unlanded {
