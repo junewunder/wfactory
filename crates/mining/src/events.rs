@@ -34,7 +34,7 @@ const WORKER_SESSIONS_STARTED: &str =
 const TAKEN_BY: Writer = Writer::PrivateCodeIn("crates/lane/src/taken_by.rs");
 const CHECK_TOOLS: Writer = Writer::PrivateCodeIn("crates/lane/src/tools.rs");
 const HARNESS_TOOLS: Writer = Writer::PrivateCodeIn("crates/wf/src/mcp.rs");
-const FACTORY: &str = "crates/wf/src/factory.rs";
+const OWNER_SERVER: &str = "crates/wf/src/factory/mcp.rs";
 
 pub const READ_EVENTS: &[ReadEvent] = &[
     ReadEvent {
@@ -140,7 +140,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     ReadEvent {
         name: "mcp.owner_session_started",
         fields: &["owner_session"],
-        writer: Writer::PrivateCodeIn(FACTORY),
+        writer: Writer::PrivateCodeIn(OWNER_SERVER),
         reader: OWNER_SESSIONS,
     },
     ReadEvent {
@@ -173,7 +173,7 @@ pub const READ_SPANS: &[ReadSpan] = &[
     ReadSpan {
         name: "owner_session",
         fields: &["owner_session"],
-        opened_in: FACTORY,
+        opened_in: OWNER_SERVER,
         reader: OWNER_SESSIONS,
     },
     ReadSpan {

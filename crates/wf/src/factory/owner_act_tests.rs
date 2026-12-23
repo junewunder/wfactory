@@ -11,8 +11,10 @@ use tracker::{
     Grantable, HandOff, LanderTakes, NewQuestion, OwnerAction, Runs, Tracker, UnitId, Up,
 };
 
-use super::{Factory, grant, open_store, resize};
+use super::Factory;
+use super::run_changes::{grant, resize};
 use crate::cli::{FactoryCli, FactoryCommand};
+use crate::commands::open_store;
 use crate::output::Output;
 
 const OVERSEER: &str = "overseer-2";
