@@ -78,6 +78,10 @@ The factory's gate needs this workspace, so in a small tree it would fail every 
 
 A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.
 
+### A sealed check is proven on work it did not come from
+
+A check that calls a helper by the landed change's name passes that change and fails every other correct one, and a check that replays the reported example passes work that special-cases it. The base and the landed revision show neither fault, so a case without both a right and a wrong alternative is unproven, not valid. A run that gives no verdict where a pass or a fail was due counts as a disagreement: a patch that does not apply has shown nothing.
+
 ### A case is cut from the landing, never from the candidate
 
 A squash merge or a rebase makes a new commit, so the commit a session handed in is not what reached the branch, and a unit still waiting has one too. A file naming it would call unlanded work the answer. So the landed revision comes only from a recorded landing. A landing before the attempt a case replays does not count: that attempt's base may hold it.

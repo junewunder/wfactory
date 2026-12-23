@@ -21,6 +21,7 @@ mod split;
 mod synthetic;
 mod test_paths;
 mod trial;
+mod validate;
 
 use wf::Factory;
 use wf::Handler::{WithStore, WithoutStore};
@@ -41,6 +42,7 @@ pub use pack::{GIVEN_CHECKSUM_FILE, Packed, pack};
 pub use show::{Shown, show};
 pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
 pub use trial::{Begun, Resumed, Trial, TrialEnded, begun};
+pub use validate::{Expected, Run, Standing, VALIDITY_FILE, Validity, validate};
 
 pub fn register(factory: Factory) -> Factory {
     factory.subcommands(
@@ -55,6 +57,7 @@ pub fn register(factory: Factory) -> Factory {
             (show::command(), WithStore(show::run)),
             (check::command(), WithStore(check::run)),
             (seal::command(), WithStore(seal::run)),
+            (validate::command(), WithStore(validate::run)),
         ],
     )
 }

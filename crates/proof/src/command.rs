@@ -20,17 +20,32 @@ const LOOKS_FOR_THE_GROUPS_END_EVERY: Duration = Duration::from_millis(5);
 const LOOKS_FOR_THE_GROUPS_END: u32 = 2000;
 const A_GROUP_OF_ITS_OWN: i32 = 0;
 
-pub struct HeldSignals(Signals);
+pub struct HeldSignals {
+    signals: Signals,
+    first: Option<Signal>,
+}
 
 impl HeldSignals {
     pub fn hold() -> anyhow::Result<HeldSignals> {
         Signals::new([SIGTERM, SIGINT, SIGHUP])
-            .map(HeldSignals)
+            .map(|signals| HeldSignals {
+                signals,
+                first: None,
+            })
             .context("cannot hold back the signals that would end this before the tree is put back")
     }
 
+    pub fn refuse_once_told_to_stop(&mut self) -> anyhow::Result<()> {
+        self.arrived();
+        match self.first {
+            Some(signal) => bail!("{signal:?} arrived, so nothing more is run"),
+            None => Ok(()),
+        }
+    }
+
     fn arrived(&mut self) -> Vec<Signal> {
-        self.0
+        let arrived: Vec<Signal> = self
+            .signals
             .pending()
             .filter_map(|signal| match signal {
                 SIGTERM => Some(Signal::TERM),
@@ -38,7 +53,9 @@ impl HeldSignals {
                 SIGHUP => Some(Signal::HUP),
                 _ => None,
             })
-            .collect()
+            .collect();
+        self.first = self.first.or(arrived.first().copied());
+        arrived
     }
 }
 
