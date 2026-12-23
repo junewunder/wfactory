@@ -918,6 +918,8 @@ pub enum TrackerCommand {
             help = "What was tried, such as \"restarted the proxy\""
         )]
         text: String,
+        #[arg(long, default_value = "", help = "Why you recorded what was tried")]
+        note: String,
     },
     #[command(
         about = "Owner: set a queued, stuck or waiting-to-land unit aside until it is unparked; its candidate is kept for the next attempt"
@@ -970,6 +972,7 @@ impl TrackerCommand {
     pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
         let (action, note) = match self {
             TrackerCommand::Requeue { note, .. } => (OwnerAction::Requeue, note),
+            TrackerCommand::Note { note, .. } => (OwnerAction::Note, note),
             TrackerCommand::Park { note, .. } => (OwnerAction::Park, note),
             TrackerCommand::Unpark { note, .. } => (OwnerAction::Unpark, note),
             TrackerCommand::Recall { note, .. } => (OwnerAction::Recall, note),
