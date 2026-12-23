@@ -332,6 +332,10 @@ Grouping by the check alone would put every failure of a gate in one row, and by
 
 `friction news` answers whether landing a fix once would have spared later units. A unit already at work when the fix was first seen says nothing about that, even if it added the lines afterwards or was claimed again, so it is listed apart. Each unit is held against the fixes kept so far as well as against the other units in flight: by the time a later unit makes the fix, the first ones have often finished, and no two units in flight share it any more.
 
+### A unit's time is split by moment, never summed by row
+
+A wait for room lies inside the step that needed it, and a lane's pause can lie across several steps, so adding up rows gives more than the wall time. `spent unit` asks of each moment what held the unit: its state, then a wait of its lane, then the step. So the parts always add up, and unexplained time shows. A pause for usage names a lane and no unit, so it counts only where it kept that lane from a session: a lane may finish other steps while it is paused. The log names every lander the same, so a landing's comes from its candidate's scope and today's scopes.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.

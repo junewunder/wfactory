@@ -141,7 +141,7 @@ impl Ask {
     }
 }
 
-pub(crate) const SESSION_STEP: &str = "session";
+pub const SESSION_STEP: &str = "session";
 pub const DEFAULT_SILENT_AFTER: SignedDuration = SignedDuration::from_mins(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

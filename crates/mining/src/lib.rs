@@ -24,6 +24,8 @@ mod sent_back;
 mod shared_fixes;
 mod sightings;
 mod sleep_poll;
+mod spent;
+mod spent_command;
 mod telling;
 mod unit_work;
 
@@ -57,4 +59,5 @@ pub use crate::sent_back::{GateFailure, SentBack, SentBackExample, sent_back};
 pub use crate::shared_fixes::{
     Carried, LINES_IN_WORDS, MIN_SHARED_LINES, SharedFix, SharedFixes, shared_by, shared_fixes,
 };
+pub use crate::spent::{AttemptSpent, Part, Parts, StillRunning, UnitSpent, unit_spent};
 pub use crate::unit_work::{Checkout, NamedUnit, Unread, is_in_flight};
