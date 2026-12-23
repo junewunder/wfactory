@@ -56,6 +56,7 @@ pub(crate) struct AsWritten {
     pub(crate) base: Option<String>,
     pub(crate) landed: Option<String>,
     pub(crate) split: Split,
+    pub(crate) gate: Option<Vec<String>>,
     pub(crate) test_paths: Option<TestPaths>,
     pub(crate) fingerprint: Option<Fingerprint>,
     pub(crate) sealed_check: Option<SealedCheck>,
@@ -191,20 +192,25 @@ impl AsWritten {
                 "it is synthetic, so no past work can be named in it, and it has {}: remove that, or remove synthetic if it freezes a past assignment",
                 of_past_work.join(", ")
             );
-            return Ok(Origin::Synthetic(Synthetic::called(id)));
+            return Ok(Origin::Synthetic(Synthetic::called(id, self.gate.take())));
         }
         let missing = |name| {
             format!(
                 "it has no {name}: give the one of the past assignment, or write synthetic = true for a case written by hand"
             )
         };
-        Ok(Origin::Past(Past {
+        let past = Past {
             unit: self.unit.take().with_context(|| missing("unit"))?,
             attempt: self.attempt.with_context(|| missing("attempt"))?,
             base: self.base.take().with_context(|| missing("base"))?,
             landed: self.landed.take(),
             test_paths: self.test_paths.take(),
-        }))
+        };
+        ensure!(
+            self.gate.is_none(),
+            "it freezes a past assignment, whose trials use the factory's own gate, and it has gate: remove that"
+        );
+        Ok(Origin::Past(past))
     }
 
     pub(crate) fn to_toml(&self) -> anyhow::Result<String> {
@@ -248,6 +254,13 @@ impl Manifest {
         match &self.origin {
             Origin::Past(past) => Some(past),
             Origin::Synthetic(_) => None,
+        }
+    }
+
+    pub(crate) fn synthetic(&self) -> Option<&Synthetic> {
+        match &self.origin {
+            Origin::Past(_) => None,
+            Origin::Synthetic(synthetic) => Some(synthetic),
         }
     }
 
@@ -414,7 +427,7 @@ fn is_full_revision(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_case_id, is_full_revision};
+    use super::{Manifest, is_case_id, is_full_revision};
 
     #[test]
     fn a_case_id_is_one_plain_file_stem() {
@@ -424,6 +437,18 @@ mod tests {
         for bad in ["", "-a", "../a", "a/b", "A", "a.b"] {
             assert!(!is_case_id(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_case_of_past_work_that_names_a_gate_is_refused() {
+        let past = "title = 'Greet'\nunit = 'issue:7'\ngoal = 'issue:7'\nattempt = 1\nbase = 'made-up'\nsplit = 'development'\n";
+        assert!(Manifest::described_by("greet", past).is_ok());
+        let gated = format!("{past}gate = ['sh', 'ready.sh']\n");
+        let refused = Manifest::described_by("greet", &gated).map(drop);
+        assert!(
+            refused.is_err_and(|why| why.to_string().contains("it has gate: remove that")),
+            "its trials would use the factory's gate and never say so"
+        );
     }
 
     #[test]

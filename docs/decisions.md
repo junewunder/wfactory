@@ -62,6 +62,10 @@ The issue's prerequisites are read the same way, or a judge would blame a worker
 
 A case written by hand has its answer's check beside its base in the checkout, so committing the case's directory, or fetching from the factory's repository, would hand the worker the sealed files. The repository is therefore made from the files under `base/` and nothing else. Its one commit has a fixed author and date and ignores the machine's git settings, so every machine starts from the same commit. Files git ignores are left out: a cache left by running the base by hand would change the case. Naming a unit or a landed revision too is refused, because nobody could tell which of the two answers the case is judged by.
 
+### A synthetic case names its own gate, and the arm does not change with it
+
+The factory's gate needs this workspace, so in a small tree it would fail every candidate whatever the worker did. The gate is the case's because the tree is: were it part of the arm, one arm would be another on each case and no two cases could be compared. It keeps the name of the factory's check, since the arm's rules tell a session to run that name. It is always strict, because how a red base is forgiven is read from what the factory's own gate prints. A changed gate changes the case's fingerprint, as it is part of what the worker is given.
+
 ### Opening a case says what for, and the opening is what is logged
 
 A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.

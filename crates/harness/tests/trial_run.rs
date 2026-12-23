@@ -12,6 +12,9 @@ use support::{EDITED, answers, git, succeeds};
 use tracing_subscriber::layer::SubscriberExt;
 
 const SEALED: &str = "checks/greets.sh";
+const READY: &str = "ready.sh";
+const READY_GATE: &str = "gate = [\"sh\", \"ready.sh\"]";
+const NAMES_NOBODY: &str = "failed test: the greeting names nobody";
 const RUN: [&str; 7] = [
     "--json", "trial", "run", "--case", "greet", "--arm", "current",
 ];
@@ -91,6 +94,55 @@ impl Case {
         )
         .unwrap();
         Case { github }
+    }
+
+    fn synthetic(gate: &str) -> Case {
+        let case = Case {
+            github: GitHub::with_a_ready_issue(),
+        };
+        case.adds_a_synthetic("greet", gate);
+        case
+    }
+
+    fn adds_a_synthetic(&self, id: &str, gate: &str) {
+        let world = &self.github.world;
+        let cases = world.repo().join("cases");
+        let folder = cases.join(id);
+        for part in ["assignment", "base", "sealed/checks"] {
+            std::fs::create_dir_all(folder.join(part)).unwrap();
+        }
+        std::fs::copy(
+            world.freezes_an_issue(),
+            folder.join("assignment/assignment.json"),
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("base").join(READY),
+            format!(
+                "echo ran >> '{}'\ngrep -q 'hello, ' {EDITED} && exit 0\necho '{NAMES_NOBODY}'\nexit 1\n",
+                world.at("ready-ran").display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("sealed").join(SEALED),
+            format!("grep -q 'hello, world' {EDITED} || exit 3\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            cases.join(format!("{id}.toml")),
+            format!(
+                "title = \"Greet the world\"\nsynthetic = true\ngoal = \"synthetic:{id}\"\nsplit = \"development\"\n{gate}\n[sealed_check]\ncommand = [\"sh\", \"{SEALED}\"]\nfiles = [\"{SEALED}\"]\ntime_limit = \"1m\"\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn times_its_gate_ran(&self) -> usize {
+        std::fs::read_to_string(self.github.world.at("ready-ran"))
+            .unwrap_or_default()
+            .lines()
+            .count()
     }
 
     fn plans_an_experiment(&self, name: &str) {
@@ -352,6 +404,99 @@ fn the_sealed_check_and_not_the_gate_or_the_worker_decides_a_trials_verdict() {
     }
     assert_ne!(wrong["evidence"], right["evidence"]);
     assert_eq!(case.github.world.origin_refs(), origin_before);
+}
+
+#[test]
+fn a_synthetic_cases_own_gate_passes_a_right_edit_and_its_sealed_check_scores_it() {
+    let case = Case::synthetic(READY_GATE);
+    let world = &case.github.world;
+    world.worker_first(&format!(
+        r#"wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
+runs_the_gate() {{
+  echo '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"run_check","arguments":{{"check":"xtask_check"}}}}}}' | "$wf" mcp >> "$saw"
+}}
+if ! grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
+  runs_the_gate
+fi
+{GREETS_THE_WORLD}"#
+    ));
+    let right = case.records(&[]);
+    assert_eq!(right["verdict"], json!({"is": "pass"}), "{right:#}");
+    assert_eq!(right["ending"], json!({"how": "handed_in"}));
+    assert_eq!(sessions(&right), 2, "{right:#}");
+    let answered = world.saw().join("\n");
+    assert!(answered.contains(NAMES_NOBODY), "{answered}");
+    assert_eq!(case.times_its_gate_ran(), 2, "for the session and after it");
+
+    world.worker_first(
+        r#"grep -q 'You are reviewing this work' "$WF_PROMPT_FILE" || echo 'hello, moon' >> greeting.txt"#,
+    );
+    let gated = case.records(&["--repeat", "2"]);
+    assert_eq!(gated["ending"], json!({"how": "handed_in"}));
+    assert_eq!(gated["verdict"], json!({"is": "fail"}), "{gated:#}");
+    assert_eq!(gated["facts"]["sealed_check"], "exit 3");
+    assert_eq!(world.cargo_calls(), [""; 0]);
+}
+
+#[test]
+fn a_wrong_edit_goes_back_with_the_synthetic_cases_gate_output_even_when_a_red_base_is_forgiven() {
+    for red_base in ["strict", "compare"] {
+        let case = Case::synthetic(READY_GATE);
+        let world = &case.github.world;
+        world.worker_first(&format!(
+            "if grep -qF '{NAMES_NOBODY}' \"$WF_PROMPT_FILE\"; then echo 'hello, world' >> {EDITED}; fi"
+        ));
+        let mut run = case.runs(&[]);
+        run.env("WFACTORY_RED_BASE", red_base);
+        let trial = answers(run)["trial"].take();
+        assert_eq!(trial["verdict"], json!({"is": "pass"}), "{trial:#}");
+        let prompts = world.prompts();
+        let hears: Vec<(&str, bool)> = prompts
+            .iter()
+            .map(|(role, prompt)| (role.as_str(), prompt.contains(NAMES_NOBODY)))
+            .collect();
+        assert_eq!(
+            hears,
+            [("work", false), ("work", true), ("review", false)],
+            "{red_base}"
+        );
+        assert_eq!(case.times_its_gate_ran(), 2, "{red_base}");
+        assert_eq!(world.cargo_calls(), [""; 0], "{red_base}");
+    }
+}
+
+#[test]
+fn a_synthetic_case_with_no_gate_is_refused_before_any_repository_is_made() {
+    for gate in ["", "gate = []", "gate = [\"\"]"] {
+        let case = Case::synthetic(gate);
+        case.refuses(
+            case.runs(&[]),
+            &["Greet the world (greet) is synthetic", "add gate,"],
+        );
+        assert_eq!(case.github.world.prompts(), []);
+    }
+}
+
+#[test]
+fn one_arm_keeps_its_fingerprint_on_a_synthetic_and_on_a_historical_case() {
+    let case = Case::new("development");
+    case.adds_a_synthetic("wave", READY_GATE);
+    let world = &case.github.world;
+    world.worker_first(GREETS_THE_WORLD);
+    let before = world.cargo_calls().len();
+    let runs = |id| {
+        let command = case.command(&["--json", "trial", "run", "--case", id, "--arm", "current"]);
+        let trial = answers(command)["trial"].take();
+        assert_eq!(trial["verdict"], json!({"is": "pass"}), "{trial:#}");
+        let given = logged(&trial, "arm.given");
+        assert_eq!(given[0]["fingerprint"], trial["arm"]["fingerprint"]);
+        trial["arm"].clone()
+    };
+    let synthetic = runs("wave");
+    assert_eq!(world.cargo_calls().len(), before);
+    let historical = runs("greet");
+    assert_eq!(world.cargo_calls().len(), before + 1);
+    assert_eq!(synthetic, historical);
 }
 
 #[test]

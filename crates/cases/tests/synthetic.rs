@@ -240,6 +240,15 @@ fn a_recorded_fingerprint_holds_on_another_checkout_and_names_the_part_that_chan
     let head = |made: &Materialized| git(&made.at.join(REPO_DIR), &["rev-parse", "HEAD"]);
     assert_eq!(head(&again), head(&made));
 
+    let regated = Checkout::new();
+    std::fs::copy(checkout.file(), regated.file()).unwrap();
+    regated.rewrites(|text| text.replace("gate = [\"sh\", ", "gate = [\"sh\", \"-e\", "));
+    let said = regated.refused();
+    assert!(
+        said.contains("differs in its record of what its session was given."),
+        "{said}"
+    );
+
     for (changed, part) in [
         (format!("base/{PROGRAM}"), "base tree"),
         (format!("sealed/{SEALED}"), "sealed check"),

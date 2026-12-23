@@ -44,6 +44,7 @@ pub struct Trial<'a> {
     pub base: &'a str,
     pub assignment: &'a Path,
     pub arm: Option<&'a str>,
+    pub gate: Option<&'a [String]>,
     pub world: &'a Path,
     pub recorded_answer: Option<&'a RecordedAnswer>,
     pub caller_env: BTreeMap<OsString, OsString>,
@@ -268,7 +269,11 @@ impl Trial<'_> {
         let assignment = at.join(ASSIGNMENT);
         std::fs::write(&assignment, given)?;
         os::write_program(world.programs.join(GH), REFUSING_GH)?;
-        let payload = json!({"assignment": assignment, "arm": self.arm}).to_string();
+        let mut payload = json!({"assignment": assignment, "arm": self.arm});
+        if let Some(gate) = self.gate {
+            payload["gate"] = json!(gate);
+        }
+        let payload = payload.to_string();
         let Added { id } = self.answer(
             &world,
             &[
