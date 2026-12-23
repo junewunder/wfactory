@@ -8,7 +8,7 @@ use machines::fault::{Event, State};
 use machines::{Machine, step};
 use rusqlite::Connection;
 
-use crate::fault::{Does, Inject, Run, Struck, Undo};
+use crate::fault::{Inject, Injection, Injects, Run, Struck, Undo};
 use crate::kill::{Kills, Target};
 use crate::plan::{Entry, Half, Number, Plan, Planned};
 use crate::recovery::{Recovery, Stood, Strike};
@@ -20,6 +20,7 @@ struct Turn<'a> {
     struck: Struck<'a>,
     state: State,
     injected_at: Option<Instant>,
+    found_instead: Option<&'static str>,
     stood: Option<Stood>,
     bound: Option<SignedDuration>,
     wall: &'a dyn Fn() -> Timestamp,
@@ -46,7 +47,7 @@ struct Round<'a> {
 }
 
 enum Blow {
-    Do(Does),
+    Do(Injects),
     Kill { target: Target, command: Command },
 }
 
@@ -77,10 +78,13 @@ impl<'a> Injector<'a> {
                 struck: Struck {
                     run,
                     function,
+                    trigger: planned.trigger,
+                    attempt: None,
                     lock: None,
                 },
                 state: State::INITIAL,
                 injected_at: None,
+                found_instead: None,
                 stood: None,
                 bound: planned.fault.bound()?,
                 wall,
@@ -215,12 +219,14 @@ impl<'a> Round<'a> {
             };
             if in_one_look {
                 ready.push((turn, blow));
-            } else {
-                turn.strikes(blow, now, kills, out)?;
+            } else if turn.strikes(blow, now, kills, out)? != Injection::Done {
+                return Ok(false);
             }
         }
         for (turn, blow) in ready {
-            turn.strikes(blow, now, kills, out)?;
+            if turn.strikes(blow, now, kills, out)? != Injection::Done {
+                return Ok(false);
+            }
         }
         Ok(true)
     }
@@ -265,14 +271,33 @@ impl Turn<'_> {
         }
     }
 
-    fn readies(&self, store: &mut Connection, kills: &Kills<'_>) -> anyhow::Result<Option<Blow>> {
+    fn readies(
+        &mut self,
+        store: &mut Connection,
+        kills: &Kills<'_>,
+    ) -> anyhow::Result<Option<Blow>> {
         let trigger = self.planned.trigger;
-        Ok(match self.planned.fault.inject {
-            Inject::Do(does) => trigger.is_met(store)?.then_some(Blow::Do(does)),
-            Inject::Kill(target) => kills
-                .ready(store, trigger, target)?
-                .map(|command| Blow::Kill { target, command }),
-        })
+        let fault = self.planned.fault;
+        let injects = match fault.inject {
+            Inject::Kill(target) => {
+                return Ok(kills
+                    .ready(store, trigger, target)?
+                    .map(|command| Blow::Kill { target, command }));
+            }
+            Inject::Do(injects) | Inject::OnDisk { injects, .. } => injects,
+        };
+        let Some(step) = trigger.find(store)? else {
+            return Ok(None);
+        };
+        self.struck.attempt = Some(step.tag.attempt);
+        if let Inject::OnDisk { hindered, .. } = fault.inject {
+            self.found_instead = hindered(&self.struck)
+                .with_context(|| format!("cannot tell whether {} can strike", fault.name))?;
+            if self.found_instead.is_some() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Blow::Do(injects)))
     }
 
     fn strikes(
@@ -281,9 +306,9 @@ impl Turn<'_> {
         now: Instant,
         kills: &Kills<'_>,
         out: &mut dyn Write,
-    ) -> anyhow::Result<()> {
-        match blow {
-            Blow::Do(does) => self.injects(does, out)?,
+    ) -> anyhow::Result<Injection> {
+        let injection = match blow {
+            Blow::Do(injects) => self.injects(injects, out)?,
             Blow::Kill {
                 target,
                 mut command,
@@ -298,11 +323,13 @@ impl Turn<'_> {
                     ?command
                 )
                 .entered();
-                self.injects(|_| (kills.run)(&mut command), out)?;
+                self.injects(|_| (kills.run)(&mut command).map(|()| Injection::Done), out)?
             }
+        };
+        if injection == Injection::Done {
+            self.injected_at = Some(now);
         }
-        self.injected_at = Some(now);
-        Ok(())
+        Ok(injection)
     }
 
     fn strike(&self, pair_over: Option<Timestamp>) -> Strike {
@@ -318,24 +345,37 @@ impl Turn<'_> {
 
     fn injects(
         &mut self,
-        inject: impl FnOnce(&mut Struck<'_>) -> anyhow::Result<()>,
+        inject: impl FnOnce(&mut Struck<'_>) -> anyhow::Result<Injection>,
         out: &mut dyn Write,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Injection> {
         let fault = self.planned.fault;
         let (event, said) = match fault.undo {
             Some(_) => (Event::Inject, "injected"),
             None => (Event::Strike, "injected, with nothing to undo"),
         };
-        let injected = self.does(event, inject)?;
+        let to = step(self.state, event)?;
+        let injected = (self.wall)();
+        let injection =
+            inject(&mut self.struck).with_context(|| format!("cannot {event} {}", fault.name))?;
+        if let Injection::NotYet { found } = injection {
+            self.found_instead = Some(found);
+            return Ok(injection);
+        }
+        self.state = to;
         self.stood = Some(Stood {
             injected,
             undone: None,
         });
-        self.says(said, out)
+        self.says(said, out)?;
+        Ok(injection)
     }
 
     fn undoes(&mut self, undo: &Undo, out: &mut dyn Write) -> anyhow::Result<()> {
-        let undone = self.does(Event::Undo, undo.does)?;
+        let to = step(self.state, Event::Undo)?;
+        let undone = (self.wall)();
+        (undo.does)(&mut self.struck)
+            .with_context(|| format!("cannot {} {}", Event::Undo, self.planned.fault.name))?;
+        self.state = to;
         if let Some(stood) = &mut self.stood {
             stood.undone = Some(undone);
         }
@@ -345,28 +385,18 @@ impl Turn<'_> {
     fn gives_up(&mut self, when: &str, out: &mut dyn Write) -> anyhow::Result<()> {
         self.state = step(self.state, Event::GiveUp)?;
         let trigger = self.planned.trigger;
-        let why = match self.planned.fault.inject {
-            Inject::Do(_) => format!("never injected, as the run never saw that {trigger}{when}"),
-            Inject::Kill(_) => {
+        let why = match (self.planned.fault.inject, self.found_instead) {
+            (Inject::Kill(_), _) => {
                 format!(
                     "never injected, as the run never saw the target live while {trigger}{when}"
                 )
             }
+            (_, None) => format!("never injected, as the run never saw that {trigger}{when}"),
+            (_, Some(found)) => {
+                format!("never injected, as the run found {found} while {trigger}")
+            }
         };
         self.says(&why, out)
-    }
-
-    fn does(
-        &mut self,
-        event: Event,
-        does: impl FnOnce(&mut Struck<'_>) -> anyhow::Result<()>,
-    ) -> anyhow::Result<Timestamp> {
-        let to = step(self.state, event)?;
-        let began = (self.wall)();
-        does(&mut self.struck)
-            .with_context(|| format!("cannot {event} {}", self.planned.fault.name))?;
-        self.state = to;
-        Ok(began)
     }
 
     fn says(&self, said: &str, out: &mut dyn Write) -> anyhow::Result<()> {
@@ -384,7 +414,7 @@ mod tests {
     use std::cell::Cell;
     use std::collections::BTreeSet;
     use std::ffi::OsStr;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     use super::*;
@@ -394,12 +424,17 @@ mod tests {
     use crate::rig::WORKER_FAILS;
     use crate::service_manager::STARTS_REFUSED;
 
+    fn leaves_a_mark(struck: &mut Struck<'_>) -> anyhow::Result<Injection> {
+        std::fs::write(struck.run.root.join(struck.function), "")?;
+        Ok(Injection::Done)
+    }
+
     static LEAVES_A_MARK: Fault = Fault {
         name: "mark",
         reach: Reach::ItsUnit,
         while_open: &["session"],
         record: "",
-        inject: Inject::Do(|struck| Ok(std::fs::write(struck.run.root.join(struck.function), "")?)),
+        inject: Inject::Do(leaves_a_mark),
         undo: Some(Undo {
             after: Duration::from_secs(2),
             does: |struck| Ok(std::fs::remove_file(struck.run.root.join(struck.function))?),
@@ -411,7 +446,7 @@ mod tests {
         reach: Reach::ItsUnit,
         while_open: &["session"],
         record: "recovers_within = \"5s\"",
-        inject: Inject::Do(|struck| Ok(std::fs::write(struck.run.root.join(struck.function), "")?)),
+        inject: Inject::Do(leaves_a_mark),
         undo: None,
     };
 
@@ -426,6 +461,7 @@ mod tests {
     fn run_in(root: &Path) -> Run<'_> {
         Run {
             root,
+            repo: root.join("repo"),
             database: root.join("state.db"),
             up: &|| panic!("these faults run no up"),
         }
@@ -493,7 +529,7 @@ mod tests {
 
     static LEAVES_ANOTHER_MARK: Fault = Fault {
         name: "another mark",
-        inject: Inject::Do(|_| Ok(())),
+        inject: Inject::Do(|_| Ok(Injection::Done)),
         undo: Some(Undo {
             after: Duration::from_secs(7),
             does: |_| Ok(()),
@@ -588,6 +624,11 @@ mod tests {
         )
         .unwrap();
         sql.execute(
+            "INSERT INTO branch (unit, name) VALUES (1, ?1 || 'one')",
+            [tracker::BRANCH_PREFIX],
+        )
+        .unwrap();
+        sql.execute(
             "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
              VALUES (1, 1, 0, ?1, '{}', 1)",
             [step],
@@ -602,6 +643,15 @@ mod tests {
             .unwrap();
         }
         store.read_only().unwrap()
+    }
+
+    fn tree_of_unit_1(root: &Path) -> PathBuf {
+        lane::work_tree(root, tracker::UnitId(1), 1)
+    }
+
+    fn begins_a_repo_in(dir: &Path) {
+        let began = Command::new("git").args(["init", "-q"]).arg(dir).status();
+        assert!(began.unwrap().success());
     }
 
     fn starts_the_steps_job(root: &Path, writer: &Connection) -> bool {
@@ -625,6 +675,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::create_dir(root.join("held")).unwrap();
+        for repo in [root.join("repo"), tree_of_unit_1(root)] {
+            begins_a_repo_in(&repo);
+        }
         let entry = &plan.entries[0];
         let landing = [&entry.first, entry.second.as_ref().unwrap()]
             .iter()
@@ -733,6 +786,30 @@ mod tests {
             "fault 1a, kill-session-job: never injected, as the run never saw the target live while unit 1 has its session step open with both faults of its pair ready to strike\n\
              fault 1b, mark: never injected, as the run never saw that unit 1 has its session step open with both faults of its pair ready to strike\n"
         );
+    }
+
+    #[test]
+    fn a_pair_strikes_with_neither_fault_while_the_one_on_disk_finds_nothing_to_strike() {
+        let on_disk = crate::fault::named("tree-deleted").unwrap();
+        for seed in 0..10 {
+            let plan = pairs_of(seed, 1, &[on_disk, LEAVES_A_MARK], &[1]);
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let store = store_with_two_open_sessions(root);
+            let os = os::Scripted::new();
+            let run = run_in(root);
+            let mut injector =
+                Injector::new(&plan, &run, function_of, store, &wall, no_kills(&os)).unwrap();
+            let mut out = Vec::new();
+            injector.look(beginning(), &mut out).unwrap();
+            assert_eq!(injector.awaits(), Awaits::ItsStep, "{plan}");
+            assert!(!root.join("one").exists(), "{plan}");
+            begins_a_repo_in(&tree_of_unit_1(root));
+            injector.look(beginning(), &mut out).unwrap();
+            assert_eq!(injector.awaits(), Awaits::Undo, "{plan}");
+            assert!(root.join("one").exists(), "{plan}");
+            assert!(!tree_of_unit_1(root).exists(), "{plan}");
+        }
     }
 
     #[test]

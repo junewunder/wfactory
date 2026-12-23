@@ -1,0 +1,18 @@
+fault = "A killed git leaves its lock file in a work tree or beside a ref"
+promises = ["a-crash-loses-nothing"]
+recovers = "alone"
+rig_fault = "lock-left"
+why = "wf removes the lock when it blocks a git command wf retries. In a work tree only lanes held it goes once no job of the attempt runs, so the same attempt lands. In the shared repository it goes once older than the git time limit of two minutes. Until then a lock beside a landed unit's branch ends every lane and the lander, as each fails to delete that branch, and the keeper tries them again after ten minutes."
+not_shown = "A lock beside the branch of a unit whose session has yet to commit: each attempt that ends before the lock is two minutes old fails and counts, so the unit may go stuck. A soak that ends before the lock is removed lists it as left behind."
+
+[[tests]]
+file = "crates/lane/tests/stale_lock.rs"
+function = "a_unit_whose_session_left_an_index_lock_in_its_tree_lands_at_its_first_attempt"
+
+[[tests]]
+file = "crates/lane/tests/stale_lock.rs"
+function = "a_lock_in_the_shared_repository_older_than_the_git_limit_is_removed_and_the_fetch_succeeds"
+
+[[tests]]
+file = "crates/soak/src/on_disk.rs"
+function = "a_lock_left_at_either_step_fails_a_commit_in_the_tree_as_held_by_another_git"

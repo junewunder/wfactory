@@ -132,6 +132,10 @@ impl<'a> Rig<'a> {
         Ok(())
     }
 
+    pub fn repo(&self) -> PathBuf {
+        self.toy.repo.clone()
+    }
+
     pub fn database(&self) -> PathBuf {
         self.toy.database()
     }
@@ -437,7 +441,7 @@ fn until(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fault::{Inject, does_to_a_run_in, named};
+    use crate::fault::{Inject, Injection, does_to_a_run_in, named};
 
     #[test]
     fn a_failing_worker_exits_at_once_and_writes_nothing_and_works_again_after_the_undo() {
@@ -460,7 +464,8 @@ mod tests {
         let Inject::Do(inject) = fault.inject else {
             panic!("{WORKER_FAILS} raises a flag")
         };
-        does_to_a_run_in(root, "chunks", inject).unwrap();
+        let injected = does_to_a_run_in(root, "chunks", inject).unwrap();
+        assert_eq!(injected, Injection::Done);
         let failed = works();
         assert_eq!(failed.status.code(), Some(1));
         assert!(
@@ -486,7 +491,8 @@ mod tests {
             let Inject::Do(inject) = named(flag).unwrap().inject else {
                 panic!("{flag} raises a flag")
             };
-            does_to_a_run_in(root, "clamp", inject).unwrap();
+            let injected = does_to_a_run_in(root, "clamp", inject).unwrap();
+            assert_eq!(injected, Injection::Done);
             let worked = Command::new("timeout")
                 .arg("20")
                 .arg(&worker)

@@ -89,7 +89,7 @@ impl Candidates {
 
 fn kill_first(one: Fault, two: Fault) -> (Fault, Fault) {
     match (one.inject, two.inject) {
-        (Inject::Do(_), Inject::Kill(_)) => (two, one),
+        (Inject::Do(_) | Inject::OnDisk { .. }, Inject::Kill(_)) => (two, one),
         _ => (one, two),
     }
 }
@@ -213,7 +213,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::fault::{FAULTS, Reach, Undo, named};
+    use crate::fault::{FAULTS, Injection, Reach, Undo, named};
     use crate::plan::{Half, Number, Plan};
 
     const fn made_up(name: &'static str, record: &'static str) -> Fault {
@@ -222,7 +222,7 @@ mod tests {
             reach: Reach::ItsUnit,
             while_open: &["session", "check"],
             record,
-            inject: Inject::Do(|_| Ok(())),
+            inject: Inject::Do(|_| Ok(Injection::Done)),
             undo: Some(Undo {
                 after: Duration::from_secs(2),
                 does: |_| Ok(()),
@@ -324,7 +324,12 @@ mod tests {
                 })
             })
             .collect();
-        assert!(excluded.contains(&["store-locked", "store-moved"].map(str::to_owned)));
+        for known in [
+            ["store-locked", "store-moved"],
+            ["lock-left", "tree-deleted"],
+        ] {
+            assert!(excluded.contains(&known.map(str::to_owned)), "{known:?}");
+        }
         let candidates = Candidates::among(FAULTS).unwrap();
         for seed in 0..1000 {
             for pair in names(&drawn_from(&candidates, seed, 5)) {

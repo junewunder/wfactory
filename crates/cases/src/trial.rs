@@ -26,6 +26,7 @@ const ANSWERED_FILE: &str = "answered.json";
 const GH: &str = "gh";
 
 const TRIAL_FACTORY: (&str, &str) = ("WFACTORY_TRIAL", "on");
+pub const TRIAL_ARM: &str = "WFACTORY_TRIAL_ARM";
 const KIND: &str = "trial";
 const HANDED_IN: &str = "finished: handed in ";
 const LANE: &str = "trial";
@@ -225,8 +226,13 @@ impl Trial<'_> {
     fn world_at(&self, at: &Path) -> anyhow::Result<World> {
         let state_dir = at.join(STATE_DIR);
         let programs = at.join(PROGRAMS_DIR);
+        let mut env = env_within(&self.caller_env, &programs, &state_dir)?;
+        env.remove(OsStr::new(TRIAL_ARM));
+        if let Some(arm) = self.arm {
+            env.insert(TRIAL_ARM.into(), arm.into());
+        }
         Ok(World {
-            env: env_within(&self.caller_env, &programs, &state_dir)?,
+            env,
             repo: at.join(REPO_DIR),
             state_dir,
             programs,

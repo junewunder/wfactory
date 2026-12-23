@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 pub const EDITED: &str = "greeting.txt";
 pub const GATE_FINDING: &str = "the greeting is too short";
 
-const SET_BY_A_SURROUNDING_FACTORY: [&str; 14] = [
+const SET_BY_A_SURROUNDING_FACTORY: [&str; 15] = [
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
@@ -28,6 +28,7 @@ const SET_BY_A_SURROUNDING_FACTORY: [&str; 14] = [
     "WFACTORY_CODEX_EFFORT",
     "WFACTORY_RED_BASE",
     "WFACTORY_TRIAL",
+    "WFACTORY_TRIAL_ARM",
     "WFACTORY_TRIAL_WORKER",
 ];
 
@@ -153,6 +154,7 @@ fi"#,
     outcome=fix
     report=$(cat '{findings}')
     rm '{findings}'
+    if [ -f '{once_found}' ]; then . '{once_found}'; fi
   fi
 else
   role=work
@@ -168,6 +170,7 @@ echo '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"'"
 eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             edit = self.at("edit").display(),
             findings = self.at("findings").display(),
+            once_found = self.at("once-found").display(),
             prompts = self.at("prompts").display(),
             records = self.records("session $role"),
         )
@@ -187,6 +190,10 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
 
     pub fn next_review_finds(&self, findings: &str) {
         std::fs::write(self.at("findings"), findings).unwrap();
+    }
+
+    pub fn once_a_review_finds_something(&self, script: &str) {
+        std::fs::write(self.at("once-found"), format!("{script}\n")).unwrap();
     }
 
     pub fn prompts(&self) -> Vec<(String, String)> {

@@ -6,7 +6,7 @@ use machines::Machine;
 use machines::unit::{Event, State};
 use rusqlite::{Connection, params};
 
-use crate::fault::KILL_ACTIVE_FOR;
+use crate::fault::ACTIVE_WITH_NO_UNDO_FOR;
 use crate::plan::Number;
 
 #[derive(Debug, Clone, Copy)]
@@ -25,7 +25,7 @@ impl Stood {
             Some(undone) => undone,
             None => self
                 .injected
-                .checked_add(SignedDuration::try_from(KILL_ACTIVE_FOR)?)?,
+                .checked_add(SignedDuration::try_from(ACTIVE_WITH_NO_UNDO_FOR)?)?,
         })
     }
 }
