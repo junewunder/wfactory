@@ -98,10 +98,21 @@ pub struct Options {
 }
 
 fn fault_name(text: &str) -> Result<String, String> {
-    if text != "kill" {
-        fault::named(text)?;
+    if text == "kill" {
+        return Ok(text.to_owned());
     }
-    Ok(text.to_owned())
+    let fault = fault::named(text)?;
+    match (text.split_once(':'), fault.undo) {
+        (Some((name, _)), Some(undo)) => {
+            let stands = length_in_one_word(undo.after).map_err(|error| error.to_string())?;
+            Ok(format!("{name}:{stands}"))
+        }
+        _ => Ok(text.to_owned()),
+    }
+}
+
+fn length_in_one_word(length: Duration) -> Result<String, jiff::Error> {
+    Ok(format!("{:#}", SignedDuration::try_from(length)?).replace(' ', ""))
 }
 
 impl Options {
@@ -137,7 +148,7 @@ impl Options {
     }
 
     pub fn rerun(&self) -> anyhow::Result<String> {
-        let length = format!("{:#}", SignedDuration::try_from(self.bound)?).replace(' ', "");
+        let length = length_in_one_word(self.bound)?;
         let mut command = format!(
             "cargo xtask soak --for {length} --lanes {} --seed {}",
             self.lanes, self.seed
@@ -325,6 +336,10 @@ mod tests {
             vec![
                 "--faults",
                 "kill-lane@rebase,stalled-worker,store-locked:90s,store-moved,kill-lane-with-job@session",
+            ],
+            vec![
+                "--faults",
+                "store-locked:1m 30s,store-moved:1 minute 30 seconds",
             ],
             vec![
                 "--for",
