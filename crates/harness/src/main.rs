@@ -1,6 +1,7 @@
 mod active;
 mod arm;
 mod corrections;
+mod effort;
 mod experiment;
 mod flaky_tests;
 mod goal_commands;
@@ -36,6 +37,7 @@ use wf::{
 };
 
 use crate::arm::{Arm, Session, Task};
+use crate::effort::Efforts;
 use crate::guide::CalledFor;
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
@@ -49,6 +51,8 @@ use crate::red_base::RedBase;
 use crate::tell_owner::Told;
 use crate::trial::Trial;
 
+const MANIFEST: &str = "crates/harness/Cargo.toml";
+const BINARY: &str = env!("CARGO_BIN_NAME");
 const READY: &str = "wf-ready";
 const READINESS: &[&[readiness::Question]] = &[readiness::GENERAL, readiness::HOUSE];
 const WORDS_FROM: WordsFrom = WordsFrom::SignedInAccount;
@@ -77,21 +81,24 @@ fn main() -> ExitCode {
 
 fn factory_asked_for() -> Result<Factory, String> {
     let (share, red_base) = settings()?;
+    let efforts = Efforts::from_env()?;
     let factory = match Trial::from_env()? {
         Some(trial) => trial.factory(),
         None => usual_factory()?,
     };
     let factory = match share {
-        Some(share) => share.register(factory),
+        Some(share) => share.register(factory, efforts.codex),
         None => factory,
     };
-    Ok(offered::register(red_base.register(factory)))
+    Ok(offered::register(
+        red_base.register(efforts.register(factory)),
+    ))
 }
 
 fn usual_factory() -> Result<Factory, String> {
     let factory = Factory::new("wfactory")
         .gh(github())
-        .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .built_from(MANIFEST, BINARY)
         .requires("claude")
         .worker(worker::claude())
         .max_sessions(MAX_SESSIONS)

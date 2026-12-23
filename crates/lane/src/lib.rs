@@ -15,6 +15,7 @@ mod codex;
 mod command;
 mod divergence;
 mod draft_close;
+mod effort;
 mod entries;
 mod error;
 mod failed_at;
@@ -108,6 +109,7 @@ pub use crate::claude::{
 pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};
+pub use crate::effort::{Effort, UnknownEffort};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
@@ -243,7 +245,7 @@ pub use crate::work::{
     hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone, stops_claiming, tidy,
     usage_pause, work, work_one, work_tree_of,
 };
-pub use crate::workspace::{PreviousRefusal, Rebase, Workspace};
+pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};
 pub use tracker::{Standing, Stands, Woke};
 

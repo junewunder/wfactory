@@ -136,7 +136,7 @@ A trial points at sessions and evidence that exist only on the machine that ran 
 
 ### The first trial fixes an arm for its experiment
 
-An arm edited after its held-out results and run again under its old name was designed on the cases that judge it. So the first record holds, not the latest, which would let the second edit in once one had slipped through. The record is checked again when a trial is written, since two runners can start before either has one. Development trials in the experiment fix the arm too: which case came first should not decide whether an edit is seen.
+An arm edited after its held-out results and run again under its old name was designed on the cases that judge it. So the first record holds, not the latest, which would let the second edit in once one had slipped through. The record is checked again when a trial is written, since two runners can start before either has one. Development trials in the experiment fix the arm too: which case came first should not decide whether an edit is seen. A candidate branch opens a held-out case only when the record names its arm with the commit. Matching the bare name would let every new commit try it again.
 
 ### A trial is one attempt, and only the work can fail it
 
@@ -153,6 +153,10 @@ A few dozen trials kept whole would fill the disk the lanes need. A verdict nobo
 ### A trial's name is where it is kept
 
 A trial's sessions are the dear part, and its own factory loses none when the runner dies. So experiment, case, arm and repeat name one directory, and a runner that finds a unit there works it on instead of paying again. The unit is noted only once added, before any lane runs, so a directory without the note cost no session and is made afresh. One with the note but no readable state did cost sessions: starting over in silence would hide that, and a fail would charge the arm for the loss, so it gives no verdict. Trials outside any experiment count repeats too, since otherwise trying again could not be told from going on.
+
+### A candidate branch works a trial and never judges it
+
+A build that judged its own trial could pass with one edit to a case or to the comparison. So the build the command was started as judges, and it refuses a branch that changes what it reads, though it would not run that code: the branch would land with its evaluator untried. The candidate's log fills in sessions, usage and how the work ended, never the arm or a pass. Its arm is named after its commit, because the same name under another build is another arm, and an experiment compares arms by name. This guards against mistakes, not hostile code: a candidate runs as the owner and could write to the real state directory by its path.
 
 ### An experiment's trials run in rounds, in an order drawn from its id
 
@@ -299,6 +303,10 @@ An owner may want none of Codex's plan spent. Unsetting its model would do that,
 ### This factory pins its Claude model
 
 An alias such as `opus` lets the provider change the model between two sessions of one unit, with no commit to show for it. A quality or usage change then has no cause anyone can find. So the harness names a full model id, and a new model comes in by a pull request. The cost: a better model waits until someone writes it down. wf's own default stays an alias, since a factory that names no worker has asked for no particular model.
+
+### This factory names its effort too
+
+Claude Code picks an effort when none is passed, and a run worked at medium while its owner's settings said high, with nothing in the log to show it. So the harness pins Claude's effort beside its model and the log names the effort asked for. Unlike the model it can be changed without a build, with `WFACTORY_CLAUDE_EFFORT` and `WFACTORY_CODEX_EFFORT`, because an owner turns it up and down with how much of a plan is left. Codex keeps its model's own default unless told, since its model is the owner's choice as well. An arm's fingerprint takes in Claude's effort, so trials at two efforts are never counted together.
 
 ### This factory's sessions get the whole shell
 
