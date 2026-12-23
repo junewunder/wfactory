@@ -412,6 +412,7 @@ dependencies = [
  "lane",
  "machines",
  "os",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

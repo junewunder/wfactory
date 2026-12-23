@@ -843,3 +843,48 @@ fn a_landing_the_default_branch_here_lacks_is_unknown_until_it_is_fetched() {
         "{why}"
     );
 }
+
+#[test]
+fn the_report_says_what_works_now_by_what_the_open_run_has() {
+    let checkout = Checkout::new();
+    let unread = checkout.refuses(&["goals", "report"]);
+    assert!(unread.contains("goals refresh"), "{unread}");
+    drop(checkout);
+
+    let world = Delivered::with_one_issue_in_each_state();
+    let report = || -> Value {
+        let shown = world.checkout.says(&["goals", "report", "--json"]);
+        serde_json::from_str::<Value>(&shown).unwrap()["goals"].clone()
+    };
+    let goals = report();
+    let states =
+        |goals: &Value| [0, 1].map(|goal| goals[goal]["what_you_can_do_now"][0]["state"].clone());
+    assert_eq!(states(&goals), [json!("landed"), json!("active")]);
+    assert_eq!(
+        goals[1]["how_we_know"],
+        json!([{
+            "issue": {"title": "Tidy up", "id": "#4"},
+            "check": {"fact": "known", "check": "xtask_check", "commit": world.checked},
+            "commit": {"fact": "known", "commit": world.built, "branch": "origin/main"},
+            "pull_request": null,
+            "run_has_it": true
+        }])
+    );
+    let words = world.checkout.says(&["goals", "report"]);
+    for line in [
+        "Release on Fridays (#1)",
+        "- Tidy up (#3): landed, the run does not have it yet",
+        "- Tidy up (#4): active, the run has it",
+        "- Sign the archive (#2): demonstrated, not landed, and closed on GitHub",
+    ] {
+        assert!(words.lines().any(|said| said == line), "{line:?}: {words}");
+    }
+
+    std::fs::remove_file(world.copy()).unwrap();
+    let goals = report();
+    assert_eq!(states(&goals), [Value::Null, Value::Null]);
+    let unknown = &goals[1]["what_remains_uncertain"]["unknown"][0];
+    assert_eq!(unknown["about"], json!({"title": "Tidy up", "id": "#4"}));
+    assert_eq!(unknown["what"], json!("whether the run has it"));
+    assert!(unknown["why"].as_str().unwrap().contains("is gone from"));
+}
