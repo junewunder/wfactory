@@ -449,7 +449,7 @@ def handoff(s, *, retired):
     result = dict(guide=guide(), project_notes=notes.read_text() if notes.exists() else None,
                   run=s.get('run'), machines=views(s), wait_command=wait_command(), daily_report=daily_report(),
                   next='Follow the guide as your job: orient from the notes and machines, report once to the owner, '
-                       'make the daily_report call unless a task of its title is scheduled, then run wait_command in the background so its exit wakes you, and handle what it prints.')
+                       'make the daily_report call, which updates the scheduled task of its title if there is one, as the guide says, then run wait_command in the background so its exit wakes you, and handle what it prints.')
     if retired:
         result['retired_watch'] = retired
     if not_attended:
@@ -652,12 +652,22 @@ def ago(at):
     return f'{local_time(at)}, {minutes // 60}h {minutes % 60}m ago'
 
 
+def owner_waits(view):
+    """The waits only the owner can end, without what is listed already: every open question, and each stuck unit."""
+    listed = tuple(f'unit {u["unit"]} ' for u in (view.get('needs_the_owner') or {}).get('stuck') or [])
+    for wait in (view.get('waits') or {}).get('waiting') or []:
+        on = [thing for thing in wait['on'] if not thing.startswith(('q:', *listed))]
+        if wait['only_the_owner_moves'] and on:
+            yield f'only the owner can move {titled(wait)}, waiting since {ago(wait["since"])}: {"; ".join(map(brief, on))}'
+
+
 def not_well(view):
     """What the owner should hear of one machine, what needs them first."""
     if view.get('error'):
         return [('cannot be reached: ' if view.get('unreachable') else 'its status cannot be read: ') + view['error']]
     needs, attended = view.get('needs_the_owner') or {}, view.get('attended') or {}
     found = [f'a question waits on the owner: {q["title"]} ({q["question"]}), asked {ago(q["asked_at"])}' for q in needs.get('questions') or []]
+    found += owner_waits(view)
     if view['active'] and not attended:
         found.append('unattended: no overseer has attended this run')
     elif view['active'] and attended.get('unattended_since'):
