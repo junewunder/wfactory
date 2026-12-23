@@ -260,6 +260,10 @@ A trial's sessions are the dear part, and its own factory loses none when the ru
 
 A build that judged its own trial could pass with one edit to a case or to the comparison. So the build the command was started as judges, and it refuses a branch that changes what it reads, though it would not run that code: the branch would land with its evaluator untried. The candidate's log fills in sessions, usage, friction and how the work ended, never the arm or a pass. Its arm is named after its commit, because the same name under another build is another arm, and an experiment compares arms by name. This guards against mistakes, not hostile code: a candidate runs as the owner and could write to the real state directory by its path.
 
+### An experiment's arms differ in one part, and each job is a part
+
+A result cannot say which of two differences moved it, so the arms are compared before the first trial makes a world. Two jobs are two parts because an arm can lose either alone. The first inputs are one, because an arm's name can only take them away together. A candidate's branch is one part too: this build cannot see what it gives a session, and the branch is the proposal under test. An arm only the branch has cannot be compared, so it runs only where the record compares whole arms. Such a record may also name two arms that are the same, which shows how far results move with no change made.
+
 ### An experiment's trials run in rounds, in an order drawn from its id
 
 Usage windows and the machine's load drift during a run, so the two arms of a case run back to back and a coin per pair says which goes first. Every case runs once before any is repeated, so an experiment its stop rule ends early has still tried its cases about equally often. Each draw is a hash of the seed, the repeat and the case, not a step of a generator: a program that replays gets the same order from any build, and raising the repeats or adding a case leaves the other pairs in the order they had.
