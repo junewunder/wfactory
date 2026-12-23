@@ -5,13 +5,15 @@ use super::{
     pipelines, placeholder, program_of,
 };
 
+const NAMES_A_PROGRAM_BY_ITS_PATH: [&str; 4] = ["/", "./", "../", "~"];
 const OUTSIDE: &str = "<outside>";
 const UNCLEAR_PATH: &str = "<path>";
 const UNKNOWN_PROGRAM: &str = "<program>";
 const UNKNOWN_FLAG: &str = "<flag>";
 const QUOTED: &str = "<str>";
 const ONLY_ASSIGNS: &str = "<assignment>";
-const LONGEST_FLAG_NAME: usize = 32;
+const HIDDEN: &str = "<arg>";
+const ENDS_THE_FLAGS: &str = "--";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Operands {
@@ -326,6 +328,240 @@ const COMMON_FLAG_CLUSTERS: [&str; 47] = [
     "-ne", "-ni", "-nr", "-nrE", "-oE", "-oP", "-ohE", "-qE", "-rE", "-rf", "-rh", "-ri", "-rin",
     "-rl", "-rn", "-rnE", "-rne", "-rni", "-sL", "-sS", "-xzf",
 ];
+const COMMON_LONG_FLAGS: [&str; 232] = [
+    "abbrev-ref",
+    "abort",
+    "absolute-git-dir",
+    "after-context",
+    "all",
+    "all-features",
+    "all-targets",
+    "amend",
+    "around",
+    "author",
+    "base",
+    "before-context",
+    "bench",
+    "benches",
+    "bin",
+    "bins",
+    "body",
+    "body-file",
+    "branch",
+    "cached",
+    "chdir",
+    "check",
+    "color",
+    "compressed",
+    "config",
+    "contains",
+    "context",
+    "continue",
+    "count",
+    "create-dirs",
+    "data",
+    "data-raw",
+    "delete",
+    "depth",
+    "dereference",
+    "detach",
+    "doc",
+    "dry-run",
+    "env",
+    "env-file",
+    "eval",
+    "exact",
+    "example",
+    "examples",
+    "exclude",
+    "exclude-dir",
+    "exit-code",
+    "expression",
+    "extended-regexp",
+    "fail",
+    "features",
+    "ff-only",
+    "field",
+    "file",
+    "files",
+    "files-with-matches",
+    "filter",
+    "fixed-strings",
+    "follow",
+    "force",
+    "force-with-lease",
+    "format",
+    "frozen",
+    "frozen-lockfile",
+    "full-index",
+    "git-dir",
+    "glob",
+    "grep",
+    "hard",
+    "head",
+    "header",
+    "help",
+    "hidden",
+    "host",
+    "human-readable",
+    "iglob",
+    "ignore-case",
+    "ignore-submodules",
+    "ignored",
+    "in-place",
+    "include",
+    "include-ignored",
+    "include-untracked",
+    "insecure",
+    "interactive",
+    "invert-match",
+    "is-ancestor",
+    "job",
+    "jobs",
+    "jq",
+    "json",
+    "keep-going",
+    "keep-index",
+    "label",
+    "lane",
+    "lanes",
+    "length",
+    "lib",
+    "limit",
+    "line-number",
+    "lines",
+    "list",
+    "location",
+    "locked",
+    "log-failed",
+    "long",
+    "manifest-path",
+    "max-columns",
+    "max-count",
+    "max-depth",
+    "max-time",
+    "maxdepth",
+    "merge",
+    "message",
+    "message-format",
+    "method",
+    "mixed",
+    "multiline",
+    "name",
+    "name-only",
+    "name-status",
+    "no-capture",
+    "no-color",
+    "no-default-features",
+    "no-deps",
+    "no-edit",
+    "no-fail-fast",
+    "no-ff",
+    "no-filename",
+    "no-heading",
+    "no-ignore",
+    "no-legend",
+    "no-merges",
+    "no-pager",
+    "no-rebase",
+    "no-run",
+    "no-track",
+    "no-verify",
+    "nocapture",
+    "not",
+    "null",
+    "null-data",
+    "number",
+    "numstat",
+    "offline",
+    "oneline",
+    "only-matching",
+    "onto",
+    "output",
+    "output-dir",
+    "package",
+    "parents",
+    "patch",
+    "path",
+    "pattern",
+    "plain",
+    "porcelain",
+    "port",
+    "pretty",
+    "print",
+    "print0",
+    "profile",
+    "project",
+    "property",
+    "prune",
+    "quiet",
+    "quit",
+    "rebase",
+    "recurse-submodules",
+    "recursive",
+    "reference",
+    "regexp",
+    "release",
+    "reload",
+    "replace",
+    "repo",
+    "request",
+    "reverse",
+    "rm",
+    "script",
+    "set-upstream",
+    "short",
+    "show-current",
+    "show-error",
+    "show-output",
+    "show-toplevel",
+    "silent",
+    "since",
+    "skip",
+    "slurp",
+    "soft",
+    "sort",
+    "squash",
+    "staged",
+    "start",
+    "stat",
+    "state",
+    "stdin",
+    "summary",
+    "tags",
+    "tail",
+    "target",
+    "target-dir",
+    "test",
+    "test-threads",
+    "tests",
+    "text",
+    "timeout",
+    "title",
+    "topo-order",
+    "track",
+    "type",
+    "type-not",
+    "unified",
+    "unit",
+    "until",
+    "untracked-files",
+    "update",
+    "user",
+    "value",
+    "verbose",
+    "version",
+    "volume",
+    "wait",
+    "watch",
+    "web",
+    "with-filename",
+    "word-diff",
+    "word-regexp",
+    "work-tree",
+    "workspace",
+    "write",
+];
 const FIND_WORDS: [&str; 18] = [
     "-delete",
     "-empty",
@@ -351,6 +587,103 @@ const CHANGES_DIRECTORY: [&str; 2] = ["cd", "pushd"];
 const BUILTIN: &str = "builtin";
 const FIND: &str = "find";
 const GIT: &str = "git";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Script {
+    InAFlag,
+    InAFile,
+    OnStdin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Letters {
+    GiveTheScript,
+    TakeTheNextWord,
+    TakeNothingMore,
+}
+
+struct Interpreter {
+    name: &'static str,
+    gives_the_script: &'static str,
+    takes_the_rest_of_its_word: &'static str,
+    takes_the_next_word: &'static str,
+    long_flags_giving_the_script: &'static [&'static str],
+}
+
+const fn interpreter(
+    name: &'static str,
+    gives_the_script: &'static str,
+    takes_the_rest_of_its_word: &'static str,
+    takes_the_next_word: &'static str,
+    long_flags_giving_the_script: &'static [&'static str],
+) -> Interpreter {
+    Interpreter {
+        name,
+        gives_the_script,
+        takes_the_rest_of_its_word,
+        takes_the_next_word,
+        long_flags_giving_the_script,
+    }
+}
+
+const PYTHON: &str = "python";
+const INTERPRETERS: [Interpreter; 10] = [
+    interpreter("bash", "c", "", "oO", &[]),
+    interpreter("bun", "ep", "r", "r", &["--eval", "--print"]),
+    interpreter("dash", "c", "", "o", &[]),
+    interpreter("node", "ep", "rC", "rC", &["--eval", "--print"]),
+    interpreter("perl", "eE", "IMmFdDx", "I", &[]),
+    interpreter("php", "rBRE", "dczSt", "dczSt", &["--run"]),
+    interpreter(PYTHON, "c", "WXm", "WX", &[]),
+    interpreter("ruby", "e", "rICEFTWKx", "rICE", &[]),
+    interpreter("sh", "c", "", "o", &[]),
+    interpreter("zsh", "c", "", "o", &[]),
+];
+
+impl Interpreter {
+    fn script_in(&self, args: &[Word]) -> Script {
+        let mut may_be_a_value = false;
+        for word in args {
+            let text = word.text.as_str();
+            let is_a_value = std::mem::take(&mut may_be_a_value);
+            if text == "-" {
+                return Script::OnStdin;
+            }
+            if text.starts_with("--") {
+                let name = text.split('=').next().unwrap_or(text);
+                if self.long_flags_giving_the_script.contains(&name) {
+                    return Script::InAFlag;
+                }
+                may_be_a_value = !text.contains('=');
+            } else if text.starts_with(['-', '+']) {
+                match self.letters(&text[1..]) {
+                    Letters::GiveTheScript => return Script::InAFlag,
+                    Letters::TakeTheNextWord => may_be_a_value = true,
+                    Letters::TakeNothingMore => {}
+                }
+            } else if !is_a_value {
+                return Script::InAFile;
+            }
+        }
+        Script::OnStdin
+    }
+
+    fn letters(&self, letters: &str) -> Letters {
+        for (at, letter) in letters.char_indices() {
+            if self.gives_the_script.contains(letter) {
+                return Letters::GiveTheScript;
+            }
+            let is_last = at + letter.len_utf8() == letters.len();
+            if is_last && self.takes_the_next_word.contains(letter) {
+                return Letters::TakeTheNextWord;
+            }
+            if !letter.is_ascii_alphanumeric() || self.takes_the_rest_of_its_word.contains(letter) {
+                break;
+            }
+        }
+        Letters::TakeNothingMore
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Place {
@@ -435,18 +768,39 @@ fn takes_the_next_word(flag: &str, flags_with_a_value: &str) -> bool {
     }
 }
 
-fn runs_a_script_of_its_own(simple: &Simple) -> Option<String> {
-    if let Some(script) = simple.inline_script() {
-        return Some(script.interpreter);
+fn interpreter_of(program: &str) -> Option<&'static Interpreter> {
+    let is_a_python = program
+        .strip_prefix(PYTHON)
+        .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    let name = match program {
+        "nodejs" => "node",
+        _ if is_a_python => PYTHON,
+        program => program,
+    };
+    INTERPRETERS
+        .iter()
+        .find(|interpreter| interpreter.name == name)
+}
+
+fn runs_a_script_of_its_own(program: &Word, args: &[Word], simple: &Simple) -> Option<String> {
+    let name = program_of(program);
+    let interpreter = interpreter_of(&name)?;
+    let given_on_stdin = simple.heredoc.is_some() || simple.here_string.is_some();
+    let is_a_shell = SHELLS.contains(&interpreter.name);
+    let given_inline = match interpreter.script_in(args) {
+        Script::InAFlag => true,
+        Script::OnStdin => given_on_stdin,
+        Script::InAFile => given_on_stdin && is_a_shell,
+    };
+    given_inline.then(|| String::from(interpreter.name))
+}
+
+fn hidden(word: &Word) -> String {
+    if is_flag(word) {
+        String::from(HIDDEN)
+    } else {
+        placeholder(word)
     }
-    let (program, args) = simple.words.split_first()?;
-    let shell = SHELLS.iter().find(|shell| **shell == program_of(program))?;
-    let given_inline = simple.heredoc.is_some()
-        || simple.here_string.is_some()
-        || args.iter().any(|word| {
-            word.text.starts_with('-') && !word.text.starts_with("--") && word.text.ends_with('c')
-        });
-    given_inline.then(|| String::from(*shell))
 }
 
 fn redirect_shown(op: &str) -> &str {
@@ -556,11 +910,13 @@ impl PublicShell {
         let Some((program, args)) = words.split_first() else {
             return place;
         };
+        let is_data = program.is_data;
         let program = program.text.as_str();
-        if LOSES_THE_DIRECTORY.contains(&program) {
+        let changes_directory = CHANGES_DIRECTORY.contains(&program);
+        if LOSES_THE_DIRECTORY.contains(&program) || (changes_directory && is_data) {
             return None;
         }
-        if !CHANGES_DIRECTORY.contains(&program) {
+        if !changes_directory {
             return place;
         }
         let target = args.iter().find(|word| !is_flag(word))?;
@@ -626,6 +982,14 @@ impl PublicShell {
     }
 
     fn simple(&self, simple: &Simple, place: Option<&Place>) -> String {
+        if simple.words.first().is_some_and(|word| word.is_data) {
+            let mut parts = Vec::new();
+            for word in &simple.words {
+                push(&mut parts, hidden(word));
+            }
+            self.redirects(simple, place, &mut parts);
+            return parts.join(" ");
+        }
         let (mut parts, words) = self.before_the_program(simple, place);
         let started_elsewhere = simple
             .words
@@ -640,11 +1004,7 @@ impl PublicShell {
             self.redirects(simple, place, &mut parts);
             return parts.join(" ");
         };
-        let itself = Simple {
-            words: words.to_vec(),
-            ..simple.clone()
-        };
-        if let Some(interpreter) = runs_a_script_of_its_own(&itself) {
+        if let Some(interpreter) = runs_a_script_of_its_own(program, args, simple) {
             parts.push(interpreter);
             return parts.join(" ");
         }
@@ -664,6 +1024,7 @@ impl PublicShell {
         for (op, target) in &simple.redirects {
             let target = match target {
                 Some(word) if word.quoted => String::from(QUOTED),
+                Some(word) if word.is_data => String::from(UNCLEAR_PATH),
                 Some(word) => self.operand(word, place),
                 None => String::new(),
             };
@@ -677,7 +1038,10 @@ impl PublicShell {
             String::from(QUOTED)
         } else if known_program(text).is_some() || TAKES_NO_FILE_IT_CAN_TELL.contains(&text) {
             text.to_owned()
-        } else if text.contains('/') {
+        } else if NAMES_A_PROGRAM_BY_ITS_PATH
+            .iter()
+            .any(|start| text.starts_with(start))
+        {
             match self.locate(text, place) {
                 Location::Inside(relative) if is_plain(&relative) => relative,
                 Location::Inside(_) => String::from(UNKNOWN_PROGRAM),
@@ -713,15 +1077,17 @@ impl PublicShell {
         }
         let pattern_in_a_flag = args
             .iter()
+            .take_while(|word| known.is_none() || word.text != ENDS_THE_FLAGS)
             .any(|word| is_flag(word) && gives_the_pattern(&word.text));
         let mut before = 0;
         let mut seen_a_flag = false;
         let mut after_two_dashes = false;
         let mut is_a_flag_value = false;
         for word in args {
-            if is_flag(word) {
+            let is_an_operand = after_two_dashes && known.is_some();
+            if is_flag(word) && !is_an_operand {
                 seen_a_flag = true;
-                after_two_dashes |= word.text == "--";
+                after_two_dashes |= word.text == ENDS_THE_FLAGS;
                 is_a_flag_value = takes_the_next_word(&word.text, flags_with_a_value);
                 push(parts, self.flag(word, known, place));
                 continue;
@@ -741,6 +1107,8 @@ impl PublicShell {
             }
             let shown = if word.quoted {
                 String::from(QUOTED)
+            } else if word.is_data || is_flag(word) {
+                hidden(word)
             } else if names_a_place_by_itself(&word.text)
                 || (names_a_file && !is_number(&word.text))
             {
@@ -754,7 +1122,7 @@ impl PublicShell {
 
     fn flag(&self, word: &Word, known: Option<&Known>, place: Option<&Place>) -> String {
         let text = word.text.as_str();
-        if text == "--" {
+        if text == ENDS_THE_FLAGS {
             return text.to_owned();
         }
         if let Some(long) = text.strip_prefix("--") {
@@ -762,10 +1130,7 @@ impl PublicShell {
                 Some((name, value)) => (name, Some(value)),
                 None => (long, None),
             };
-            let is_a_name = name.len() <= LONGEST_FLAG_NAME
-                && name.starts_with(|c: char| c.is_ascii_alphabetic())
-                && name.chars().all(|c| c.is_ascii_alphabetic() || c == '-');
-            let name = if is_a_name {
+            let name = if COMMON_LONG_FLAGS.contains(&name) {
                 format!("--{name}")
             } else {
                 String::from(UNKNOWN_FLAG)
@@ -863,9 +1228,16 @@ mod tests {
             ("/opt/acme/run --all", "<outside> --all"),
             ("acme-deploy production", "<program> <arg>"),
             ("'acme tool' x", "<str> <arg>"),
-            ("HOSTS=(acme other)", "<assignment>; <program> <arg>"),
+            ("HOSTS=(acme other)", "<assignment>; <arg>"),
             ("TOKEN=acme cargo test", "cargo test"),
             ("just acme-release", "just <arg>"),
+            ("scripts/acme/run", "<program>"),
+            ("./scripts/run src/a.py", "scripts/run <path>"),
+            ("/w/t1/scripts/run", "scripts/run"),
+            (
+                "cargo test --quillon-ledger x -- --quillon=1 --nocapture",
+                "cargo test <flag> <arg> -- <flag>=<v> --nocapture",
+            ),
             ("gh repo clone acme/widgets", "gh repo <arg> <path>"),
             (
                 "grep -rn acme src | head -n 5",
@@ -895,12 +1267,100 @@ mod tests {
             ("python3 -c 'print(\"acme\")' acme", "python"),
             ("python3 - <<'EOF' > /tmp/acme\nacme\nEOF", "python"),
             ("bash -lc 'cat acme'", "bash"),
+            ("bash -euo pipefail -c 'cat acme'", "bash"),
+            ("bash --rcfile acme +x -c 'cat acme'", "bash"),
             ("sh <<EOF\ncat acme\nEOF", "sh"),
+            ("sh -s acme <<EOF\ncat acme\nEOF", "sh"),
+            ("perl -ne 'print' src/a.py", "perl"),
+            ("perl -pe 's/a/b/' f", "perl"),
+            ("perl -i.bak -0777 -pe 's/a/b/' f", "perl"),
+            ("perl -Mstrict -I lib -lane 'print' f", "perl"),
+            ("perl -pi -e'acme()' f", "perl"),
+            ("ruby -rjson -ne 'acme' f", "ruby"),
+            ("python3 -uc 'acme()'", "python"),
+            ("python3.12 -W ignore -Bc 'acme()'", "python"),
+            ("python3 -W ignore - <<EOF\nacme\nEOF", "python"),
+            ("node -pe 'acme()'", "node"),
+            ("node --import tsx --eval='acme()'", "node"),
+            ("php -d x=1 -r 'acme();'", "php"),
             ("cat src/a.rs | node -e 'acme()'", "cat src/a.rs | node"),
             (
                 "if python3 -c acme; then echo acme; fi",
                 "if python; then echo <arg>; fi",
             ),
+        ] {
+            assert_eq!(shown(command), public, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_script_in_a_file_shows_the_file_whatever_flags_the_script_takes() {
+        for (command, public) in [
+            ("python3 src/a.py -c acme", "python3 src/a.py -c <arg>"),
+            ("python3 -m pytest -vc acme", "python3 -m <arg> -v<v> <arg>"),
+            ("perl src/a.pl -ne acme", "perl src/a.pl -ne <arg>"),
+            ("perl -MList::Util src/a.pl", "perl -M<v> <path>"),
+            ("bash src/a.sh -c", "bash src/a.sh -c"),
+        ] {
+            assert_eq!(shown(command), public, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_word_of_an_array_a_pattern_or_a_test_is_no_program_and_no_path() {
+        for (command, public) in [
+            ("repos=(acme/widgets acme/gadgets)", "<assignment>; <path>"),
+            (
+                "repos=(\n  acme/widgets\n  acme/gadgets\n)\ncat src/a.rs",
+                "<assignment>; <path>; <path>; cat src/a.rs",
+            ),
+            (
+                "declare -a repos=(cat acme/widgets --acme)",
+                "declare -a <arg>; <arg> <path> <arg>",
+            ),
+            ("repos+=(cat acme/widgets)", "<arg>; <arg> <path>"),
+            (
+                "case $r in x) ls src;; acme/widgets) ls;; acme/a|acme/b) ls;; esac",
+                "case <path> <arg>; ls src; <program>; ls; <program> | <program>; ls; esac",
+            ),
+            (
+                "case $r in\n  acme/widgets)\n    ls src ;;\nesac",
+                "case <path> <arg>; <program>; ls src; esac",
+            ),
+            (
+                "[[ $r =~ ^(acme/widgets|cat acme/x)$ ]] && ls src",
+                "[[ <path> <arg>; <path> | <arg> <path>; <path> <arg>; ls src",
+            ),
+            (
+                "if [[ -n $r && $r > acme/widgets ]]; then ls src; fi",
+                "if [[ -n <path>; <path> <arg> ><path>; then ls src; fi",
+            ),
+            ("(( acme > quillon )); ls src", "<arg> ><path>; ls src"),
+            (
+                "ls src/@(acme|cat acme/x)",
+                "ls <path>; <arg> | <arg> <path>",
+            ),
+            ("(ls src; cat src/a.rs)", "ls src; cat src/a.rs"),
+        ] {
+            assert_eq!(shown(command), public, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_word_after_two_dashes_is_an_operand_however_it_starts() {
+        for (command, public) in [
+            ("grep -rn -- --quillon-ledger src", "grep -rn -- <arg> src"),
+            (
+                "grep -rn -- -e acme/widgets",
+                "grep -rn -- <arg> acme/widgets",
+            ),
+            ("rg -- -quillon src", "rg -- <arg> src"),
+            ("cat -- --quillon src/a.rs", "cat -- <arg> src/a.rs"),
+            (
+                "git diff --stat -- --quillon src/a.rs",
+                "git diff --stat -- <arg> src/a.rs",
+            ),
+            ("grep -e -- --quillon src", "grep -e -- <arg> src"),
         ] {
             assert_eq!(shown(command), public, "{command}");
         }

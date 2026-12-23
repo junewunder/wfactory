@@ -234,7 +234,7 @@ A count means nothing later without the sessions it was taken from, so the basel
 
 ### A friction's sample shows only words known to be public
 
-A list of what secrets look like misses a name, a host or a home directory, and nobody sees what it missed. So `friction sample` starts from nothing and adds what it knows: common programs, subcommands and flags, and paths it can place inside the work tree. The shapes `friction list` counts by are no base for it, since they keep a host after `ssh` or a password glued to `-p`. The cost is that a factory's own program reads `<program>`. A path is placed by following each `cd`, and one that cannot be followed makes later relative paths `<outside>`. A path inside the tree can still name something private, so the owner reads the file first.
+A list of what secrets look like misses a name or a home directory, and nobody sees what it missed. So `friction sample` adds only what it knows: common programs, subcommands and flags, and paths inside the work tree. The shapes `friction list` counts by keep a host after `ssh`, so they are no base for it. The cost is that a factory's own program reads `<program>`, as does `scripts/x` unless run as `./scripts/x`: an entry of an array or a `case` pattern looks the same and may name another repository. After a `cd` that cannot be followed, relative paths read `<outside>`. A path inside the tree can still be private, so the owner reads the file first.
 
 ### A replaced experiment's own file does not say so
 
