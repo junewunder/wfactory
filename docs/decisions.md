@@ -889,6 +889,13 @@ A port cannot send itself SIGKILL by accident, so that is read as memory running
 A difference already found stands.
 The cost: when every input makes a function that returns lists raise, its right port still counts as different.
 
+### The second run of an original has its clock moved
+
+Two runs a moment apart read the same date, so a function that asks what day it is looks stable, and hash seeds do not change that.
+The clock is moved under Python, where every way to read the time ends, because a patch in Python misses the modules written in C.
+A Python that keeps the real time would record the date as behaviour, so each run first checks its clock.
+When an unstable function gives only exceptions twice alike, those are dropped too: a port that always raises would pass on them.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree
