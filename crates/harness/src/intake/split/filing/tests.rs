@@ -1,14 +1,11 @@
-use std::path::PathBuf;
-use std::time::Duration;
-
-use wf::{Gh, UnitId, Value, WordsFrom, json};
+use wf::{UnitId, Value, json};
 
 use crate::READY;
+use crate::intake::issues::fake::{Fake, someones_issue};
 use crate::intake::split::tests::{check, two_pieces};
-use crate::intake::voice::{Voice, marked_as_piece};
+use crate::intake::voice::{Named, Voice, marked_as};
 use crate::intake::{marked, marked_by};
 
-const FAKE_GH: &str = include_str!("../../../../tests/support/pieces_gh.py");
 const UNIT: UnitId = UnitId(7);
 const FILED: [&str; 2] = [
     "Read the greeting from a file (#100)",
@@ -17,57 +14,12 @@ const FILED: [&str; 2] = [
 const UNDER_THE_SPLIT: &str = "repos/o/r/issues/42/sub_issues";
 const BLOCKERS_OF_SOONER: &str = "repos/o/r/issues/101/dependencies/blocked_by";
 
-struct Fake {
-    dir: tempfile::TempDir,
-    words_from: WordsFrom,
-}
-
 impl Fake {
-    fn new() -> Fake {
-        let fake = Fake {
-            dir: tempfile::tempdir().unwrap(),
-            words_from: WordsFrom::SignedInAccount,
-        };
-        os::write_program(fake.at("gh"), FAKE_GH).unwrap();
-        fake
-    }
-
-    fn at(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name)
-    }
-
-    fn holds(&self, name: &str, value: &Value) {
-        std::fs::write(self.at(name), value.to_string()).unwrap();
-    }
-
-    fn held(&self, name: &str) -> Value {
-        serde_json::from_slice(&std::fs::read(self.at(name)).unwrap()).unwrap()
-    }
-
     fn files(&self, split: Value, unit: UnitId) -> Result<Vec<String>, String> {
-        let gh = Gh {
-            program: self.at("gh"),
-            words_from: self.words_from,
-            backoff: lane::Backoff {
-                file: Some(self.at("github.json")),
-                patience: Duration::ZERO,
-                ..lane::Backoff::default()
-            },
-            ..Gh::default()
-        };
         check(split)
             .unwrap()
-            .file(&gh, self.dir.path(), unit)
+            .file(&self.gh(), self.root(), unit)
             .map_err(|error| format!("{error:#}"))
-    }
-
-    fn calls(&self) -> Vec<Vec<String>> {
-        serde_json::from_value(self.held("calls")).unwrap()
-    }
-
-    fn writes(&self) -> Vec<Vec<String>> {
-        let writes = |call: &Vec<String>| call.iter().any(|arg| arg == "POST");
-        self.calls().into_iter().filter(writes).collect()
     }
 
     fn links_written(&self) -> Vec<(String, String)> {
@@ -81,18 +33,6 @@ impl Fake {
 
 fn link(path: &str, field: &str) -> (String, String) {
     (path.to_owned(), field.to_owned())
-}
-
-fn someones_issue(number: u64, by: &str, body: &str) -> Value {
-    json!({
-        "id": 9000 + number,
-        "node_id": format!("I_{number}"),
-        "number": number,
-        "title": "Someone's issue",
-        "body": body,
-        "labels": [],
-        "by": by
-    })
 }
 
 #[test]
@@ -206,7 +146,7 @@ fn a_need_named_twice_is_linked_once() {
 
 #[test]
 fn only_an_issue_the_factory_filed_for_this_split_is_taken_for_a_piece() {
-    let piece_mark = |piece: &str| marked_as_piece("Text.", UNIT, piece);
+    let piece_mark = |piece: &str| marked_as("Text.", UNIT, Named::Piece(piece));
     let mut pull_request = someones_issue(4, "keeper", &piece_mark("file of #42"));
     pull_request["pull_request"] = json!({"url": "https://github.test/o/r/pull/4"});
     let mut unwritten = someones_issue(5, "keeper", "");

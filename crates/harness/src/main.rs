@@ -4,6 +4,7 @@ mod arm;
 mod carried;
 mod corrections;
 mod culprit;
+mod defect_reports;
 mod effort;
 mod experiment;
 mod flaky_tests;
@@ -29,6 +30,7 @@ mod providers;
 mod readiness_command;
 mod red_base;
 mod red_tip;
+mod rehearsal;
 mod rules;
 mod splitting;
 mod tell_owner;
@@ -44,6 +46,7 @@ use std::process::{Command, ExitCode};
 
 use wf::{Factory, Gh, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom};
 
+use crate::defect_reports::DefectReports;
 use crate::effort::Efforts;
 #[cfg(test)]
 use crate::intake::RAW_FIELDS;
@@ -145,7 +148,7 @@ fn usual_factory() -> Result<Factory, String> {
         .pull_requests(SignedDuration::from_mins(2))
         .stack_lander(stack_gate(), GATE_STATUS)
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
-    Ok(Splitting::in_force().register(parts(factory)))
+    Ok(DefectReports::in_force().register(Splitting::in_force().register(parts(factory))))
 }
 
 fn parts(mut factory: Factory) -> Factory {

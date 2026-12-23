@@ -1,0 +1,262 @@
+#![allow(clippy::unwrap_used)]
+
+use std::path::PathBuf;
+
+use wf::{Submitter, Tracker, UnitId};
+
+use super::*;
+use crate::intake::issues::fake::{Fake, someones_issue};
+use crate::intake::voice::{Voice, marked_as};
+use crate::intake::{marked, marked_by};
+use crate::propose::PROPOSED;
+use crate::{DEFECT, READY};
+
+const TITLE: &str = "`greet --reader Ada`: greet: 2 names missing in /tmp/.tmpA1b2C3/names.txt";
+const COMMENTS: &str = "issues/100/comments";
+
+struct World {
+    github: Fake,
+    units: [(Unit, PathBuf); 2],
+}
+
+impl World {
+    fn new() -> World {
+        let github = Fake::new();
+        let state = github.at("state");
+        let units = ["Greet sooner", "Greet louder"].map(|title| {
+            let unit = wf::add_unit(&state, title, "", crate::KIND).unwrap();
+            let mut store =
+                store::Store::open(&state.join(wf::DATABASE_FILE), uuid::Uuid::now_v7()).unwrap();
+            let (unit, _) = Tracker::new(&mut store).show(UnitId(unit)).unwrap();
+            let tree = lane::work_tree(&state, unit.id, 1);
+            std::fs::create_dir_all(&tree).unwrap();
+            for args in [
+                &["init", "-q"][..],
+                &["remote", "add", "origin", "git@github.com:o/r.git"],
+            ] {
+                let git = std::process::Command::new("git")
+                    .current_dir(&tree)
+                    .args(args)
+                    .status()
+                    .unwrap();
+                assert!(git.success(), "git {args:?}");
+            }
+            (unit, tree)
+        });
+        World { github, units }
+    }
+
+    fn reports(&self, by: usize, defect: &Value) -> Result<String, String> {
+        let (unit, workspace) = &self.units[by];
+        report(
+            &self.github.gh(),
+            &ToolScope {
+                unit,
+                attempt: 1,
+                submitter: Submitter::Session,
+                session: "a session",
+                workspace,
+                answers: &[],
+            },
+            defect,
+        )
+    }
+
+    fn issues(&self) -> Vec<Value> {
+        self.github.held("issues").as_array().unwrap().clone()
+    }
+
+    fn comments(&self) -> Vec<(String, String)> {
+        if self.github.at("comments").exists() {
+            serde_json::from_value(self.github.held("comments")).unwrap()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+fn greeting() -> Value {
+    json!({
+        "observed": {
+            "command": "greet --reader Ada",
+            "output": "greet: 2 names missing in /tmp/.tmpA1b2C3/names.txt\n"
+        },
+        "reproduce": { "command": "greet --reader Ada" },
+        "expected": "The reader is greeted by name.",
+        "suspectedCause": "The cache is stale."
+    })
+}
+
+fn greeting_in_other_words() -> Value {
+    json!({
+        "observed": {
+            "command": "cd hall && LANG=C greet --reader Ada 2>&1 | tail -n 5",
+            "output": "greet: 1 name missing in /tmp/greet-81/names.txt\nnobody was greeted\n"
+        },
+        "reproduce": {
+            "setup": "Start with an empty table.",
+            "command": "greet --reader Ada"
+        },
+        "expected": "Ada hears hello.",
+        "suspectedCause": "The table is read before it is written."
+    })
+}
+
+#[test]
+fn defect_reports_are_off_until_the_owner_decides() {
+    assert_eq!(
+        DEFECT_REPORTS,
+        DefectReports { on: false },
+        "Leave DEFECT_REPORTS off: whether a session may file the defects it meets is the owner's decision (#642)"
+    );
+}
+
+#[test]
+fn a_first_report_files_one_proposed_bug_that_carries_the_mark_and_is_not_approved() {
+    let world = World::new();
+    assert_eq!(
+        world.reports(0, &greeting()).unwrap(),
+        format!("{TITLE} (#100)")
+    );
+    let [issue] = &world.issues()[..] else {
+        panic!("{:#?}", world.issues());
+    };
+    assert_eq!(issue["title"], TITLE);
+    assert_eq!(
+        issue["labels"],
+        json!([{"name": PROPOSED}, {"name": DEFECT}])
+    );
+    let checked = serde_json::from_value::<Defect>(greeting())
+        .unwrap()
+        .check()
+        .unwrap();
+    let unit = world.units[0].0.id;
+    assert_eq!(
+        issue["body"],
+        marked_as(
+            &checked.render().body,
+            unit,
+            Named::Defect(&checked.fingerprint())
+        )
+    );
+    let body = issue["body"].as_str().unwrap();
+    assert_eq!(marked_by(body), Some(unit));
+    assert_eq!(Voice::of(body, "OWNER"), Voice::Factory);
+    assert_eq!(world.github.writes().len(), 1);
+    assert!(
+        !world
+            .github
+            .calls()
+            .concat()
+            .iter()
+            .any(|arg| arg.contains(READY)),
+        "Only the owner admits work, so no call may carry {READY}"
+    );
+}
+
+#[test]
+fn another_unit_that_words_the_same_defect_differently_adds_one_comment_and_no_issue() {
+    let world = World::new();
+    let first = world.reports(0, &greeting()).unwrap();
+    assert_eq!(world.reports(1, &greeting_in_other_words()).unwrap(), first);
+    assert_eq!(world.issues().len(), 1);
+    let unit = &world.units[1].0;
+    assert_eq!(
+        world.comments(),
+        [(
+            COMMENTS.to_owned(),
+            marked(
+                &format!("Unit {} (Greet louder) met this defect again.", unit.id),
+                unit.id
+            )
+        )]
+    );
+    assert_eq!(world.github.writes().len(), 2);
+}
+
+#[test]
+fn another_command_under_the_same_title_is_another_defect() {
+    let world = World::new();
+    world.reports(0, &greeting()).unwrap();
+    let mut other = greeting();
+    other["reproduce"]["command"] = json!("greet --all");
+    assert_eq!(world.reports(1, &other).unwrap(), format!("{TITLE} (#101)"));
+    assert_eq!(world.comments(), []);
+}
+
+#[test]
+fn two_units_that_report_at_once_file_one_issue_between_them() {
+    let world = World::new();
+    std::thread::scope(|scope| {
+        for by in [0, 1] {
+            let world = &world;
+            scope.spawn(move || world.reports(by, &greeting()).unwrap());
+        }
+    });
+    assert_eq!(world.issues().len(), 1);
+    assert_eq!(world.comments().len(), 1);
+}
+
+#[test]
+fn an_issue_the_owner_renamed_and_approved_is_commented_on_and_a_closed_one_is_not() {
+    let world = World::new();
+    world.reports(0, &greeting()).unwrap();
+    let mut issues = world.github.held("issues");
+    issues[0]["title"] = json!("Find every name");
+    issues[0]["labels"] = json!([{"name": READY}]);
+    world.github.holds("issues", &issues);
+    assert_eq!(
+        world.reports(1, &greeting()).unwrap(),
+        "Find every name (#100)"
+    );
+    assert_eq!(world.comments().len(), 1);
+
+    issues[0]["state"] = json!("closed");
+    world.github.holds("issues", &issues);
+    assert_eq!(
+        world.reports(1, &greeting()).unwrap(),
+        format!("{TITLE} (#101)")
+    );
+    assert_eq!(world.comments().len(), 1);
+}
+
+#[test]
+fn a_mark_copied_by_an_account_the_factory_does_not_read_hides_no_report() {
+    let world = World::new();
+    world.reports(0, &greeting()).unwrap();
+    let copied = world.issues()[0]["body"].as_str().unwrap().to_owned();
+    world
+        .github
+        .holds("issues", &json!([someones_issue(1, "stranger", &copied)]));
+    world.reports(1, &greeting()).unwrap();
+    assert_eq!(world.issues().len(), 2);
+    assert_eq!(world.comments(), []);
+}
+
+#[test]
+fn a_refused_report_makes_no_call_and_says_what_the_validator_said() {
+    let world = World::new();
+    let mut blank = greeting();
+    blank["expected"] = json!(" ");
+    let validator = serde_json::from_value::<Defect>(blank.clone())
+        .unwrap()
+        .check()
+        .unwrap_err();
+    assert_eq!(world.reports(0, &blank).unwrap_err(), validator);
+
+    let mut untyped = greeting();
+    untyped["observed"]["output"] = json!(3);
+    let refused = world.reports(0, &untyped).unwrap_err();
+    assert!(refused.contains("observed.output"), "{refused}");
+    assert_eq!(world.github.calls(), Vec::<Vec<String>>::new());
+}
+
+#[test]
+fn a_report_github_refuses_is_not_answered_as_filed() {
+    let world = World::new();
+    world
+        .github
+        .holds("fault", &json!({"write": 1, "lands": false}));
+    let why = world.reports(0, &greeting()).unwrap_err();
+    assert!(why.contains("HTTP 422"), "{why}");
+}
