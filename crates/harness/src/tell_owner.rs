@@ -2,33 +2,17 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde::{Deserialize, Serialize};
+use goals::{Scope, Told};
+use serde::Deserialize;
 use wf::{SessionTool, ToolFn, ToolScope, Value, json};
 
 pub const TOOL: &str = "tell_owner";
-pub const OBSERVED: &str = "told_owner";
 pub const HEADING: &str = "## What to try, in the worker's words";
 pub const NOTHING_RECORDED: &str = "The worker recorded nothing to try.";
 
 const KEPT_IN_THE_GIT_DIR: &str = "wfactory-told-owner.json";
 const SECTION_END: &str = "---";
 const DIFFERENCE: &str = "left_out_or_added";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Told {
-    #[serde(rename = "try")]
-    to_try: String,
-    shows: String,
-    scope: Scope,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Scope {
-    AsAsked,
-    Narrower { left_out: String },
-    Wider { added: String },
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,46 +32,44 @@ enum SaidScope {
     Wider,
 }
 
-impl Told {
-    fn read(arguments: &Value) -> Result<Told, String> {
-        let said: Said =
-            serde_path_to_error::deserialize(arguments).map_err(|error| error.to_string())?;
-        let difference = |what: &str| match &said.left_out_or_added {
-            Some(text) => one_line(DIFFERENCE, text),
-            None => Err(format!("{DIFFERENCE} is missing: name what was {what}")),
-        };
-        let scope = match said.scope {
-            SaidScope::Narrower => Scope::Narrower {
-                left_out: difference("left out")?,
-            },
-            SaidScope::Wider => Scope::Wider {
-                added: difference("added")?,
-            },
-            SaidScope::AsAsked if said.left_out_or_added.is_some() => {
-                return Err(format!(
-                    "{DIFFERENCE} is set while scope is as_asked: leave it out, or set scope to narrower or wider"
-                ));
-            }
-            SaidScope::AsAsked => Scope::AsAsked,
-        };
-        Ok(Told {
-            to_try: one_line("try", &said.to_try)?,
-            shows: one_line("shows", &said.shows)?,
-            scope,
-        })
-    }
+fn told_by(arguments: &Value) -> Result<Told, String> {
+    let said: Said =
+        serde_path_to_error::deserialize(arguments).map_err(|error| error.to_string())?;
+    let difference = |what: &str| match &said.left_out_or_added {
+        Some(text) => one_line(DIFFERENCE, text),
+        None => Err(format!("{DIFFERENCE} is missing: name what was {what}")),
+    };
+    let scope = match said.scope {
+        SaidScope::Narrower => Scope::Narrower {
+            left_out: difference("left out")?,
+        },
+        SaidScope::Wider => Scope::Wider {
+            added: difference("added")?,
+        },
+        SaidScope::AsAsked if said.left_out_or_added.is_some() => {
+            return Err(format!(
+                "{DIFFERENCE} is set while scope is as_asked: leave it out, or set scope to narrower or wider"
+            ));
+        }
+        SaidScope::AsAsked => Scope::AsAsked,
+    };
+    Ok(Told {
+        to_try: one_line("try", &said.to_try)?,
+        shows: one_line("shows", &said.shows)?,
+        scope,
+    })
+}
 
-    fn section(&self) -> String {
-        let scope = match &self.scope {
-            Scope::AsAsked => String::from("as asked"),
-            Scope::Narrower { left_out } => format!("narrower than asked. Left out: {left_out}"),
-            Scope::Wider { added } => format!("wider than asked. Added: {added}"),
-        };
-        format!(
-            "    {}\n\nShows: {}\n\nScope: {scope}",
-            self.to_try, self.shows
-        )
-    }
+fn section(told: &Told) -> String {
+    let scope = match &told.scope {
+        Scope::AsAsked => String::from("as asked"),
+        Scope::Narrower { left_out } => format!("narrower than asked. Left out: {left_out}"),
+        Scope::Wider { added } => format!("wider than asked. Added: {added}"),
+    };
+    format!(
+        "    {}\n\nShows: {}\n\nScope: {scope}",
+        told.to_try, told.shows
+    )
 }
 
 fn one_line(field: &str, text: &str) -> Result<String, String> {
@@ -136,7 +118,7 @@ pub fn tool() -> SessionTool {
 }
 
 fn tell(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
-    let told = Told::read(arguments)?;
+    let told = told_by(arguments)?;
     let path = kept_at(scope.workspace)?;
     let kept = serde_json::to_vec(&told).map_err(|error| error.to_string())?;
     std::fs::write(&path, kept)
@@ -174,8 +156,8 @@ fn kept_at(work_tree: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn below(report: &str, told: Option<&Told>) -> String {
-    let section = told.map_or_else(|| NOTHING_RECORDED.to_owned(), Told::section);
-    format!("{report}\n\n{HEADING}\n\n{section}\n\n{SECTION_END}")
+    let what_to_try = told.map_or_else(|| NOTHING_RECORDED.to_owned(), section);
+    format!("{report}\n\n{HEADING}\n\n{what_to_try}\n\n{SECTION_END}")
 }
 
 #[cfg(test)]
@@ -208,7 +190,7 @@ pub mod tests {
 
     #[test]
     fn anything_but_the_typed_input_is_refused_by_the_name_of_its_field() {
-        assert!(Told::read(&with("scope", json!("narrower"))).is_ok());
+        assert!(told_by(&with("scope", json!("narrower"))).is_ok());
         for (field, value) in [
             ("try", json!("cd greet\ngreet --loud")),
             ("try", json!("greet\r--loud")),
@@ -224,7 +206,7 @@ pub mod tests {
             ("left_out_or_added", Value::Null),
             ("why", json!("because")),
         ] {
-            let refused = Told::read(&with(field, value.clone()));
+            let refused = told_by(&with(field, value.clone()));
             assert!(
                 matches!(&refused, Err(why) if why.contains(field)),
                 "{field} as {value}: {refused:?}"
@@ -235,13 +217,13 @@ pub mod tests {
             arguments
                 .as_object_mut()
                 .and_then(|fields| fields.remove(field));
-            let refused = Told::read(&arguments);
+            let refused = told_by(&arguments);
             assert!(
                 matches!(&refused, Err(why) if why.contains(field)),
                 "without {field}: {refused:?}"
             );
         }
-        let as_asked = Told::read(&with("scope", json!("as_asked")));
+        let as_asked = told_by(&with("scope", json!("as_asked")));
         assert!(
             matches!(&as_asked, Err(why) if why.contains("left_out_or_added")),
             "{as_asked:?}"
@@ -259,7 +241,7 @@ pub mod tests {
             ),
             ("wider", Some("a flag"), "wider than asked. Added: a flag"),
         ] {
-            let told = Told::read(&json!({
+            let told = told_by(&json!({
                 "try": "greet `whoami` | cat\n",
                 "shows": "It shouts.",
                 "scope": scope,
