@@ -720,24 +720,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "overseer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "jiff",
- "machines",
- "os",
- "serde",
- "serde_json",
- "tempfile",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "wait-timeout",
-]
-
-[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
