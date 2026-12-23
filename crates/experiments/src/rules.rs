@@ -18,6 +18,7 @@ impl Tree<'_> {
         problems.extend(self.shared_names());
         problems.extend(self.missing_parents());
         problems.extend(self.parent_loops());
+        problems.extend(self.replacements());
         problems.extend(self.conclusions());
         problems.extend(self.changed_designs());
         problems
@@ -101,6 +102,33 @@ impl Tree<'_> {
             }
         }
         loops
+    }
+
+    fn replacements(&self) -> Vec<Problem> {
+        let mut first_to_replace: BTreeMap<Id, &Record> = BTreeMap::new();
+        let mut refused = Vec::new();
+        for (&id, record) in self.records {
+            let Some(replaced) = record.replaces().and_then(|id| self.records.get(&id)) else {
+                continue;
+            };
+            if replaced.status != State::Closed {
+                refused.push(Problem::ReplacesUnclosed {
+                    path: self.at.path(id),
+                    title: replaced.title(),
+                    status: replaced.status,
+                });
+            }
+            if let Some(first) = first_to_replace.get(&replaced.id) {
+                refused.push(Problem::ReplacedTwice {
+                    path: self.at.path(id),
+                    title: replaced.title(),
+                    first: first.title(),
+                });
+            } else {
+                first_to_replace.insert(replaced.id, record);
+            }
+        }
+        refused
     }
 
     fn conclusions(&self) -> Vec<Problem> {
