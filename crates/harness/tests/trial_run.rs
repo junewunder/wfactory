@@ -947,7 +947,7 @@ impl Case {
         assert_eq!(seen["calls"], 5, "{seen:#}");
     }
 
-    fn runs_claude_under(&self, arm: &str) -> Value {
+    fn claude_under(&self, arm: &str) -> Command {
         let mut command = self.command(&[
             "--json",
             "trial",
@@ -960,7 +960,11 @@ impl Case {
             arm,
         ]);
         command.env_remove("WFACTORY_TRIAL_WORKER");
-        answers(command)["trial"].take()
+        command
+    }
+
+    fn runs_claude_under(&self, arm: &str) -> Value {
+        answers(self.claude_under(arm))["trial"].take()
     }
 }
 
@@ -1005,6 +1009,37 @@ fn a_trial_whose_sessions_logged_no_calls_counts_its_friction_as_unknown() {
     let case = Case::new("development");
     case.starts_an_experiment_against(FRICTION);
     let trial = case.records(&["--experiment", "E-001"]);
+    assert_eq!(counted(&trial), [&Value::Null; 2], "{trial:#}");
+}
+
+#[test]
+fn a_trial_that_lost_a_running_sessions_calls_counts_its_friction_as_unknown() {
+    let case = Case::new("development");
+    case.records_an_answer();
+    case.starts_an_experiment_against(FRICTION);
+    case.worker_asks(
+        ":",
+        r#"while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done"#,
+    );
+    case.claude_calls_ten_tools(3);
+    let runner = Runner::starts(case.claude_under("current"));
+    wait_until("the answered session started", || {
+        case.github.world.saw().len() == 2
+    });
+    runner.dies_with_its_lane();
+    let world = files_in(&case.worlds())
+        .into_iter()
+        .find(|path| path.is_dir())
+        .unwrap();
+    std::fs::remove_file(world.join("world/bin/gh")).unwrap();
+
+    let trial = case.runs_claude_under("current");
+    case.lets_the_worker_go_on();
+    assert_eq!(trial["ending"]["how"], "cannot_resume", "{trial:#}");
+    assert_eq!(sessions(&trial), 2, "{trial:#}");
+    let ended = logged(&trial, "session.ended");
+    assert_eq!(ended.len(), 1, "{ended:#?}");
+    assert_eq!(ended[0]["tool_calls"], CALLS_BESIDE_THE_WORKERS_OWN_EDIT);
     assert_eq!(counted(&trial), [&Value::Null; 2], "{trial:#}");
 }
 

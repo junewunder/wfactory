@@ -62,7 +62,7 @@ pub(crate) struct Findings<'a> {
     pub by_shape: BTreeMap<String, Vec<&'a Call>>,
     pub detour: Option<Detour>,
     unreadable: BTreeMap<Session, Reason>,
-    cut: BTreeSet<Session>,
+    cut: BTreeMap<Session, Vec<&'a Call>>,
     matched: BTreeSet<Session>,
 }
 
@@ -93,7 +93,7 @@ impl<'a> Findings<'a> {
             by_shape: BTreeMap::new(),
             detour: None,
             unreadable: BTreeMap::new(),
-            cut: BTreeSet::new(),
+            cut: BTreeMap::new(),
             matched: BTreeSet::new(),
         };
         let mut taken = Vec::new();
@@ -106,10 +106,15 @@ impl<'a> Findings<'a> {
                 Finds::InEachCall(_) => session.calls.iter().collect(),
                 Finds::BeforeFirstEdit { .. } => calls.before_first_edit(session),
             };
-            if looked_at.iter().any(|call| {
-                (detector.reads_tool)(&call.logged.tool) && call.logged.input_reached_limit()
-            }) {
-                found.cut.insert(session.session);
+            let cut: Vec<&Call> = looked_at
+                .iter()
+                .copied()
+                .filter(|call| {
+                    (detector.reads_tool)(&call.logged.tool) && call.logged.input_reached_limit()
+                })
+                .collect();
+            if !cut.is_empty() {
+                found.cut.insert(session.session, cut);
             }
             match detector.finds {
                 Finds::InEachCall(shapes_of) => {
@@ -145,7 +150,8 @@ impl<'a> Findings<'a> {
     fn not_judged(&self, matched: &BTreeSet<Session>) -> BTreeMap<Session, Reason> {
         let cut = self
             .cut
-            .difference(matched)
+            .keys()
+            .filter(|session| !matched.contains(session))
             .map(|session| (*session, Reason::InputCut));
         self.unreadable.clone().into_iter().chain(cut).collect()
     }
@@ -154,9 +160,9 @@ impl<'a> Findings<'a> {
         self.unreadable.is_empty()
     }
 
-    pub fn judges_every_session(&self, behind: &[&Call]) -> bool {
-        let matched = behind.iter().map(|call| call.session).collect();
-        self.not_judged(&matched).is_empty()
+    pub fn judges_every_call(&self, behind: &[&Call]) -> bool {
+        let matched = |cut: &Call| behind.iter().any(|call| std::ptr::eq(*call, cut));
+        self.reads_every_session() && self.cut.values().flatten().all(|cut| matched(cut))
     }
 
     pub fn coverage(&self, behind: &[&Call], examined: usize) -> Coverage {

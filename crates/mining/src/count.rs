@@ -1,11 +1,22 @@
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use wf::report::Step;
 
-use crate::calls::{SessionCalls, StateLog};
+use crate::calls::{Calls, SessionCalls, StateLog};
 use crate::detectors::{DETECTORS, Detector};
 use crate::friction::{HASH_DIGITS, Kind, name_of};
 use crate::judged::Findings;
+
+const JOBS_OF_STARTED_WORKER_SESSIONS: &str = "
+WITH RECURSIVE around(job, span) AS (
+  SELECT json_extract(fields, '$.job'), span FROM event WHERE name = 'worker.selected'
+  UNION ALL
+  SELECT around.job, span.parent FROM around JOIN span ON span.id = around.span
+)
+SELECT DISTINCT around.job
+FROM around JOIN span ON span.id = around.span
+WHERE span.name = 'step' AND json_extract(span.fields, '$.kind') = 'session'";
 
 #[derive(Debug, Clone)]
 pub struct FrictionName {
@@ -69,6 +80,9 @@ fn made_no_call(session: &SessionCalls) -> bool {
 impl StateLog {
     pub fn count_in_worker_sessions(&self, friction: &FrictionName) -> anyhow::Result<Counted> {
         let mut calls = self.calls(None, &[])?;
+        if !self.every_started_worker_session_is_in(&calls)? {
+            return Ok(Counted::default());
+        }
         calls
             .sessions
             .retain(|session| session.session.step == Step::Session && !made_no_call(session));
@@ -84,10 +98,23 @@ impl StateLog {
             .unwrap_or_default();
         let logged = calls.sessions.iter().map(|session| session.calls.len());
         Ok(Counted {
-            matching: found
-                .judges_every_session(matching)
-                .then_some(matching.len()),
+            matching: found.judges_every_call(matching).then_some(matching.len()),
             calls: found.reads_every_session().then(|| logged.sum()),
         })
+    }
+
+    fn every_started_worker_session_is_in(&self, calls: &Calls) -> anyhow::Result<bool> {
+        let logged: BTreeSet<i64> = calls
+            .sessions
+            .iter()
+            .filter(|session| session.session.step == Step::Session)
+            .filter_map(|session| session.session.key.job())
+            .collect();
+        let started = self.reader.query(JOBS_OF_STARTED_WORKER_SESSIONS)?;
+        Ok(started
+            .rows
+            .iter()
+            .flatten()
+            .all(|job| job.as_i64().is_some_and(|job| logged.contains(&job))))
     }
 }

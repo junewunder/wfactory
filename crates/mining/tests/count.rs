@@ -10,13 +10,35 @@ use wf::report::Step;
 struct Ran<'a> {
     step: Step,
     commands: &'a [&'a str],
+    starts: usize,
+    logged_its_end: bool,
 }
 
 fn worked<'a>(commands: &'a [&'a str]) -> Ran<'a> {
     Ran {
         step: Step::Session,
         commands,
+        starts: 1,
+        logged_its_end: true,
     }
+}
+
+fn only_started(step: Step) -> Ran<'static> {
+    Ran {
+        step,
+        commands: &[],
+        starts: 1,
+        logged_its_end: false,
+    }
+}
+
+fn log_start(step: Step, job: i64) {
+    let kind = match step {
+        Step::Session => "session",
+        Step::Review => "review",
+    };
+    let _step = tracing::info_span!("step", kind).entered();
+    tracing::info!(name: "worker.selected", job, "worker.selected");
 }
 
 fn state_with(sessions: &[Ran<'_>]) -> tempfile::TempDir {
@@ -28,6 +50,12 @@ fn state_with(sessions: &[Ran<'_>]) -> tempfile::TempDir {
     .unwrap();
     tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
         for (ran, job) in sessions.iter().zip(10..) {
+            for _ in 0..ran.starts {
+                log_start(ran.step, job);
+            }
+            if !ran.logged_its_end {
+                continue;
+            }
             let transcript: Vec<String> = ran
                 .commands
                 .iter()
@@ -120,7 +148,7 @@ fn a_reviewers_calls_are_not_the_workers() {
         worked(&["just check"]),
         Ran {
             step: Step::Review,
-            commands: &["just check"; 4],
+            ..worked(&["just check"; 4])
         },
     ]);
     assert_eq!(
@@ -149,6 +177,16 @@ fn what_the_log_cannot_tell_is_unknown_and_not_zero() {
         }
     );
 
+    let state = state_with(&[worked(&["just check", &cut])]);
+    assert_eq!(
+        count(state.path(), &name),
+        Counted {
+            matching: None,
+            calls: Some(2)
+        },
+        "a match elsewhere in its session does not say what a cut call held"
+    );
+
     let state = state_with(&[worked(&["just check"; 3])]);
     rusqlite::Connection::open(wf::log_path(state.path()))
         .unwrap()
@@ -158,6 +196,28 @@ fn what_the_log_cannot_tell_is_unknown_and_not_zero() {
         )
         .unwrap();
     assert_eq!(count(state.path(), &name), Counted::default());
+}
+
+#[test]
+fn a_worker_session_that_never_logged_its_end_makes_both_counts_unknown() {
+    let name = name_of_just_check();
+    let whole = || worked(&["just check", "git status"]);
+    let state = state_with(&[whole(), only_started(Step::Session)]);
+    assert_eq!(count(state.path(), &name), Counted::default());
+
+    let resumed = Ran {
+        starts: 2,
+        ..whole()
+    };
+    let state = state_with(&[resumed, only_started(Step::Review)]);
+    assert_eq!(
+        count(state.path(), &name),
+        Counted {
+            matching: Some(1),
+            calls: Some(2)
+        },
+        "a resumed session has one end, and a reviewer's calls are not counted"
+    );
 }
 
 #[test]

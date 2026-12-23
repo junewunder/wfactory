@@ -150,7 +150,7 @@ Two pass rates can agree while cases moved both ways, so the comparison names ea
 
 ### A trial's friction is counted as it is recorded, and what cannot be told is unknown
 
-An arm aimed at wasted calls can leave every verdict as it was, so the comparison shows the count beside the verdicts and lets it change none of them. Only the worker's calls count: the arm is judged on the work, and a reviewer's calls would hide a small change. A log with calls missing or cut short would read as an arm that got rid of the friction, so the count is then unknown and never zero. A friction no detector could name is refused before the first session for the same reason: it would match nothing in either arm.
+An arm aimed at wasted calls can leave every verdict as it was, so the comparison shows the count beside the verdicts and lets it change none of them. Only the worker's calls count: the arm is judged on the work, and a reviewer's calls would hide a small change. A log with calls missing or cut short would read as an arm with less of the friction, so the count is then unknown, even where other calls matched. A session that started and never logged its end leaves its calls missing. A friction no detector could name is refused before the first session for the same reason: it would match nothing in either arm.
 
 ### Logging is `tracing`, stored in SQLite
 
