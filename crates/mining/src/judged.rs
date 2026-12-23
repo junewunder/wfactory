@@ -150,6 +150,15 @@ impl<'a> Findings<'a> {
         self.unreadable.clone().into_iter().chain(cut).collect()
     }
 
+    pub fn reads_every_session(&self) -> bool {
+        self.unreadable.is_empty()
+    }
+
+    pub fn judges_every_session(&self, behind: &[&Call]) -> bool {
+        let matched = behind.iter().map(|call| call.session).collect();
+        self.not_judged(&matched).is_empty()
+    }
+
     pub fn coverage(&self, behind: &[&Call], examined: usize) -> Coverage {
         let matched = behind.iter().map(|call| call.session).collect();
         let not_judged = self.not_judged(&matched);

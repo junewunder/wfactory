@@ -148,6 +148,10 @@ Usage windows and the machine's load drift during a run, so the two arms of a ca
 
 Two pass rates can agree while cases moved both ways, so the comparison names each case that flipped. A case the baseline both passed and failed would have flipped with no change made; taking the majority of its repeats would report that as an effect. The arm with the change has to pass every repeat, because a case it passes only sometimes is not one it fixed. Below five clean cases one lucky case could decide the direction, so none is given. An arm that changed between trials is two arms, and the comparison is refused, since choosing one would quietly drop trials.
 
+### A trial's friction is counted as it is recorded, and what cannot be told is unknown
+
+An arm aimed at wasted calls can leave every verdict as it was, so the comparison shows the count beside the verdicts and lets it change none of them. Only the worker's calls count: the arm is judged on the work, and a reviewer's calls would hide a small change. A log with calls missing or cut short would read as an arm that got rid of the friction, so the count is then unknown and never zero. A friction no detector could name is refused before the first session for the same reason: it would match nothing in either arm.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.

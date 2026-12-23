@@ -1,3 +1,4 @@
+mod friction;
 mod log;
 mod place;
 mod tidy;
@@ -6,7 +7,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use cases::{ASSIGNMENT_DIR, Asked, Candidate, REPO_DIR, Resumed, TrialEnded, Use};
-use experiments::{Arm, Ending, Id, Records, Slot, Trials, Verdict};
+use experiments::{Arm, Ending, Id, Record, Records, Slot, Trials, Verdict};
 use wf::anyhow::{Context, Result, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Judged, Timestamp, UnitState, json};
@@ -41,7 +42,7 @@ enum Trial {
 #[derive(Args)]
 #[command(
     about = "Run one arm on one case in a repository of its own and record what the case's sealed check says",
-    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
+    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nWhen the experiment's record names a friction, as friction list gives it, the facts say how many of the worker sessions' tool calls in the trial's own log matched it (friction_calls) and how many calls they made (worker_calls). A reviewer's calls are not counted. Each is null, for unknown, when the log cannot tell: the sessions logged no calls, or some are missing or cut short. An experiment whose friction is no such name is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
 )]
 struct Run {
     #[arg(
@@ -115,7 +116,16 @@ impl Run {
         if shows_a_recorded()? {
             return Ok(());
         }
-        let purpose = self.purpose(&trials, &records, &slot)?;
+        let experiment = self
+            .experiment
+            .map(|id| trials.takes(id, &slot, &records))
+            .transpose()?;
+        let purpose = self.purpose(experiment.as_ref());
+        let targeted = experiment
+            .as_ref()
+            .map(friction::targeted_by)
+            .transpose()?
+            .flatten();
         cases::refuse_held_out(root, &self.case, purpose)?;
 
         let worlds = worlds_in(hand.state_dir())?;
@@ -130,8 +140,12 @@ impl Run {
             )
         })?;
         let ended = hand.now();
+        let trials_own_state_dir = match &worked {
+            Resumed::Ended(ended) => ended.state_dir.clone(),
+            Resumed::CannotResume { state_dir, .. } => state_dir.clone(),
+        };
         let Scored {
-            told,
+            mut told,
             ending,
             verdict,
         } = self
@@ -142,6 +156,10 @@ impl Run {
                     place.at.display()
                 )
             })?;
+        if let Some(targeted) = &targeted {
+            let count = friction::count(&trials_own_state_dir, targeted);
+            told.facts.extend(count.facts()?);
+        }
         let trial = experiments::Trial {
             experiment: self.experiment,
             case: self.case,
@@ -314,15 +332,11 @@ impl Run {
         })
     }
 
-    fn purpose(&self, trials: &Trials, records: &Records, slot: &Slot) -> Result<Use> {
-        let Some(id) = self.experiment else {
-            return Ok(Use::Development);
-        };
-        let experiment = trials.takes(id, slot, records)?;
-        Ok(match experiment.cases.contains(&self.case) {
+    fn purpose(&self, experiment: Option<&Record>) -> Use {
+        match experiment.is_some_and(|experiment| experiment.cases.contains(&self.case)) {
             true => Use::Evaluation,
             false => Use::Development,
-        })
+        }
     }
 
     fn sealed_check(

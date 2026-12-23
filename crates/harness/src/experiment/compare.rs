@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use experiments::{Answer, ComparedCase, Id, Reading, Trials, Verdict};
+use experiments::{Answer, ComparedCase, Id, Reading, Trials};
 use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value, json};
@@ -8,7 +8,7 @@ use wf::{Hand, Value, json};
 #[derive(Args)]
 #[command(
     about = "Compare an experiment's two arms case by case, setting noisy cases apart",
-    long_about = "Compare an experiment's two arms case by case, from its trial records. Each case gets one of five answers: both pass, both fail, flipped to pass, flipped to fail or no verdict. An arm passes a case only when every repeat passed. A case with a trial missing or without a verdict is no verdict. A case the baseline arm both passed and failed is noisy: it is listed apart and counted nowhere. With too few clean cases, those that are neither noisy nor without a verdict, the summary says so and gives no direction."
+    long_about = "Compare an experiment's two arms case by case, from its trial records. Each case gets one of five answers: both pass, both fail, flipped to pass, flipped to fail or no verdict. An arm passes a case only when every repeat passed. A case with a trial missing or without a verdict is no verdict. A case the baseline arm both passed and failed is noisy: it is listed apart and counted nowhere. With too few clean cases, those that are neither noisy nor without a verdict, the summary says so and gives no direction.\n\nWhen the experiment's record names a friction, each case also shows, for each repeat under each arm, how many of the worker sessions' tool calls matched it and how many calls there were, as trial run counted them. The counts change no answer. A count that could not be told is unknown, which is not zero."
 )]
 pub struct Compare {
     #[arg(help = "The experiment's id, such as E-001")]
@@ -76,30 +76,42 @@ impl Compare {
 }
 
 fn line(titled: &str, case: &ComparedCase) -> String {
-    format!(
+    let mut lines = vec![format!(
         "  {titled}  baseline: {}  changed: {}",
         in_words(&case.baseline),
         in_words(&case.changed)
-    )
+    )];
+    lines.extend(case.friction.as_ref().map(|friction| {
+        format!(
+            "    calls matching {}  baseline: {}  changed: {}",
+            friction.name,
+            in_words(&friction.baseline),
+            in_words(&friction.changed)
+        )
+    }));
+    lines.join("\n")
 }
 
-fn in_words(verdicts: &[Option<Verdict>]) -> String {
-    let words: Vec<String> = verdicts
+fn in_words(of_each_repeat: &[Option<impl ToString>]) -> String {
+    let words: Vec<String> = of_each_repeat
         .iter()
-        .map(|verdict| {
-            verdict
-                .as_ref()
-                .map_or_else(|| String::from("missing"), Verdict::to_string)
+        .map(|it| {
+            it.as_ref()
+                .map_or_else(|| String::from("missing"), ToString::to_string)
         })
         .collect();
     words.join("; ")
 }
 
 fn as_json(titled: &str, case: &ComparedCase) -> Value {
-    json!({
+    let mut shown = json!({
         "title": titled,
         "case": case.case,
         "baseline": case.baseline,
         "changed": case.changed,
-    })
+    });
+    if let Some(friction) = &case.friction {
+        shown["friction"] = json!(friction);
+    }
+    shown
 }

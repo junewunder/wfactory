@@ -4,6 +4,7 @@ use machines::experiment::State;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumIter, EnumString, IntoEnumIterator};
 
+use crate::problem::ways_to_change_design;
 use crate::{Goal, Id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +109,11 @@ impl Record {
 
     pub fn title(&self) -> String {
         format!("{} ({})", self.name, self.id)
+    }
+
+    #[must_use]
+    pub fn ways_to_change_design(&self) -> String {
+        ways_to_change_design(self.id, self.status)
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = &String> {

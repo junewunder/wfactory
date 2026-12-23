@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use serde::Serialize;
 use strum::{EnumIter, IntoEnumIterator};
 
-use crate::{Arms, PlanError, Record, Side, Trial, Verdict};
+use crate::{Arms, FrictionCount, PlanError, Record, Side, Trial, Verdict};
 
 pub const FEWEST_CLEAN_CASES: usize = 5;
 
@@ -57,6 +57,14 @@ pub struct ComparedCase {
     pub case: String,
     pub baseline: Vec<Option<Verdict>>,
     pub changed: Vec<Option<Verdict>>,
+    pub friction: Option<ComparedFriction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ComparedFriction {
+    pub name: String,
+    pub baseline: Vec<Option<FrictionCount>>,
+    pub changed: Vec<Option<FrictionCount>>,
 }
 
 impl ComparedCase {
@@ -172,27 +180,33 @@ impl Record {
         for side in [Side::Baseline, Side::Changed] {
             self.refuse_a_changed_arm(arms, side, trials)?;
         }
-        let verdicts = |case: &str, side| {
+        let recorded = |case: &str, side| -> Vec<Option<&Trial>> {
             repeats(arms)
                 .map(|repeat| {
-                    trials
-                        .iter()
-                        .find(|trial| {
-                            trial.case == case
-                                && trial.repeat == repeat
-                                && trial.arm.name == arms.on(side)
-                        })
-                        .map(|trial| trial.verdict.clone())
+                    trials.iter().find(|trial| {
+                        trial.case == case
+                            && trial.repeat == repeat
+                            && trial.arm.name == arms.on(side)
+                    })
                 })
                 .collect()
         };
         let cases = self
             .cases
             .iter()
-            .map(|case| ComparedCase {
-                case: case.clone(),
-                baseline: verdicts(case, Side::Baseline),
-                changed: verdicts(case, Side::Changed),
+            .map(|case| {
+                let baseline = recorded(case, Side::Baseline);
+                let changed = recorded(case, Side::Changed);
+                ComparedCase {
+                    case: case.clone(),
+                    friction: self.friction.as_ref().map(|name| ComparedFriction {
+                        name: name.clone(),
+                        baseline: friction_counts(&baseline),
+                        changed: friction_counts(&changed),
+                    }),
+                    baseline: verdicts(&baseline),
+                    changed: verdicts(&changed),
+                }
             })
             .collect();
         Ok(Comparison { cases })
@@ -224,6 +238,20 @@ impl Record {
             fingerprints: fingerprints.into_iter().cloned().collect(),
         })
     }
+}
+
+fn verdicts(trials: &[Option<&Trial>]) -> Vec<Option<Verdict>> {
+    trials
+        .iter()
+        .map(|trial| trial.map(|trial| trial.verdict.clone()))
+        .collect()
+}
+
+fn friction_counts(trials: &[Option<&Trial>]) -> Vec<Option<FrictionCount>> {
+    trials
+        .iter()
+        .map(|trial| trial.map(Trial::friction_count))
+        .collect()
 }
 
 fn repeats(arms: &Arms) -> impl Iterator<Item = NonZeroU32> {

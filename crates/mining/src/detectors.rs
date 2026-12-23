@@ -7,13 +7,16 @@ use crate::calls::{Call, Calls};
 use crate::friction::Kind;
 use crate::jobs_directory;
 
+#[derive(Debug)]
 pub struct Detector {
     pub kind: Kind,
+    pub detours: &'static [&'static str],
     pub reads_events: fn(Step) -> Vec<&'static str>,
     pub reads_tool: fn(&str) -> bool,
     pub finds: Finds,
 }
 
+#[derive(Debug)]
 pub enum Finds {
     InEachCall(fn(&Calls, &Call) -> Vec<String>),
     BeforeFirstEdit {
@@ -27,24 +30,28 @@ pub const ASSIGNMENT_REREAD: &str = "assignment-reread";
 pub const DETECTORS: &[Detector] = &[
     Detector {
         kind: Kind::Command,
+        detours: &[],
         reads_events: the_calls_of,
         reads_tool: is_bash,
         finds: Finds::InEachCall(commands),
     },
     Detector {
         kind: Kind::InlineScript,
+        detours: &[],
         reads_events: the_calls_of,
         reads_tool: is_bash,
         finds: Finds::InEachCall(inline_scripts),
     },
     Detector {
         kind: Kind::Read,
+        detours: &[],
         reads_events: the_calls_of,
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
         finds: Finds::InEachCall(reads),
     },
     Detector {
         kind: Kind::Request,
+        detours: &[],
         reads_events: the_calls_of,
         reads_tool: |tool| {
             REQUESTS
@@ -55,6 +62,7 @@ pub const DETECTORS: &[Detector] = &[
     },
     Detector {
         kind: Kind::Detour,
+        detours: &[ASSIGNMENT_REREAD],
         reads_events: the_calls_of,
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
         finds: Finds::BeforeFirstEdit {
@@ -64,6 +72,7 @@ pub const DETECTORS: &[Detector] = &[
     },
     Detector {
         kind: Kind::Detour,
+        detours: &[jobs_directory::DETOUR],
         reads_events: the_calls_of,
         reads_tool: is_bash,
         finds: Finds::InEachCall(detours),

@@ -17,7 +17,8 @@ mod trials;
 
 pub use crate::closing::Closing;
 pub use crate::comparison::{
-    Answer, CompareError, ComparedCase, Comparison, FEWEST_CLEAN_CASES, Reading, Summary,
+    Answer, CompareError, ComparedCase, ComparedFriction, Comparison, FEWEST_CLEAN_CASES, Reading,
+    Summary,
 };
 pub use crate::design::{Design, Lack};
 pub use crate::find::{Found, Matched};
@@ -27,6 +28,6 @@ pub use crate::plan::{PlanError, PlannedTrial, Side};
 pub use crate::problem::{Problem, Problems};
 pub use crate::record::{Arms, Outcome, Parent, Record, Relation};
 pub use crate::records::{DIRECTORY, Error, New, Records};
-pub use crate::trial::{Arm, Ending, Slot, Trial, Usage, Verdict, Worker};
+pub use crate::trial::{Arm, Ending, FrictionCount, Slot, Trial, Usage, Verdict, Worker};
 pub use crate::trials::{TRIALS_DIRECTORY, TrialError, Trials};
 pub use machines::experiment::{Event, State};

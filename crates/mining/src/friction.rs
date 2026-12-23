@@ -12,6 +12,8 @@ use crate::judged::{
 use crate::owners::OwnerSessions;
 
 pub const MAX_EXAMPLES: usize = 5;
+const HASH_BYTES: usize = 4;
+pub(crate) const HASH_DIGITS: usize = 2 * HASH_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -140,13 +142,13 @@ pub fn friction(calls: &Calls) -> FrictionList {
     }
 }
 
-fn name_of(kind: Kind, shape: &str) -> String {
+pub(crate) fn name_of(kind: Kind, shape: &str) -> String {
     if kind == Kind::Detour {
         return format!("{}:{shape}", kind.as_str());
     }
     let hash: String = Sha256::digest(shape.as_bytes())
         .iter()
-        .take(4)
+        .take(HASH_BYTES)
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("{}:{hash}", kind.as_str())
