@@ -1,9 +1,13 @@
 # Decisions
 
-Each entry is a choice and its reason, which nothing else in the repo records.
-An entry is added in the commit that first builds on it, and replaced when the choice changes.
-An entry earns its place when someone reading the code would undo the choice and no test would stop them, or when it fixes a word.
-How a thing works is not a reason: the code, its tests and `--help` say that.
+Nothing goes here by default.
+The reason for a change goes in its commit message, which is dated and never claims to be true today.
+An issue that asks for an entry is met by the commit message when no `Wrong if: ` line can be written.
+An entry is a bet on something outside the code, such as how models behave, how much memory jobs take or how many machines a person runs.
+It gives the choice and its reason, and has a line that starts with `Wrong if: ` and names something a person or a program could observe.
+An experiment's finding needs no such line when its heading ends with the experiment's id in parentheses and its text is only what the record learned, word for word.
+How the code works is no entry: when it behaves wrongly that is a bug, whatever an entry says.
+The entries from before this rule that lack the line are listed in `xtask/decisions_without_wrong_if.txt`, which only gets shorter.
 
 ## Architecture and repository conventions
 
@@ -25,12 +29,12 @@ The compiler enforces the layering, so no reviewer has to.
 After Lauren Tan's talk "All Code Is Slop (Except Mine)".
 A comment goes stale, nothing enforces it, and agents use comments to justify the quick fix.
 What a comment would say goes into a name, a type, a test or an error message, where it is checked.
-The reason behind a choice goes here.
+The reason for a change goes in its commit message.
 
 ### Docs hold only what has no other source
 
 A doc that repeats the code is a second copy of a fact and drifts.
-This file holds reasons, because a reason has no other home.
+This file holds bets on what is outside the code, because no code can say what would prove them wrong.
 `AGENTS.md` holds the working rules that no check enforces yet.
 The README is the repo's front page, for someone who has not read the code.
 `docs/harness.md` is for an agent starting or working in a harness: the model in a page, what wf promises, the order to build in, and where an owner's session gets less than a lane's, none of which one file of code says.

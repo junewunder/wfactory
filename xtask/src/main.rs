@@ -351,7 +351,9 @@ fn check_docs(root: &Path) -> anyhow::Result<()> {
     let mut faults: Vec<String> = docs_lint::agents_over_limit(&read("AGENTS.md")?)
         .into_iter()
         .collect();
-    faults.extend(docs_lint::decisions_over_limit(&read("docs/decisions.md")?));
+    let decisions = read("docs/decisions.md")?;
+    faults.extend(docs_lint::decisions_over_limit(&decisions));
+    faults.extend(docs_lint::wrong_if::faults(root, &decisions)?);
     for path in sentence_lines::ONE_SENTENCE_A_LINE {
         faults.extend(sentence_lines::sharing_a_line(path, &read(path)?));
     }
@@ -869,6 +871,8 @@ sessions = 8
         let root = tempfile::tempdir().unwrap();
         files::tests::git(root.path(), &["init", "--quiet"]).unwrap();
         std::fs::create_dir(root.path().join("docs")).unwrap();
+        std::fs::create_dir(root.path().join("xtask")).unwrap();
+        std::fs::write(root.path().join(docs_lint::wrong_if::LIST), "").unwrap();
         let shared = "- One stands. Two stands.\n";
         for path in ["AGENTS.md", "docs/decisions.md", "docs/harness.md"] {
             std::fs::write(root.path().join(path), shared).unwrap();

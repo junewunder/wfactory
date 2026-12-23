@@ -1,0 +1,14 @@
+id = "A-001"
+title = "Docs line: decisions hold bets, other reasons go in commit messages"
+replaces = "The docs line that sent every reason to docs/decisions.md."
+evidence = []
+issue = "junewunder/wfactory#1666"
+reopen_when = "Sessions keep adding entries about how code works, or reviewers cannot find the reason for a change in its commit message."
+
+[[scope]]
+path = "AGENTS.md"
+
+[[rewords]]
+text = "agents-md"
+fingerprint_before = "73ffe008412ad163"
+fingerprint_after = "aa2a57ec865a8eea"

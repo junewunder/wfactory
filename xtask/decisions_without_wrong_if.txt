@@ -1,0 +1,251 @@
+From scratch, in Rust, in place of wfactory 1
+Crate boundaries are the architecture
+No comments in Rust code
+Docs hold only what has no other source
+A factory is a crate
+A fault record names a test function, and a promise has a short name in code
+A soak's fault plan is drawn from the seed alone, by a generator kept here
+A soak's faults keep the plan's order, one entry at a time
+A soak's second fault comes while the first is active, or not at all
+Two soak faults that share a step strike in one look, the kill first
+A soak's cap on pairs follows from the faults named, and an exclusion is written on one side
+A soak's start faults raise a flag for a shim that never leaves the path
+A soak moves the store by its version number alone, and asks nothing of the store while a fault stands
+A soak's fault on disk finds the tree by the lanes' own rule, and the step it strikes picks the lock
+A soak's fault on disk that finds nothing to strike waits for a later look
+A soak looks for what its run left in the process table, and leaves the keeper's unit file out
+A soak judges its units only by what stood for the whole settle time
+A soak times a recovery to the unit's next move, not to the service's return
+A soak proves a landing from its own attempt's checks after the last rebase
+A reproduction file gives the last 80 log lines about its unit, from the fault to the breach
+A case's repository is fetched, never linked
+What a case's journal lacks is `unknown`
+A later reading of a case's issue is compared, never trusted alone
+A rehearsal is cleaned up by a process that waits for it to end
+A rehearsal's mix of changes follows from their number
+A synthetic case's repository is built from its base alone
+A synthetic case names its own gate, and the arm does not change with it
+A case marks its owner's choice where the worker cannot read it
+An open owner's choice also comes answered and delegated
+Opening a case says what for, and the opening is what is logged
+A sealed check is proven on work it did not come from
+A case is cut from the landing, never from the candidate
+A case's fingerprint names what was asked, not where or when
+A carried case is tied to its file by the fingerprint, not by the journal's silence
+A case's public summary is built up, never cut down
+A session is judged by what it reached for, not by what it wrote about
+A sealed check runs in a throwaway checkout, over the candidate's files
+A sealed check does not trust exit 0 alone
+Tests that landed seal a case only when they fail on its base
+An investigation's claim of absence is its own kind, and cites a search a program can run again
+One SQLite file holds the state
+A writer waiting on a busy SQLite database retries every millisecond for 30 s
+An attempt the store ended is not counted
+A check that could not run is run again in its attempt, except where that would mislead
+A unit's sessions have a ceiling of their own
+This factory requeues a passing fault itself, a bounded number of times
+An experiment is a tracked file, not a row in the store
+An experiment's text is limited field by field
+A started experiment's design is held by a fingerprint in its own record
+A search for an experiment takes any of its words
+What was tried is told to a session that asks
+An experiment that found nothing closes like any other
+A reopened experiment keeps its closing, and says what put it in doubt
+An experiment opened from a friction keeps its counts, not its title or calls
+A friction's sample shows only words known to be public
+A draft issue names a check only if it was offered, and asks for as many judged sessions
+A replaced experiment's own file does not say so
+An adoption is a record beside its experiments, not a field in one
+An adoption due for review is found on reading and fails nothing
+An adoption is looked back at by the sessions given its arm, not by a date
+Guidance cites an experiment only where an adoption put it
+A change to what every session reads costs a record
+A retirement is held to the removal, and a dropped one leaves its number empty
+A migration's route is proved by itself, and an unlisted one is an error
+A route may go back while the gate is red, and its old side stays until all have left
+A trial record stays in the state directory
+The first trial fixes an arm for its experiment
+A session budget stops the next trial, never the one that runs
+A trial is one attempt, and only the work can fail it
+A trial's worker is answered once, from the case
+A recorded trial keeps its commit in the repository it was made in
+A trial's name is where it is kept
+A candidate branch works a trial and never judges it
+An experiment's arms differ in one part, and each job is a part
+An experiment's trials run in rounds, in an order drawn from its id
+Two arms are compared case by case, and a noisy case counts for neither
+An experiment's unit decides each trial from the records, not from its journal
+A trial with a model worker needs an experiment unit and room under two ceilings
+One experiment may run 36 trials with a model worker, and any seven days 40
+An experiment is approved by a label of its own
+A lane for some kinds of queued unit is known to wf
+A trial's friction is counted as it is recorded, and what cannot be told is unknown
+A trial whose worker reached past the take proves nothing about its arm
+A shared fix is looked for as it stood before each merge
+A failed gate counts under each thing it failed on
+Review findings match by the sentence that states them, and join the group whose first finding is closest
+A unit started after a fix was seen only if its first claim came later
+A unit's time is split by moment, never summed by row
+A job's memory is the sum of its kept minutes, inside the period asked about
+Logging is `tracing`, stored in SQLite
+The log keeps what each session called, and a report ranks what recurs
+Mining declares what it reads, and a test reads what the writers do
+A typed message is told from an injected one by what Claude Code marks
+A soak judges its run from what the run recorded
+A program is ordinary Rust, replayed from its journal
+What a program reads from the work tree is journaled, and replay compares every field
+Work with no session is a unit whose program runs commands
+A factory's planner is plain code on two hooks, with no planner trait
+Work nests by child unit, never by helpers inside a session
+A plan file is JSON Lines, and a preview is an add taken back
+Nothing cascades from a parent to its children
+A lane stops only by being killed
+A claim ends only by a transition, and never while its lane is alive
+A label is the one way to narrow what a lane takes
+A factory's hold on an issue is asked again at each listing, never stored as a need
+A lane that took nothing asks the hold hook again
+This factory's hold on overlapping issues starts off, and gives way before a lane idles
+Another machine's work is known by its open pull request
+The harness never deletes work it has not committed
+A git lock's age is its file's time against the wall clock
+A git lock where an owner's session worked is left to the owner
+A port's failure is a difference only when the port caused it
+A unit an owner's session takes gets its own work tree
+An owner's session is told only what wf promises, from the binary
+An answer stays on its question and reaches only the units that need it
+A session that asks the owner ends, and its unit waits for the answer
+Lanes pause on the 5-hour window only, from one reading per provider on a machine
+Why a gate can tolerate an existing failure while the lander waits
+Only a complete list of failed tests is compared with the merge base
+A red tip holds new issues, and the factory fetches only to see it move
+The search for the commit that broke the branch trusts the tip and counts every gate run
+An attempt keeps the red-base mode it began with
+A sub-issue's parent is read by a second call, and a failed read is written down
+A status that may stand on a red commit says so
+A test that passes when run again alone does not fail the gate
+An issue's writer is picked once, and a review never waits for a plan
+Leaving Codex out is chosen per attempt
+This factory pins its Claude model
+This factory names its effort too
+This factory's sessions get the whole shell
+What a worker tells the owner is kept in the work tree's git directory
+A test job takes a target, not one job per test file
+A guide is called for by the issue's own words, and left out of what is read first
+A guide given on edit is remembered by conversation, in the log
+An arm's name is all there is to it
+An arm is shown by building a session's ask, without the log line
+A job, rule or guide leaves by an entry that names its record
+An arm hides one of wf's tools through a worker of its own
+A plan is asked for by a tool, in a factory started for one arm
+A unit of work has jobs; systemd's unit is a service
+A running job holds what it has shown, and all running jobs share one margin
+wf owns the wait for room, and logs it when it begins, on a slow beat and when it ends
+The lanes' full checks share a slot, and the stack lander's gate stays out of it
+A read of systemd is logged when it fails, is slow or changes, and following counts the rest
+The harness's tests run their jobs from a stand-in for systemd
+A launch waits out a stall in one long try, and its unit name is what stops a second job
+A read of the service manager is asked twice, the second time for longer
+A followed job keeps the most memory it used each minute
+A running job holds what its command's earlier runs used from its minute on
+Settled jobs held at their own peak hold back only the two largest returns to it
+A unit whose last attempt left a job running waits for it, never handed back or escalated
+The session's name lock is the right to its owner jobs
+Whoever waits for disk space frees it
+The cache is a crate of its own, below the lanes
+A process holds the key it writes by a lock; a step by its row
+The cache promises only what was declared, so it is a hook and never a default
+A cache entry may hold what an earlier writer of its key left
+A key hashes a file's content and whether it may run, not its path or other mode bits
+status reads who holds a key from the kernel and takes no lock
+The folder a hit is copied to is the cache's
+A run keeps the factory that ran `up`
+Installing an older wf build does not take a migration back
+`up` copies the store while it holds the store's write lock
+A failed `up` keeps its copy of the store once the new keeper may be installed
+`up --back` shuts the store by negating its schema version
+`up --back` carries what the newer store recorded, but believes git and GitHub
+A store migration is numbered by its place in one list
+Opening the store never migrates it under a run on another wf build
+wf's messages call the binary a wf build, and a kept build is the only build they name
+A session's time leaves out its checks, by what the store recorded
+A running executable's digest is kept for the user, and never for one changed that second
+A session begun by another build keeps the input it began with
+`up` replays what is in flight before it moves the lanes, and stops on a hand-back
+`up --when-quiet` takes a length, and a unit waiting for the owner blocks it
+Claims are held by a lock in the state directory, not a row in the store
+A landing that a move puts back is listed, and blocks only when it loses work or gets stuck
+`up` refuses to change an open run's settings unless told which
+The keeper tries a seat it left down again, after a growing pause
+Nobody moves a long run onto a newer wf build while the owner is away
+A GitHub issue is claimed by creating its branch, and the draft pull request is the sign
+A unit for an issue is named by its key, however it was added
+Text on GitHub reaches a session only from the accounts the factory names
+The factory marks what it writes, and the mark outranks the account
+A choice reserved for the owner is found by words, and never called settled
+The gathered record opens with the reserved decisions
+Two gatherings are compared by their texts
+A proposal is checked against every issue, closed ones too
+The next friction is proposed once the first has been, and a reached cap is no failure
+The owner's request is filed in their own words, last in the body
+A piece of a split is found again by its mark, in a full listing
+A defect is known by its command and first line of output, less what changes by itself
+A defect met again is a comment on any open issue that carries its fingerprint
+A defect report is refused, not waited for, while GitHub limits calls
+A declared split is acted on when its session says done or cannot
+Only a debug build can rehearse splitting or defect reports
+A reading is graded against everything its reader was given
+A reader that changed the work tree is not read, and the next one starts from a restored tree
+A grader sees one reading and must quote it
+A trial's git is limited by its environment, not its repository's settings
+Lanes share the search for issues and check each claim afresh
+A lane reads past the first hundred issues only when they give it nothing
+Lanes share the wait for an issue held elsewhere
+A draft wf could not close keeps its own record
+A pull request's conflict is merged, not rebased
+A fix is reviewed before it is pushed, and a refused one stays in the tree
+A later review starts from git's own merge of the reviewed commit
+Finished pull requests land as one stack
+A stack is pushed only over the tip it was built on
+A commit taken off the branch is stopped, not removed
+The stack lander asks twice before it believes a lone failure
+A stack without a verdict is split only once the branch gets one
+A stack lander ends itself, and nothing locks out a second machine
+Finished work is late by its age, not by a silence in landings
+A stop in landing is recorded by the keeper of a run that cannot land
+A factory's resolver is not taken at its word
+The stack lander settles a conflict the way a lane would
+An entry in a list is known by its name, not by its place
+A gh call GitHub refuses for its rate limit waits, and the machine waits with it
+An outage of GitHub stops claims, not calls
+A provider that cannot serve pauses its lanes
+A worker's missing program pauses this factory's lanes, not the machine's
+A refused sign-in is an outage that names itself
+A refused gh job hands the attempt back
+A change to what judges the work is told, not refused
+A lost test is named, not counted
+Test proofs are asked for by label, and only the one on new tests sends work back
+A fix a reviewer asked for is measured from the commit they read, and only told
+The overseer sits outside the factories it watches
+The chat thread is the overseer, and the background watch is retired
+What an owner who is away must see gets a thread of its own
+The overseer is the last to attend, not the last to wait
+An overseer's thread has an hourly backstop
+What only the owner may do is refused by its effect, and a grant lasts one run
+Units stuck for one machine-wide cause are one incident
+A requeue has worked at the unit's first hand-off, not at its claim
+A session's server may run an older build than the checkout
+News up to a time reads the same queries over the store as it stood
+A wrong word is answered after the parse, and only if someone was seen to try it
+Attention is counted over accepted issues, those corrected first among them
+A gate pass is paired with its review by the order of an attempt's steps
+A landed issue whose run cannot be read is unknown, and its last landing speaks for it
+An open correction, not the view, puts a goal first in the report
+The report names ids inside the text it quotes
+What to try comes from the attempt that landed
+A report's cursor carries the time its issue list was read
+An experiment changed when its record was written in this checkout
+Text the report quotes keeps one line and no path of the machine
+The report prints a command for each option, not one for the question
+A filed unit's tokens count for one goal, though its questions may show under two
+The digest prints one command for a question, and passes its bound before it drops one
+A run's summary is written before it closes, and one that is missing is never replaced by an older one

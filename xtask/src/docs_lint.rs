@@ -1,3 +1,5 @@
+pub mod wrong_if;
+
 use std::path::{Path, PathBuf};
 
 pub const ALLOWED: [&str; 6] = [
@@ -29,25 +31,48 @@ pub fn agents_over_limit(agents: &str) -> Option<String> {
     })
 }
 
-pub fn decisions_over_limit(decisions: &str) -> Vec<String> {
-    let mut entries: Vec<(&str, Vec<&str>)> = Vec::new();
+struct Entry<'doc> {
+    heading: &'doc str,
+    is_h2: bool,
+    body: Vec<&'doc str>,
+}
+
+impl Entry<'_> {
+    fn words(&self) -> usize {
+        self.body.iter().map(|line| words(line)).sum()
+    }
+
+    fn is_a_topic(&self) -> bool {
+        self.is_h2 && self.words() == 0
+    }
+}
+
+fn entries(decisions: &str) -> Vec<Entry<'_>> {
+    let mut entries: Vec<Entry<'_>> = Vec::new();
     for line in decisions.lines() {
-        if let Some(heading) = line
-            .strip_prefix("## ")
-            .or_else(|| line.strip_prefix("### "))
-        {
-            entries.push((heading.trim(), Vec::new()));
-        } else if let Some((_, body)) = entries.last_mut() {
-            body.push(line);
+        let h2 = line.strip_prefix("## ");
+        if let Some(heading) = h2.or_else(|| line.strip_prefix("### ")) {
+            entries.push(Entry {
+                heading: heading.trim(),
+                is_h2: h2.is_some(),
+                body: Vec::new(),
+            });
+        } else if let Some(entry) = entries.last_mut() {
+            entry.body.push(line);
         }
     }
     entries
-        .into_iter()
-        .filter_map(|(heading, body)| {
-            let count = body.iter().map(|line| words(line)).sum::<usize>();
+}
+
+pub fn decisions_over_limit(decisions: &str) -> Vec<String> {
+    entries(decisions)
+        .iter()
+        .filter_map(|entry| {
+            let count = entry.words();
             (count > DECISION_MAX_WORDS).then(|| {
                 format!(
-                    "docs/decisions.md: \"{heading}\" is {count} words, over the {DECISION_MAX_WORDS} an entry may hold: keep the reason, cut the rest."
+                    "docs/decisions.md: \"{}\" is {count} words, over the {DECISION_MAX_WORDS} an entry may hold: keep the reason, cut the rest.",
+                    entry.heading
                 )
             })
         })
@@ -56,7 +81,7 @@ pub fn decisions_over_limit(decisions: &str) -> Vec<String> {
 
 pub fn message(path: &Path) -> String {
     format!(
-        "{}: docs hold only what has no other source. Put a reason in docs/decisions.md and what an agent starting a harness needs in docs/harness.md; let code, --help, a diagram or the log say the rest.",
+        "{}: docs hold only what has no other source. Put the reason for a change in its commit message, a bet on something outside the code in docs/decisions.md with its \"Wrong if: \" line, and what an agent starting a harness needs in docs/harness.md; let code, --help, a diagram or the log say the rest.",
         path.display()
     )
 }
