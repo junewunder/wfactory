@@ -116,8 +116,7 @@ fn path_outside_the_repo(word: &str) -> Option<&str> {
 }
 
 fn starts_outside_the_repo(before: &str, rest: &str) -> bool {
-    let continues_a_path = |c: char| c.is_alphanumeric() || "._-~/*)]}>%@+$?#…".contains(c);
-    if before.ends_with(continues_a_path) {
+    if continues_a_path(before) || opens_a_glob(before, rest) {
         return false;
     }
     if let Some(home) = rest.strip_prefix('~') {
@@ -135,6 +134,29 @@ fn starts_outside_the_repo(before: &str, rest: &str) -> bool {
     slashes > 0
         && !is_web_address
         && path.starts_with(|c: char| c.is_alphanumeric() || "._$<{*".contains(c))
+}
+
+fn continues_a_path(before: &str) -> bool {
+    let stem = before.trim_end_matches(|c: char| "_-~+*".contains(c));
+    stem.ends_with(|c: char| c.is_alphanumeric() || "./)]}%$?#…".contains(c))
+        || closes_a_placeholder(stem)
+}
+
+fn closes_a_placeholder(stem: &str) -> bool {
+    stem.strip_suffix('>')
+        .and_then(|inside| inside.rfind(['<', '>']).map(|at| &inside[at..]))
+        .is_some_and(|bracket| bracket.starts_with('<'))
+}
+
+fn opens_a_glob(before: &str, rest: &str) -> bool {
+    let opening = trailing_stars(before);
+    let word = rest.trim_end_matches(|c: char| !c.is_alphanumeric() && !"*/".contains(c));
+    let is_emphasis = trailing_stars(word) == opening && !word.trim_end_matches('*').ends_with('/');
+    opening > 0 && !is_emphasis
+}
+
+fn trailing_stars(text: &str) -> usize {
+    text.len() - text.trim_end_matches('*').len()
 }
 
 #[cfg(test)]
@@ -156,6 +178,20 @@ mod tests {
             ("//made/up", "//made/up"),
             ("file:///made/up", "///made/up"),
             ("FILE://host/made/up", "//host/made/up"),
+            ("2>/made/up.log", "/made/up.log"),
+            (">/made/up.log", "/made/up.log"),
+            ("2>>/made/up.log", "/made/up.log"),
+            (">~/up.log", "~/up.log"),
+            ("<name>>/made/up.log", "/made/up.log"),
+            ("@/made/up.log", "/made/up.log"),
+            ("@~/notes.md", "~/notes.md"),
+            ("body=@/made/up.json", "/made/up.json"),
+            ("**/made/up.log**", "/made/up.log"),
+            ("(**/made/up.log**),", "/made/up.log"),
+            ("*/made/up.log.*", "/made/up.log"),
+            ("*~/up.log*", "~/up.log"),
+            ("_/made/up.log_", "/made/up.log"),
+            ("${DIR:-/made/up}", "/made/up"),
         ] {
             assert_eq!(path_outside_the_repo(word), Some(path), "{word}");
         }
@@ -169,7 +205,16 @@ mod tests {
             "./docs",
             "crates/*/src",
             "crates/<name>/src",
+            "crates/<name>-*/src",
+            "<name>/src",
             "**/main.rs",
+            "`**/main.rs`,",
+            "**/tests/**",
+            "**/test_*",
+            "*/src",
+            "made_/up",
+            "c++/rust",
+            "+/-",
             "#494",
             "made/up#12",
             "https://github.com/made/up/issues/12",
