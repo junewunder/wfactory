@@ -1,13 +1,11 @@
-use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use wf::report::shell::Pipeline;
+use wf::report::shell::{Pipeline, Variables};
 
-use crate::calls::{Call, Calls};
+use crate::calls::{Call, Calls, HOME};
 
 pub const DETOUR: &str = "jobs-directory-search";
 
-const HOME: &str = "HOME";
 const GLOB: [char; 3] = ['*', '?', '['];
 
 pub fn is_searched_by(calls: &Calls, call: &Call) -> bool {
@@ -18,28 +16,15 @@ pub fn is_searched_by(calls: &Calls, call: &Call) -> bool {
 struct Shell {
     jobs_directory: PathBuf,
     may_be_in: Vec<PathBuf>,
-    variables: HashMap<String, String>,
+    variables: Variables,
 }
 
 impl Shell {
     fn starting(calls: &Calls, call: &Call) -> Shell {
-        let state_dir = &calls.state_dir;
-        let mut variables = HashMap::from([(
-            String::from(lane::WF_STATE_DIR),
-            state_dir.display().to_string(),
-        )]);
-        if let Some(home) = &calls.home {
-            variables.insert(String::from(HOME), home.display().to_string());
-        }
         Shell {
-            jobs_directory: resolved(&state_dir.join(lane::JOBS_DIR)),
-            may_be_in: calls
-                .directory(call)
-                .into_iter()
-                .chain(state_dir.parent())
-                .map(Path::to_path_buf)
-                .collect(),
-            variables,
+            jobs_directory: jobs_directory_of(calls),
+            may_be_in: may_start_in(calls, call),
+            variables: calls.variables_given_to_the_shell(),
         }
     }
 
@@ -90,13 +75,7 @@ impl Shell {
         let Some(path) = self.expanded(path).filter(|path| path != "-") else {
             return Vec::new();
         };
-        if Path::new(&path).is_absolute() {
-            return vec![resolved(Path::new(&path))];
-        }
-        self.may_be_in
-            .iter()
-            .map(|directory| resolved(&directory.join(&path)))
-            .collect()
+        places_from(&self.may_be_in, Path::new(&path))
     }
 
     fn expanded(&self, text: &str) -> Option<String> {
@@ -125,6 +104,29 @@ impl Shell {
         found.push_str(rest);
         Some(found)
     }
+}
+
+pub(crate) fn jobs_directory_of(calls: &Calls) -> PathBuf {
+    resolved(&calls.state_dir.join(lane::JOBS_DIR))
+}
+
+pub(crate) fn may_start_in(calls: &Calls, call: &Call) -> Vec<PathBuf> {
+    calls
+        .directory(call)
+        .into_iter()
+        .chain(calls.state_dir.parent())
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+pub(crate) fn places_from(may_be_in: &[PathBuf], path: &Path) -> Vec<PathBuf> {
+    if path.is_absolute() {
+        return vec![resolved(path)];
+    }
+    may_be_in
+        .iter()
+        .map(|directory| resolved(&directory.join(path)))
+        .collect()
 }
 
 fn resolved(path: &Path) -> PathBuf {

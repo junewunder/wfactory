@@ -2,11 +2,13 @@
 
 mod collect;
 mod command;
+mod held;
 mod kept;
 mod line;
 mod transcript;
 
 pub use crate::collect::{Collected, collect};
 pub use crate::command::register;
+pub use crate::held::HeldUnit;
 pub use crate::kept::{FOLDER, RECORDS_FILE};
 pub use crate::transcript::{Call, FollowUp, MAX_CALLS};

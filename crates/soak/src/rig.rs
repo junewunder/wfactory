@@ -10,10 +10,13 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use test_services::{OwnedServices, own_services};
+use tracker::UnitId;
 
 use crate::breach::Breach;
+use crate::injector::Awaits;
 use crate::kill::{Kills, keeper};
 use crate::landed::{Remote, unchecked_landings};
+use crate::leftovers::{self, Leftovers, StartedAt};
 use crate::promises;
 use crate::report::Ended;
 use crate::settled::{SETTLE, Verdict, Watch, World};
@@ -23,11 +26,13 @@ use crate::{Clock, Programs};
 const POLL: Duration = Duration::from_millis(250);
 const STEP_POLL: Duration = Duration::from_millis(10);
 const CLOSES_WITHIN: Duration = Duration::from_secs(120);
+const CLEARS_WITHIN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Deserialize)]
-struct Unit {
+pub struct Unit {
+    pub id: UnitId,
     #[serde(deserialize_with = "state_named")]
-    state: State,
+    pub state: State,
 }
 
 impl Unit {
@@ -114,6 +119,15 @@ impl<'a> Rig<'a> {
         Ok(())
     }
 
+    pub fn up_again(&self) -> anyhow::Result<()> {
+        self.toy.json::<IgnoredAny>(&["up"])?;
+        Ok(())
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.toy.database()
+    }
+
     pub fn read_store(&self) -> anyhow::Result<Connection> {
         Ok(self.toy.store()?.read_only()?)
     }
@@ -121,19 +135,23 @@ impl<'a> Rig<'a> {
     pub fn until_drained(
         &self,
         bound: Duration,
-        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<bool>,
+        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<Awaits>,
     ) -> anyhow::Result<Ended> {
         let mut list_at = (self.clock.elapsing)();
         let drained = until(self.clock.elapsing, bound, || {
             let now = (self.clock.elapsing)();
-            let watching_for_kill = at_each_look(now)?;
-            if now >= list_at {
+            let awaits = at_each_look(now)?;
+            if now >= list_at && awaits != Awaits::Undo {
                 if self.toy.units()?.iter().all(Unit::runs_no_further) {
                     return Ok(None);
                 }
                 list_at = now + POLL;
             }
-            Ok(Some(if watching_for_kill { STEP_POLL } else { POLL }))
+            Ok(Some(if awaits == Awaits::ItsStep {
+                STEP_POLL
+            } else {
+                POLL
+            }))
         })?;
         Ok(if drained {
             Ended::Drained
@@ -152,6 +170,25 @@ impl<'a> Rig<'a> {
             "the run was still open {CLOSES_WITHIN:?} after down --now"
         );
         Ok(())
+    }
+
+    pub fn leftovers(&self) -> anyhow::Result<Leftovers> {
+        let world = leftovers::World {
+            root: &self.toy.root,
+            git_dir: &self.toy.repo.join(".git"),
+            state_dir: &self.toy.state_dir(),
+            service_dir: &self.toy.service_dir,
+            jobs: &self.jobs,
+            keeper: &keeper(&self.jobs)?,
+            began: StartedAt::of_this_process()?,
+        };
+        let units = self.toy.units()?;
+        let mut left = Leftovers::default();
+        until(self.clock.elapsing, CLEARS_WITHIN, || {
+            left = world.left(&units, &self.os)?;
+            Ok((!left.is_empty()).then_some(POLL))
+        })?;
+        Ok(left)
     }
 
     pub fn judged_once_settled(&self, seeded: &[&str]) -> anyhow::Result<Verdict> {

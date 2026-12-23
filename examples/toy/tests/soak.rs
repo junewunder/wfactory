@@ -146,6 +146,7 @@ fn a_held_worker_is_reported_still_moving_beside_two_landed_units_one_of_them_st
          recovery from each fault:\n  \
          RECOVERY\n\
          every unit had one holder at a time, every state change is in the log, and only checked work landed\n\
+         nothing left behind\n\
          run this plan again: cargo xtask soak --for 2m --lanes 3 --seed 7 --function slugify --function clamp --function chunks --hold clamp --faults stalled-worker\n"
     );
     let (_, rerun) = report.trim_end().rsplit_once("cargo xtask ").unwrap();

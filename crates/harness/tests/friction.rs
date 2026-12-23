@@ -112,7 +112,7 @@ examples:
     assert!(!missing.status.success());
     let why = String::from_utf8(missing.stderr).unwrap();
     assert!(
-        why.contains("no friction is named command:00000000: friction list shows every name"),
+        why.contains("no friction is named command:00000000: friction list shows every name, and friction shared shows each shared-fix whole"),
         "{why}"
     );
 }
@@ -319,4 +319,174 @@ fn the_empty_input_list_limits_distinct_units_and_show_names_them_all() {
         );
         assert_eq!(shown.matches(&title).count(), 1, "{shown}");
     }
+}
+
+fn state_with_offers() -> tempfile::TempDir {
+    let state = tempfile::tempdir().unwrap();
+    for title in ["Add a search", "Trim the log"] {
+        wf::add_unit(state.path(), title, "", "issue").unwrap();
+    }
+    let store = Connection::open(state.path().join(wf::DATABASE_FILE)).unwrap();
+    let (layer, guard) = logdb::open(
+        &wf::log_path(state.path()),
+        String::from("fixture"),
+        |error| panic!("{error}"),
+    )
+    .unwrap();
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        let named = |name: &str| json!({"name": name, "command": ["just", name]});
+        let call = |tool: &str, input: Value| lane::ToolCall {
+            name: lane::served_name(tool),
+            input: input.to_string(),
+        };
+        for effect in 1..=12 {
+            let unit = 1 + effect % 2;
+            let job = 100 + effect;
+            let mut jobs = vec![named("lane_lib"), named("two_trackers")];
+            if effect >= 10 {
+                jobs.push(named("three"));
+            }
+            let mut tools = vec!["start_job", "run_check"];
+            if effect >= 11 {
+                jobs.push(named("build"));
+                tools.push("recent_tool");
+            }
+            let input = json!({"may_run": [named("gate")], "may_start": jobs});
+            store
+                .execute(
+                    "INSERT INTO effect (id, unit, attempt, seq, kind, input, started_at)
+                 VALUES (?1, ?2, 1, ?1, 'session', ?3, 0)",
+                    params![effect, unit, input.to_string()],
+                )
+                .unwrap();
+            store
+                .execute(
+                    "UPDATE effect SET result = ?1, ended_at = 1 WHERE id = ?2",
+                    params![json!({"job": job}).to_string(), effect],
+                )
+                .unwrap();
+            for _ in 0..2 {
+                tracing::info!(
+                    name: "tools.offered", unit, attempt = 1, effect, kind = "session",
+                    tools = %json!(tools), "tools.offered"
+                );
+            }
+            let mut transcript = lane::Transcript::default();
+            if effect <= 5 {
+                transcript
+                    .tools
+                    .push(call("start_job", json!({"name": "lane_lib"})));
+            }
+            if effect == 1 {
+                transcript.tools.push(call(
+                    "start_job",
+                    json!({"name": "lane_lib", "target": "extra"}),
+                ));
+                transcript
+                    .tools
+                    .push(call("run_check", json!({"check": "gate"})));
+            }
+            if effect == 6 {
+                transcript
+                    .tools
+                    .push(call("start_job", json!({"name": "build"})));
+                tracing::info!(
+                    name: "tool.called", unit, attempt = 1, effect, tool = "start_job",
+                    refused = true, "tool.called"
+                );
+                transcript.tools.push(call("recent_tool", json!({})));
+            }
+            if effect == 12 {
+                transcript.tools.push(call("recent_tool", json!({})));
+            }
+            lane::log_session_ended(&lane::SessionEnded {
+                unit: tracker::UnitId(unit),
+                attempt: 1,
+                effect,
+                job: jobs::JobId(job),
+                workspace: Path::new("/w"),
+                submit_command: &[],
+                said: &lane::Said::Silent,
+                transcript: &transcript,
+            });
+        }
+    });
+    drop(guard);
+    Connection::open(wf::log_path(state.path()))
+        .unwrap()
+        .execute(
+            "UPDATE event SET at = CASE name
+           WHEN 'tools.offered' THEN json_extract(fields, '$.effect') * 1000000 - 1
+           WHEN 'tool.called' THEN json_extract(fields, '$.effect') * 1000000
+           ELSE (json_extract(fields, '$.job') - 100) * 1000000
+         END",
+            [],
+        )
+        .unwrap();
+    state
+}
+
+#[test]
+fn offered_counts_only_names_offered_to_the_calling_session_and_lists_unused_names_with_evidence() {
+    let state = state_with_offers();
+    let output = said(friction(state.path(), &["offered", "--json"]));
+    let report: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(report["min_sessions"], 10);
+    assert_eq!(report["sessions_judged"], 12);
+    let rows = report["offered"].as_array().unwrap();
+    assert_eq!(rows.len(), 8);
+    for (kind, name, offered, called, calls, last) in [
+        ("job", "lane_lib", 12, 5, 6, 5),
+        ("tool", "start_job", 12, 5, 6, 5),
+        ("check", "gate", 12, 1, 1, 1),
+        ("tool", "run_check", 12, 1, 1, 1),
+        ("job", "two_trackers", 12, 0, 0, 0),
+        ("job", "three", 3, 0, 0, 0),
+        ("job", "build", 2, 0, 0, 0),
+        ("tool", "recent_tool", 2, 1, 1, 12),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row["kind"] == kind && row["name"] == name)
+            .unwrap();
+        assert_eq!(row["step"], "session");
+        assert_eq!(row["sessions_offered"], offered, "{row}");
+        assert_eq!(row["sessions_called"], called, "{row}");
+        assert_eq!(row["calls"], calls, "{row}");
+        let last = (last > 0).then(|| format!("1970-01-01T00:00:{last:02}Z"));
+        assert_eq!(row["last_call"], json!(last), "{row}");
+    }
+    let unused = report["never_called"].as_array().unwrap();
+    assert_eq!(unused.len(), 1);
+    assert_eq!(unused[0]["name"], "two_trackers");
+    assert_eq!(unused[0]["units"], 2);
+    assert_eq!(unused[0]["first_session"], "1970-01-01T00:00:01Z");
+    assert_eq!(unused[0]["last_session"], "1970-01-01T00:00:12Z");
+
+    let human = said(friction(state.path(), &["offered"]));
+    let (table, never) = human.split_once("Never called").unwrap();
+    assert!(
+        table
+            .lines()
+            .any(|line| line.contains("three") && line.contains("too few sessions to say")),
+        "{human}"
+    );
+    assert!(
+        never.contains(
+            "two_trackers, 0 of 12 sessions, 2 units, 1970-01-01T00:00:01Z to 1970-01-01T00:00:12Z"
+        ),
+        "{human}"
+    );
+    assert!(
+        !never.contains("three") && !never.contains("build"),
+        "{human}"
+    );
+    let lower = said(friction(state.path(), &["offered", "--min-sessions", "3"]));
+    let (_, never) = lower.split_once("Never called").unwrap();
+    assert!(
+        never.contains("three, 0 of 3 sessions") && !never.contains("build"),
+        "{lower}"
+    );
+    let recent = said(friction(state.path(), &["offered", "--since", "2h"]));
+    assert_eq!(recent.trim(), "no sessions in this period");
 }

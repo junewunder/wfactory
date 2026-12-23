@@ -3,18 +3,16 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use support::github::GitHub;
+use support::runner::{Runner, wait_until};
+use support::synthetic_case::{NAMES_NOBODY, READY_GATE, SEALED, adds_a_synthetic_case};
 use support::{EDITED, answers, git, succeeds};
 use tracing_subscriber::layer::SubscriberExt;
 
-const SEALED: &str = "checks/greets.sh";
-const READY: &str = "ready.sh";
-const READY_GATE: &str = "gate = [\"sh\", \"ready.sh\"]";
-const NAMES_NOBODY: &str = "failed test: the greeting names nobody";
 const RUN: [&str; 7] = [
     "--json", "trial", "run", "--case", "greet", "--arm", "current",
 ];
@@ -105,37 +103,7 @@ impl Case {
     }
 
     fn adds_a_synthetic(&self, id: &str, gate: &str) {
-        let world = &self.github.world;
-        let cases = world.repo().join("cases");
-        let folder = cases.join(id);
-        for part in ["assignment", "base", "sealed/checks"] {
-            std::fs::create_dir_all(folder.join(part)).unwrap();
-        }
-        std::fs::copy(
-            world.freezes_an_issue(),
-            folder.join("assignment/assignment.json"),
-        )
-        .unwrap();
-        std::fs::write(
-            folder.join("base").join(READY),
-            format!(
-                "echo ran >> '{}'\ngrep -q 'hello, ' {EDITED} && exit 0\necho '{NAMES_NOBODY}'\nexit 1\n",
-                world.at("ready-ran").display()
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            folder.join("sealed").join(SEALED),
-            format!("grep -q 'hello, world' {EDITED} || exit 3\n"),
-        )
-        .unwrap();
-        std::fs::write(
-            cases.join(format!("{id}.toml")),
-            format!(
-                "title = \"Greet the world\"\nsynthetic = true\ngoal = \"synthetic:{id}\"\nsplit = \"development\"\n{gate}\n[sealed_check]\ncommand = [\"sh\", \"{SEALED}\"]\nfiles = [\"{SEALED}\"]\ntime_limit = \"1m\"\n"
-            ),
-        )
-        .unwrap();
+        adds_a_synthetic_case(&self.github.world, id, gate);
     }
 
     fn times_its_gate_ran(&self) -> usize {
@@ -289,57 +257,6 @@ const WAITS: &str = r#"if ! grep -q 'You are reviewing this work' "$WF_PROMPT_FI
   while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done
   echo 'hello, world' >> greeting.txt
 fi"#;
-
-struct Runner {
-    child: Child,
-}
-
-impl Runner {
-    fn starts(mut command: Command) -> Runner {
-        let child = command
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        Runner { child }
-    }
-
-    fn pid(&self) -> String {
-        let timeout = self.child.id();
-        let children = format!("/proc/{timeout}/task/{timeout}/children");
-        let children = std::fs::read_to_string(children).unwrap();
-        children.trim().to_owned()
-    }
-
-    fn dies_by_killing(mut self, whom: &str) {
-        succeeds({
-            let mut kill = Command::new("kill");
-            kill.args(["-9", "--", whom]);
-            kill
-        });
-        self.child.wait().unwrap();
-    }
-
-    fn dies_alone(self) {
-        let pid = self.pid();
-        self.dies_by_killing(&pid);
-    }
-
-    fn dies_with_its_lane(self) {
-        let group = format!("-{}", self.child.id());
-        self.dies_by_killing(&group);
-    }
-}
-
-fn wait_until(what: &str, holds: impl Fn() -> bool) {
-    for _ in 0..1200 {
-        if holds() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("never {what}");
-}
 
 fn files_in(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)

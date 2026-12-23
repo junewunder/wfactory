@@ -10,6 +10,7 @@ mod build;
 mod cache_entry;
 mod check;
 mod claude;
+mod claude_calls;
 mod clock;
 mod codex;
 mod command;
@@ -43,6 +44,7 @@ mod old_spelling;
 mod on_no_branch;
 mod outage;
 mod owner;
+mod owner_calls;
 mod owner_check;
 mod preview;
 mod pull_request;
@@ -168,6 +170,7 @@ pub use crate::observe::OBSERVE_STEP;
 pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
+pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
 pub use crate::preview::{
     Fate, LANDING_PREVIEW_PANICKED, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, PutBack,

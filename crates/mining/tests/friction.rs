@@ -673,6 +673,24 @@ fn listing_and_searching_the_jobs_directory_is_a_detour_and_tailing_one_output_i
 }
 
 #[test]
+fn one_call_can_be_both_detours_and_only_the_sleep_poll_is_listed_when_it_happened_once() {
+    let list = |calls: usize| {
+        let fixture = Fixture::at(".wf");
+        let command = format!("sleep 30; ls -t {}", fixture.jobs());
+        fixture.log(&[(1, 10, vec![bash(&command); calls])]).found()
+    };
+    let once = list(1);
+    assert!(once.named("detour:sleep-poll").is_some());
+    assert_eq!(once.named(DETOUR), None);
+
+    let twice = list(2);
+    let poll = twice.named("detour:sleep-poll").unwrap();
+    assert_eq!((poll.calls, poll.loops_by_session[0].loops), (2, 2));
+    let search = twice.named(DETOUR).unwrap();
+    assert_eq!((search.calls, search.loops_by_session.len()), (2, 0));
+}
+
+#[test]
 fn every_way_to_name_the_jobs_directory_counts_whatever_the_state_directory_is_called() {
     for state in [".wf", "factory-state"] {
         for command in [
@@ -767,6 +785,12 @@ fn spelled(command: &str, fixture: &Fixture, state: &str) -> String {
 
 struct Owner<'a>(&'a str);
 
+#[derive(Clone, Copy)]
+enum CopiedFrom {
+    Thread,
+    Session,
+}
+
 impl Owner<'_> {
     fn started(&self) {
         tracing::info!(
@@ -797,7 +821,11 @@ impl Owner<'_> {
         );
     }
 
-    fn copied_to_unit(&self, unit: i64, commands: &[&str]) {
+    fn copied_to_unit(&self, unit: i64, from: CopiedFrom, commands: &[&str]) {
+        let (thread, session) = match from {
+            CopiedFrom::Thread => (Some("t"), None),
+            CopiedFrom::Session => (None, Some("s")),
+        };
         let _session = tracing::info_span!("owner_session", owner_session = self.0).entered();
         let _step = tracing::info_span!("step", unit).entered();
         for (n, command) in commands.iter().enumerate() {
@@ -805,7 +833,8 @@ impl Owner<'_> {
                 name: "session.tool",
                 unit,
                 attempt = 1,
-                thread = "t",
+                thread,
+                session,
                 n,
                 tool = "Bash",
                 input = command,
@@ -816,7 +845,8 @@ impl Owner<'_> {
             name: "session.ended",
             unit,
             attempt = 1,
-            thread = "t",
+            thread,
+            session,
             tool_calls = commands.len(),
             "session.ended"
         );
@@ -947,35 +977,37 @@ fn an_owner_session_in_the_period_counts_whole_and_one_silent_since_before_it_do
 
 #[test]
 fn calls_copied_from_an_owner_session_stay_with_its_unit_and_apart_from_its_harness_tool_calls() {
-    let found = Fixture::with_units(&["one"])
-        .log(&[(1, 10, vec![bash("git status")])])
-        .writes(|| {
-            let owner = Owner("a");
-            owner.started();
-            owner.called(lane::TAKE_TOOL, false);
-            owner.copied_to_unit(1, &["just check", "just check", "ls"]);
-            owner.called(lane::SUBMIT_TOOL, false);
-        })
-        .found_with_owner_jobs(None);
-    let check = titled(&found, Kind::Command, "just check");
-    assert_eq!((check.sessions, check.units, check.calls), (1, 1, 2));
-    assert_eq!(found.coverage.sessions_examined, 2);
-    let owners = &found.owner_sessions;
-    assert_eq!(
-        (
-            owners.sessions_started,
-            owners.harness_tool_calls,
-            owners.calls_copied_to_units
-        ),
-        (1, 2, 3),
-        "Never add the calls copied to a unit to the harness tool calls: they hold the same calls"
-    );
-    let human = found.human();
-    for line in [
-        "  harness tool calls: 2\n",
-        "  calls copied to the units they took, counted there and not here: 3\n",
-    ] {
-        assert!(human.contains(line), "{human}");
+    for from in [CopiedFrom::Thread, CopiedFrom::Session] {
+        let found = Fixture::with_units(&["one"])
+            .log(&[(1, 10, vec![bash("git status")])])
+            .writes(|| {
+                let owner = Owner("a");
+                owner.started();
+                owner.called(lane::TAKE_TOOL, false);
+                owner.copied_to_unit(1, from, &["just check", "just check", "ls"]);
+                owner.called(lane::SUBMIT_TOOL, false);
+            })
+            .found_with_owner_jobs(None);
+        let check = titled(&found, Kind::Command, "just check");
+        assert_eq!((check.sessions, check.units, check.calls), (1, 1, 2));
+        assert_eq!(found.coverage.sessions_examined, 2);
+        let owners = &found.owner_sessions;
+        assert_eq!(
+            (
+                owners.sessions_started,
+                owners.harness_tool_calls,
+                owners.calls_copied_to_units
+            ),
+            (1, 2, 3),
+            "Never add the calls copied to a unit to the harness tool calls: they hold the same calls"
+        );
+        let human = found.human();
+        for line in [
+            "  harness tool calls: 2\n",
+            "  calls copied to the units they took, counted there and not here: 3\n",
+        ] {
+            assert!(human.contains(line), "{human}");
+        }
     }
 }
 

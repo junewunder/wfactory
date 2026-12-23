@@ -3,13 +3,16 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use lane::IssueRef;
-use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
+use wf::report::shell::{Pipeline, SubmitCommand, Variables, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
 use crate::check_reruns::CheckReruns;
 use crate::empty_inputs::EmptyInput;
+use crate::looks::LookedInOn;
 use crate::offers::Offered;
 use crate::owners::OwnerSessions;
+
+pub(crate) const HOME: &str = "HOME";
 
 pub struct StateLog {
     pub(crate) reader: logdb::Reader,
@@ -40,6 +43,12 @@ pub struct SessionCalls {
     pub calls: Vec<Call>,
 }
 
+impl SessionCalls {
+    pub(crate) fn calls_missing(&self) -> bool {
+        self.calls_ran.is_none_or(|ran| self.calls.len() < ran)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Calls {
     pub sessions: Vec<SessionCalls>,
@@ -51,6 +60,7 @@ pub struct Calls {
     pub owner_jobs: Vec<String>,
     pub state_dir: PathBuf,
     pub home: Option<PathBuf>,
+    pub looked_in_on_while_running: Vec<LookedInOn>,
     pub owner_sessions: OwnerSessions,
     pub check_reruns: CheckReruns,
     pub empty_inputs: Vec<EmptyInput>,
@@ -73,10 +83,13 @@ impl StateLog {
         })
     }
 
+    pub(crate) fn sources(&self) -> anyhow::Result<Sources> {
+        Ok(wf::report::load(&self.reader, true, &self.state_dir, None)?)
+    }
+
     pub fn calls(&self, since_micros: Option<i64>, owner_jobs: &[String]) -> anyhow::Result<Calls> {
-        let sources = wf::report::load(&self.reader, true, &self.state_dir, None)?;
-        let mut sessions = sessions_of(&sources);
-        sessions.retain(|session| since_micros.is_none_or(|since| session.last_at_micros >= since));
+        let sources = self.sources()?;
+        let sessions = sessions_of(&sources, since_micros);
         let unit_titles = self.unit_titles()?;
         Ok(Calls {
             check_reruns: self.check_reruns(since_micros, &unit_titles)?,
@@ -91,6 +104,7 @@ impl StateLog {
             state_dir: std::path::absolute(&self.state_dir)
                 .with_context(|| format!("cannot make {} absolute", self.state_dir.display()))?,
             home: std::env::home_dir(),
+            looked_in_on_while_running: self.looked_in_on_while_running(since_micros)?,
             owner_sessions: self.owner_sessions(since_micros, owner_jobs)?,
         })
     }
@@ -147,6 +161,16 @@ impl Calls {
         of_the_run
             .map(PathBuf::as_path)
             .or_else(|| call.logged.directory(&self.workspaces))
+    }
+
+    pub(crate) fn variables_given_to_the_shell(&self) -> Variables {
+        let state_dir = Some((lane::WF_STATE_DIR, &self.state_dir));
+        let home = self.home.as_ref().map(|home| (HOME, home));
+        state_dir
+            .into_iter()
+            .chain(home)
+            .map(|(name, path)| (name.to_owned(), path.display().to_string()))
+            .collect()
     }
 
     pub fn in_work_tree(&self, call: &Call, path: &str) -> String {
@@ -257,7 +281,7 @@ fn runs_of(sources: &Sources) -> Vec<Run<'_>> {
     runs
 }
 
-fn sessions_of(sources: &Sources) -> Vec<SessionCalls> {
+pub(crate) fn sessions_of(sources: &Sources, since_micros: Option<i64>) -> Vec<SessionCalls> {
     let submits: HashMap<SessionKey, SubmitCommand> = sources
         .submit_commands
         .iter()
@@ -287,6 +311,7 @@ fn sessions_of(sources: &Sources) -> Vec<SessionCalls> {
                     .collect(),
             }
         })
+        .filter(|session| since_micros.is_none_or(|since| session.last_at_micros >= since))
         .collect()
 }
 

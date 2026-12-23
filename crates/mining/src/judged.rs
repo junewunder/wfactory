@@ -15,6 +15,7 @@ pub enum Reason {
     CallsMissing,
     InputCut,
     OfferUnknown,
+    ToolsUnknown,
     EventNotYetWritten { event: String },
 }
 
@@ -24,6 +25,7 @@ impl Reason {
             Reason::CallsMissing => String::from("calls missing"),
             Reason::InputCut => String::from("input cut at the limit, with no match"),
             Reason::OfferUnknown => String::from("what it was offered is unknown"),
+            Reason::ToolsUnknown => String::from("no readable tools.offered for this session"),
             Reason::EventNotYetWritten { event } => {
                 format!("{event} not yet written when the session ran")
             }
@@ -82,10 +84,7 @@ fn unreadable(detector: &Detector, session: &SessionCalls, calls: &Calls) -> Opt
             event: event.to_owned(),
         });
     }
-    if session
-        .calls_ran
-        .is_none_or(|ran| session.calls.len() < ran)
-    {
+    if session.calls_missing() {
         return Some(Reason::CallsMissing);
     }
     (detector.reads_offer && !calls.offers.contains_key(&session.session))
@@ -109,7 +108,9 @@ impl<'a> Findings<'a> {
                 continue;
             }
             let looked_at: Vec<&Call> = match detector.finds {
-                Finds::InEachCall(_) => session.calls.iter().collect(),
+                Finds::InEachCall(_) | Finds::InEachCallBesideTheNext { .. } => {
+                    session.calls.iter().collect()
+                }
                 Finds::BeforeFirstEdit { .. } => calls.before_first_edit(session),
             };
             let cut: Vec<&Call> = looked_at
@@ -130,6 +131,22 @@ impl<'a> Findings<'a> {
                             found.matched.insert(session.session);
                             found.by_shape.entry(shape).or_default().push(call);
                         }
+                    }
+                }
+                Finds::InEachCallBesideTheNext { detour, is_taken } => {
+                    let behind: Vec<&Call> = looked_at
+                        .iter()
+                        .enumerate()
+                        .filter(|(at, call)| is_taken(calls, call, looked_at.get(at + 1).copied()))
+                        .map(|(_, call)| *call)
+                        .collect();
+                    if !behind.is_empty() {
+                        found.matched.insert(session.session);
+                        found
+                            .by_shape
+                            .entry(detour.to_owned())
+                            .or_default()
+                            .extend(behind);
                     }
                 }
                 Finds::BeforeFirstEdit {
@@ -186,7 +203,7 @@ impl<'a> Findings<'a> {
 }
 
 impl Coverage {
-    fn new<'a>(
+    pub(crate) fn new<'a>(
         examined: usize,
         not_judged: usize,
         reasons: impl Iterator<Item = &'a Reason>,

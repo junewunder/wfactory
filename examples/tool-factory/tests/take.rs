@@ -70,8 +70,9 @@ impl Factory {
         tree
     }
 
-    fn factory(&self, args: &[&str]) -> Output {
-        Command::new(FACTORY)
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(FACTORY);
+        command
             .args(args)
             .current_dir(&self.root)
             .env_remove("WF_STATE_DIR")
@@ -79,9 +80,21 @@ impl Factory {
             .env_remove("WF_ATTEMPT")
             .env_remove("WF_EFFECT")
             .env_remove("T3CODE_THREAD_ID")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .output()
-            .unwrap()
+            .env_remove("CLAUDE_CODE_SESSION_ID");
+        command
+    }
+
+    fn factory(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn start_job(&self, command: &[&str]) -> String {
+        let mut args = vec!["--json", "job", "start", "--"];
+        args.extend_from_slice(command);
+        let started = self.factory(&args);
+        assert!(started.status.success(), "{started:?}");
+        let job: Value = serde_json::from_slice(&started.stdout).unwrap();
+        job["name"].as_str().unwrap().to_owned()
     }
 
     fn add_notes(&self) -> i64 {
@@ -152,6 +165,52 @@ impl Factory {
     }
 }
 
+impl Drop for Factory {
+    fn drop(&mut self) {
+        let jobs = self
+            .command(&["--json", "job", "list"])
+            .output()
+            .ok()
+            .and_then(|listed| serde_json::from_slice::<Value>(&listed.stdout).ok())
+            .unwrap_or(Value::Null);
+        for job in jobs.as_array().into_iter().flatten() {
+            let id = job["id"].to_string();
+            let _ = self.command(&["job", "stop", &id]).output();
+            let _ = self
+                .command(&["job", "wait", &id, "--timeout", "15s"])
+                .output();
+        }
+        let _ = self.command(&["job", "sweep"]).output();
+    }
+}
+
+fn services_left(job_name: &str) -> String {
+    let (state_dirs_prefix, _) = job_name.rsplit_once('-').unwrap();
+    let listed = Command::new("systemctl")
+        .args(["--user", "list-units", "--all", "--plain", "--no-legend"])
+        .arg(format!("{state_dirs_prefix}-*"))
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    String::from_utf8(listed.stdout).unwrap()
+}
+
+fn systemd_shows(job_name: &str, active_state: &str) {
+    let service = format!("{job_name}.service");
+    let mut listed = String::new();
+    for _ in 0..150 {
+        listed = services_left(job_name);
+        if listed.lines().any(|line| {
+            let mut columns = line.split_whitespace();
+            columns.next() == Some(service.as_str()) && columns.nth(1) == Some(active_state)
+        }) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("systemd never listed {service} as {active_state}, only:\n{listed}");
+}
+
 struct Mcp {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -179,6 +238,7 @@ fn mcp_with(dir: &Path, vars: &[(&str, &str)]) -> Mcp {
         .env_remove("T3CODE_THREAD_ID")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("T3CODE_HOME")
+        .env("CLAUDE_CONFIG_DIR", dir.join("no-claude"))
         .env_remove(HOLDS_TAKES.0)
         .envs(vars.iter().copied())
         .stdin(Stdio::piped())
@@ -250,6 +310,12 @@ impl Mcp {
             .collect()
     }
 
+    fn end(mut self) {
+        drop(self.stdin.take());
+        let status = self.child.wait().unwrap();
+        assert!(status.success(), "{status}");
+    }
+
     fn kill(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -310,6 +376,23 @@ impl Checkout {
                 .collect(),
         }
     }
+}
+
+#[test]
+fn a_test_that_panics_leaves_no_service_of_its_factorys_running_or_failed_jobs() {
+    let factory = Factory::new();
+    let running = factory.start_job(&["sleep", "600"]);
+    let failed = factory.start_job(&["false"]);
+    systemd_shows(&failed, "failed");
+    systemd_shows(&running, "active");
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _dropped_as_the_panic_unwinds = factory;
+        std::panic::resume_unwind(Box::new("a failed assertion"));
+    }));
+
+    assert!(panicked.is_err());
+    assert_eq!(services_left(&running), "");
 }
 
 #[test]
@@ -1015,6 +1098,422 @@ fn a_t3_thread_with_no_store_to_read_leaves_a_warning_and_its_unit_lands() {
     let tools = factory.factory(&["--json", "report", "tools"]);
     let tools: Value = serde_json::from_slice(&tools.stdout).unwrap();
     assert_eq!(tools["kinds"], json!([]), "{tools}");
+}
+
+fn claude_transcript(config: &Path, checkout: &Path, calls: &[(&str, Value, jiff::Timestamp)]) {
+    let mut worker = wf::ClaudeCode::new("a-model");
+    worker.projects_dir = Some(config.join("projects"));
+    let path = worker
+        .transcript(SESSION, &checkout.join("src/deep"))
+        .unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lines: Vec<String> = calls
+        .iter()
+        .map(|(tool, input, at)| {
+            json!({
+                "type": "assistant",
+                "isSidechain": false,
+                "sessionId": SESSION,
+                "timestamp": at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+                "message": {"content": [{"type": "tool_use", "name": tool, "input": input}]}
+            })
+            .to_string()
+        })
+        .collect();
+    std::fs::write(path, format!("{}\n", lines.join("\n"))).unwrap();
+}
+
+fn take_and_land_notes(
+    factory: &Factory,
+    vars: &[(&str, &str)],
+    checkout: &Path,
+    record: impl FnOnce(jiff::Timestamp, jiff::Timestamp),
+) -> i64 {
+    let id = factory.add_notes();
+    let mut mcp = mcp_with(checkout, vars);
+    let before_take = wall_clock();
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    record(before_take, wall_clock());
+    commit_notes(&work_tree_asked(&asked), "done\n");
+    let ended = mcp.answered(
+        "submit",
+        json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
+    );
+    assert!(ended.contains("landed"), "{ended}");
+    drop(mcp);
+    assert_eq!(factory.unit(id)["state"], "done");
+    id
+}
+
+fn logged(factory: &Factory, sql: &str) -> Value {
+    let logged = factory.factory(&["log", "--json", "--sql", sql]);
+    assert!(logged.status.success(), "{logged:?}");
+    serde_json::from_slice(&logged.stdout).unwrap()
+}
+
+#[test]
+fn a_claude_code_sessions_calls_while_it_held_the_unit_count_in_the_report_under_the_units_kind() {
+    let factory = Factory::new();
+    let checkout = factory.session_checkout("session");
+    let config = factory.root.parent().unwrap().join("claude");
+    take_and_land_notes(
+        &factory,
+        &[
+            ("CLAUDE_CODE_SESSION_ID", SESSION),
+            ("CLAUDE_CONFIG_DIR", config.to_str().unwrap()),
+        ],
+        &checkout,
+        |before_take, after_take| {
+            claude_transcript(
+                &config,
+                &checkout,
+                &[
+                    ("Bash", json!({"command": "git log"}), before_take),
+                    ("mcp__wf__take", json!({}), before_take),
+                    ("Bash", json!({"command": "cat notes.txt"}), after_take),
+                    ("Edit", json!({"file_path": "notes.txt"}), after_take),
+                    ("mcp__wf__submit", json!({"outcome": "done"}), after_take),
+                ],
+            );
+        },
+    );
+
+    let report = factory.factory(&["--json", "report", "tools"]);
+    assert!(report.status.success(), "{report:?}");
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    let kinds = report["kinds"].as_array().unwrap();
+    assert_eq!(kinds.len(), 1, "{report}");
+    assert_eq!(kinds[0]["kind"], "notes", "{report}");
+    assert_eq!(kinds[0]["sessions"], 1, "{report}");
+    assert_eq!(kinds[0]["calls"], 3, "{report}");
+    assert_eq!(
+        logged(
+            &factory,
+            "SELECT json_extract(fields, '$.tool') AS tool, json_extract(fields, '$.session') AS session FROM event WHERE name = 'session.tool' ORDER BY json_extract(fields, '$.n')",
+        ),
+        json!([
+            {"tool": "Bash", "session": SESSION},
+            {"tool": "Edit", "session": SESSION},
+            {"tool": "mcp__wf__submit", "session": SESSION},
+        ])
+    );
+}
+
+#[test]
+fn a_claude_code_session_with_no_transcript_leaves_a_warning_and_its_unit_lands() {
+    let factory = Factory::new();
+    let checkout = factory.session_checkout("session");
+    let config = factory.root.parent().unwrap().join("claude");
+    std::fs::create_dir_all(config.join("projects")).unwrap();
+    let id = take_and_land_notes(
+        &factory,
+        &[
+            ("CLAUDE_CODE_SESSION_ID", SESSION),
+            ("CLAUDE_CONFIG_DIR", config.to_str().unwrap()),
+        ],
+        &checkout,
+        |_, _| {},
+    );
+    let warned = logged(
+        &factory,
+        "SELECT json_extract(fields, '$.unit') AS unit, json_extract(fields, '$.session') AS session, json_extract(fields, '$.why') AS why FROM event WHERE name = 'session.calls_not_copied'",
+    );
+    let warned = warned.as_array().unwrap();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert_eq!(warned[0]["unit"], id);
+    assert_eq!(warned[0]["session"], SESSION);
+    let why = warned[0]["why"].as_str().unwrap();
+    assert!(
+        why.contains(&format!("has the transcript {SESSION}.jsonl")),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_t3_thread_with_a_claude_code_session_id_too_has_its_calls_read_from_t3s_store() {
+    let factory = Factory::new();
+    let checkout = factory.session_checkout("thread");
+    let home = factory.root.parent().unwrap().join("home");
+    take_and_land_notes(
+        &factory,
+        &[
+            ("T3CODE_THREAD_ID", THREAD),
+            ("T3CODE_HOME", home.to_str().unwrap()),
+            ("CLAUDE_CODE_SESSION_ID", SESSION),
+            ("CLAUDE_CONFIG_DIR", home.to_str().unwrap()),
+        ],
+        &checkout,
+        |before_take, after_take| {
+            t3_store_recording(&home, before_take, after_take);
+            claude_transcript(
+                &home,
+                &checkout,
+                &[("mcp__wf__submit", json!({}), after_take)],
+            );
+        },
+    );
+    assert_eq!(
+        logged(
+            &factory,
+            "SELECT COUNT(*) AS calls, COUNT(json_extract(fields, '$.thread')) AS from_the_thread FROM event WHERE name = 'session.tool'",
+        ),
+        json!([{"calls": 4, "from_the_thread": 4}])
+    );
+}
+
+struct ClaudeSession {
+    factory: Factory,
+    checkout: PathBuf,
+    config: PathBuf,
+    calls: Vec<(&'static str, Value, jiff::Timestamp)>,
+}
+
+impl ClaudeSession {
+    fn new() -> ClaudeSession {
+        let factory = Factory::new();
+        ClaudeSession {
+            checkout: factory.session_checkout("session"),
+            config: factory.root.parent().unwrap().join("claude"),
+            factory,
+            calls: Vec::new(),
+        }
+    }
+
+    fn server(&self) -> Mcp {
+        mcp_with(
+            &self.checkout,
+            &[
+                ("CLAUDE_CODE_SESSION_ID", SESSION),
+                ("CLAUDE_CONFIG_DIR", self.config.to_str().unwrap()),
+            ],
+        )
+    }
+
+    fn calls(&mut self, tool: &'static str, input: Value) {
+        self.calls.push((tool, input, wall_clock()));
+        claude_transcript(&self.config, &self.checkout, &self.calls);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    fn runs(&mut self, command: &str) {
+        self.calls("Bash", json!({"command": command}));
+    }
+
+    fn takes(&mut self, mcp: &mut Mcp, unit: i64) -> PathBuf {
+        self.calls("mcp__wf__take", json!({"unit": unit}));
+        let asked = mcp.answered("take", json!({"unit": unit, "wait_seconds": 60}));
+        work_tree_asked(&asked)
+    }
+
+    fn submits(&mut self, mcp: &mut Mcp, tree: &Path) {
+        commit_notes(tree, "done\n");
+        self.calls("mcp__wf__submit", json!({"outcome": "done"}));
+        let ended = mcp.answered(
+            "submit",
+            json!({"outcome": "done", "report": "wrote done", "wait_seconds": 120}),
+        );
+        assert!(ended.contains("landed"), "{ended}");
+    }
+
+    fn owners_commands(&self) -> Value {
+        logged(
+            &self.factory,
+            "SELECT json_extract(fields, '$.input') AS ran FROM event WHERE name = 'owner_session.tool' AND json_extract(fields, '$.tool') = 'Bash' ORDER BY id",
+        )
+    }
+}
+
+fn sessions_and_calls_by_kind(factory: &Factory) -> Value {
+    let report = factory.factory(&["--json", "report", "tools"]);
+    assert!(report.status.success(), "{report:?}");
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    report["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|kind| json!([kind["kind"], kind["sessions"], kind["calls"]]))
+        .collect()
+}
+
+#[test]
+fn a_claude_code_session_that_took_no_unit_has_its_calls_in_the_report_once_its_server_ends() {
+    let mut session = ClaudeSession::new();
+    session.runs("git fetch");
+    let mcp = session.server();
+    session.runs("git log");
+    let notes = session.checkout.join("notes.txt");
+    session.calls("Read", json!({"file_path": notes}));
+    session.runs("cat notes.txt");
+    assert_eq!(sessions_and_calls_by_kind(&session.factory), json!([]));
+    mcp.end();
+
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["owner-session", 1, 3]]),
+        "the call before the server started is not its to copy"
+    );
+    let report = session.factory.factory(&["--json", "report", "tools"]);
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(
+        report["kinds"][0]["reads"][0]["shape"], "notes.txt",
+        "reads are relative to the session's checkout: {report}"
+    );
+    assert_eq!(
+        logged(
+            &session.factory,
+            "SELECT json_extract(fields, '$.holder') AS holder, json_extract(fields, '$.tool_calls') AS calls FROM event WHERE name = 'owner_session.ended'",
+        ),
+        json!([{"holder": format!("claude-session-{SESSION}"), "calls": 3}])
+    );
+}
+
+#[test]
+fn a_session_closed_after_the_store_moved_under_it_has_its_calls_in_the_report() {
+    let mut session = ClaudeSession::new();
+    let mut mcp = session.server();
+    session.runs("git log");
+    let state =
+        rusqlite::Connection::open(session.factory.root.join(".wf").join("state.db")).unwrap();
+    let version: i64 = state
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    state
+        .pragma_update(None, "user_version", version + 1)
+        .unwrap();
+    drop(mcp.stdin.take());
+    let status = mcp.child.wait().unwrap();
+    assert_eq!(status.code(), Some(75), "{status:?}");
+    state.pragma_update(None, "user_version", version).unwrap();
+
+    assert_eq!(session.owners_commands(), json!([{"ran": "git log"}]));
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["owner-session", 1, 1]])
+    );
+}
+
+#[test]
+fn a_session_that_went_on_after_its_submit_has_each_call_once_under_the_unit_or_the_owner() {
+    let mut session = ClaudeSession::new();
+    let id = session.factory.add_notes();
+    let mut mcp = session.server();
+    session.runs("git log");
+    let tree = session.takes(&mut mcp, id);
+    session.runs("cat notes.txt");
+    session.submits(&mut mcp, &tree);
+    session.runs("git status");
+    session.runs("git diff");
+    mcp.end();
+
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["notes", 1, 2], ["owner-session", 1, 4]])
+    );
+    assert_eq!(
+        session.owners_commands(),
+        json!([{"ran": "git log"}, {"ran": "git status"}, {"ran": "git diff"}])
+    );
+}
+
+#[test]
+fn two_servers_for_one_session_in_turn_log_each_call_once() {
+    let mut session = ClaudeSession::new();
+    for command in ["git log", "git status"] {
+        let mcp = session.server();
+        session.runs(command);
+        mcp.end();
+    }
+    assert_eq!(
+        session.owners_commands(),
+        json!([{"ran": "git log"}, {"ran": "git status"}])
+    );
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["owner-session", 1, 2]])
+    );
+}
+
+#[test]
+fn of_two_servers_running_at_once_for_one_session_only_the_one_with_its_lock_copies_its_calls() {
+    let mut session = ClaudeSession::new();
+    let first = session.server();
+    let second = session.server();
+    session.runs("git log");
+    second.end();
+    first.end();
+    assert_eq!(session.owners_commands(), json!([{"ran": "git log"}]));
+}
+
+#[test]
+fn a_unit_held_when_a_server_ends_leaves_its_calls_to_the_submit_through_the_next_server() {
+    let mut session = ClaudeSession::new();
+    let id = session.factory.add_notes();
+    let mut first = session.server();
+    session.runs("git log");
+    let tree = session.takes(&mut first, id);
+    session.runs("cat notes.txt");
+    first.end();
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["owner-session", 1, 2]])
+    );
+
+    let mut second = session.server();
+    second.answered("take", json!({"wait_seconds": 60}));
+    session.submits(&mut second, &tree);
+    second.end();
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["notes", 1, 2], ["owner-session", 1, 2]])
+    );
+}
+
+#[test]
+fn a_t3_thread_that_took_no_unit_has_its_calls_in_the_report_once_its_server_ends() {
+    let factory = Factory::new();
+    let checkout = factory.session_checkout("thread");
+    let home = factory.root.parent().unwrap().join("t3");
+    let mcp = mcp_with(
+        &checkout,
+        &[
+            ("T3CODE_THREAD_ID", THREAD),
+            ("T3CODE_HOME", home.to_str().unwrap()),
+        ],
+    );
+    let now = wall_clock();
+    t3_store_recording(&home, now - jiff::SignedDuration::from_hours(1), now);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    mcp.end();
+    assert_eq!(
+        sessions_and_calls_by_kind(&factory),
+        json!([["owner-session", 1, 4]])
+    );
+    assert_eq!(
+        logged(
+            &factory,
+            "SELECT DISTINCT json_extract(fields, '$.holder') AS holder FROM event WHERE name = 'owner_session.tool'",
+        ),
+        json!([{"holder": format!("t3-thread-{THREAD}")}])
+    );
+}
+
+#[test]
+fn a_server_with_no_session_id_logs_once_that_it_had_nothing_to_read() {
+    let factory = Factory::new();
+    let checkout = factory.session_checkout("session");
+    mcp_in(&checkout, None).end();
+    let why = logged(
+        &factory,
+        "SELECT json_extract(fields, '$.why') AS why FROM event WHERE name LIKE 'owner_session.%'",
+    );
+    assert_eq!(why.as_array().unwrap().len(), 1, "{why}");
+    assert!(
+        why[0]["why"]
+            .as_str()
+            .unwrap()
+            .starts_with("it had nothing to read"),
+        "{why}"
+    );
 }
 
 #[test]

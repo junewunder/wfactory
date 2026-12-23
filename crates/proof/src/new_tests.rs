@@ -11,7 +11,9 @@ use crate::command::{Finished, HeldSignals, Show, finished};
 use crate::git::{self, Change, Kind};
 use crate::result_lines::{Result as Line, Results};
 use crate::rust_source::{TakenBack, TestFunction, taken_back, test_functions};
+use crate::table::{self, Table};
 
+pub const NEW_TESTS: &str = "new-tests";
 const BASE: &str = "base";
 const COMMAND: &str = "command";
 const TESTS: &str = "tests";
@@ -85,7 +87,7 @@ pub fn verdict(added: &[Added]) -> u8 {
 }
 
 pub fn command() -> Command {
-    Command::new("new-tests")
+    Command::new(NEW_TESTS)
         .about("Say which of the candidate's new tests fail without its other changes; costs two runs of the command")
         .long_about("Say which of the candidate's new tests fail without its other changes. This costs two runs of the command: one on the checked-out candidate, and one with its changes outside tests taken back to the base. The tree must be clean, and is put back after each run as with-base does.\n\nThe second run keeps the candidate's files in tests folders, its files named tests.rs, and the #[cfg(test)] modules of source files the base has too. Every other changed file is as at the base.\n\nNew tests are the functions marked #[test] or #[...::test] that the base lacks, apart from ones moved unchanged. Tests a macro writes are not found. Results are read from lines on the command's standard output such as `test NAME ... ok` or `test NAME ... FAILED`; that output is shown on standard error. A test with no such line in the second run reads as one that does not build without the change, so have cargo test go on after a failure with --no-fail-fast.\n\nExits with 0 when at least one new test fails without the change, 1 when none does or none was added, and 75 when it could not tell, also for the reasons with-base gives no answer.")
         .arg(
@@ -95,6 +97,7 @@ pub fn command() -> Command {
                 .required(true)
                 .help("The revision the candidate's changes are counted from, such as its merge base with main"),
         )
+        .arg(table::arg())
         .arg(
             Arg::new(COMMAND)
                 .value_name("COMMAND")
@@ -117,6 +120,7 @@ pub fn run(matches: &ArgMatches) -> anyhow::Result<u8> {
         .cloned()
         .collect();
     let dir = std::env::current_dir().context("cannot read the current directory")?;
+    let table = Table::begin(NEW_TESTS, &dir, matches)?;
     let added = new_tests(
         &dir,
         &NewTests {
@@ -132,9 +136,7 @@ pub fn run(matches: &ArgMatches) -> anyhow::Result<u8> {
     if added.is_empty() {
         said.push_str("the candidate added no tests\n");
     }
-    std::io::stdout()
-        .write_all(said.as_bytes())
-        .context("cannot print what was found")?;
+    table.print(&said)?;
     Ok(verdict(&added))
 }
 
@@ -153,10 +155,9 @@ pub fn new_tests(dir: &Path, asked: &NewTests<'_>) -> anyhow::Result<Vec<Added>>
 
     let borrowed = tree.borrows(&top, &base, &changes.taken_back)?;
     let mut signals = HeldSignals::hold()?;
-    let with = borrowed.put_back_after(
-        |ran: &Finished| ran.status,
-        || finished(dir, asked.command, &mut signals, asked.show),
-    )?;
+    let with = borrowed.put_back_after(Finished::shown, || {
+        finished(dir, asked.command, &mut signals, asked.show)
+    })?;
     let with = Results::read(&with.stdout);
     let passed: Vec<Result<Passed<'_>, Why>> = changes
         .added
@@ -167,18 +168,15 @@ pub fn new_tests(dir: &Path, asked: &NewTests<'_>) -> anyhow::Result<Vec<Added>>
     let nothing_to_learn = changes.taken_back.is_empty() || passed.iter().all(Result::is_err);
     let without = match nothing_to_learn {
         true => None,
-        false => Some(borrowed.put_back_after(
-            |ran: &Finished| ran.status,
-            || {
-                borrowed.write(&top, &base, &changes.taken_back)?;
-                for (path, source) in &changes.keeping_tests {
-                    std::fs::write(top.join(path), source).with_context(|| {
-                        format!("cannot take back all but the tests of {}", path.display())
-                    })?;
-                }
-                finished(dir, asked.command, &mut signals, asked.show)
-            },
-        )?),
+        false => Some(borrowed.put_back_after(Finished::shown, || {
+            borrowed.write(&top, &base, &changes.taken_back)?;
+            for (path, source) in &changes.keeping_tests {
+                std::fs::write(top.join(path), source).with_context(|| {
+                    format!("cannot take back all but the tests of {}", path.display())
+                })?;
+            }
+            finished(dir, asked.command, &mut signals, asked.show)
+        })?),
     };
     let without = without.as_ref().map(|ran| Results::read(&ran.stdout));
 

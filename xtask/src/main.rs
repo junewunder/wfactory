@@ -165,7 +165,7 @@ fn soak(root: &Path) -> anyhow::Result<()> {
     soak.args(std::env::args_os().skip(2));
     if !start(&mut soak, CARGO_REMEDY)?.wait()?.success() {
         bail!(
-            "the soak run could not finish, left a unit neither done nor explained, broke a promise, or was slow to recover from a fault or never did, as shown above"
+            "the soak run could not finish, left a unit neither done nor explained, broke a promise, was slow to recover from a fault or never did, or left something behind, as shown above"
         );
     }
     Ok(())
@@ -353,7 +353,7 @@ fn check_docs(root: &Path) -> anyhow::Result<()> {
 }
 
 fn check_experiments(root: &Path) -> anyhow::Result<()> {
-    experiments::Records::of_checkout(root).all()?;
+    experiments::Adoptions::of_checkout(root).all()?;
     Ok(())
 }
 
@@ -595,6 +595,49 @@ mod tests {
         std::fs::write(records.path(id), raised).unwrap();
         let refused = check_experiments(root.path()).unwrap_err().to_string();
         for part in ["Made-up (E-001)", "Reopen it", "replaces it"] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    }
+
+    #[test]
+    fn the_experiment_step_refuses_an_adoption_whose_text_has_left_its_file() {
+        let root = tempfile::tempdir().unwrap();
+        let guidance = root.path().join("made-up.md");
+        std::fs::write(&guidance, "Ask whose choice it is.").unwrap();
+        let records = experiments::Records::of_checkout(root.path());
+        let id = records
+            .create(&experiments::New {
+                name: String::from("Made-up"),
+                question: String::from("Does it help?"),
+                goal: "#12".parse().unwrap(),
+                parent: None,
+            })
+            .unwrap()
+            .id();
+        let closing = experiments::Closing {
+            outcome: String::from("supported"),
+            learned: vec![String::from("it helped")],
+            uncertain: String::from("nothing"),
+            next: String::from("nothing"),
+        };
+        records.close(id, &closing).unwrap();
+        experiments::Adoptions::of_checkout(root.path())
+            .adopt(&experiments::NewAdoption {
+                title: String::from("Made-up reminder"),
+                scope: vec![experiments::Scope {
+                    path: String::from("made-up.md"),
+                    text: Some(String::from("whose choice")),
+                }],
+                replaces: String::from("nothing"),
+                evidence: vec![id],
+                reopen_when: String::from("a made-up model needs no reminder"),
+                default_arm: None,
+            })
+            .unwrap();
+        check_experiments(root.path()).unwrap();
+        std::fs::write(&guidance, "Ask.").unwrap();
+        let refused = check_experiments(root.path()).unwrap_err().to_string();
+        for part in ["A-001.toml", "made-up.md does not contain", "whose choice"] {
             assert!(refused.contains(part), "{part}: {refused}");
         }
     }

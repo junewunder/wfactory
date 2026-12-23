@@ -3,7 +3,7 @@
 mod support;
 
 use support::EDITED;
-use support::github::GitHub;
+use support::github::{GitHub, greeting_test};
 
 #[test]
 fn an_issue_is_gated_reviewed_and_given_its_status_before_its_pull_request_opens_and_merges() {
@@ -261,4 +261,168 @@ echo '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"tell_own
     );
     assert!(github.pull_request_body().contains("from-worker"));
     assert!(!github.world.at("ran").exists());
+}
+
+fn labelled_to_prove() -> GitHub {
+    let mut asked = support::issue();
+    asked["labels"] = serde_json::json!([{"name": "wf-prove"}]);
+    GitHub::with_issue(asked)
+}
+
+fn adds_a_test_in_each_round(first: &str, then: &str) -> String {
+    format!(
+        r#"echo 'hello reader' > {EDITED}
+mkdir -p tests
+if [ -f tests/greets.rs ]; then
+cat > tests/greets.rs <<'TEST'
+{then}TEST
+else
+cat > tests/greets.rs <<'TEST'
+{first}TEST
+fi"#
+    )
+}
+
+#[test]
+fn a_labelled_issue_goes_back_until_a_new_test_fails_without_the_change_and_the_body_has_both_proofs()
+ {
+    let github = labelled_to_prove();
+    github.main_holds_a_test("polite", "good day");
+    github.tests_answer_from_the_greeting();
+    github.world.workers_edit_by(&format!(
+        "{}\ncat > tests/polite.rs <<'TEST'\n{}TEST",
+        adds_a_test_in_each_round(
+            &greeting_test("greets", ""),
+            &greeting_test("greets", "hello reader")
+        ),
+        greeting_test("polite", "reader")
+    ));
+    github.works_the_issue();
+    assert_eq!(
+        github.steps(),
+        [
+            "claim",
+            "work",
+            "gate",
+            "tests",
+            "tests",
+            "tests",
+            "work",
+            "gate",
+            "tests",
+            "tests",
+            "tests",
+            "review",
+            "status",
+            "pull request"
+        ],
+        "{:#?}",
+        github.unit()
+    );
+    github.proofs_waited_for_the_little_they_use();
+    let table = "tests/greets.rs: greets: passes either way";
+    let prompts = github.world.prompts();
+    let told: Vec<(&str, bool, bool)> = prompts
+        .iter()
+        .map(|(role, prompt)| {
+            (
+                role.as_str(),
+                prompt.contains(table),
+                prompt.contains("base-tests.txt"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("work", false, false),
+            ("work", true, false),
+            ("review", false, true)
+        ],
+        "{prompts:#?}"
+    );
+    let fails_as_it_was = "- fails on the candidate: polite (tests/polite.rs)";
+    let tree = lane::work_tree(&github.world.at("state"), wf::UnitId(1), 1);
+    let read_first =
+        std::fs::read_to_string(lane::gathered_dir(&tree).join("base-tests.txt")).unwrap();
+    assert!(read_first.contains(fails_as_it_was), "{read_first}");
+
+    github.lands_what_is_finished();
+    assert_eq!(github.greeting_on_main().as_deref(), Some("hello reader\n"));
+    let body = github.pull_request_body();
+    let (first, second) = body.split_once("### Round 2").unwrap();
+    for (round, revision, new_tests, finding) in [
+        (first, "main^2^", "failed", table),
+        (
+            second,
+            "main^2",
+            "passed",
+            "tests/greets.rs: greets: fails without the change",
+        ),
+    ] {
+        let commit = support::git(&github.world.at("origin.git"), &["rev-parse", revision]);
+        for expected in [
+            &format!("**The proof `new-tests`** on `{commit}`: {new_tests}"),
+            finding,
+            &format!("**The proof `base-tests`** on `{commit}`: failed"),
+            fails_as_it_was,
+        ] {
+            assert!(round.contains(expected), "Include {expected:?} in {round}");
+        }
+    }
+}
+
+#[test]
+fn an_issue_without_the_label_never_runs_the_proofs_over_a_test_that_passes_either_way() {
+    let github = GitHub::with_a_ready_issue();
+    github.main_holds_a_test("polite", "good day");
+    github.tests_answer_from_the_greeting();
+    let passes = greeting_test("greets", "");
+    github
+        .world
+        .workers_edit_by(&adds_a_test_in_each_round(&passes, &passes));
+    github.works_the_issue();
+    assert_eq!(
+        github.steps(),
+        ["claim", "work", "gate", "review", "status", "pull request"],
+        "Run the proofs only for an issue labelled wf-prove"
+    );
+    assert!(!github.pull_request_body().contains("The proof"));
+}
+
+#[test]
+fn proofs_that_cannot_tell_read_no_verdict_and_the_work_goes_on_to_review() {
+    let github = labelled_to_prove();
+    github.main_holds_a_test("polite", "good day");
+    github.tests_run("exit 75");
+    let passes = greeting_test("greets", "");
+    github.world.workers_edit_by(&format!(
+        "{}\nrm tests/polite.rs",
+        adds_a_test_in_each_round(&passes, &passes)
+    ));
+    github.works_the_issue();
+    assert_eq!(
+        github.steps(),
+        [
+            "claim",
+            "work",
+            "gate",
+            "tests",
+            "tests",
+            "review",
+            "status",
+            "pull request"
+        ],
+        "{:#?}",
+        github.unit()
+    );
+    let body = github.pull_request_body();
+    for proof in ["new-tests", "base-tests"] {
+        let (_, said) = body
+            .split_once(&format!("**The proof `{proof}`** on `"))
+            .unwrap();
+        let line = said.lines().next().unwrap();
+        assert!(line.ends_with("`: no verdict"), "{line}");
+        assert!(said.contains("could not run: exit 75"), "{said}");
+    }
 }
