@@ -250,6 +250,10 @@ An arm aimed at wasted calls can leave every verdict as it was, so the compariso
 
 Once one unit lands a fix, every other unit that made it merges the default branch, and its own diff no longer shows the fix. The units that met the conflict would be left out, so `friction shared` also reads each unit's work as it stood before each such merge. Three shared lines are not always a fix: two migrations that take one version number also share the line beside it and the end of the entry. Asking that three lines hold a letter or a digit drops those, but also a one-line helper that ends in a brace. The helper opens its block and closes it, so two such lines are enough around a whole block.
 
+### A failed gate counts under each thing it failed on
+
+Grouping by the check alone would put every failure of a gate in one row, and by the whole output would give each failure its own. So a step counts under each lint, test or message it names. A lint goes by its own name, since its message changes with the code it is about. A test keeps its full name, file and digits included: two tests that differ only there are two tests. Cargo's closing lines, such as `could not compile`, never name a group, because they would join unrelated failures. A failure nothing was read from is still counted, so a rule that misses shows.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.

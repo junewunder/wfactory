@@ -31,6 +31,7 @@ pub enum Kind {
     Detour,
     EmptyInput,
     SharedFix,
+    GateFailure,
 }
 
 impl Kind {
@@ -43,6 +44,7 @@ impl Kind {
             Kind::Detour => "detour",
             Kind::EmptyInput => "empty-input",
             Kind::SharedFix => "shared-fix",
+            Kind::GateFailure => "gate-failure",
         }
     }
 
