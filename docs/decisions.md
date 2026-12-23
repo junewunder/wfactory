@@ -840,9 +840,10 @@ A unit made from a GitHub issue is not copied: its key is what claims the issue 
 
 The store keeps one commit for a landing: a squash, the last of several, or a merge with other units.
 So the revert is one three-way merge from the branch after the unit to the branch without it.
-Reverting each commit in turn would stop on conflicts between the unit's own commits, and would lose what was settled in its merge.
-A commit in the same merge that wf does not know as the unit's stays in and is named: leaving some of a change in can be seen, while taking out someone else's work might not be.
-A second undo names the first even after that one landed, since the way back is to undo the undo.
+Reverting commit by commit would stop on conflicts between the unit's own commits.
+A commit wf does not know as the unit's stays in and is named, since work taken out by mistake might go unseen.
+Another unit's commit is known by id, or by author, time and message, which a rebase keeps.
+A second undo names the first even after that one landed: the way back is to undo the undo.
 
 ### A lane stops only by being killed
 

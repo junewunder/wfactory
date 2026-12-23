@@ -4,7 +4,7 @@ use std::process::Command;
 use clap::Parser;
 use jiff::{SignedDuration, Timestamp};
 use lane::{Drafts, Repo};
-use tracker::{Acting, Tracker, Unit, UnitId};
+use tracker::{Acting, NewUnit, Tracker, Unit, UnitId};
 
 use crate::cli::Cli;
 use crate::commands::{FactoryKnows, execute, open_store};
@@ -69,11 +69,27 @@ impl World {
     }
 
     fn landed(&self, title: &str, file: &str, content: &str) -> UnitId {
+        self.landed_from(None, title, file, content)
+    }
+
+    fn landed_from(
+        &self,
+        starts_from: Option<&str>,
+        title: &str,
+        file: &str,
+        content: &str,
+    ) -> UnitId {
         let onto = git(&self.repo(), &["rev-parse", "HEAD"]);
         let commit = self.commit(file, content);
         let mut store = open_store(&self.dir.path().join("state"), now()).unwrap();
         let mut tracker = Tracker::new(&mut store);
-        let id = tracker.add(title, "", "unit", now()).unwrap();
+        let new = NewUnit {
+            title,
+            kind: "unit",
+            starts_from,
+            ..NewUnit::default()
+        };
+        let id = tracker.add_unit(&new, now()).unwrap();
         let ttl = SignedDuration::from_mins(5);
         tracker.claim("lane-1", ttl, now()).unwrap().unwrap();
         tracker.finish(id, 1, "", now()).unwrap();
@@ -195,6 +211,43 @@ fn a_clean_undo_starts_from_the_revert_and_a_conflicting_one_from_the_branch_tol
     let units = world.units();
     world.undo(first, Some("undo"));
     assert_eq!(world.units(), units, "the first undo stands");
+}
+
+#[test]
+fn a_unit_that_landed_mixed_with_another_ones_work_is_undone_by_hand_and_told_whose_work_to_keep() {
+    let world = World::new();
+    let base = world.at("HEAD");
+    git(&world.repo(), &["checkout", "-q", "-b", "candidate"]);
+    std::fs::write(world.repo().join("lower.txt"), "lower").unwrap();
+    git(&world.repo(), &["add", "-A"]);
+    git(&world.repo(), &["commit", "-q", "-m", "write lower"]);
+    let candidate = world.at("HEAD");
+    git(&world.repo(), &["checkout", "-q", "-"]);
+    let state = world.dir.path().join("state");
+    let mut store = open_store(&state, now()).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    let lower = tracker.add("Lower", "", "unit", now()).unwrap();
+    let ttl = SignedDuration::from_mins(5);
+    tracker.claim("lane-1", ttl, now()).unwrap().unwrap();
+    let hand_off = tracker::HandOff {
+        commit: candidate.clone(),
+        base,
+        checked: serde_json::json!({}),
+        checks: serde_json::json!([]),
+        scope: None,
+    };
+    tracker.hand_off(lower, 1, &hand_off, now()).unwrap();
+    let upper = world.landed_from(Some(&candidate), "Upper", "upper.txt", "lower and upper");
+    world.undo(upper, Some("undo"));
+    let by_hand = world.undone_by(upper).unwrap();
+    assert_eq!(by_hand.starts_from, None);
+    for told in [
+        "also holds work of unit 1",
+        "only what unit 2 changed",
+        "The files to look at:\n- upper.txt",
+    ] {
+        assert!(by_hand.body.contains(told), "{told} in {}", by_hand.body);
+    }
 }
 
 #[test]

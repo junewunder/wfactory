@@ -90,7 +90,7 @@ pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};
-pub use crate::landings::{LandingStep, landings};
+pub use crate::landings::{LandingStep, landings, unanswered_pushes};
 pub use crate::lane_waits::{
     BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, WaitsOn,
     lane_waits_during, open_lane_waits, pauses_started, waits_of_every_lane_during,

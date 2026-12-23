@@ -4,6 +4,8 @@ use crate::{Error, UnitId};
 
 pub(crate) const LANDED: &str = "result IS NOT NULL AND ((kind = 'push' AND json_extract(result, '$.push') = 'landed') OR kind = 'pull_request_landed')";
 
+const UNANSWERED_PUSH: &str = "result IS NULL AND kind = 'push'";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandingStep {
     pub effect: i64,
@@ -14,12 +16,35 @@ pub struct LandingStep {
     pub pull_request: Option<u64>,
 }
 
+impl LandingStep {
+    pub fn added_nothing(&self) -> bool {
+        self.onto.as_ref() == Some(&self.commit)
+    }
+}
+
 pub fn landings(conn: &Connection) -> Result<Vec<LandingStep>, Error> {
+    steps_that(conn, LANDED)
+}
+
+pub fn unanswered_pushes(conn: &Connection) -> Result<Vec<LandingStep>, Error> {
+    steps_that(conn, UNANSWERED_PUSH)
+}
+
+pub(crate) fn landed_something(unit: &str) -> String {
+    let landed = format!("SELECT 1 FROM effect WHERE effect.unit = {unit} AND {LANDED}");
+    format!(
+        "EXISTS ({landed} AND json_extract(input, '$.commit') IS NOT json_extract(input, '$.onto'))
+         OR (EXISTS ({landed})
+             AND EXISTS (SELECT 1 FROM effect WHERE effect.unit = {unit} AND {UNANSWERED_PUSH}))"
+    )
+}
+
+fn steps_that(conn: &Connection, are: &str) -> Result<Vec<LandingStep>, Error> {
     Ok(conn
         .prepare(&format!(
             "SELECT id, unit, attempt, json_extract(input, '$.commit') AS landed,
                     json_extract(input, '$.onto'), json_extract(input, '$.number')
-             FROM effect WHERE {LANDED} AND landed IS NOT NULL ORDER BY id"
+             FROM effect WHERE {are} AND landed IS NOT NULL ORDER BY id"
         ))?
         .query_map([], |row| {
             Ok(LandingStep {

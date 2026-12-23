@@ -8,7 +8,8 @@ use store::Store;
 use tracker::{LandingStep, Unit, UnitId};
 
 use crate::git::{Git, ToolError};
-use crate::landed_change::{Change, Found, Landings};
+use crate::landed_change::{Change, Found, Landings, Mixed};
+use crate::made_by::Brought;
 
 pub const UNDO_REFS: &str = "refs/wf/undo/";
 
@@ -29,6 +30,7 @@ pub struct Undone {
     pub landed: Vec<String>,
     pub commits: Vec<String>,
     pub left_beside: Vec<String>,
+    pub mixed_with: Vec<UnitId>,
     pub tip: String,
     pub revert: Revert,
     pub reports: Vec<String>,
@@ -57,8 +59,10 @@ pub enum NotUndone {
         title: String,
         instead: String,
     },
-    #[error("unit {unit} landed as {commit}, which changed no file, so there is nothing to undo")]
-    ChangedNothing { unit: UnitId, commit: String },
+    #[error(
+        "unit {unit} landed as {commit}, and wf finds no change of its own in that, so it makes no revert: if the branch does hold the unit's change, it came there without wf, so find its commits with git log {commit} and add a unit that takes them out"
+    )]
+    NoChangeOfItsOwn { unit: UnitId, commit: String },
     #[error(
         "unit {unit} landed as {commit}, which {branch} does not hold: if this checkout is behind, run git fetch; if the branch was moved back, the change is already gone from it"
     )]
@@ -108,7 +112,7 @@ fn instead_of_undoing(unit: &Unit) -> String {
             "its landing is being stopped, so look at it with tracker show {id} once that is over"
         ),
         State::Done => String::from("it finished without a commit on the branch"),
-        State::Dropped => String::from("it was dropped, and nothing of it is on the branch"),
+        State::Dropped => String::from("it was dropped without landing"),
     }
 }
 
@@ -119,15 +123,17 @@ pub fn undo(
     why: &str,
 ) -> Result<Undone, NotUndone> {
     let conn = store.sql()?;
-    let all = tracker::landings(conn)?;
-    let own: Vec<&LandingStep> = all.iter().filter(|step| step.unit == unit.id).collect();
-    let Some(newest) = own.last() else {
-        return Err(NotUndone::NotLanded {
-            unit: unit.id,
-            title: unit.title.clone(),
-            instead: instead_of_undoing(unit),
-        });
+    let recorded = tracker::landings(conn)?;
+    let not_landed = || NotUndone::NotLanded {
+        unit: unit.id,
+        title: unit.title.clone(),
+        instead: instead_of_undoing(unit),
     };
+    if !matches!(unit.state, State::Done | State::Dropped)
+        && !recorded.iter().any(|step| step.unit == unit.id)
+    {
+        return Err(not_landed());
+    }
     let git = Git::limited_to(asked.git_limit);
     let root = asked.root;
     if let Some(remote) = asked.remote {
@@ -148,7 +154,7 @@ pub fn undo(
         root,
         remote: asked.remote,
     };
-    for step in &own {
+    for step in recorded.iter().filter(|step| step.unit == unit.id) {
         if !landings.has(&step.commit)?
             || !crate::pull_request::is_ancestor(&git, root, &step.commit, &tip)?
         {
@@ -159,9 +165,17 @@ pub fn undo(
             });
         }
     }
-    let brought = landings.brought(&all)?;
+    let all = with_unanswered_pushes(&landings, recorded, &tip)?;
+    let brought = landings.brought(&all, &tip)?;
+    let mut own = landings.carried_in_by_others(unit.id, &all, &brought)?;
+    own.extend(all.iter().filter(|step| step.unit == unit.id).cloned());
+    own.sort_by_key(|step| step.effect);
+    let Some(newest) = own.last() else {
+        return Err(not_landed());
+    };
     let mut parts = Vec::new();
     let mut unclear = BTreeSet::new();
+    let mut mixed_with = BTreeSet::new();
     for step in &own {
         match landings.change_of(step, &brought)? {
             Found::Change(change) => {
@@ -174,9 +188,13 @@ pub fn undo(
                     });
                 }
             }
-            Found::CannotBeToldApart { files } => {
-                let change = landings.whole(&step.commit)?;
+            Found::CannotBeToldApart(Mixed {
+                change,
+                files,
+                with,
+            }) => {
                 unclear.extend(files);
+                mixed_with.extend(with);
                 parts.push(Part {
                     landed: step.commit.clone(),
                     files: landings.files(&change)?,
@@ -186,7 +204,7 @@ pub fn undo(
         }
     }
     if parts.is_empty() {
-        return Err(NotUndone::ChangedNothing {
+        return Err(NotUndone::NoChangeOfItsOwn {
             unit: unit.id,
             commit: newest.commit.clone(),
         });
@@ -236,11 +254,33 @@ pub fn undo(
             .iter()
             .flat_map(|part| part.change.left_beside.clone())
             .collect(),
+        mixed_with: mixed_with.into_iter().collect(),
         tip,
         revert,
         reports: reports_of(store, newest)?,
         later,
     })
+}
+
+fn with_unanswered_pushes(
+    landings: &Landings<'_>,
+    mut all: Vec<LandingStep>,
+    tip: &str,
+) -> Result<Vec<LandingStep>, NotUndone> {
+    for push in tracker::unanswered_pushes(landings.conn)? {
+        let known = all.iter().any(|step| {
+            step.unit == push.unit && step.commit == push.commit && !step.added_nothing()
+        });
+        if !known
+            && !push.added_nothing()
+            && landings.has(&push.commit)?
+            && landings.holds(tip, &push.commit)?
+        {
+            all.push(push);
+        }
+    }
+    all.sort_by_key(|step| step.effect);
+    Ok(all)
 }
 
 struct Part {
@@ -300,7 +340,7 @@ fn later_units(
     landings: &Landings<'_>,
     store: &Store,
     all: &[LandingStep],
-    brought: &[(UnitId, String)],
+    brought: &Brought,
     undone: UnitId,
     parts: &[Part],
     tip: &str,
@@ -320,9 +360,8 @@ fn later_units(
             if let Entry::Vacant(untold) = touched.entry(step.effect) {
                 let change = match offline.change_of(step, brought) {
                     Ok(Found::Change(change)) => change,
-                    Ok(Found::CannotBeToldApart { .. }) | Err(NotUndone::HeadMissing { .. }) => {
-                        landings.whole(&step.commit)?
-                    }
+                    Ok(Found::CannotBeToldApart(mixed)) => mixed.change,
+                    Err(NotUndone::HeadMissing { .. }) => landings.whole(&step.commit)?,
                     Err(error) => return Err(error),
                 };
                 untold.insert(landings.files(&change)?);

@@ -6,6 +6,7 @@ use serde_json::Value;
 use tracker::{LandingStep, On, PULL_REQUEST_STEP, UnitId, WAIT_STEP, WaitInput};
 
 use crate::git::{AUTHOR, Git, ToolError, failed};
+use crate::made_by::Brought;
 use crate::pull_request::{
     MERGED_ALREADY_STEP, OWNER_PR_PROBE, PR_PROBE, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP,
     STACK_LANDER_PR_PROBE, is_ancestor, parse_pr_arg,
@@ -24,7 +25,14 @@ pub(crate) struct Change {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Found {
     Change(Change),
-    CannotBeToldApart { files: Vec<String> },
+    CannotBeToldApart(Mixed),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Mixed {
+    pub(crate) change: Change,
+    pub(crate) files: Vec<String>,
+    pub(crate) with: BTreeSet<UnitId>,
 }
 
 #[derive(Clone, Copy)]
@@ -49,21 +57,24 @@ impl Landings<'_> {
     pub(crate) fn change_of(
         &self,
         landing: &LandingStep,
-        others: &[(UnitId, String)],
+        brought: &Brought,
     ) -> Result<Found, NotUndone> {
-        let change = match (&landing.onto, landing.pull_request) {
-            (Some(onto), None) => Change {
+        match self.with_what_came_along(landing)? {
+            Found::Change(change) => self.without(change, landing.unit, brought),
+            unclear @ Found::CannotBeToldApart(_) => Ok(unclear),
+        }
+    }
+
+    pub(crate) fn with_what_came_along(&self, landing: &LandingStep) -> Result<Found, NotUndone> {
+        Ok(match (&landing.onto, landing.pull_request) {
+            (Some(onto), None) => Found::Change(Change {
                 before: onto.clone(),
                 after: landing.commit.clone(),
                 left_beside: Vec::new(),
-            },
-            (_, Some(number)) => match self.merged_by_pull_request(landing, number)? {
-                Found::Change(change) => change,
-                unclear @ Found::CannotBeToldApart { .. } => return Ok(unclear),
-            },
-            (None, None) => self.whole(&landing.commit)?,
-        };
-        self.without(change, landing.unit, others)
+            }),
+            (_, Some(number)) => self.merged_by_pull_request(landing, number)?,
+            (None, None) => Found::Change(self.whole(&landing.commit)?),
+        })
     }
 
     pub(crate) fn whole(&self, commit: &str) -> Result<Change, ToolError> {
@@ -74,12 +85,12 @@ impl Landings<'_> {
         })
     }
 
-    pub(crate) fn brought(
+    pub(crate) fn commits_landed_by_each(
         &self,
         landings: &[LandingStep],
     ) -> Result<Vec<(UnitId, String)>, NotUndone> {
         let mut brought = Vec::new();
-        for landing in landings {
+        for landing in landings.iter().filter(|landing| !landing.added_nothing()) {
             brought.push((landing.unit, landing.commit.clone()));
             if let Some(number) = landing.pull_request
                 && let Some(head) = self.recorded_head(landing, number)?
@@ -200,7 +211,7 @@ impl Landings<'_> {
         )
     }
 
-    fn holds(&self, commit: &str, ancestor: &str) -> Result<bool, ToolError> {
+    pub(crate) fn holds(&self, commit: &str, ancestor: &str) -> Result<bool, ToolError> {
         is_ancestor(&self.git, self.root, ancestor, commit)
     }
 
@@ -281,7 +292,11 @@ impl Landings<'_> {
                         after: at,
                         left_beside: Vec::new(),
                     }),
-                    Err(files) => Found::CannotBeToldApart { files },
+                    Err(files) => Found::CannotBeToldApart(Mixed {
+                        change: self.whole(&at)?,
+                        files,
+                        with: BTreeSet::new(),
+                    }),
                 });
             }
             merged_onto = Some((onto, brings.clone()));
@@ -342,22 +357,27 @@ impl Landings<'_> {
         }
     }
 
-    fn without(
-        &self,
-        change: Change,
-        unit: UnitId,
-        others: &[(UnitId, String)],
-    ) -> Result<Found, NotUndone> {
+    fn without(&self, change: Change, unit: UnitId, brought: &Brought) -> Result<Found, NotUndone> {
         let held = self.between(&change.before, &change.after)?;
-        let beside = others
-            .iter()
-            .filter(|(other, commit)| {
-                *other != unit && *commit != change.after && held.contains(commit)
-            })
-            .map(|(_, commit)| commit);
-        Ok(match self.with_all(change.before, beside)? {
+        if held.is_empty() {
+            return Ok(Found::Change(change));
+        }
+        if let Some(other) = self.lost_in(&change, &held, unit, brought)? {
+            return Ok(Found::CannotBeToldApart(Mixed {
+                files: self.files(&change)?.into_iter().collect(),
+                change,
+                with: BTreeSet::from([other]),
+            }));
+        }
+        let beside = self.of_others(&change, &held, unit, brought)?;
+        let commits = beside.iter().map(|(_, commit)| commit);
+        Ok(match self.with_all(change.before.clone(), commits)? {
             Ok(before) => Found::Change(Change { before, ..change }),
-            Err(files) => Found::CannotBeToldApart { files },
+            Err(files) => Found::CannotBeToldApart(Mixed {
+                change,
+                files,
+                with: beside.iter().map(|(other, _)| *other).collect(),
+            }),
         })
     }
 

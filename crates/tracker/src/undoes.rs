@@ -7,13 +7,18 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::added::{insert_unit, log_added, refuse_unfit};
 use crate::branches::NamedBy;
+use crate::landings::landed_something;
 use crate::{Ensured, Error, NewUnit, Tracker, Unit, UnitId, load};
 
 fn standing_undo(conn: &Connection, undone: UnitId) -> Result<Option<UnitId>, Error> {
     Ok(conn
         .query_row(
-            "SELECT unit.id FROM undoes JOIN unit ON unit.id = undoes.unit
-             WHERE undone = ?1 AND state != 'dropped' ORDER BY unit.id LIMIT 1",
+            &format!(
+                "SELECT unit.id FROM undoes JOIN unit ON unit.id = undoes.unit
+                 WHERE undone = ?1 AND state != 'dropped' AND (state != 'done' OR {})
+                 ORDER BY unit.id LIMIT 1",
+                landed_something("unit.id")
+            ),
             params![undone.0],
             |row| row.get(0).map(UnitId),
         )

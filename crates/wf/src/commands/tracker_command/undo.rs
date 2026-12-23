@@ -86,6 +86,11 @@ fn body(unit: &Unit, note: &str, branch: &str, undone: &Undone) -> String {
         Revert::Made { commit, .. } => format!(
             "## Where it stands\n\nThe revert is made and committed as {commit}, where this work starts. It applied with no conflict, but nothing has checked it yet. If nothing else has to change, leave the files as they are and say it is done."
         ),
+        Revert::Conflicts { files } if !undone.mixed_with.is_empty() => format!(
+            "## Where it stands\n\nWhat unit {id} landed also holds work of {}, and wf cannot tell the two apart, so no revert is made and this work starts from the branch as it is. Take out by hand only what unit {id} changed, and keep the other work and what was built on top. The files to look at:\n{}",
+            units(&undone.mixed_with),
+            listed(files)
+        ),
         Revert::Conflicts { files } => format!(
             "## Where it stands\n\nThe revert conflicts with what landed since, so none of it is made and this work starts from the branch as it is. Take the change out by hand, and keep what later work built on top. The files that conflict:\n{}",
             listed(files)
@@ -128,6 +133,13 @@ fn body(unit: &Unit, note: &str, branch: &str, undone: &Undone) -> String {
     parts.join("\n\n")
 }
 
+fn units(ids: &[UnitId]) -> String {
+    ids.iter()
+        .map(|id| format!("unit {id}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn listed(lines: &[String]) -> String {
     lines
         .iter()
@@ -161,6 +173,8 @@ struct Told {
     commits: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     left_beside: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mixed_with: Vec<UnitId>,
     branch_at: String,
     revert: Option<String>,
     #[serde(rename = "ref")]
@@ -198,6 +212,12 @@ impl Told {
         );
         if let (Some(revert), Some(git_ref)) = (&revert, &git_ref) {
             lines.push(format!("the revert is {revert}, kept at {git_ref}"));
+        } else if !undone.mixed_with.is_empty() {
+            lines.push(format!(
+                "it landed mixed with work of {}, which wf cannot tell apart from it in {}, so no revert was made",
+                units(&undone.mixed_with),
+                conflicts.join(", ")
+            ));
         } else {
             lines.push(format!(
                 "the revert conflicts in {}, so none was made",
@@ -215,6 +235,7 @@ impl Told {
             landed: undone.landed.clone(),
             commits: undone.commits.clone(),
             left_beside: undone.left_beside.clone(),
+            mixed_with: undone.mixed_with.clone(),
             branch_at: undone.tip.clone(),
             revert,
             git_ref,

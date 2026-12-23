@@ -215,6 +215,234 @@ fn the_ref_of_a_revert_no_unit_took_is_kept_and_a_dropped_undo_lets_another_be_m
 }
 
 #[test]
+fn an_undo_that_finished_with_nothing_landed_lets_another_be_made() {
+    let harness = world();
+    let first = landed(&harness, "one.txt");
+    let finished = |finish: &dyn Fn(&Harness)| {
+        let Ensured::Added(id) = add_undo(&harness, first, None) else {
+            panic!("nothing undoes it");
+        };
+        finish(&harness);
+        assert_eq!(unit(&harness, id).state, State::Done);
+        assert_eq!(
+            Tracker::new(&mut harness.store()).undone_by(first).unwrap(),
+            None
+        );
+    };
+    finished(&|harness| {
+        let claim = harness.claim_next("lane");
+        Tracker::new(&mut harness.store())
+            .finish(claim.unit.id, claim.attempt, "", harness.clock.now())
+            .unwrap();
+    });
+    finished(&|harness| {
+        runs(harness, one_session, &[says_done()]);
+    });
+    assert!(matches!(add_undo(&harness, first, None), Ensured::Added(_)));
+}
+
+fn hands_off(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let lane::Said::Done { candidate, .. } = cx.session(&workspace, &ask(&unit.body))? else {
+        panic!("the session says it is done");
+    };
+    let lane::Verdict::Pass(checked) = cx.check(&workspace, &candidate, &gate())? else {
+        panic!("the suite passes");
+    };
+    Ok(Outcome::HandedOff(cx.hand_off(
+        &workspace,
+        checked,
+        &gate(),
+    )?))
+}
+
+fn handed_off(harness: &Harness, file: &str) -> (UnitId, String) {
+    let id = add(harness, &format!("write {file}"));
+    harness.plan(SessionPlan::writes(file, file));
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        hands_off,
+        &claim,
+    );
+    assert!(
+        matches!(settled.ended, Ok(Outcome::HandedOff(_))),
+        "{settled:?}"
+    );
+    let candidate = ref_of(harness, &lane::candidate_ref(id, claim.attempt)).unwrap();
+    (id, candidate)
+}
+
+fn lander_takes_one(harness: &Harness) -> lane::LanderSettled {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = String::from(lane::LANDER_HOLDER);
+    let mut settled = lane::land_queue(
+        &mut setup,
+        lane::serial,
+        &lane::LanderOf::Branch,
+        Mode::Once,
+    )
+    .unwrap();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    settled.remove(0)
+}
+
+fn takes_the_next_push_and_never_answers(origin: &Path) {
+    let hooks = origin.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    os::write_program(
+        hooks.join("reference-transaction"),
+        "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\nrm -- \"$0\"\nkill -9 $PPID\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_unit_whose_push_landed_unanswered_is_undone_after_its_candidate_is_taken_again() {
+    for another_lands_between in [false, true] {
+        let harness = world();
+        let (id, _) = handed_off(&harness, "one.txt");
+        support::push_elsewhere(&harness.origin, "before.txt", "landed before");
+        takes_the_next_push_and_never_answers(&harness.origin);
+        let unanswered = lander_takes_one(&harness);
+        assert!(unanswered.ended.is_err(), "{unanswered:?}");
+        assert_eq!(unit(&harness, id).state, State::ReadyToLand);
+        let pushed = remote_head(&harness);
+        assert!(files_at(&harness.origin, "main").contains(&String::from("one.txt")));
+        let mut left = vec!["before.txt"];
+        if another_lands_between {
+            support::push_elsewhere(&harness.origin, "between.txt", "landed between");
+            left.push("between.txt");
+        }
+        let again = lander_takes_one(&harness);
+        assert_eq!(again.outcome_name(), "landed", "{again:?}");
+        let undone = undo(&harness, id).unwrap();
+        assert_eq!(undone.landed, [pushed]);
+        assert_eq!(undone.reports, ["wrote one.txt"]);
+        assert_eq!(files_once_undone(&harness, id), left);
+    }
+}
+
+#[test]
+fn a_unit_that_landed_no_change_of_its_own_is_not_said_to_have_changed_nothing() {
+    let harness = world();
+    add(&harness, "find nothing to do");
+    let id = runs(&harness, one_session, &[says_done()]);
+    let refused = undo(&harness, id).unwrap_err();
+    assert!(
+        matches!(refused, NotUndone::NoChangeOfItsOwn { .. }),
+        "{refused}"
+    );
+    let refused = refused.to_string();
+    assert!(
+        refused.contains("find its commits with git log"),
+        "{refused}"
+    );
+}
+
+fn add_from(harness: &Harness, title: &str, start: &str) -> UnitId {
+    let new = NewUnit {
+        title,
+        kind: "unit",
+        starts_from: Some(start),
+        ..NewUnit::default()
+    };
+    Tracker::new(&mut harness.store())
+        .add_unit(&new, harness.clock.now())
+        .unwrap()
+}
+
+#[test]
+fn a_unit_pushed_with_the_unlanded_candidate_it_started_from_is_undone_alone() {
+    for moved in [false, true] {
+        let harness = world();
+        let (lower, candidate) = handed_off(&harness, "lower.txt");
+        add_from(&harness, "build on it", &candidate);
+        let mut others = Vec::new();
+        if moved {
+            support::push_elsewhere(&harness.origin, "before.txt", "landed before");
+            others.push("before.txt");
+        }
+        let upper = runs(
+            &harness,
+            one_session,
+            &[SessionPlan::writes("upper.txt", "upper")],
+        );
+        let without_upper = [others.clone(), vec!["lower.txt"]].concat();
+        let without_lower = [others, vec!["upper.txt"]].concat();
+        let undone = undo(&harness, upper).unwrap();
+        assert_eq!(undone.commits.len(), 1, "{undone:?}");
+        assert_eq!(files_once_undone(&harness, upper), without_upper);
+        let open = undo(&harness, lower).unwrap_err();
+        assert!(matches!(open, NotUndone::NotLanded { .. }), "{open}");
+        let landed = lander_takes_one(&harness);
+        assert_eq!(landed.outcome_name(), "landed", "{landed:?}");
+        assert_eq!(files_once_undone(&harness, upper), without_upper);
+        assert_eq!(files_once_undone(&harness, lower), without_lower);
+    }
+}
+
+#[test]
+fn a_dropped_unit_whose_work_another_unit_landed_can_be_undone() {
+    let harness = world();
+    let (lower, candidate) = handed_off(&harness, "lower.txt");
+    add_from(&harness, "build on it", &candidate);
+    let plan = SessionPlan::writes("upper.txt", "upper");
+    runs(&harness, one_session, &[plan]);
+    Tracker::new(&mut harness.store())
+        .drop_unit(lower, "it landed with the other", harness.clock.now())
+        .unwrap();
+    assert_eq!(files_once_undone(&harness, lower), ["upper.txt"]);
+}
+
+#[test]
+fn a_unit_that_melted_another_ones_candidate_into_its_own_commit_gets_no_revert() {
+    let harness = world();
+    let (lower, candidate) = handed_off(&harness, "lower.txt");
+    add_from(&harness, "melt it in", &candidate);
+    let melted = SessionPlan {
+        git_first: vec![
+            ["reset", "-q", "--soft", "HEAD~1"]
+                .map(String::from)
+                .to_vec(),
+        ],
+        ..SessionPlan::writes("upper.txt", "upper")
+    };
+    let upper = runs(&harness, one_session, &[melted]);
+    let undone = undo(&harness, upper).unwrap();
+    assert_eq!(undone.mixed_with, [lower]);
+    assert_eq!(
+        undone.revert,
+        Revert::Conflicts {
+            files: vec![String::from("lower.txt"), String::from("upper.txt")]
+        }
+    );
+    assert_eq!(ref_of(&harness, &lane::undo_ref(upper)), None);
+}
+
+#[test]
+fn work_landed_again_after_it_was_undone_belongs_to_the_unit_that_landed_it_again() {
+    let harness = world();
+    let first = landed(&harness, "one.txt");
+    let work = remote_head(&harness);
+    let Revert::Made { commit, .. } = undo(&harness, first).unwrap().revert else {
+        panic!("nothing landed since");
+    };
+    add_undo(&harness, first, Some(&commit));
+    runs(&harness, one_session, &[says_done()]);
+    add(&harness, "bring it back");
+    let again = SessionPlan {
+        git_first: vec![["cherry-pick", &work].map(String::from).to_vec()],
+        ..SessionPlan::writes("two.txt", "two")
+    };
+    let again = runs(&harness, one_session, &[again]);
+    assert_eq!(files_at(&harness.origin, "main"), ["one.txt", "two.txt"]);
+    assert_eq!(files_once_undone(&harness, again), Vec::<String>::new());
+}
+
+#[test]
 fn a_unit_that_landed_as_several_commits_is_undone_whole() {
     let harness = world();
     add(&harness, "write two files");
