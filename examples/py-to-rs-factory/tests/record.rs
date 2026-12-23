@@ -467,6 +467,114 @@ fn a_package_that_imports_its_own_submodule_is_followed_into_it() {
     }
 }
 
+const ASKED_THROUGH_THE_PACKAGE: [&str; 5] = [
+    "from kit import double\n\ndef asked(given: int):\n    return double(given)\n",
+    "import kit\n\ndef asked(given: int):\n    return kit.double(given)\n",
+    "from kit import *\n\ndef asked(given: int):\n    return double(given)\n",
+    "def asked(given: int):\n    from kit import double\n    return double(given)\n",
+    "def asked(given: int):\n    import kit\n    return kit.double(given)\n",
+];
+
+#[test]
+fn a_name_from_a_star_import_is_followed_to_the_module_that_defines_it() {
+    let numbers = ["kit.numbers:add", "kit.numbers:double"];
+    asked_calls(
+        &Desk::empty(),
+        "from .numbers import *\n\ndef asked(given: int):\n    return double(given)\n",
+        &numbers,
+    );
+    let packages = [
+        "from .numbers import *\n",
+        "from .texts import *\nfrom .numbers import *\n",
+        "from .between import *\n",
+        "try:\n    from .numbers import *\nexcept ImportError:\n    pass\n",
+        "double = None\nfrom .numbers import *\n",
+    ];
+    std::thread::scope(|scope| {
+        for package in packages {
+            for asked in ASKED_THROUGH_THE_PACKAGE {
+                scope.spawn(move || {
+                    let desk = Desk::empty();
+                    desk.write("src/kit/__init__.py", package);
+                    desk.write(
+                        "src/kit/between.py",
+                        "from .numbers import *\nfrom .between import *\n",
+                    );
+                    asked_calls(&desk, asked, &numbers);
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn a_function_named_like_its_module_is_followed_through_a_star_import() {
+    for asked in ASKED_THROUGH_THE_PACKAGE {
+        let desk = Desk::empty();
+        desk.write("src/kit/__init__.py", "from .double import *\n");
+        desk.write(
+            "src/kit/double.py",
+            "from .numbers import add\n\ndef double(given):\n    return add(given, given)\n",
+        );
+        asked_calls(&desk, asked, &["kit.double:double", "kit.numbers:add"]);
+    }
+}
+
+#[test]
+fn a_module_used_whole_brings_what_it_imports() {
+    let asked =
+        "import kit\n\ndef asked(given: int):\n    held = kit\n    return held.double(given)\n";
+    for (package, calls) in [
+        (
+            "from .numbers import *\n",
+            &["kit", "kit.numbers", "kit.numbers:add"][..],
+        ),
+        (
+            "from .numbers import double\n",
+            &["kit", "kit.numbers:add", "kit.numbers:double"],
+        ),
+    ] {
+        let desk = Desk::empty();
+        desk.write("src/kit/__init__.py", package);
+        asked_calls(&desk, asked, calls);
+    }
+}
+
+#[test]
+fn a_name_no_star_import_in_the_library_brings_takes_the_module_whole() {
+    let desk = Desk::empty();
+    desk.write("src/kit/__init__.py", "from math import *\n");
+    asked_calls(
+        &desk,
+        "from kit import floor\n\ndef asked(given: int):\n    return floor(given)\n",
+        &["kit"],
+    );
+}
+
+#[test]
+fn an_edit_to_which_star_import_brings_a_name_changes_the_digest() {
+    let source = |package: &str, other: &str| {
+        let desk = Desk::empty();
+        desk.write("src/kit/__init__.py", package);
+        desk.write("src/kit/other.py", other);
+        asked_calls(
+            &desk,
+            "from kit import double\n\ndef asked(given: int):\n    return double(given)\n",
+            &["kit.numbers:add", "kit.numbers:double", "kit.other:double"],
+        );
+        desk.recording("kit.asked:asked").source
+    };
+    let package = "from .numbers import *\nfrom .other import *\n";
+    let other = "__all__ = ['double']\n\ndef double(given):\n    return given\n";
+    let before = source(package, other);
+    assert_eq!(before, source(package, other));
+    assert_ne!(
+        before,
+        source("from .other import *\nfrom .numbers import *\n", other)
+    );
+    assert_ne!(before, source(package, &other.replace("['double']", "[]")));
+}
+
 #[test]
 fn modules_that_import_one_name_from_each_other_can_be_recorded() {
     let desk = Desk::empty();

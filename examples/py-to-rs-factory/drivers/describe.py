@@ -172,6 +172,7 @@ class Part:
         if name is None:
             self.pieces.add(library[module].text)
             self.waiting += [(module, node) for node in library[module].tree.body]
+            self.follow_everything_imported_by(module)
         else:
             self.take(module, name)
         while self.waiting:
@@ -213,30 +214,55 @@ class Part:
         if (module, name) != self.itself:
             self.callees.add((module, name))
 
+    def follow_everything_imported_by(self, module):
+        for star in self.with_stars(module)[1:]:
+            self.call(star, None)
+        for name, nodes in self.library[module].bound.items():
+            for node in nodes:
+                if isinstance(node, Imported):
+                    self.follow_bound_import(module, name, node, [])
+
+    def with_stars(self, module):
+        reached = [module]
+        for importer in reached:
+            stars = self.library[importer].stars
+            if stars:
+                self.pieces.add(f"{importer} imports everything from {', '.join(stars)}")
+            for star in stars:
+                if star in self.library and star not in reached:
+                    reached.append(star)
+                    self.enter(star)
+                    if "__all__" in self.library[star].bound:
+                        self.take(star, "__all__")
+        return reached
+
     def follow(self, module, name, attributes):
+        reached = self.with_stars(module)
+        holders = [holder for holder in reached if name in self.library[holder].bound]
+        submodules = [
+            f"{package}.{name}"
+            for package in reached
+            if package not in holders and f"{package}.{name}" in self.library
+        ]
+        for holder in holders:
+            self.follow_bound(holder, name, attributes)
+        for submodule in submodules:
+            if submodule not in holders:
+                self.descend(submodule, attributes)
+        return bool(holders or submodules)
+
+    def follow_bound(self, module, name, attributes):
         if (module, name, *attributes) in self.followed:
             return
         self.followed.add((module, name, *attributes))
         if self.library[module].defines(name):
             self.call(module, name)
             return
-        bound = self.library[module].bound.get(name)
-        if bound is None:
-            self.follow_stars(module, name, attributes)
-            return
-        for node in bound:
+        for node in self.library[module].bound[name]:
             if isinstance(node, Imported):
                 self.follow_bound_import(module, name, node, attributes)
             else:
                 self.take(module, name)
-
-    def follow_stars(self, module, name, attributes):
-        for star in self.library[module].stars:
-            if star not in self.library:
-                self.pieces.add(f"from {star} import *")
-            else:
-                self.enter(star)
-                self.follow(star, name, attributes)
 
     def follow_bound_import(self, module, name, node, attributes):
         submodule = f"{module}.{name}"
@@ -256,11 +282,7 @@ class Part:
         if module not in self.library:
             return
         self.enter(module)
-        if attributes and attributes[0] in self.library[module].bound:
-            self.follow(module, attributes[0], attributes[1:])
-        elif attributes and f"{module}.{attributes[0]}" in self.library:
-            self.descend(f"{module}.{attributes[0]}", attributes[1:])
-        else:
+        if not (attributes and self.follow(module, attributes[0], attributes[1:])):
             self.call(module, None)
 
 
