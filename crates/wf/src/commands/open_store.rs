@@ -1,0 +1,54 @@
+use std::path::Path;
+
+use anyhow::Context;
+use jiff::Timestamp;
+use store::Store;
+
+pub const DATABASE_FILE: &str = "state.db";
+
+pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
+    open_store_with(state_dir, now, Store::open)
+}
+
+pub fn open_store_to_move_the_run(
+    state_dir: &Path,
+    now: Timestamp,
+    mut while_nobody_writes: impl FnMut(&store::Standing<'_>) -> anyhow::Result<()>,
+) -> anyhow::Result<Store> {
+    open_store_with(state_dir, now, |path, id_if_new| {
+        Store::open_to_move_the_run(path, id_if_new, &mut |standing| {
+            Ok(while_nobody_writes(standing)?)
+        })
+    })
+}
+
+fn open_store_with(
+    state_dir: &Path,
+    now: Timestamp,
+    open: impl FnOnce(&Path, uuid::Uuid) -> Result<Store, store::Error>,
+) -> anyhow::Result<Store> {
+    let path = state_dir.join(DATABASE_FILE);
+    let store = match open(&path, crate::uuid_v7(now)) {
+        Err(error @ (store::Error::SchemaTooNew { .. } | store::Error::BeforeTheMove(_))) => {
+            return Err(error.into());
+        }
+        opened => opened.with_context(|| format!("cannot open the state at {}", path.display()))?,
+    };
+    if let Ok(build) = os::Build::running() {
+        store.tell_build(&build)?;
+    }
+    Ok(store)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_store_wf_opens_is_told_the_running_build_so_rows_of_another_build_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::open_store(dir.path(), crate::now()).unwrap();
+        assert_eq!(
+            store::told_build(store.sql().unwrap()).unwrap().as_deref(),
+            Some(os::Build::running().unwrap().hex())
+        );
+    }
+}

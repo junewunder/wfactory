@@ -33,41 +33,46 @@ impl Factory {
         std::fs::create_dir_all(state_dir)?;
         let now = clock();
         let mut store = open_store(state_dir, now)?;
+        out.show(&self.news_asked(args, &mut store, now)?)?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    pub(super) fn news_asked(
+        &self,
+        args: &NewsArgs,
+        store: &mut store::Store,
+        now: Timestamp,
+    ) -> anyhow::Result<crate::status::NewsShown> {
+        let after = match args.since {
+            Some(since) => Some(crate::status::cursor_since(store, since, now)?),
+            None => args.after,
+        };
         if let Some(upto) = args.upto {
             let upto = upto
                 .at(now, &jiff::tz::TimeZone::system())
                 .map_err(anyhow::Error::msg)?;
-            out.show(&crate::status::read_news_up_to(
-                &store,
-                args.after,
-                upto,
-                now,
-                &self.news_tiers,
-            )?)?;
-            return Ok(ExitCode::SUCCESS);
+            return crate::status::read_news_up_to(store, after, upto, now, &self.news_tiers);
         }
-        let after = match args.after {
+        let after = match after {
             Some(after) => after,
-            None => match tracker::Runs::new(&mut store).open_run()? {
+            None => match tracker::Runs::new(store).open_run()? {
                 Some(run) => tracker::Cursor::before(store.sql()?, run.started_at)?,
                 None => tracker::Cursor::START,
             },
         };
-        let shown = match (args.wait, &args.attended_by) {
+        match (args.wait, &args.attended_by) {
             (Some(wait), Some(name)) => crate::status::wait_for_news_as(
-                &mut store,
+                store,
                 name,
                 after,
                 wait,
                 &SystemClock,
                 &self.news_tiers,
-            )?,
+            ),
             (Some(wait), None) => {
-                crate::status::wait_for_news(&store, after, wait, &SystemClock, &self.news_tiers)?
+                crate::status::wait_for_news(store, after, wait, &SystemClock, &self.news_tiers)
             }
-            (None, _) => crate::status::read_news(&store, after, now, &self.news_tiers)?,
-        };
-        out.show(&shown)?;
-        Ok(ExitCode::SUCCESS)
+            (None, _) => crate::status::read_news(store, after, now, &self.news_tiers),
+        }
     }
 }

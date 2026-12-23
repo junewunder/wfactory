@@ -121,7 +121,7 @@ impl Cx<'_> {
             let ran = ran_of(&run, &waited);
             cx.log_ran(&ran);
             if let Some(gh) = github {
-                gh.job_ended(&waited.job, waited.timed_out.then_some(run.time_limit))?;
+                gh.job_ended(&waited.job, waited.timed_out().then_some(run.time_limit))?;
             }
             Ok(ran)
         })
@@ -179,7 +179,7 @@ fn ran_of(run: &Run, waited: &Waited) -> Ran {
     );
     Ran {
         name: run.name.clone(),
-        how: HowItRan::of(&ended, waited.timed_out, run.time_limit),
+        how: HowItRan::of(&ended, waited.timed_out(), run.time_limit),
         output: waited.job.spec.output.clone(),
         ms: run_ms(&waited.job),
         job: waited.job.id.0,

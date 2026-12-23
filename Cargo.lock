@@ -411,6 +411,7 @@ name = "goals"
 version = "0.1.0"
 dependencies = [
  "cost",
+ "experiments",
  "jobs",
  "lane",
  "logdb",
@@ -795,6 +796,18 @@ version = "0.1.0"
 dependencies = [
  "os",
  "tempfile",
+ "wf",
+]
+
+[[package]]
+name = "question-factory"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "wf",
 ]
 
 [[package]]

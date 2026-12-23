@@ -584,6 +584,9 @@ mod words_tests;
 mod owner_act_tests;
 
 #[cfg(test)]
+mod spelling_tests;
+
+#[cfg(test)]
 mod settings_tests;
 
 #[cfg(test)]

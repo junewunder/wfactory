@@ -189,6 +189,7 @@ pub struct Take<'a> {
     pub(crate) max_attempts: u32,
     pub(crate) queue_cap: u32,
     pub(crate) too_long: Vec<String>,
+    pub(crate) among: Option<&'a [tracker::UnitId]>,
     pub(crate) repo: &'a Repo,
     pub(crate) git_limit: Duration,
     pub(crate) gh: &'a Gh,
@@ -226,6 +227,7 @@ impl<'a> Take<'a> {
         let unfenced = Tracker::new(self.store)
             .with_labels(labels.clone())
             .with_too_long(self.too_long.clone())
+            .with_only_units(self.among)
             .with_only_kinds(kinds)
             .queued_unfenced(GITHUB_KEY_PREFIX, self.now)?;
         for unit in &unfenced {
@@ -258,6 +260,7 @@ impl<'a> Take<'a> {
             .with_queue_cap(self.queue_cap)
             .with_labels(labels)
             .with_too_long(self.too_long.clone())
+            .with_only_units(self.among)
             .with_fenced_keys(GITHUB_KEY_PREFIX)
             .with_only_kinds(kinds)
             .claim(self.holder, self.ttl, self.now)
@@ -287,6 +290,12 @@ impl<'a> Take<'a> {
             .with_queue_cap(self.queue_cap)
             .with_labels(self.labels.clone())
             .with_too_long(self.too_long.clone())
+            .with_only_units(self.among)
+    }
+
+    pub(crate) fn may_claim(&self, unit: Option<tracker::UnitId>) -> bool {
+        self.among
+            .is_none_or(|among| unit.is_some_and(|unit| among.contains(&unit)))
     }
 
     pub(crate) fn site(&self) -> Site<'a> {
@@ -382,6 +391,7 @@ pub fn take_by_key(
             max_attempts: by_key.max_attempts,
             queue_cap: u32::MAX,
             too_long: Vec::new(),
+            among: None,
             repo: by_key.repo,
             git_limit: by_key.git_limit,
             gh: by_key.gh,

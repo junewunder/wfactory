@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use cost::Usage;
+use experiments::Record;
 use machines::owner_view::State;
 use rusqlite::Connection;
 use serde::{Serialize, Serializer};
@@ -18,6 +19,7 @@ use crate::progress::{Fact, Furthest, InTheRun, Landed, Progress, Sources, last_
 use crate::records::Records;
 use crate::since::{Moved, Unchanged};
 use crate::told::{Scope, Told, told_in};
+use crate::tried::{Experiments, OnRecord, StillAsked, Tried};
 use crate::usage::{self, UsageOfGoals};
 use crate::work::opened;
 
@@ -29,11 +31,13 @@ const DECISIONS: &str = "Decision needed";
 const MISUNDERSTOOD: &str = "What was misunderstood";
 const WANTED: &str = "What you wanted";
 const LANDED_SINCE: &str = "What landed since";
+const TRIED: &str = "Its experiments";
 const STILL_OPEN: &str = "What still waits on you";
 const BETWEEN_GOALS: &str = "--------";
 const CLOSED: &str = "closed";
 const TEXT_LEFT_OUT: &str = "another account wrote or edited its text, so it is left out";
 const GOAL_NOT_LISTED: &str = "it is not in the issue list the last goals refresh kept";
+const WHICH_EXPERIMENTS: &str = "which experiments it has";
 const SHORT_COMMIT: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -42,6 +46,7 @@ pub struct Report {
     pub repo: String,
     pub read_at: Timestamp,
     pub goals: Vec<GoalReport>,
+    pub experiments_without_a_goal: Experiments,
     pub unchanged: Option<Unchanged>,
     pub cursor: Cursor,
 }
@@ -53,7 +58,7 @@ pub struct GoalReport {
     pub corrections: Vec<Answered>,
     pub what_you_asked_for: Asked,
     pub what_you_can_do_now: Vec<Works>,
-    pub how_we_know: Vec<Evidence>,
+    pub how_we_know: Known,
     pub what_remains_uncertain: Uncertain,
     pub decision_needed: Vec<Name>,
     pub usage: Option<Usage>,
@@ -124,6 +129,12 @@ pub struct Departure {
     pub scope: Compared,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Known {
+    pub issues: Vec<Evidence>,
+    pub experiments: Vec<Tried>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Evidence {
     pub issue: Name,
@@ -150,6 +161,7 @@ pub struct Merged {
 pub struct Uncertain {
     pub issues: Vec<NotShown>,
     pub not_as_asked: Vec<Departure>,
+    pub experiments: Vec<StillAsked>,
     pub stuck: Vec<Stuck>,
     pub unknown: Vec<Unsure>,
 }
@@ -325,6 +337,7 @@ struct Reading<'a> {
     usage: UsageOfGoals,
     sources: &'a Sources<'a>,
     places: &'a Places,
+    experiments: Result<&'a [Record], &'a str>,
 }
 
 impl Reading<'_> {
@@ -346,6 +359,11 @@ impl Reading<'_> {
                 cut.as_str(),
             ),
             (
+                self.experiments.is_err(),
+                WHICH_EXPERIMENTS,
+                self.experiments.err().unwrap_or_default(),
+            ),
+            (
                 usage_unread.is_some(),
                 "what its sessions used",
                 usage_unread.unwrap_or_default(),
@@ -356,9 +374,18 @@ impl Reading<'_> {
         .map(|(_, what, why)| Unsure {
             about: name.clone(),
             what,
-            why: self.names.prose(why),
+            why: FreeText::of(why, self.places),
         })
         .collect()
+    }
+
+    fn is_about(&self, record: &Record, goal: &Goal) -> bool {
+        goal.is_named_by(&record.goal.to_string(), &self.listing.repo)
+    }
+
+    fn experiments_where(&self, belongs: impl Fn(&Record) -> bool) -> Experiments {
+        let records = self.experiments.unwrap_or_default().iter();
+        Experiments::of(records.filter(|record| belongs(record)), &self.names)
     }
 
     fn recorded_for(&self, issue: &GoalIssue) -> Result<Fact<Recorded>, tracker::Error> {
@@ -379,6 +406,7 @@ impl Reading<'_> {
 
     fn report(&self, goal: &Goal) -> Result<GoalReport, tracker::Error> {
         let names = &self.names;
+        let experiments = self.experiments_where(|record| self.is_about(record, goal));
         let name = names.name(goal.title.as_ref().map(FreeText::as_str), goal.reference());
         let units = goal.units();
         let (corrected_at, corrections): (Vec<_>, Vec<_>) = self
@@ -400,10 +428,14 @@ impl Reading<'_> {
             group: Group::of(goal),
             corrections,
             what_you_can_do_now: Vec::new(),
-            how_we_know: Vec::new(),
+            how_we_know: Known {
+                issues: Vec::new(),
+                experiments: experiments.how_we_know,
+            },
             what_remains_uncertain: Uncertain {
                 issues: Vec::new(),
                 not_as_asked: Vec::new(),
+                experiments: experiments.what_remains_uncertain,
                 stuck: of_goal(&self.waiting.stuck, &units),
                 unknown: self.unknowns_of_goal(goal, &name),
             },
@@ -469,6 +501,7 @@ impl Reading<'_> {
                     });
                     report
                         .how_we_know
+                        .issues
                         .push(evidence_of(issue, name, progress, names));
                 }
                 Furthest::Proposed | Furthest::Demonstrated | Furthest::Unknown => {
@@ -494,8 +527,10 @@ pub fn report(
     places: &Places,
     listing: &Listing,
     sources: &Sources<'_>,
+    experiments: Result<&OnRecord, &str>,
     since: Option<Cursor>,
 ) -> anyhow::Result<Report> {
+    let on_record = experiments.map_or(&[][..], |experiments| &experiments.records);
     let store = opened(state_dir)?;
     let cursor = Cursor::now(
         store.sql()?,
@@ -509,7 +544,7 @@ pub fn report(
         goals,
         owner_views,
         ..
-    } = Records::read(store, listing, places)?;
+    } = Records::read(store, listing, on_record, places)?;
     let conn = store.sql()?;
     let waiting = Waiting::read(conn, &questions, &names)?;
     let usage = UsageOfGoals::read(state_dir, conn, &goals)?;
@@ -530,14 +565,32 @@ pub fn report(
         usage,
         sources,
         places,
+        experiments: experiments.map(|_| on_record),
     };
+    let told_again = |record: &Record| {
+        since.is_none_or(|since| {
+            experiments.is_ok_and(|experiments| experiments.changed_after(record, since))
+        })
+    };
+    let experiments_without_a_goal = reading.experiments_where(|record| {
+        told_again(record)
+            && !goals
+                .goals
+                .iter()
+                .any(|goal| reading.is_about(record, goal))
+    });
     let (shown, unchanged) = match since {
         None => (goals.goals, None),
         Some(since) => {
             let moved = Moved::after(since, conn, listing, &questions)?;
             let (shown, still): (Vec<Goal>, Vec<Goal>) =
                 goals.goals.into_iter().partition(|goal| {
-                    moved.touched(goal) || owner_views.corrected_after(goal, since.transition)
+                    moved.touched(goal)
+                        || owner_views.corrected_after(goal, since.transition)
+                        || experiments.is_err()
+                        || on_record
+                            .iter()
+                            .any(|record| reading.is_about(record, goal) && told_again(record))
                 });
             let goals = still.len();
             (shown, Some(Unchanged { since, goals }))
@@ -553,6 +606,7 @@ pub fn report(
         repo: listing.repo.clone(),
         read_at: listing.read_at,
         goals,
+        experiments_without_a_goal,
         unchanged,
         cursor,
     })
@@ -662,30 +716,50 @@ impl NotShown {
     }
 }
 
+impl Known {
+    fn lines(&self) -> Vec<String> {
+        let issues = self.issues.iter().flat_map(Evidence::lines);
+        let experiments = self.experiments.iter().map(Tried::words);
+        issues.chain(experiments).collect()
+    }
+}
+
 impl Departure {
     fn words(&self) -> String {
         format!("- {}: {}", self.issue, self.scope.words())
     }
 }
 
+impl Unsure {
+    fn words(&self) -> String {
+        format!(
+            "- {}: cannot tell {}. {}",
+            self.about,
+            self.what,
+            self.why.brief()
+        )
+    }
+}
+
 impl Uncertain {
+    fn experiments_unread(&self) -> Option<&Unsure> {
+        self.unknown
+            .iter()
+            .find(|unsure| unsure.what == WHICH_EXPERIMENTS)
+    }
+
     fn lines(&self) -> Vec<String> {
         let issues = self.issues.iter().map(NotShown::words);
         let not_as_asked = self.not_as_asked.iter().map(Departure::words);
+        let experiments = self.experiments.iter().map(StillAsked::words);
         let stuck = self
             .stuck
             .iter()
             .map(|stuck| format!("- {}: stuck. {}", stuck.unit, stuck.why.brief()));
-        let unknown = self.unknown.iter().map(|unsure| {
-            format!(
-                "- {}: cannot tell {}. {}",
-                unsure.about,
-                unsure.what,
-                unsure.why.brief()
-            )
-        });
+        let unknown = self.unknown.iter().map(Unsure::words);
         issues
             .chain(not_as_asked)
+            .chain(experiments)
             .chain(stuck)
             .chain(unknown)
             .collect()
@@ -739,9 +813,32 @@ impl GoalReport {
         questions.chain(stuck).collect()
     }
 
+    fn experiments(&self) -> Vec<String> {
+        let uncertain = &self.what_remains_uncertain;
+        let closed = self.how_we_know.experiments.iter().map(Tried::words);
+        closed
+            .chain(uncertain.experiments.iter().map(StillAsked::words))
+            .chain(uncertain.experiments_unread().map(Unsure::words))
+            .collect()
+    }
+
+    fn experiments_by_name(&self) -> Vec<String> {
+        let uncertain = &self.what_remains_uncertain;
+        let closed = self.how_we_know.experiments.iter().map(Tried::by_name);
+        let unread = uncertain.experiments_unread();
+        closed
+            .chain(uncertain.experiments.iter().map(StillAsked::by_name))
+            .chain(unread.map(|unsure| format!("cannot tell {}", unsure.what)))
+            .collect()
+    }
+
     fn answer(&self) -> Vec<String> {
         let mut lines = vec![String::new(), self.what_you_asked_for.goal.to_string()];
         lines.extend(self.corrections.iter().flat_map(Answered::lines));
+        let experiments = self.experiments();
+        if !experiments.is_empty() {
+            lines.extend(part(TRIED, experiments, ""));
+        }
         let waits = self.waits_on_the_owner();
         if !waits.is_empty() {
             let waits = waits.iter().map(|wait| format!("- {wait}"));
@@ -773,6 +870,7 @@ impl GoalReport {
         let counts = format!("{landed} landed, {active} of them active");
         let said: Vec<String> = std::iter::once(counts)
             .chain(unknown)
+            .chain(self.experiments_by_name())
             .chain(self.waits_on_the_owner())
             .collect();
         format!("- {}: {}", self.what_you_asked_for.goal, said.join("; "))
@@ -783,7 +881,6 @@ impl GoalReport {
         let mut request = vec![asked.goal.to_string()];
         request.extend(asked.reason.iter().map(FreeText::to_string));
         let works = self.what_you_can_do_now.iter().flat_map(Works::lines);
-        let evidence = self.how_we_know.iter().flat_map(Evidence::lines);
         let decisions = self
             .decision_needed
             .iter()
@@ -791,7 +888,7 @@ impl GoalReport {
         [
             part(ASKED, request, ""),
             part(CAN_DO, works.collect(), "Nothing yet"),
-            part(EVIDENCE, evidence.collect(), "Nothing to show yet"),
+            part(EVIDENCE, self.how_we_know.lines(), "Nothing to show yet"),
             part(UNCERTAIN, self.what_remains_uncertain.lines(), "Nothing"),
             part(DECISIONS, decisions.collect(), "None"),
             self.tokens_used(),
@@ -818,6 +915,11 @@ impl Report {
                 }
                 lines.extend(goal.lines());
             }
+        }
+        let without_a_goal = self.experiments_without_a_goal.lines_without_a_goal();
+        if !without_a_goal.is_empty() {
+            lines.extend([String::new(), BETWEEN_GOALS.to_owned(), String::new()]);
+            lines.extend(without_a_goal);
         }
         lines.extend([String::new(), BETWEEN_GOALS.to_owned(), String::new()]);
         lines.extend(self.unchanged.iter().flat_map(Unchanged::lines));

@@ -139,6 +139,27 @@ pub fn unit_scopes_to_land(store: &Store, scopes: Option<&Scopes>) -> Result<Vec
         .collect())
 }
 
+pub fn lanes_left_from_before_the_move(
+    store: &mut Store,
+    os: &dyn Os,
+    run: &Run,
+) -> Result<usize, Error> {
+    let Some(moved) = &run.build else {
+        return Ok(0);
+    };
+    let jobs = Jobs::new(store, os).tagged_from(&MemberTag::of_run(run.id))?;
+    Ok(jobs
+        .into_iter()
+        .filter(|job| {
+            let tag = job.tag.as_deref().and_then(MemberTag::parse);
+            tag.is_some_and(|tag| tag.seat != LANDER_SEAT && tag.seat < STACK_LANDER_SEAT)
+                && !job.state.is_final()
+                && job.state != machines::job::State::Stopping
+                && job.launched_at < moved.since
+        })
+        .count())
+}
+
 pub type Launch<'a> = &'a dyn Fn(Member, &Run) -> Request;
 pub type FileBuild<'a> = &'a dyn Fn(&Path) -> Result<os::Build, os::BuildUnread>;
 

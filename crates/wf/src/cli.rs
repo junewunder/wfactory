@@ -162,7 +162,12 @@ pub enum FactoryCommand {
         from: u32,
         #[arg(help = "How many lanes it is to have, at least 1")]
         to: u32,
-        #[arg(long, default_value = "", help = "Why the number of lanes changes")]
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why the number of lanes changes"
+        )]
         note: String,
     },
     #[command(
@@ -238,7 +243,7 @@ pub enum Command {
             help = "Show at most this many of the newest matching events"
         )]
         limit: u32,
-        #[arg(long, conflicts_with_all = ["name", "unit", "job", "since", "level"], help = "Run this one query instead, read-only, and print its rows")]
+        #[arg(long, conflicts_with_all = ["name", "unit", "job", "level"], help = "Run this one query instead, read-only, and print its rows")]
         sql: Option<String>,
     },
     #[command(
@@ -275,13 +280,7 @@ pub enum Command {
         about = "List the latest verdict of each check at a commit",
         after_help = "Reads the check_run view of state.db: every check a gate, a landing or a measurement ran. For each check it shows the newest pass or fail at the commit, or else at its newest ancestor that has one, and says which commit that was. A verdict of the command the check last ran also counts at every commit with the same files, and the commit it ran on is named; a check with `reads` counts only at the commits it judged. A run that gave no verdict, such as one that could not start, never stands in for a pass or a fail: when one ran on a newer commit than the verdict shown, or later on the same commit, the line says so and --json gives it as `no_verdict_since`. A check with only such runs is listed as no verdict, with a null `verdict` in --json and the newest such run in its other fields. Run it inside the factory's git checkout."
     )]
-    Checks {
-        #[arg(
-            long,
-            help = "The commit to look at: a branch, tag or commit id; defaults to the branch a factory lands on, such as origin/main, as last fetched (lanes fetch it); plain wf defaults to the upstream of the checked-out branch, else HEAD"
-        )]
-        at: Option<String>,
-    },
+    Checks(ChecksAsked),
     #[command(
         about = "Keep the result of a slow step whose output depends only on its inputs, and see what the cache holds",
         after_help = "For a step that takes minutes and gives the same output for the same inputs: an analysis, a generated dataset, a model's output. A factory's own code calls it: Cache::open on the state directory, then a key from what the step reads (file for content wf hashes, value for what the code states, depends_on for another entry's key, depends_on_copy for a folder holding a copy of one, sees for a path by name), then entry, which is a hit to copy_to a folder or a miss whose writer runs the step and commits the folder. get_or_build does both in one call. The folder is the cache's: copy_to and get_or_build empty it and leave exactly the entry there, with a .wf-cache-entry file naming its key, and refuse a folder holding other files. wf makes the key itself, and an entry promises only what was declared. One process writes a key at a time and the others wait; a writer that dies hands the key and its scratch folder to the next. The example factory examples/cache-factory in the wfactory repository shows it. status shows the keys being written and who waits on them, and names commands started as jobs that succeeded several times in a day, long, with one command line, which are worth caching.",
@@ -313,7 +312,7 @@ impl Command {
             Command::Job(job) => job.name(),
             Command::Report(report) => report.name(),
             Command::Submit { .. } => "submit",
-            Command::Checks { .. } => "checks",
+            Command::Checks(_) => "checks",
             Command::Cache(CacheCommand::List) => "cache list",
             Command::Cache(CacheCommand::Why { .. }) => "cache why",
             Command::Machines => "machines",

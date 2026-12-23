@@ -7,20 +7,26 @@ use serde::Serialize;
 use store::Store;
 use tracker::{ClaimRules, Foreseen, Runs, Tracker, UnitForeseen, UnitId, When};
 
-use crate::commands::FactoryKnows;
+use crate::commands::{Call, FactoryKnows, open_store};
 use crate::output::Render;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Asked {
+pub(super) enum Asked {
     Units(Vec<UnitId>),
     EverythingQueued,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
-pub(crate) struct WhenShown(When);
+struct WhenShown(When);
 
-pub(crate) fn when(
+pub(super) fn when(asked: &Asked, call: Call<'_>) -> anyhow::Result<()> {
+    let store = &mut open_store(call.state_dir, call.now)?;
+    call.out
+        .show(&foreseen(store, asked, call.factory, call.now)?)
+}
+
+fn foreseen(
     store: &mut Store,
     asked: &Asked,
     factory: &FactoryKnows<'_>,
@@ -195,7 +201,7 @@ mod tests {
     use store::Store;
     use tracker::{Runs, Tracker, Up};
 
-    use super::{Asked, WhenShown, local, when};
+    use super::{Asked, WhenShown, foreseen, local};
     use crate::commands::FactoryKnows;
     use crate::output::Render;
 
@@ -208,7 +214,7 @@ mod tests {
             lane_kinds,
             ..FactoryKnows::default()
         };
-        when(store, asked, &factory, at(1000)).unwrap()
+        foreseen(store, asked, &factory, at(1000)).unwrap()
     }
 
     #[test]
