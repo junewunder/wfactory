@@ -1368,6 +1368,31 @@ fn a_claude_code_session_that_took_no_unit_has_its_calls_in_the_report_once_its_
 }
 
 #[test]
+fn a_session_closed_after_the_store_moved_under_it_has_its_calls_in_the_report() {
+    let mut session = ClaudeSession::new();
+    let mut mcp = session.server();
+    session.runs("git log");
+    let state =
+        rusqlite::Connection::open(session.factory.root.join(".wf").join("state.db")).unwrap();
+    let version: i64 = state
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    state
+        .pragma_update(None, "user_version", version + 1)
+        .unwrap();
+    drop(mcp.stdin.take());
+    let status = mcp.child.wait().unwrap();
+    assert_eq!(status.code(), Some(75), "{status:?}");
+    state.pragma_update(None, "user_version", version).unwrap();
+
+    assert_eq!(session.owners_commands(), json!([{"ran": "git log"}]));
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["owner-session", 1, 1]])
+    );
+}
+
+#[test]
 fn a_session_that_went_on_after_its_submit_has_each_call_once_under_the_unit_or_the_owner() {
     let mut session = ClaudeSession::new();
     let id = session.factory.add_notes();

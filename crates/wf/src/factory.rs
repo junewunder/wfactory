@@ -1385,12 +1385,11 @@ impl Factory {
         });
         let served = server.serve(lines, std::io::stdout().lock());
         let ended_at = clock.now();
+        log_its_end(ended_at);
         if let Ok(crate::mcp::Ended::StoreMoved(moved)) = served {
-            log_its_end(ended_at);
             return Ok(ended_for_a_moved_store(moved));
         }
         let stopped = server.stop_owner_jobs();
-        log_its_end(ended_at);
         served?;
         stopped?;
         Ok(match signalled.get() {
