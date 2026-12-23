@@ -1,0 +1,7 @@
+stateDiagram-v2
+    [*] --> reserved
+    reserved --> held_by_its_job: started
+    reserved --> given_back: launch_failed
+    reserved --> given_back: launcher_gone
+    held_by_its_job --> [*]
+    given_back --> [*]
