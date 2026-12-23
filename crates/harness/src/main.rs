@@ -64,7 +64,12 @@ use crate::trial::Trial;
 const MANIFEST: &str = "crates/harness/Cargo.toml";
 const BINARY: &str = env!("CARGO_BIN_NAME");
 const READY: &str = "wf-ready";
-const READINESS: &[&[readiness::Question]] = &[readiness::GENERAL, readiness::HOUSE];
+const DEFECT: &str = "bug";
+const READINESS: &[&[readiness::Question]] = &[
+    readiness::GENERAL,
+    &readiness::of_defects(DEFECT),
+    readiness::HOUSE,
+];
 const WORDS_FROM: WordsFrom = WordsFrom::SignedInAccount;
 const KIND: &str = "issue";
 const PREVIOUS: &str = "previous.json";
@@ -175,6 +180,7 @@ fn offered_to_sessions(factory: Factory) -> Factory {
         .fold(factory, Factory::owner_job)
         .job_target(test_target::job_target())
         .tool(tell_owner::tool())
+        .tool(experiment::tried())
 }
 
 fn owner_job_names() -> Vec<String> {

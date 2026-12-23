@@ -7,7 +7,7 @@ use wf::anyhow::Context;
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, SignedDuration, Timestamp, anyhow, json};
 
-use goals::{Goals, Listing, MistakeName, Remark, Seen, Work};
+use goals::{Fact, GatePasses, Goals, Listing, MistakeName, Remark, Seen, Sources, Work};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(30);
 const MOST_ISSUES: usize = 5000;
@@ -18,7 +18,8 @@ enum GoalCommand {
     #[command(about = "Read the repo's issues from GitHub and keep the list, as the schedule does")]
     Refresh,
     #[command(
-        about = "Print each goal, the owner's view of it and its issues, from the list the last refresh kept"
+        about = "Print each goal, the owner's view of it and how far each of its issues got, from the list the last refresh kept",
+        after_help = "Each issue is shown at the furthest of four states, with its evidence. Proposed: the issue itself. Demonstrated: the last commit of its work that the gate check passed on, and the check's name. A pass at the merge base, or a gate that only fails as the merge base does, demonstrates nothing. Landed: the commit it landed as, found on origin/main in this checkout. Active: the build the open run is using holds that commit. A landed issue is not active until up moves the run to a build that holds it.\n\nWhere the furthest state cannot be told, such as whether a landed commit is active while no run is open, the state is unknown, with the reason. When an issue landed more than once, the evidence is that of the last unit that landed it.\n\nWith --json each issue has progress, with the fields state, proposed, demonstrated, landed and active. Each of demonstrated and landed has fact (known, none or unknown). active has answer (held, not_held or cannot_tell), or is null when nothing landed. What is unknown has why."
     )]
     List,
     #[command(
@@ -222,8 +223,21 @@ fn refresh(hand: &Hand<'_>) -> anyhow::Result<Listing> {
     Ok(listing)
 }
 
-fn list(hand: &Hand<'_>) -> anyhow::Result<()> {
+fn list(hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let goals = Goals::of(&kept(hand)?, &Work::read(hand.state_dir())?);
+    let passes = GatePasses::read(hand.state_dir(), &crate::check().name);
+    let copy = hand.run_copy();
+    let hand = &*hand;
+    let goals = goals.with_progress(&Sources {
+        demonstrated: &|unit| passes.demonstrated(unit),
+        landed: &|commit| match hand.root() {
+            Ok(root) => goals::landed_on(root, crate::red_tip::TIP, commit),
+            Err(error) => Fact::Unknown {
+                why: error.to_string(),
+            },
+        },
+        active: &|commit| hand.run_holds(&copy, commit),
+    });
     hand.show(&goals.human(), &serde_json::to_value(&goals)?)
 }
 

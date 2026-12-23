@@ -581,6 +581,31 @@ fn the_best_match_is_a_whole_name_then_the_most_words_then_name_former_name_and_
     assert_eq!(checkout.finds_ids("sign beta")[..2], ["E-005", "E-002"]);
 }
 
+#[test]
+fn a_finding_is_searched_after_the_question_and_still_after_a_reopen_set_it_aside() {
+    let checkout = Checkout::new();
+    let closed = checkout.asks("Alpha", "Does it help?").id();
+    checkout.asks("Bravo", "Is a lantern read?");
+    let finding = String::from("Every lantern was ignored.");
+    let closing = Closing {
+        outcome: String::from("refuted"),
+        learned: vec![String::from("Nobody minded."), finding.clone()],
+        uncertain: String::from("nothing"),
+        next: String::from("nothing"),
+    };
+    checkout.records.close(closed, &closing).unwrap();
+    assert_eq!(checkout.finds_ids("lantern"), ["E-002", "E-001"]);
+    assert_eq!(
+        checkout.finds("ignored"),
+        [(String::from("E-001"), Matched::Finding(finding.clone()))]
+    );
+    checkout.records.reopen(closed, "a new count").unwrap();
+    assert_eq!(
+        checkout.finds("ignored"),
+        [(String::from("E-001"), Matched::EarlierFinding(finding))]
+    );
+}
+
 const DESIGN_EDITS: [(&str, &str); 14] = [
     ("Does a made-up reminder help?", "Does a made-up sign help?"),
     ("no reminder", "an old reminder"),

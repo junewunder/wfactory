@@ -1,3 +1,4 @@
+mod defects;
 mod general;
 mod house;
 mod markdown;
@@ -14,6 +15,7 @@ use std::fmt;
 
 use super::Assignment;
 
+pub use defects::of_defects;
 pub use general::GENERAL;
 pub use house::HOUSE;
 pub use markdown::on_one_line;
@@ -23,7 +25,14 @@ pub struct Question {
     pub key: &'static str,
     pub asks: &'static str,
     pub ready: Answer,
+    pub asked_of: AskedOf,
     pub read: fn(&Assignment) -> Reading,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskedOf {
+    EveryIssue,
+    IssuesLabelled(&'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +84,7 @@ pub fn review(record: &Assignment, sets: &[&[Question]]) -> Result<Review, KeyAs
         return Err(KeyAskedTwice(twice.key));
     }
     let answered = questions()
+        .filter(|question| question.asked_of.includes(record))
         .map(|question| Answered {
             key: question.key,
             asks: question.asks,
@@ -97,6 +107,18 @@ pub fn log(record: &Assignment, sets: &[&[Question]]) {
         ),
         Err(error) => {
             tracing::warn!(name: "readiness.refused", issue = %record.url, %error);
+        }
+    }
+}
+
+impl AskedOf {
+    fn includes(self, record: &Assignment) -> bool {
+        match self {
+            AskedOf::EveryIssue => true,
+            AskedOf::IssuesLabelled(wanted) => record
+                .labels
+                .iter()
+                .any(|label| label.eq_ignore_ascii_case(wanted)),
         }
     }
 }

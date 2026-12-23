@@ -1468,7 +1468,8 @@ fn an_adoption_of_a_closed_supported_experiment_is_written_listed_and_logged() {
         "Made-up reminder in the guidance (A-001)
   scope: made-up.md  text: - Ask first = always.
   scope: experiments/E-001.toml
-  evidence: Made-up reminder (E-001)  closed as supported\n"
+  evidence: Made-up reminder (E-001)  closed as supported
+  look back: no experiment it rests on names a friction, so there is none to measure\n"
     );
     assert_eq!(
         checkout.json(at, &list),
@@ -1486,6 +1487,7 @@ fn an_adoption_of_a_closed_supported_experiment_is_written_listed_and_logged() {
                 "fingerprint_before": "made-up-old",
                 "fingerprint_after": "made-up-new",
             },
+            "look_backs": [],
         }])
     );
     assert_eq!(
