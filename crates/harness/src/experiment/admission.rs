@@ -92,6 +92,10 @@ fn withdrawn_by(issue: &Issue, at: &IssueRef, experiment: Id) -> Option<String> 
     Some(format!("{WITHDRAWN}{}: {why}", at.key()))
 }
 
+pub fn sample_line() -> String {
+    format!("{NAMED_BY} {}", Id::FIRST)
+}
+
 fn asks_for(issue: &Issue) -> Result<Id, String> {
     if has_both_labels(|label| issue.has_label(label)) {
         return Err(format!(
@@ -107,7 +111,8 @@ fn asks_for(issue: &Issue) -> Result<Id, String> {
             .parse()
             .map_err(|bad: experiments::BadId| bad.to_string()),
         (None, _) => Err(format!(
-            "its body names no experiment: add a line such as `{NAMED_BY} E-001`"
+            "its body names no experiment: add a line such as `{}`",
+            sample_line()
         )),
         (Some(_), Some(_)) => Err(format!(
             "its body has more than one line that starts with `{NAMED_BY}`: keep one, and open an issue for each other experiment"

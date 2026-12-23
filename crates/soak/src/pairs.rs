@@ -327,6 +327,7 @@ mod tests {
         for known in [
             ["store-locked", "store-moved"],
             ["lock-left", "tree-deleted"],
+            ["remote-away", "remote-rewound"],
         ] {
             assert!(excluded.contains(&known.map(str::to_owned)), "{known:?}");
         }
@@ -477,11 +478,13 @@ mod tests {
                 Half::Second => "frost",
             },
             unit,
+            removed: None,
+            rewound: None,
             bound: None,
             stood,
             pair_over: None,
         };
-        Recovery::measure(strike, sql).unwrap()
+        Recovery::measure(strike, sql, None, |_| false).unwrap()
     }
 
     fn breach(said: &str, unit: Option<i64>, second: Option<i64>) -> Breach {

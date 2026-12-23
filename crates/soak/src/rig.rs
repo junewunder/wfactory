@@ -13,6 +13,7 @@ use test_services::{OwnedServices, own_services};
 use tracker::UnitId;
 
 use crate::breach::Breach;
+use crate::fault::REMOTE_AWAY;
 use crate::injector::Awaits;
 use crate::kill::{Kills, keeper};
 use crate::landed::{Remote, unchecked_landings};
@@ -64,7 +65,6 @@ pub struct Rig<'a> {
     jobs: String,
     os: Systemd,
     toy: Toy,
-    remote: Remote,
     clock: Clock<'a>,
 }
 
@@ -87,7 +87,6 @@ impl<'a> Rig<'a> {
     ) -> anyhow::Result<Rig<'a>> {
         let world = root.join("world");
         said_by(Command::new(&programs.toy_seed).arg(&world).args(functions))?;
-        let remote = Remote::just_seeded(&world.join("origin.git"))?;
         scripted_worker(root, held)?;
         let path = std::env::var_os("PATH").context("PATH is not set")?;
         put_shim_ahead_of(&starter_on(&path)?, root)?;
@@ -108,9 +107,12 @@ impl<'a> Rig<'a> {
             jobs,
             os: Systemd::new(),
             toy,
-            remote,
             clock,
         })
+    }
+
+    pub fn remote(&self) -> anyhow::Result<Remote> {
+        Remote::just_seeded(&self.toy.origin)
     }
 
     pub fn kills(&self) -> Kills<'_> {
@@ -202,13 +204,14 @@ impl<'a> Rig<'a> {
         Ok(left)
     }
 
-    pub fn judged_once_settled(&self, seeded: &[&str]) -> anyhow::Result<Verdict> {
+    pub fn judged_once_settled(&self, seeded: &[&str], remote: &Remote) -> anyhow::Result<Verdict> {
         let on_default_branch = |function: &str| self.toy.is_on_the_default_branch(function);
         let mut world = World {
             store: self.toy.store_to_read()?,
             os: &self.os,
             repo: &self.toy.repo,
             on_default_branch: &on_default_branch,
+            removed: &|commit| remote.was_removed(commit),
             seeded,
         };
         let mut watch = Watch::default();
@@ -228,9 +231,9 @@ impl<'a> Rig<'a> {
         self.toy.state_dir().join(promises::LOG)
     }
 
-    pub fn breaches(&self) -> anyhow::Result<Vec<Breach>> {
+    pub fn breaches(&self, remote: &Remote) -> anyhow::Result<Vec<Breach>> {
         let mut breaches = promises::breaches(&self.toy.state_dir())?;
-        breaches.extend(unchecked_landings(&self.remote, &self.read_store()?)?);
+        breaches.extend(unchecked_landings(remote, &self.read_store()?)?);
         Ok(breaches)
     }
 }
@@ -384,11 +387,11 @@ root=$(dirname "$0")
 name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
 looks() {{ cat "$root/looks" 2>/dev/null || echo 0; }}
 is_served() {{ [ ! -e "$root/{WORKER_FAILS}" ] || exit 1; }}
-meets_the_starts_fault() {{ grep -qsxF "$name" "$root/{STARTS_REFUSED}" "$root/{STARTS_SLOW}"; }}
+meets_the_fault() {{ grep -qsxF "$name" "$root/{STARTS_REFUSED}" "$root/{STARTS_SLOW}" "$root/{REMOTE_AWAY}"; }}
 until_seen_at_work() {{
   local first
   first=$(looks)
-  while [ -e "$root/looks" ] && [ "$(looks)" -lt $((first + 2)) ] && ! meets_the_starts_fault; do
+  while [ -e "$root/looks" ] && [ "$(looks)" -lt $((first + 2)) ] && ! meets_the_fault; do
     is_served
     sleep 0.05
   done
@@ -480,8 +483,8 @@ mod tests {
     }
 
     #[test]
-    fn the_struck_worker_goes_on_to_the_next_start_while_a_starts_fault_stands() {
-        for flag in [STARTS_REFUSED, STARTS_SLOW] {
+    fn the_struck_worker_goes_on_while_starts_or_the_remote_are_disrupted() {
+        for flag in [STARTS_REFUSED, STARTS_SLOW, REMOTE_AWAY] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             let worker = scripted_worker(root, &[]).unwrap();

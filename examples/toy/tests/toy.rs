@@ -2037,3 +2037,107 @@ fi
         assert_eq!(probe_clamp_at(&toy.origin, &tip).as_deref(), Ok("right"));
     }
 }
+
+fn base_the_lane_journaled(toy: &Toy) -> String {
+    let journal = rusqlite::Connection::open_with_flags(
+        toy.repo.join(".wf/state.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    journal
+        .query_row(
+            "SELECT json_extract(result, '$.base') FROM effect WHERE unit = 1 AND attempt = 1 AND kind = 'workspace'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_case_cut_from_the_lanes_journal_holds_its_inputs_and_only_the_landed_work_passes() {
+    let toy = Toy::new(&RIGHT);
+    toy.json(&["tracker", "drop", "2"]);
+    toy.lane();
+    toy.lander();
+    let state_dir = toy.repo.join(".wf");
+    let base = base_the_lane_journaled(&toy);
+    let landed = git(&toy.origin, &["rev-parse", "main"]);
+    assert_ne!(base, landed, "slugify did not land");
+
+    let id = "write-slugify";
+    let made = cases::cut(
+        &toy.repo,
+        &state_dir,
+        &cases::Cut {
+            unit: "toy/slugify",
+            id,
+            attempt: 1,
+            base: None,
+            goal: None,
+            split: Some(cases::Split::Development),
+        },
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(&made.at).unwrap();
+    for line in [
+        format!("base = \"{base}\""),
+        format!("landed = \"{landed}\""),
+    ] {
+        assert!(manifest.lines().any(|held| held == line), "{manifest}");
+    }
+    let sealed_check = r#"
+[sealed_check]
+command = ["python3", "-m", "unittest", "-q", "tests.test_slugify"]
+time_limit = "1m"
+files = ["tests/test_slugify.py"]
+"#;
+    std::fs::write(&made.at, manifest + sealed_check).unwrap();
+
+    let case = cases::materialize(&toy.repo, &state_dir, id, cases::Use::Development).unwrap();
+    let at_base = toy.root.join("at-base");
+    git(
+        &toy.root,
+        &["clone", "-q", toy.origin.to_str().unwrap(), "at-base"],
+    );
+    git(&at_base, &["checkout", "-q", "--detach", &base]);
+    assert_eq!(case.files, ["inputs.md"]);
+    assert_eq!(
+        std::fs::read(case.at.join(cases::ASSIGNMENT_DIR).join("inputs.md")).unwrap(),
+        toy::inputs_for("slugify", &at_base).unwrap().into_bytes()
+    );
+    let given: Value =
+        serde_json::from_slice(&std::fs::read(case.at.join(cases::GIVEN_FILE)).unwrap()).unwrap();
+    let mut unknown: Vec<&str> = given
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, field)| field.get("known").is_none())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    unknown.sort_unstable();
+    assert_eq!(
+        unknown,
+        ["ground_rules", "may_start", "worker"],
+        "a toy session starts no job and picks no worker, and ground rules are never journaled apart; the lane journals the rest: {given}"
+    );
+
+    let case_repo = case.at.join(cases::REPO_DIR);
+    let judged = |repo: &Path, revision: &str| {
+        let checked = cases::check(
+            &toy.repo,
+            &state_dir,
+            id,
+            &cases::Candidate { repo, revision },
+            cases::Use::Development,
+        )
+        .unwrap();
+        assert_eq!(checked.fingerprint.as_ref(), Ok(&case.fingerprint));
+        checked.judged
+    };
+    let at_the_base = judged(&case_repo, &base);
+    assert!(
+        matches!(at_the_base, wf::Judged::Fail { exit: Some(1), .. }),
+        "{at_the_base:?}"
+    );
+    assert_eq!(judged(&toy.origin, &landed), wf::Judged::Pass);
+}

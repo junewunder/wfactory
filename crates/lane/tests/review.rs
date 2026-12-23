@@ -222,6 +222,39 @@ fn a_review_of_a_tree_that_moved_off_its_candidate_starts_no_reviewer() {
 }
 
 #[test]
+fn a_sessions_tools_know_it_by_the_id_the_program_hears_even_when_it_is_continued() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let scoped = support::Scoped::default();
+    for _ in 0..3 {
+        harness.plan(SessionPlan {
+            scoped: Some(scoped.clone()),
+            ..SessionPlan::done("hello")
+        });
+    }
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let mut works = |ask: &Ask| {
+        let said = cx.session(&workspace, ask).unwrap();
+        said.session().unwrap().clone()
+    };
+    let first = works(&ask("fix it"));
+    let continued = works(&fix_after_review(FINDINGS, first.clone()));
+    let cold = works(&ask("fix it again"));
+    assert_eq!(continued.id(), first.id());
+    assert_ne!(cold.id(), first.id());
+    let known: Vec<String> = scoped
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|scope| scope.as_ref().unwrap().session.clone())
+        .collect();
+    assert_eq!(known, [first.id(), continued.id(), cold.id()]);
+}
+
+#[test]
 fn a_session_whose_transcript_is_gone_starts_fresh_and_the_log_says_so() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");

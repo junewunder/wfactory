@@ -123,16 +123,22 @@ impl fmt::Display for Entry {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Half {
     First,
     Second,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Number {
     pub entry: usize,
     pub half: Option<Half>,
+}
+
+impl Number {
+    pub fn alone(entry: usize) -> Number {
+        Number { entry, half: None }
+    }
 }
 
 impl fmt::Display for Number {

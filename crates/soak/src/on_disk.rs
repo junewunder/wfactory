@@ -190,9 +190,11 @@ mod tests {
                 run: &|_| panic!("a fault on disk kills no service"),
             };
             let store = Store::open_to_read(&run.database).unwrap();
+            let remote = tempfile::tempdir().unwrap();
             let mut injector = Injector::new(
                 &plan,
                 &run,
+                crate::injector::tests::remote(remote.path()),
                 |_| Some("a"),
                 store.read_only().unwrap(),
                 &|| Timestamp::UNIX_EPOCH,

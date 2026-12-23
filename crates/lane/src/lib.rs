@@ -20,6 +20,7 @@ mod effort;
 mod entries;
 mod error;
 mod failed_at;
+mod failed_check_steps;
 mod fence;
 mod gather;
 mod git;
@@ -120,6 +121,7 @@ pub use crate::entries::{
 };
 pub use crate::error::Error;
 pub use crate::failed_at::{FailedAt, failed_at};
+pub use crate::failed_check_steps::{FailedCheckStep, failed_check_steps};
 pub use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Held, Looked,
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,

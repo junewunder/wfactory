@@ -8,6 +8,7 @@ use machines::fault::{Event, State};
 use machines::{Machine, step};
 use rusqlite::Connection;
 
+use crate::Remote;
 use crate::fault::{Inject, Injection, Injects, Run, Struck, Undo};
 use crate::kill::{Kills, Target};
 use crate::plan::{Entry, Half, Number, Plan, Planned};
@@ -17,7 +18,10 @@ use crate::rig::Looks;
 struct Turn<'a> {
     number: Number,
     planned: &'a Planned,
-    struck: Struck<'a>,
+    run: &'a Run<'a>,
+    lock: Option<Connection>,
+    attempt: Option<u32>,
+    function: &'a str,
     state: State,
     injected_at: Option<Instant>,
     found_instead: Option<&'static str>,
@@ -52,6 +56,7 @@ enum Blow {
 }
 
 pub struct Injector<'a> {
+    pub remote: Remote,
     rounds: Vec<Round<'a>>,
     store: Connection,
     looks: Looks,
@@ -63,6 +68,7 @@ impl<'a> Injector<'a> {
     pub fn new(
         plan: &'a Plan,
         run: &'a Run<'a>,
+        remote: Remote,
         function_of: impl Fn(i64) -> Option<&'a str>,
         store: Connection,
         wall: &'a dyn Fn() -> Timestamp,
@@ -75,13 +81,10 @@ impl<'a> Injector<'a> {
             anyhow::Ok(Turn {
                 number,
                 planned,
-                struck: Struck {
-                    run,
-                    function,
-                    trigger: planned.trigger,
-                    attempt: None,
-                    lock: None,
-                },
+                run,
+                function,
+                lock: None,
+                attempt: None,
                 state: State::INITIAL,
                 injected_at: None,
                 found_instead: None,
@@ -114,6 +117,7 @@ impl<'a> Injector<'a> {
             looks.count(0)?;
         }
         Ok(Injector {
+            remote,
             rounds,
             store,
             looks,
@@ -140,9 +144,9 @@ impl<'a> Injector<'a> {
         };
         round.gives_up_a_second_too_late(now, out)?;
         for turn in round.turns_mut() {
-            turn.undoes_once_past(now, out)?;
+            turn.undoes_once_past(now, &mut self.remote, out)?;
         }
-        if !round.strikes_what_is_ready(now, &mut self.store, &self.kills, out)? {
+        if !round.strikes_what_is_ready(now, &mut self.store, &self.kills, &mut self.remote, out)? {
             return self.looks.one_more();
         }
         self.looks_no_more_once_none_is_planned()
@@ -158,11 +162,20 @@ impl<'a> Injector<'a> {
     }
 
     pub fn recoveries(&self) -> anyhow::Result<Vec<Recovery>> {
-        self.rounds
-            .iter()
-            .flat_map(Round::strikes)
-            .map(|strike| Recovery::measure(strike, &self.store))
-            .collect()
+        let mut recoveries = Vec::new();
+        for (index, round) in self.rounds.iter().enumerate() {
+            let later = self.rounds.iter().skip(index + 1);
+            let next = later
+                .flat_map(Round::turns)
+                .find_map(|turn| turn.stood)
+                .map(|stood| stood.injected);
+            for strike in round.strikes(&self.remote) {
+                recoveries.push(Recovery::measure(strike, &self.store, next, |commit| {
+                    self.remote.was_removed(commit)
+                })?);
+            }
+        }
+        Ok(recoveries)
     }
 
     pub fn end(&mut self, out: &mut dyn Write) -> anyhow::Result<()> {
@@ -178,7 +191,7 @@ impl<'a> Injector<'a> {
                 } else if turn.state == State::Injected
                     && let Some(undo) = &turn.planned.fault.undo
                 {
-                    turn.undoes(undo, out)?;
+                    turn.undoes(undo, &mut self.remote, out)?;
                 }
             }
         }
@@ -209,22 +222,23 @@ impl<'a> Round<'a> {
         now: Instant,
         store: &mut Connection,
         kills: &Kills<'_>,
+        remote: &mut Remote,
         out: &mut dyn Write,
     ) -> anyhow::Result<bool> {
         let in_one_look = self.strikes_in_one_look;
         let mut ready = Vec::new();
         for turn in self.turns_mut().filter(|turn| turn.state == State::Planned) {
-            let Some(blow) = turn.readies(store, kills)? else {
+            let Some(blow) = turn.readies(store, kills, remote)? else {
                 return Ok(false);
             };
             if in_one_look {
                 ready.push((turn, blow));
-            } else if turn.strikes(blow, now, kills, out)? != Injection::Done {
+            } else if turn.strikes(blow, now, kills, remote, out)? != Injection::Done {
                 return Ok(false);
             }
         }
         for (turn, blow) in ready {
-            if turn.strikes(blow, now, kills, out)? != Injection::Done {
+            if turn.strikes(blow, now, kills, remote, out)? != Injection::Done {
                 return Ok(false);
             }
         }
@@ -246,13 +260,29 @@ impl<'a> Round<'a> {
         }
     }
 
-    fn strikes(&self) -> Vec<Strike> {
+    fn strikes(&self, remote: &Remote) -> Vec<Strike> {
+        let rewound = self
+            .turns()
+            .filter(|turn| remote.removed_by(turn.number).is_some())
+            .find_map(|turn| turn.stood)
+            .map(|stood| stood.injected);
         let over = |turn: &Turn<'_>| turn.stood.map(|stood| stood.over());
         let pair_over = self
             .second
             .as_ref()
             .and_then(|second| Some(over(&self.first)?.max(over(second)?)));
-        self.turns().map(|turn| turn.strike(pair_over)).collect()
+        self.turns()
+            .map(|turn| Strike {
+                number: turn.number,
+                fault: turn.planned.fault.name,
+                unit: turn.planned.trigger.unit,
+                removed: remote.removed_by(turn.number).map(str::to_owned),
+                rewound,
+                bound: turn.bound,
+                stood: turn.stood,
+                pair_over,
+            })
+            .collect()
     }
 }
 
@@ -262,10 +292,15 @@ impl Turn<'_> {
             .is_some_and(|at| now.saturating_duration_since(at) >= self.planned.fault.active_for())
     }
 
-    fn undoes_once_past(&mut self, now: Instant, out: &mut dyn Write) -> anyhow::Result<()> {
+    fn undoes_once_past(
+        &mut self,
+        now: Instant,
+        remote: &mut Remote,
+        out: &mut dyn Write,
+    ) -> anyhow::Result<()> {
         match &self.planned.fault.undo {
             Some(undo) if self.state == State::Injected && self.is_past(now) => {
-                self.undoes(undo, out)
+                self.undoes(undo, remote, out)
             }
             _ => Ok(()),
         }
@@ -275,6 +310,7 @@ impl Turn<'_> {
         &mut self,
         store: &mut Connection,
         kills: &Kills<'_>,
+        remote: &mut Remote,
     ) -> anyhow::Result<Option<Blow>> {
         let trigger = self.planned.trigger;
         let fault = self.planned.fault;
@@ -289,9 +325,9 @@ impl Turn<'_> {
         let Some(step) = trigger.find(store)? else {
             return Ok(None);
         };
-        self.struck.attempt = Some(step.tag.attempt);
+        self.attempt = Some(step.tag.attempt);
         if let Inject::OnDisk { hindered, .. } = fault.inject {
-            self.found_instead = hindered(&self.struck)
+            self.found_instead = hindered(&self.struck(remote))
                 .with_context(|| format!("cannot tell whether {} can strike", fault.name))?;
             if self.found_instead.is_some() {
                 return Ok(None);
@@ -305,10 +341,11 @@ impl Turn<'_> {
         blow: Blow,
         now: Instant,
         kills: &Kills<'_>,
+        remote: &mut Remote,
         out: &mut dyn Write,
     ) -> anyhow::Result<Injection> {
         let injection = match blow {
-            Blow::Do(injects) => self.injects(injects, out)?,
+            Blow::Do(injects) => self.injects(injects, remote, out)?,
             Blow::Kill {
                 target,
                 mut command,
@@ -323,7 +360,11 @@ impl Turn<'_> {
                     ?command
                 )
                 .entered();
-                self.injects(|_| (kills.run)(&mut command).map(|()| Injection::Done), out)?
+                self.injects(
+                    |_| (kills.run)(&mut command).map(|()| Injection::Done),
+                    remote,
+                    out,
+                )?
             }
         };
         if injection == Injection::Done {
@@ -332,20 +373,10 @@ impl Turn<'_> {
         Ok(injection)
     }
 
-    fn strike(&self, pair_over: Option<Timestamp>) -> Strike {
-        Strike {
-            number: self.number,
-            fault: self.planned.fault.name,
-            unit: self.planned.trigger.unit,
-            bound: self.bound,
-            stood: self.stood,
-            pair_over,
-        }
-    }
-
     fn injects(
         &mut self,
         inject: impl FnOnce(&mut Struck<'_>) -> anyhow::Result<Injection>,
+        remote: &mut Remote,
         out: &mut dyn Write,
     ) -> anyhow::Result<Injection> {
         let fault = self.planned.fault;
@@ -355,8 +386,8 @@ impl Turn<'_> {
         };
         let to = step(self.state, event)?;
         let injected = (self.wall)();
-        let injection =
-            inject(&mut self.struck).with_context(|| format!("cannot {event} {}", fault.name))?;
+        let injection = inject(&mut self.struck(remote))
+            .with_context(|| format!("cannot {event} {}", fault.name))?;
         if let Injection::NotYet { found } = injection {
             self.found_instead = Some(found);
             return Ok(injection);
@@ -366,14 +397,22 @@ impl Turn<'_> {
             injected,
             undone: None,
         });
-        self.says(said, out)?;
+        match remote.removed_by(self.number) {
+            Some(commit) => self.says(&format!("{said}, removed {commit}"), out),
+            None => self.says(said, out),
+        }?;
         Ok(injection)
     }
 
-    fn undoes(&mut self, undo: &Undo, out: &mut dyn Write) -> anyhow::Result<()> {
+    fn undoes(
+        &mut self,
+        undo: &Undo,
+        remote: &mut Remote,
+        out: &mut dyn Write,
+    ) -> anyhow::Result<()> {
         let to = step(self.state, Event::Undo)?;
         let undone = (self.wall)();
-        (undo.does)(&mut self.struck)
+        (undo.does)(&mut self.struck(remote))
             .with_context(|| format!("cannot {} {}", Event::Undo, self.planned.fault.name))?;
         self.state = to;
         if let Some(stood) = &mut self.stood {
@@ -399,6 +438,18 @@ impl Turn<'_> {
         self.says(&why, out)
     }
 
+    fn struck<'a>(&'a mut self, remote: &'a mut Remote) -> Struck<'a> {
+        Struck {
+            number: self.number,
+            run: self.run,
+            lock: &mut self.lock,
+            function: self.function,
+            remote,
+            trigger: self.planned.trigger,
+            attempt: self.attempt,
+        }
+    }
+
     fn says(&self, said: &str, out: &mut dyn Write) -> anyhow::Result<()> {
         writeln!(
             out,
@@ -410,15 +461,18 @@ impl Turn<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::Cell;
     use std::collections::BTreeSet;
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
+    use clap::Parser;
+
     use super::*;
-    use crate::fault::{FAULTS, Fault, Reach};
+    use crate::Options;
+    use crate::fault::{FAULTS, Fault, Reach, named};
     use crate::pairs::{Candidates, overlap};
     use crate::plan::StepOpen;
     use crate::rig::WORKER_FAILS;
@@ -471,6 +525,41 @@ mod tests {
         Timestamp::from_second(1_800_000_000).unwrap()
     }
 
+    fn git(root: &Path, args: &[&str]) -> String {
+        let said = crate::rig::said_by(
+            std::process::Command::new("git")
+                .current_dir(root)
+                .args([
+                    "-c",
+                    "user.name=soak",
+                    "-c",
+                    "user.email=soak@localhost",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args),
+        )
+        .unwrap();
+        String::from_utf8(said).unwrap().trim().to_owned()
+    }
+
+    pub(crate) fn remote(root: &Path) -> Remote {
+        git(root, &["init", "-q", "-b", "default", "repo"]);
+        git(
+            root,
+            &["-C", "repo", "commit", "--allow-empty", "-m", "seed"],
+        );
+        git(root, &["clone", "-q", "--bare", "repo", "origin.git"]);
+        Remote::just_seeded(&root.join("origin.git")).unwrap()
+    }
+
+    fn lands(root: &Path, name: &str) -> String {
+        let repo = root.join("repo");
+        git(&repo, &["commit", "--allow-empty", "-m", name]);
+        git(&repo, &["push", "-q", "../origin.git", "HEAD"]);
+        git(&repo, &["rev-parse", "HEAD"])
+    }
+
     fn store_with_two_open_sessions(root: &Path) -> Connection {
         let store = store::Store::open(&root.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
         store
@@ -501,6 +590,191 @@ mod tests {
     }
 
     #[test]
+    fn the_plan_puts_the_remote_back_on_time_or_when_the_run_ends_early() {
+        let options =
+            Options::parse_from(["soak", "--function", "clamp", "--faults", "remote-away"]);
+        let plan = options.plan().unwrap();
+        let after = plan.entries[0].first.fault.undo.as_ref().unwrap().after;
+        for early in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let store = store_with_two_open_sessions(root);
+            let os = os::Scripted::new();
+            let run = run_in(root);
+            let mut injector = Injector::new(
+                &plan,
+                &run,
+                remote(root),
+                function_of,
+                store,
+                &wall,
+                no_kills(&os),
+            )
+            .unwrap();
+            let origin = root.join("origin.git");
+            let (start, mut out) = (beginning(), Vec::new());
+            injector.look(start, &mut out).unwrap();
+            injector.look(start + after / 2, &mut out).unwrap();
+            assert!(
+                !origin.exists(),
+                "keep the remote away for the planned time"
+            );
+            if early {
+                injector.end(&mut out).unwrap();
+            } else {
+                injector.look(start + after, &mut out).unwrap();
+            }
+            assert!(
+                !root.join("remote-away").exists(),
+                "clear the worker flag on undo"
+            );
+            assert!(origin.exists(), "put the remote back when the fault ends");
+        }
+    }
+
+    #[test]
+    fn repeated_rewinds_report_their_own_tip_and_accept_guard_stops_for_each_others_tip() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let options = Options::parse_from([
+            "soak",
+            "--function",
+            "clamp",
+            "--function",
+            "roman",
+            "--faults",
+            "remote-rewound,remote-rewound",
+        ]);
+        let plan = options.plan().unwrap();
+        let store = store_with_two_open_sessions(root);
+        let os = os::Scripted::new();
+        let run = run_in(root);
+        let mut injector = Injector::new(
+            &plan,
+            &run,
+            remote(root),
+            function_of,
+            store,
+            &wall,
+            no_kills(&os),
+        )
+        .unwrap();
+        let [one, two] = ["one", "two"].map(|name| lands(root, name));
+        let mut out = Vec::new();
+        injector.look(beginning(), &mut out).unwrap();
+        injector.look(beginning(), &mut out).unwrap();
+        injector.end(&mut out).unwrap();
+        let mut store =
+            store::Store::open(&root.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut tracker = tracker::Tracker::new(&mut store);
+        for (entry, other_tip) in plan.entries.iter().zip([&one, &two]) {
+            tracker
+                .escalate_with_cause(
+                    tracker::UnitId(entry.first.trigger.unit),
+                    1,
+                    &format!("dropped\n{other_tip} another landing"),
+                    tracker::Cause::brings_back(),
+                    wall(),
+                )
+                .unwrap();
+        }
+        let recoveries = injector.recoveries().unwrap();
+        assert_eq!(recoveries.len(), 2);
+        for (recovery, tip) in recoveries.iter().zip([two, one]) {
+            assert!(
+                !recovery.fails(),
+                "accept a guard stop naming the other rewind's tip: {recovery}"
+            );
+            assert!(
+                recovery.to_string().contains(&format!("removed {tip}")),
+                "{recovery}"
+            );
+        }
+    }
+
+    fn recoveries_of_a_pair_when_a_unit_sticks_before_both_are_over(
+        fault: &str,
+        unit: i64,
+        cause: tracker::Cause,
+    ) -> Vec<Recovery> {
+        let plan = pairs_of(1, 1, &[named(fault).unwrap(), LEAVES_ANOTHER_MARK], &[1]);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let store = store_with_two_open_sessions(root);
+        let remote = remote(root);
+        let tip = lands(root, "one");
+        let os = os::Scripted::new();
+        let run = run_in(root);
+        let passed = Cell::new(0);
+        let wall = || wall() + SignedDuration::from_secs(passed.get());
+        let mut injector = Injector::new(
+            &plan,
+            &run,
+            remote,
+            function_of,
+            store,
+            &wall,
+            no_kills(&os),
+        )
+        .unwrap();
+        injector.look(beginning(), &mut Vec::new()).unwrap();
+        passed.set(1);
+        let mut store =
+            store::Store::open(&root.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        tracker::Tracker::new(&mut store)
+            .escalate_with_cause(
+                tracker::UnitId(unit),
+                1,
+                &format!("dropped\n{tip} the landing"),
+                cause,
+                wall(),
+            )
+            .unwrap();
+        passed.set(2);
+        injector.end(&mut Vec::new()).unwrap();
+        injector.recoveries().unwrap()
+    }
+
+    #[test]
+    fn a_unit_the_guard_stops_after_a_rewind_is_expected_for_both_faults_of_the_pair() {
+        let recoveries = recoveries_of_a_pair_when_a_unit_sticks_before_both_are_over(
+            "remote-rewound",
+            1,
+            tracker::Cause::brings_back(),
+        );
+        assert_eq!(recoveries.len(), 2);
+        for recovery in &recoveries {
+            assert!(!recovery.fails(), "{recovery}");
+            assert!(
+                recovery.to_string().contains("stuck as expected"),
+                "{recovery}"
+            );
+        }
+        let removed = |recovery: &&Recovery| recovery.to_string().contains(", removed ");
+        assert_eq!(
+            recoveries.iter().filter(removed).count(),
+            1,
+            "only the rewind removed a commit: {recoveries:?}"
+        );
+    }
+
+    #[test]
+    fn a_unit_stuck_while_the_remote_is_away_counts_though_the_other_fault_of_the_pair_struck_too()
+    {
+        let recoveries = recoveries_of_a_pair_when_a_unit_sticks_before_both_are_over(
+            crate::fault::REMOTE_AWAY,
+            2,
+            tracker::Cause::Unclassified,
+        );
+        assert!(
+            recoveries.iter().any(|recovery| recovery
+                .to_string()
+                .contains("unit 2 is unexpectedly stuck")),
+            "{recoveries:?}"
+        );
+    }
+
+    #[test]
     fn faults_stand_one_at_a_time_for_their_length_and_in_the_order_of_the_plan() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -508,8 +782,16 @@ mod tests {
         let store = store_with_two_open_sessions(root);
         let os = os::Scripted::new();
         let run = run_in(root);
-        let mut injector =
-            Injector::new(&plan, &run, function_of, store, &wall, no_kills(&os)).unwrap();
+        let mut injector = Injector::new(
+            &plan,
+            &run,
+            remote(root),
+            function_of,
+            store,
+            &wall,
+            no_kills(&os),
+        )
+        .unwrap();
         let (start, mut out) = (beginning(), Vec::new());
         let mut standing_after = |seconds| {
             let now = start + Duration::from_secs(seconds);
@@ -552,8 +834,16 @@ mod tests {
             let run = run_in(root);
             let passed = Cell::new(0);
             let wall = || wall() + SignedDuration::from_millis(passed.get());
-            let mut injector =
-                Injector::new(plan, &run, function_of, store, &wall, no_kills(&os)).unwrap();
+            let mut injector = Injector::new(
+                plan,
+                &run,
+                remote(root),
+                function_of,
+                store,
+                &wall,
+                no_kills(&os),
+            )
+            .unwrap();
             let (start, mut out) = (beginning(), Vec::new());
             for tick in 0..400 {
                 passed.set(tick * 250);
@@ -675,9 +965,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::create_dir(root.join("held")).unwrap();
-        for repo in [root.join("repo"), tree_of_unit_1(root)] {
-            begins_a_repo_in(&repo);
-        }
+        let remote = remote(root);
+        lands(root, "one");
+        begins_a_repo_in(&tree_of_unit_1(root));
         let entry = &plan.entries[0];
         let landing = [&entry.first, entry.second.as_ref().unwrap()]
             .iter()
@@ -714,7 +1004,8 @@ mod tests {
         };
         let passed = Cell::new(0);
         let wall = || wall() + SignedDuration::from_secs(passed.get());
-        let mut injector = Injector::new(plan, &run, function_of, store, &wall, kills).unwrap();
+        let mut injector =
+            Injector::new(plan, &run, remote, function_of, store, &wall, kills).unwrap();
         let (start, mut has_job) = (beginning(), false);
         for second in 0..60 {
             passed.set(second);
@@ -768,15 +1059,23 @@ mod tests {
 
     #[test]
     fn a_pair_whose_job_never_starts_strikes_with_neither_fault_and_says_both_were_awaited() {
-        let kill = crate::fault::named("kill-session-job@session").unwrap();
+        let kill = named("kill-session-job@session").unwrap();
         let plan = pairs_of(1, 1, &[kill, LEAVES_A_MARK], &[1]);
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let store = store_with_a_step_open_and_no_job_yet(root, "session", false);
         let os = os::Scripted::new();
         let run = run_in(root);
-        let mut injector =
-            Injector::new(&plan, &run, function_of, store, &wall, no_kills(&os)).unwrap();
+        let mut injector = Injector::new(
+            &plan,
+            &run,
+            remote(root),
+            function_of,
+            store,
+            &wall,
+            no_kills(&os),
+        )
+        .unwrap();
         let mut out = Vec::new();
         injector.look(beginning(), &mut out).unwrap();
         assert_eq!(injector.awaits(), Awaits::ItsStep);
@@ -790,7 +1089,7 @@ mod tests {
 
     #[test]
     fn a_pair_strikes_with_neither_fault_while_the_one_on_disk_finds_nothing_to_strike() {
-        let on_disk = crate::fault::named("tree-deleted").unwrap();
+        let on_disk = named("tree-deleted").unwrap();
         for seed in 0..10 {
             let plan = pairs_of(seed, 1, &[on_disk, LEAVES_A_MARK], &[1]);
             let dir = tempfile::tempdir().unwrap();
@@ -798,8 +1097,16 @@ mod tests {
             let store = store_with_two_open_sessions(root);
             let os = os::Scripted::new();
             let run = run_in(root);
-            let mut injector =
-                Injector::new(&plan, &run, function_of, store, &wall, no_kills(&os)).unwrap();
+            let mut injector = Injector::new(
+                &plan,
+                &run,
+                remote(root),
+                function_of,
+                store,
+                &wall,
+                no_kills(&os),
+            )
+            .unwrap();
             let mut out = Vec::new();
             injector.look(beginning(), &mut out).unwrap();
             assert_eq!(injector.awaits(), Awaits::ItsStep, "{plan}");
@@ -885,8 +1192,16 @@ mod tests {
         let store = store_with_two_open_sessions(root);
         let os = os::Scripted::new();
         let run = run_in(root);
-        let mut injector =
-            Injector::new(&plan, &run, function_of, store, &wall, no_kills(&os)).unwrap();
+        let mut injector = Injector::new(
+            &plan,
+            &run,
+            remote(root),
+            function_of,
+            store,
+            &wall,
+            no_kills(&os),
+        )
+        .unwrap();
         let start = beginning();
         assert_eq!(injector.awaits(), Awaits::ItsStep);
         injector.look(start, &mut Vec::new()).unwrap();
@@ -907,8 +1222,16 @@ mod tests {
         let store = store_with_two_open_sessions(root);
         let os = os::Scripted::new();
         let run = run_in(root);
-        let mut injector =
-            Injector::new(&plan, &run, function_of, store, &wall, no_kills(&os)).unwrap();
+        let mut injector = Injector::new(
+            &plan,
+            &run,
+            remote(root),
+            function_of,
+            store,
+            &wall,
+            no_kills(&os),
+        )
+        .unwrap();
         let start = beginning();
         assert_eq!(injector.awaits(), Awaits::ItsStep);
         let mut awaits_after = |seconds| {
@@ -929,8 +1252,16 @@ mod tests {
         let store = store_with_two_open_sessions(root);
         let os = os::Scripted::new();
         let run = run_in(root);
-        let mut injector =
-            Injector::new(&plan, &run, function_of, store, &wall, no_kills(&os)).unwrap();
+        let mut injector = Injector::new(
+            &plan,
+            &run,
+            remote(root),
+            function_of,
+            store,
+            &wall,
+            no_kills(&os),
+        )
+        .unwrap();
         let mut out = Vec::new();
         injector.look(beginning(), &mut out).unwrap();
         assert!(root.join("two").exists());
@@ -950,8 +1281,16 @@ mod tests {
         let store = store_with_two_open_sessions(root);
         let os = os::Scripted::new();
         let run = run_in(root);
-        let mut injector =
-            Injector::new(&plan, &run, function_of, store, &wall, no_kills(&os)).unwrap();
+        let mut injector = Injector::new(
+            &plan,
+            &run,
+            remote(root),
+            function_of,
+            store,
+            &wall,
+            no_kills(&os),
+        )
+        .unwrap();
         let mut out = Vec::new();
         injector.look(beginning(), &mut out).unwrap();
         injector.end(&mut out).unwrap();

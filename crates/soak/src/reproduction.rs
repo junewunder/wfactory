@@ -260,7 +260,9 @@ mod tests {
                 options,
                 recoveries: struck
                     .iter()
-                    .map(|strike| Recovery::measure(strike.clone(), &store).unwrap())
+                    .map(|strike| {
+                        Recovery::measure(strike.clone(), &store, None, |_| false).unwrap()
+                    })
                     .collect(),
                 run,
             };
@@ -332,8 +334,10 @@ mod tests {
 
     fn struck(entry: usize, unit: i64, second: i64) -> Strike {
         Strike {
-            number: Number { entry, half: None },
+            number: Number::alone(entry),
             fault: "stalled-worker",
+            removed: None,
+            rewound: None,
             unit,
             bound: None,
             stood: Some(Stood {
