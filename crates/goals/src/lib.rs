@@ -13,7 +13,7 @@ mod work;
 
 pub use crate::gate_passes::GatePasses;
 pub use crate::grouped::{Goal, GoalIssue, Goals, goal_in_the_same_repo};
-pub use crate::listing::{LISTING_FILE, Listed, Listing, Parent};
+pub use crate::listing::{LISTING_FILE, Listed, Listing, Parent, reason_in};
 pub use crate::measures::{Counted, Measure, Measures, Named, Repeated, Unknown, measures};
 pub use crate::names::{Name, Prose};
 pub use crate::owner_needs::{BelongsTo, Choice, NeedsTheOwner, OpenQuestion, ToRequeue};

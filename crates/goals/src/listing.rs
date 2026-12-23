@@ -151,7 +151,7 @@ impl RawIssue {
             url: self.url,
             state: self.state.to_ascii_lowercase(),
             title: own.then_some(self.title),
-            reason: own.then(|| first_paragraph(&self.body)).flatten(),
+            reason: own.then(|| reason_in(&self.body)).flatten(),
             parent: self.parent.map(|parent| Parent {
                 number: parent.number,
                 url: parent.url,
@@ -166,7 +166,7 @@ fn is_heading(line: &str) -> bool {
     (1..=6).contains(&(line.len() - text.len())) && (text.is_empty() || text.starts_with(' '))
 }
 
-fn first_paragraph(body: &str) -> Option<String> {
+pub fn reason_in(body: &str) -> Option<String> {
     let apart = |line: &&str| line.is_empty() || is_heading(line);
     let lines: Vec<&str> = body
         .lines()
@@ -179,7 +179,7 @@ fn first_paragraph(body: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::first_paragraph;
+    use super::reason_in;
 
     #[test]
     fn the_reason_is_the_first_paragraph_without_headings_or_line_breaks() {
@@ -194,7 +194,7 @@ mod tests {
             ("## Only a heading\n", None),
             ("", None),
         ] {
-            assert_eq!(first_paragraph(body).as_deref(), reason, "{body:?}");
+            assert_eq!(reason_in(body).as_deref(), reason, "{body:?}");
         }
     }
 }
