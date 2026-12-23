@@ -436,6 +436,10 @@ The factory posts under the owner's login, so neither the login nor the associat
 
 Readers in a pilot always knew a choice was the owner's when asked, yet 10 of 18 asked only to plan made one. So code points at each such choice by a fixed table of phrases and quotes it, so a reader can dismiss it. An owner answers in the same words ("Owner's decision: hello"), so their comment after the first reservation is cited as speaking and reserves nothing. Whether a comment answers takes judgement, so the review says unknown. Given up: a new choice reserved in such a comment is only cited, and the record does not say when a text was edited, so an owner's comment from before an edit that added the choice counts as after it.
 
+### The gathered record opens with the reserved decisions
+
+A reader who weighs by length can build a long proposal that a short later comment by the owner overruled. So the record opens with each reserved choice and the owner's later words, whole. It is derived when the record is written, so a trial's frozen record gets it too and it cannot disagree with the text below. A comment between two of the owner's counts as an earlier proposal, since the first may only be a question. The body is listed there too, for its options on that choice and not for the rest of what it asks.
+
 ### A proposal is checked against every issue, closed ones too
 
 Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template differ in a word or two and must stay apart. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
