@@ -41,11 +41,13 @@ fn ids_in(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
             .take_while(u8::is_ascii_digit)
             .count();
         let end = start + PREFIX.len() + digits;
-        let is_word = |c: char| c.is_alphanumeric() || c == '_';
         let mut before = text[..start].chars().rev();
-        let follows_a_word =
-            before.next().is_some_and(is_word) && before.next().is_none_or(|c| c != '\\');
-        let runs_on = text[end..].chars().next().is_some_and(is_word);
+        let follows_a_word = before.next().is_some_and(char::is_alphanumeric)
+            && before.next().is_none_or(|c| c != '\\');
+        let runs_on = text[end..]
+            .chars()
+            .next()
+            .is_some_and(char::is_alphanumeric);
         (digits >= FEWEST_DIGITS && !follows_a_word && !runs_on).then_some(start..end)
     })
 }
@@ -331,6 +333,18 @@ mod tests {
     }
 
     #[test]
+    fn shipped_help_beside_a_test_only_command_is_still_read() {
+        let tree = Tree::with_two_experiments();
+        tree.write(
+            RULES,
+            "enum Command {\n    #[cfg(test)]\n    Probe,\n    #[command(about = \"Ask first, because E-002 showed it\")]\n    Ask(Ask),\n}\n",
+        );
+        let refused = tree.refused();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0].starts_with("crates/harness/src/rules.rs:4 "));
+    }
+
+    #[test]
     fn an_id_without_a_record_is_unknown() {
         let tree = Tree::with_two_experiments();
         tree.write("AGENTS.md", "E-007 showed it.\nE-0002 did too.\n");
@@ -376,6 +390,10 @@ mod tests {
         assert_eq!(
             found("(E-001), experiments/E-002.toml\\nE-003 and E-1000."),
             ["E-001", "E-002", "E-003", "E-1000"]
+        );
+        assert_eq!(
+            found("_E-001_ __E-002__ *E-003* `E-004`"),
+            ["E-001", "E-002", "E-003", "E-004"]
         );
         assert!(found("CASE-001 1E-005 E-1 E-NNN E-001st A-001 nE-001").is_empty());
     }

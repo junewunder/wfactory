@@ -2,6 +2,16 @@ use std::ops::Range;
 
 use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, strip_shebang, tokenize};
 
+const STARTS_AN_ITEM: [&str; 11] = [
+    "const", "enum", "extern", "fn", "impl", "mod", "static", "struct", "trait", "type", "use",
+];
+
+const BEFORE_AN_ITEM: [&str; 9] = [
+    "pub", "(", "crate", "in", "self", "super", ")", "async", "unsafe",
+];
+
+const COMES_BEFORE_A_LIST_ENTRY: [&str; 4] = [",", "(", "[", "<"];
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Regions {
     pub attributes: Vec<Range<usize>>,
@@ -61,7 +71,16 @@ fn compiles_only_in_tests(attribute: &[Word]) -> bool {
     is_outer_cfg && holds("test") && !holds("not") && !holds("any")
 }
 
-fn item_end(words: &[Word], start: usize) -> usize {
+fn starts_an_item(words: &[Word]) -> bool {
+    words
+        .iter()
+        .find(|word| !BEFORE_AN_ITEM.contains(&word.text))
+        .is_some_and(|word| STARTS_AN_ITEM.contains(&word.text))
+}
+
+fn end_of_configured(words: &[Word], start: usize, before: &str) -> usize {
+    let ends_at_comma =
+        COMES_BEFORE_A_LIST_ENTRY.contains(&before) || !starts_an_item(&words[start..]);
     let mut depth = 0usize;
     for (at, word) in words.iter().enumerate().skip(start) {
         match word.text {
@@ -75,6 +94,7 @@ fn item_end(words: &[Word], start: usize) -> usize {
                 }
             }
             ";" if depth == 0 => return at + 1,
+            "," if depth == 0 && ends_at_comma => return at,
             _ => {}
         }
     }
@@ -85,9 +105,11 @@ pub fn regions(source: &str) -> Regions {
     let words = words(source);
     let span = |from: usize, to: usize| words[from].at.start..words[to - 1].at.end;
     let mut found = Regions::default();
+    let mut before = "";
     let mut at = 0;
     while at < words.len() {
         let Some(mut end) = attribute_end(&words, at) else {
+            before = words[at].text;
             at += 1;
             continue;
         };
@@ -96,8 +118,9 @@ pub fn regions(source: &str) -> Regions {
             while let Some(next) = attribute_end(&words, end) {
                 end = next;
             }
-            end = item_end(&words, end);
+            end = end_of_configured(&words, end, before);
             found.tests.push(span(at, end));
+            before = words[end - 1].text;
         }
         at = end;
     }
@@ -124,6 +147,9 @@ mod tests {
             "pub(crate) mod tests { const A: &str = \"}\"; fn a() { b(); } }",
             "#[allow(unused)] fn seam<A, B>(a: [u8; 2]) -> A { if a { b } else { c } }",
             "const SEAM: [&str; 2] = [\"a\", \"b\"];",
+            "pub(super) static SEAM: Map<A, B> = Map::new();",
+            "pub async unsafe fn seam<A, B>(a: A) where A: C, B: D { b(); }",
+            "impl<A, B> Seam<A, B> for C<A, B> { fn a() {} }",
         ] {
             let source = format!("mod a;\n#[cfg(test)]\n{item}\nconst RULES: &str = \"b\";\n");
             assert_eq!(
@@ -140,6 +166,50 @@ mod tests {
             left_after_tests("struct A { a: u8, #[cfg(test)] b: [u8; 2] } fn a() {}"),
             "struct A { a: u8, } fn a() {}"
         );
+    }
+
+    #[test]
+    fn a_test_entry_of_a_list_ends_at_its_comma_and_the_entries_after_it_are_no_test() {
+        for (source, left) in [
+            (
+                "enum A { #[cfg(test)] Probe, #[command(about = \"b\")] Ask(Ask) }",
+                "enum A { , #[command(about = \"b\")] Ask(Ask) }",
+            ),
+            (
+                "enum A { #[cfg(test)] #[command(about = \"a\")] Probe(u8, u8), Ask }",
+                "enum A { , Ask }",
+            ),
+            (
+                "enum A { #[cfg(test)] Probe { a: u8, b: u8 }, Ask }",
+                "enum A { , Ask }",
+            ),
+            (
+                "enum A { #[cfg(test)] Probe = 1 << 3, Ask }",
+                "enum A { , Ask }",
+            ),
+            (
+                "struct A { #[cfg(test)] pub(crate) a: [u8; 2], b: u8 }",
+                "struct A { , b: u8 }",
+            ),
+            (
+                "struct A(u8, #[doc(hidden)] #[cfg(test)] fn(u8) -> u8, B);",
+                "struct A(u8, #[doc(hidden)] , B);",
+            ),
+            (
+                "fn a<#[cfg(test)] const N: usize, B>() { b() }",
+                "fn a<, B>() { b() }",
+            ),
+            (
+                "const A: &[&str] = &[#[cfg(test)] \"a\", #[cfg(test)] \"b\", \"c\"];",
+                "const A: &[&str] = &[, , \"c\"];",
+            ),
+            (
+                "fn a() { match b { #[cfg(test)] A => \"a\", B => \"b\" } }",
+                "fn a() { match b { , B => \"b\" } }",
+            ),
+        ] {
+            assert_eq!(left_after_tests(source), left, "{source}");
+        }
     }
 
     #[test]
