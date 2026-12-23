@@ -139,11 +139,17 @@ def host(name, command):
     return command[command.index('remote')+1] if 'remote' in command[:3] and len(command) > command.index('remote')+1 else name
 
 
+def unreachable_reason(name, error):
+    if name == 'local' and isinstance(error, FileNotFoundError) and not Path(FACTORY).exists():
+        return f'The local factory binary has moved from {FACTORY}. Register the bridge again with the new path.'
+    return str(error).strip()[-400:]
+
+
 def machine_view(name, command, local=None):
     try:
         s = local if name == 'local' and local is not None else json.loads(run(*command, 'status', '--json', timeout=40))
     except (OSError, subprocess.TimeoutExpired) as e:
-        return dict(machine=host(name, command), error=str(e).strip()[-400:], unreachable=True)
+        return dict(machine=host(name, command), error=unreachable_reason(name, e), unreachable=True)
     except Exception as e:
         return {'machine': host(name, command), 'error': str(e)[-400:]}
     lanes = [{k: l.get(k) for k in ('lane', 'unit', 'step', 'since', 'running', 'left_down')} for l in s.get('lanes') or []]
@@ -638,10 +644,7 @@ def watch(record, minutes, overseer, before_names):
             procs[name] = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                            text=True, start_new_session=True)
         except OSError as e:
-            if name == 'local' and isinstance(e, FileNotFoundError) and not Path(FACTORY).exists():
-                failure(name, f'The local factory binary has moved from {FACTORY}. Register the bridge again with the new path.')
-            else:
-                failure(name, str(e))
+            failure(name, unreachable_reason(name, e))
             continue
         record['machines'][name]['state'] = 'stopped'
         threading.Thread(target=collect, args=(name, procs[name]), daemon=True).start()
@@ -688,7 +691,8 @@ def watch(record, minutes, overseer, before_names):
                 settle(name, 'news', news)
                 woke = woke or bool(news.get('woke'))
             except ValueError:
-                reason = (err or out or f'exit {code}').strip()[-400:]
+                error = err[err.rfind('\nerror: ') + 1:]
+                reason = (error or out or f'exit {code}').strip()[-400:]
                 failure(name, reason, 'unreachable' if code == 255 else 'news_error')
     finally:
         timed_out = not woke and not by and time.monotonic() >= deadline

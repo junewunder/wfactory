@@ -24,6 +24,10 @@ news) echo "$@" >> news-args
   case "$*" in *--wait*) ;; *) echo '{"after":null,"cursor":"'$me'-0","woke":false,"items":[]}'; exit 0;; esac
   case "$(cat mode)" in
   refuse) echo "nobody attends run 8 yet, run attend $name first, then wait again" >&2; exit 1;;
+  unreadable) attempt=$(wc -l < news-args)
+    echo "2026-12-19T01:58:30.${attempt}Z INFO transition waiting_until=$attempt" >&2
+    echo "error: cannot read stored news" >&2; exit 1;;
+  move) mv ./factory ./moved; sleep 60;;
   disconnect) touch disconnected; sleep 60;;
   summary) echo '{"after":"x","cursor":"'$me'-summary","woke":false,"items":[{"tier":"summary","kind":"landed","unit":36}]}';;
   wake) echo '{"after":"x","cursor":"'$me'-woke","woke":true,"items":[
@@ -326,6 +330,10 @@ with tempfile.TemporaryDirectory() as tmp:
         assert 'nobody attends' not in out and 'cleared' not in out and out.endswith('woke: time\n'), out
         out, _ = wait('summary', 'summary')
         assert re.search(r'fault news_error:other:\w+ · cleared', out) and told()['other'] == [], out
+        out, _ = wait('summary', 'unreadable', '--attended-by', attends())
+        assert 'fault news_error:other:' in out and 'cannot read stored news' in out and out.endswith('woke: news\n'), out
+        out, _ = wait('summary', 'unreadable', '--attended-by', attends())
+        assert 'news_error' not in out and out.endswith('woke: time\n'), 'ignore changing attendance logs for the same news error: ' + out
         faults(low)
         wait('summary', 'summary')
 
@@ -379,6 +387,15 @@ with tempfile.TemporaryDirectory() as tmp:
         out, _ = wait('summary', 'summary', minutes=None)
         assert 'unreachable' not in out and wakes()[-1]['minutes'] == 120, 'a clearance is a one-time summary and keeps the backoff'
         (root/'faults').unlink()
+
+        (root/'mode').write_text('move')
+        (root/'other'/'mode').write_text('sleep')
+        began = time.monotonic()
+        out = inside('bridge.FAULTS_EVERY = .5; bridge.wait(240)')
+        assert time.monotonic() - began < 10 and 'fault unreachable:local' in out, out
+        assert str(root/'factory') in out and 'has moved' in out and 'register the bridge again with the new path' in out.lower(), 'give the fix on the first status failure during a wait: ' + out
+        (root/'moved').rename(root/'factory')
+        wait('summary', 'summary')
 
         name, before = attends(), cursors()
         (root/'other'/'attended').write_text('overseer-elsewhere')
