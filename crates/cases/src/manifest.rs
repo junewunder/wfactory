@@ -13,18 +13,47 @@ use crate::fingerprint::{Fingerprint, Places};
 use crate::materialize::CASES_DIR;
 use crate::named_results::NamedResults;
 use crate::split::{Split, Use};
+use crate::synthetic::Synthetic;
 use crate::test_paths::TestPaths;
 
 const READ_AND_WRITTEN_AS_THE_UMASK_ALLOWS: u32 = 0o666;
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub(crate) struct Manifest {
     pub(crate) title: String,
-    pub(crate) unit: String,
+    pub(crate) origin: Origin,
     pub(crate) goal: String,
+    pub(crate) split: Split,
+    pub(crate) fingerprint: Option<Fingerprint>,
+    pub(crate) sealed_check: Option<SealedCheck>,
+    pub(crate) recorded_answer: Option<RecordedAnswer>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Origin {
+    Past(Past),
+    Synthetic(Synthetic),
+}
+
+#[derive(Debug)]
+pub(crate) struct Past {
+    pub(crate) unit: String,
     pub(crate) attempt: u32,
     pub(crate) base: String,
+    pub(crate) landed: Option<String>,
+    pub(crate) test_paths: Option<TestPaths>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AsWritten {
+    pub(crate) title: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) synthetic: bool,
+    pub(crate) unit: Option<String>,
+    pub(crate) goal: String,
+    pub(crate) attempt: Option<u32>,
+    pub(crate) base: Option<String>,
     pub(crate) landed: Option<String>,
     pub(crate) split: Split,
     pub(crate) test_paths: Option<TestPaths>,
@@ -60,6 +89,7 @@ struct Recorded {
 }
 
 pub(crate) struct Written {
+    id: String,
     path: PathBuf,
     text: String,
 }
@@ -71,7 +101,7 @@ impl Written {
         })
         .context("cannot write the sealed check as TOML")?;
         let sealed = self.with_table_at_its_end(&table);
-        toml::from_str::<Manifest>(&sealed).with_context(|| {
+        Manifest::described_by(&self.id, &sealed).with_context(|| {
             format!(
                 "{} would not describe a case with the sealed check at its end",
                 self.path.display()
@@ -97,7 +127,7 @@ impl Written {
                 self.with_table_at_its_end(&table)
             }
         };
-        toml::from_str::<Manifest>(&recorded).with_context(|| {
+        Manifest::described_by(&self.id, &recorded).with_context(|| {
             format!("{path} would not describe a case with the fingerprint in it")
         })?;
         self.replace_with(
@@ -138,7 +168,93 @@ impl Written {
     }
 }
 
+impl AsWritten {
+    fn origin(&mut self, id: &str) -> anyhow::Result<Origin> {
+        let revision = self
+            .sealed_check
+            .as_ref()
+            .is_some_and(|check| check.revision.is_some());
+        if self.synthetic {
+            let of_past_work: Vec<&str> = [
+                ("unit", self.unit.is_some()),
+                ("attempt", self.attempt.is_some()),
+                ("base", self.base.is_some()),
+                ("landed", self.landed.is_some()),
+                ("test_paths", self.test_paths.is_some()),
+                ("sealed_check.revision", revision),
+            ]
+            .into_iter()
+            .filter_map(|(name, given)| given.then_some(name))
+            .collect();
+            ensure!(
+                of_past_work.is_empty(),
+                "it is synthetic, so no past work can be named in it, and it has {}: remove that, or remove synthetic if it freezes a past assignment",
+                of_past_work.join(", ")
+            );
+            return Ok(Origin::Synthetic(Synthetic::called(id)));
+        }
+        let missing = |name| {
+            format!(
+                "it has no {name}: give the one of the past assignment, or write synthetic = true for a case written by hand"
+            )
+        };
+        Ok(Origin::Past(Past {
+            unit: self.unit.take().with_context(|| missing("unit"))?,
+            attempt: self.attempt.with_context(|| missing("attempt"))?,
+            base: self.base.take().with_context(|| missing("base"))?,
+            landed: self.landed.take(),
+            test_paths: self.test_paths.take(),
+        }))
+    }
+
+    pub(crate) fn to_toml(&self) -> anyhow::Result<String> {
+        toml::to_string(self).context("cannot write the case as TOML")
+    }
+}
+
+impl Past {
+    pub(crate) fn landed(&self) -> anyhow::Result<&str> {
+        self.landed.as_deref().context(
+            "its file names no landed revision, so its unit had not landed when the case was made: once it has, remove the file and run case cut again",
+        )
+    }
+}
+
 impl Manifest {
+    pub(crate) fn described_by(id: &str, text: &str) -> anyhow::Result<Manifest> {
+        let mut written: AsWritten = toml::from_str(text)?;
+        let origin = written.origin(id)?;
+        let AsWritten {
+            title,
+            goal,
+            split,
+            fingerprint,
+            sealed_check,
+            recorded_answer,
+            ..
+        } = written;
+        Ok(Manifest {
+            title,
+            origin,
+            goal,
+            split,
+            fingerprint,
+            sealed_check,
+            recorded_answer,
+        })
+    }
+
+    pub(crate) fn past(&self) -> Option<&Past> {
+        match &self.origin {
+            Origin::Past(past) => Some(past),
+            Origin::Synthetic(_) => None,
+        }
+    }
+
+    pub(crate) fn unit(&self) -> Option<&str> {
+        self.past().map(|past| past.unit.as_str())
+    }
+
     pub(crate) fn open(root: &Path, id: &str, purpose: Use) -> anyhow::Result<Manifest> {
         Manifest::open_as_written(root, id, purpose).map(|(manifest, _)| manifest)
     }
@@ -159,6 +275,7 @@ impl Manifest {
             case = id,
             title = manifest.title,
             goal = manifest.goal,
+            synthetic = manifest.past().is_none(),
             split = manifest.split.name(),
             "use" = purpose.name(),
             "case.opened"
@@ -199,9 +316,8 @@ impl Manifest {
         Ok(path)
     }
 
-    pub(crate) fn write_new(&self, path: &Path) -> anyhow::Result<()> {
+    pub(crate) fn write_new(path: &Path, text: &str) -> anyhow::Result<()> {
         let cannot = || format!("cannot write {}", path.display());
-        let text = toml::to_string(self).context("cannot write the case as TOML")?;
         let directory = path.parent().with_context(cannot)?;
         std::fs::create_dir_all(directory).with_context(cannot)?;
         let partial = tempfile::Builder::new()
@@ -218,17 +334,11 @@ impl Manifest {
         }
     }
 
-    pub(crate) fn landed(&self) -> anyhow::Result<&str> {
-        self.landed.as_deref().context(
-            "its file names no landed revision, so its unit had not landed when the case was made: once it has, remove the file and run case cut again",
-        )
-    }
-
     pub(crate) fn as_written(root: &Path, id: &str) -> anyhow::Result<(Manifest, Written)> {
         let path = path_of(root, id)?;
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("cannot read the case {id} at {}", path.display()))?;
-        let manifest: Manifest = toml::from_str(&text)
+        let manifest = Manifest::described_by(id, &text)
             .with_context(|| format!("{} does not describe a case", path.display()))?;
         manifest.refuse_goal_that_is_no_key(id)?;
         if let Some(answer) = &manifest.recorded_answer {
@@ -236,13 +346,14 @@ impl Manifest {
                 .refuse_blank()
                 .with_context(|| format!("cannot use {} ({id})", manifest.title))?;
         }
-        Ok((manifest, Written { path, text }))
+        let id = id.to_owned();
+        Ok((manifest, Written { id, path, text }))
     }
 
     pub(crate) fn refuse_goal_that_is_no_key(&self, id: &str) -> anyhow::Result<()> {
         ensure!(
             !self.goal.is_empty() && !self.goal.contains(char::is_whitespace),
-            "{} ({id}) has the goal {:?}: write the key of its issue's parent, or its unit's own key when the issue has no parent",
+            "{} ({id}) has the goal {:?}: write the key of its issue's parent, or its unit's own key when the issue has no parent; a synthetic case may have any word",
             self.title,
             self.goal
         );
@@ -255,8 +366,11 @@ impl Manifest {
             .as_ref()
             .and_then(|sealed| sealed.revision.as_ref())
             .map(|revision| ("sealed_check.revision", revision));
-        for (field, revision) in std::iter::once(("base", &self.base))
-            .chain(self.landed.as_ref().map(|landed| ("landed", landed)))
+        let past = self.past();
+        for (field, revision) in past
+            .map(|past| ("base", &past.base))
+            .into_iter()
+            .chain(past.and_then(|past| Some(("landed", past.landed.as_ref()?))))
             .chain(sealed)
         {
             ensure!(

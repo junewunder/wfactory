@@ -54,6 +54,10 @@ Read through today's types and defaults, a job list nobody journaled looks like 
 
 The issue's prerequisites are read the same way, or a judge would blame a worker for an order it was never shown. The gathering drops issues by accounts the factory does not read and does not say from which list. A complete list can thus lack a blocker, so the number dropped is printed beside it.
 
+### A synthetic case's repository is built from its base alone
+
+A case written by hand has its answer's check beside its base in the checkout, so committing the case's directory, or fetching from the factory's repository, would hand the worker the sealed files. The repository is therefore made from the files under `base/` and nothing else. Its one commit has a fixed author and date and ignores the machine's git settings, so every machine starts from the same commit. Files git ignores are left out: a cache left by running the base by hand would change the case. Naming a unit or a landed revision too is refused, because nobody could tell which of the two answers the case is judged by.
+
 ### Opening a case says what for, and the opening is what is logged
 
 A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.
@@ -115,6 +119,10 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 ### An experiment is a tracked file, not a row in the store
 
 What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber. A gap in the ids is refused because a deleted experiment looks like one nobody tried; one given up is closed as abandoned instead.
+
+### An experiment's text is limited field by field
+
+A record is public and read by sessions that pay for each word. A limit on the whole file would let one pasted transcript use the room the other fields left, so each field has its own. A path from the filesystem root or a home directory means nothing in another clone and may name a person. Trial evidence stays under the state directory, where length and such paths do no harm.
 
 ### A started experiment's design is held by a fingerprint in its own record
 

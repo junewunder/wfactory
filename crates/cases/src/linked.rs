@@ -132,7 +132,7 @@ impl Listed {
     fn in_words(&self) -> String {
         match self {
             Listed::Complete(all) if all.is_empty() => {
-                String::from("complete and empty: the session was shown a list with none in it")
+                String::from("complete and empty: the gathered issue has the list, with none in it")
             }
             Listed::Complete(all) => format!("complete, {} listed:\n{}", all.len(), lines(all)),
             Listed::Incomplete { seen, total } if seen.is_empty() => {

@@ -17,6 +17,7 @@ mod removal;
 mod seal;
 mod show;
 mod split;
+mod synthetic;
 mod test_paths;
 mod trial;
 
@@ -79,7 +80,7 @@ pub fn register(factory: Factory) -> Factory {
 
 fn command() -> Command {
     Command::new("case")
-        .about("Work with past assignments frozen as cases, each named by a file cases/<id>.toml")
+        .about("Work with cases, each a past assignment frozen or a synthetic one, named by a file cases/<id>.toml")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommands(VERBS.iter().map(|verb| (verb.command)()))

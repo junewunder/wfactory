@@ -11,7 +11,7 @@ use tracker::{On, PULL_REQUEST_LANDED_STEP, QuestionRef};
 use wf::UnitId;
 
 use crate::given::{Began, Given};
-use crate::manifest::Manifest;
+use crate::manifest::Past;
 
 pub(crate) const DATABASE: &str = "state.db";
 
@@ -123,14 +123,14 @@ pub(crate) fn holds_unit(state_dir: &Path, key: &str) -> anyhow::Result<bool> {
         })
 }
 
-pub(crate) fn assignment(state_dir: &Path, manifest: &Manifest) -> anyhow::Result<Journaled> {
+pub(crate) fn assignment(state_dir: &Path, past: &Past) -> anyhow::Result<Journaled> {
     let conn = open(&state_dir.join(DATABASE))?;
-    let (key, attempt) = (&manifest.unit, manifest.attempt);
+    let (key, attempt) = (&past.unit, past.attempt);
     let Attempt {
         unit,
         steps,
         received: Received { head, files, .. },
-    } = the_attempt(&conn, key, attempt, Some(&manifest.base))?;
+    } = the_attempt(&conn, key, attempt, Some(&past.base))?;
     let given = given(state_dir, UnitId(unit), attempt, &steps)?;
     Ok(Journaled {
         head,
