@@ -301,6 +301,7 @@ fn a_new_experiment_under_a_used_name_is_refused_and_writes_nothing() {
             question: String::from("Does it help?"),
             goal: "#12".parse().unwrap(),
             parent: None,
+            targets: None,
         })
         .unwrap_err()
         .to_string();

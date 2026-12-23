@@ -3,10 +3,12 @@ use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value, json};
 
+use super::look_back::{self, Looks};
+
 #[derive(Args)]
 #[command(
-    about = "List what was adopted from experiments, each with where it was adopted, the experiments it rests on and what retired it, if anything did",
-    long_about = "List what was adopted from experiments, each with where it was adopted, the experiments it rests on and what retired it, if anything did. One is due for review when an experiment it rests on is no longer closed, is replaced by another, or is contradicted by another that is closed as supported. It then says why, and what its adoption said would reopen it. A retired adoption is never due."
+    about = "List what was adopted from experiments, each with where it was adopted, the experiments it rests on, what retired it, if anything did, and whether the friction it targeted fell",
+    long_about = "List what was adopted from experiments, each with where it was adopted, the experiments it rests on and what retired it, if anything did.\n\nOne is due for review when an experiment it rests on is no longer closed, is replaced by another, or is contradicted by another that is closed as supported. It then says why, and what its adoption said would reopen it. A retired adoption is never due.\n\nAn adoption that gives the default arm's fingerprints is looked back at for each friction its experiments name: how many of the worker sessions started under each fingerprint had it. The answer is not active yet until a session has started under the later one, and too few sessions until enough were judged on each side. The scheduled function look-back-at-adoptions records the comparison once, when both sides first have enough. A session that made no call, or whose calls cannot all be read, is started and not judged."
 )]
 pub struct List {
     #[arg(long, help = "List only the adoptions that are due for review")]
@@ -19,6 +21,7 @@ impl List {
         if self.due {
             listed.retain(Adopted::is_due);
         }
+        let looks = look_back::at_each(&listed, hand.state_dir())?;
         let human = if listed.is_empty() {
             String::from(if self.due {
                 "no adoption in this checkout is due for review"
@@ -26,9 +29,26 @@ impl List {
                 "no adoptions in this checkout: experiment adopt records one"
             })
         } else {
-            listed.iter().map(lines).collect::<Vec<_>>().join("\n")
+            listed
+                .iter()
+                .zip(&looks)
+                .flat_map(|(adopted, looks)| {
+                    std::iter::once(lines(adopted)).chain(looks.iter().flat_map(Looks::lines))
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         };
-        let json = listed.iter().map(as_json).collect::<Result<Vec<Value>>>()?;
+        let json = listed
+            .iter()
+            .zip(&looks)
+            .map(|(adopted, looks)| {
+                let mut shown = as_json(adopted)?;
+                if let Some(looks) = looks {
+                    shown["look_backs"] = looks.as_json();
+                }
+                Ok(shown)
+            })
+            .collect::<Result<Vec<Value>>>()?;
         hand.show(&human, &Value::Array(json))
     }
 }

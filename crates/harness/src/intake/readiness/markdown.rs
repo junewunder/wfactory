@@ -25,6 +25,21 @@ pub struct Section<'a> {
     pub title: &'a str,
     pub text: String,
     pub items: Vec<&'a str>,
+    has_code: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Opens,
+    Inside,
+    Outside,
+}
+
+#[derive(Debug)]
+struct Placed<'a> {
+    line: &'a str,
+    is_fenced: bool,
+    place: Place,
 }
 
 #[derive(Debug, Default)]
@@ -37,6 +52,16 @@ enum Line {
     Fence,
     Fenced,
     Text,
+}
+
+impl Section<'_> {
+    pub fn is_blank(&self) -> bool {
+        !self.has_code
+            && self.text.lines().all(|line| {
+                let words = unquoted(line);
+                words.is_empty() || title(words).is_some() || item(words) == Some("")
+            })
+    }
 }
 
 impl Fences {
@@ -298,39 +323,104 @@ pub fn item(line: &str) -> Option<&str> {
     Some(words.trim())
 }
 
+fn is_titled(title: &Title<'_>, titles: &[&str]) -> bool {
+    titles
+        .iter()
+        .any(|wanted| title.words.eq_ignore_ascii_case(wanted))
+}
+
+fn placed<'a>(text: &'a str, titles: &[&str]) -> Vec<Placed<'a>> {
+    let mut inside: Option<usize> = None;
+    lines(text)
+        .into_iter()
+        .map(|(line, is_fenced)| {
+            let title = title(line).filter(|_| !is_fenced);
+            let opens = title.as_ref().filter(|title| is_titled(title, titles));
+            let place = if let Some(opens) = opens {
+                inside = Some(opens.level);
+                Place::Opens
+            } else {
+                inside =
+                    inside.filter(|level| title.as_ref().is_none_or(|title| title.level > *level));
+                match inside {
+                    Some(_) => Place::Inside,
+                    None => Place::Outside,
+                }
+            };
+            Placed {
+                line,
+                is_fenced,
+                place,
+            }
+        })
+        .collect()
+}
+
 pub fn sections<'a>(text: &'a str, titles: &[&str]) -> Vec<Section<'a>> {
     let mut sections: Vec<Section<'a>> = Vec::new();
-    let mut inside: Option<usize> = None;
-    for (line, _) in lines(text).into_iter().filter(|(_, fenced)| !fenced) {
-        if let Some(title) = title(line) {
-            if titles
-                .iter()
-                .any(|wanted| title.words.eq_ignore_ascii_case(wanted))
-            {
-                inside = Some(title.level);
-                sections.push(Section {
-                    title: line.trim(),
-                    text: String::new(),
-                    items: Vec::new(),
-                });
-                continue;
+    for Placed {
+        line,
+        is_fenced,
+        place,
+    } in placed(text, titles)
+    {
+        match (place, sections.last_mut()) {
+            (Place::Opens, _) => sections.push(Section {
+                title: line.trim(),
+                text: String::new(),
+                items: Vec::new(),
+                has_code: false,
+            }),
+            (Place::Inside, Some(section)) if is_fenced => {
+                section.has_code |= !line.trim().is_empty();
             }
-            if inside.is_some_and(|level| title.level <= level) {
-                inside = None;
+            (Place::Inside, Some(section)) => {
+                if title(line).is_none() {
+                    section
+                        .items
+                        .extend(item(line).filter(|words| !words.is_empty()));
+                }
+                section.text.push_str(line);
+                section.text.push('\n');
             }
-        } else if inside.is_some()
-            && let Some(section) = sections.last_mut()
-        {
-            section
-                .items
-                .extend(item(line).filter(|words| !words.is_empty()));
-        }
-        if inside.is_some()
-            && let Some(section) = sections.last_mut()
-        {
-            section.text.push_str(line);
-            section.text.push('\n');
+            (Place::Inside | Place::Outside, _) => {}
         }
     }
     sections
+}
+
+pub fn outside_sections(text: &str, titles: &[&str]) -> String {
+    placed(text, titles)
+        .into_iter()
+        .filter(|placed| placed.place == Place::Outside)
+        .map(|placed| if placed.is_fenced { "" } else { placed.line })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn with_labels_on_their_own_line(text: &str, titles: &[&str]) -> String {
+    let mut fences = Fences::default();
+    let mut split = String::with_capacity(text.len());
+    for line in text.lines() {
+        let labelled = (fences.read(line) == Line::Text)
+            .then(|| label(item(line).unwrap_or(line.trim()), titles))
+            .flatten();
+        match labelled {
+            Some((label, words)) => split.extend([label, "\n", words]),
+            None => split.push_str(line),
+        }
+        split.push('\n');
+    }
+    split
+}
+
+fn label<'a>(line: &'a str, titles: &[&str]) -> Option<(&'a str, &'a str)> {
+    let after_colon = line.find(':')? + 1;
+    let closing_mark = ["**", "__"]
+        .into_iter()
+        .find(|mark| line[after_colon..].starts_with(mark))
+        .map_or(0, str::len);
+    let (label, words) = line.split_at(after_colon + closing_mark);
+    let is_wanted = title(label).is_some_and(|title| is_titled(&title, titles));
+    is_wanted.then_some((label, words.trim()))
 }

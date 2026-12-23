@@ -1,6 +1,7 @@
 use crate::arm::{Arm, FirstInputs};
 use crate::guide::Moment;
 use crate::plan_first::PlanFirst;
+use crate::retired::{Kind, Retired, refuse};
 use crate::{CLAUDE_MODEL, worker};
 
 const NO_RULE: &str = "no-rule-";
@@ -47,15 +48,17 @@ impl<'a> Change<'a> {
             .ok_or_else(|| format!("{written:?} is no change an arm can take"))
     }
 
-    pub fn apply(self, arm: &mut Arm) -> Result<(), String> {
+    pub fn apply(self, arm: &mut Arm, retired: &[Retired]) -> Result<(), String> {
         match self {
             Change::WithoutRule(id) => {
+                refuse(retired, Kind::Rule, id)?;
                 if !arm.rules.take_away(id) {
                     let has = listed(arm.rules.iter().map(|rule| rule.id));
                     return Err(format!("it has no rule {id:?}; its rules: {has}"));
                 }
             }
             Change::WithoutJob(name) => {
+                refuse(retired, Kind::Job, name)?;
                 let Some(at) = arm.jobs.iter().position(|job| job.name == name) else {
                     let has = listed(arm.jobs.iter().map(|job| job.name.as_str()));
                     return Err(format!("it has no job {name:?}; its jobs: {has}"));
@@ -92,7 +95,10 @@ impl<'a> Change<'a> {
                 work.clear();
                 fix.clear();
             }
-            Change::Guide { name, moment } => arm.guides.place(name, moment)?,
+            Change::Guide { name, moment } => {
+                refuse(retired, Kind::Guide, name)?;
+                arm.guides.place(name, moment)?;
+            }
             Change::Model(model) => {
                 if !names_one_model(model) {
                     return Err(format!(

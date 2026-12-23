@@ -80,6 +80,7 @@ impl Checkout {
                 question: String::from("Does it help?"),
                 goal: "#12".parse().unwrap(),
                 parent,
+                targets: None,
             })
             .unwrap()
             .id()
