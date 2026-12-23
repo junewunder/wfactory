@@ -1,3 +1,5 @@
+use wf::WorkerChoice;
+
 use crate::arm::Arm;
 use crate::plan_first;
 
@@ -5,7 +7,7 @@ impl Arm {
     pub fn parts_that_differ(&self, other: &Arm) -> Vec<String> {
         let Arm {
             name: _,
-            worker,
+            worker: _,
             time_limit,
             rules,
             checks,
@@ -35,12 +37,20 @@ impl Arm {
             plan_first.iter().map(|plan| (plan_first::TOOL, plan)),
             other.plan_first.iter().map(|it| (plan_first::TOOL, it)),
         ));
+        parts.extend(each_that_differs(
+            "tool",
+            self.hidden_tool().map(|tool| (tool, ())).into_iter(),
+            other.hidden_tool().map(|tool| (tool, ())).into_iter(),
+        ));
         parts.extend(
             [
                 ("first inputs", *first_inputs != other.first_inputs),
                 ("ground rules", rules.text() != other.rules.text()),
                 ("prompt", *wording != other.wording),
-                ("worker", *worker != other.worker),
+                (
+                    "worker",
+                    self.worker_but_for_a_hidden_tool() != other.worker_but_for_a_hidden_tool(),
+                ),
                 ("time limit", *time_limit != other.time_limit),
             ]
             .into_iter()
@@ -48,6 +58,14 @@ impl Arm {
             .map(|(part, _)| part.to_owned()),
         );
         parts
+    }
+
+    fn worker_but_for_a_hidden_tool(&self) -> WorkerChoice {
+        let mut worker = self.worker.clone().unwrap_or_default();
+        if self.hidden_tool().is_some() {
+            worker.name = None;
+        }
+        worker
     }
 }
 

@@ -177,6 +177,75 @@ fn each_arm_differs_from_its_base_only_in_the_fields_its_changes_declare() {
 }
 
 #[test]
+fn each_kind_of_change_is_one_part_an_arm_differs_in() {
+    let planned = format!("{CURRENT}{THEN}{PLAN_FIRST}");
+    let candidates: Vec<&str> = one_candidate_per_kind_of_change()
+        .into_iter()
+        .chain([planned.as_str()])
+        .collect();
+    for form in FORMS.split(", ") {
+        let kind = form.trim_end_matches(|it: char| it.is_ascii_uppercase());
+        assert!(
+            candidates
+                .iter()
+                .any(|name| name.starts_with(&format!("{CURRENT}{THEN}{kind}"))),
+            "Add a candidate for {form} and the one part it changes"
+        );
+    }
+    let parts = [
+        "ground rules",
+        "job build",
+        "tool read_inputs",
+        "first inputs",
+        "guide machine-first",
+        "guide machine-first",
+        "guide machine-first",
+        "worker",
+        "tool plan",
+    ];
+    assert_eq!(candidates.len(), parts.len());
+    for (name, part) in candidates.into_iter().zip(parts) {
+        assert_eq!(
+            arm(CURRENT).parts_that_differ(&arm(name)),
+            [part],
+            "Name what {name} changes as a part of its own in parts_that_differ"
+        );
+    }
+}
+
+#[test]
+fn a_hidden_tool_is_a_part_apart_from_the_worker_and_from_another_hidden_tool() {
+    for (one, other, parts) in [
+        (
+            "current",
+            "current+model-claude-test-1+no-tool-job",
+            &["tool job", "worker"][..],
+        ),
+        (
+            "current+model-claude-test-1",
+            "current+model-claude-test-1+no-tool-job",
+            &["tool job"],
+        ),
+        (
+            "current+model-claude-test-1+no-tool-job",
+            "current+no-tool-job",
+            &["worker"],
+        ),
+        (
+            "current+no-tool-job",
+            "current+no-tool-start_job",
+            &["tool job", "tool start_job"],
+        ),
+    ] {
+        assert_eq!(
+            arm(one).parts_that_differ(&arm(other)),
+            parts,
+            "{one} and {other}"
+        );
+    }
+}
+
+#[test]
 fn an_arm_that_takes_a_plan_first_asks_word_for_word_what_it_asks_without() {
     for base in [CURRENT, MINIMAL, "current+no-job-build"].map(arm) {
         let planned = arm(&format!("{}{THEN}{PLAN_FIRST}", base.name));
