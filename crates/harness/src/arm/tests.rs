@@ -244,7 +244,7 @@ fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
         ),
         (|arm| arm.first_inputs.work.clear(), &["first inputs"]),
         (
-            |arm| arm.rules = Rules::no_check_can_hold(),
+            |arm| arm.rules = Rules::all().no_check_can_hold(),
             &["ground rules"],
         ),
         (|arm| arm.wording.fix = "Fix.", &["prompt"]),
