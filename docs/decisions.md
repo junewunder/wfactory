@@ -306,6 +306,14 @@ wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--uni
 
 A need row outlives the reason it was written for: something must notice that the reason is gone and remove it. The hook's answer is the whole state of its holds, so an issue is free at the first listing where the hook no longer names it. A hook that fails holds nothing. Its reasons only choose a better moment to start, so an error in it may cost a badly timed attempt but must not idle every lane. Blockers are GitHub's and still hold when it fails.
 
+### A lane that took nothing asks the hold hook again
+
+A hook that always leaves one issue free can still idle a lane, if that issue then turns out to be held elsewhere and is the pick at every listing. So the lane asks again about what is left before it goes idle. The cost: with every issue held elsewhere the hook runs once for each.
+
+### This factory's hold on overlapping issues starts off, and gives way before a lane idles
+
+A path in an issue's text is a guess at what its change will touch, so holding on it can delay work that would never have met a conflict. The owner turns it on once the `overlap` list shows it is worth that. The switch is a file in the state directory, because an environment variable reaches running lanes only when they start again. A conflict round costs less than an idle lane, so when only overlapping issues are left the one with the smallest share goes ahead.
+
 ### The harness never deletes work it has not committed
 
 In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the earlier ones ended and what the owner wrote. The cost: the landed history keeps those commits.

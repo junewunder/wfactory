@@ -90,7 +90,7 @@ pub use crate::news::{
     SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks, landed_since,
     last_run_start, news, news_up_to, run_start_as_of,
 };
-pub use crate::outside::Outside;
+pub use crate::outside::{Outside, UnderKey, under_key};
 pub use crate::probes::{
     OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, Probing, STILL_BEING_ASKED,
     refuse_unregistered, waits_on_the_owner,
