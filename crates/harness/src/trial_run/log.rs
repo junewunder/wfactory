@@ -42,6 +42,21 @@ impl Told {
         })
     }
 
+    pub fn by_a_candidate(state_dir: &Path, asked: &Arm) -> Told {
+        let told = Told::by(state_dir, asked).unwrap_or_else(|error| {
+            tracing::warn!(
+                name: "trial.candidate_log_unread",
+                why = %format!("{error:#}"),
+                "trial.candidate_log_unread"
+            );
+            Told::by_what_is_left(state_dir, asked)
+        });
+        Told {
+            arm: asked.clone(),
+            ..told
+        }
+    }
+
     pub fn by_what_is_left(state_dir: &Path, asked: &Arm) -> Told {
         Told::by_the_log_alone(state_dir, asked).unwrap_or_else(|error| {
             tracing::warn!(

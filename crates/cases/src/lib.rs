@@ -29,7 +29,7 @@ pub use check::{Candidate, Checked, check};
 pub use cut::{Cut, CutCase, cut};
 pub use evidence::keep_only_evidence;
 pub use given::{Field, GIVEN_FILE, Given};
-pub use known::{known_title, recorded_answer, refuse_held_out};
+pub use known::{known_title, recorded_answer, refuse_held_out, sealed_paths};
 pub use materialize::{
     ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize, materialize_at,
     materialize_from, record,
