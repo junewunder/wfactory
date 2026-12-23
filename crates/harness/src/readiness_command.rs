@@ -64,7 +64,7 @@ pub fn register(factory: Factory) -> Factory {
         Readiness::augment_args(
             Command::new("readiness")
                 .about("Answer the readiness questions about one issue, or about every approved issue with no unit")
-                .after_help("Prints each issue with one line per question: the answer, the question and the text that shows it. A yes is what a ready issue answers, except where the question asks for a choice nobody has answered: there it is a no. With --listed, issues that fall short of a question come first and those with only an unknown next. The review is advice: the command succeeds whatever the answers, and fails only when an issue cannot be read."),
+                .after_help("Prints each issue with one line per question: the answer, the question and the text that shows it. A yes is what a ready issue answers, except where the question asks for a choice nobody has answered: there it is a no. With --listed, issues that fall short of a question come first and those with only an unknown next. Questions about a defect are asked only of an issue that carries the label for one. The review is advice: the command succeeds whatever the answers, and fails only when an issue cannot be read."),
         ),
         run,
     )

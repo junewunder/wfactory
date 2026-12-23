@@ -349,6 +349,66 @@ fn the_empty_input_list_limits_distinct_units_and_show_names_them_all() {
     }
 }
 
+#[test]
+fn sent_back_ranks_what_failed_steps_failed_on_and_show_takes_the_names_it_gives() {
+    let state = tempfile::tempdir().unwrap();
+    for title in ["Fix the login", "Trim the log"] {
+        wf::add_unit(state.path(), title, "", "issue").unwrap();
+    }
+    let store = Connection::open(state.path().join(wf::DATABASE_FILE)).unwrap();
+    for (unit, seq, words) in [(1, 0, 121), (1, 1, 130), (2, 0, 164)] {
+        let result = json!({
+            "check": "gate", "verdict": "fail", "exit": 1, "why": "exit 1",
+            "output_tail": format!("Error: docs/a.md: an entry is {words} words\n"),
+        });
+        store
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                 VALUES (?1, 1, ?2, 'check', '{}', 0)",
+                params![unit, seq],
+            )
+            .unwrap();
+        store
+            .execute(
+                "UPDATE effect SET result = ?1, ended_at = 1000 WHERE id = ?2",
+                params![result.to_string(), store.last_insert_rowid()],
+            )
+            .unwrap();
+    }
+    let listed = said(friction(state.path(), &["sent-back", "--json"]));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let group = &listed["friction"][0];
+    assert_eq!(group["kind"], "gate-failure");
+    assert_eq!(group["title"], "gate: <path>: an entry is <n> words");
+    assert_eq!(
+        (&group["units"], &group["failures"]),
+        (&json!(2), &json!(3))
+    );
+    let name = group["name"].as_str().unwrap();
+    let shown = said(friction(state.path(), &["show", name]));
+    assert_eq!(
+        shown,
+        format!(
+            "gate: <path>: an entry is <n> words ({name})
+units: 2, failures: 3
+examples:
+  Fix the login (unit 1), attempt 1, step 1, 1970-01-01T00:00:01Z
+    docs/a.md: an entry is 121 words
+  Trim the log (unit 2), attempt 1, step 3, 1970-01-01T00:00:01Z
+    docs/a.md: an entry is 164 words
+  Fix the login (unit 1), attempt 1, step 2, 1970-01-01T00:00:01Z
+    docs/a.md: an entry is 130 words
+"
+        )
+    );
+    let recent = said(friction(state.path(), &["sent-back", "--since", "2h"]));
+    assert_eq!(recent.trim(), "no check step failed in this period");
+    let missing = friction(state.path(), &["show", "gate-failure:00000000"]);
+    assert!(!missing.status.success());
+    let why = String::from_utf8(missing.stderr).unwrap();
+    assert!(why.contains("friction sent-back shows the name"), "{why}");
+}
+
 fn state_with_offers() -> tempfile::TempDir {
     let state = tempfile::tempdir().unwrap();
     for title in ["Add a search", "Trim the log"] {

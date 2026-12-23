@@ -24,6 +24,7 @@ pub struct Remote {
     origin: PathBuf,
     branch: String,
     seeded: String,
+    removed: BTreeMap<usize, String>,
 }
 
 impl Remote {
@@ -34,7 +35,51 @@ impl Remote {
             origin: origin.to_path_buf(),
             branch,
             seeded,
+            removed: BTreeMap::new(),
         })
+    }
+
+    pub fn take_away(&self) -> anyhow::Result<()> {
+        Ok(std::fs::rename(
+            &self.origin,
+            self.origin.with_extension("away"),
+        )?)
+    }
+
+    pub fn put_back(&self) -> anyhow::Result<()> {
+        Ok(std::fs::rename(
+            self.origin.with_extension("away"),
+            &self.origin,
+        )?)
+    }
+
+    pub fn rewind(&mut self, fault: usize) -> anyhow::Result<()> {
+        let tip = tip_of(&self.origin, &self.branch)?;
+        ensure!(
+            tip != self.seeded,
+            "nothing has landed yet on {}: the remote is still at the seed {}",
+            self.branch,
+            tip
+        );
+        ensure!(
+            !self.removed.contains_key(&fault),
+            "fault {fault} already rewound the remote"
+        );
+        let branch = format!("refs/heads/{}", self.branch);
+        git(
+            &self.origin,
+            &["update-ref", &branch, &format!("{tip}^1"), &tip],
+        )?;
+        self.removed.insert(fault, tip);
+        Ok(())
+    }
+
+    pub fn removed_by(&self, fault: usize) -> Option<&str> {
+        self.removed.get(&fault).map(String::as_str)
+    }
+
+    pub(crate) fn was_removed(&self, commit: &str) -> bool {
+        self.removed.values().any(|removed| removed == commit)
     }
 }
 
@@ -185,6 +230,16 @@ impl Branch<'_> {
                 unit: None,
                 at: None,
             });
+        }
+        for (number, removed) in &self.remote.removed {
+            if self.holds(removed) {
+                breaches.push(Breach {
+                    title: "A commit removed by a rewind comes back",
+                    said: format!("{name} holds {removed} again after fault {number}, remote-rewound, removed it"),
+                    unit: None,
+                    at: None,
+                });
+            }
         }
         breaches.extend(
             self.since_the_seed
@@ -388,7 +443,7 @@ impl Journal {
     ) -> anyhow::Result<Option<Breach>> {
         let who = self.named(landing.unit);
         let (commit, name) = (landing.commit, &branch.remote.branch);
-        if !branch.holds(commit) {
+        if !branch.holds(commit) && !branch.remote.was_removed(commit) {
             let said = format!("{who} is recorded as landed at {commit}, which is not on {name}");
             return landing
                 .breach(

@@ -99,6 +99,7 @@ impl fmt::Display for Judged {
         )?;
         match &self.stands {
             Stands::Done => Ok(()),
+            Stands::Removed(commit) => write!(f, ": landed at {commit}"),
             Stands::StillMoving(why) | Stands::NeedsAPerson(why) | Stands::Unexplained(why) => {
                 write!(f, ": {why}")
             }
@@ -119,8 +120,13 @@ impl fmt::Display for Report {
                 Ended::TimeUp => "stopped when --for had passed",
             }
         )?;
-        let lists: [(&str, Wanted, &[String]); 4] = [
+        let lists: [(&str, Wanted, &[String]); 5] = [
             ("done", |stands| *stands == Stands::Done, &[]),
+            (
+                "removed by remote-rewound",
+                |stands| matches!(stands, Stands::Removed(_)),
+                &[],
+            ),
             (
                 "still moving",
                 |stands| matches!(stands, Stands::StillMoving(_)),
@@ -311,6 +317,7 @@ mod tests {
         let strike = Strike {
             number: 1,
             fault: "made-up",
+            removed: None,
             unit: 1,
             bound: None,
             stood: Some(Stood {
@@ -318,7 +325,7 @@ mod tests {
                 undone: None,
             }),
         };
-        let recovery = Recovery::measure(strike, store.sql().unwrap()).unwrap();
+        let recovery = Recovery::measure(strike, store.sql().unwrap(), None, |_| false).unwrap();
         let report = Report::new(
             Ended::Drained,
             Verdict::default(),

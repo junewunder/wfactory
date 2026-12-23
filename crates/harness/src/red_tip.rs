@@ -7,7 +7,7 @@ use crate::red_base::RedBase;
 
 const REMOTE: &str = "origin";
 const BRANCH: &str = "main";
-const TIP: &str = "refs/remotes/origin/main";
+pub const TIP: &str = "refs/remotes/origin/main";
 
 pub fn holds(listed: &ListedIssues<'_>) -> Result<BTreeMap<u64, String>, String> {
     holds_with(&RedBase::from_env()?, listed)

@@ -1,8 +1,14 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
 use lane::{REVIEW_STEP, Reviewed};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use tracker::GATE_BASE_STEP;
 use wf::{Timestamp, UnitId};
+
+use crate::progress::{Demonstrated, Fact};
+use crate::work::opened;
 
 const NO_VERDICT: &str = "the review of the gate pass gave no verdict";
 const NEVER_REVIEWED: &str = "no review of the gate pass has ended";
@@ -150,11 +156,7 @@ fn steps(conn: &Connection, gate: &str) -> Result<Vec<Step>, store::Error> {
         .collect::<Result<_, _>>()?)
 }
 
-pub(crate) fn gate_passes(
-    conn: &Connection,
-    gate: &str,
-    since: Option<Timestamp>,
-) -> Result<Vec<GatePass>, store::Error> {
+fn gate_runs(conn: &Connection, gate: &str) -> Result<Vec<GateRun>, store::Error> {
     let mut runs: Vec<GateRun> = Vec::new();
     for step in steps(conn, gate)? {
         let last = runs.last_mut();
@@ -176,8 +178,61 @@ pub(crate) fn gate_passes(
             }
         }
     }
-    Ok(runs
+    Ok(runs)
+}
+
+pub(crate) fn gate_passes(
+    conn: &Connection,
+    gate: &str,
+    since: Option<Timestamp>,
+) -> Result<Vec<GatePass>, store::Error> {
+    Ok(gate_runs(conn, gate)?
         .into_iter()
         .filter_map(|run| run.passed_since(since))
+        .collect())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GatePasses {
+    gate: String,
+    last_passed: Result<BTreeMap<UnitId, Option<String>>, String>,
+}
+
+impl GatePasses {
+    pub fn read(state_dir: &Path, gate: &str) -> GatePasses {
+        GatePasses {
+            gate: gate.to_owned(),
+            last_passed: last_passed(state_dir, gate).map_err(|error| error.to_string()),
+        }
+    }
+
+    pub fn demonstrated(&self, unit: UnitId) -> Fact<Demonstrated> {
+        match self.last_passed.as_ref().map(|passed| passed.get(&unit)) {
+            Err(why) => Fact::Unknown { why: why.clone() },
+            Ok(None) => Fact::None,
+            Ok(Some(None)) => Fact::Unknown {
+                why: format!(
+                    "{} passed for unit {unit}, but the journal names no commit it ran on",
+                    self.gate
+                ),
+            },
+            Ok(Some(Some(commit))) => Fact::Known(Demonstrated {
+                commit: commit.clone(),
+                check: self.gate.clone(),
+                unit,
+            }),
+        }
+    }
+}
+
+fn last_passed(
+    state_dir: &Path,
+    gate: &str,
+) -> Result<BTreeMap<UnitId, Option<String>>, store::Error> {
+    let store = opened(state_dir)?;
+    Ok(gate_runs(store.sql()?, gate)?
+        .into_iter()
+        .filter(|run| run.step.verdict.as_deref() == Some("pass"))
+        .map(|run| (run.step.unit, run.step.commit))
         .collect())
 }

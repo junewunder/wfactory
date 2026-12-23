@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
-use tracker::{FencePullRequest, NewFence, Outside, PULL_REQUEST_LANDED_STEP, Tracker};
+use tracker::{FencePullRequest, NewFence, Outside, PULL_REQUEST_LANDED_STEP, Runs, Tracker, Up};
 use wf::{Value, json};
 
 const FAKE_GH: &str = r#"#!/bin/sh
@@ -416,7 +416,24 @@ fn goals_group_issues_by_parent_and_carry_the_work_on_each() {
 
     let shown: Value = serde_json::from_str(&checkout.says(&["goals", "list", "--json"])).unwrap();
     assert_eq!(shown["complete"], json!(true));
-    let bare = |number: u64, title: &str| json!({"number": number, "url": url(number), "title": title, "state": "open", "units": []});
+    let bare = |number: u64, title: &str| {
+        json!({
+            "number": number,
+            "url": url(number),
+            "title": title,
+            "state": "open",
+            "units": [],
+            "progress": {
+                "state": "proposed",
+                "proposed": {"issue": url(number)},
+                "demonstrated": {"fact": "none"},
+                "landed": {"fact": "none"},
+                "active": null
+            }
+        })
+    };
+    let progress = shown["goals"][0]["issues"][1]["progress"].clone();
+    assert_eq!(progress["state"], json!("unknown"), "{progress}");
     assert_eq!(
         shown["goals"],
         json!([
@@ -440,7 +457,8 @@ fn goals_group_issues_by_parent_and_carry_the_work_on_each() {
                             "attempts": 2,
                             "pull_request": {"number": 12, "url": "https://github.com/o/r/pull/12"},
                             "landed_commit": "abc123"
-                        }]
+                        }],
+                        "progress": progress
                     },
                     bare(3, "Tidy up"),
                 ]
@@ -571,4 +589,257 @@ fn measures_count_the_gates_the_harness_runs_and_read_the_same_without_the_log()
         let _ = std::fs::remove_file(checkout.at().join("state").join(beside));
     }
     assert_eq!(measured(), with_the_log);
+}
+
+struct Delivered {
+    checkout: Checkout,
+    checked: String,
+    built: String,
+    merged: String,
+    units: [i64; 3],
+    build: os::Build,
+}
+
+impl Checkout {
+    fn git(&self, args: &[&str]) -> String {
+        let ran = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(self.at())
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "git {args:?}: {ran:?}");
+        String::from_utf8(ran.stdout).unwrap().trim().to_owned()
+    }
+
+    fn commits(&self, message: &str) -> String {
+        self.git(&["commit", "-q", "--allow-empty", "-m", message]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    fn works_on(&self, number: u64) -> i64 {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let candidate = Outside::new(&wf::issue_key("o/r", number), "Work", "issue");
+        let claim = Tracker::new(&mut self.store())
+            .claim_outside("lane", SignedDuration::from_mins(5), now, &[candidate])
+            .unwrap()
+            .unwrap();
+        claim.unit.id.0
+    }
+
+    fn records(&self, unit: i64, seq: i64, kind: &str, input: &Value, result: &Value) {
+        let store = self.store();
+        let sql = store.sql().unwrap();
+        sql.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, ?2, ?3, ?4, 0)",
+            rusqlite::params![unit, seq, kind, input.to_string()],
+        )
+        .unwrap();
+        sql.execute(
+            "UPDATE effect SET result = ?2, ended_at = 0 WHERE id = ?1",
+            rusqlite::params![sql.last_insert_rowid(), result.to_string()],
+        )
+        .unwrap();
+    }
+
+    fn passes_the_gate(&self, unit: i64, commit: &str) {
+        self.records(
+            unit,
+            1,
+            "check",
+            &json!({"name": "xtask_check", "commit": commit}),
+            &json!({"check": "xtask_check", "verdict": "pass"}),
+        );
+    }
+
+    fn merges(&self, unit: i64, commit: &str) {
+        let merged = json!({"commit": commit});
+        self.records(unit, 2, PULL_REQUEST_LANDED_STEP, &merged, &json!(commit));
+    }
+
+    fn progress(&self, goal: usize, issue: usize) -> Value {
+        let shown: Value = serde_json::from_str(&self.says(&["goals", "list", "--json"])).unwrap();
+        shown["goals"][goal]["issues"][issue]["progress"].clone()
+    }
+
+    fn progress_lines(&self) -> Vec<String> {
+        let words = self.says(&["goals", "list"]);
+        words
+            .lines()
+            .filter_map(|line| line.strip_prefix("    "))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+impl Delivered {
+    fn with_one_issue_in_each_state() -> Delivered {
+        let checkout = Checkout::new();
+        checkout.says(&["goals", "refresh"]);
+        let checked = checkout.commits("checked");
+        let built = checkout.commits("built");
+        let merged = checkout.commits("merged");
+        checkout.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let units = [2, 3, 4].map(|number| checkout.works_on(number));
+        for unit in units {
+            checkout.passes_the_gate(unit, &checked);
+        }
+        checkout.merges(units[1], &merged);
+        checkout.merges(units[2], &built);
+        let delivered = Delivered {
+            checkout,
+            checked,
+            built,
+            merged,
+            units,
+            build: os::Build::of(b"stand-in"),
+        };
+        delivered.opens_a_run();
+        delivered
+    }
+
+    fn opens_a_run(&self) {
+        let now = Timestamp::UNIX_EPOCH;
+        let mut store = self.checkout.store();
+        let mut runs = Runs::new(&mut store);
+        let up = Up {
+            lanes: Some(1),
+            ..Up::default()
+        };
+        let run = runs.up(&up, now).unwrap().run;
+        runs.move_to_build(&run, &self.build, || now).unwrap();
+        self.copy_is_built_from(&self.built);
+    }
+
+    fn copy(&self) -> std::path::PathBuf {
+        let copies = self.checkout.at().join("state/run");
+        copies.join(self.build.hex()).join("wfactory")
+    }
+
+    fn copy_is_built_from(&self, revision: &str) {
+        let script = format!("#!/bin/sh\necho 'wfactory wfactory {revision} (store schema 7)'\n");
+        os::write_program(self.copy(), script).unwrap();
+    }
+
+    fn cannot_tell(&self, landed: &Value, because: &str) {
+        let progress = self.checkout.progress(0, 2);
+        assert_eq!(progress["state"], json!("unknown"), "{progress}");
+        assert_eq!(progress["landed"]["fact"], *landed, "{progress}");
+        assert_eq!(progress["active"]["answer"], json!("cannot_tell"));
+        let why = progress["active"]["why"].as_str().unwrap();
+        assert!(why.contains(because), "{because:?}: {why}");
+        let line = &self.checkout.progress_lines()[2];
+        assert!(
+            line.starts_with("Unknown: ") && line.contains(why),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn each_issue_shows_the_furthest_state_it_reached_with_the_evidence_for_it() {
+    let world = Delivered::with_one_issue_in_each_state();
+    let (checked, built, merged) = (&world.checked, &world.built, &world.merged);
+    let [demonstrated, landed, active] = world.units;
+    let passed = |unit: i64| json!({"fact": "known", "commit": checked, "check": "xtask_check", "unit": unit});
+    let on_main =
+        |commit: &str| json!({"fact": "known", "commit": commit, "branch": "origin/main"});
+    let none = json!({"fact": "none"});
+    for (goal, issue, number, expected) in [
+        (0, 0, 1, json!(["proposed", none, none, null])),
+        (
+            0,
+            1,
+            2,
+            json!(["demonstrated", passed(demonstrated), none, null]),
+        ),
+        (
+            0,
+            2,
+            3,
+            json!(["landed", passed(landed), on_main(merged), {"answer": "not_held"}]),
+        ),
+        (
+            1,
+            0,
+            4,
+            json!(["active", passed(active), on_main(built), {"answer": "held"}]),
+        ),
+    ] {
+        let shown = world.checkout.progress(goal, issue);
+        assert_eq!(shown["proposed"], json!({"issue": url(number)}));
+        assert_eq!(
+            json!([
+                shown["state"],
+                shown["demonstrated"],
+                shown["landed"],
+                shown["active"]
+            ]),
+            expected
+        );
+    }
+    assert_eq!(
+        world.checkout.progress_lines(),
+        [
+            format!(
+                "Proposed: {}; no gate pass or landing of its work is on record here",
+                url(1)
+            ),
+            format!("Demonstrated: xtask_check passed on {checked} (unit {demonstrated})"),
+            format!(
+                "Landed: {merged} is on origin/main; the open run's copy does not hold it: run up from a build that does to move the run; xtask_check passed on {checked} (unit {landed})"
+            ),
+            format!(
+                "Active: {built} is on origin/main; the open run's copy holds it; xtask_check passed on {checked} (unit {active})"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_merged_issue_turns_active_only_when_the_run_moves_to_a_build_that_holds_it() {
+    let world = Delivered::with_one_issue_in_each_state();
+    assert_eq!(world.checkout.progress(0, 2)["state"], json!("landed"));
+    world.copy_is_built_from(&world.merged);
+    assert_eq!(world.checkout.progress(0, 2)["state"], json!("active"));
+}
+
+#[test]
+fn a_landed_issue_is_unknown_with_the_reason_when_nothing_can_tell_what_the_run_holds() {
+    let world = Delivered::with_one_issue_in_each_state();
+    let known = json!("known");
+    std::fs::remove_file(world.copy()).unwrap();
+    world.cannot_tell(&known, "is gone from");
+    world.copy_is_built_from(&world.built);
+    let now = Timestamp::UNIX_EPOCH;
+    let mut store = world.checkout.store();
+    let mut runs = Runs::new(&mut store);
+    let run = runs.open_run().unwrap().unwrap();
+    assert!(runs.close(&run, || now).unwrap());
+    drop(store);
+    world.cannot_tell(&known, "no run is open");
+    world.opens_a_run();
+    world.checkout.records(
+        world.units[1],
+        3,
+        PULL_REQUEST_LANDED_STEP,
+        &json!({"commit": "b".repeat(40)}),
+        &json!("b".repeat(40)),
+    );
+    world.cannot_tell(&json!("unknown"), "does not resolve to a commit");
+}
+
+#[test]
+fn a_landing_the_default_branch_here_lacks_is_unknown_until_it_is_fetched() {
+    let world = Delivered::with_one_issue_in_each_state();
+    let main = "refs/remotes/origin/main";
+    world.checkout.git(&["update-ref", main, &world.built]);
+    let progress = world.checkout.progress(0, 2);
+    assert_eq!(progress["state"], json!("unknown"), "{progress}");
+    let why = progress["landed"]["why"].as_str().unwrap();
+    assert!(
+        why.contains(&world.merged) && why.contains("git fetch"),
+        "{why}"
+    );
 }

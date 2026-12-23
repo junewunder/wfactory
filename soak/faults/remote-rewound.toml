@@ -1,0 +1,17 @@
+fault = "The remote's default branch is forced back by one landing"
+promises = ["no-dropped-commit-comes-back", "only-checked-work-lands"]
+recovers = "needs-a-person"
+why = "No later landing may bring the removed commit back. A unit whose branch still holds it stops stuck and names the commit so a person can keep only the unit's own work and requeue it. Other units can still land."
+rig_fault = "remote-rewound"
+
+[[tests]]
+file = "examples/toy/tests/landed_unchecked.rs"
+function = "remote_rewound_removes_only_the_tip_and_detects_a_later_landing_that_brings_it_back"
+
+[[tests]]
+file = "examples/toy/tests/landed_unchecked.rs"
+function = "remote_rewound_refuses_when_nothing_has_landed"
+
+[[tests]]
+file = "crates/lane/tests/brings_back.rs"
+function = "the_lander_stops_a_candidate_that_would_bring_a_commit_back_and_lands_the_cleaned_one"
