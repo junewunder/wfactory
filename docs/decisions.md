@@ -480,6 +480,10 @@ Readers in a pilot always knew a choice was the owner's when asked, yet 10 of 18
 
 A reader who weighs by length can build a long proposal that a short later comment by the owner overruled. So the record opens with each reserved choice and the owner's later words, whole. It is derived when the record is written, so a trial's frozen record gets it too and it cannot disagree with the text below. A comment between two of the owner's counts as an earlier proposal, since the first may only be a question. The body is listed there too, for its options on that choice and not for the rest of what it asks.
 
+### Two gatherings are compared by their texts
+
+A comment's creation time misses an edit, and GitHub's edited flag stays set from an edit made before the first gathering. So a comment is matched by its link and its text compared. One missing from the later record may have been deleted, or left out because another account edited it. The record only counts what it leaves out, so when it left anything out, the comparison says it could be either.
+
 ### A proposal is checked against every issue, closed ones too
 
 Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template differ in a word or two and must stay apart. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
