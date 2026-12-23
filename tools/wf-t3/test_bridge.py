@@ -13,7 +13,12 @@ status|news|attend) ;;
 esac
 case "$1" in
 tracker|resize) echo "result from $me";;
-up) echo "$@" >> starts; touch running;;
+up) if test -f in-flight; then
+    cat in-flight
+    echo "up changed nothing: units would be handed back as listed above" >&2
+    exit 1
+  fi
+  echo "$@" >> starts; touch running;;
 status) if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
   if test -f faults; then faults=$(cat faults); else faults='[]'; fi
   if test -f attended; then attended='{"by":"'$(cat attended)'"}'; else attended=null; fi
@@ -168,6 +173,9 @@ with tempfile.TemporaryDirectory() as tmp:
                         dict(args=[], why=why), dict(args=requeue, why=' '), dict(args=requeue, why=why, by='owner')):
             call('act', error=True, **invalid)
         assert 'unknown' in call('act', args=requeue, why=why, machine='unknown', error=True)
+        for machine, args in (('local', ['up', '--when-quiet', '2h']), ('other', ['up', '--lanes', '2', '--when-quiet=2h'])):
+            refused = call('act', args=args, machine=machine, why=why, error=True)
+            assert '--when-quiet' in refused and 'shell' in refused and '--by NAME --note WHY' in refused, refused
         assert not take_actions() and not take_actions(root/'other'), 'refused arguments must run nothing'
 
         assert call('act', args=requeue, why=why) == f'result from {root.name}'
@@ -179,6 +187,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert not take_actions(), 'a remote action must run only there'
         call('act', args=['tracker', 'note', '32', '--', '-v worked'], why='--quiet hid the error')
         assert take_actions() == ['tracker', 'note', '32', '--by', attends(), '--note=--quiet hid the error', '--', '-v worked']
+
+        listed = ''.join(f'unit {unit} would be handed back\n' for unit in range(1, 51))
+        (root/'other'/'in-flight').write_text(listed)
+        refused = call('act', args=['up'], machine='other', why=why, error=True)
+        assert listed + 'up changed nothing: units would be handed back as listed above' in refused, 'return the whole list before the refusal'
+        assert take_actions(root/'other') == ['up', '--by', attends(), '--note', why]
+        (root/'other'/'in-flight').unlink()
 
         out, took = wait('wake', 'sleep')
         assert took < 30, f'wait returns on the first machine to wake, took {took:.0f}s'

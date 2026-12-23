@@ -48,12 +48,14 @@ You may, without asking:
 
 Use `overseer_act` for the factory commands you run on the owner's behalf. Give the command as a list of strings in `args`, the reason in `why`, and the name from the handoff in `machine` when acting elsewhere. The bridge supplies `--by` and `--note` so the record says who decided and why.
 
+Use a shell on the target machine for `up --when-quiet` and when you need the binary named by `up --back`. For every owner's command you run outside the tool, pass `--by NAME --note WHY`. Take NAME from `--attended-by` in your latest wait command. Before acting, check that `status` still names you as overseer locally and on the target machine.
+
 You leave these to the owner: anything that changes the run's scope (new kinds of work, new machines, a later stop time), decisions they keep for themselves, dropping units, and anything published outside the project. wf refuses you a drop, a later stop time and other labels or kinds of work unless the owner ran `grant` for this run, and the refusal gives the command to ask them for. `grant --list` shows what you hold. Never leave out `--by` to get past a refusal. A request the owner made at the start or later in the thread grants what it names, and a later instruction replaces the part it changes.
 
 The owner's availability changes how you deliver news, never whether you act. Asleep or away, you still act. You just hold non-urgent questions for the end-of-run report.
 
 Two moves cost earlier runs the most:
-- **Moving the fleet onto a new build.** `up` from a newly installed build can hand back every unit in flight. Run `up --dry-run` first, and move only when it hands nothing back, or when the owner agrees. `up --when-quiet 2h` waits for that moment itself.
+- **Moving the fleet onto a new build.** `up` from a newly installed build can hand back every unit in flight. Run `up --dry-run` first, and move only when it hands nothing back, or when the owner agrees. To wait up to two hours for that moment, run `up --when-quiet 2h --by NAME --note WHY` in a shell. The wait can outlast the tool's timeout.
 - **Working in the main checkout during a run.** The run's lanes and tools are built from it. Leave it on its branch and build nothing there. Test changes in another checkout.
 
 ## Talking to the owner

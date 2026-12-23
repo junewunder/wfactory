@@ -89,9 +89,11 @@ def setup(root, factory):
     BASE.mkdir(exist_ok=True)
 
 
-def run(*args, timeout=45, check=True):
+def run(*args, timeout=45, check=True, full_error=False):
     p = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     if check and p.returncode:
+        if full_error:
+            raise RuntimeError('\n'.join(s.rstrip('\n') for s in (p.stdout, p.stderr) if s) or 'command failed')
         raise RuntimeError((p.stderr or p.stdout or 'command failed')[-1200:])
     return p.stdout.strip()
 
@@ -378,13 +380,17 @@ def stop():
 
 ACTIONS = [['tracker', verb] for verb in ('requeue', 'park', 'unpark', 'prioritize', 'answer', 'drop', 'note')] + [['resize'], ['up'], ['down']]
 ACTION_NAMES = ', '.join(' '.join(command) for command in ACTIONS)
+WAIT_IN_SHELL = 'Run up --when-quiet in a shell on that machine with --by NAME --note WHY. The wait can outlast the tool timeout.'
 
 
 def act(args, why, machine='local'):
     if not any(args[:len(command)] == command for command in ACTIONS):
         raise ValueError(f'Choose one of {ACTION_NAMES}.')
-    if any(arg.partition('=')[0] in ('--by', '--note', '--state-dir') for arg in args):
+    flags = {arg.partition('=')[0] for arg in args}
+    if flags & {'--by', '--note', '--state-dir'}:
         raise ValueError('Leave --by, --note and --state-dir out of args. The bridge supplies the name and uses why and machine.')
+    if args[0] == 'up' and '--when-quiet' in flags:
+        raise ValueError(WAIT_IN_SHELL)
     every = machines()
     if machine not in every:
         raise ValueError(f'Unknown machine {machine!r}. Choose one of {", ".join(every)}.')
@@ -399,7 +405,7 @@ def act(args, why, machine='local'):
             raise ValueError(f'This overseer is not attached to {machine!r}. Check who attends its run.')
         separator = args.index('--') if '--' in args else len(args)
         note = ['--note', why] if not why.startswith('-') else [f'--note={why}']
-        return run(*command, *args[:separator], '--by', OVERSEER, *note, *args[separator:], timeout=90)
+        return run(*command, *args[:separator], '--by', OVERSEER, *note, *args[separator:], timeout=90, full_error=True)
 
 
 def tool(name, description, fields=None, required=None):
@@ -414,7 +420,7 @@ tools = [
     tool('overseer_take_over', 'Use when the owner asks, in any words, for you to take over as the overseer or to oversee a run that is already going. Attaches to the open run only, and errors without starting anything when none is open. Returns the guide, the project notes, every machine\'s status and the wait command: follow the guide as your job from then on.'),
     tool('overseer_status', 'Every machine\'s run, lanes, counts and what waits on the owner, for check-ins. Changes nothing.'),
     tool('overseer_stop', 'Only on an explicit owner request to stop the factory: runs the factory\'s down, which drains the current run.'),
-    tool('overseer_act', f'Run a factory command as the attached overseer on machine (default local) and return its output. Give args as one string per argument, e.g. ["tracker", "requeue", "32"], and the reason in why. The bridge supplies --by and --note. Choose one of {ACTION_NAMES}.',
+    tool('overseer_act', f'Run a factory command as the attached overseer on machine (default local) and return its output. Give args as one string per argument, e.g. ["tracker", "requeue", "32"], and the reason in why. The bridge supplies --by and --note. Choose one of {ACTION_NAMES}. {WAIT_IN_SHELL}',
          dict(args={'type': 'array', 'items': string, 'minItems': 1}, why=string, machine=string), ['args', 'why'])]
 
 
