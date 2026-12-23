@@ -25,11 +25,15 @@ use std::process::{Child, Command, ExitCode};
 
 use anyhow::{Context, bail};
 
+const CHECK: &str = "check";
+const LINT: &str = "lint";
+
 const VERBS: &[Verb] = &[
     Verb::new("check", check),
     Verb::new("machines", write_machines),
     Verb::new("soak", soak),
     Verb::new("ledger", print_ledger),
+    Verb::new("lint", lint),
 ];
 
 const STEPS: &[Step] = &[
@@ -50,7 +54,7 @@ const STEPS: &[Step] = &[
     }),
     Step::reads("machines diagrams", machine_diagrams::check),
     Step::reads("machine first", machine_first::check),
-    Step::reads("wf-t3 bridge test", |root| {
+    Step::tests_without_a_build("wf-t3 bridge test", |root| {
         check_bridge(root, &mut Command::new("python3"))
     }),
     Step::builds("cargo clippy", check_clippy),
@@ -58,14 +62,15 @@ const STEPS: &[Step] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Needs {
-    Nothing,
-    Build,
+enum Does {
+    OnlyReads,
+    TestsWithoutABuild,
+    Builds,
 }
 
 struct Step {
     name: &'static str,
-    needs: Needs,
+    does: Does,
     run: fn(&Path) -> anyhow::Result<()>,
 }
 
@@ -73,7 +78,18 @@ impl Step {
     const fn reads(name: &'static str, run: fn(&Path) -> anyhow::Result<()>) -> Step {
         Step {
             name,
-            needs: Needs::Nothing,
+            does: Does::OnlyReads,
+            run,
+        }
+    }
+
+    const fn tests_without_a_build(
+        name: &'static str,
+        run: fn(&Path) -> anyhow::Result<()>,
+    ) -> Step {
+        Step {
+            name,
+            does: Does::TestsWithoutABuild,
             run,
         }
     }
@@ -81,7 +97,7 @@ impl Step {
     const fn builds(name: &'static str, run: fn(&Path) -> anyhow::Result<()>) -> Step {
         Step {
             name,
-            needs: Needs::Build,
+            does: Does::Builds,
             run,
         }
     }
@@ -110,6 +126,20 @@ impl std::fmt::Display for CouldNotStart {
     }
 }
 
+#[derive(Debug)]
+struct Failed {
+    a_lint: bool,
+    every_message: String,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.every_message)
+    }
+}
+
+impl std::error::Error for Failed {}
+
 fn start(command: &mut Command, remedy: &'static str) -> anyhow::Result<Child> {
     command.spawn().with_context(|| CouldNotStart {
         program: command.get_program().to_owned(),
@@ -125,11 +155,21 @@ fn error_exit(error: &anyhow::Error) -> ExitCode {
     }
 }
 
+fn told(error: &anyhow::Error) -> String {
+    let told = format!("Error: {error:?}");
+    match error.downcast_ref::<Failed>() {
+        Some(failed) if failed.a_lint => format!(
+            "{told}\nTo look again in seconds, run cargo xtask {LINT}: it runs every step that only reads files, and no build or test"
+        ),
+        _ => told,
+    }
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("Error: {error:?}");
+            eprintln!("{}", told(&error));
             error_exit(&error)
         }
     }
@@ -190,37 +230,55 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 }
 
 fn check(root: &Path) -> anyhow::Result<()> {
-    run_steps(root, STEPS)?;
-    println!("xtask check: all passed");
+    run_steps(root, CHECK, STEPS)
+}
+
+fn lint(root: &Path) -> anyhow::Result<()> {
+    run_steps(root, LINT, only_reading(STEPS))
+}
+
+fn only_reading(steps: &[Step]) -> impl Iterator<Item = &Step> {
+    steps.iter().filter(|step| step.does == Does::OnlyReads)
+}
+
+fn run_steps<'a>(
+    root: &Path,
+    verb: &str,
+    steps: impl IntoIterator<Item = &'a Step>,
+) -> anyhow::Result<()> {
+    let mut failed = Vec::new();
+    for step in steps {
+        if step.does == Does::Builds && !failed.is_empty() {
+            break;
+        }
+        println!("xtask {verb}: {}", step.name);
+        if let Err(error) = (step.run)(root) {
+            failed.push((step, error));
+        }
+    }
+    reported_together(failed)?;
+    println!("xtask {verb}: all passed");
     Ok(())
 }
 
-fn run_steps(root: &Path, steps: &[Step]) -> anyhow::Result<()> {
-    let mut failed = Vec::new();
-    for step in steps {
-        if step.needs == Needs::Build && !failed.is_empty() {
-            break;
-        }
-        println!("xtask check: {}", step.name);
-        if let Err(error) = (step.run)(root) {
-            failed.push((step.name, error));
-        }
+fn reported_together(failed: Vec<(&Step, anyhow::Error)>) -> anyhow::Result<()> {
+    if failed.is_empty() {
+        return Ok(());
     }
-    reported_together(failed)
-}
-
-fn reported_together(failed: Vec<(&str, anyhow::Error)>) -> anyhow::Result<()> {
-    let every_message = failed
-        .iter()
-        .map(|(step, error)| format!("{step}: {error:#}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if failed.iter().any(|(_, error)| !error.is::<CouldNotStart>()) {
-        bail!(every_message);
-    }
-    match failed.into_iter().next() {
-        Some((_, could_not_start)) => Err(could_not_start.context(every_message)),
-        None => Ok(()),
+    let together = Failed {
+        a_lint: failed.iter().any(|(step, _)| step.does == Does::OnlyReads),
+        every_message: failed
+            .iter()
+            .map(|(step, error)| format!("{}: {error:#}", step.name))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    let mut errors = failed.into_iter().map(|(_, error)| error);
+    match errors.next() {
+        Some(first) if first.is::<CouldNotStart>() && errors.all(|e| e.is::<CouldNotStart>()) => {
+            Err(first.context(together))
+        }
+        _ => Err(together.into()),
     }
 }
 
@@ -403,7 +461,7 @@ mod tests {
 
     fn ran(steps: &[Step]) -> (Option<anyhow::Error>, bool) {
         let root = tempfile::tempdir().unwrap();
-        let error = run_steps(root.path(), steps).err();
+        let error = run_steps(root.path(), CHECK, steps).err();
         (error, root.path().join(LEFT_BY_A_BUILD).exists())
     }
 
@@ -411,11 +469,11 @@ mod tests {
     fn no_step_that_only_reads_waits_for_a_build() {
         let first_build = STEPS
             .iter()
-            .position(|step| step.needs == Needs::Build)
+            .position(|step| step.does == Does::Builds)
             .unwrap();
         let late: Vec<&str> = STEPS[first_build..]
             .iter()
-            .filter(|step| step.needs == Needs::Nothing)
+            .filter(|step| step.does != Does::Builds)
             .map(|step| step.name)
             .collect();
         assert!(
@@ -461,6 +519,90 @@ mod tests {
             Step::builds("cargo test", leaves_a_build),
         ]);
         assert!(error.is_some() && !built, "{error:?}");
+    }
+
+    const SAMPLE: &[Step] = &[
+        Step::reads("docs lint", passes),
+        Step::reads("comment lint", passes),
+        Step::tests_without_a_build("bridge test", leaves_a_build),
+        Step::builds("cargo clippy", leaves_a_build),
+        Step::builds("tests", leaves_a_build),
+    ];
+
+    #[test]
+    fn the_quick_verb_runs_every_step_that_only_reads_and_starts_no_build_or_test() {
+        let names: Vec<&str> = only_reading(SAMPLE).map(|step| step.name).collect();
+        assert_eq!(names, ["docs lint", "comment lint"]);
+        let root = tempfile::tempdir().unwrap();
+        let built = || root.path().join(LEFT_BY_A_BUILD).exists();
+        run_steps(root.path(), LINT, only_reading(SAMPLE)).unwrap();
+        assert!(!built(), "{LINT} must start no build or test");
+        run_steps(root.path(), CHECK, SAMPLE).unwrap();
+        assert!(built(), "{CHECK} must go on to the builds");
+    }
+
+    #[test]
+    fn clippy_and_every_test_are_no_part_of_the_quick_verb() {
+        let left_out: Vec<&str> = STEPS
+            .iter()
+            .map(|step| step.name)
+            .filter(|name| !only_reading(STEPS).any(|step| step.name == *name))
+            .collect();
+        assert_eq!(
+            left_out,
+            ["wf-t3 bridge test", "cargo clippy", "tests"],
+            "mark a step with Step::reads only when it does nothing but read files: cargo xtask {LINT} runs each of those and must end in seconds"
+        );
+    }
+
+    #[test]
+    fn only_a_failed_lint_ends_by_naming_the_quick_verb() {
+        let quick = format!("cargo xtask {LINT}");
+        assert!(usage(VERBS).split(" | ").any(|verb| verb.ends_with(&quick)));
+        for (lint, said) in [
+            (fails_a_lint as fn(&Path) -> _, "docs lint: line 3"),
+            (cannot_start, "docs lint: cannot run"),
+        ] {
+            let steps = [
+                Step::reads("docs lint", lint),
+                Step::builds("tests", leaves_a_build),
+            ];
+            let root = tempfile::tempdir().unwrap();
+            for error in [
+                run_steps(root.path(), CHECK, &steps).unwrap_err(),
+                run_steps(root.path(), LINT, only_reading(&steps)).unwrap_err(),
+            ] {
+                let told = told(&error);
+                assert!(told.contains(said), "{told}");
+                assert!(
+                    told.lines()
+                        .last()
+                        .is_some_and(|last| last.contains(&quick)),
+                    "{told}"
+                );
+            }
+        }
+        for test in [
+            Step::builds("tests", fails_to_build),
+            Step::tests_without_a_build("tests", fails_to_build),
+        ] {
+            let (error, _) = ran(&[Step::reads("docs lint", passes), test]);
+            let told = told(&error.unwrap());
+            assert!(
+                told.starts_with("Error: tests: the build is broken"),
+                "{told}"
+            );
+            assert!(!told.contains(&quick), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_test_that_needs_no_build_runs_beside_a_failed_lint() {
+        let (error, ran_the_test) = ran(&[
+            Step::reads("docs lint", fails_a_lint),
+            Step::tests_without_a_build("bridge test", leaves_a_build),
+        ]);
+        assert!(error.is_some() && ran_the_test, "{error:?}");
     }
 
     #[test]
@@ -555,7 +697,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(step().len(), 1);
-        run_steps(root.path(), &step()).unwrap();
+        run_steps(root.path(), CHECK, &step()).unwrap();
         let directory = root.path().join(experiments::DIRECTORY);
         std::fs::create_dir(&directory).unwrap();
         std::fs::write(directory.join("E-001.toml"), "id = ").unwrap();
@@ -564,7 +706,7 @@ mod tests {
             "id = \"E-004\"\nname = \"Made-up\"\nstatus = \"open\"\ngoal = \"#12\"\nquestion = \"Does it help?\"\n",
         )
         .unwrap();
-        let error = run_steps(root.path(), &step()).unwrap_err();
+        let error = run_steps(root.path(), CHECK, &step()).unwrap_err();
         assert_eq!(error_exit(&error), ExitCode::FAILURE);
         let refused = error.to_string();
         for part in [

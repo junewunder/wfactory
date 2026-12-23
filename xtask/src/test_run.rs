@@ -245,8 +245,9 @@ mod tests {
             threads: 1,
         };
         let (judged, said) = programs.judged(&one_at_a_time);
-        let error = crate::reported_together(vec![("tests", judged.unwrap_err())]).unwrap_err();
-        let written = format!("xtask check: tests\n{said}Error: {error:#}\n")
+        let tests = crate::Step::builds("tests", run);
+        let error = crate::reported_together(vec![(&tests, judged.unwrap_err())]).unwrap_err();
+        let written = format!("xtask check: tests\n{said}{}\n", crate::told(&error))
             .replace(&programs.root.path().display().to_string(), "/w");
         let sample =
             std::fs::read_to_string(crate::workspace_root().unwrap().join("xtask").join(SAMPLE))
