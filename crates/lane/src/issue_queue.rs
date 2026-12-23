@@ -2,12 +2,12 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use rusqlite::Connection;
 use serde::Deserialize;
 use store::Store;
-use tracker::{Outside, Tracker, Unit, Wait};
+use tracker::{LabelFilter, Outside, Tracker, UnderKey, Unit, Wait};
 
 use crate::issues::{issue_key, issue_of_key};
 use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WRITTEN_FIELDS, WordsFrom};
@@ -63,7 +63,9 @@ fn queued_priorities(store: &mut Store, repo: &str) -> Result<BTreeMap<u64, i64>
 }
 
 pub struct ListedIssues<'a> {
+    pub repo: &'a str,
     pub open: &'a [Issue],
+    pub takeable: &'a BTreeSet<u64>,
     pub checkout: &'a Path,
     pub state_dir: &'a Path,
     pub store: &'a Connection,
@@ -88,6 +90,12 @@ pub struct IssueListing {
 }
 
 impl IssueListing {
+    fn waits_on_nothing(&self, number: u64) -> bool {
+        self.graph.get(&number).is_none_or(BTreeSet::is_empty)
+            && !self.holds.contains_key(&number)
+            && !self.factory_holds.contains_key(&number)
+    }
+
     fn extend(&mut self, more: Self) {
         let Self {
             open,
@@ -212,8 +220,44 @@ impl IssueQueue {
 
     pub fn listing(&self, issues: &Issues, store: &Store) -> Result<IssueListing, TakeFailed> {
         let mut listing = self.read(issues, &self.numbers(issues)?, false)?;
-        self.add_factory_holds(issues, store, &mut listing)?;
+        let takeable = self.takeable(
+            issues,
+            store,
+            &listing,
+            &LabelFilter::default(),
+            crate::github::now(),
+        )?;
+        for (number, why) in self.held_by_factory(issues, store, &listing.open, &takeable)? {
+            listing.factory_holds.entry(number).or_insert(why);
+        }
         Ok(listing)
+    }
+
+    fn takeable(
+        &self,
+        issues: &Issues,
+        store: &Store,
+        listing: &IssueListing,
+        labels: &LabelFilter,
+        now: Timestamp,
+    ) -> Result<BTreeSet<u64>, TakeFailed> {
+        let conn = store.sql().map_err(tracker::Error::from)?;
+        let mut takeable = BTreeSet::new();
+        for issue in &listing.open {
+            if !listing.waits_on_nothing(issue.number) {
+                continue;
+            }
+            let key = issue_key(issues.repo(), issue.number);
+            let takes = match tracker::under_key(conn, &key, now)? {
+                UnderKey::NoUnit => labels.takes(&[self.label.to_owned()]),
+                UnderKey::Claimable(unit) => labels.takes(&unit.labels),
+                UnderKey::NotClaimable => false,
+            };
+            if takes {
+                takeable.insert(issue.number);
+            }
+        }
+        Ok(takeable)
     }
 
     fn numbers(&self, issues: &Issues) -> Result<Vec<u64>, TakeFailed> {
@@ -229,7 +273,6 @@ impl IssueQueue {
     fn listing_by_priority(
         &self,
         issues: &Issues,
-        store: &Store,
         priorities: &BTreeMap<u64, i64>,
     ) -> Result<IssueListing, TakeFailed> {
         let numbers = self.numbers(issues)?;
@@ -242,7 +285,6 @@ impl IssueQueue {
                 .collect();
             self.read_each_it_can(issues, &past_the_limit, &mut listing)?;
         }
-        self.add_factory_holds(issues, store, &mut listing)?;
         listing.open.sort_by_key(|issue| {
             let priority = priorities.get(&issue.number).copied().unwrap_or_default();
             issue_order(priority, issue.number)
@@ -299,30 +341,21 @@ impl IssueQueue {
         Ok(())
     }
 
-    fn add_factory_holds(
-        &self,
-        issues: &Issues,
-        store: &Store,
-        listing: &mut IssueListing,
-    ) -> Result<(), TakeFailed> {
-        for (number, why) in self.held_by_factory(issues, store, &listing.open)? {
-            listing.factory_holds.entry(number).or_insert(why);
-        }
-        Ok(())
-    }
-
     fn held_by_factory(
         &self,
         issues: &Issues,
         store: &Store,
         open: &[Issue],
+        takeable: &BTreeSet<u64>,
     ) -> Result<BTreeMap<u64, String>, TakeFailed> {
         let Some(holds) = self.holds else {
             return Ok(BTreeMap::new());
         };
         let read_only = store.read_only().map_err(tracker::Error::from)?;
         let listed = ListedIssues {
+            repo: issues.repo(),
             open,
+            takeable,
             checkout: &issues.dir,
             state_dir: store.state_dir(),
             store: &read_only,
@@ -465,32 +498,60 @@ impl IssueQueue {
     pub(crate) fn take(&self, take: &mut Take<'_>) -> Result<Took, TakeFailed> {
         let repo = (self.repository)(take.checkout())?;
         let issues = Issues::new(take.gh, take.checkout(), &repo);
-        let candidates: Vec<Issue> = if let Some(key) = take.only_key {
+        if let Some(key) = take.only_key {
             let Some(at) = issue_of_key(key).filter(|at| at.repo == repo) else {
                 return Ok(Took::Nothing(Wait::Empty));
             };
-            vec![self.verify(&issues, at.number)?]
-        } else {
-            let priorities = queued_priorities(take.store, &repo)?;
-            let listing = self.listing_by_priority(&issues, take.store, &priorities)?;
-            listing
-                .open
-                .into_iter()
-                .filter(|i| {
-                    listing.graph[&i.number].is_empty()
-                        && !listing.holds.contains_key(&i.number)
-                        && !listing.factory_holds.contains_key(&i.number)
-                })
-                .collect()
-        };
-        let (offered, under_other_labels) = self.offered(take, &issues, &candidates)?;
-        let took = issues.take_first_checked(take, offered, Some(self))?;
-        if under_other_labels > 0 && took == Took::Nothing(Wait::Empty) {
-            return Ok(Took::Nothing(Wait::OnlyOtherLabels {
-                queued: under_other_labels,
-            }));
+            let asked = [self.verify(&issues, at.number)?];
+            let mut under_other_labels = 0;
+            let took = self.take_among(take, &issues, &asked, &mut under_other_labels)?;
+            return Ok(or_only_other_labels(took, under_other_labels));
         }
-        Ok(took)
+        let priorities = queued_priorities(take.store, &repo)?;
+        let listing = self.listing_by_priority(&issues, &priorities)?;
+        let mut untried = self.takeable(&issues, take.store, &listing, take.labels, take.now)?;
+        let mut tried = BTreeSet::new();
+        let mut under_other_labels = 0;
+        loop {
+            let held = self.held_by_factory(&issues, take.store, &listing.open, &untried)?;
+            let candidates: Vec<Issue> = listing
+                .open
+                .iter()
+                .filter(|issue| {
+                    listing.waits_on_nothing(issue.number)
+                        && !held.contains_key(&issue.number)
+                        && !tried.contains(&issue.number)
+                })
+                .cloned()
+                .collect();
+            let took = self.take_among(take, &issues, &candidates, &mut under_other_labels)?;
+            if took != Took::Nothing(Wait::Empty) {
+                return Ok(took);
+            }
+            tried.extend(candidates.iter().map(|issue| issue.number));
+            let before = untried.len();
+            untried.retain(|number| !tried.contains(number));
+            if untried.is_empty() || untried.len() == before {
+                break;
+            }
+        }
+        take.listed.other += u32::try_from(untried.len()).unwrap_or(u32::MAX);
+        Ok(or_only_other_labels(
+            Took::Nothing(Wait::Empty),
+            under_other_labels,
+        ))
+    }
+
+    fn take_among(
+        &self,
+        take: &mut Take<'_>,
+        issues: &Issues,
+        candidates: &[Issue],
+        under_other_labels: &mut u32,
+    ) -> Result<Took, TakeFailed> {
+        let (offered, refused) = self.offered(take, issues, candidates)?;
+        *under_other_labels += refused;
+        issues.take_first_checked(take, offered, Some(self))
     }
 
     fn offered(
@@ -516,6 +577,14 @@ impl IssueQueue {
             }
         }
         Ok((offered, under_other_labels))
+    }
+}
+
+fn or_only_other_labels(took: Took, queued: u32) -> Took {
+    if queued > 0 && took == Took::Nothing(Wait::Empty) {
+        Took::Nothing(Wait::OnlyOtherLabels { queued })
+    } else {
+        took
     }
 }
 

@@ -35,9 +35,10 @@ mod trial_run;
 mod unit_usage;
 mod worker;
 
+use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
 
-use wf::{Factory, Gh, IssueQueue, Run, RunCheck, SignedDuration, WordsFrom};
+use wf::{Factory, Gh, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom};
 
 use crate::effort::Efforts;
 #[cfg(test)]
@@ -239,8 +240,17 @@ const QUEUE: IssueQueue = IssueQueue {
             .ok_or_else(|| "Set origin to this checkout's GitHub SSH or HTTPS URL".to_owned())
     },
     prerequisites: None,
-    holds: Some(red_tip::holds),
+    holds: Some(holds),
 };
+
+fn holds(listed: &ListedIssues<'_>) -> Result<BTreeMap<u64, String>, String> {
+    let by_red_tip = red_tip::holds(listed)?;
+    if by_red_tip.is_empty() {
+        overlap::holds(listed)
+    } else {
+        Ok(by_red_tip)
+    }
+}
 
 fn stack_gate() -> RunCheck {
     RunCheck {

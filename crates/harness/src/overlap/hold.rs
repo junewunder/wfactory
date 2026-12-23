@@ -1,0 +1,167 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use store::Store;
+use tracker::Tracker;
+use wf::anyhow::{self, Context};
+use wf::{DATABASE_FILE, Hand, Issue, ListedIssues, issue_key, json};
+
+use super::{Checkout, InFlight, NamedUnit, files_named_in};
+
+const HELD_FROM_SHARE: f64 = 0.5;
+const SWITCH: &str = "hold-overlapping-issues";
+const MOST_FILES_NAMED: usize = 10;
+pub const SWITCHED_ON: &str = "Holding is on: lanes pass over an issue while at least half of the files it names are being changed in flight";
+const SWITCHED_OFF: &str = "Holding is off: lanes take an issue whatever files it names";
+
+fn switch_file(state_dir: &Path) -> PathBuf {
+    state_dir.join(SWITCH)
+}
+
+pub fn is_on(state_dir: &Path) -> bool {
+    switch_file(state_dir).exists()
+}
+
+pub fn switch(hand: &Hand<'_>, on: bool) -> anyhow::Result<()> {
+    set(hand.state_dir(), on)?;
+    let said = if on { SWITCHED_ON } else { SWITCHED_OFF };
+    hand.show(said, &json!({"holding": on}))
+}
+
+fn set(state_dir: &Path, on: bool) -> anyhow::Result<()> {
+    let file = switch_file(state_dir);
+    let set = if on {
+        std::fs::write(&file, "")
+    } else {
+        match std::fs::remove_file(&file) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        }
+    };
+    set.with_context(|| format!("cannot switch holding at {}", file.display()))?;
+    tracing::info!(name: "overlap.hold_switched", on, "overlap.hold_switched");
+    Ok(())
+}
+
+pub fn holds(listed: &ListedIssues<'_>) -> Result<BTreeMap<u64, String>, String> {
+    if !is_on(listed.state_dir) || listed.takeable.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    held(listed).map_err(|error| format!("{error:#}"))
+}
+
+fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, String>> {
+    let mut store = Store::open_to_read(&listed.state_dir.join(DATABASE_FILE))?;
+    let units = Tracker::new(&mut store).list(None)?;
+    let checkout = Checkout::at(listed.checkout, listed.state_dir)?;
+    let in_flight = InFlight::read(&checkout, &store, &units);
+    for unread in &in_flight.unread {
+        tracing::warn!(
+            name: "overlap.unit_unread",
+            unit = unread.unit.unit.0,
+            why = unread.why,
+            "overlap.unit_unread"
+        );
+    }
+    let priority = |issue: &Issue| {
+        let key = issue_key(listed.repo, issue.number);
+        units
+            .iter()
+            .rev()
+            .find(|unit| unit.key.as_deref() == Some(&key))
+            .map_or(0, |unit| unit.priority)
+    };
+    let takeable: Vec<&Issue> = listed
+        .open
+        .iter()
+        .filter(|issue| listed.takeable.contains(&issue.number))
+        .collect();
+    let at_tip = checkout.files_at_tip()?;
+    let mut overlapping: Vec<(&Issue, Overlap)> = takeable
+        .iter()
+        .filter_map(|issue| {
+            let overlap = Overlap::of(&issue.body, &at_tip, &in_flight.changed)?;
+            (overlap.share() >= HELD_FROM_SHARE).then_some((*issue, overlap))
+        })
+        .collect();
+    if overlapping.len() == takeable.len() {
+        let smallest = overlapping
+            .iter()
+            .enumerate()
+            .min_by(|(_, (one, first)), (_, (other, second))| {
+                first
+                    .share()
+                    .total_cmp(&second.share())
+                    .then_with(|| first.shared.cmp(&second.shared))
+                    .then_with(|| {
+                        lane::issue_order(priority(one), one.number)
+                            .cmp(&lane::issue_order(priority(other), other.number))
+                    })
+            })
+            .map(|(at, _)| at);
+        if let Some(at) = smallest {
+            overlapping.remove(at);
+        }
+    }
+    Ok(overlapping
+        .into_iter()
+        .map(|(issue, overlap)| (issue.number, overlap.reason()))
+        .collect())
+}
+
+struct Overlap {
+    named: usize,
+    shared: usize,
+    units: Vec<(NamedUnit, Vec<String>)>,
+}
+
+impl Overlap {
+    fn of(
+        body: &str,
+        at_tip: &BTreeSet<String>,
+        in_flight: &[(NamedUnit, BTreeSet<String>)],
+    ) -> Option<Overlap> {
+        let named = files_named_in(body, at_tip);
+        let mut shared = BTreeSet::new();
+        let mut units = Vec::new();
+        for (unit, changed) in in_flight {
+            let files: Vec<String> = named
+                .iter()
+                .filter(|file| changed.contains(**file))
+                .map(|file| (*file).to_owned())
+                .collect();
+            if !files.is_empty() {
+                shared.extend(files.iter().cloned());
+                units.push((unit.clone(), files));
+            }
+        }
+        (!shared.is_empty()).then_some(Overlap {
+            named: named.len(),
+            shared: shared.len(),
+            units,
+        })
+    }
+
+    fn share(&self) -> f64 {
+        self.shared as f64 / self.named as f64
+    }
+
+    fn reason(&self) -> String {
+        let units: Vec<String> = self
+            .units
+            .iter()
+            .map(|(unit, files)| {
+                let shown = files[..files.len().min(MOST_FILES_NAMED)].join(", ");
+                let more = match files.len().saturating_sub(MOST_FILES_NAMED) {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                };
+                format!("{}, which is changing {shown}{more}", unit.words())
+            })
+            .collect();
+        units.join("; ")
+    }
+}
+
+#[cfg(test)]
+mod tests;
