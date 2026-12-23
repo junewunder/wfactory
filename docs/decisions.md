@@ -1608,6 +1608,15 @@ On a broken branch it waits for the next round, since one that mends the branch 
 A failure of the branch by itself holds for one round only: kept longer, one flake would stop a running lander.
 While the branch is really broken and finished work waits, that costs one gate a round.
 
+### A stack without a verdict is split only once the branch gets one
+
+A check that could not run says nothing about any change, so its halves would find out nothing and load a machine already in trouble.
+Most such trouble passes, so the stack is tried once more before the branch is asked.
+The branch tells a sick machine from a change too heavy for it, and only a run made now can, so an earlier pass does not count.
+Once the machine is the cause, each try asks the branch alone, since one check then says as much as two.
+The last answer is kept in a file for `status` and for a lander run with `--once`.
+A lander told to end clears it, or the fault would stand for ever.
+
 ### A stack lander ends itself, and nothing locks out a second machine
 
 A keeper that stopped the stack lander for a new build could not see whether a gate had just passed and its push was still to come, and would throw that gate away.

@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use jobs::DiskSpace;
+use machines::Machine;
+use machines::stack_check::{Event, State};
 use os::Disk;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +16,7 @@ use crate::pull_request::{
     push_refused_for_a_moved_branch, said_of_open, tail, unmerged,
 };
 use crate::resolver::{Merge, Resolver};
+use crate::stack_check::{StackCheck, stack_check};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Error, Gh, Merges, Repo};
 
@@ -64,7 +68,8 @@ impl StackRound {
     }
 
     pub fn look_again_now(&self) -> bool {
-        !self.landed.is_empty() || !self.sent_back.is_empty() || self.started_over
+        let moved_on = !self.landed.is_empty() || !self.sent_back.is_empty() || self.started_over;
+        moved_on && self.no_verdict.is_none()
     }
 }
 
@@ -131,7 +136,18 @@ enum Base {
     NoVerdict { why: String },
 }
 
+impl Base {
+    fn of(gated: Gated) -> Base {
+        match gated {
+            Gated::Passed => Base::Passes,
+            Gated::Failed { .. } => Base::Fails,
+            Gated::NoVerdict { why } | Gated::Stopped { why } => Base::NoVerdict { why },
+        }
+    }
+}
+
 type ReadDisk = Box<dyn Fn(&Path) -> Result<Disk, String>>;
+type ReadClock = Box<dyn Fn() -> Timestamp>;
 
 pub struct StackLander {
     gh: Gh,
@@ -142,10 +158,13 @@ pub struct StackLander {
     most: usize,
     most_ignored_bytes: u64,
     read_disk: ReadDisk,
+    read_clock: ReadClock,
+    check: StackCheck,
     unmeasured_since_a_gate: bool,
     home: Option<PathBuf>,
     resolvers: Vec<Resolver>,
     passed: BTreeSet<String>,
+    passed_this_round: BTreeSet<String>,
     failed: BTreeMap<String, Failures>,
     sent_back: BTreeSet<(u64, String)>,
     set_apart: BTreeMap<(u64, String), String>,
@@ -164,10 +183,13 @@ impl StackLander {
             most: DEFAULT_MOST_STACKED,
             most_ignored_bytes: DEFAULT_MOST_IGNORED_BYTES,
             read_disk: Box::new(Disk::read),
+            read_clock: Box::new(crate::github::now),
+            check: stack_check(state_dir),
             unmeasured_since_a_gate: true,
             home: None,
             resolvers: Vec::new(),
             passed: BTreeSet::new(),
+            passed_this_round: BTreeSet::new(),
             failed: BTreeMap::new(),
             sent_back: BTreeSet::new(),
             set_apart: BTreeMap::new(),
@@ -194,6 +216,11 @@ impl StackLander {
         self
     }
 
+    pub fn reads_clock_with(mut self, read: impl Fn() -> Timestamp + 'static) -> StackLander {
+        self.read_clock = Box::new(read);
+        self
+    }
+
     pub fn home(mut self, home: Option<PathBuf>) -> StackLander {
         self.home = home;
         self
@@ -208,6 +235,26 @@ impl StackLander {
         &self.resolvers
     }
 
+    pub fn waits_until(&self) -> Option<Timestamp> {
+        self.check.cannot_run().map(|last| last.until)
+    }
+
+    pub fn ends(&mut self) {
+        if self.check.state() != State::INITIAL {
+            self.check_moved(Event::LanderEnded, "");
+        }
+    }
+
+    fn check_moved(&mut self, event: Event, why: &str) {
+        if let Err(illegal) = self.check.moved(event, why, (self.read_clock)()) {
+            tracing::warn!(name: "stack_check.illegal", why = %illegal, "stack_check.illegal");
+            return;
+        }
+        if let Err(error) = self.check.keep(&self.state_dir) {
+            tracing::warn!(name: "stack_check.not_kept", why = %error, "stack_check.not_kept");
+        }
+    }
+
     pub fn round<E: From<Error>>(
         &mut self,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
@@ -215,9 +262,20 @@ impl StackLander {
         let span = tracing::info_span!("stack_lander.round", branch = self.repo.branch);
         let _entered = span.enter();
         self.keep_the_tree_within_its_bound();
+        self.passed_this_round.clear();
         let mut round = StackRound::default();
-        let mut to_try = vec![self.next_to_try()?];
         let mut branch_failed_at: Option<String> = None;
+        let mut branch_answered = false;
+        if self.check.state() == State::CannotRun {
+            let (tip, base) = self.branch_anew(gate)?;
+            if let Base::NoVerdict { why } = base {
+                round.no_verdict = Some(why);
+                return Ok(round);
+            }
+            branch_failed_at = matches!(base, Base::Fails).then_some(tip);
+            branch_answered = true;
+        }
+        let mut to_try = vec![self.next_to_try()?];
         while let Some(asked) = to_try.pop() {
             let Some(mut stack) = self.stacked(&asked, &mut round)? else {
                 continue;
@@ -234,19 +292,41 @@ impl StackLander {
                 return Ok(round);
             }
             if stack.on.len() > 1 {
+                if let Gated::NoVerdict { why } = &gated
+                    && !branch_answered
+                {
+                    if self.check.state() == State::INITIAL {
+                        self.check_moved(Event::NoVerdictOnAStack, why);
+                        round.no_verdict = Some(why.clone());
+                        return Ok(round);
+                    }
+                    let (tip, base) = self.branch_anew(gate)?;
+                    if let Base::NoVerdict { why } = base {
+                        round.no_verdict = Some(why);
+                        return Ok(round);
+                    }
+                    if matches!(base, Base::Fails) {
+                        branch_failed_at = Some(tip);
+                    }
+                    branch_answered = true;
+                }
                 let second = stack.on.split_off(stack.on.len() / 2);
                 to_try.push(second);
                 to_try.push(stack.on);
                 continue;
             }
-            let base = if branch_failed_at.as_ref() == Some(&stack.base) {
-                Base::Fails
+            let no_verdict = matches!(gated, Gated::NoVerdict { .. });
+            let (tip, base) = if branch_failed_at.as_ref() == Some(&stack.base) {
+                (stack.base.clone(), Base::Fails)
+            } else if no_verdict && !self.passed_this_round.contains(&stack.base) {
+                self.branch_anew(gate)?
             } else {
-                self.passes_alone(&stack.base, gate)?
+                (stack.base.clone(), self.passes_alone(&stack.base, gate)?)
             };
             if matches!(base, Base::Fails) {
-                branch_failed_at = Some(stack.base.clone());
+                branch_failed_at = Some(tip);
             }
+            branch_answered |= no_verdict && matches!(base, Base::Passes | Base::Fails);
             if matches!((&base, &gated), (Base::Passes, Gated::Failed { .. })) {
                 self.git
                     .restore(&self.tree(), &stack.commit)
@@ -327,11 +407,16 @@ impl StackLander {
         if alone.base != base {
             return Ok(Base::Moved);
         }
-        Ok(match self.gated_anew(&alone, gate)? {
-            Gated::Passed => Base::Passes,
-            Gated::Failed { .. } => Base::Fails,
-            Gated::NoVerdict { why } | Gated::Stopped { why } => Base::NoVerdict { why },
-        })
+        Ok(Base::of(self.gated_anew(&alone, gate)?))
+    }
+
+    fn branch_anew<E: From<Error>>(
+        &mut self,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<(String, Base), E> {
+        let alone = self.branch_alone()?;
+        let base = Base::of(self.gated_anew(&alone, gate)?);
+        Ok((alone.base, base))
     }
 
     fn next_to_try(&self) -> Result<Vec<Finished>, Error> {
@@ -716,8 +801,20 @@ impl StackLander {
             Gated::Stopped { why } => ("stopped", why.as_str()),
         };
         tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, verdict, why, "stack_lander.gated");
+        let branch_alone = stack.on.is_empty();
+        match &gated {
+            Gated::NoVerdict { why } if branch_alone => {
+                self.check_moved(Event::NoVerdictOnTheBranch, why);
+            }
+            Gated::Failed { .. } if !branch_alone => {}
+            Gated::Passed | Gated::Failed { .. } if self.check.state() != State::INITIAL => {
+                self.check_moved(Event::Answered, "");
+            }
+            _ => {}
+        }
         if gated == Gated::Passed {
             self.passed.insert(stack.commit.clone());
+            self.passed_this_round.insert(stack.commit.clone());
             self.failed.remove(&stack.files);
         }
         if !matches!(gated, Gated::Stopped { .. }) {

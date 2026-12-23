@@ -64,6 +64,7 @@ mod session_jobs;
 mod settle;
 mod sign_in;
 mod since_pass;
+mod stack_check;
 mod stack_lander;
 mod stale_lock;
 mod start;
@@ -215,6 +216,10 @@ pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
 pub use crate::since_pass::SincePass;
+pub use crate::stack_check::{
+    CannotRun, FIRST_STACK_CHECK_WAIT, LONGEST_STACK_CHECK_WAIT, STACK_CHECK_FILE, StackCheck,
+    stack_check,
+};
 pub use crate::stack_lander::{
     DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, Gated, STACK_LANDER_DIR, STACK_LANDER_STATUS,
     STACK_LANDER_TREE, StackLanded, StackLander, StackRound, ToGate, fence_around,
