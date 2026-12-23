@@ -1,0 +1,166 @@
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use wf::anyhow::{self, Context, bail};
+use wf::clap::{self, Parser, builder::NonEmptyStringValueParser};
+use wf::{Install, json};
+
+const STARTER: &str = include_str!("../main.rs");
+const STARTER_NAME: &str = "\"starter\"";
+const STARTER_MANIFEST: &str = "\"examples/starter/Cargo.toml\"";
+const CRATE: &str = "harness";
+const MANIFEST: &str = "harness/Cargo.toml";
+const FETCHED_ANYWHERE: [&str; 3] = ["https://", "http://", "ssh://"];
+
+#[derive(Parser)]
+#[command(
+    name = "write-factory",
+    about = "Write the starter factory into a repository, as harness/Cargo.toml and harness/src/main.rs",
+    after_help = "The crate and its binary are named harness, and NAME is the command that install puts in ~/.local/bin. Nothing is built or fetched. A repository that already has a harness is left as it is."
+)]
+struct Args {
+    #[arg(help = "The top of the repository's checkout")]
+    repo: PathBuf,
+    #[arg(help = "The factory's name, which is also its command's")]
+    name: String,
+    #[arg(
+        long,
+        value_name = "URL",
+        requires = "rev",
+        required_unless_present = "wf_path",
+        conflicts_with = "wf_path",
+        help = "The git URL of wfactory, which the crate takes wf from"
+    )]
+    git: Option<String>,
+    #[arg(
+        long,
+        requires = "git",
+        value_parser = NonEmptyStringValueParser::new(),
+        help = "The revision of wfactory to build against"
+    )]
+    rev: Option<String>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "The wf crate on this machine, crates/wf in a checkout of wfactory, in place of --git and --rev: the crate then builds on this machine only"
+    )]
+    wf_path: Option<PathBuf>,
+}
+
+fn main() -> ExitCode {
+    match write_factory(&Args::parse()) {
+        Ok(next) => {
+            print!("{next}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn write_factory(args: &Args) -> anyhow::Result<String> {
+    let install = Install::new(&args.name, MANIFEST, CRATE)?;
+    let manifest = manifest(&wf_dependency(args)?);
+    let source = source(&install)?;
+    if !args.repo.join(".git").exists() {
+        bail!(
+            "{} is not the top of a git checkout, where the factory's command looks for {MANIFEST}: give the directory that holds .git, or run git init there first",
+            args.repo.display()
+        );
+    }
+    write_crate(&args.repo.join(CRATE), &manifest, &source)?;
+    Ok(format!(
+        "wrote {MANIFEST} and {CRATE}/src/main.rs in {repo}\nrun next, in {repo}:\n  {} install\n  {} mcp --install\n",
+        install.cargo_run(),
+        install.name,
+        repo = args.repo.display(),
+    ))
+}
+
+fn wf_dependency(args: &Args) -> anyhow::Result<String> {
+    match (&args.wf_path, &args.git, &args.rev) {
+        (Some(path), _, _) => Ok(format!("{{ path = {} }}", quoted(&wf_crate(path)?))),
+        (None, Some(url), Some(rev)) => {
+            if !FETCHED_ANYWHERE
+                .iter()
+                .any(|scheme| url.starts_with(scheme))
+            {
+                bail!(
+                    "--git {url:?} is not a URL cargo can fetch on another machine: give one that starts with {}, or name a wf crate on this machine with --wf-path",
+                    FETCHED_ANYWHERE.join(", ")
+                );
+            }
+            Ok(format!(
+                "{{ git = {}, rev = {} }}",
+                quoted(url),
+                quoted(rev)
+            ))
+        }
+        _ => bail!("say where wf comes from: --git with --rev, or --wf-path"),
+    }
+}
+
+fn wf_crate(path: &Path) -> anyhow::Result<String> {
+    let is_wf = std::fs::read_to_string(path.join("Cargo.toml"))
+        .is_ok_and(|manifest| manifest.lines().any(|line| line == "name = \"wf\""));
+    if !is_wf {
+        bail!(
+            "--wf-path {} does not hold the wf crate: give crates/wf in a checkout of wfactory",
+            path.display()
+        );
+    }
+    let absolute = path
+        .canonicalize()
+        .with_context(|| format!("cannot resolve {}", path.display()))?;
+    absolute.to_str().map(str::to_owned).with_context(|| {
+        format!(
+            "{} is not UTF-8, which a manifest must be: move the checkout",
+            absolute.display()
+        )
+    })
+}
+
+fn quoted(text: &str) -> String {
+    json!(text).to_string()
+}
+
+fn manifest(wf: &str) -> String {
+    format!(
+        "[package]\nname = \"{CRATE}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nwf = {wf}\n"
+    )
+}
+
+fn source(install: &Install) -> anyhow::Result<String> {
+    let named = replace_only(STARTER, STARTER_NAME, &install.name)?;
+    replace_only(&named, STARTER_MANIFEST, &install.manifest)
+}
+
+fn replace_only(source: &str, literal: &str, value: &str) -> anyhow::Result<String> {
+    let found = source.matches(literal).count();
+    if found != 1 {
+        bail!(
+            "examples/starter/src/main.rs holds {literal} {found} times, and write-factory replaces the only one: change its constants with the starter"
+        );
+    }
+    Ok(source.replacen(literal, &quoted(value), 1))
+}
+
+fn write_crate(dir: &Path, manifest: &str, source: &str) -> anyhow::Result<()> {
+    std::fs::create_dir(dir).map_err(|error| match error.kind() {
+        ErrorKind::AlreadyExists => anyhow::anyhow!(
+            "{} is already there, and write-factory leaves it as it is: move it away to start over",
+            dir.display()
+        ),
+        _ => anyhow::anyhow!("cannot make {}: {error}", dir.display()),
+    })?;
+    let written = std::fs::write(dir.join("Cargo.toml"), manifest)
+        .and_then(|()| std::fs::create_dir(dir.join("src")))
+        .and_then(|()| std::fs::write(dir.join("src/main.rs"), source));
+    if written.is_err() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    written.with_context(|| format!("cannot write the crate in {}", dir.display()))
+}
