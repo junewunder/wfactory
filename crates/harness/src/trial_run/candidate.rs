@@ -18,6 +18,7 @@ const TARGET_DIR: &str = "target";
 const COMMIT_SHOWN: usize = 12;
 const WAIT_FOR_ROOM: &str = "8h";
 const BUILD_LIMIT: &str = "1h";
+const STOP_LIMIT: &str = "1m";
 const JOB_TIMED_OUT: i32 = 2;
 
 const READ_BY_THE_EVALUATOR: [&str; 8] = [
@@ -187,20 +188,10 @@ impl CandidateBranch {
         let job = match jobs.left_running_in(tree)? {
             Some(left) => left,
             None => {
-                remove_tree(root, tree)?;
-                git(
-                    root,
-                    &[
-                        OsStr::new("-c"),
-                        OsStr::new("core.hooksPath=/dev/null"),
-                        OsStr::new("worktree"),
-                        OsStr::new("add"),
-                        OsStr::new("-q"),
-                        OsStr::new("--detach"),
-                        tree.as_os_str(),
-                        OsStr::new(&self.commit),
-                    ],
-                )?;
+                let trees = lane::hold_trees(state_dir)?;
+                remove_tree(&trees, root, tree)?;
+                self.add_tree(&trees, root, tree)?;
+                drop(trees);
                 jobs.start_build(tree)?
             }
         };
@@ -220,7 +211,24 @@ impl CandidateBranch {
                 job.output.display()
             )
         })?;
-        remove_tree(root, tree)
+        remove_tree(&lane::hold_trees(state_dir)?, root, tree)
+    }
+
+    fn add_tree(&self, _trees: &lane::TreesHeld, root: &Path, tree: &Path) -> Result<()> {
+        git(
+            root,
+            &[
+                OsStr::new("-c"),
+                OsStr::new("core.hooksPath=/dev/null"),
+                OsStr::new("worktree"),
+                OsStr::new("add"),
+                OsStr::new("-q"),
+                OsStr::new("--detach"),
+                tree.as_os_str(),
+                OsStr::new(&self.commit),
+            ],
+        )
+        .map(drop)
     }
 
     pub fn as_fact(&self, built: &Built) -> Value {
@@ -245,7 +253,7 @@ fn is_read_by_the_evaluator(path: &str, sealed: &[String]) -> bool {
         })
 }
 
-fn remove_tree(root: &Path, tree: &Path) -> Result<()> {
+fn remove_tree(_trees: &lane::TreesHeld, root: &Path, tree: &Path) -> Result<()> {
     if tree.exists() {
         std::fs::remove_dir_all(tree)
             .with_context(|| format!("cannot remove {}: remove it", tree.display()))?;
@@ -303,6 +311,7 @@ impl Jobs<'_> {
         }
         let ended = if output.status.code() == Some(JOB_TIMED_OUT) {
             self.ran(&["job", "stop", &id, "--note", "past its time limit"])?;
+            self.ran(&["job", "wait", &id, "--timeout", STOP_LIMIT])?;
             format!("was stopped after {BUILD_LIMIT}")
         } else {
             format!("failed: {}", said_by(&output))

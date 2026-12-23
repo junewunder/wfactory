@@ -243,7 +243,7 @@ pub use crate::work::{
     hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone, stops_claiming, tidy,
     usage_pause, work, work_one, work_tree_of,
 };
-pub use crate::workspace::{PreviousRefusal, Rebase, Workspace};
+pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};
 pub use tracker::{Standing, Stands, Woke};
 

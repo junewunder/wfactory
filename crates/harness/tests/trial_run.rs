@@ -1070,3 +1070,58 @@ fn a_runner_that_died_while_its_candidate_was_built_waits_for_that_build() {
     assert_eq!(trial["ending"]["how"], "handed_in", "{trial:#}");
     assert_eq!(proposed.built().len(), 1, "{:?}", proposed.built());
 }
+
+fn is_waited_for(lock: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let inode = format!(":{} ", std::fs::metadata(lock).unwrap().ino());
+    std::fs::read_to_string("/proc/locks")
+        .unwrap()
+        .lines()
+        .any(|held| held.contains("-> FLOCK") && held.contains(&inode))
+}
+
+#[test]
+fn a_candidates_tree_is_added_and_removed_only_while_no_lane_holds_the_trees_lock() {
+    let proposed = Proposed::changes(&["crates/lane/src/work.rs"]);
+    let world = &proposed.case.github.world;
+    let go = world.at("build-goes-on");
+    proposed.builds(
+        &format!(
+            "while [ -d '{}' ] && [ ! -f '{}' ]; do sleep 0.05; done",
+            world.at("state").display(),
+            go.display()
+        ),
+        "",
+    );
+    let state_dir = world.at("state");
+    let kept = state_dir.join("trial-candidates").join(&proposed.commit);
+    let tree = kept.join("tree");
+    let lock = state_dir.join(lane::TREES_LOCK);
+
+    let adding = lane::hold_trees(&state_dir).unwrap();
+    let asked = proposed.case.runs(&["--candidate", PROPOSED]);
+    let ran = std::thread::spawn(move || answers(asked));
+    wait_until("the tree was added or waited for", || {
+        tree.exists() || is_waited_for(&lock)
+    });
+    assert!(
+        !tree.exists(),
+        "hold the trees lock around git worktree add: git fails to list work trees while another git changes them"
+    );
+    drop(adding);
+    wait_until("the build started", || !proposed.built().is_empty());
+
+    let removing = lane::hold_trees(&state_dir).unwrap();
+    std::fs::write(&go, "").unwrap();
+    wait_until("the tree was removed or waited for", || {
+        !tree.exists() || is_waited_for(&lock)
+    });
+    assert!(
+        tree.exists(),
+        "hold the trees lock around git worktree prune: git fails to list work trees while another git removes one"
+    );
+    drop(removing);
+    let trial = ran.join().unwrap()["trial"].take();
+    assert_eq!(trial["ending"]["how"], "handed_in", "{trial:#}");
+    assert_eq!(files_in(&kept), [kept.join("wfactory")]);
+}
