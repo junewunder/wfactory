@@ -677,23 +677,34 @@ mod tests {
         Ok(())
     }
 
+    fn with_subcommands(list: &str, added: &[&str]) -> io::Result<String> {
+        let (modules, rest) = list.split_once("\n\n").ok_or_else(|| {
+            io::Error::other(format!(
+                "put a blank line after the pub mod lines in {FRICTION_SUBCOMMANDS}"
+            ))
+        })?;
+        let mut modules: Vec<String> = modules.lines().map(String::from).collect();
+        let mut entries = String::new();
+        for name in added {
+            let module = format!("pub mod {name};");
+            modules.insert(modules.partition_point(|other| *other < module), module);
+            entries.push_str(&format!("    {name}::SUBCOMMAND,\n"));
+        }
+        let rest = rest.replacen("\n];\n", &format!("\n{entries}];\n"), 1);
+        Ok(format!("{}\n\n{rest}", modules.join("\n")))
+    }
+
     #[test]
     fn two_branches_that_each_add_a_friction_subcommand_merge_with_both_there() -> io::Result<()> {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let before = fs::read_to_string(source.join(FRICTION_SUBCOMMANDS))?;
-        let with = |added: &[&str]| {
-            let modules: String = added
-                .iter()
-                .map(|name| format!("pub mod {name};\n"))
-                .collect();
-            let entries: String = added
-                .iter()
-                .map(|name| format!("    {name}::SUBCOMMAND,\n"))
-                .collect();
-            before
-                .replacen("\n\nuse ", &format!("\n{modules}\nuse "), 1)
-                .replacen("\n];\n", &format!("\n{entries}];\n"), 1)
-        };
+        let list = fs::read_to_string(source.join(FRICTION_SUBCOMMANDS))?;
+        for already_there in [&[][..], &["theirs_after"], &["yours_after"]] {
+            both_additions_merge_into(&with_subcommands(&list, already_there)?)?;
+        }
+        Ok(())
+    }
+
+    fn both_additions_merge_into(before: &str) -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let tree = dir.path();
         git(tree, &["init", "-q", "-b", "base"])?;
@@ -715,11 +726,15 @@ mod tests {
             git(tree, &["add", "."])?;
             git(tree, &["commit", "-qm", message]).map(drop)
         };
-        commit("before", &before, None)?;
+        commit("before", before, None)?;
         git(tree, &["switch", "-qc", "pr"])?;
-        commit("pr", &with(&["yours"]), Some("yours"))?;
+        commit("pr", &with_subcommands(before, &["yours"])?, Some("yours"))?;
         git(tree, &["switch", "-q", "base"])?;
-        commit("base", &with(&["theirs"]), Some("theirs"))?;
+        commit(
+            "base",
+            &with_subcommands(before, &["theirs"])?,
+            Some("theirs"),
+        )?;
         git(tree, &["switch", "-q", "pr"])?;
         let merge = Command::new("git")
             .current_dir(tree)
@@ -739,7 +754,8 @@ mod tests {
         git(tree, &["commit", "-qm", "merged"])?;
         assert_eq!(
             git(tree, &["show", &format!("HEAD:{FRICTION_SUBCOMMANDS}")])?,
-            with(&["theirs", "yours"])
+            with_subcommands(before, &["theirs", "yours"])?,
+            "keep the pub mod lines sorted and the list's entries one per line in {FRICTION_SUBCOMMANDS}; if they are, the resolver lost or moved a line"
         );
         for name in ["theirs", "yours"] {
             git(
