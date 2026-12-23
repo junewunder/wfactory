@@ -1,5 +1,10 @@
 mod assignment;
 mod decisions;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no program compares two gatherings yet")
+)]
+mod news;
 pub mod readiness;
 #[cfg_attr(
     not(test),
