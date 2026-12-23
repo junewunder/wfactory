@@ -100,25 +100,12 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         answers_within: Duration::from_secs(*matches.get_one("seconds").unwrap_or(&10)),
         ..Bench::default()
     };
-    let verdict = match std::fs::read(port) {
-        Ok(code) => bench.judge(
-            &Original {
-                library,
-                module,
-                function,
-            },
-            &code,
-            &inputs,
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            hand.show(
-                &format!("different: there is no port at {}", port.display()),
-                &json!({"verdict": "different", "missing_port": port}),
-            )?;
-            return Ok(ExitCode::from(DIFFERENT));
-        }
-        Err(error) => return Err(error).with_context(|| port.display().to_string()),
+    let original = Original {
+        library,
+        module,
+        function,
     };
+    let verdict = bench.judge(&original, port, &inputs);
     let (exit_code, human, mut json) = match verdict {
         Verdict::Same => (
             ExitCode::SUCCESS,
@@ -137,6 +124,11 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
                 "asked": asked,
                 "differences": std::iter::once(&first).chain(&later).map(as_json).collect::<Vec<_>>(),
             }),
+        ),
+        Verdict::NoPort => (
+            ExitCode::from(DIFFERENT),
+            format!("different: there is no port at {}", port.display()),
+            json!({"verdict": "different", "missing_port": port}),
         ),
         Verdict::DoesNotBuild { output } => (
             ExitCode::from(DIFFERENT),

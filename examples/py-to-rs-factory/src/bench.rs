@@ -42,6 +42,7 @@ pub enum Verdict {
         later: Vec<Difference>,
         asked: usize,
     },
+    NoPort,
     DoesNotBuild {
         output: String,
     },
@@ -72,7 +73,7 @@ impl Bench {
     pub fn judge(
         &self,
         original: &Original<'_>,
-        port: &[u8],
+        port: &Path,
         inputs: &[Vec<Exchanged>],
     ) -> Verdict {
         self.run(original, port, inputs)
@@ -82,41 +83,49 @@ impl Bench {
     fn run(
         &self,
         original: &Original<'_>,
-        port: &[u8],
+        port: &Path,
         inputs: &[Vec<Exchanged>],
     ) -> Result<Verdict, String> {
         let arguments = arguments_of_each(inputs)?;
         let scratch = self.scratch()?;
-        let mut asked_original = self.load_the_original(scratch.path(), original)?;
+        let heard = self.ask_the_original(scratch.path(), original, inputs)?;
+        let port = match std::fs::read(port) {
+            Ok(code) => code,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return heard.every_input_answered().map(|()| Verdict::NoPort);
+            }
+            Err(error) => return Err(format!("{}: {error}", port.display())),
+        };
         let dir = folder_in(scratch.path(), "port")?;
-        if let Some(output) = self.build(&dir, original.function, arguments, port)? {
-            return Ok(Verdict::DoesNotBuild { output });
+        if let Some(output) = self.build(&dir, original.function, arguments, &port)? {
+            return heard
+                .every_input_answered()
+                .map(|()| Verdict::DoesNotBuild { output });
         }
         let mut asked_port = Side::start(Command::new(dir.join(PROGRAM)), &dir)
             .map_err(|why| format!("the built port did not start: {why}"))?;
-        asked_original.answers_within(self.answers_within)?;
         asked_port.answers_within(self.answers_within)?;
 
         let mut differences = Vec::new();
         let mut asked = 0;
-        for input in inputs {
-            asked += 1;
-            let input = written_input(input);
-            let original = asked_original
-                .ask(&input)
-                .map_err(|silence| format!("the original {silence}, on input {asked}: {input}"))?;
-            let (port, port_is_gone) = match asked_port.ask(&input) {
+        for Answered { input, answer } in &heard.answers {
+            let input_number = asked + 1;
+            let (port, port_is_gone) = match asked_port.ask(input) {
                 Ok(answer) => (answer, false),
+                Err(Silence::Killed) if !differences.is_empty() => break,
                 Err(killed @ Silence::Killed) => {
-                    return Err(format!("the port {killed}, on input {asked}: {input}"));
+                    return Err(format!(
+                        "the port {killed}, on input {input_number}: {input}"
+                    ));
                 }
                 Err(silence) => (silence.to_string(), true),
             };
-            if original != port {
+            asked = input_number;
+            if *answer != port {
                 differences.push(Difference {
-                    input_number: asked,
-                    input,
-                    original,
+                    input_number,
+                    input: input.clone(),
+                    original: answer.clone(),
                     port,
                 });
             }
@@ -125,14 +134,45 @@ impl Bench {
             }
         }
         let mut differences = differences.into_iter();
-        Ok(match differences.next() {
-            None => Verdict::Same,
-            Some(first) => Verdict::Different {
+        match differences.next() {
+            None => heard.every_input_answered().map(|()| Verdict::Same),
+            Some(first) => Ok(Verdict::Different {
                 first,
                 later: differences.collect(),
                 asked,
-            },
-        })
+            }),
+        }
+    }
+
+    fn ask_the_original(
+        &self,
+        scratch: &Path,
+        original: &Original<'_>,
+        inputs: &[Vec<Exchanged>],
+    ) -> Result<Heard, String> {
+        let mut side = self.load_the_original(scratch, original)?;
+        side.answers_within(self.answers_within)?;
+        let mut heard = Heard {
+            answers: Vec::new(),
+            silence: None,
+        };
+        for input in inputs {
+            let input = written_input(input);
+            match side.ask(&input) {
+                Ok(answer) => heard.answers.push(Answered { input, answer }),
+                Err(silence) => {
+                    let input_number = heard.answers.len() + 1;
+                    heard.silence = Some(format!(
+                        "the original {silence}, on input {input_number}: {input}"
+                    ));
+                    break;
+                }
+            }
+        }
+        if heard.answers.is_empty() {
+            heard.every_input_answered()?;
+        }
+        Ok(heard)
     }
 
     fn scratch(&self) -> Result<tempfile::TempDir, String> {
@@ -235,6 +275,22 @@ impl Bench {
 }
 
 const PROGRAM: &str = "asks";
+
+struct Answered {
+    input: String,
+    answer: String,
+}
+
+struct Heard {
+    answers: Vec<Answered>,
+    silence: Option<String>,
+}
+
+impl Heard {
+    fn every_input_answered(&self) -> Result<(), String> {
+        self.silence.clone().map_or(Ok(()), Err)
+    }
+}
 
 fn arguments_of_each(inputs: &[Vec<Exchanged>]) -> Result<usize, String> {
     let first = inputs.first().ok_or("there are no inputs to compare on")?;

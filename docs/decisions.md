@@ -458,7 +458,7 @@ An owner's session is not a job, so no running job does not mean its git has end
 
 ### A port's failure is a difference only when the port caused it
 
-A worker is sent back for exit 1 and spared for 75, so blaming the wrong side costs a round on correct work or lets a broken port wait for ever. The original answers each input first, and its silence there blames the input or the library. A failed build counts against the port only once the same compiler builds an empty program. A port cannot send itself SIGKILL by accident, so that is read as memory running out. A port file that is missing is the worker's to write. Inputs go one at a time, so the one a port hangs on is known without a guess.
+A worker is sent back for exit 1 and spared for 75, so blaming the wrong side costs a round on correct work or lets a broken port wait for ever. A right port that returns a list cannot be built into the exchange, so a missing port or a failed build counts only once the original has answered every input, and a failed build only if the compiler builds an empty program. A port cannot send itself SIGKILL by accident, so that is read as memory running out. A difference already found stands. The cost: when every input makes a function that returns lists raise, its right port still counts as different.
 
 ## Sessions and owner questions
 

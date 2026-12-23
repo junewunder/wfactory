@@ -269,6 +269,21 @@ fn a_port_that_was_not_written_is_different() {
         .with("there is no port at ");
 }
 
+#[test]
+fn a_port_that_was_not_written_does_not_hide_what_could_not_run() {
+    let cases = [
+        (COUNTS_ON, "", "there are no inputs to compare on"),
+        ("asks = 1\n", "whole 1\n", "has no attribute 'asked'"),
+        (LISTS, "whole 1\n", "no way to write down [1]"),
+    ];
+    at_once(cases, |(python, inputs, why)| {
+        let bench = Bench::asking(python);
+        let command = bench.command(UNUSED, inputs);
+        std::fs::remove_file(bench.path("port.rs")).unwrap();
+        Said::by(command).exits(COULD_NOT_RUN).with(why);
+    });
+}
+
 fn path_with(bench: &Bench, programs: &[&str]) -> PathBuf {
     let bin = bench.path("bin");
     std::fs::create_dir(&bin).unwrap();
@@ -360,6 +375,49 @@ fn an_original_that_gives_no_answer_could_not_run() {
 }
 
 const COUNTS_ON: &str = "def asked(given):\n    return given + 1\n";
+const LISTS: &str = "def asked(given):\n    return [given]\n";
+const LISTS_ABOVE_ONE: &str = "def asked(given):\n    return [given] if given > 1 else None\n";
+
+#[test]
+fn a_right_port_whose_answer_cannot_be_written_down_could_not_run() {
+    let cases = [
+        (
+            LISTS,
+            "pub fn asked(given: i64) -> Vec<i64> { vec![given] }",
+            "whole 1\n",
+            "no way to write down [1]",
+            "on input 1: whole 1",
+        ),
+        (
+            LISTS_ABOVE_ONE,
+            "pub fn asked(given: i64) -> Option<Vec<i64>> { (given > 1).then(|| vec![given]) }",
+            "whole 1\nwhole 2\n",
+            "no way to write down [2]",
+            "on input 2: whole 2",
+        ),
+    ];
+    at_once(cases, |(original, right, inputs, why, input)| {
+        Bench::asking(original)
+            .compare(right, inputs)
+            .exits(COULD_NOT_RUN)
+            .with(why)
+            .with(input);
+    });
+}
+
+#[test]
+fn an_original_that_falls_silent_leaves_an_earlier_difference_standing() {
+    let bench = Bench::asking(LISTS_ABOVE_ONE);
+    bench
+        .compare(UNUSED, "whole 1\nwhole 2\n")
+        .exits(DIFFERENT)
+        .with("different: 1 of the 1 inputs asked, of 2 in all")
+        .ends_with("whole 1", "nothing", "whole 0");
+    bench
+        .compare("pub fn asked(_: i64) {}", "whole 1\nwhole 2\n")
+        .exits(COULD_NOT_RUN)
+        .with("no way to write down [2]");
+}
 
 #[test]
 fn a_port_that_loops_on_one_input_is_stopped_and_named() {
@@ -411,13 +469,24 @@ fn a_port_that_panics_exits_or_overflows_its_stack_is_different() {
     });
 }
 
+const KILLED_ON_TWO: &str = "pub fn asked(given: i64) -> i64 { if given == 2 { std::process::Command::new(\"/bin/sh\").args([\"-c\", \"kill -9 $PPID\"]).status().unwrap(); } given + 1 }";
+
 #[test]
 fn a_port_killed_from_outside_could_not_run() {
-    let killed = "pub fn asked(_: i64) -> i64 { std::process::Command::new(\"/bin/sh\").args([\"-c\", \"kill -9 $PPID\"]).status().unwrap(); 0 }";
     Bench::asking(COUNTS_ON)
-        .compare(killed, "whole 1\n")
+        .compare(KILLED_ON_TWO, "whole 1\nwhole 2\n")
         .exits(COULD_NOT_RUN)
-        .with("was killed from outside");
+        .with("was killed from outside")
+        .with("on input 2: whole 2");
+}
+
+#[test]
+fn a_port_killed_after_a_first_difference_is_different() {
+    Bench::asking("def asked(given):\n    return given\n")
+        .compare(KILLED_ON_TWO, "whole 1\nwhole 2\n")
+        .exits(DIFFERENT)
+        .with("different: 1 of the 1 inputs asked, of 2 in all")
+        .ends_with("whole 1", "whole 1", "whole 2");
 }
 
 #[test]
