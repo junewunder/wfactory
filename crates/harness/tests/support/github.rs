@@ -296,6 +296,46 @@ FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
         succeeds(self.runs(&["lane", "--name", "t", "--until-empty"]));
     }
 
+    pub fn sessions_ask_their_server(&self, messages: &[Value], then: &str) {
+        let world = &self.world;
+        std::fs::write(
+            world.at("messages"),
+            messages
+                .iter()
+                .map(|message| format!("{message}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        world.workers_edit_by(&format!(
+            r#"wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
+"$wf" mcp < '{}' > '{}'
+{then}"#,
+            world.at("messages").display(),
+            world.at("answers").display(),
+        ));
+    }
+
+    pub fn answers_of_their_server(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.world.at("answers"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    pub fn writes_to_issues(&self) -> Vec<String> {
+        self.world
+            .gh_calls()
+            .into_iter()
+            .filter(|call| {
+                call.starts_with("issue ")
+                    && !call.starts_with("issue view ")
+                    && !call.starts_with("issue list ")
+                    || call.contains("POST repos/o/r/issues")
+            })
+            .collect()
+    }
+
     pub fn pieces(&self, name: &str) -> Value {
         std::fs::read(self.world.at("pieces").join(name))
             .map(|held| serde_json::from_slice(&held).unwrap())
@@ -347,6 +387,15 @@ pub fn greeting_test(name: &str, wants: &str) -> String {
         wants => format!("assert!(greeting().contains(\"{wants}\"));"),
     };
     format!("#[test]\nfn {name}() {{ {asserts} }}\n")
+}
+
+pub fn tools_in(listed: &Value) -> Vec<String> {
+    listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 fn step_of(call: &str) -> Option<&'static str> {

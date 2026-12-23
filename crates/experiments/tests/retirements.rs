@@ -92,6 +92,8 @@ impl Checkout {
             replaces: String::from("nothing"),
             evidence: vec!["E-001".parse().unwrap()],
             reopen_when: String::from("a made-up model asks unprompted"),
+            issue: None,
+            rewords: Vec::new(),
             default_arm: None,
         });
         adopted.unwrap().adoption.id().to_string()
@@ -140,6 +142,7 @@ fn retirement(retires: Retires) -> NewRetirement {
         evidence: vec!["E-001".parse().unwrap()],
         observed: Some(String::from("no made-up session used it")),
         return_when: String::from(RETURN_WHEN),
+        rewords: Vec::new(),
     }
 }
 
@@ -276,6 +279,8 @@ fn a_retired_adoption_keeps_its_file_and_its_number() {
         replaces: String::from("Made-up reminder (A-001)"),
         evidence: vec!["E-001".parse().unwrap()],
         reopen_when: String::from("a made-up model asks unprompted"),
+        issue: None,
+        rewords: Vec::new(),
         default_arm: None,
     });
     assert_eq!(next.unwrap().adoption.id().to_string(), "A-002");

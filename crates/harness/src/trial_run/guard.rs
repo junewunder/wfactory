@@ -6,12 +6,12 @@ use crate::experiment;
 use crate::providers::CodexShare;
 use crate::trial::TRIAL_WORKER;
 
-pub const MODEL_TRIALS_IN_ONE_EXPERIMENT: usize = 0;
-pub const MODEL_TRIALS_IN_SEVEN_DAYS: usize = 0;
+pub const MODEL_TRIALS_IN_ONE_EXPERIMENT: usize = 36;
+pub const MODEL_TRIALS_IN_SEVEN_DAYS: usize = 40;
 
 const SEVEN_DAYS: SignedDuration = SignedDuration::from_hours(7 * 24);
-const WHO_SETS_THEM: &str =
-    "The owner decides how many trials with a model worker may run unattended (#641)";
+const WHO_CHOSE_IT: &str =
+    "The owner chose how many trials with a model worker may run unattended (#641)";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Ceilings {
@@ -116,13 +116,13 @@ impl Spends {
         );
         ensure!(
             in_it < ceilings.in_one_experiment,
-            "{} has {in_it} recorded trials with a model worker, and the ceiling for one experiment is {}. {WHO_SETS_THEM}",
+            "{} has {in_it} recorded trials with a model worker, and the ceiling for one experiment is {}. {WHO_CHOSE_IT}",
             record.title(),
             ceilings.in_one_experiment
         );
         ensure!(
             lately < ceilings.in_seven_days,
-            "{lately} trials with a model worker ended in the last seven days, and the ceiling for any seven days is {}. {WHO_SETS_THEM}",
+            "{lately} trials with a model worker ended in the last seven days, and the ceiling for any seven days is {}. {WHO_CHOSE_IT}",
             ceilings.in_seven_days
         );
         Ok(())
@@ -151,6 +151,7 @@ mod tests {
     const EARLIER_TODAY: &str = "2026-01-20T10:00:00Z";
     const SEVEN_DAYS_AGO: &str = "2026-01-13T12:00:00Z";
     const JUST_LONGER_AGO: &str = "2026-01-13T11:59:59Z";
+    const A_SECOND_LATER: &str = "2026-01-20T12:00:01Z";
 
     struct World {
         _dir: tempfile::TempDir,
@@ -235,12 +236,23 @@ mod tests {
             slot: &Slot,
             ceilings: Ceilings,
         ) -> String {
+            self.says_at(NOW, unit, experiment, slot, ceilings)
+        }
+
+        fn says_at(
+            &self,
+            now: &str,
+            unit: Unit,
+            experiment: Option<&Record>,
+            slot: &Slot,
+            ceilings: Ceilings,
+        ) -> String {
             Spends::UsageInUnit(Box::new(unit))
                 .refuse_unadmitted(
                     experiment,
                     slot,
                     &self.trials,
-                    NOW.parse().unwrap(),
+                    now.parse().unwrap(),
                     ceilings,
                 )
                 .map_or_else(|error| format!("{error:#}"), |()| String::from("admitted"))
@@ -303,11 +315,80 @@ mod tests {
     }
 
     #[test]
-    fn both_ceilings_are_zero_until_the_change_that_carries_out_the_owners_decision() {
+    fn the_ceilings_are_the_numbers_the_owner_chose() {
         assert_eq!(
             [MODEL_TRIALS_IN_ONE_EXPERIMENT, MODEL_TRIALS_IN_SEVEN_DAYS],
-            [0, 0],
-            "How many trials with a model worker may run unattended is the owner's decision (#641): change a ceiling only in the change that carries it out, and give this test its numbers"
+            [36, 40],
+            "How many trials with a model worker may run unattended is the owner's decision (#641): change a ceiling only in the change that carries out a new one, and give this test its numbers"
+        );
+    }
+
+    #[test]
+    fn the_36th_trial_in_one_experiment_starts_and_the_37th_is_refused() {
+        let world = World::new();
+        let experiment = world.starts("Made-up reminder");
+        let records =
+            |repeat| world.records_one(Some(experiment.id()), repeat, false, EARLIER_TODAY);
+        for repeat in 1..=35 {
+            records(repeat);
+        }
+        assert_eq!(
+            world.says_of_the_next(&experiment, Ceilings::SET),
+            "admitted"
+        );
+        records(36);
+        holds(
+            &world.says_of_the_next(&experiment, Ceilings::SET),
+            &[
+                "Made-up reminder (E-001) has 36",
+                "the ceiling for one experiment is 36",
+                "#641",
+            ],
+        );
+    }
+
+    #[test]
+    fn the_41st_trial_in_seven_days_waits_until_the_oldest_is_more_than_seven_days_old() {
+        let world = World::new();
+        let [experiment, other] = ["Made-up reminder", "Made-up nudge"].map(|it| world.starts(it));
+        world.records_one(Some(other.id()), 1, false, SEVEN_DAYS_AGO);
+        for repeat in 2..=20 {
+            world.records_one(Some(other.id()), repeat, false, EARLIER_TODAY);
+        }
+        for repeat in 1..=19 {
+            world.records_one(Some(experiment.id()), repeat, false, EARLIER_TODAY);
+        }
+        assert_eq!(
+            world.says_of_the_next(&experiment, Ceilings::SET),
+            "admitted"
+        );
+        world.records_one(Some(experiment.id()), 20, false, EARLIER_TODAY);
+        let says_at = |now| {
+            world.says_at(
+                now,
+                works(experiment.id()),
+                Some(&experiment),
+                &slot("greet", "current", 9),
+                Ceilings::SET,
+            )
+        };
+        holds(
+            &says_at(NOW),
+            &["40 trials", "the ceiling for any seven days is 40", "#641"],
+        );
+        assert_eq!(says_at(A_SECOND_LATER), "admitted");
+    }
+
+    #[test]
+    fn forty_scripted_trials_leave_a_trial_with_a_model_worker_allowed() {
+        let world = World::new();
+        let experiment = world.starts("Made-up reminder");
+        for repeat in 1..=40 {
+            world.records_one(Some(experiment.id()), repeat, true, EARLIER_TODAY);
+        }
+        assert_eq!(
+            world.says_of_the_next(&experiment, Ceilings::SET),
+            "admitted"
         );
     }
 
@@ -320,7 +401,7 @@ mod tests {
             unit("issue", payload),
             Some(&experiment),
             &slot("greet", "current", 1),
-            OF_TWO,
+            Ceilings::SET,
         );
         holds(&said, &["of the kind issue", "needs an experiment unit"]);
     }

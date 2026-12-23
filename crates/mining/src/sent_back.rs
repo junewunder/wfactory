@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use lane::FailedCheckStep;
 use serde::Serialize;
-use wf::Timestamp;
 use wf::report::one_line;
+use wf::{Timestamp, UnitId};
 
 use crate::friction::{Kind, MAX_EXAMPLES, name_of};
 use crate::judged::session_in_words;
@@ -116,23 +116,27 @@ fn lints_by_message<'t>(told: &'t [(&FailedCheckStep, Vec<Telling>)]) -> HashMap
     lints
 }
 
-pub(crate) fn is_gate_failure(name: &str) -> bool {
-    name.split_once(':')
-        .is_some_and(|(kind, _)| kind == Kind::GateFailure.as_str())
+pub(crate) fn one_per_unit_first<T>(behind: &[T], unit: impl Fn(&T) -> UnitId) -> Vec<&T> {
+    let mut seen: BTreeMap<UnitId, usize> = BTreeMap::new();
+    let mut in_turns: Vec<(usize, &T)> = behind
+        .iter()
+        .map(|behind| {
+            let turn = seen.entry(unit(behind)).or_default();
+            *turn += 1;
+            (*turn, behind)
+        })
+        .collect();
+    in_turns.sort_by_key(|(turn, _)| *turn);
+    in_turns
+        .into_iter()
+        .take(MAX_EXAMPLES)
+        .map(|(_, behind)| behind)
+        .collect()
 }
 
 impl GateFailure {
     fn of(group: Group, behind: Vec<Behind<'_>>) -> GateFailure {
-        let mut failures_of: BTreeMap<_, usize> = BTreeMap::new();
-        let mut in_turns: Vec<(usize, &Behind<'_>)> = behind
-            .iter()
-            .map(|behind| {
-                let turn = failures_of.entry(behind.step.unit).or_default();
-                *turn += 1;
-                (*turn, behind)
-            })
-            .collect();
-        in_turns.sort_by_key(|(turn, _)| *turn);
+        let units: BTreeSet<UnitId> = behind.iter().map(|behind| behind.step.unit).collect();
         let title = format!(
             "{}: {}",
             group.check,
@@ -144,12 +148,11 @@ impl GateFailure {
             kind: Kind::GateFailure,
             check: group.check,
             recognized: group.failed.is_some(),
-            examples: in_turns
+            examples: one_per_unit_first(&behind, |behind| behind.step.unit)
                 .into_iter()
-                .take(MAX_EXAMPLES)
-                .map(|(_, behind)| SentBackExample::of(behind))
+                .map(SentBackExample::of)
                 .collect(),
-            units: failures_of.len(),
+            units: units.len(),
             failures: behind.len(),
         }
     }
@@ -177,7 +180,7 @@ impl SentBackExample {
         }
     }
 
-    fn human(&self) -> String {
+    pub(crate) fn human(&self) -> String {
         let unit = session_in_words(
             Some(&self.unit_title),
             Some(self.unit),

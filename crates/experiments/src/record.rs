@@ -4,6 +4,7 @@ use machines::experiment::State;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumIter, EnumString, IntoEnumIterator};
 
+use crate::decisions::is_supported;
 use crate::files::Filed;
 use crate::id::OfExperiments;
 use crate::problem::ways_to_change_design;
@@ -161,9 +162,8 @@ impl Record {
     }
 
     pub(crate) fn has_contradicted(&self) -> Option<Id> {
-        let is_supported = self.status == State::Closed && self.outcome == Some(Outcome::Supported);
         self.parent_by(Relation::Contradicts)
-            .filter(|_| is_supported)
+            .filter(|_| is_supported(self))
     }
 
     fn parent_by(&self, relation: Relation) -> Option<Id> {

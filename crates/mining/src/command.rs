@@ -1,16 +1,21 @@
+use std::fs::File;
+use std::io::Write;
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 
 use anyhow::Context;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 use jiff::{SignedDuration, Timestamp};
+use serde::Serialize;
 use store::Store;
 use wf::{Factory, Hand};
 
 use crate::calls::StateLog;
-use crate::comparison::{Asked, Period, Sides, ToolName, parse_friction};
+use crate::comparison::{Asked, Period, Sides, ToolName, counts_no_sessions, parse_friction};
 use crate::count::FrictionName;
-use crate::friction::friction;
-use crate::sent_back::{SentBack, is_gate_failure, sent_back};
+use crate::friction::{Kind, friction};
+use crate::review_findings::{ReviewFindings, review_findings};
+use crate::sent_back::{SentBack, sent_back};
 use crate::shared_fixes::shared_fixes;
 use crate::sightings::{News, sight};
 use crate::unit_work::is_in_flight;
@@ -96,18 +101,18 @@ fn command(owner_jobs: &[String]) -> Command {
         )
         .subcommand(
             Command::new("sent-back")
-                .about("Rank what failed check steps failed on, by how many units it sent back")
-                .after_help("Most units first, then most failures. Reads the check steps of every unit, those before a landing included. A session's own run_check is no check step. A step that gave no verdict is not counted, nor is a run at a change's base. A step whose check fails at the base too is counted, also when the gate then passed it.\n\nA step counts once under each thing it failed on, so the rows can add up to more than the failed steps. When the check has a pattern for its failures, those are the names it recorded. Otherwise they come from the output the step kept, its last 4000 bytes, so what was printed earlier is not seen. The first of these that is there is used:\n  1. failed tests, by name, and compiler or lint errors that point at a file. An error counts under its lint when its note or link names one, and otherwise under its message.\n  2. other lines that start with error, but not those of cargo that only say something failed.\n  3. the message the gate ends with, after Error:, each of its lines on its own.\nIn a message, quoted text reads <text>, a path <path> and a number <n>, and a list of them reads as one. A step with no exit code, such as one past its time limit, counts under the reason wf recorded.\n\nA step with none of these counts under its check as unrecognized. A name is a hash of the title, so it stays the same from run to run, and friction show gives up to five of the steps behind it.")
+                .about("Rank what failed check steps failed on and what reviews found, by how many units it sent back")
+                .after_help("Most units first, then most failures. Reads the check steps of every unit, those before a landing included. A session's own run_check is no check step. A step that gave no verdict is not counted, nor is a run at a change's base. A step whose check fails at the base too is counted, also when the gate then passed it.\n\nA step counts once under each thing it failed on, so the rows can add up to more than the failed steps. When the check has a pattern for its failures, those are the names it recorded. Otherwise they come from the output the step kept, its last 4000 bytes, so what was printed earlier is not seen. The first of these that is there is used:\n  1. failed tests, by name, and compiler or lint errors that point at a file. An error counts under its lint when its note or link names one, and otherwise under its message.\n  2. other lines that start with error, but not those of cargo that only say something failed.\n  3. the message the gate ends with, after Error:, each of its lines on its own.\nIn a message, quoted text reads <text>, a path <path> and a number <n>, and a list of them reads as one. A step with no exit code, such as one past its time limit, counts under the reason wf recorded.\n\nA step with none of these counts under its check as unrecognized. A name is a hash of the title, so it stays the same from run to run, and friction show gives up to five of the steps behind it.\n\nReview findings follow in a table of their own, from every review that asked for a fix. Each review is split by one rule:\n  1. if it has numbered items at the left margin (1. or **1.), each is a finding.\n  2. otherwise, if it has bullets at the left margin, each is a finding.\n  3. otherwise each paragraph is a finding.\nA finding runs to the next one or to the next # heading, and what stands before the first is in none. Indented lines, bold labels and nested bullets stay in their item. The rule does not know what a heading, a bold line or a code block says, so a review laid out in another way may be split wrongly: bullets under numbered items that list what was found right belong to the last item, for example, and a verdict in a paragraph of its own counts as a finding where there are no items.\n\nA finding is known by its first sentence that says something, in lower case, with placeholders as above. A sentence ends at its full stop, question mark or exclamation mark, and may wrap over several lines: a line break alone does not end it. It also ends at a blank line, before a nested item, and after a title that is all in bold and has its lines to itself. A title that is not bold and has no full stop is read together with the line below it. Placeholders and words that say little, such as file, line, add, fix and doesn't, are not compared, so two findings about one file do not match for that. Each finding is held against the first finding of every group, oldest review first. It joins the group whose first finding shares the most with it, if that is at least half of all the different words the two sentences hold, endings such as -s and -ed aside, and the older group when two share as much. Otherwise it starts a group. A group is named after its first finding, so later ones do not change its name.\n\nOnly findings of two or more units are listed, most units first, then most findings. A finding repeated in later rounds of one unit counts that unit once. The last line says how many findings matched no other unit's. With --since, only findings of reviews that ended in the period are counted.")
                 .arg(
                     Arg::new("since")
                         .long("since")
                         .value_parser(wf::parse_report_window)
-                        .help("Only steps that ended this recently, such as 2h or 7d (each day is 24 hours)"),
+                        .help("Only steps and reviews that ended this recently, such as 2h or 7d (each day is 24 hours)"),
                 ),
         )
         .subcommand(
             Command::new("show")
-                .about("Show one friction record over the whole history, with up to five examples for recurring calls and gate failures")
+                .about("Show one friction record over the whole history, with up to five examples for recurring calls, gate failures and review findings")
                 .arg(
                     Arg::new("name")
                         .value_name("NAME")
@@ -115,7 +120,86 @@ fn command(owner_jobs: &[String]) -> Command {
                         .help("The name friction list gives, such as command:1a2b3c4d"),
                 ),
         )
+        .subcommand(sample())
         .subcommand(compare())
+}
+
+fn sample() -> Command {
+    Command::new("sample")
+        .about("Write the calls around a friction to a file, with only what may be made public")
+        .after_help("Takes the first three sessions friction show gives examples from and labels them A, B and C. Each line is the call's position in its session, its tool and no more than this:\n  Bash: each command's shape. A program, subcommand or long flag is written only when wf knows it as a common one, and otherwise reads <program>, <arg> or <flag>. A program run as ./FILE or by its whole path is written as a path. A short flag keeps its first letter, and what follows it reads <v> unless wf knows the letters as common ones. A path inside the session's work tree is relative to it, any other path is <outside>, quoted text is <str>, and every other argument is a placeholder. An inline script shows only its interpreter.\n  Read, Edit, Write, NotebookEdit, Grep and Glob: the path, relative to the work tree, or <outside>.\n  Any other tool: nothing more.\n\nThe calls of the friction are marked *. A relative path reads <outside> when the log cannot tell that the shell was in the work tree, as in a session the owner opened. A path inside the work tree is written as it is, so read the file before you publish it. wf publishes nothing.")
+        .arg(
+            Arg::new("name")
+                .value_name("NAME")
+                .required(true)
+                .value_parser(parse_sampled)
+                .help("The name friction list gives, such as command:1a2b3c4d"),
+        )
+        .arg(
+            Arg::new("to")
+                .long("to")
+                .value_name("FILE")
+                .required(true)
+                .value_parser(clap::value_parser!(PathBuf))
+                .help("The file to write. One that exists is left alone and refused"),
+        )
+        .arg(
+            Arg::new("around")
+                .long("around")
+                .value_name("N")
+                .value_parser(clap::value_parser!(usize))
+                .default_value("5")
+                .help("How many calls to write before and after each call of the friction"),
+        )
+}
+
+fn parse_sampled(text: &str) -> Result<FrictionName, String> {
+    if counts_no_sessions(text) {
+        return Err(format!(
+            "{text} counts gathers, check runs, failed gate steps or review findings, not calls of a session, so there are no calls to sample: read it with friction show {text}"
+        ));
+    }
+    text.parse()
+        .map_err(|error: crate::NoFrictionName| error.to_string())
+}
+
+fn write_sample(asked: &ArgMatches, log: &StateLog, hand: &Hand<'_>) -> anyhow::Result<()> {
+    let name = asked
+        .get_one::<FrictionName>("name")
+        .context("friction sample needs a NAME")?;
+    let file = asked
+        .get_one::<PathBuf>("to")
+        .context("friction sample needs --to FILE")?;
+    let around = asked
+        .get_one::<usize>("around")
+        .context("friction sample needs a number of calls")?;
+    let sample = log.sample(name, *around)?.with_context(|| {
+        format!(
+            "no session has the friction {}: friction list shows every name",
+            name.as_str()
+        )
+    })?;
+    let written =
+        File::create_new(file).and_then(|mut created| created.write_all(sample.text().as_bytes()));
+    written.with_context(|| {
+        format!(
+            "cannot write the sample to {}: give --to a file that does not exist yet",
+            file.display()
+        )
+    })?;
+    let (sessions, calls) = (sample.sessions(), sample.calls());
+    hand.show(
+        &format!(
+            "wrote {calls} calls from {sessions} sessions to {}: read it before you publish it",
+            file.display()
+        ),
+        &serde_json::json!({
+            "name": name.as_str(),
+            "file": file,
+            "sessions": sessions,
+            "calls": calls,
+        }),
+    )
 }
 
 fn compare() -> Command {
@@ -135,7 +219,7 @@ fn compare() -> Command {
     };
     Command::new("compare")
         .about("Compare one friction across two periods or two wf builds and say whether it went away")
-        .after_help("Each side gives the sessions judged, how many of them had the friction, and the units of those. One call is enough for a session to have it, also where friction list names a shape only from its second call. A session is judged as friction list judges it for that one friction, and only judged sessions count toward --min-sessions. A session logged twice counts once.\n\nThe verdict is \"too few sessions to say\" when either side has fewer than --min-sessions judged sessions, \"gone\" when no judged session after had the friction, and otherwise \"still there\". It says what changed, not why.\n\nIn a period, a session belongs to the side in which it ended, FROM included and TO not. With builds, it belongs to the wf build that began its step, whenever it ran, and sessions of an unknown build are on neither side and counted.\n\nWith --tool, each side also gives the sessions offered that check, job or tool and those that called it, counted as friction offered counts them, sessions and reviews together. It reads \"used\" when a session after called it, and otherwise \"not used\".\n\ndetour:check-rerun-unchanged, empty-input:NAME and gate-failure:NAME count runs, gathers and failed steps, not sessions, and cannot be compared.\n\nWith --json it prints one object: verdict is too_few_sessions_to_say, gone or still_there, before and after each have sessions_judged, sessions and units, and tool.verdict is used or not_used.")
+        .after_help("Each side gives the sessions judged, how many of them had the friction, and the units of those. One call is enough for a session to have it, also where friction list names a shape only from its second call. A session is judged as friction list judges it for that one friction, and only judged sessions count toward --min-sessions. A session logged twice counts once.\n\nThe verdict is \"too few sessions to say\" when either side has fewer than --min-sessions judged sessions, \"gone\" when no judged session after had the friction, and otherwise \"still there\". It says what changed, not why.\n\nIn a period, a session belongs to the side in which it ended, FROM included and TO not. With builds, it belongs to the wf build that began its step, whenever it ran, and sessions of an unknown build are on neither side and counted.\n\nWith --tool, each side also gives the sessions offered that check, job or tool and those that called it, counted as friction offered counts them, sessions and reviews together. It reads \"used\" when a session after called it, and otherwise \"not used\".\n\ndetour:check-rerun-unchanged, empty-input:NAME, gate-failure:NAME and review-finding:NAME count runs, gathers, failed steps and findings, not sessions, and cannot be compared.\n\nWith --json it prints one object: verdict is too_few_sessions_to_say, gone or still_there, before and after each have sessions_judged, sessions and units, and tool.verdict is used or not_used.")
         .arg(
             Arg::new("name")
                 .value_name("NAME")
@@ -199,13 +283,24 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         Some(("shared", asked)) => return shared(asked, hand),
         Some(("news", asked)) => return news(asked, hand),
         Some(("sent-back", asked)) => {
-            let found = sent_back_since(hand, since(asked, hand.now())?)?;
+            let since = since(asked, hand.now())?;
+            let found = EverySentBack {
+                failed_checks: failed_checks_since(hand, since)?,
+                review_findings: review_findings_since(hand, since)?,
+            };
             return hand.show(&found.human(), &serde_json::to_value(&found)?);
         }
         _ => {}
     }
-    if let Some(name) = asked_to_show(matches).filter(|name| is_gate_failure(name)) {
-        let found = sent_back_since(hand, None)?;
+    if let Some(name) = asked_to_show(matches).filter(|name| Kind::ReviewFinding.names(name)) {
+        let found = review_findings_since(hand, None)?;
+        let shown = found.named(name).with_context(|| {
+            format!("no friction is named {name}: friction sent-back shows the name of every review-finding that recurs")
+        })?;
+        return hand.show(&shown.human(), &serde_json::to_value(shown)?);
+    }
+    if let Some(name) = asked_to_show(matches).filter(|name| Kind::GateFailure.names(name)) {
+        let found = failed_checks_since(hand, None)?;
         let shown = found.named(name).with_context(|| {
             format!("no friction is named {name}: friction sent-back shows the name of every gate-failure")
         })?;
@@ -243,12 +338,15 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             })?;
             hand.show(&shown.human(), &serde_json::to_value(shown)?)
         }
+        Some(("sample", asked)) => write_sample(asked, &log, hand),
         Some(("compare", asked)) => {
             let found = log.compare(&asked_to_compare(asked)?, &owner_jobs)?;
             hand.show(&found.human(), &serde_json::to_value(&found)?)
         }
         _ => {
-            anyhow::bail!("friction needs list, shared, news, offered, sent-back, show or compare")
+            anyhow::bail!(
+                "friction needs list, shared, news, offered, sent-back, show, sample or compare"
+            )
         }
     }
 }
@@ -270,9 +368,34 @@ fn since(asked: &ArgMatches, now: Timestamp) -> anyhow::Result<Option<Timestamp>
         .transpose()
 }
 
-fn sent_back_since(hand: &Hand<'_>, since: Option<Timestamp>) -> anyhow::Result<SentBack> {
+#[derive(Serialize)]
+struct EverySentBack {
+    #[serde(flatten)]
+    failed_checks: SentBack,
+    review_findings: ReviewFindings,
+}
+
+impl EverySentBack {
+    fn human(&self) -> String {
+        format!(
+            "{}\n\n{}",
+            self.failed_checks.human().trim_end(),
+            self.review_findings.human()
+        )
+    }
+}
+
+fn failed_checks_since(hand: &Hand<'_>, since: Option<Timestamp>) -> anyhow::Result<SentBack> {
     let store = Store::open_to_read(&hand.state_dir().join(wf::DATABASE_FILE))?;
     sent_back(&lane::failed_check_steps(store.sql()?)?, since)
+}
+
+fn review_findings_since(
+    hand: &Hand<'_>,
+    since: Option<Timestamp>,
+) -> anyhow::Result<ReviewFindings> {
+    let store = Store::open_to_read(&hand.state_dir().join(wf::DATABASE_FILE))?;
+    review_findings(&lane::fixes_asked(store.sql()?)?, since)
 }
 
 fn shared(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
@@ -360,12 +483,15 @@ mod tests {
             "detour:check-rerun-unchanged",
             "empty-input:issue.json",
             "gate-failure:1a2b3c4d",
+            "review-finding:1a2b3c4d",
         ] {
-            let said = command(&[])
-                .try_get_matches_from(["friction", "compare", name])
-                .unwrap_err()
-                .to_string();
-            assert!(said.contains(&format!("friction show {name}")), "{said}");
+            for asked in ["compare", "sample"] {
+                let said = command(&[])
+                    .try_get_matches_from(["friction", asked, name])
+                    .unwrap_err()
+                    .to_string();
+                assert!(said.contains(&format!("friction show {name}")), "{said}");
+            }
         }
     }
 

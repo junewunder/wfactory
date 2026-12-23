@@ -10,6 +10,7 @@ use wf::{
 use crate::intake::Assignment;
 use crate::intake::split::{CheckedSplit, Split};
 use crate::issue_work::ASSIGNMENT;
+use crate::rehearsal;
 
 pub const SPLITTING: Splitting = Splitting { on: false };
 
@@ -18,7 +19,6 @@ const OBSERVED: &str = "declared_split";
 const DECLARED: &str = "split.json";
 const FILED: &str = "filed-pieces.json";
 const REHEARSED: &str = "WFACTORY_REHEARSE_SPLITTING";
-const ON: &str = "on";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Splitting {
@@ -33,16 +33,14 @@ struct Declared {
 
 impl Splitting {
     pub fn in_force() -> Splitting {
-        let rehearsed =
-            cfg!(debug_assertions) && std::env::var_os(REHEARSED).is_some_and(|value| value == ON);
         Splitting {
-            on: SPLITTING.on || rehearsed,
+            on: SPLITTING.on || rehearsal::asked_for_by(REHEARSED),
         }
     }
 
     pub fn register(self, factory: Factory) -> Factory {
         if self.on {
-            factory.env(REHEARSED, ON).tool(tool())
+            factory.env(REHEARSED, rehearsal::ON).tool(tool())
         } else {
             factory
         }

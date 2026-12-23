@@ -5,8 +5,13 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let Some(dir) = args.next().map(PathBuf::from) else {
+        let only_when_named: Vec<&str> = toy::FOLDER_FUNCTIONS
+            .iter()
+            .map(|function| function.name)
+            .collect();
         eprintln!(
-            "usage: toy-seed <dir> [function...]: makes <dir>/origin.git and <dir>/repo with a stub and tests per toy function, or per function named"
+            "usage: toy-seed <dir> [function...]: makes <dir>/origin.git and <dir>/repo with a stub and tests per toy function, or per function named; seeded only when named: {}",
+            only_when_named.join(", ")
         );
         return ExitCode::FAILURE;
     };

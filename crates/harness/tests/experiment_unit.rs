@@ -2,8 +2,10 @@
 
 mod support;
 
+use std::path::Path;
 use std::process::Command;
 
+use experiments::{Arm, Ending, Records, Trial, Trials, Usage, Verdict, Worker};
 use serde_json::{Value, json};
 use support::github::GitHub;
 use support::runner::{Runner, wait_until};
@@ -19,6 +21,7 @@ const LANE: [&str; 6] = [
     "experiments",
     "--until-empty",
 ];
+const LONG_AGO: &str = "2026-01-01T10:00:00Z";
 const GREETS_THE_WORLD: &str = "echo 'hello, world' >> greeting.txt";
 const THE_CHANGED_ARM_GREETS_NOBODY_WE_KNOW: &str = r#"case "$WF_STATE_DIR" in
   *.current-*) echo 'hello, moon' >> greeting.txt ;;
@@ -146,6 +149,43 @@ impl Checkout {
         shown["trials"].as_array().unwrap().clone()
     }
 
+    fn has_recorded_with_a_model_worker(&self, trials: u32) {
+        let world = &self.github.world;
+        let kept = Trials::of_state_dir(&world.at("state"));
+        let records = Records::of_checkout(&world.repo());
+        for repeat in 1..=trials {
+            let trial = Trial {
+                experiment: Some("E-001".parse().unwrap()),
+                case: String::from("made-up"),
+                case_fingerprint: None,
+                arm: Arm {
+                    name: String::from("made-up"),
+                    fingerprint: String::from("made-up"),
+                },
+                repeat: repeat.try_into().unwrap(),
+                worker: Worker {
+                    name: String::from("made-up"),
+                    model: None,
+                    settings: Default::default(),
+                    scripted: false,
+                },
+                factory_build: String::from("made-up"),
+                sessions: Vec::new(),
+                started: LONG_AGO.parse().unwrap(),
+                ended: LONG_AGO.parse().unwrap(),
+                ending: Ending {
+                    how: String::from("cant"),
+                    why: None,
+                },
+                verdict: Verdict::Fail,
+                usage: Usage::UNREPORTED,
+                evidence: String::from("/made-up"),
+                facts: Default::default(),
+            };
+            kept.append(&trial, &records).unwrap();
+        }
+    }
+
     fn planned(&self) -> Vec<[Value; 3]> {
         let shown = answers(self.github.runs(&["--json", "experiment", "plan", "E-001"]));
         let planned = shown["trials"].as_array().unwrap().iter();
@@ -226,8 +266,9 @@ fn an_experiment_of_two_cases_ends_finished_with_a_record_of_each_planned_trial(
 }
 
 #[test]
-fn a_trial_with_a_model_worker_is_refused_while_its_ceiling_is_zero() {
+fn the_36th_trial_with_a_model_worker_runs_in_its_unit_and_the_37th_is_refused() {
     let checkout = Checkout::with_an_experiment("9", "");
+    checkout.has_recorded_with_a_model_worker(35);
     checkout.workers_give_up_at_once();
     let worker = checkout.github.world.at("bin/worker");
     checkout
@@ -244,15 +285,25 @@ fn a_trial_with_a_model_worker_is_refused_while_its_ceiling_is_zero() {
     let worked = checkout.worked();
     assert_eq!(worked.state, "queued", "{worked:#?}");
     for part in [
-        "Made-up reminder (E-001) has 0 recorded trials with a model worker",
-        "the ceiling for one experiment is 0",
+        "Made-up reminder (E-001) has 36 recorded trials with a model worker",
+        "the ceiling for one experiment is 36",
+        "#641",
     ] {
         assert!(worked.note.contains(part), "{part}: {worked:#?}");
     }
-    assert!(worked.trials.is_empty());
-    assert_eq!(checkout.sessions_started(), 0);
+    assert_eq!(worked.trials.len(), 36, "{worked:#?}");
+    assert_eq!(worked.slots().last(), checkout.planned().first());
+    assert_eq!(checkout.sessions_started(), 1);
+    let evidence = worked.trials[35]["evidence"].as_str().unwrap();
     let worlds = checkout.github.world.at("state/trial-worlds");
-    assert!(!worlds.exists(), "a repository was made");
+    for left in std::fs::read_dir(worlds).unwrap() {
+        let left = left.unwrap().path();
+        assert!(
+            Path::new(evidence).starts_with(&left) || !left.is_dir(),
+            "the refused trial made a repository in {}",
+            left.display()
+        );
+    }
 }
 
 #[test]

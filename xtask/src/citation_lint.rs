@@ -241,6 +241,8 @@ mod tests {
                     replaces: String::from("nothing"),
                     evidence: vec![evidence.parse().unwrap()],
                     reopen_when: String::from("a made-up model needs no reminder"),
+                    issue: None,
+                    rewords: Vec::new(),
                     default_arm: None,
                 })
                 .unwrap()
@@ -256,6 +258,7 @@ mod tests {
                     evidence: Vec::new(),
                     observed: Some(String::from("a made-up model asks unprompted")),
                     return_when: String::from("a made-up model stops asking"),
+                    rewords: Vec::new(),
                 })
                 .unwrap();
         }

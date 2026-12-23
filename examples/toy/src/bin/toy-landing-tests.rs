@@ -4,11 +4,11 @@ use std::process::{Command, ExitCode};
 #[allow(clippy::print_stderr)]
 fn main() -> ExitCode {
     let among: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(unknown) = among.iter().find(|name| {
-        name.starts_with('-') || !toy::FUNCTIONS.iter().any(|function| function.name == *name)
-    }) {
-        let known: Vec<&str> = toy::FUNCTIONS
-            .iter()
+    if let Some(unknown) = among
+        .iter()
+        .find(|name| name.starts_with('-') || toy::function_named(name).is_none())
+    {
+        let known: Vec<&str> = toy::every_function()
             .map(|function| function.name)
             .collect();
         eprintln!(

@@ -1,9 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod audit;
 mod bench;
+mod folders;
 
+pub use audit::{Audit, Reading, Review, Row, Said, Stricter, Totals};
 pub use bench::{Bench, Implementation, OwnTests, Tests, Verdict, Wrong};
+pub use folders::FOLDER_FUNCTIONS;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -449,7 +453,22 @@ def roman(number):
     },
 ];
 
+pub fn every_function() -> impl Iterator<Item = &'static Function> {
+    const { &FUNCTIONS }
+        .iter()
+        .chain(const { &FOLDER_FUNCTIONS })
+}
+
+pub fn function_named(name: &str) -> Option<&'static Function> {
+    every_function().find(|function| function.name == name)
+}
+
 impl Function {
+    pub fn implementations(&self) -> impl Iterator<Item = &'static Implementation> {
+        let wrong = self.wrong.iter().map(|wrong| &wrong.implementation);
+        self.right.iter().chain(wrong)
+    }
+
     pub fn stub(&self) -> String {
         format!(
             "def {}({}):\n    raise NotImplementedError(\"{}\")\n",
@@ -494,6 +513,7 @@ if __name__ == "__main__":
 }
 
 pub const REVIEWED: &str = "reviewed";
+pub const IMPLEMENTER_ENV: &str = "TOY_IMPLEMENTER";
 
 pub const WHOLE: &str = "whole";
 
@@ -755,12 +775,11 @@ fn git_output(dir: &Path, args: &[&str]) -> Result<String, Error> {
 }
 
 pub fn seed(dir: &Path, names: &[&str]) -> Result<Seeded, Error> {
-    let chosen: Vec<&Function> = FUNCTIONS
-        .iter()
+    let chosen: Vec<&Function> = every_function()
         .filter(|function| names.contains(&function.name))
         .collect();
     if chosen.len() != names.len() {
-        let known: Vec<&str> = FUNCTIONS.iter().map(|function| function.name).collect();
+        let known: Vec<&str> = every_function().map(|function| function.name).collect();
         return Err(format!("{names:?} are not all among {known:?}").into());
     }
     std::fs::create_dir_all(dir)?;
@@ -819,10 +838,9 @@ pub fn unwritten_on_remote(root: &Path) -> Result<Vec<String>, Error> {
         }
     }
     let order = |name: &String| {
-        FUNCTIONS
-            .iter()
+        every_function()
             .position(|function| function.name == name)
-            .unwrap_or(FUNCTIONS.len())
+            .unwrap_or(usize::MAX)
     };
     unwritten.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| a.cmp(b)));
     Ok(unwritten)
@@ -862,9 +880,7 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
         if dropped_last || open_under_another_key {
             continue;
         }
-        let body = FUNCTIONS
-            .iter()
-            .find(|function| function.name == name)
+        let body = function_named(&name)
             .map_or("Implement it so that its tests pass.", |function| {
                 function.description
             });

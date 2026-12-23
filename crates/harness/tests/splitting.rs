@@ -5,7 +5,7 @@ mod support;
 use std::process::Command;
 
 use serde_json::{Value, json};
-use support::github::GitHub;
+use support::github::{GitHub, tools_in};
 use support::runner::{Runner, wait_until};
 use support::{EDITED, succeeds};
 
@@ -25,23 +25,11 @@ impl Rehearsal {
         let mut asked = support::issue();
         asked["body"] = json!("The greeting is hard to change. Readers leave before it.");
         let github = GitHub::with_issue(asked);
-        let world = &github.world;
         let messages = [
             json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
             json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "split", "arguments": split}}),
         ];
-        std::fs::write(
-            world.at("messages"),
-            messages.map(|message| format!("{message}\n")).concat(),
-        )
-        .unwrap();
-        world.workers_edit_by(&format!(
-            r#"wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
-"$wf" mcp < '{}' > '{}'
-{then}"#,
-            world.at("messages").display(),
-            world.at("answers").display(),
-        ));
+        github.sessions_ask_their_server(&messages, then);
         Rehearsal { github, splitting }
     }
 
@@ -78,20 +66,11 @@ fi"#,
     }
 
     fn answers(&self) -> (Vec<String>, Value) {
-        let told = std::fs::read_to_string(self.github.world.at("answers")).unwrap();
-        let answers: Vec<Value> = told
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let answers = self.github.answers_of_their_server();
         let [listed, called] = answers.as_slice() else {
             panic!("{answers:#?}");
         };
-        let tools = listed["result"]["tools"].as_array().unwrap();
-        let names = tools
-            .iter()
-            .map(|tool| tool["name"].as_str().unwrap().to_owned())
-            .collect();
-        (names, called.clone())
+        (tools_in(listed), called.clone())
     }
 
     fn ended(&self) -> (String, String) {
@@ -99,20 +78,6 @@ fi"#,
         let last = unit["transitions"].as_array().unwrap().last().unwrap();
         let text = |field: &str| last[field].as_str().unwrap().to_owned();
         (text("to"), text("note"))
-    }
-
-    fn writes_to_issues(&self) -> Vec<String> {
-        self.github
-            .world
-            .gh_calls()
-            .into_iter()
-            .filter(|call| {
-                call.starts_with("issue ")
-                    && !call.starts_with("issue view ")
-                    && !call.starts_with("issue list ")
-                    || call.contains("POST repos/o/r/issues")
-            })
-            .collect()
     }
 
     fn filed_each_piece_once_and_finished_as_split(&self) {
@@ -143,10 +108,10 @@ fi"#,
             })
         );
         assert_eq!(
-            self.writes_to_issues().len(),
+            self.github.writes_to_issues().len(),
             5,
             "File two pieces and three links, and leave the split issue open with its labels: {:#?}",
-            self.writes_to_issues()
+            self.github.writes_to_issues()
         );
         assert_eq!(
             self.github.steps(),
@@ -169,7 +134,7 @@ fi"#,
 
     fn filed_nothing(&self) {
         assert_eq!(self.github.pieces("issues"), Value::Null);
-        assert_eq!(self.writes_to_issues(), Vec::<String>::new());
+        assert_eq!(self.github.writes_to_issues(), Vec::<String>::new());
     }
 }
 

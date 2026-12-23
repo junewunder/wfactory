@@ -130,6 +130,61 @@ fn the_factory_shows_the_checks_run_again_by_the_name_the_list_gives() {
 }
 
 #[test]
+fn the_factory_writes_a_sample_to_a_new_file_and_leaves_one_that_exists_alone() {
+    let state = state_with_friction();
+    let listed = said(friction(state.path(), &["list", "--json"]));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let name = listed["friction"][0]["name"].as_str().unwrap();
+    let sample = |name: &str| {
+        friction(
+            state.path(),
+            &["sample", name, "--to", "sample.txt", "--around", "2"],
+        )
+    };
+    let written = said(sample(name));
+    assert_eq!(
+        written,
+        "wrote 3 calls from 3 sessions to sample.txt: read it before you publish it\n"
+    );
+    let file = state.path().join("sample.txt");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "{name}: its calls, marked *, and up to 2 before and after each
+
+session A
+* 0 Bash just check
+
+session B
+* 0 Bash just check
+
+session C
+* 0 Bash just check
+"
+        )
+    );
+
+    for (name, why) in [
+        (name, "give --to a file that does not exist yet"),
+        (
+            "command:00000000",
+            "no session has the friction command:00000000: friction list shows every name",
+        ),
+        (
+            "empty-input:issue.json",
+            "read it with friction show empty-input:issue.json",
+        ),
+    ] {
+        let refused = sample(name);
+        assert!(!refused.status.success(), "{name}");
+        let said = String::from_utf8(refused.stderr).unwrap();
+        assert!(said.contains(why), "{said}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
+#[test]
 fn the_factory_compares_a_friction_across_two_periods() {
     let state = state_with_friction();
     let listed = said(friction(state.path(), &["list", "--json"]));
@@ -402,8 +457,83 @@ examples:
         )
     );
     let recent = said(friction(state.path(), &["sent-back", "--since", "2h"]));
-    assert_eq!(recent.trim(), "no check step failed in this period");
+    assert_eq!(
+        recent.trim(),
+        "no check step failed in this period\n\nno review asked for a fix in this period"
+    );
     let missing = friction(state.path(), &["show", "gate-failure:00000000"]);
+    assert!(!missing.status.success());
+    let why = String::from_utf8(missing.stderr).unwrap();
+    assert!(why.contains("friction sent-back shows the name"), "{why}");
+}
+
+#[test]
+fn sent_back_ends_with_the_review_findings_units_share_and_show_takes_the_names_it_gives() {
+    let state = tempfile::tempdir().unwrap();
+    for title in ["Fix the login", "Trim the log"] {
+        wf::add_unit(state.path(), title, "", "issue").unwrap();
+    }
+    let store = Connection::open(state.path().join(wf::DATABASE_FILE)).unwrap();
+    let fix = |findings: &str| json!({"reviewed": "fix", "findings": findings, "job": 4});
+    let reviews = [
+        (1, fix("`src/a.rs:3` gained a comment.")),
+        (
+            1,
+            json!({"reviewed": "pass", "report": "A comment is gone."}),
+        ),
+        (2, json!({"reviewed": "no_verdict", "why": "a comment"})),
+        (
+            2,
+            fix("1. A comment was added to src/b.rs.\n2. No test covers src/a.rs."),
+        ),
+    ];
+    for (seq, (unit, result)) in (0_i64..).zip(&reviews) {
+        store
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                 VALUES (?1, 1, ?2, 'review', '{}', 0)",
+                params![unit, seq],
+            )
+            .unwrap();
+        store
+            .execute(
+                "UPDATE effect SET result = ?1, ended_at = 1000 WHERE id = ?2",
+                params![result.to_string(), store.last_insert_rowid()],
+            )
+            .unwrap();
+    }
+    let listed = said(friction(state.path(), &["sent-back", "--json"]));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["failures"], 0);
+    let found = &listed["review_findings"];
+    assert_eq!(
+        (&found["reviews"], &found["findings"]),
+        (&json!(2), &json!(3))
+    );
+    let group = &found["friction"][0];
+    assert_eq!(group["kind"], "review-finding");
+    let name = group["name"].as_str().unwrap();
+    let text = said(friction(state.path(), &["sent-back"]));
+    assert!(text.contains(name), "{text}");
+    assert!(
+        text.trim_end()
+            .ends_with("1 of 3 findings matched no other unit's"),
+        "{text}"
+    );
+    assert_eq!(
+        said(friction(state.path(), &["show", name])),
+        format!(
+            "<text> gained a comment ({name})
+units: 2, findings: 2
+examples:
+  Fix the login (unit 1), attempt 1, step 1, 1970-01-01T00:00:01Z
+    `src/a.rs:3` gained a comment.
+  Trim the log (unit 2), attempt 1, step 4, 1970-01-01T00:00:01Z
+    1. A comment was added to src/b.rs.
+"
+        )
+    );
+    let missing = friction(state.path(), &["show", "review-finding:00000000"]);
     assert!(!missing.status.success());
     let why = String::from_utf8(missing.stderr).unwrap();
     assert!(why.contains("friction sent-back shows the name"), "{why}");

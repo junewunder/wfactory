@@ -1,4 +1,4 @@
-use experiments::{Adopted, Adoptions, Due, Record, Scope};
+use experiments::{Adopted, Adoptions, Due, Record, Rewording, Scope};
 use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value, json};
@@ -60,6 +60,12 @@ pub fn lines(adopted: &Adopted) -> String {
         .iter()
         .map(|it| format!("  scope: {}", scope(it)));
     let evidence = adopted.evidence.iter().map(evidence);
+    let issue = adopted
+        .adoption
+        .issue
+        .iter()
+        .map(|issue| format!("  issue: {issue}"));
+    let rewords = adopted.adoption.rewords.iter().map(rewording);
     let due = adopted.due.iter().map(|due| format!("  due: {due}"));
     let reopen_when = adopted
         .is_due()
@@ -67,6 +73,8 @@ pub fn lines(adopted: &Adopted) -> String {
     std::iter::once(headline(adopted))
         .chain(scope)
         .chain(evidence)
+        .chain(issue)
+        .chain(rewords)
         .chain(due)
         .chain(reopen_when)
         .collect::<Vec<_>>()
@@ -94,6 +102,10 @@ pub fn scope(scope: &Scope) -> String {
 
 pub fn evidence(record: &Record) -> String {
     format!("  evidence: {}  {}", record.title(), record.standing())
+}
+
+pub fn rewording(rewording: &Rewording) -> String {
+    format!("  rewords: {rewording}")
 }
 
 pub fn as_json(adopted: &Adopted) -> Result<Value> {
