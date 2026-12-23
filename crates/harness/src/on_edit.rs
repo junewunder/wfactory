@@ -8,7 +8,7 @@ use crate::guide::Guide;
 use crate::{arm, offered};
 
 pub const TOOLS: [&str; 2] = ["Edit", "Write"];
-const DELIVERED: &str = "guide.delivered";
+pub const DELIVERED: &str = "guide.delivered";
 
 #[derive(Deserialize)]
 pub struct Edited {

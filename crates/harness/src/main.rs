@@ -136,6 +136,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = cases::register(factory);
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
+    factory = guide::used::register(factory);
     factory = mining::register(factory, &owner_job_names());
     factory = experiment::register(factory);
     factory = trial_run::register(factory);
