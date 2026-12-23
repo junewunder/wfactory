@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1056,7 +1056,7 @@ fn an_incident_marks_the_unit_that_is_stuck_again_with_its_requeue() {
 
 #[test]
 fn each_wake_kind_ends_a_wait_at_the_next_look() {
-    let wakes: [(NewsKind, Change); 7] = [
+    let wakes: [(NewsKind, Change); 8] = [
         (NewsKind::QuestionAsked, |store| {
             ask(store, "which", "Which way?", 20);
         }),
@@ -1094,7 +1094,33 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
                 .escalate(held[0].id, held[0].attempt, "needs the owner", at(20))
                 .unwrap();
         }),
+        (NewsKind::ConflictsAgain, |store| {
+            let held = Tracker::new(store)
+                .list(Some(machines::unit::State::Claimed))
+                .unwrap();
+            let holder = (held[0].id, held[0].attempt);
+            for head in ["c1", "c2"] {
+                let input = json!({ "number": 7, "head": head, "merge_base_branch": true });
+                let result = json!({ "head": head, "conflicted": ["src/parser.rs"] });
+                begin_step(
+                    store,
+                    holder,
+                    tracker::PULL_REQUEST_SYNC_STEP,
+                    &input.to_string(),
+                    20,
+                );
+                end_step(store, holder, &result.to_string(), 20);
+            }
+        }),
     ];
+    assert_eq!(
+        wakes.iter().map(|(kind, _)| *kind).collect::<BTreeSet<_>>(),
+        NewsKind::ALL
+            .into_iter()
+            .filter(|kind| kind.tier() == Tier::Wake)
+            .collect::<BTreeSet<_>>(),
+        "add a change that causes each new wake kind to this test, so it is proved to end a wait"
+    );
     for (kind, change) in wakes {
         let (shown, took) = waited(change, &BTreeMap::new());
         assert!(shown.woke, "{kind} did not wake: {:?}", shown.items);
