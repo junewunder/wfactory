@@ -36,6 +36,10 @@ The plan is what a rerun can repeat, so it must not change with a dependency: a 
 
 Otherwise a rerun could inject them in another order. The units they strike rise along the plan, since lanes take units about in that order and a fault waiting on a late unit would let the earlier ones pass. A fault can still miss its moment, and the run then says it was never injected. A scripted worker waits until the rig has looked at the store twice since the worker started: without that, a worker that takes milliseconds could finish between two looks.
 
+### A soak moves the store by its version number alone, and asks nothing of the store while a fault stands
+
+wf tells a newer build's store by its version and nothing else, so raising that number shows the run what a migration would, and setting it back leaves every row as it was. A made-up migration would need one of its own to undo. The rig reads the queue with the toy's own commands. Those wait for a lock the rig itself holds, and refuse a store it has moved, so the rig lists no units until the fault is undone.
+
 ### A soak judges its units only by what stood for the whole settle time
 
 The keeper looks for a killed lane every 2 seconds, and the lane then needs a look or two of its own. Judged the moment its bound passes, a run in recovery would read as a loss. So the check looks many times over 10 seconds, and an idle lane, a lapsed claim with its holder gone or a commit on no branch counts only if every look saw it. A lease lasts 30 minutes, too long to wait out, so a claim whose lease still runs is listed as still moving. The check reads the store itself, since `toy status` records jobs it finds ended and would change what is judged.
