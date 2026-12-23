@@ -1311,6 +1311,14 @@ Chosen by the owner: the kept build keeps the plain word, because a factory's au
 A message about a kept build names it, "the build out", so neither reading is left to guess.
 Identifiers, columns and log event names keep `build` for both.
 
+### A session's time leaves out its checks, by what the store recorded
+
+A longer limit would only move the point where a busy machine's checks cost a session its finished work, and would let a stuck session run longer.
+The lane works the time out from the runs and calls in the store, so a lane started again finds the same number.
+The tools server can die during a call, so a call is recorded with the time it gives up at, moved to when it answers: a dead server frees at most one call's wait.
+The whole session's bound is three times its limit and longest check together, here 6 hours: enough for a few full checks that wait their turn.
+It is no setting, since a factory sets both numbers.
+
 ### A running executable's digest is kept for the user, and never for one changed that second
 
 Reading a debug build whole took most of what a short command cost.

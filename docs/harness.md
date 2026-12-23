@@ -100,6 +100,10 @@ Everything it promises nothing about is the factory's own Rust.
   So a merge commit that adds nothing to a checked head needs no run of its own.
   A session's `run_check` starts nothing when the latest pass or fail of the check on its files, by any unit, is a pass: it names that run, and `restart` runs it anyway.
   That answers the session only; what the check step may take stays as above.
+- A lane's session is stopped once it has worked for its `time_limit`.
+  The time during which one of its `run_check` calls waits or one of its checks runs is left out, also after the lane was killed and started again.
+  A job it started with `start_job` still counts.
+  A second bound covers the whole session with its checks: `whole_session_limit` works it out from `time_limit` and the longest check the session may run, and the reason says which of the two stopped it.
 - `up --stack-lander`, on one machine only, has a run keep the stack lander: the keeper starts it again when it dies, and `down` ends it with the run.
   It moves to another wf build between gates, unless a store migration ends it at once.
   Between gates, while one waits for room included, and never during one, it removes the ignored files of its tree, such as a build folder, once they pass 40 GiB (`Factory::stack_lander_keeps_at_most` sets another size) or free disk falls below the floor `status` warns at.

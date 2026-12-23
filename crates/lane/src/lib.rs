@@ -61,6 +61,7 @@ mod script;
 mod session;
 mod session_build;
 mod session_jobs;
+mod session_time;
 mod settle;
 mod sign_in;
 mod since_pass;
@@ -212,6 +213,7 @@ pub use crate::session::{
 };
 pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
+pub use crate::session_time::{session_past_its_limit, whole_session_limit};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
 pub use crate::since_pass::SincePass;

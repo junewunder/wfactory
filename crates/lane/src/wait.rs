@@ -18,6 +18,7 @@ use crate::give_back::give_back_builds_for_room;
 use crate::missing_program::pause_of_program;
 use crate::session::{ProviderLink, Worker};
 use crate::session_jobs::{live_session_jobs, stop_session_jobs};
+use crate::session_time::{CheckTime, check_spans, session_past_its_limit};
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
 use crate::usage::{RateLimits, take_reading};
 use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, Stop};
@@ -38,15 +39,22 @@ pub(crate) struct Watch<'w> {
     pub effect: i64,
     pub checks: &'w [RunCheck],
     pub starts: &'w [Run],
+    pub whole_limit: SignedDuration,
     pub silent_after: SignedDuration,
     pub resumed: bool,
 }
 
 pub struct Waited {
     pub job: Job,
-    pub timed_out: bool,
+    pub past_limit: Option<SignedDuration>,
     pub silent: bool,
     pub unreachable: Option<String>,
+}
+
+impl Waited {
+    pub fn timed_out(&self) -> bool {
+        self.past_limit.is_some()
+    }
 }
 
 const RECONNECTING_FOR: SignedDuration = SignedDuration::from_mins(5);
@@ -337,9 +345,10 @@ impl Cx<'_> {
         session: Option<Watch<'_>>,
     ) -> Result<Waited, Stop> {
         let mut asked = false;
-        let mut timed_out = false;
+        let mut past_limit: Option<SignedDuration> = None;
         let mut silent = false;
         let mut ran: Option<Stopwatch> = None;
+        let mut check_time: Option<CheckTime> = None;
         let mut since_submitted: Option<Stopwatch> = None;
         let mut runs_ran: BTreeMap<JobId, Stopwatch> = BTreeMap::new();
         let mut hearing = Hearing::start(self.clock);
@@ -349,10 +358,9 @@ impl Cx<'_> {
                 .observe(id, now)
                 .map_err(Error::from)?;
             if job.state.is_final() {
-                timed_out = timed_out
-                    || jobs::stopped_past_limit(self.store.sql()?, id)
-                        .map_err(Error::from)?
-                        .is_some();
+                past_limit = jobs::stopped_past_limit(self.store.sql()?, id)
+                    .map_err(Error::from)?
+                    .or(past_limit);
                 if let Some(watch) = session {
                     self.stop_check_runs(watch, SESSION_ENDED, now)?;
                 }
@@ -361,7 +369,7 @@ impl Cx<'_> {
                 return Ok(Waited {
                     job,
                     unreachable,
-                    timed_out,
+                    past_limit,
                     silent,
                 });
             }
@@ -369,17 +377,26 @@ impl Cx<'_> {
                 self.stop_check_runs_past_their_limit(watch, &mut runs_ran, now)?;
             }
             let ran = *ran.get_or_insert_with(|| Stopwatch::since(self.clock, job.launched_at));
-            let past_limit = ran.elapsed(self.clock) > time_limit;
-            if past_limit && job.state == State::Stopping {
-                timed_out = true;
-            }
-            if past_limit && !asked && job.state != State::Stopping {
-                let note = past_its_limit(time_limit);
-                asked = true;
-                timed_out = Jobs::new(self.store, self.os)
-                    .stop_past_limit(id, LANE_ACTOR, &note, time_limit, now)
-                    .map_err(Error::from)?
-                    .asked;
+            let passed = match session {
+                Some(watch) => {
+                    let check_time =
+                        check_time.get_or_insert_with(|| CheckTime::since(job.launched_at));
+                    self.session_limit_passed(watch, time_limit, ran, check_time)?
+                }
+                None => (ran.elapsed(self.clock) > time_limit).then_some(time_limit),
+            };
+            if let Some(limit) = passed {
+                if job.state == State::Stopping {
+                    past_limit = past_limit.or(passed);
+                } else if !asked {
+                    let note = session_past_its_limit(limit, time_limit);
+                    asked = true;
+                    past_limit = Jobs::new(self.store, self.os)
+                        .stop_past_limit(id, LANE_ACTOR, &note, limit, now)
+                        .map_err(Error::from)?
+                        .asked
+                        .then_some(limit);
+                }
             }
             if let Some(watch) = session {
                 hearing.listen(watch.worker, &job.spec.output, self.clock, watch.resumed);
@@ -444,6 +461,34 @@ impl Cx<'_> {
             }
             self.clock.sleep(self.settings.poll);
         }
+    }
+
+    fn session_limit_passed(
+        &mut self,
+        watch: Watch<'_>,
+        time_limit: SignedDuration,
+        ran: Stopwatch,
+        check_time: &mut CheckTime,
+    ) -> Result<Option<SignedDuration>, Error> {
+        let spans = if watch.checks.is_empty() {
+            Vec::new()
+        } else {
+            check_spans(
+                self.store,
+                self.os,
+                self.unit.id,
+                self.attempt,
+                watch.effect,
+            )?
+        };
+        let now = self.clock.now();
+        let ran = ran.elapsed(self.clock);
+        let left_out = check_time.count_to(now, ran, spans);
+        Ok(if ran.saturating_sub(left_out) > time_limit {
+            Some(time_limit)
+        } else {
+            (ran > watch.whole_limit).then_some(watch.whole_limit)
+        })
     }
 
     fn wait_until_served(&mut self, plan: Option<crate::Plan>, program: &str) -> Result<(), Stop> {
@@ -645,8 +690,8 @@ impl Cx<'_> {
 }
 
 pub fn ended_in_words(waited: &Waited, time_limit: SignedDuration) -> String {
-    if waited.timed_out {
-        return past_its_limit(time_limit);
+    if let Some(limit) = waited.past_limit {
+        return session_past_its_limit(limit, time_limit);
     }
     waited.job.ending.as_ref().map_or_else(
         || String::from("ended with no ending recorded"),

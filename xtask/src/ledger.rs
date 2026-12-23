@@ -37,6 +37,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A check runs once on the same files for a unit",
     },
     Promise {
+        name: "a-sessions-time-leaves-out-its-checks",
+        opening: "A lane's session is stopped once it has worked for its `time_limit`",
+    },
+    Promise {
         name: "a-run-keeps-its-stack-lander",
         opening: "`up --stack-lander`, on one machine only, has a run keep the stack lander",
     },
