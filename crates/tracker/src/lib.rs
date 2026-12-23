@@ -152,6 +152,7 @@ pub struct Tracker<'store> {
     labels: LabelFilter,
     too_long: Vec<String>,
     fenced_keys: Option<String>,
+    only_kind: Option<String>,
     acting: Acting,
 }
 
@@ -178,6 +179,7 @@ impl<'store> Tracker<'store> {
             labels: LabelFilter::default(),
             too_long: Vec::new(),
             fenced_keys: None,
+            only_kind: None,
             acting: Acting::default(),
         }
     }
@@ -192,6 +194,11 @@ impl<'store> Tracker<'store> {
         self
     }
 
+    pub fn with_only_kind(mut self, kind: Option<&str>) -> Tracker<'store> {
+        self.only_kind = kind.map(str::to_owned);
+        self
+    }
+
     pub fn queued_unfenced(&self, prefix: &str, now: Timestamp) -> Result<Vec<Unit>, Error> {
         let (only, not) = label_params(&self.labels);
         let too_long = json!(self.too_long).to_string();
@@ -199,10 +206,10 @@ impl<'store> Tracker<'store> {
             .store
             .sql()?
             .prepare(&format!(
-                "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {FITS} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
+                "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KIND} AND {FITS} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
             ))?
             .query_map(
-                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": prefix},
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": prefix, ":kind": self.only_kind},
                 UnitRow::read,
             )?
             .collect::<Result<_, _>>()?;
@@ -356,21 +363,22 @@ impl<'store> Tracker<'store> {
         let too_long = json!(self.too_long).to_string();
         let fit_rule_applies = !self.too_long.is_empty();
         let fenced = self.fenced_keys.clone();
+        let kind = self.only_kind.clone();
         let mut change = self.begin()?;
         let next: Option<i64> = change
             .sql()
             .query_row(
                 &format!(
-                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {FITS} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
+                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KIND} AND {FITS} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
                 ),
-                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": fenced},
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": fenced, ":kind": kind},
                 |row| row.get(0),
             )
             .optional()?;
         let wont_fit: i64 = if next.is_none() && fit_rule_applies {
             change.sql().query_row(
-                &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE} AND {TAKEN}"),
-                named_params! {":only": only, ":not": not, ":now": now.as_millisecond()},
+                &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KIND}"),
+                named_params! {":only": only, ":not": not, ":now": now.as_millisecond(), ":kind": kind},
                 |row| row.get(0),
             )?
         } else {
@@ -381,7 +389,12 @@ impl<'store> Tracker<'store> {
             None if wont_fit > 0 => Err(Wait::NothingFits {
                 queued: u32::try_from(wont_fit).unwrap_or(u32::MAX),
             }),
-            None => Err(blocked_or_empty(change.sql(), &only, &not, now)?),
+            None => Err(
+                match none_of_kind(change.sql(), &only, &not, kind.as_deref())? {
+                    Some(wait) => wait,
+                    None => blocked_or_empty(change.sql(), &only, &not, now)?,
+                },
+            ),
             Some(_) if waiting.held_by.fills(queue_cap) => {
                 Err(queue_full(change.sql(), &waiting, now)?)
             }
@@ -1102,6 +1115,8 @@ fn label_params(labels: &LabelFilter) -> (String, String) {
 
 pub(crate) const TAKEN: &str = "(json_array_length(:only) = 0 OR id IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(:only)))) AND id NOT IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(:not)))";
 
+const OF_KIND: &str = "(:kind IS NULL OR kind = :kind)";
+
 const FITS: &str = "kind NOT IN (SELECT value FROM json_each(:too_long))";
 
 const QUEUE_ORDER: &str = "priority DESC, id";
@@ -1164,6 +1179,31 @@ fn queue_full(conn: &Connection, waiting: &WaitingToLand, now: Timestamp) -> Res
     Ok(Wait::QueueFullOnTheOwner {
         held_by,
         on_the_owner,
+    })
+}
+
+fn none_of_kind(
+    conn: &Connection,
+    only: &str,
+    not: &str,
+    kind: Option<&str>,
+) -> Result<Option<Wait>, Error> {
+    let Some(kind) = kind else {
+        return Ok(None);
+    };
+    let (queued, taken): (i64, i64) = conn.query_row(
+        &format!(
+            "SELECT (SELECT count(*) FROM unit WHERE state = 'queued' AND {OF_KIND}), (SELECT count(*) FROM unit WHERE state IN ('queued', 'waiting') AND {OF_KIND} AND {TAKEN})"
+        ),
+        named_params! {":only": only, ":not": not, ":kind": kind},
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(match (queued, taken) {
+        (_, 1..) => None,
+        (0, _) => Some(Wait::Empty),
+        _ => Some(Wait::OnlyOtherLabels {
+            queued: u32::try_from(queued).unwrap_or(u32::MAX),
+        }),
     })
 }
 
