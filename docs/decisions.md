@@ -321,6 +321,15 @@ A base that does not build counts as failing, since a new test often calls what 
 Sealing does not ask what the case is opened for.
 It judges no harness, and logging it as an evaluation would mark a held-out case as used.
 
+### An investigation's claim of absence is its own kind, and cites a search a program can run again
+
+Nobody can quote what is not there, so the proof is a search that finds nothing.
+A search with a mistyped folder finds nothing too, so each place it names must hold a file at the commit.
+A symbolic link holds none, as git does not follow it.
+Regular expressions are left out: a dialect git does not read, such as `\d`, finds nothing without an error.
+The search runs at the record's commit, as quotes are read there: a record says what was true then, and whether it still is, is another question.
+A program cannot tell that a sentence filed as observed or inferred claims an absence, nor that an inference follows, so a reader still judges those.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
@@ -864,6 +873,14 @@ So neither rule for stale locks is safe in a tree a session held.
 `tidy` skips a tree whose lock is held instead of failing, because every lane and lander runs it on each turn and one lock would stop them all.
 The cost: a lock that a killed git of the session left stays until someone deletes it.
 
+### A port's failure is a difference only when the port caused it
+
+A worker is sent back for exit 1 and spared for 75, so blaming the wrong side costs a round on correct work or lets a broken port wait for ever.
+A right port that returns a list cannot be built into the exchange, so a missing port or a failed build counts only once the original has answered every input, and a failed build only if the compiler builds an empty program.
+A port cannot send itself SIGKILL by accident, so that is read as memory running out.
+A difference already found stands.
+The cost: when every input makes a function that returns lists raise, its right port still counts as different.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree
@@ -1302,6 +1319,14 @@ Chosen by the owner: the kept build keeps the plain word, because a factory's au
 A message about a kept build names it, "the build out", so neither reading is left to guess.
 Identifiers, columns and log event names keep `build` for both.
 
+### A session's time leaves out its checks, by what the store recorded
+
+A longer limit would only move the point where a busy machine's checks cost a session its finished work, and would let a stuck session run longer.
+The lane works the time out from the runs and calls in the store, so a lane started again finds the same number.
+The tools server can die during a call, so a call is recorded with the time it gives up at, moved to when it answers: a dead server frees at most one call's wait.
+The whole session's bound is three times its limit and longest check together, here 6 hours: enough for a few full checks that wait their turn.
+It is no setting, since a factory sets both numbers.
+
 ### A running executable's digest is kept for the user, and never for one changed that second
 
 Reading a debug build whole took most of what a short command cost.
@@ -1330,6 +1355,15 @@ Chosen by the overseer on 2026-12-22, acting for the owner, who has not ruled on
 Lanes may never all be quiet at once, so the wait needs a limit, and naming it each time leaves wf no limit to pick.
 A unit that waits for the owner's answer may outlast any limit, but moving past it would lose its session's work without `--hand-back`, so it is waited for and named.
 An `up` typed after `down` takes the down back, but one typed before a stop and still waiting was never meant to, so a run that stops during the wait stays stopped.
+
+### Claims are held by a lock in the state directory, not a row in the store
+
+The `up` that waits is the new wf build and the lanes are the old one.
+A row would need the new build to open the store, whose migration ends the old lanes.
+A lock on a file is seen by both, and the kernel frees it when `up` dies, so nobody has to undo a hold.
+The file beside it carries a latest time, for an `up` that hangs.
+A queued unit that one in flight waits for is still claimed, since the wait could never end otherwise.
+The hold outlasts the move until the old lanes are gone: one that claimed in between would begin work the new build may hand back.
 
 ### A landing that a move puts back is listed, and blocks only when it loses work or gets stuck
 
@@ -1530,7 +1564,16 @@ The lane still checks the issue before and after claiming it.
 Each search has its own lock because a refusal during a search needs the machine's GitHub lock.
 A draft's state takes one REST call from a separate budget.
 The full probe keeps its GraphQL call because checks, reviews and comments would take several REST calls.
-A search stops at a hundred issues, so a lane also reads prioritized ones past that, or raising them would do nothing.
+One page holds a hundred issues, so a lane also reads prioritized ones past it, or raising them would do nothing.
+
+### A lane reads past the first hundred issues only when they give it nothing
+
+A hundred blocked issues once left lanes idle beside newer free ones.
+Asking for a thousand at once would make every take pay for a rare case, so the next page waits until the last gave nothing to take.
+Each page starts at the second its predecessor ended in, not at an offset, because issues close between two calls and a search stops at a thousand results.
+A failed page fails the whole look, since a partial list would read as an empty queue.
+Lanes share each page under its place in the listing, so a moved edge replaces a file and leaves none behind.
+The limit on pages bounds what an idle machine asks each minute.
 
 ### Lanes share the wait for an issue held elsewhere
 
@@ -1878,6 +1921,15 @@ An attempt that landed without a recording reads "nothing recorded", even when a
 GitHub's changes reach `goals report` only through the list the last refresh kept, which can be half an hour old.
 Had the cursor carried the report's own time, an issue closed between that refresh and the report would be before the cursor by the time a newer list showed it, and no report would ever tell it.
 The transitions and questions are read from the store itself, so their ids need no such care.
+
+### An experiment changed when its record was written in this checkout
+
+A goal can stand still while an experiment refutes the idea behind it, and `--since` would then count that goal as unchanged and hide the result.
+A record holds no time of its own, and the time of its commit can lie before the cursor when the branch lands after it.
+The file's own time says when this checkout got it.
+A fresh checkout tells every experiment again, which is better than one never told.
+A result does not move the owner's view of its goal, so the one line of a goal already seen names each experiment with its outcome.
+Without that, `--since` would show the goal and not say why.
 
 ### Text the report quotes keeps one line and no path of the machine
 

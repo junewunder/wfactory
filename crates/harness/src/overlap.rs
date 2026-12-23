@@ -53,7 +53,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     )?;
     let units = hand.tracker().list(None)?;
 
-    let listing_cut = listing.open.len() >= lane::ISSUE_LIST_LIMIT as usize;
+    let listing_cut = !listing.complete;
     let taken: BTreeSet<&str> = units
         .iter()
         .filter(|unit| unit.state != UnitState::Queued)
@@ -314,7 +314,8 @@ impl Report {
         }
         if self.listing_cut {
             lines.push(format!(
-                "Only the {} oldest issues were listed",
+                "Not compared: the newest issues, since the listing stopped at its limit of {} pages of {}",
+                lane::ISSUE_PAGES_LIMIT,
                 lane::ISSUE_LIST_LIMIT
             ));
         }

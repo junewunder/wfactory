@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 tempfile.workspace = true
+wf.workspace = true
 
 [dev-dependencies]
 os.workspace = true

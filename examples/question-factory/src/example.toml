@@ -1,0 +1,36 @@
+question = "Is a price parsed anywhere but in src/money.rs?"
+commit = "0000000000000000000000000000000000000000"
+
+[[observed]]
+name = "money-parses"
+says = "parse_price turns text into cents"
+[observed.evidence.quote]
+path = "src/money.rs"
+lines = '''
+pub fn parse_price(text: &str) -> Option<u64> {
+    text.parse().ok()
+'''
+
+[[observed]]
+name = "till-calls-it"
+says = "The till is the only caller of parse_price"
+[observed.evidence.result]
+search = { by = "word", for = "parse_price" }
+finds = '''
+src/money.rs:1:pub fn parse_price(text: &str) -> Option<u64> {
+src/till.rs:2:    parse_price(text).unwrap_or(0)
+'''
+
+[[absent]]
+name = "till-parses-nothing"
+says = "The till parses no text itself"
+search = { by = "text", for = ".parse()", within = ["src/till.rs"] }
+
+[[inferred]]
+name = "one-parser"
+says = "Every price the till reads goes through src/money.rs"
+rests_on = ["till-calls-it", "till-parses-nothing"]
+
+[[unknown]]
+says = "Whether prices in a customer's import file are parsed elsewhere"
+settled_by = "Reading the import service, which is in another repository"

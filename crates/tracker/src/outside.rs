@@ -96,6 +96,7 @@ impl Tracker<'_> {
         }
         let queue_cap = self.queue_cap;
         let too_long = self.too_long.clone();
+        let only_units = self.only_units.clone();
         let mut change = self.begin()?;
         let mut wont_fit = 0u32;
         let mut chosen = None;
@@ -118,6 +119,13 @@ impl Tracker<'_> {
                 Found::Again { kind, .. } => kind,
                 Found::New => &candidate.kind,
             };
+            let may_claim = only_units.as_ref().is_none_or(|units| match &found {
+                Found::Again { id, .. } => units.contains(id),
+                Found::New | Found::Taken | Found::LeftRunning(_) => false,
+            });
+            if !may_claim {
+                continue;
+            }
             if too_long.contains(kind) {
                 wont_fit = wont_fit.saturating_add(1);
                 continue;

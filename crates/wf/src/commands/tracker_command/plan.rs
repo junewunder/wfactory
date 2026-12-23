@@ -2,25 +2,16 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Context;
-use jiff::Timestamp;
 use serde::Serialize;
 use tracker::{On, PlanEntry, PlanNeed, PlannedNeed, PlannedUnit, UnitId};
 
-use super::{
-    FactoryKnows, Start, pin_start, refuse_unregistered_probes, resolve_start,
-    tracker as in_tracker,
-};
-use crate::output::{Output, Render};
+use super::add::{Start, pin_start, resolve_start};
+use super::needs::refuse_unregistered_probes;
+use crate::commands::{Call, FactoryKnows};
+use crate::output::Render;
 
-pub(super) fn execute(
-    file: &Path,
-    dry_run: bool,
-    state_dir: &Path,
-    now: Timestamp,
-    factory: &FactoryKnows<'_>,
-    out: Output,
-) -> anyhow::Result<()> {
-    let (units, starts) = planned(file, dry_run, state_dir, now, factory)
+pub(super) fn add_plan(file: &Path, dry_run: bool, call: Call<'_>) -> anyhow::Result<()> {
+    let (units, starts) = planned(file, dry_run, call)
         .with_context(|| format!("nothing of the plan {} was added", file.display()))?;
     let unpinned: Vec<String> = units
         .iter()
@@ -29,7 +20,7 @@ pub(super) fn execute(
         .filter_map(|(start, id)| pin_start(start, id).err())
         .map(|error| format!("{error:#}"))
         .collect();
-    out.show(&Plan::of(dry_run, units))?;
+    call.out.show(&Plan::of(dry_run, units))?;
     anyhow::ensure!(
         unpinned.is_empty(),
         "the whole plan was added, so do not add it again: {}",
@@ -41,9 +32,7 @@ pub(super) fn execute(
 fn planned(
     file: &Path,
     dry_run: bool,
-    state_dir: &Path,
-    now: Timestamp,
-    factory: &FactoryKnows<'_>,
+    call: Call<'_>,
 ) -> anyhow::Result<(Vec<PlannedUnit>, BTreeMap<usize, Start>)> {
     let text = std::fs::read_to_string(file).context("cannot read it")?;
     let mut starts = BTreeMap::new();
@@ -53,7 +42,7 @@ fn planned(
             continue;
         }
         let (entry, start) =
-            read_entry(line, text, factory).with_context(|| format!("line {line}"))?;
+            read_entry(line, text, call.factory).with_context(|| format!("line {line}"))?;
         starts.extend(start.map(|start| (line, start)));
         plan.push(entry);
     }
@@ -61,11 +50,11 @@ fn planned(
         !plan.is_empty(),
         "it holds no units: write one JSON object a line, such as {{\"title\":\"Write the API\"}}"
     );
-    let units = in_tracker(state_dir, now, |tracker| {
+    let units = call.tracker(|tracker| {
         if dry_run {
-            tracker.preview_plan(&plan, now)
+            tracker.preview_plan(&plan, call.now)
         } else {
-            tracker.add_plan(&plan, now)
+            tracker.add_plan(&plan, call.now)
         }
     })?;
     Ok((units, starts))
