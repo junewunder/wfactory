@@ -1,4 +1,4 @@
-use crate::{Adoption, Arms, DefaultArm, Record};
+use crate::{Adoption, Arms, DefaultArm, EarlierClosing, Record};
 
 pub const FINDING_MAX_WORDS: usize = 120;
 pub const MAX_FINDINGS: usize = 7;
@@ -11,6 +11,7 @@ const CASE_MAX_WORDS: usize = 40;
 const STOP_RULE_MAX_WORDS: usize = 60;
 const UNCERTAIN_MAX_WORDS: usize = 100;
 const NEXT_MAX_WORDS: usize = 80;
+const REOPENING_EVIDENCE_MAX_WORDS: usize = 120;
 const ARM_MAX_WORDS: usize = 10;
 const FINGERPRINT_MAX_WORDS: usize = 1;
 const REPLACES_MAX_WORDS: usize = 60;
@@ -56,6 +57,7 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
         uncertain,
         next,
         design_fingerprint,
+        earlier_closings,
         parent: _,
         arms,
     } = record;
@@ -83,11 +85,10 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
         ("cases", CASE_MAX_WORDS, cases),
         ("learned", FINDING_MAX_WORDS, learned),
     ] {
-        texts.extend(items.iter().zip(1..).map(|(text, item)| Text {
-            field: format!("{field} (item {item})"),
-            max_words,
-            text,
-        }));
+        texts.extend(each(field, max_words, items));
+    }
+    for (earlier, item) in earlier_closings.iter().zip(1..) {
+        texts.extend(of_earlier(earlier, item));
     }
     if let Some(Arms {
         baseline,
@@ -131,6 +132,49 @@ pub fn texts_of_adoption(adoption: &Adoption) -> Vec<Text<'_>> {
         }
     }
     texts
+}
+
+pub fn findings(record: &Record) -> Vec<(String, &[String])> {
+    let mut findings = vec![(String::from("learned"), record.learned.as_slice())];
+    for (earlier, item) in record.earlier_closings.iter().zip(1..) {
+        findings.push((in_earlier(item, "learned"), &earlier.learned));
+    }
+    findings
+}
+
+fn of_earlier(earlier: &EarlierClosing, item: usize) -> Vec<Text<'_>> {
+    let EarlierClosing {
+        outcome: _,
+        learned,
+        uncertain,
+        next,
+        reopening_evidence,
+    } = earlier;
+    let mut texts = each(&in_earlier(item, "learned"), FINDING_MAX_WORDS, learned);
+    for (field, max_words, text) in [
+        ("uncertain", UNCERTAIN_MAX_WORDS, uncertain),
+        ("next", NEXT_MAX_WORDS, next),
+        (
+            "reopening_evidence",
+            REOPENING_EVIDENCE_MAX_WORDS,
+            reopening_evidence,
+        ),
+    ] {
+        texts.push(one(&in_earlier(item, field), max_words, text));
+    }
+    texts
+}
+
+fn in_earlier(item: usize, field: &str) -> String {
+    format!("earlier_closings (item {item}) {field}")
+}
+
+fn each<'a>(field: &str, max_words: usize, items: &'a [String]) -> Vec<Text<'a>> {
+    items
+        .iter()
+        .zip(1..)
+        .map(|(text, item)| one(&format!("{field} (item {item})"), max_words, text))
+        .collect()
 }
 
 fn one<'a>(field: &str, max_words: usize, text: &'a str) -> Text<'a> {

@@ -12,7 +12,7 @@ use crate::journal::{Assignment, Journaled};
 use crate::manifest::{Manifest, Origin, Past, Written};
 use crate::removal::remove;
 use crate::split::Use;
-use crate::{GIVEN_FILE, git, journal, pack};
+use crate::{GIVEN_FILE, git, journal, pack, validate};
 
 pub const CASES_DIR: &str = "cases";
 pub const ASSIGNMENT_DIR: &str = "assignment";
@@ -222,7 +222,7 @@ fn write_whole(
     }
     if !inputs.records() {
         refuse_drift(manifest, &fingerprint)?;
-        if exists {
+        if exists && !validate::is_all_there_is_in(at)? {
             refuse_edits(at, &assignment, &inputs.holder(&manifest.origin))?;
         }
     }

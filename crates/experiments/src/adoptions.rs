@@ -93,7 +93,7 @@ impl Adoptions {
                 .last_key_value()
                 .map_or(AdoptionId::FIRST, |(last, _)| last.next());
             let adoption = new.adoption(id);
-            Problems::none_in(self.problems(self.path(id), &adoption, &experiments))
+            Problems::none_in(self.problems(self.path(id), &adoption, &experiments, is_settled))
                 .map_err(Error::Unadopted)?;
             if self.files.add_unless_taken(&adoption)? {
                 let evidence: Vec<String> = adoption.evidence.iter().map(Id::to_string).collect();
@@ -109,7 +109,7 @@ impl Adoptions {
         let mut problems = std::mem::take(&mut experiments.problems);
         problems.extend(adoptions.problems);
         for (&id, adoption) in &adoptions.records {
-            problems.extend(self.problems(self.path(id), adoption, &experiments));
+            problems.extend(self.problems(self.path(id), adoption, &experiments, was_ever_settled));
         }
         Problems::none_in(problems)?;
         Ok((adoptions.records, experiments))
@@ -120,6 +120,7 @@ impl Adoptions {
         path: PathBuf,
         adoption: &Adoption,
         experiments: &Loaded<Record>,
+        is_fit: fn(&Record) -> bool,
     ) -> Vec<Problem> {
         let mut problems = Vec::new();
         let missing = adoption.unstated();
@@ -138,7 +139,7 @@ impl Adoptions {
             adoption
                 .evidence
                 .iter()
-                .filter_map(|&id| unfit_evidence(&path, id, experiments)),
+                .filter_map(|&id| unfit_evidence(&path, id, experiments, is_fit)),
         );
         problems.extend(
             adoption
@@ -200,13 +201,18 @@ impl Adoptions {
     }
 }
 
-fn unfit_evidence(path: &Path, id: Id, experiments: &Loaded<Record>) -> Option<Problem> {
+fn unfit_evidence(
+    path: &Path,
+    id: Id,
+    experiments: &Loaded<Record>,
+    is_fit: fn(&Record) -> bool,
+) -> Option<Problem> {
     let path = path.to_path_buf();
     if !experiments.ids.contains(&id) {
         return Some(Problem::NoEvidence { path, evidence: id });
     }
     let record = experiments.records.get(&id)?;
-    (!is_settled(record)).then(|| Problem::UnsettledEvidence {
+    (!is_fit(record)).then(|| Problem::UnsettledEvidence {
         path,
         title: record.title(),
         standing: record.standing(),
@@ -214,6 +220,17 @@ fn unfit_evidence(path: &Path, id: Id, experiments: &Loaded<Record>) -> Option<P
 }
 
 fn is_settled(record: &Record) -> bool {
-    record.status() == State::Closed
-        && matches!(record.outcome, Some(Outcome::Supported | Outcome::Refuted))
+    record.status() == State::Closed && record.outcome.is_some_and(settles)
+}
+
+fn was_ever_settled(record: &Record) -> bool {
+    is_settled(record)
+        || record
+            .earlier_closings
+            .iter()
+            .any(|earlier| settles(earlier.outcome))
+}
+
+fn settles(outcome: Outcome) -> bool {
+    matches!(outcome, Outcome::Supported | Outcome::Refuted)
 }

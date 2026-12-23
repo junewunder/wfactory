@@ -10,6 +10,7 @@ mod new;
 mod plan;
 mod relate;
 mod rename;
+mod reopen;
 mod show;
 mod start;
 mod trial;
@@ -38,6 +39,7 @@ enum Experiment {
     Close(close::Close),
     Adopt(adopt::Adopt),
     Adoptions(adoptions::List),
+    Reopen(reopen::Reopen),
     #[command(subcommand)]
     Trial(trial::Trial),
 }
@@ -71,6 +73,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         Experiment::Close(close) => close.run(hand),
         Experiment::Adopt(adopt) => adopt.run(hand),
         Experiment::Adoptions(list) => list.run(hand),
+        Experiment::Reopen(reopen) => reopen.run(hand),
         Experiment::Trial(trial) => trial.run(hand),
     }
 }

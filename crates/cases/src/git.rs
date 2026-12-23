@@ -381,3 +381,28 @@ pub(crate) fn tracked_or_new(root: &Path, dir: &Path) -> anyhow::Result<Vec<Path
         .map(|path| PathBuf::from(OsStr::from_bytes(path)))
         .collect())
 }
+
+pub(crate) fn commit_patch(repo: &Path, base: &str, patch: &Path) -> anyhow::Result<String> {
+    let shown = patch.to_string_lossy();
+    answer(
+        repo,
+        &["-c", "apply.whitespace=nowarn", "apply", "--cached", &shown],
+    )
+    .context("the patch does not apply to the case's base revision")?;
+    let tree = answer(repo, &["write-tree"])?;
+    answer(
+        repo,
+        &[
+            "-c",
+            "user.name=case",
+            "-c",
+            "user.email=case@localhost",
+            "commit-tree",
+            &tree,
+            "-p",
+            base,
+            "-m",
+            "Apply an alternative",
+        ],
+    )
+}

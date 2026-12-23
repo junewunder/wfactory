@@ -24,7 +24,7 @@ mod trials;
 
 pub use crate::adoption::{Adoption, DefaultArm, Scope};
 pub use crate::adoptions::{ADOPTIONS_DIRECTORY, Adopted, Adoptions, NewAdoption};
-pub use crate::closing::Closing;
+pub use crate::closing::{Closing, EarlierClosing};
 pub use crate::comparison::{
     Answer, CompareError, ComparedCase, ComparedFriction, Comparison, FEWEST_CLEAN_CASES, Reading,
     Summary,

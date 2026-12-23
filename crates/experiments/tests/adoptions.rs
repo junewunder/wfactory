@@ -244,6 +244,40 @@ fn only_an_experiment_closed_as_supported_or_refuted_is_evidence() {
 }
 
 #[test]
+fn an_adoption_stands_when_its_evidence_is_reopened_but_a_new_one_cannot_rest_on_it() {
+    let checkout = Checkout::with_two_settled_experiments();
+    let id: Id = "E-001".parse().unwrap();
+    checkout.adoptions().adopt(&adoption()).unwrap();
+    checkout
+        .records()
+        .reopen(id, "a made-up model ignored it")
+        .unwrap();
+    let stands_but_no_new_one = |says: &str| {
+        assert_eq!(checkout.problems(), [""; 0]);
+        let refused = checkout.adoptions().adopt(&adoption()).unwrap_err();
+        assert!(refused.to_string().contains(says), "{says}: {refused}");
+    };
+    stands_but_no_new_one("Made-up pilot (E-001), which is open");
+    checkout.closes(&id, "inconclusive");
+    stands_but_no_new_one("Made-up pilot (E-001), which is closed as inconclusive");
+}
+
+#[test]
+fn evidence_whose_earlier_closing_settled_nothing_is_still_refused() {
+    let checkout = Checkout::with_two_settled_experiments();
+    let third = checkout.creates("Made-up third");
+    checkout.closes(&third, "inconclusive");
+    checkout
+        .records()
+        .reopen(third, "a made-up case was missed")
+        .unwrap();
+    checkout.refuses_file(
+        &edited("\"E-002\"]", "\"E-003\"]"),
+        &["Made-up third (E-003), which is open"],
+    );
+}
+
+#[test]
 fn evidence_must_exist_but_one_that_does_not_parse_is_only_reported_as_that() {
     let checkout = Checkout::with_two_settled_experiments();
     let mut new = adoption();

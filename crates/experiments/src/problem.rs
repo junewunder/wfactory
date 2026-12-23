@@ -15,7 +15,7 @@ pub(crate) fn ways_to_change_design(id: Id, status: State) -> String {
         ""
     };
     format!(
-        "Take one of two ways to change the design. Reopen it: {close_first}set its status to open, remove its outcome, learned, uncertain and next, change the design and run experiment start {id}. Or start a new experiment that replaces it: {close_first}run experiment new with --replaces {id}."
+        "Take one of two ways to change the design. Reopen it: {close_first}run experiment reopen {id} with the --evidence that calls for it, change the design in its record and run experiment start {id}. Or start a new experiment that replaces it: {close_first}run experiment new with --replaces {id}."
     )
 }
 
@@ -91,7 +91,15 @@ pub enum Problem {
         missing: Vec<&'static str>,
     },
     #[error(
-        "{} is {status} and already has its {}: only a closed record has these, so remove them or correct the status", path.display(), found.join(", ")
+        "{} has an earlier closing, number {nth} from the top, without its {}: write what it said and what evidence reopened it", path.display(), missing.join(", ")
+    )]
+    EarlierWithout {
+        path: PathBuf,
+        nth: usize,
+        missing: Vec<&'static str>,
+    },
+    #[error(
+        "{} is {status} and already has its {}: only a closed record has these. If it was closed, set its status back to closed and run experiment reopen, which keeps them as an earlier closing; if it never was, remove them", path.display(), found.join(", ")
     )]
     ConcludedEarly {
         path: PathBuf,
@@ -125,9 +133,13 @@ pub enum Problem {
         limit: usize,
     },
     #[error(
-        "{} has {count} findings in learned, over the {MAX_FINDINGS} a closing may hold: join or drop the lesser ones, and {KEEP_LONG_MATERIAL}", path.display()
+        "{} has {count} findings in {field}, over the {MAX_FINDINGS} a closing may hold: join or drop the lesser ones, and {KEEP_LONG_MATERIAL}", path.display()
     )]
-    TooManyFindings { path: PathBuf, count: usize },
+    TooManyFindings {
+        path: PathBuf,
+        field: String,
+        count: usize,
+    },
     #[error(
         "{} names {} outside the repo in {field}, over the 0 it may hold: {}. The record is public and the path exists on one machine, so say in words what it holds or write a path from the repo's root, and {KEEP_LONG_MATERIAL}", path.display(), paths(found.len()), found.join(", ")
     )]

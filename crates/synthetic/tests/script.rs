@@ -206,7 +206,7 @@ fn a_chained_change_without_the_one_before_it_fails_and_names_it() {
 }
 
 #[test]
-fn a_breaking_pair_passes_alone_merges_cleanly_and_then_fails() {
+fn a_breaking_pair_passes_alone_merges_cleanly_and_then_fails_until_it_is_repaired() {
     for seed in SEEDS {
         let world = World::of(&Plan {
             seed,
@@ -224,6 +224,9 @@ fn a_breaking_pair_passes_alone_merges_cleanly_and_then_fails() {
             let ran = world.check();
             assert!(!ran.passed, "{} and {} passed", one.id, other.id);
             assert!(ran.said.contains("which no file in terms/ defines"));
+            world.script.repair(world.tree(), &one.id).unwrap();
+            world.assert_passes("with a breaking pair repaired");
+            world.back_to_base();
         }
     }
 }
@@ -342,6 +345,20 @@ fn settle_refuses_two_changes_that_do_not_conflict() {
             refuses(&one.id, &other.id);
         }
     }
+}
+
+#[test]
+fn repair_refuses_a_change_that_breaks_no_other() {
+    let world = World::of(&Plan {
+        independent: 1,
+        ..Plan::default()
+    });
+    let said = world
+        .script
+        .repair(world.tree(), &world.script.changes()[0].id)
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("the script has no repair for c001"), "{said}");
 }
 
 #[test]

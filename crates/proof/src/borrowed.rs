@@ -63,13 +63,12 @@ impl Tree {
     }
 
     pub fn borrows(self, dir: &Path, base: &str, paths: &[OsString]) -> anyhow::Result<Borrowed> {
-        let differences = match paths {
-            [] => Differences::default(),
-            _ => Differences::between(dir, base, paths)?,
-        };
         let mut absent_before = BTreeSet::new();
-        for path in &differences.only_in_base {
-            absent_before.extend(self.room_for(path, &differences.only_in_candidate)?);
+        if !paths.is_empty() {
+            let differences = Differences::between(dir, base, paths)?;
+            for path in &differences.only_in_base {
+                absent_before.extend(self.room_for(path, &differences.only_in_candidate)?);
+            }
         }
         Ok(Borrowed {
             tree: self,
@@ -119,6 +118,9 @@ impl Tree {
 
 impl Borrowed {
     pub fn write(&self, dir: &Path, base: &str, paths: &[OsString]) -> anyhow::Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
         git::done(
             dir,
             &[
@@ -135,13 +137,13 @@ impl Borrowed {
 
     pub fn put_back_after<T>(
         &self,
-        status: fn(&T) -> u8,
+        shown: impl FnOnce(&T) -> String,
         run: impl FnOnce() -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
         let ran = run();
         let put_back = self.put_back();
         let how = match &ran {
-            Ok(ran) => format!("the command exited with {}", status(ran)),
+            Ok(ran) => shown(ran),
             Err(error) => format!("{error:#}"),
         };
         tracing::debug!(name: "proof.put_back", ran = how, put_back = put_back.is_ok(), "proof.put_back");

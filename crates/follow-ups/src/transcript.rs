@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::held::HeldUnit;
 use crate::line::{Head, Line};
 
 pub const MAX_CALLS: usize = 10;
@@ -14,6 +15,7 @@ pub struct FollowUp {
     pub id: String,
     pub session: String,
     pub at: Timestamp,
+    pub unit: Option<HeldUnit>,
     pub text: String,
     pub turn_before_interrupted: bool,
     pub calls_before: Vec<Call>,
@@ -96,6 +98,7 @@ impl SoFar {
             id: head.uuid,
             session: head.session_id,
             at: head.timestamp,
+            unit: None,
             text,
             turn_before_interrupted: interrupted,
             calls_before: self.last_calls.iter().cloned().collect(),
