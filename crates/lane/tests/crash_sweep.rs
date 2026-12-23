@@ -5,7 +5,7 @@ mod support;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 
 use jiff::SignedDuration;
 use lane::{
@@ -13,10 +13,12 @@ use lane::{
 };
 use machines::Machine;
 use machines::unit::State;
-use support::crash_points::at_every_point;
+use support::crash_points::{
+    at_every_point, every_one_resumed, interrupted, panic_at, unit_events,
+};
 use support::{
-    GREETING, Harness, PanicAt, SessionPlan, ask, exited, greeting_checks, landing_checks,
-    outcome_of, outcome_of_land, quiet_crashes,
+    GREETING, Harness, SessionPlan, ask, exited, greeting_checks, landing_checks, outcome_of,
+    outcome_of_land, quiet_crashes,
 };
 use tracker::{Tracker, Unit, UnitId};
 
@@ -156,32 +158,6 @@ fn work(harness: &Harness, clock: &dyn lane::Clock, lands: Lands) -> Result<usiz
     Ok(worked + landed)
 }
 
-fn panic_at(harness: &Harness, at: Option<u32>) -> PanicAt {
-    PanicAt {
-        inner: harness.clock.clone(),
-        calls: AtomicU32::new(0),
-        at,
-    }
-}
-
-fn interrupted(harness: &Harness) -> String {
-    let rows: Vec<(String, bool)> = harness
-        .sql()
-        .prepare("SELECT kind, result IS NOT NULL FROM effect ORDER BY seq")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    match rows.iter().find(|(_, finished)| !finished) {
-        Some((kind, _)) => kind.clone(),
-        None => match rows.last() {
-            Some((kind, _)) => format!("after {kind}"),
-            None => String::from("before any step"),
-        },
-    }
-}
-
 struct World {
     tree: String,
     commits: String,
@@ -294,34 +270,6 @@ fn laws(harness: &Harness, expected: &World, lands: Lands) -> Result<(), String>
         }
     }
     Ok(())
-}
-
-fn every_one_resumed<At: Ord + std::fmt::Debug + std::borrow::Borrow<str>>(
-    swept: &str,
-    points: &[(At, Result<(), String>)],
-    inside: &[&str],
-) {
-    let n = points.len();
-    let crashed_in: BTreeSet<&At> = points.iter().map(|(at, _)| at).collect();
-    let failures: Vec<String> = points
-        .iter()
-        .enumerate()
-        .filter_map(|(k, (at, checked))| {
-            let why = checked.as_ref().err()?;
-            Some(format!(
-                "crash at clock read {k} of {n}, {}: {why}",
-                at.borrow()
-            ))
-        })
-        .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    for at in inside {
-        assert!(
-            crashed_in.iter().any(|crashed| (*crashed).borrow() == *at),
-            "no crash {at}: {crashed_in:?}"
-        );
-    }
-    println!("{swept}: {n} clock reads, every one crashed: {crashed_in:?}");
 }
 
 fn sweep(lands: Lands, inside: &[&str]) {
@@ -564,17 +512,6 @@ fn work_waiting(harness: &Harness, clock: &dyn lane::Clock) -> Result<usize, lan
         Mode::UntilEmpty,
     )?
     .len())
-}
-
-fn unit_events(harness: &Harness) -> Vec<(i64, String)> {
-    harness
-        .sql()
-        .prepare("SELECT subject, event FROM transition WHERE machine = 'unit' ORDER BY id")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
 }
 
 fn waiting_laws(harness: &Harness, expected: &[(i64, String)]) -> Result<(), String> {
