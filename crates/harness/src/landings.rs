@@ -2,12 +2,14 @@ use std::cmp::Ordering;
 
 use lane::{
     BASE_SYNC_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP,
-    PULL_REQUEST_SYNC_STEP, RESOLVE_STEP, REVIEW_STEP,
+    RESOLVE_STEP, REVIEW_STEP,
 };
 use rusqlite::{Connection, named_params};
 use serde::Serialize;
 use store::Store;
-use tracker::{GATE_BASE_STEP, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, WAIT_STEP};
+use tracker::{
+    GATE_BASE_STEP, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, PULL_REQUEST_SYNC_STEP, WAIT_STEP,
+};
 use wf::anyhow::{Context, Result};
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::{Cause, Factory, Hand, SignedDuration, Timestamp, UnitId, Value};

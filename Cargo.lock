@@ -410,7 +410,10 @@ dependencies = [
 name = "goals"
 version = "0.1.0"
 dependencies = [
+ "cost",
+ "jobs",
  "lane",
+ "logdb",
  "machines",
  "os",
  "regex",
@@ -422,6 +425,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
  "tracker",
  "uuid",
  "wf",
@@ -1636,6 +1640,7 @@ dependencies = [
  "jiff",
  "machines",
  "os",
+ "pulldown-cmark",
  "ra-ap-rustc_lexer",
  "serde",
  "serde_json",

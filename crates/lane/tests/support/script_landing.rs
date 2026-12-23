@@ -7,15 +7,15 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use lane::{
     BASE_SYNC_STEP, BaseMoved, Between, Clock, Cx, Gated, MergeMethod, Merges, Mode, Outcome,
-    PULL_REQUEST_PUSH_STEP, PULL_REQUEST_SYNC_STEP, Program, Programs, PullRequest, Repo,
-    STACK_FINDINGS, StackLander, Stop, Submitted, ToGate, VirtualClock,
+    PULL_REQUEST_PUSH_STEP, Program, Programs, PullRequest, Repo, STACK_FINDINGS, StackLander,
+    Stop, Submitted, ToGate, VirtualClock,
 };
 use machines::unit::State;
 use os::{JobSpec, Observed};
 use serde_json::Value;
 use store::Store;
 use synthetic::{CHECK, Change, ChangeId, Edit, Kind, Meeting, Repository, Script};
-use tracker::{Cause, On, Tracker, Unit, UnitId};
+use tracker::{Cause, On, PULL_REQUEST_SYNC_STEP, Tracker, Unit, UnitId};
 
 use crate::support::fake_gh::FakeGh;
 use crate::support::{self, Harness, SessionPlan, exited, git, prompt_of};

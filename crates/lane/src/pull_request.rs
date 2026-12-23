@@ -3,7 +3,10 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
-use tracker::{Cause, On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Probe, Stands, UnitId};
+use tracker::{
+    Cause, On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, PULL_REQUEST_SYNC_STEP, Probe, Stands,
+    UnitId,
+};
 
 use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_under_way};
 use crate::brings_back::lost_in;
@@ -190,7 +193,6 @@ impl PullRequest {
 }
 
 pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
-pub const PULL_REQUEST_SYNC_STEP: &str = "pull_request_sync";
 pub const PULL_REQUEST_PUSH_STEP: &str = "pull_request_push";
 pub const PULL_REQUEST_MERGE_STEP: &str = "pull_request_merge";
 pub const MERGED_ALREADY_STEP: &str = "pull_request_merged_already";

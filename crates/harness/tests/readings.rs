@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use support::github::GitHub;
-use support::runner::{Runner, wait_until};
+use support::runner::Runner;
 use support::{issue, succeeds};
 
 const LANE: [&str; 6] = ["lane", "--name", "r", "--kind", "readings", "--until-empty"];
@@ -212,8 +212,8 @@ fi"#,
     );
     let world = &rehearsal.github.world;
     rehearsal.queues_it();
-    let lane = Runner::starts(rehearsal.github.runs(&LANE));
-    wait_until("the second reader began", || world.at("second").exists());
+    let mut lane = Runner::starts(rehearsal.github.runs(&LANE));
+    lane.wait_until("the second reader began", || world.at("second").exists());
     lane.dies_with_its_lane();
     std::fs::write(world.at("go"), "").unwrap();
     succeeds(rehearsal.github.runs(&LANE));

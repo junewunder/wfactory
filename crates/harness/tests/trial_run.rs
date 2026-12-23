@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use support::github::GitHub;
-use support::runner::{Runner, wait_until};
+use support::runner::Runner;
 use support::synthetic_case::{NAMES_NOBODY, READY_GATE, SEALED, adds_a_synthetic_case};
 use support::{EDITED, answers, git, succeeds};
 use tracing_subscriber::layer::SubscriberExt;
@@ -211,8 +211,8 @@ impl Case {
 
     fn starts_a_worker_that_waits(&self) -> Runner {
         self.github.world.worker_first(WAITS);
-        let runner = Runner::starts(self.runs(&[]));
-        wait_until("a worker started", || !self.github.world.saw().is_empty());
+        let mut runner = Runner::starts(self.runs(&[]));
+        runner.wait_until("a worker started", || !self.github.world.saw().is_empty());
         runner
     }
 
@@ -820,7 +820,7 @@ fn a_trial_whose_runner_died_goes_on_with_the_session_it_started_and_is_recorded
 #[test]
 fn a_second_runner_is_refused_by_the_name_of_the_first_and_changes_nothing() {
     let case = Case::new("development");
-    let first = case.starts_a_worker_that_waits();
+    let mut first = case.starts_a_worker_that_waits();
     let made = files_in(&case.worlds());
 
     let output = case.runs(&[]).output().unwrap();
@@ -836,7 +836,7 @@ fn a_second_runner_is_refused_by_the_name_of_the_first_and_changes_nothing() {
     assert!(case.kept_records().is_empty());
 
     case.lets_the_worker_go_on();
-    wait_until("the first runner recorded its trial", || {
+    first.wait_until("the first runner recorded its trial", || {
         !case.kept_records().is_empty()
     });
     assert_eq!(case.github.world.saw(), ["started"]);
@@ -1054,8 +1054,8 @@ fn a_runner_that_died_after_the_answer_goes_on_without_giving_it_again() {
         "echo 1 > first.txt",
         r#"while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done; asks"#,
     );
-    let runner = Runner::starts(case.runs(&[]));
-    wait_until("the answered session started", || {
+    let mut runner = Runner::starts(case.runs(&[]));
+    runner.wait_until("the answered session started", || {
         case.github.world.saw().len() == 2
     });
     runner.dies_with_its_lane();
@@ -1395,8 +1395,8 @@ fn a_trial_that_lost_a_running_sessions_calls_counts_its_friction_as_unknown() {
         r#"while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done"#,
     );
     case.claude_calls_ten_tools(3);
-    let runner = Runner::starts(case.claude_under("current"));
-    wait_until("the answered session started", || {
+    let mut runner = Runner::starts(case.claude_under("current"));
+    runner.wait_until("the answered session started", || {
         case.github.world.saw().len() == 2
     });
     runner.dies_with_its_lane();
@@ -1675,8 +1675,8 @@ fn a_runner_that_died_while_its_candidate_was_built_waits_for_that_build() {
         "",
     );
     let run = || proposed.case.runs(&["--candidate", PROPOSED]);
-    let runner = Runner::starts(run());
-    wait_until("the build started", || !proposed.built().is_empty());
+    let mut runner = Runner::starts(run());
+    runner.wait_until("the build started", || !proposed.built().is_empty());
     runner.dies_with_its_lane();
 
     let again = run();
@@ -1716,9 +1716,8 @@ fn a_candidates_tree_is_added_and_removed_only_while_no_lane_holds_the_trees_loc
     let lock = state_dir.join(lane::TREES_LOCK);
 
     let adding = lane::hold_trees(&state_dir).unwrap();
-    let asked = proposed.case.runs(&["--candidate", PROPOSED]);
-    let ran = std::thread::spawn(move || answers(asked));
-    wait_until("the tree was added or waited for", || {
+    let mut runner = Runner::starts(proposed.case.runs(&["--candidate", PROPOSED]));
+    runner.wait_until("the tree was added or waited for", || {
         tree.exists() || is_waited_for(&lock)
     });
     assert!(
@@ -1726,11 +1725,11 @@ fn a_candidates_tree_is_added_and_removed_only_while_no_lane_holds_the_trees_loc
         "hold the trees lock around git worktree add: git fails to list work trees while another git changes them"
     );
     drop(adding);
-    wait_until("the build started", || !proposed.built().is_empty());
+    runner.wait_until("the build started", || !proposed.built().is_empty());
 
     let removing = lane::hold_trees(&state_dir).unwrap();
     std::fs::write(&go, "").unwrap();
-    wait_until("the tree was removed or waited for", || {
+    runner.wait_until("the tree was removed or waited for", || {
         !tree.exists() || is_waited_for(&lock)
     });
     assert!(
@@ -1738,7 +1737,7 @@ fn a_candidates_tree_is_added_and_removed_only_while_no_lane_holds_the_trees_loc
         "hold the trees lock around git worktree prune: git fails to list work trees while another git removes one"
     );
     drop(removing);
-    let trial = ran.join().unwrap()["trial"].take();
+    let trial = runner.answers()["trial"].take();
     assert_eq!(trial["ending"]["how"], "handed_in", "{trial:#}");
     assert_eq!(files_in(&kept), [kept.join("wfactory")]);
 }
@@ -1826,8 +1825,8 @@ fn a_trial_that_had_begun_goes_on_after_others_used_up_the_budget() {
     case.starts_an_experiment_of("E-001", "1", &["--case", "greet"]);
     let world = &case.github.world;
     world.worker_first(WAITS);
-    let runner = Runner::starts(case.runs_in_the_experiment("1"));
-    wait_until("a worker started", || !world.saw().is_empty());
+    let mut runner = Runner::starts(case.runs_in_the_experiment("1"));
+    runner.wait_until("a worker started", || !world.saw().is_empty());
     runner.dies_with_its_lane();
 
     let other = json!({

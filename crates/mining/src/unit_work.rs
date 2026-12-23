@@ -129,6 +129,23 @@ impl Checkout {
         })
     }
 
+    pub fn changed_on_fetched(&self, branch: &str) -> anyhow::Result<BTreeSet<String>> {
+        let fetched = format!("refs/remotes/{}/{branch}", self.remote);
+        let head = commit_at(&self.root, &fetched)?.with_context(|| {
+            format!(
+                "{fetched} is not in {}: run git fetch {}",
+                self.root.display(),
+                self.remote
+            )
+        })?;
+        let work = self.committed(head, self.tip.clone());
+        let start = self.met_the_default_branch(&work)?;
+        files(
+            &work.dir,
+            &work.diff_since(&start, &["--name-only", "--no-renames", "-z"]),
+        )
+    }
+
     pub fn added_by(&self, store: &Store, unit: &Unit) -> anyhow::Result<Vec<Vec<AddedLine>>> {
         let Some(work) = self.work_of(store, unit)? else {
             return Ok(Vec::new());
@@ -242,12 +259,16 @@ impl Checkout {
         }
     }
 
-    fn starts_of(&self, unit: &Unit, work: &Work) -> anyhow::Result<Vec<String>> {
-        let met_the_default_branch = git(
+    fn met_the_default_branch(&self, work: &Work) -> anyhow::Result<String> {
+        let met = git(
             &self.root,
             &["merge-base", &work.default_branch, &work.head],
         )?;
-        let mut starts = vec![met_the_default_branch.trim().to_owned()];
+        Ok(met.trim().to_owned())
+    }
+
+    fn starts_of(&self, unit: &Unit, work: &Work) -> anyhow::Result<Vec<String>> {
+        let mut starts = vec![self.met_the_default_branch(work)?];
         starts.extend(self.started_from(unit)?);
         starts.extend(work.merging.clone());
         Ok(starts)
