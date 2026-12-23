@@ -387,8 +387,8 @@ impl Factory {
         self
     }
 
-    pub fn queued_lane(mut self, name: &str, kind: &str) -> Factory {
-        self.kinds.push(lane::LaneKind::queued(name, kind));
+    pub fn queued_lane(mut self, name: &str, kinds: &[&str]) -> Factory {
+        self.kinds.push(lane::LaneKind::queued(name, kinds));
         self
     }
 
@@ -2500,7 +2500,7 @@ mod tests {
         assert!(knows(&Factory::new("f")));
         let issues = Factory::new("f").issue_lane("issues", queue);
         assert!(knows(&issues));
-        let issues = issues.queued_lane("measurements", "measuring");
+        let issues = issues.queued_lane("measurements", &["measuring"]);
         assert!(knows(&issues));
         assert!(!knows(&issues.lane("board", |_| {
             Ok(lane::Took::Nothing(tracker::Wait::Empty))

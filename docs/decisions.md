@@ -232,6 +232,14 @@ A conclusion that was acted on and later doubted explains what was done in betwe
 
 A count means nothing later without the sessions it was taken from, so the baseline gives their period as `friction compare` takes one, and the count can be taken again. The record is public, and a call can hold a path or a name. So can a title, since a read is titled by the file it read, so the record has only the friction's name. Two experiments on one friction that do not know of each other would each claim the same improvement, so the second must follow from the first. Two branches can still each open one, since neither sees the other's record.
 
+### A friction's sample shows only words known to be public
+
+A list of what secrets look like misses a name or a home directory, and nobody sees what it missed. So `friction sample` adds only what it knows: common programs, subcommands and flags, and paths inside the work tree. The shapes `friction list` counts by keep a host after `ssh`, so they are no base for it. The cost is that a factory's own program reads `<program>`, as does `scripts/x` unless run as `./scripts/x`: an entry of an array or a `case` pattern looks the same and may name another repository. After a `cd` that cannot be followed, relative paths read `<outside>`. A path inside the tree can still be private, so the owner reads the file first.
+
+### A draft issue names a check only if it was offered, and asks for as many judged sessions
+
+The name in a `run_check` call is whatever the session typed, so `friction draft` writes it only when it is one the factory offered. The title says what kind of friction it is and gives its name, since the shape it is counted by can hold a path or a host. The comparison in its **Done when** asks for as many sessions as were judged, not as many as had the friction: a friction in 5 of 200 sessions is easily missing from the next 5.
+
 ### A replaced experiment's own file does not say so
 
 The replacement is found in the record that says `replaces`. Written in both files, the link could be changed in one and not the other, and a branch that starts a replacement would edit a finished record. Only a closed experiment can be replaced, so that what it taught is written down before readers are sent past it, and by one other at most, so that they are sent to one place. The cost: a replaced file read by itself looks current.
@@ -259,6 +267,10 @@ A removal keeps no trace of its reason, so a later session adds the thing back. 
 ### A migration's route is proved by itself, and an unlisted one is an error
 
 One success with a new implementation reads as leave to use it everywhere. So each situation is a route of its own, on the new side only by an experiment closed as supported, and a lookup never fills a gap: any default would answer for a situation nobody tried. A refuted experiment may carry an adoption but moves no route. An adoption stands when its evidence is reopened, but a route does not: the gate fails until it is back on the old side, since trusting what was trusted before is the safe answer while the doubt lasts. No check can tell that an experiment tried the route that cites it; whoever reads the diff must.
+
+### A route may go back while the gate is red, and its old side stays until all have left
+
+Reopening one experiment can put several routes in doubt. If each return needed a sound checkout, the first would wait for the second. So a return is refused only for a problem it adds, such as an old implementation already retired, while an advance needs everything sound. The earlier evidence stays beside the reason, or the next session would advance the route on it again unaware. The routes left at the end are often the hard ones, so one of them is enough to hold up the retirement, also of a directory around the old path. Deleting the old implementation without a retirement goes unseen; whoever reads the diff must catch that.
 
 ### A trial record stays in the state directory
 
@@ -320,9 +332,9 @@ A trial replays an old assignment in full and spends the same usage as the issue
 
 An experiment spends sessions and opens no pull request, so the label that queues code work must not queue one. An issue lane would claim a branch and open a draft for work that lands nothing, so a scheduled function files the unit, under the experiment's id: two issues cannot pay for the same trials. With both labels either reading could be wrong, so each side refuses. Whoever edits the line naming the experiment chooses what is spent, so its writer is checked before it is used or quoted. A lane can take the unit between two runs, so it asks again before its first trial. An ended experiment is not run again; another run needs another issue.
 
-### A lane for one kind of queued unit is known to wf
+### A lane for some kinds of queued unit is known to wf
 
-`status` warns that the queue runs dry only while it can count all work, and a take function may draw on a tracker wf cannot see. An experiments lane written that way would have silenced the warning for the issue lanes too. So `Factory::queued_lane` names the kind and wf writes the take.
+`status` warns that the queue runs dry only while it can count all work, and a take function may draw on a tracker wf cannot see. An experiments lane written that way would have silenced the warning for the issue lanes too. So `Factory::queued_lane` names the kinds and wf writes the take.
 
 ### A trial's friction is counted as it is recorded, and what cannot be told is unknown
 
@@ -574,6 +586,10 @@ A declared need says little: in one factory's store most jobs declared a copied 
 
 In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow. Replayed, this rule leaves at most 8,259 of them, the log halves, and a night's wait for room writes its 49 wait rows, not about 1,900. A stalled service manager still shows a read over a second with how long it took, a read with no answer as a warning with why, `job.unknown`, and each followed job's and wait's read count and slowest read. Given up: a stall under a second, and the count of a follower that dies, or reads nothing more, before it sees its job end.
 
+### A launch waits out a stall in one long try, and its unit name is what stops a second job
+
+A try killed at 5 seconds may already have been sent, so asking again at once adds work to a stalled manager. The first try therefore outlasts the 15-second stall the owner named. Only then is the job looked up, and launched again if absent. The first request can still get through later, but systemd refuses a second unit of that name, so the late one is followed. A look with no answer ends the launch: a stall that long cannot be told from a manager that is gone. All of it ends before another process would call the job lost, as that clock starts after admission. Given up: a gone manager is reported after 19 seconds.
+
 ### A followed job keeps the most memory it used each minute
 
 The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing.
@@ -728,6 +744,10 @@ A comment's creation time misses an edit, and GitHub's edited flag stays set fro
 
 Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template differ in a word or two and must stay apart. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
 
+### The owner's request is filed in their own words, last in the body
+
+Issues drafted in a session hold the session's reading of what the owner said, and once a request is cut into issues nothing else holds the original. So the command changes nothing in it and refuses only an empty one. The title and the reason are given apart, because a command that worked them out would paraphrase. The reason comes first, where a goal's reason is read, and the command reads it back before it files anything. The words come last, so a code fence left open in them swallows nothing. The issue gets no label: writing down what was asked for does not admit work.
+
 ### A piece of a split is found again by its mark, in a full listing
 
 A run can stop after GitHub made an issue and before the answer arrived, so what a run remembers cannot say what is filed. The mark on the issue can: it names the piece's key and the split issue's number. It leaves out the repository's name, which a rename changes. A title is the owner's to edit, a piece may not be a sub-issue yet when a run stops, and GitHub's search index lags, so none of these decides it. Anyone can copy a mark, so only an issue whose words the factory reads counts as a piece. A closed piece is reused too, since closing it is the owner's no.
@@ -759,6 +779,10 @@ A trial graded readings against the issue's text alone, and marked readers wrong
 ### A reader that changed the work tree is not read, and the next one starts from a restored tree
 
 Readers of one issue share a work tree, and wf commits what a session leaves in it. An answer written to a file, even one git ignores, would reach the next reader, and their agreement would then say nothing about the issue. So a change to any file counts, the gathered issue included, and the tree is put back before the next reader starts. The changed reading is kept as invalid instead of asked for again, because a reader that did more than read is a result too, and the owner approved a number of sessions. No reader is told that there are others.
+
+### A grader sees one reading and must quote it
+
+A grader that knew the reader, or had seen another reading, could grade by comparison, and the counts would no longer say how each reading stands to the reference. So each valid reading gets a session of its own, in an order drawn by hashing the unit and the reader, which any build repeats. The order and the texts are journaled once, so a replay needs neither the draw nor the files. Code cannot check a verdict, but it can check that the quoted words are in the part they are quoted from, and a grader that misquotes may have graded something else. Its grade is kept as invalid and shown apart, never counted.
 
 ### A trial's git is limited by its environment, not its repository's settings
 
@@ -880,6 +904,10 @@ Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a mo
 
 A replaced overseer's thread often still has a wait to run. If the latest waiter counted, that wait would take the run back and leave two threads acting on it. So only `attend` names an overseer, and a wait by anyone else ends at once, with its news unread, even when some is pending. A run is called unattended only five minutes after a wait's end, because an overseer that woke needs time to act before it waits again.
 
+### An overseer's thread has an hourly backstop
+
+Each wait is started by the turn the one before it woke, so one failed turn ends the chain, and T3 Code does not retry it. A schedule outside the chain starts it again. It asks a lock that the wait's process holds, since the time a factory records for a wait is a forecast that outlives a killed one. The lost turn's news is told again from the record of wakes, because the cursors moved on when the wait ended, before anyone acted on it.
+
 ### What only the owner may do is refused by its effect, and a grant lasts one run
 
 A guide stops no overseer that reasons its way past it, so a drop, a later stop time and other work in the run are refused to anyone acting for the owner by another name. An `up` is judged by the run it would leave, because a bare `up` after the stop time clears it, and an earlier `--until` takes nothing from the owner. A grant ends with its run, since the owner gave it knowing that run's work. The name comes from `--by`, so this holds an overseer that says who it is: it is a guard against drift, and no defence against one that leaves the name out.
@@ -915,6 +943,10 @@ A merge changes the branch, and the run keeps its own copy, so calling merged wo
 ### The report names ids inside the text it quotes
 
 The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end.
+
+### Text the report quotes keeps one line and no path of the machine
+
+The report is to be posted where others read it, and a stuck unit's reason often ends in a gate's output or a review. No filter can tell which of those lines are safe, and the first usually says what went wrong. Any absolute path goes, since a list of known directories misses the next machine's. The words for a path outside the checkout are in square brackets because GitHub drops what looks like an HTML tag. The bound of 500 characters leaves most goals' first paragraph whole. The owner's corrections follow the same rules where `goals list` prints them, and sessions still read them whole.
 
 ### The report prints a command for each option, not one for the question
 

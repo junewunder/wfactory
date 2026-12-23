@@ -393,7 +393,22 @@ fn only_the_targeted_calls_on_cases_both_arms_passed_can_change_the_recommendati
         "{}",
         targeted.draft
     );
-    assert!(targeted.draft.contains("command:1a2b3c4d"));
+    assert!(
+        targeted.draft.contains(
+            "Calls matching command:1a2b3c4d: 40 under the baseline arm and 36 under the changed arm, over the 5 cases that both arms passed with every count known."
+        ),
+        "{}",
+        targeted.draft
+    );
+    assert!(!untargeted.draft.contains("Calls matching"));
+    let uncounted = record.finding(&trials(&cases)).unwrap();
+    assert!(
+        uncounted.draft.contains(
+            "No case that both arms passed has every count of calls matching command:1a2b3c4d"
+        ),
+        "{}",
+        uncounted.draft
+    );
 
     let more = recorded
         .iter_mut()

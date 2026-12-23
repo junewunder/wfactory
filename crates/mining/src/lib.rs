@@ -8,6 +8,7 @@ mod command;
 mod comparison;
 mod count;
 mod detectors;
+mod draft;
 mod empty_inputs;
 mod events;
 mod finding_text;
@@ -22,6 +23,7 @@ mod offered_commands;
 mod offers;
 mod owners;
 mod review_findings;
+mod sample;
 mod sent_back;
 mod shared_fixes;
 mod sightings;
@@ -45,6 +47,7 @@ pub use crate::comparison::{
 };
 pub use crate::count::{Counted, FrictionName, NoFrictionName};
 pub use crate::detectors::{ASSIGNMENT_REREAD, DETECTORS, Detector, Finds};
+pub use crate::draft::{Draft, MAX_DRAFTED_EXAMPLES};
 pub use crate::empty_inputs::{EmptyInput, GatherUnit};
 pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
 pub use crate::friction::{
@@ -62,6 +65,7 @@ pub use crate::review_findings::{
     MIN_SHARE_OF_WORDS_IN_COMMON, MIN_UNITS_TO_RECUR, ReviewFinding, ReviewFindings,
     review_findings,
 };
+pub use crate::sample::{MAX_SAMPLED_SESSIONS, Sample};
 pub use crate::sent_back::{GateFailure, SentBack, SentBackExample, sent_back};
 pub use crate::shared_fixes::{
     Carried, LINES_IN_WORDS, MIN_SHARED_LINES, SharedFix, SharedFixes, shared_by, shared_fixes,
