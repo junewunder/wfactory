@@ -30,6 +30,7 @@ mod readiness_command;
 mod red_base;
 mod red_tip;
 mod rules;
+mod splitting;
 mod tell_owner;
 mod test_proofs;
 mod test_target;
@@ -57,6 +58,7 @@ use crate::issue_work::{
 use crate::issue_work::{NO_NEW_FAILURES, read_issue, resolvers};
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
+use crate::splitting::Splitting;
 use crate::trial::Trial;
 
 const MANIFEST: &str = "crates/harness/Cargo.toml";
@@ -139,7 +141,7 @@ fn usual_factory() -> Result<Factory, String> {
         .pull_requests(SignedDuration::from_mins(2))
         .stack_lander(stack_gate(), GATE_STATUS)
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
-    Ok(parts(factory))
+    Ok(Splitting::in_force().register(parts(factory)))
 }
 
 fn parts(mut factory: Factory) -> Factory {
