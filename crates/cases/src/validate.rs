@@ -8,9 +8,9 @@ use serde::Serialize;
 use wf::clap::{ArgMatches, Command};
 use wf::{Hand, Judged};
 
-use crate::check::{self, Candidate, FAIL, NO_VERDICT, judge, no_verdict};
+use crate::check::{self, AsFound, Candidate, FAIL, NO_VERDICT, judge, no_verdict};
 use crate::git;
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, Origin};
 use crate::materialize::{CASES_DIR, ID, id};
 use crate::split::Use;
 
@@ -69,16 +69,21 @@ pub struct Validity {
     pub runs: Vec<Run>,
 }
 
-struct Alternative {
+struct Asked {
     run: String,
     expected: Expected,
-    patch: PathBuf,
+    tree: Tree,
+}
+
+enum Tree {
+    Base { patch: Option<PathBuf> },
+    Revision(String),
 }
 
 pub(crate) fn command() -> Command {
     Command::new("validate")
         .about("Show that a case's sealed check passes other correct work and fails known wrong work: exits 0 when valid, 1 when invalid, 75 when unproven")
-        .long_about("Run a case's sealed check, as case check does, on its base revision, which must fail, on its landed revision, which must pass, on each alternative, and on a revision that does not exist, which must give no verdict.\n\nThe alternatives are patches against the base revision, as git diff --binary writes them, beside the case's file: each cases/<id>/right/*.patch is another correct implementation and must pass, and each cases/<id>/wrong/*.patch is a known wrong one and must fail. A patch that does not apply gives no verdict, which disagrees with either.\n\nThe case is valid when every run agrees, invalid when any does not, and unproven when all agree but it has no right or no wrong alternative. Prints each run and the result, and writes them to cases/<id>/validity.json under the state directory, over any earlier result. Exits 0 when valid, 1 when invalid and 75 when unproven or when it could not finish, which leaves an earlier result as it was.")
+        .long_about("Run a case's sealed check, as case check does, on its base revision, which must fail, on its landed revision when it has one, which must pass, on each alternative, and on a revision that does not exist, which must give no verdict.\n\nThe alternatives are patches against the base revision, as git diff --binary writes them, beside the case's file: each cases/<id>/right/*.patch is another correct implementation and must pass, and each cases/<id>/wrong/*.patch is a known wrong one and must fail. A patch that does not apply gives no verdict, which disagrees with either. The base of a synthetic case is its directory base/, and it has no landed revision.\n\nThe case is valid when every run agrees, invalid when any does not, and unproven when all agree but it has no right or no wrong alternative. Prints each run and the result, and writes them to cases/<id>/validity.json under the state directory, over any earlier result. Exits 0 when valid, 1 when invalid and 75 when unproven or when it could not finish, which leaves an earlier result as it was.")
         .arg(id())
         .arg(Use::arg())
 }
@@ -96,9 +101,9 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
 
 pub fn validate(root: &Path, state_dir: &Path, id: &str, purpose: Use) -> anyhow::Result<Validity> {
     let manifest = Manifest::open(root, id, purpose)?;
-    let span = tracing::info_span!("case", case = id, key = manifest.unit);
+    let span = tracing::info_span!("case", case = id, key = manifest.unit());
     let _entered = span.enter();
-    let validity = validity_of(root, id, manifest)?;
+    let validity = validity_of(root, state_dir, id, manifest)?;
     let path = validity.write(state_dir)?;
     tracing::info!(
         name: "case.validated",
@@ -110,7 +115,12 @@ pub fn validate(root: &Path, state_dir: &Path, id: &str, purpose: Use) -> anyhow
     Ok(validity)
 }
 
-fn validity_of(root: &Path, id: &str, manifest: Manifest) -> anyhow::Result<Validity> {
+fn validity_of(
+    root: &Path,
+    state_dir: &Path,
+    id: &str,
+    manifest: Manifest,
+) -> anyhow::Result<Validity> {
     manifest.refuse_short_revisions()?;
     let folder = root.join(CASES_DIR).join(id);
     let right = alternatives(&folder, RIGHT, Expected::Pass)?;
@@ -121,33 +131,35 @@ fn validity_of(root: &Path, id: &str, manifest: Manifest) -> anyhow::Result<Vali
         .map(|(side, _)| side)
         .collect();
 
+    let as_found = AsFound::now(root, state_dir, &manifest);
     let mut signals = HeldSignals::hold()?;
     let mut runs = Vec::new();
-    let mut ran = |run: String, expected: Expected, judged, signals: &mut HeldSignals| {
+    for asked in runs_of(&manifest, right.into_iter().chain(wrong)) {
+        let judged = match &asked.tree {
+            Tree::Revision(revision) => {
+                let candidate = Candidate {
+                    repo: root,
+                    revision,
+                };
+                judge(root, id, &manifest, &as_found, &candidate, &mut signals)
+            }
+            Tree::Base { patch } => judge_base(
+                root,
+                id,
+                &manifest,
+                &as_found,
+                patch.as_deref(),
+                &mut signals,
+            )
+            .unwrap_or_else(no_verdict),
+        };
+        signals.refuse_once_told_to_stop()?;
         runs.push(Run {
-            run,
-            expected,
-            agrees: expected.is_met_by(&judged),
+            run: asked.run,
+            expected: asked.expected,
+            agrees: asked.expected.is_met_by(&judged),
             judged,
         });
-        signals.refuse_once_told_to_stop()
-    };
-    for (run, expected, revision) in [
-        ("base", Expected::Fail, manifest.base.as_str()),
-        ("landed", Expected::Pass, manifest.landed.as_str()),
-        ("no such revision", Expected::NoVerdict, NO_REVISION),
-    ] {
-        let candidate = Candidate {
-            repo: root,
-            revision,
-        };
-        let judged = judge(root, id, &manifest, &candidate, &mut signals);
-        ran(run.to_owned(), expected, judged, &mut signals)?;
-    }
-    for alternative in right.into_iter().chain(wrong) {
-        let judged = judge_patched(root, id, &manifest, &alternative.patch, &mut signals)
-            .unwrap_or_else(no_verdict);
-        ran(alternative.run, alternative.expected, judged, &mut signals)?;
     }
     Ok(Validity {
         id: id.to_owned(),
@@ -157,7 +169,33 @@ fn validity_of(root: &Path, id: &str, manifest: Manifest) -> anyhow::Result<Vali
     })
 }
 
-fn alternatives(folder: &Path, side: &str, expected: Expected) -> anyhow::Result<Vec<Alternative>> {
+fn runs_of(manifest: &Manifest, alternatives: impl Iterator<Item = Asked>) -> Vec<Asked> {
+    let base = Asked {
+        run: String::from("base"),
+        expected: Expected::Fail,
+        tree: Tree::Base { patch: None },
+    };
+    let landed = manifest
+        .past()
+        .and_then(|past| past.landed.clone())
+        .map(|landed| Asked {
+            run: String::from("landed"),
+            expected: Expected::Pass,
+            tree: Tree::Revision(landed),
+        });
+    let missing = Asked {
+        run: String::from("no such revision"),
+        expected: Expected::NoVerdict,
+        tree: Tree::Revision(NO_REVISION.to_owned()),
+    };
+    std::iter::once(base)
+        .chain(landed)
+        .chain([missing])
+        .chain(alternatives)
+        .collect()
+}
+
+fn alternatives(folder: &Path, side: &str, expected: Expected) -> anyhow::Result<Vec<Asked>> {
     let dir = folder.join(side);
     let cannot = || format!("cannot list {}", dir.display());
     let entries = match std::fs::read_dir(&dir) {
@@ -176,37 +214,53 @@ fn alternatives(folder: &Path, side: &str, expected: Expected) -> anyhow::Result
             patch.display()
         );
         let name = patch.file_name().unwrap_or_default().to_string_lossy();
-        found.push(Alternative {
-            run: format!("{side}/{name}"),
+        let run = format!("{side}/{name}");
+        let patch = patch
+            .canonicalize()
+            .with_context(|| format!("cannot find {}", patch.display()))?;
+        found.push(Asked {
+            run,
             expected,
-            patch: patch
-                .canonicalize()
-                .with_context(|| format!("cannot find {}", patch.display()))?,
+            tree: Tree::Base { patch: Some(patch) },
         });
     }
     found.sort_by(|one, other| one.run.cmp(&other.run));
     Ok(found)
 }
 
-fn judge_patched(
+fn judge_base(
     root: &Path,
     id: &str,
     manifest: &Manifest,
-    patch: &Path,
+    as_found: &AsFound,
+    patch: Option<&Path>,
     signals: &mut HeldSignals,
 ) -> anyhow::Result<Judged> {
     let outside = check::temporary_directory_outside(&[root])?;
     let scratch = tempfile::Builder::new()
-        .prefix("case-alternative-")
+        .prefix("case-base-")
         .tempdir_in(&outside)
         .with_context(|| format!("cannot write in {}", outside.display()))?;
-    git::make_repository_of_its_own(root, scratch.path(), &manifest.base)?;
-    let commit = git::commit_patch(scratch.path(), &manifest.base, patch)?;
-    let candidate = Candidate {
-        repo: scratch.path(),
-        revision: &commit,
+    let repo = scratch.path();
+    let base = match &manifest.origin {
+        Origin::Past(past) => {
+            git::make_repository_of_its_own(root, repo, &past.base)?;
+            past.base.clone()
+        }
+        Origin::Synthetic(synthetic) => {
+            synthetic.make_repository(root, repo)?;
+            git::commit_named(repo, "HEAD")?
+        }
     };
-    Ok(judge(root, id, manifest, &candidate, signals))
+    let revision = match patch {
+        Some(patch) => git::commit_patch(repo, &base, patch)?,
+        None => base,
+    };
+    let candidate = Candidate {
+        repo,
+        revision: &revision,
+    };
+    Ok(judge(root, id, manifest, as_found, &candidate, signals))
 }
 
 fn standing(runs: &[Run], lacks: Vec<&'static str>) -> Standing {

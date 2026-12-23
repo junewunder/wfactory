@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use wf::{Codex, Cx, Factory, Gathered, Pause, Stop, WorkerChoice, Workspace};
+use wf::{Codex, Cx, Effort, Factory, Gathered, Pause, Stop, WorkerChoice, Workspace};
 
 use crate::intake::Assignment;
 
@@ -115,9 +115,13 @@ impl CodexShare {
         }))
     }
 
-    pub fn register(&self, factory: Factory) -> Factory {
+    pub fn register(&self, factory: Factory, effort: Option<Effort>) -> Factory {
+        let codex = Codex {
+            effort,
+            ..Codex::new(&self.model)
+        };
         factory
-            .named_worker(Provider::Codex.name(), Codex::new(&self.model))
+            .named_worker(Provider::Codex.name(), codex)
             .requires("codex")
             .env(MODEL, &self.model)
             .env(SHARE, &self.percent.to_string())

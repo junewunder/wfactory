@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod carry;
 mod error;
 mod schema;
 
@@ -15,8 +16,9 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::schema::OpenRun;
+use crate::schema::{OpenRun, Understands};
 
+pub use crate::carry::{Carry, Found, FoundRun, find, open_again, set_aside, shut, swap_in};
 pub use crate::error::{Error, install_wf};
 pub use crate::schema::{
     BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION,
@@ -50,6 +52,12 @@ pub struct Moved {
 
 impl std::fmt::Display for Moved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.found < 0 {
+            return write!(
+                f,
+                "up --back shut the state database under this process, to move the run back to the wf build and store it had before"
+            );
+        }
         write!(
             f,
             "the state database moved to schema version {} under this process, whose wf build understands {}: a newer wf build is in use and picks up what this process held",
@@ -68,9 +76,16 @@ pub fn before_a_moved_store_ends(hook: fn()) {
 
 impl Moved {
     pub fn log_the_end(self) {
-        let why = format!(
-            "{self}; this process ends with status {MOVED_EXIT}. A run on this wf build stays down until up from the newer wf build moves it there: this build cannot open the database again, and status shows the run first under what waits on the owner"
-        );
+        let next = if self.found < 0 {
+            String::from(
+                "The wf build the run goes back to picks up its work. If up --back stopped before it was done, run it again",
+            )
+        } else {
+            String::from(
+                "A run on this wf build stays down until up from the newer wf build moves it there: this build cannot open the database again, and status shows the run first under what waits on the owner",
+            )
+        };
+        let why = format!("{self}; this process ends with status {MOVED_EXIT}. {next}");
         tracing::error!(
             name: "store.moved",
             found = self.found,
@@ -96,6 +111,65 @@ fn open_read_only(path: &Path) -> Result<Connection, Error> {
     let mut conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.busy_handler(Some(os::retry_while_busy))?;
     Ok(conn)
+}
+
+fn copy_to(live: &Path, copy: &Path) -> Result<(), Error> {
+    open_read_only(live)?.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+    Ok(())
+}
+
+pub type WhileNobodyWrites<'a> =
+    &'a mut dyn FnMut(&Standing<'_>) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+pub struct Standing<'a> {
+    tx: &'a Transaction<'a>,
+    path: &'a Path,
+    schema: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenRunsBuild {
+    pub run: i64,
+    pub build: os::Build,
+    pub opens_the_store: bool,
+}
+
+impl Standing<'_> {
+    pub fn migrates(&self) -> bool {
+        self.schema != schema::VERSION
+    }
+
+    pub fn sql(&self) -> &Connection {
+        self.tx
+    }
+
+    pub fn copy_to(&self, copy: &Path) -> Result<(), Error> {
+        copy_to(self.path, copy)
+    }
+
+    pub fn open_runs_build(&self) -> Result<Option<OpenRunsBuild>, Error> {
+        let Some(run) = schema::standing_run(self.tx)? else {
+            return Ok(None);
+        };
+        let Some(hex) = run.build else {
+            return Ok(None);
+        };
+        let build = os::Build::parse(&hex).ok_or(Error::Corrupt {
+            table: "run",
+            id: run.id,
+            column: "build",
+            value: hex,
+        })?;
+        Ok(Some(OpenRunsBuild {
+            run: run.id,
+            build,
+            opens_the_store: match run.understands {
+                Understands::AtLeastTheStores => true,
+                Understands::Schema(understood) => understood >= self.schema,
+                Understands::OnlyAnOlderSchema => false,
+            },
+        }))
+    }
 }
 
 fn state_dir_of(path: &Path) -> PathBuf {
@@ -145,26 +219,37 @@ impl Store {
         Store::open_with(path, id_if_new, OpenRun::KeepsItsSchema)
     }
 
-    pub fn open_to_move_the_run(path: &Path, id_if_new: Uuid) -> Result<Store, Error> {
-        Store::open_with(path, id_if_new, OpenRun::IsMoved)
+    pub fn open_to_move_the_run(
+        path: &Path,
+        id_if_new: Uuid,
+        while_nobody_writes: WhileNobodyWrites<'_>,
+    ) -> Result<Store, Error> {
+        let opened = schema::open_after(path, id_if_new, OpenRun::IsMoved, &mut |tx, schema| {
+            while_nobody_writes(&Standing { tx, path, schema }).map_err(Error::BeforeTheMove)
+        })?;
+        Ok(Store::opened(path, opened))
     }
 
     fn open_with(path: &Path, id_if_new: Uuid, open_run: OpenRun) -> Result<Store, Error> {
-        let (conn, id, migrated) = schema::open(path, id_if_new, open_run)?;
-        Ok(Store {
+        Ok(Store::opened(
+            path,
+            schema::open(path, id_if_new, open_run)?,
+        ))
+    }
+
+    fn opened(path: &Path, (conn, id, migrated): (Connection, Uuid, bool)) -> Store {
+        Store {
             conn,
             state_dir: state_dir_of(path),
             id,
             migrated,
             when_moved: WhenMoved::EndTheProcess,
-        })
+        }
     }
 
     pub fn read_a_copy(live: &Path, copy: &Path) -> Result<Store, Error> {
-        let source = open_read_only(live)?;
-        source.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
-        drop(source);
-        let store = Store::open_to_move_the_run(copy, Uuid::nil())?;
+        copy_to(live, copy)?;
+        let store = Store::open_with(copy, Uuid::nil(), OpenRun::IsMoved)?;
         store.conn.pragma_update(None, "query_only", true)?;
         Ok(store)
     }

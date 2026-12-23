@@ -1,6 +1,7 @@
 use wf::{ClaudeCode, json};
 
-use crate::{CLAUDE_MODEL, offered};
+use crate::effort::Efforts;
+use crate::{CLAUDE_MODEL, offered, on_edit};
 
 const PUSHES: [&str; 3] = [
     "Bash(git push:*)",
@@ -40,6 +41,10 @@ const WHOLE_SUITE_IN_THE_SHELL: [&str; 7] = [
 ];
 
 pub fn claude() -> ClaudeCode {
+    claude_with(Efforts::from_env().unwrap_or_default())
+}
+
+pub fn claude_with(efforts: Efforts) -> ClaudeCode {
     let denied: Vec<String> = PUSHES
         .into_iter()
         .chain(WHOLE_SUITE_IN_THE_SHELL)
@@ -49,12 +54,20 @@ pub fn claude() -> ClaudeCode {
         .collect();
     let settings = json!({
         "permissions": { "allow": ["Bash"], "deny": denied },
-        "hooks": { "PreToolUse": [{
-            "matcher": "Bash",
-            "hooks": [{ "type": "command", "command": offered::hook() }],
-        }] },
+        "hooks": {
+            "PreToolUse": [{
+                "matcher": "Bash",
+                "hooks": [{ "type": "command", "command": offered::hook() }],
+            }],
+            "PostToolUse": [{
+                "matcher": on_edit::TOOLS.join("|"),
+                "hooks": [{ "type": "command", "command": offered::hook() }],
+            }],
+        },
     });
-    ClaudeCode::new(CLAUDE_MODEL).settings(&settings.to_string())
+    ClaudeCode::new(CLAUDE_MODEL)
+        .effort(efforts.claude)
+        .settings(&settings.to_string())
 }
 
 #[cfg(test)]
@@ -62,9 +75,10 @@ mod tests {
     use wf::{SessionEnv, SessionStart, Worker, WorkerChoice};
 
     use super::*;
+    use crate::effort::PINNED_FOR_CLAUDE;
 
     fn command_line(choice: WorkerChoice) -> Vec<String> {
-        claude().command(
+        claude_with(Efforts::default()).command(
             "Fix it.",
             &SessionEnv {
                 submit_command: ["wf", "submit"].map(String::from).into(),
@@ -126,11 +140,14 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_call_is_shown_first_to_the_factory_binary_wf_submit_names() -> wf::anyhow::Result<()>
-    {
-        let hook = &settings()?["hooks"]["PreToolUse"][0];
-        assert_eq!(hook["matcher"], "Bash");
-        let command = hook["hooks"][0]["command"].as_str().unwrap_or_default();
+    fn shell_calls_and_edits_are_shown_to_the_factory_binary_wf_submit_names()
+    -> wf::anyhow::Result<()> {
+        let hooks = &settings()?["hooks"];
+        let [before, after] = [&hooks["PreToolUse"][0], &hooks["PostToolUse"][0]];
+        assert_eq!(before["matcher"], "Bash");
+        assert_eq!(after["matcher"], "Edit|Write");
+        assert_eq!(before["hooks"], after["hooks"]);
+        let command = before["hooks"][0]["command"].as_str().unwrap_or_default();
         let dir = tempfile::tempdir()?;
         let factory = dir.path().join("the owner's build");
         os::write_program(&factory, "#!/bin/sh\necho \"$@\"\nexit 2\n")?;
@@ -155,6 +172,18 @@ mod tests {
                 .any(|pair| pair == ["--model", CLAUDE_MODEL]),
             "Build the worker with CLAUDE_MODEL: {argv:?}"
         );
+    }
+
+    #[test]
+    fn work_and_review_sessions_run_at_the_pinned_effort() {
+        for choice in [WorkerChoice::default(), WorkerChoice::default().read_only()] {
+            let argv = command_line(choice);
+            assert!(
+                argv.windows(2)
+                    .any(|pair| pair == ["--effort", PINNED_FOR_CLAUDE.name()]),
+                "Name the effort: left out, Claude Code picks one and nothing here says which: {argv:?}"
+            );
+        }
     }
 
     #[test]

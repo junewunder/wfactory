@@ -9,6 +9,7 @@ mod before_attempt;
 mod blocked;
 mod branch_turns;
 mod branches;
+mod carried;
 mod checks;
 mod children;
 mod error;
@@ -63,6 +64,10 @@ pub use crate::branches::{
     BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
     branch_in_store, branch_of, branch_owners, branch_tag,
 };
+pub use crate::carried::{
+    CarriedUnit, Settles, becomes, bring_back_seats, carried_unit, live_job_tags, log_moved_back,
+    settle_carried, state_in_the_kept_store,
+};
 pub use crate::checks::{
     CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, VerdictRun, verdict_at_commit,
 };
@@ -95,6 +100,7 @@ pub use crate::questions::{
     past_answers, same_question,
 };
 pub use crate::requeues::Requeued;
+pub use crate::runs::open_run as open_run_in;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, RunSpan, Runs,
     StopTime, StopsClaiming, Up, Waited, counted_attempts, handed_back_by, lane_claims_since,

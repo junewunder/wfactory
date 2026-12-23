@@ -1,13 +1,17 @@
 use std::sync::LazyLock;
 
+use serde::{Serialize, Serializer};
+
 const SHELL_HOOK: &str = "crates/harness/src/offered.rs";
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct Rule {
-    id: &'static str,
-    sentence: &'static str,
-    held_by: HeldBy,
+    pub id: &'static str,
+    pub sentence: &'static str,
+    pub held_by: HeldBy,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub enum HeldBy {
     Check {
         file: &'static str,
@@ -145,12 +149,49 @@ pub fn text() -> &'static str {
     &TEXT
 }
 
-fn joined(rules: &[Rule]) -> String {
+fn joined<'a>(rules: impl IntoIterator<Item = &'a Rule>) -> String {
     rules
-        .iter()
+        .into_iter()
         .map(|rule| rule.sentence)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rules(Vec<&'static Rule>);
+
+impl Rules {
+    pub fn all() -> Rules {
+        Rules(LIST.iter().collect())
+    }
+
+    pub fn no_check_can_hold() -> Rules {
+        Rules(
+            LIST.iter()
+                .filter(|rule| matches!(rule.held_by, HeldBy::Nothing { .. }))
+                .collect(),
+        )
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &'static Rule> {
+        self.0.iter().copied()
+    }
+
+    pub fn text(&self) -> String {
+        joined(self.iter())
+    }
+
+    pub fn take_away(&mut self, id: &str) -> bool {
+        let before = self.0.len();
+        self.0.retain(|rule| rule.id != id);
+        self.0.len() < before
+    }
+}
+
+impl Serialize for Rules {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.text())
+    }
 }
 
 #[cfg(test)]

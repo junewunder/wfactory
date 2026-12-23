@@ -2,9 +2,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use lane::IssueRef;
 use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
+use crate::check_reruns::CheckReruns;
+use crate::empty_inputs::EmptyInput;
+use crate::offers::Offered;
 use crate::owners::OwnerSessions;
 
 pub struct StateLog {
@@ -23,27 +27,33 @@ pub struct Session {
 pub struct Call {
     pub session: Session,
     pub logged: LoggedCall,
+    pub submits: bool,
     pub pipelines_besides_submit: Vec<Pipeline>,
 }
 
 #[derive(Debug, Clone)]
 pub struct SessionCalls {
     pub session: Session,
+    pub effect: Option<i64>,
     pub last_at_micros: i64,
     pub calls_ran: Option<usize>,
     pub calls: Vec<Call>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Calls {
     pub sessions: Vec<SessionCalls>,
+    pub offers: HashMap<Session, Offered>,
     pub first_logged_micros: HashMap<String, i64>,
     pub workspaces: HashMap<SessionKey, PathBuf>,
     pub unit_titles: HashMap<i64, String>,
+    pub unit_issues: HashMap<i64, IssueRef>,
     pub owner_jobs: Vec<String>,
     pub state_dir: PathBuf,
     pub home: Option<PathBuf>,
     pub owner_sessions: OwnerSessions,
+    pub check_reruns: CheckReruns,
+    pub empty_inputs: Vec<EmptyInput>,
 }
 
 impl StateLog {
@@ -67,11 +77,16 @@ impl StateLog {
         let sources = wf::report::load(&self.reader, true, &self.state_dir, None)?;
         let mut sessions = sessions_of(&sources);
         sessions.retain(|session| since_micros.is_none_or(|since| session.last_at_micros >= since));
+        let unit_titles = self.unit_titles()?;
         Ok(Calls {
+            check_reruns: self.check_reruns(since_micros, &unit_titles)?,
+            empty_inputs: self.empty_inputs(since_micros, &unit_titles)?,
+            offers: self.known_offers(&sessions)?,
             sessions,
             first_logged_micros: self.first_logged_micros()?,
             workspaces: sources.workspaces,
-            unit_titles: self.unit_titles()?,
+            unit_titles,
+            unit_issues: self.unit_issues()?,
             owner_jobs: owner_jobs.to_vec(),
             state_dir: std::path::absolute(&self.state_dir)
                 .with_context(|| format!("cannot make {} absolute", self.state_dir.display()))?,
@@ -99,9 +114,31 @@ impl StateLog {
             .filter_map(|row| Some((row.first()?.as_i64()?, row.get(1)?.as_str()?.to_owned())))
             .collect())
     }
+
+    fn unit_issues(&self) -> anyhow::Result<HashMap<i64, IssueRef>> {
+        Ok(self
+            .reader
+            .query("SELECT id, payload FROM state.unit")?
+            .rows
+            .into_iter()
+            .filter_map(|row| {
+                let issue = serde_json::from_str(row.get(1)?.as_str()?).ok()?;
+                Some((row.first()?.as_i64()?, issue))
+            })
+            .collect())
+    }
 }
 
 impl Calls {
+    pub(crate) fn before_first_edit<'a>(&self, session: &'a SessionCalls) -> Vec<&'a Call> {
+        session
+            .calls
+            .iter()
+            .filter(|call| !call.submits)
+            .take_while(|call| !call.logged.edits(&self.workspaces))
+            .collect()
+    }
+
     pub fn directory<'a>(&'a self, call: &'a Call) -> Option<&'a Path> {
         let of_the_run = self
             .workspaces
@@ -240,6 +277,7 @@ fn sessions_of(sources: &Sources) -> Vec<SessionCalls> {
             let submit = submits.get(&run.key);
             SessionCalls {
                 session,
+                effect: run.end.and_then(|end| end.effect),
                 last_at_micros: run.last_at_micros(),
                 calls_ran: run.end.and_then(|end| end.tool_calls),
                 calls: run
@@ -262,6 +300,7 @@ fn call_of(session: Session, logged: &LoggedCall, submit: Option<&SubmitCommand>
     Call {
         session,
         logged: logged.clone(),
+        submits: logged.submits(submit),
         pipelines_besides_submit,
     }
 }

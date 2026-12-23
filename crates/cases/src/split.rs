@@ -3,7 +3,7 @@ use std::path::Path;
 
 use anyhow::ensure;
 use clap::{Arg, ArgMatches, ValueEnum, value_parser};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::manifest::Manifest;
@@ -11,10 +11,12 @@ use crate::manifest::Manifest;
 const USE: &str = "use";
 const ONE_IN: u8 = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum Split {
+    #[value(help = "Open to tuning a harness")]
     Development,
+    #[value(help = "Kept for judging finished work")]
     HeldOut,
 }
 
@@ -79,8 +81,15 @@ pub fn assigned_split(goal: &str) -> Split {
 }
 
 pub fn refuse_goals_on_both_sides(root: &Path) -> anyhow::Result<()> {
+    let cases = Manifest::read_all(root)?;
+    refuse_goals_split_among(cases.iter().map(|(id, case)| (id.as_str(), case)))
+}
+
+pub(crate) fn refuse_goals_split_among<'a>(
+    cases: impl IntoIterator<Item = (&'a str, &'a Manifest)>,
+) -> anyhow::Result<()> {
     let mut goals: BTreeMap<String, BTreeMap<Split, Vec<String>>> = BTreeMap::new();
-    for (id, manifest) in Manifest::read_all(root)? {
+    for (id, manifest) in cases {
         goals
             .entry(without_case(&manifest.goal))
             .or_default()

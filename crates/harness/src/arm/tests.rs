@@ -3,7 +3,9 @@
 use tracing_subscriber::layer::SubscriberExt;
 
 use super::*;
-use crate::ASSIGNMENT;
+use crate::{ASSIGNMENT, rules};
+
+pub mod standing;
 
 const ISSUE: &str = "github:o/r#42";
 
@@ -20,6 +22,7 @@ fn session(unit: i64, task: Task<'_>) -> Session<'_> {
         issue: gathered(ASSIGNMENT, 100),
         corrections: None,
         previous: Some(gathered(PREVIOUS, 23)),
+        guides_called_for: &[],
     }
 }
 
@@ -123,7 +126,7 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
         arm.fingerprint(&worker::claude())
     };
     let same = changed(|_| {});
-    assert_eq!(changed(|arm| arm.name = "renamed"), same);
+    assert_eq!(changed(|arm| arm.name = "renamed".to_owned()), same);
     let elsewhere = ClaudeCode {
         projects_dir: Some("/elsewhere".into()),
         ..worker::claude()
@@ -135,7 +138,10 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
     );
     let mut seen = std::collections::BTreeSet::from([same]);
     for (what, fingerprint) in [
-        ("rules", changed(|arm| arm.rules = "Be kind.")),
+        (
+            "rules",
+            changed(|arm| arm.rules = Rules::no_check_can_hold()),
+        ),
         (
             "a job's command",
             changed(|arm| arm.jobs[1].command.push("--release".into())),
@@ -154,6 +160,10 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
                 model: "claude-test-1".into(),
                 ..worker::claude()
             }),
+        ),
+        (
+            "the default worker's effort",
+            current().fingerprint(&worker::claude().effort(wf::Effort::Low)),
         ),
         (
             "the default worker's permissions",
@@ -185,13 +195,49 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
             "the review wording",
             changed(|arm| arm.wording.review_found = "Refused."),
         ),
+        (
+            "the guides up front",
+            changed(|arm| arm.guides = Guides::all_at(Moment::UpFront)),
+        ),
+        (
+            "the guides behind a cue",
+            changed(|arm| arm.guides = Guides::all_at(Moment::Cue)),
+        ),
+        (
+            "the guides on edit",
+            changed(|arm| arm.guides = Guides::all_at(Moment::Edit)),
+        ),
     ] {
         assert!(seen.insert(fingerprint), "Hash {what} too");
     }
 }
 
 #[test]
+fn the_rules_are_hashed_as_the_text_sessions_are_given() {
+    let arm = serde_json::to_value(current()).unwrap();
+    assert_eq!(
+        arm["rules"],
+        rules::text(),
+        "Hash the text alone, or saying in LIST what else holds a rule starts every repeat over"
+    );
+}
+
+#[test]
+fn a_guide_no_arm_offers_leaves_the_arm_as_it_was_before_guides() {
+    let arm = serde_json::to_value(current()).unwrap();
+    assert!(
+        arm.get("guides").is_none(),
+        "Hash only guides the arm offers, or adding one nobody is given starts every repeat over: {arm:#}"
+    );
+}
+
+fn keep_every_callsite_interesting() {
+    let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+}
+
+#[test]
 fn each_ask_logs_what_the_arm_gave() {
+    keep_every_callsite_interesting();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("log.db");
     let (layer, guard) =
@@ -231,6 +277,7 @@ fn each_ask_logs_what_the_arm_gave() {
             "jobs": "test,build,clippy,land_fifty,land_ten,land_thirty",
             "first_inputs": inputs,
             "first_inputs_bytes": bytes,
+            "guides": "",
             "rules_bytes": rules::text().len(),
             "rules_sha256": sha256(rules::text()),
             "prompt_bytes": ask.prompt.len(),

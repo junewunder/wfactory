@@ -474,6 +474,13 @@ impl Simple {
         &self.words[skip..]
     }
 
+    pub fn program_and_arguments(&self) -> Vec<&str> {
+        self.command_words()
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect()
+    }
+
     pub fn shape(&self) -> String {
         let words = self.command_words();
         let mut parts: Vec<String> = Vec::new();
@@ -673,6 +680,14 @@ impl Simple {
             .take_while(|word| KEYWORDS_BEFORE_A_COMMAND.contains(&word.text.as_str()))
             .count();
         &words[skip..]
+    }
+
+    pub fn program_and_arguments_after_keywords_and_assignments(&self) -> Vec<&str> {
+        self.after_keywords()
+            .iter()
+            .skip_while(|word| is_assignment(word))
+            .map(|word| word.text.as_str())
+            .collect()
     }
 
     pub fn paths_named(&self) -> Vec<String> {

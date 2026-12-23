@@ -259,6 +259,35 @@ fn a_case_without_a_right_or_a_wrong_alternative_is_unproven() {
 }
 
 #[test]
+fn a_case_whose_unit_has_not_landed_is_proven_by_its_alternatives_alone() {
+    let case = Case::sealed_by(BY_BEHAVIOUR);
+    case.other_right();
+    case.known_wrong();
+    let file = case.root().join("cases/greet.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let landed = text
+        .lines()
+        .find_map(|line| line.strip_prefix("landed = "))
+        .unwrap();
+    let unlanded = text.replace(&format!("landed = {landed}\n"), "").replace(
+        "[sealed_check]\n",
+        &format!("[sealed_check]\nrevision = {landed}\n"),
+    );
+    write(&file, &unlanded);
+    commit(&case.root());
+    let answer = case.validated(VALID);
+    assert_eq!(
+        verdicts(&answer),
+        [
+            ("base", "fail"),
+            ("no such revision", "no_verdict"),
+            ("right/other-names.patch", "pass"),
+            ("wrong/only-the-example.patch", "fail"),
+        ]
+    );
+}
+
+#[test]
 fn a_disagreement_is_invalid_even_without_alternatives() {
     let case = Case::sealed_by("exit 0\n");
     let answer = case.validated(INVALID);

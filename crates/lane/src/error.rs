@@ -185,6 +185,10 @@ pub enum Error {
         made: &'static str,
     },
     #[error(
+        "cx.measure_at was given the work tree on {branch}, and checking another commit out there would move that branch off its work: measure in the tree cx.workspace_at_tip makes, which is on no branch"
+    )]
+    MeasuresAwayFromItsBranch { branch: String },
+    #[error(
         "unit {unit} works on {branch} in a work tree of its own, and the owner's checkout {} is on {branch}, which wf never switches it off: switch that checkout to another branch or detach it (git -C {} switch --detach), then take the unit again",
         checkout.display(), checkout.display()
     )]

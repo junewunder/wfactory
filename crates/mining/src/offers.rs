@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wf::report::{SessionKey, Step};
 
-use crate::calls::StateLog;
+use crate::calls::{Session, SessionCalls, StateLog};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LoggedSession {
@@ -106,6 +106,23 @@ impl StateLog {
             });
         }
         Ok(sessions)
+    }
+
+    pub(crate) fn known_offers(
+        &self,
+        sessions: &[SessionCalls],
+    ) -> anyhow::Result<HashMap<Session, Offered>> {
+        let steps = self.steps()?;
+        Ok(sessions
+            .iter()
+            .filter_map(|logged| {
+                let Session { key, step, .. } = logged.session;
+                match &steps.that_ran(key, step, logged.effect)?.offer {
+                    Offer::Known(offered) => Some((logged.session, offered.clone())),
+                    Offer::Unknown => None,
+                }
+            })
+            .collect())
     }
 
     fn steps(&self) -> anyhow::Result<Steps> {

@@ -80,7 +80,7 @@ fn the_current_arm_is_given_the_list() {
     let current = arm::named(None).unwrap();
     assert_eq!(current.name, arm::CURRENT);
     assert_eq!(
-        current.rules,
+        current.rules.text(),
         joined(LIST),
         "Build the arm's rules from LIST: a list beside another text says nothing about what sessions are given"
     );

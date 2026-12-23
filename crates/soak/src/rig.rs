@@ -11,6 +11,8 @@ use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use test_services::{OwnedServices, own_services};
 
+use crate::breach::Breach;
+use crate::kill::{Kills, keeper};
 use crate::landed::{Remote, unchecked_landings};
 use crate::promises;
 use crate::report::Ended;
@@ -19,6 +21,7 @@ use crate::solutions::SOLUTIONS;
 use crate::{Clock, Programs};
 
 const POLL: Duration = Duration::from_millis(250);
+const STEP_POLL: Duration = Duration::from_millis(10);
 const CLOSES_WITHIN: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Deserialize)]
@@ -49,6 +52,8 @@ struct Status {
 
 pub struct Rig<'a> {
     _services: OwnedServices,
+    jobs: String,
+    os: Systemd,
     toy: Toy,
     remote: Remote,
     clock: Clock<'a>,
@@ -84,12 +89,23 @@ impl<'a> Rig<'a> {
             service_dir: PathBuf::from(runtime).join("systemd").join("user"),
         };
         toy.json::<IgnoredAny>(&["schedule", "run", "file-unwritten"])?;
+        let jobs = jobs::name_prefix(&toy.store()?.id().to_string());
         Ok(Rig {
-            _services: toy.own_its_services()?,
+            _services: toy.own_its_services(&jobs)?,
+            jobs,
+            os: Systemd::new(),
             toy,
             remote,
             clock,
         })
+    }
+
+    pub fn kills(&self) -> Kills<'_> {
+        Kills {
+            jobs: &self.jobs,
+            os: &self.os,
+            run: &|command| said_by(command).map(drop),
+        }
     }
 
     pub fn up(&self, lanes: u32) -> anyhow::Result<()> {
@@ -105,11 +121,19 @@ impl<'a> Rig<'a> {
     pub fn until_drained(
         &self,
         bound: Duration,
-        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<()>,
+        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<bool>,
     ) -> anyhow::Result<Ended> {
+        let mut list_at = (self.clock.elapsing)();
         let drained = until(self.clock.elapsing, bound, || {
-            at_each_look((self.clock.elapsing)())?;
-            Ok(self.toy.units()?.iter().all(Unit::runs_no_further))
+            let now = (self.clock.elapsing)();
+            let watching_for_kill = at_each_look(now)?;
+            if now >= list_at {
+                if self.toy.units()?.iter().all(Unit::runs_no_further) {
+                    return Ok(None);
+                }
+                list_at = now + POLL;
+            }
+            Ok(Some(if watching_for_kill { STEP_POLL } else { POLL }))
         })?;
         Ok(if drained {
             Ended::Drained
@@ -121,7 +145,7 @@ impl<'a> Rig<'a> {
     pub fn down(&self) -> anyhow::Result<()> {
         self.toy.json::<IgnoredAny>(&["down", "--now"])?;
         let closed = until(self.clock.elapsing, CLOSES_WITHIN, || {
-            Ok(self.toy.status()?.run.is_none())
+            Ok(self.toy.status()?.run.map(|_| POLL))
         })?;
         ensure!(
             closed,
@@ -132,10 +156,9 @@ impl<'a> Rig<'a> {
 
     pub fn judged_once_settled(&self, seeded: &[&str]) -> anyhow::Result<Verdict> {
         let on_default_branch = |function: &str| self.toy.is_on_the_default_branch(function);
-        let os = Systemd::new();
         let mut world = World {
             store: self.toy.store_to_read()?,
-            os: &os,
+            os: &self.os,
             repo: &self.toy.repo,
             on_default_branch: &on_default_branch,
             seeded,
@@ -143,12 +166,21 @@ impl<'a> Rig<'a> {
         let mut watch = Watch::default();
         until(self.clock.elapsing, SETTLE, || {
             watch.look(&mut world, (self.clock.wall)())?;
-            Ok(self.toy.units()?.iter().all(Unit::runs_no_further))
+            Ok(self
+                .toy
+                .units()?
+                .iter()
+                .any(|unit| !unit.runs_no_further())
+                .then_some(POLL))
         })?;
         watch.judge(&mut world, (self.clock.wall)())
     }
 
-    pub fn breaches(&self) -> anyhow::Result<Vec<String>> {
+    pub fn log(&self) -> PathBuf {
+        self.toy.state_dir().join(promises::LOG)
+    }
+
+    pub fn breaches(&self) -> anyhow::Result<Vec<Breach>> {
         let mut breaches = promises::breaches(&self.toy.state_dir())?;
         breaches.extend(unchecked_landings(&self.remote, &self.read_store()?)?);
         Ok(breaches)
@@ -227,13 +259,8 @@ impl Toy {
         Ok(origin(&["show", &format!("HEAD:{path}")])? == code.as_bytes())
     }
 
-    fn own_its_services(&self) -> anyhow::Result<OwnedServices> {
-        let id = self.store()?.id();
-        let jobs = jobs::name_prefix(&id.to_string());
-        let keeper = format!(
-            "{}.service",
-            jobs.replacen("wf-", "wf-keeper-", 1).trim_end_matches('-')
-        );
+    fn own_its_services(&self, jobs: &str) -> anyhow::Result<OwnedServices> {
+        let keeper = keeper(jobs)?.systemd_unit();
         Ok(own_services(
             &[keeper.clone(), format!("{jobs}*")],
             &[
@@ -340,17 +367,15 @@ pub(crate) fn said_by(command: &mut Command) -> anyhow::Result<Vec<u8>> {
 fn until(
     clock: &dyn Fn() -> Instant,
     bound: Duration,
-    mut done: impl FnMut() -> anyhow::Result<bool>,
+    mut next_look: impl FnMut() -> anyhow::Result<Option<Duration>>,
 ) -> anyhow::Result<bool> {
     let started = clock();
-    loop {
-        if done()? {
-            return Ok(true);
-        }
+    while let Some(delay) = next_look()? {
         let left = bound.saturating_sub(clock().saturating_duration_since(started));
         if left.is_zero() {
             return Ok(false);
         }
-        std::thread::sleep(POLL.min(left));
+        std::thread::sleep(delay.min(left));
     }
+    Ok(true)
 }

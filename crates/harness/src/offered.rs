@@ -6,6 +6,7 @@ use serde::Deserialize;
 use wf::anyhow::{self, Context};
 use wf::{Factory, Hand, JobTarget, clap};
 
+use crate::on_edit::{self, Edited};
 use crate::test_target;
 
 pub const COMMAND: &str = "refuse-offered";
@@ -16,7 +17,7 @@ static REFUSED: OnceLock<String> = OnceLock::new();
 pub fn register(factory: Factory) -> Factory {
     factory.command(
         clap::Command::new(COMMAND)
-            .about("Refuse a session's shell command that a job or check it was offered runs, as Claude Code's PreToolUse hook")
+            .about("Answer Claude Code's hooks in a session: as PreToolUse, refuse a shell command that a job or check the session was offered runs; as PostToolUse, print the guide its arm gives at the first edit under the guide's paths")
             .hide(true),
         |_, hand| run(hand),
     )
@@ -37,8 +38,10 @@ pub fn exit_code(ran: ExitCode) -> ExitCode {
 }
 
 #[derive(Deserialize)]
-struct HookInput {
-    tool_input: ShellCall,
+#[serde(tag = "hook_event_name")]
+enum HookInput {
+    PreToolUse { tool_input: ShellCall },
+    PostToolUse(Edited),
 }
 
 #[derive(Deserialize)]
@@ -60,10 +63,10 @@ struct Named {
     command: Vec<String>,
 }
 
-struct Session {
-    unit: i64,
-    attempt: i64,
-    effect: i64,
+pub struct Session {
+    pub unit: i64,
+    pub attempt: i64,
+    pub effect: i64,
     offered: Offered,
 }
 
@@ -93,15 +96,20 @@ impl Instead {
     }
 }
 
-fn run(hand: &Hand<'_>) -> anyhow::Result<()> {
-    let Some(command) = shell_command(std::io::stdin()) else {
-        return Ok(());
-    };
+fn run(hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    match hook_input(std::io::stdin()) {
+        Some(HookInput::PreToolUse { tool_input }) => refuse_offered(hand, &tool_input.command),
+        Some(HookInput::PostToolUse(edited)) => on_edit::deliver(hand, &edited),
+        None => Ok(()),
+    }
+}
+
+fn refuse_offered(hand: &Hand<'_>, command: &str) -> anyhow::Result<()> {
     let Some(session) = session(hand.state_dir())? else {
         return Ok(());
     };
     let takes = test_target::job_target();
-    let Some(instead) = instead(&session.offered, &command, &takes, hand.root().ok()) else {
+    let Some(instead) = instead(&session.offered, command, &takes, hand.root().ok()) else {
         return Ok(());
     };
     tracing::info!(
@@ -119,13 +127,11 @@ fn run(hand: &Hand<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn shell_command(input: impl std::io::Read) -> Option<String> {
-    serde_json::from_reader::<_, HookInput>(input)
-        .ok()
-        .map(|input| input.tool_input.command)
+fn hook_input(input: impl std::io::Read) -> Option<HookInput> {
+    serde_json::from_reader(input).ok()
 }
 
-fn session(state_dir: &Path) -> anyhow::Result<Option<Session>> {
+pub fn session(state_dir: &Path) -> anyhow::Result<Option<Session>> {
     let Some(effect) = std::env::var(lane::WF_EFFECT)
         .ok()
         .and_then(|effect| effect.parse::<i64>().ok())
@@ -246,9 +252,17 @@ mod tests {
     }
 
     #[test]
-    fn input_that_is_no_shell_call_names_no_command() {
-        for input in ["", "{", "[]", r#"{"tool_input":{"file_path":"a"}}"#] {
-            assert_eq!(shell_command(input.as_bytes()), None, "{input:?}");
+    fn input_that_is_neither_a_shell_call_nor_a_finished_edit_is_not_read() {
+        for input in [
+            "",
+            "{",
+            "[]",
+            r#"{"tool_input":{"command":"a"}}"#,
+            r#"{"hook_event_name":"PreToolUse","tool_input":{"file_path":"a"}}"#,
+            r#"{"hook_event_name":"PostToolUse","session_id":"s","tool_name":"Bash","tool_input":{"command":"a"}}"#,
+            r#"{"hook_event_name":"Stop","session_id":"s"}"#,
+        ] {
+            assert!(hook_input(input.as_bytes()).is_none(), "{input:?}");
         }
     }
 }

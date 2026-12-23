@@ -21,7 +21,7 @@ use crate::hand::Hand;
 use crate::mcp::{JobTarget, OwnerSession, Served, Server, SessionTool, check_tools};
 use crate::output::{self, Output, Render};
 use crate::schedule::{
-    CommandFn, EveryFn, ExitCodeFn, LaneRun, OwnCommand, OwnRun, RunLine, Runs, Scheduled,
+    CommandFn, EveryFn, ExitCodeFn, Handler, LaneRun, OwnCommand, OwnRun, RunLine, Runs, Scheduled,
 };
 use crate::up::Upped;
 use tracker::{Acting, Tracker};
@@ -445,6 +445,26 @@ impl Factory {
         self.commands.push(OwnCommand {
             command,
             run: OwnRun::Exits { run, on_error },
+        });
+        self
+    }
+
+    pub fn subcommands(
+        mut self,
+        mut command: clap::Command,
+        on_error: u8,
+        subcommands: impl IntoIterator<Item = (clap::Command, Handler)>,
+    ) -> Factory {
+        let mut runs = BTreeMap::new();
+        for (sub, run) in subcommands {
+            runs.insert(sub.get_name().to_owned(), run);
+            command = command.subcommand(sub);
+        }
+        self.commands.push(OwnCommand {
+            command: command
+                .subcommand_required(true)
+                .arg_required_else_help(true),
+            run: OwnRun::Subcommands { runs, on_error },
         });
         self
     }
@@ -1134,16 +1154,15 @@ impl Factory {
         let span = tracing::info_span!("factory_command", name = own.command.get_name());
         let _entered = span.enter();
         std::fs::create_dir_all(state_dir)?;
-        let mut store = open_store(state_dir, clock())?;
-        let mut hand = Hand {
-            store: &mut store,
+        let hand = Hand {
+            store: (),
             state_dir,
             clock,
             root: crate::logging::git_toplevel(),
             gh: self.gh.clone(),
             out,
         };
-        own.run.call(matches, &mut hand)
+        own.run.call(matches, hand)
     }
 
     fn schedule(
@@ -1736,6 +1755,17 @@ impl Factory {
         let root = crate::logging::main_checkout().context(
             "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
+        if args.back {
+            let line = self.back_on(
+                &crate::up::systemd(),
+                root,
+                acting,
+                state_dir,
+                (&SystemClock, args.dry_run),
+            )?;
+            out.show(&line)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         let exe = os::executable()?;
         let exe = exe.canonicalize().unwrap_or(exe);
         let built_from = std::env::var_os(crate::install::BUILT_FROM_ENV)
@@ -1763,6 +1793,29 @@ impl Factory {
             }
         }
         Ok(ExitCode::SUCCESS)
+    }
+
+    fn back_on(
+        &self,
+        os: &dyn Os,
+        root: std::path::PathBuf,
+        acting: &Acting,
+        state_dir: &Path,
+        (clock, dry_run): (&dyn Clock, bool),
+    ) -> anyhow::Result<crate::move_back::BackLine> {
+        crate::move_back::move_back(
+            &crate::move_back::Ground {
+                os,
+                clock,
+                factory: &self.name,
+                state_dir: &std::path::absolute(state_dir)?,
+                repo: &self.repo(root),
+                gh: &self.gh,
+                passed_env: self.passed_env(),
+                acting,
+            },
+            dry_run,
+        )
     }
 
     fn up_on(
@@ -1915,25 +1968,44 @@ impl Factory {
             return Err(tracker::Error::StopTimePassedInTheWait(until).into());
         }
         let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
-        let mut store = crate::commands::open_store_to_move_the_run(&state_dir, now)?;
-        if store.migrated_on_open() {
-            crate::up::warn_about_older_wf();
-        }
-        let mut runs = tracker::Runs::new(&mut store).acting(acting);
-        let opened = match waited {
-            None => runs.up(&up, now),
-            Some(waited) => runs.up_after_a_wait(&up, waited, || clock.now()),
-        }?;
-        let name = crate::up::keeper_name(&store)?;
-        let keeper = crate::up::KeeperService {
-            factory: &self.name,
-            exe: &image.publish()?.to_string_lossy(),
-            state_dir: &state_dir,
-            root,
-            env: self.passed_env(),
+        let running_keeper = crate::up::open_runs_keeper(&state_dir)?;
+        let mut leaving =
+            crate::way_back::Leaving::new(&image, os, clock, &state_dir, running_keeper);
+        let moved = (|| {
+            let mut store =
+                crate::commands::open_store_to_move_the_run(&state_dir, now, |standing| {
+                    leaving.leave(standing, &build)
+                })?;
+            if store.migrated_on_open() {
+                leaving.may_have_left();
+                crate::up::warn_about_older_wf();
+            }
+            let mut runs = tracker::Runs::new(&mut store).acting(acting);
+            let opened = match waited {
+                None => runs.up(&up, now),
+                Some(waited) => runs.up_after_a_wait(&up, waited, || clock.now()),
+            }?;
+            let name = crate::up::keeper_name(&store)?;
+            let keeper = crate::up::KeeperService {
+                factory: &self.name,
+                exe: &image.publish()?.to_string_lossy(),
+                state_dir: &state_dir,
+                root,
+                env: self.passed_env(),
+            };
+            leaving.may_have_left();
+            let started =
+                crate::up::start_keeper(os, &keeper.service(name.clone()), &opened.run, &build)?;
+            anyhow::Ok((opened, name, started))
+        })();
+        let (opened, name, started) = match moved {
+            Ok(moved) => moved,
+            Err(error) => {
+                leaving.failed();
+                return Err(error);
+            }
         };
-        let started =
-            crate::up::start_keeper(os, &keeper.service(name.clone()), &opened.run, &build)?;
+        let (way_back, no_way_back) = leaving.moved();
         drop(image);
         let sign_ins = sign_ins_until(opened.run.until);
         Ok(Upped::Opened(Box::new(crate::up::UpLine {
@@ -1949,6 +2021,8 @@ impl Factory {
             settings: in_flight.settings,
             in_flight: in_flight.units,
             sign_ins,
+            way_back,
+            no_way_back,
             now,
         })))
     }
@@ -2270,6 +2344,11 @@ mod owner_act_tests;
 
 #[cfg(test)]
 mod settings_tests;
+
+#[cfg(test)]
+mod move_back_tests;
+#[cfg(test)]
+mod way_back_tests;
 
 #[cfg(test)]
 mod tests {

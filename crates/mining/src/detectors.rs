@@ -2,51 +2,96 @@ use serde_json::Value;
 use wf::report::shell::{InlineScript, Pipeline, Simple, normalize_code};
 use wf::report::{BASH_TOOL, READ_TOOL, Step, read_path};
 
+use crate::assignment::rereads;
 use crate::calls::{Call, Calls};
 use crate::friction::Kind;
 use crate::jobs_directory;
+use crate::offered_commands;
 
+#[derive(Debug)]
 pub struct Detector {
     pub kind: Kind,
+    pub detours: &'static [&'static str],
     pub reads_events: fn(Step) -> Vec<&'static str>,
     pub reads_tool: fn(&str) -> bool,
-    pub shapes_of: fn(&Calls, &Call) -> Vec<String>,
+    pub reads_offer: bool,
+    pub finds: Finds,
 }
+
+#[derive(Debug)]
+pub enum Finds {
+    InEachCall(fn(&Calls, &Call) -> Vec<String>),
+    BeforeFirstEdit {
+        detour: &'static str,
+        calls: for<'a> fn(&Calls, &[&'a Call]) -> Vec<&'a Call>,
+    },
+}
+
+pub const ASSIGNMENT_REREAD: &str = "assignment-reread";
 
 pub const DETECTORS: &[Detector] = &[
     Detector {
         kind: Kind::Command,
+        detours: &[],
         reads_events: the_calls_of,
         reads_tool: is_bash,
-        shapes_of: commands,
+        reads_offer: false,
+        finds: Finds::InEachCall(commands),
     },
     Detector {
         kind: Kind::InlineScript,
+        detours: &[],
         reads_events: the_calls_of,
         reads_tool: is_bash,
-        shapes_of: inline_scripts,
+        reads_offer: false,
+        finds: Finds::InEachCall(inline_scripts),
     },
     Detector {
         kind: Kind::Read,
+        detours: &[],
         reads_events: the_calls_of,
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
-        shapes_of: reads,
+        reads_offer: false,
+        finds: Finds::InEachCall(reads),
     },
     Detector {
         kind: Kind::Request,
+        detours: &[],
         reads_events: the_calls_of,
         reads_tool: |tool| {
             REQUESTS
                 .iter()
                 .any(|(name, _)| lane::served_name(name) == tool)
         },
-        shapes_of: requests,
+        reads_offer: false,
+        finds: Finds::InEachCall(requests),
     },
     Detector {
         kind: Kind::Detour,
+        detours: &[ASSIGNMENT_REREAD],
+        reads_events: the_calls_of,
+        reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
+        reads_offer: false,
+        finds: Finds::BeforeFirstEdit {
+            detour: ASSIGNMENT_REREAD,
+            calls: rereads,
+        },
+    },
+    Detector {
+        kind: Kind::Detour,
+        detours: &[jobs_directory::DETOUR],
         reads_events: the_calls_of,
         reads_tool: is_bash,
-        shapes_of: detours,
+        reads_offer: false,
+        finds: Finds::InEachCall(detours),
+    },
+    Detector {
+        kind: Kind::Detour,
+        detours: &[offered_commands::OFFERED_COMMAND_IN_SHELL],
+        reads_events: the_calls_of,
+        reads_tool: is_bash,
+        reads_offer: true,
+        finds: Finds::InEachCall(offered_commands::detours),
     },
 ];
 
@@ -116,17 +161,29 @@ fn detours(calls: &Calls, call: &Call) -> Vec<String> {
         .collect()
 }
 
-fn requests(_: &Calls, call: &Call) -> Vec<String> {
-    REQUESTS
+pub(crate) struct Requested {
+    pub tool: &'static str,
+    pub name: String,
+    target: Option<String>,
+}
+
+pub(crate) fn requested(call: &Call) -> Option<Requested> {
+    let (tool, field) = REQUESTS
         .iter()
-        .find(|(tool, _)| lane::served_name(tool) == call.logged.tool)
-        .and_then(|(tool, field)| {
-            let args: Value = serde_json::from_str(&call.logged.input).ok()?;
-            let asked_for = args[*field].as_str()?;
-            Some(match args["target"].as_str() {
-                Some(target) => format!("{tool} {asked_for} {target}"),
-                None => format!("{tool} {asked_for}"),
-            })
+        .find(|(tool, _)| lane::served_name(tool) == call.logged.tool)?;
+    let args: Value = serde_json::from_str(&call.logged.input).ok()?;
+    Some(Requested {
+        tool,
+        name: args[*field].as_str()?.to_owned(),
+        target: args["target"].as_str().map(String::from),
+    })
+}
+
+fn requests(_: &Calls, call: &Call) -> Vec<String> {
+    requested(call)
+        .map(|Requested { tool, name, target }| match target {
+            Some(target) => format!("{tool} {name} {target}"),
+            None => format!("{tool} {name}"),
         })
         .into_iter()
         .collect()

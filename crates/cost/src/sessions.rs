@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use anyhow::Context;
 use serde_json::Value;
+use tracker::UnitId;
 
 use crate::figures::{Figures, Usage};
 
@@ -25,7 +26,6 @@ pub(crate) struct Session {
     pub attempt: i64,
     pub step: Step,
     pub usage: Usage,
-    pub marked_partial: bool,
     pub started_at: i64,
     pub ended_at: Option<i64>,
 }
@@ -48,7 +48,8 @@ struct Ended {
 
 impl Ended {
     fn reported_all(&self) -> bool {
-        self.input_tokens.is_some()
+        !self.partial
+            && self.input_tokens.is_some()
             && self.cached_input_tokens.is_some()
             && self.output_tokens.is_some()
     }
@@ -72,11 +73,12 @@ fn calls_for_repair(kind: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
 }
 
-fn ended(reader: &logdb::Reader) -> anyhow::Result<HashMap<StepId, Ended>> {
+fn ended(reader: &logdb::Reader, only: Option<UnitId>) -> anyhow::Result<HashMap<StepId, Ended>> {
     let mut ended: HashMap<StepId, Ended> = HashMap::new();
     for name in [SESSION_ENDED, REVIEW_ENDED] {
         let rows = reader.events(&logdb::Filter {
             name: Some(name.to_owned()),
+            unit: only.map(|unit| unit.0),
             limit: u32::MAX,
             ..logdb::Filter::default()
         })?;
@@ -108,11 +110,14 @@ fn ended(reader: &logdb::Reader) -> anyhow::Result<HashMap<StepId, Ended>> {
     Ok(ended)
 }
 
-pub(crate) fn all(reader: &logdb::Reader) -> anyhow::Result<Vec<Session>> {
-    let journal = reader.query(
-        "SELECT id, unit, attempt, kind, started_at, ended_at FROM state.effect ORDER BY unit, attempt, seq",
-    )?;
-    let ended = ended(reader)?;
+pub(crate) fn read(reader: &logdb::Reader, only: Option<UnitId>) -> anyhow::Result<Vec<Session>> {
+    let filter = only
+        .map(|unit| format!("WHERE unit = {unit}"))
+        .unwrap_or_default();
+    let journal = reader.query(&format!(
+        "SELECT id, unit, attempt, kind, started_at, ended_at FROM state.effect {filter} ORDER BY unit, attempt, seq",
+    ))?;
+    let ended = ended(reader, only)?;
     let mut sessions = Vec::new();
     let mut attempt_to_repair = None;
     for row in &journal.rows {
@@ -147,7 +152,6 @@ pub(crate) fn all(reader: &logdb::Reader) -> anyhow::Result<Vec<Session>> {
                 _ => Step::Implementation,
             },
             usage: Ended::usage(ended),
-            marked_partial: ended.is_some_and(|ended| ended.partial),
             started_at: integer(started_at)?,
             ended_at: ended_at.as_i64(),
         });
@@ -155,9 +159,12 @@ pub(crate) fn all(reader: &logdb::Reader) -> anyhow::Result<Vec<Session>> {
     Ok(sessions)
 }
 
-pub(crate) fn by_unit(reader: &logdb::Reader) -> anyhow::Result<HashMap<i64, Figures>> {
+pub(crate) fn by_unit(
+    reader: &logdb::Reader,
+    only: Option<UnitId>,
+) -> anyhow::Result<HashMap<i64, Figures>> {
     let mut units: HashMap<i64, Figures> = HashMap::new();
-    for session in all(reader)? {
+    for session in read(reader, only)? {
         let figures = units.entry(session.unit).or_default();
         figures.total += session.usage;
         *match session.step {

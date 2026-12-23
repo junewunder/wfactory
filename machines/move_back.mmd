@@ -1,0 +1,13 @@
+stateDiagram-v2
+    [*] --> on_the_new_build
+    on_the_new_build --> stopped: stop
+    on_the_new_build --> interrupted: find_shut
+    on_the_new_build --> swapped: find_swapped
+    stopped --> on_the_new_build: go_on
+    stopped --> shut: shut
+    shut --> stopped: open_again
+    shut --> installed: install
+    interrupted --> installed: install
+    installed --> swapped: swap
+    swapped --> back: start
+    back --> [*]

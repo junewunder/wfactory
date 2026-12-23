@@ -2,7 +2,10 @@ use std::path::PathBuf;
 
 use machines::experiment::State;
 
-use crate::{BadId, Id};
+use crate::{BadId, Id, MAX_FINDINGS};
+
+const KEEP_LONG_MATERIAL: &str =
+    "keep long material with the trial evidence under the state directory";
 
 pub(crate) fn ways_to_change_design(id: Id, status: State) -> String {
     let close_first = if status == State::Running {
@@ -11,7 +14,7 @@ pub(crate) fn ways_to_change_design(id: Id, status: State) -> String {
         ""
     };
     format!(
-        "Take one of two ways to change the design. Reopen it: {close_first}set its status to open, remove its outcome, learned, uncertain and next, change the design and run experiment start {id}. Or start a new experiment that replaces it: run experiment new, and give the new record a [parent] with id = \"{id}\" and relation = \"replaces\"."
+        "Take one of two ways to change the design. Reopen it: {close_first}set its status to open, remove its outcome, learned, uncertain and next, change the design and run experiment start {id}. Or start a new experiment that replaces it: {close_first}run experiment new with --replaces {id}."
     )
 }
 
@@ -58,6 +61,22 @@ pub enum Problem {
     )]
     ParentLoop { path: PathBuf, through: Vec<Id> },
     #[error(
+        "{} replaces {title}, which is {status}: only a closed experiment can be replaced, so give this record another relation, such as extends, until experiment close has closed {title}", path.display()
+    )]
+    ReplacesUnclosed {
+        path: PathBuf,
+        title: String,
+        status: State,
+    },
+    #[error(
+        "{} replaces {title}, which {first} replaces too: at most one experiment can, so give one of the two another relation or another parent", path.display()
+    )]
+    ReplacedTwice {
+        path: PathBuf,
+        title: String,
+        first: String,
+    },
+    #[error(
         "{} is closed without its {}: write what is missing, or correct the status", path.display(), missing.join(", ")
     )]
     ClosedWithout {
@@ -89,11 +108,36 @@ pub enum Problem {
         id: Id,
         title: String,
     },
+    #[error(
+        "{} has {count} words in {field}, over the {limit} it may hold: write a short summary there, and {KEEP_LONG_MATERIAL}", path.display()
+    )]
+    TooLong {
+        path: PathBuf,
+        field: String,
+        count: usize,
+        limit: usize,
+    },
+    #[error(
+        "{} has {count} findings in learned, over the {MAX_FINDINGS} a closing may hold: join or drop the lesser ones, and {KEEP_LONG_MATERIAL}", path.display()
+    )]
+    TooManyFindings { path: PathBuf, count: usize },
+    #[error(
+        "{} names {} outside the repo in {field}, over the 0 it may hold: {}. The record is public and the path exists on one machine, so say in words what it holds or write a path from the repo's root, and {KEEP_LONG_MATERIAL}", path.display(), paths(found.len()), found.join(", ")
+    )]
+    PathOutsideRepo {
+        path: PathBuf,
+        field: String,
+        found: Vec<String>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("{}", lines(.0))]
 pub struct Problems(pub Vec<Problem>);
+
+fn paths(count: usize) -> String {
+    format!("{count} path{}", if count == 1 { "" } else { "s" })
+}
 
 fn through(first: Id, last: Id) -> String {
     if first == last {

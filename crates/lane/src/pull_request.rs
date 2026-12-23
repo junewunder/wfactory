@@ -1170,7 +1170,8 @@ impl Cx<'_> {
     fn journal_goes_on_without_a_review(&self) -> Result<bool, Stop> {
         Ok(self
             .next_step_kind()?
-            .is_some_and(|kind| kind != REVIEW_STEP))
+            .is_some_and(|kind| kind != REVIEW_STEP)
+            && self.next_later_input()?.is_none())
     }
 
     fn gate_fix(

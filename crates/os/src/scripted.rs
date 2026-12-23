@@ -34,6 +34,7 @@ pub const NOT_SCRIPTED: &str = "the scripted OS was not told";
 
 pub type OnStart = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
 pub type RefusesStart = Arc<dyn Fn(&JobSpec) -> Option<StartError> + Send + Sync>;
+pub type RefusesService = Arc<dyn Fn(&Call) -> Option<Unreachable> + Send + Sync>;
 pub type OnDisk = Arc<dyn Fn() -> Result<Disk, String> + Send + Sync>;
 pub type OnStop = Arc<dyn Fn(&JobName) -> Option<Observed> + Send + Sync>;
 
@@ -42,6 +43,7 @@ struct Hooks {
     on_start: Option<OnStart>,
     on_stop: Option<OnStop>,
     refuses_start: Option<RefusesStart>,
+    refuses_service: Option<RefusesService>,
     on_disk: Option<OnDisk>,
 }
 
@@ -51,6 +53,7 @@ impl Debug for Hooks {
             .field("on_start", &self.on_start.is_some())
             .field("on_stop", &self.on_stop.is_some())
             .field("refuses_start", &self.refuses_start.is_some())
+            .field("refuses_service", &self.refuses_service.is_some())
             .field("on_disk", &self.on_disk.is_some())
             .finish()
     }
@@ -96,6 +99,7 @@ impl Default for Script {
                 on_start: None,
                 on_stop: None,
                 refuses_start: None,
+                refuses_service: None,
                 on_disk: None,
             },
         }
@@ -132,6 +136,20 @@ impl Scripted {
         refuses: impl Fn(&JobSpec) -> Option<StartError> + Send + Sync + 'static,
     ) {
         self.script().hooks.refuses_start = Some(Arc::new(refuses));
+    }
+
+    pub fn refuse_service_once_installed(
+        &self,
+        refuses: impl Fn(&Call) -> Option<Unreachable> + Send + Sync + 'static,
+    ) {
+        self.script().hooks.refuses_service = Some(Arc::new(refuses));
+    }
+
+    fn service_refusal(&self, call: &Call) -> Result<(), Unreachable> {
+        let refuses = self.script().hooks.refuses_service.clone();
+        refuses
+            .and_then(|refuses| refuses(call))
+            .map_or(Ok(()), Err)
     }
 
     pub fn on_stop(&self, behave: impl Fn(&JobName) -> Option<Observed> + Send + Sync + 'static) {
@@ -343,18 +361,20 @@ impl Os for Scripted {
     }
 
     fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
-        let mut script = self.record(Call::InstallService(service.clone()))?;
+        let call = Call::InstallService(service.clone());
+        let mut script = self.record(call.clone())?;
         if service.command.is_empty() {
             return Err(InstallError::EmptyCommand(service.name.clone()));
         }
         let text = systemd_unit_text(service);
-        Ok(
-            match script.installed.insert(service.name.clone(), text.clone()) {
-                None => Installed::New,
-                Some(found) if found == text => Installed::Unchanged,
-                Some(_) => Installed::Changed,
-            },
-        )
+        let installed = match script.installed.insert(service.name.clone(), text.clone()) {
+            None => Installed::New,
+            Some(found) if found == text => Installed::Unchanged,
+            Some(_) => Installed::Changed,
+        };
+        drop(script);
+        self.service_refusal(&call)?;
+        Ok(installed)
     }
 
     fn service_env(
@@ -369,11 +389,12 @@ impl Os for Scripted {
     }
 
     fn start_service(&self, name: &JobName, restart: bool) -> Result<(), Unreachable> {
-        drop(self.record(Call::StartService {
+        let call = Call::StartService {
             name: name.clone(),
             restart,
-        })?);
-        Ok(())
+        };
+        drop(self.record(call.clone())?);
+        self.service_refusal(&call)
     }
 
     fn manager_answers(&self) -> Result<(), Unreachable> {

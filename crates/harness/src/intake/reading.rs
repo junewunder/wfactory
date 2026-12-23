@@ -207,7 +207,7 @@ impl Reference {
         ]);
         parts.extend(Part::of_red_base(red_base));
         parts.extend([
-            part("The ground rules every session is given", arm.rules),
+            part("The ground rules every session is given", arm.rules.text()),
             part("The task every session is given", frame.trim()),
         ]);
         Ok(Reference { parts })

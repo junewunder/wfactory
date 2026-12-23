@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::decisions::Headed;
 use super::voice::Voice;
 use crate::red_base::RedBase;
 use serde::de::DeserializeOwned;
@@ -267,7 +268,7 @@ impl Assignment {
     }
 
     pub fn to_json(&self) -> Result<String, String> {
-        serde_json::to_string(self).map_err(|error| error.to_string())
+        serde_json::to_string(&Headed::by_its_decisions(self)).map_err(|error| error.to_string())
     }
 }
 
