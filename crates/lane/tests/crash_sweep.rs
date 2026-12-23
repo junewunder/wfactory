@@ -4,19 +4,21 @@ mod support;
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use jiff::SignedDuration;
 use lane::{
-    Ask, Check, Cx, Mode, Outcome, Programs, ReviewAsk, Reviewed, Said, Stop, Submitted, Verdict,
+    Ask, Check, Cx, Mode, Outcome, Program, Programs, Rebase, ReviewAsk, Reviewed, Said, Stop,
+    Submitted, Verdict,
 };
 use machines::Machine;
 use machines::unit::State;
 use support::crash_points::at_every_point;
 use support::{
     GREETING, Harness, PanicAt, SessionPlan, ask, exited, greeting_checks, landing_checks,
-    outcome_of, outcome_of_land, quiet_crashes,
+    outcome_of, outcome_of_land, push_elsewhere, quiet_crashes, run_check, starts_of,
 };
 use tracker::{Tracker, Unit, UnitId};
 
@@ -100,15 +102,7 @@ fn gather_fix_and_hand_off(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop
 }
 
 fn world() -> Harness {
-    let harness = Harness::new();
-    Tracker::new(&mut harness.store())
-        .add(
-            "fix the greeting",
-            "Make the greeting say hello, world.",
-            "unit",
-            lane::Clock::now(&*harness.clock),
-        )
-        .unwrap();
+    let harness = one_unit();
     harness.plan(SessionPlan {
         copies: vec![(String::from(".wf-gathered/inputs.md"), String::from(SEEN))],
         ..SessionPlan::done("hello, there")
@@ -222,6 +216,36 @@ fn laws(harness: &Harness, expected: &World, lands: Lands) -> Result<(), String>
             return Err(format!("the unit landed {lands} times"));
         }
     }
+    landed_laws(harness, expected)?;
+    let seen = support::remote_file(harness, SEEN);
+    if format!("{seen}\n") != GATHERED {
+        return Err(format!("the session saw {seen:?}, not what was gathered"));
+    }
+    Ok(())
+}
+
+fn landed_laws(harness: &Harness, expected: &World) -> Result<(), String> {
+    settled_laws(harness, expected)?;
+    let left = support::git(
+        &harness.root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/wf/",
+            "refs/heads/wf/",
+        ],
+    );
+    if !left.is_empty() {
+        return Err(format!("refs of the finished unit are left: {left}"));
+    }
+    let greeting = support::remote_file(harness, GREETING);
+    if greeting != "hello, world" {
+        return Err(format!("the remote greeting is {greeting:?}"));
+    }
+    Ok(())
+}
+
+fn settled_laws(harness: &Harness, expected: &World) -> Result<(), String> {
     let starts = harness.os.starts();
     let names: BTreeSet<_> = starts.iter().map(|spec| spec.name.clone()).collect();
     if names.len() != starts.len() {
@@ -264,26 +288,6 @@ fn laws(harness: &Harness, expected: &World, lands: Lands) -> Result<(), String>
             "the remote has {} commits with tree {}, the uninterrupted run left {} with {}",
             found.commits, found.tree, expected.commits, expected.tree
         ));
-    }
-    let left = support::git(
-        &harness.root,
-        &[
-            "for-each-ref",
-            "--format=%(refname)",
-            "refs/wf/",
-            "refs/heads/wf/",
-        ],
-    );
-    if !left.is_empty() {
-        return Err(format!("refs of the finished unit are left: {left}"));
-    }
-    let greeting = support::remote_file(harness, GREETING);
-    if greeting != "hello, world" {
-        return Err(format!("the remote greeting is {greeting:?}"));
-    }
-    let seen = support::remote_file(harness, SEEN);
-    if format!("{seen}\n") != GATHERED {
-        return Err(format!("the session saw {seen:?}, not what was gathered"));
     }
     let effects = support::effects(harness);
     for (n, (attempt, seq, kind, finished)) in effects.iter().enumerate() {
@@ -1037,4 +1041,271 @@ fn a_crash_at_every_clock_read_of_a_program_that_starts_a_job_and_waits_starts_i
             "after the start, before the suspend",
         ],
     );
+}
+
+const OBSERVING_STEPS: [&str; 3] = ["observe", "measure_head", "check"];
+const TIP_STEPS: [&str; 3] = ["workspace_at_tip", "rebase_start", "rebase_onto_tip"];
+
+const BEFORE_THE_CRASH: &str = "dry";
+const AFTER_THE_CRASH: &str = "wet";
+
+thread_local! {
+    static FORECAST: Cell<&'static str> = const { Cell::new(BEFORE_THE_CRASH) };
+    static FORECASTS_READ: Cell<u32> = const { Cell::new(0) };
+}
+
+fn observe_fix_and_measure(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let forecast = cx.observe(&workspace, "forecast", |_| {
+        FORECASTS_READ.set(FORECASTS_READ.get() + 1);
+        Ok::<_, Infallible>(String::from(FORECAST.get()))
+    })?;
+    let asked = ask(&told(&unit.body, &forecast));
+    if let Ok(outcome) = outcome_of(cx.session(&workspace, &asked)?) {
+        return Ok(outcome);
+    }
+    let measured = cx.measure(&workspace, &[run_check("suite", "suite")])?;
+    Ok(Outcome::Finished {
+        note: measured_under(&forecast, &measured[0].judged),
+    })
+}
+
+fn told(body: &str, forecast: &str) -> String {
+    format!("{body} The forecast is {forecast}.")
+}
+
+fn measured_under(forecast: &str, judged: &lane::Judged) -> String {
+    format!("forecast {forecast}, suite {judged:?}")
+}
+
+fn one_unit() -> Harness {
+    let harness = Harness::new();
+    Tracker::new(&mut harness.store())
+        .add(
+            "fix the greeting",
+            "Make the greeting say hello, world.",
+            "unit",
+            lane::Clock::now(&*harness.clock),
+        )
+        .unwrap();
+    harness
+}
+
+fn observing_world() -> Harness {
+    FORECAST.set(BEFORE_THE_CRASH);
+    FORECASTS_READ.set(0);
+    let harness = one_unit();
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.check_does("suite", |spec| {
+        let greeting = std::fs::read_to_string(spec.dir.join(GREETING)).unwrap();
+        vec![
+            os::Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            },
+            exited(i32::from(greeting != "hello, world")),
+        ]
+    });
+    harness
+}
+
+fn work_program(
+    harness: &Harness,
+    clock: &dyn lane::Clock,
+    program: Program,
+) -> Result<usize, lane::Error> {
+    let mut store = harness.store();
+    Ok(lane::work(
+        &mut harness.setup_on(&mut store, &harness.worker, clock),
+        &Programs::new().with("unit", program),
+        Mode::UntilEmpty,
+    )?
+    .len())
+}
+
+fn observing_laws(harness: &Harness, expected: &World, forecast: &str) -> Result<(), String> {
+    settled_laws(harness, expected)?;
+    let suites = starts_of(harness, "suite").len();
+    if suites != 1 {
+        return Err(format!("the measured suite was started {suites} times"));
+    }
+    let prompt = support::prompt_of(&starts_of(harness, "claude")[0]);
+    if !prompt.contains(&told("", forecast)) {
+        return Err(format!(
+            "the session was not told the forecast is {forecast}: {prompt}"
+        ));
+    }
+    let note: String = harness
+        .sql()
+        .query_row(
+            "SELECT note FROM transition WHERE machine = 'unit' AND event = 'finish'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let wanted = format!(
+        "finished: {}",
+        measured_under(forecast, &lane::Judged::Pass)
+    );
+    if note != wanted {
+        return Err(format!("the unit finished with {note:?}, not {wanted:?}"));
+    }
+    Ok(())
+}
+
+fn is_journaled(harness: &Harness, step: &str) -> bool {
+    support::effects(harness)
+        .iter()
+        .any(|(_, _, kind, finished)| kind == step && *finished)
+}
+
+#[test]
+fn a_crash_at_every_clock_read_of_a_program_that_observes_and_measures_keeps_the_value_and_measures_once()
+ {
+    quiet_crashes();
+    let baseline = observing_world();
+    let before = remote(&baseline);
+    let counting = panic_at(&baseline, None);
+    assert_eq!(
+        work_program(&baseline, &counting, observe_fix_and_measure).unwrap(),
+        1
+    );
+    observing_laws(&baseline, &before, BEFORE_THE_CRASH).unwrap();
+    assert_eq!(FORECASTS_READ.get(), 1);
+    let n = counting.calls.load(Ordering::SeqCst);
+    let points = at_every_point(n, |k| {
+        let harness = observing_world();
+        let crashing = panic_at(&harness, Some(k));
+        let crashed = catch_unwind(AssertUnwindSafe(|| {
+            work_program(&harness, &crashing, observe_fix_and_measure)
+        }));
+        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
+        let step = interrupted(&harness);
+        let (forecast, reads_left) = if is_journaled(&harness, "observe") {
+            (BEFORE_THE_CRASH, 0)
+        } else {
+            (AFTER_THE_CRASH, 1)
+        };
+        FORECAST.set(AFTER_THE_CRASH);
+        FORECASTS_READ.set(0);
+        let checked = match work_program(&harness, &*harness.clock, observe_fix_and_measure) {
+            Ok(_) => observing_laws(&harness, &before, forecast).and_then(|()| {
+                let reads = FORECASTS_READ.get();
+                if reads == reads_left {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "the resumed run observed {reads} times, not {reads_left}"
+                    ))
+                }
+            }),
+            Err(error) => Err(format!("the resumed run failed: {error}")),
+        };
+        (step, checked)
+    });
+    every_one_resumed("observing crash sweep", &points, &OBSERVING_STEPS);
+}
+
+const LANDED_MEANWHILE: &str = "meanwhile.txt";
+
+fn fix_at_the_tip_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let mut workspace = cx.workspace_at_tip()?;
+    if let Ok(outcome) = outcome_of(cx.session(&workspace, &ask(&unit.body))?) {
+        return Ok(outcome);
+    }
+    match cx.rebase_onto_tip(&workspace)? {
+        Rebase::Onto { head, onto } if onto != workspace.base => {
+            (workspace.head, workspace.base) = (head, onto);
+        }
+        other => {
+            return Ok(Outcome::HandedBack {
+                why: format!("no rebase onto a tip that moved: {other:?}"),
+            });
+        }
+    }
+    let candidate = match outcome_of(cx.session(&workspace, &ask("Finish on the new tip."))?) {
+        Ok(outcome) => return Ok(outcome),
+        Err(Said::Done { candidate, .. }) => candidate,
+        Err(other) => unreachable!("{other:?}"),
+    };
+    Ok(
+        match cx.check(&workspace, &candidate, &greeting_checks())? {
+            Verdict::Pass(checked) => outcome_of_land(cx.land(&workspace, checked, &[])?),
+            other => Outcome::HandedBack {
+                why: format!("{other:?}"),
+            },
+        },
+    )
+}
+
+fn moving_world() -> Harness {
+    let harness = one_unit();
+    let origin = harness.origin.clone();
+    let sessions = AtomicU32::new(0);
+    harness.sessions_know_their_unit(move |_, _| {
+        if sessions.fetch_add(1, Ordering::SeqCst) == 0 {
+            push_elsewhere(&origin, LANDED_MEANWHILE, "landed meanwhile");
+            SessionPlan::done("hello, there")
+        } else {
+            SessionPlan::done("hello, world")
+        }
+    });
+    harness
+}
+
+fn moving_laws(harness: &Harness, expected: &World) -> Result<(), String> {
+    landed_laws(harness, expected)?;
+    let meanwhile = support::remote_file(harness, LANDED_MEANWHILE);
+    if meanwhile != "landed meanwhile" {
+        return Err(format!("the other landing now reads {meanwhile:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_crash_at_every_clock_read_of_a_program_that_rebases_onto_a_moved_tip_lands_on_it_once() {
+    quiet_crashes();
+    let baseline = moving_world();
+    let counting = panic_at(&baseline, None);
+    assert_eq!(
+        work_program(&baseline, &counting, fix_at_the_tip_and_land).unwrap(),
+        1
+    );
+    let expected = remote(&baseline);
+    moving_laws(&baseline, &expected).unwrap();
+    let n = counting.calls.load(Ordering::SeqCst);
+    let points = at_every_point(n, |k| {
+        let harness = moving_world();
+        let crashing = panic_at(&harness, Some(k));
+        let crashed = catch_unwind(AssertUnwindSafe(|| {
+            work_program(&harness, &crashing, fix_at_the_tip_and_land)
+        }));
+        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
+        let step = interrupted(&harness);
+        let checked = match work_program(&harness, &*harness.clock, fix_at_the_tip_and_land) {
+            Ok(_) => moving_laws(&harness, &expected),
+            Err(error) => Err(format!("the resumed run failed: {error}")),
+        };
+        (step, checked)
+    });
+    every_one_resumed("moved tip crash sweep", &points, &TIP_STEPS);
+}
+
+#[test]
+fn a_sweep_that_never_crashed_inside_one_of_its_new_steps_fails_and_names_it() {
+    for steps in [OBSERVING_STEPS, TIP_STEPS] {
+        for missed in steps {
+            let points: Vec<(String, Result<(), String>)> = steps
+                .iter()
+                .filter(|step| **step != missed)
+                .map(|step| (*step).to_owned())
+                .chain([format!("after {missed}")])
+                .map(|at| (at, Ok(())))
+                .collect();
+            let failed = catch_unwind(|| every_one_resumed("a sweep", &points, &steps))
+                .expect_err("a sweep with no crash inside a new step passed");
+            let why = failed.downcast_ref::<String>().unwrap();
+            assert!(why.starts_with(&format!("no crash {missed}:")), "{why}");
+        }
+    }
 }

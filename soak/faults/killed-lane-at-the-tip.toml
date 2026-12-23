@@ -1,0 +1,17 @@
+fault = "A lane is killed while it takes a work tree at the tip or rebases onto a tip that moved"
+promises = ["only-checked-work-lands", "a-crash-loses-nothing"]
+recovers = "alone"
+why = "A work tree at the tip is made again. A rebase goes onto the tip its start journaled: one git finished is picked up as it is, and one git left halfway is undone and run again."
+not_shown = "The sweep's crashes fall before and after git's rebase, none in the middle of it."
+
+[[tests]]
+file = "crates/lane/tests/crash_sweep.rs"
+function = "a_crash_at_every_clock_read_of_a_program_that_rebases_onto_a_moved_tip_lands_on_it_once"
+
+[[tests]]
+file = "crates/lane/tests/land.rs"
+function = "a_claim_picks_up_a_rebase_git_finished_and_replays_it_without_touching_later_work"
+
+[[tests]]
+file = "crates/lane/tests/land.rs"
+function = "a_claim_interrupted_in_a_conflict_gets_the_conflict_back_and_keeps_its_clean_branch"
