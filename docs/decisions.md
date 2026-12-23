@@ -206,6 +206,10 @@ The replacement is found in the record that says `replaces`. Written in both fil
 
 One decision may rest on two experiments, and be made long after both closed. Stored in the experiment, it would edit a finished record and exist twice. What would reopen it is required because a line of guidance outlives the memory of why it is there. The adopted text is held to its file, so changing it there fails the gate until someone looks at the record again. Reopening an experiment it cites does not, since that would punish writing down a doubt. The adopted text alone may name a path outside the repo, since the tracked file already does. No check can tell that an adoption changed the default arm without giving its fingerprints; whoever reads the diff must.
 
+### Guidance cites an experiment only where an adoption put it
+
+A pilot's note in a rule or a prompt reads like a decision, and every session pays for it. So an experiment's id there needs an adoption scoped to that file or to a directory that holds it: an adoption for one prompt says nothing about the next. A retired adoption keeps its file but no longer counts. This file and tests may cite freely, since neither is given to every session. A command's help may show what an id looks like, but not cite one. The gate sees ids only, so a finding repeated without its id passes; whoever reads the diff must catch that.
+
 ### A retirement is held to the removal, and a dropped one leaves its number empty
 
 A removal keeps no trace of its reason, so a later session adds the thing back. The record holds the reason, and while what it retires is there the gate refuses it with the condition for its return, so whoever brings it back reads that first. A retired adoption keeps its file, or the next adoption would take its number and every mention of the old one would point at the new. A retirement's own number may be missing, because dropping the record is how a thing returns. What it retires is gone by then, so no check can tell a misspelled path or text from a removed one; whoever reads the diff must.
