@@ -19,7 +19,7 @@ use crate::removal::remove;
 use crate::split::Use;
 
 pub(crate) const NO_VERDICT: u8 = 75;
-const FAIL: u8 = 1;
+pub(crate) const FAIL: u8 = 1;
 const REPO: &str = "repo";
 const CANDIDATE: &str = "candidate";
 pub(crate) const OWNER_MAY_RUN: u32 = 0o100;
@@ -35,6 +35,30 @@ pub struct Checked {
     pub judged: Judged,
     pub fingerprint: Result<String, String>,
     pub differs_from_recorded: Vec<&'static str>,
+}
+
+pub(crate) struct AsFound {
+    fingerprint: Result<String, String>,
+    differs_from_recorded: Vec<&'static str>,
+}
+
+impl AsFound {
+    pub(crate) fn now(root: &Path, state_dir: &Path, manifest: &Manifest) -> AsFound {
+        match Fingerprint::of_case(root, state_dir, manifest) {
+            Ok(now) => AsFound {
+                differs_from_recorded: manifest
+                    .fingerprint
+                    .as_ref()
+                    .map(|recorded| now.parts_that_differ(recorded))
+                    .unwrap_or_default(),
+                fingerprint: Ok(now.whole),
+            },
+            Err(error) => AsFound {
+                fingerprint: Err(format!("{error:#}")),
+                differs_from_recorded: Vec::new(),
+            },
+        }
+    }
 }
 
 pub(crate) struct Ended {
@@ -136,40 +160,52 @@ pub fn check(
     let manifest = Manifest::open(root, id, purpose)?;
     let span = tracing::info_span!("case", case = id, key = manifest.unit());
     let _entered = span.enter();
-    let (fingerprint, differs_from_recorded) =
-        match Fingerprint::of_case(root, state_dir, &manifest) {
-            Ok(now) => {
-                let differs = manifest
-                    .fingerprint
-                    .as_ref()
-                    .map(|recorded| now.parts_that_differ(recorded))
-                    .unwrap_or_default();
-                (Ok(now.whole), differs)
-            }
-            Err(error) => (Err(format!("{error:#}")), Vec::new()),
-        };
-    let judged = judge(root, &manifest, candidate).unwrap_or_else(|error| Judged::NoVerdict {
+    let as_found = AsFound::now(root, state_dir, &manifest);
+    let judged = HeldSignals::hold()
+        .map(|mut signals| judge(root, id, &manifest, &as_found, candidate, &mut signals))
+        .unwrap_or_else(no_verdict);
+    Ok(Checked {
+        title: manifest.title,
+        judged,
+        fingerprint: as_found.fingerprint,
+        differs_from_recorded: as_found.differs_from_recorded,
+    })
+}
+
+pub(crate) fn no_verdict(error: anyhow::Error) -> Judged {
+    Judged::NoVerdict {
         why: format!("{error:#}"),
-    });
+    }
+}
+
+pub(crate) fn judge(
+    root: &Path,
+    id: &str,
+    manifest: &Manifest,
+    as_found: &AsFound,
+    candidate: &Candidate<'_>,
+    signals: &mut HeldSignals,
+) -> Judged {
+    let judged = run_sealed(root, manifest, candidate, signals).unwrap_or_else(no_verdict);
     tracing::info!(
         name: "case.checked",
         case = id,
         repo = %candidate.repo.display(),
         candidate = candidate.revision,
         judged = ?judged,
-        fingerprint = ?fingerprint,
-        differs_from_recorded = ?differs_from_recorded,
+        fingerprint = ?as_found.fingerprint,
+        differs_from_recorded = ?as_found.differs_from_recorded,
         "case.checked"
     );
-    Ok(Checked {
-        title: manifest.title,
-        judged,
-        fingerprint,
-        differs_from_recorded,
-    })
+    judged
 }
 
-fn judge(root: &Path, manifest: &Manifest, candidate: &Candidate<'_>) -> anyhow::Result<Judged> {
+fn run_sealed(
+    root: &Path,
+    manifest: &Manifest,
+    candidate: &Candidate<'_>,
+    signals: &mut HeldSignals,
+) -> anyhow::Result<Judged> {
     manifest.refuse_short_revisions()?;
     let check = manifest
         .sealed_check
@@ -178,8 +214,7 @@ fn judge(root: &Path, manifest: &Manifest, candidate: &Candidate<'_>) -> anyhow:
     if let Some(results) = &check.results {
         results.refuse_no_names()?;
     }
-    let mut signals = HeldSignals::hold()?;
-    carry_out(root, manifest, check, candidate, &mut signals).map(|ended| ended.judged)
+    carry_out(root, manifest, check, candidate, signals).map(|ended| ended.judged)
 }
 
 pub(crate) fn carry_out(
@@ -203,7 +238,7 @@ pub(crate) fn carry_out(
         .canonicalize()
         .with_context(|| format!("cannot find the repository {}", candidate.repo.display()))?;
     let commit = git::commit_named(&repo, candidate.revision)?;
-    let outside = temporary_directory_outside([root, &repo])?;
+    let outside = temporary_directory_outside(&[root, &repo])?;
     let scratch = tempfile::Builder::new()
         .prefix("case-check-")
         .tempdir_in(&outside)
@@ -259,7 +294,7 @@ pub(crate) fn sealed_files<'a>(
         .collect()
 }
 
-fn temporary_directory_outside(repos: [&Path; 2]) -> anyhow::Result<PathBuf> {
+pub(crate) fn temporary_directory_outside(repos: &[&Path]) -> anyhow::Result<PathBuf> {
     let asked = std::env::temp_dir();
     let at = asked
         .canonicalize()

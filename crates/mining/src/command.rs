@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use anyhow::Context;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use jiff::SignedDuration;
@@ -27,12 +29,30 @@ fn command(owner_jobs: &[String]) -> Command {
         .subcommand(
             Command::new("list")
                 .about("Rank recurring calls and named detours, and list empty and failed gathers")
-                .after_help("Most sessions first, then most units, then most calls. A session is one run of a lane's session or of a reviewer. SESSIONS reads as sessions with the friction, of the sessions judged. A session is not judged when calls it ran are missing from the log, when it ran before the log had an event the count reads, when an input was cut at the limit and nothing in the session matched, or when the count needs what the session was offered and that is unknown. Each record and the whole list say how many were not judged and why. The list calls a session judged when every kind of friction could be judged in it. A call that repeats a shape within itself counts once, where report tools counts each time. A name is its kind and a hash of its title, or for a detour or gathered input its kind and title, so it stays the same from run to run.\n\ndetour:assignment-reread is listed from one call. It counts the calls that fetched the assignment again before the session first edited a file: read_inputs, a read of the gathered file, or github_read or gh issue view on the unit's own issue. The first fetch is not counted, and a session that never edited is counted whole.\n\ndetour:jobs-directory-search is listed from two calls. It counts the Bash calls that list, search, glob in or change into the directory every job of this state directory writes its output to. Reading one named output file is not counted.\n\ndetour:offered-command-in-shell is listed from two calls. It counts the Bash calls in which a command begins with the words of a check or job the session was offered, whatever follows them, also when a hook then refused the call. A table after the list gives each offered name, from one call: of the judged sessions offered it, those that ran it in the shell, those that asked for it with run_check or start_job, and those that did both. A command that begins with several offered commands counts under the longest. A session whose offer the store does not hold is not judged for it.\n\ndetour:check-rerun-unchanged is a group of its own after the list. It counts runs of a check, not calls: several run_check calls that follow one job are one run. A run counts when an earlier run of the same check, with the same command and for the same unit, had ended on the same tree before it was launched. Reruns after a pass, after a failure and after a run that gave no verdict, such as one stopped by a restart, are apart, by the latest earlier run on that tree that gave a verdict. A pass during which the files changed is no earlier run, since the gate cannot take it. The time is from the job's launch to its end. A run with no recorded tree, such as a check that runs in a tree of its own, is not judged. With --since, a run counts when it ended in the period or is still running, whenever the earlier run was.\n\nempty-input:NAME counts gathers of NAME that returned only whitespace, JSON null, an empty JSON string, an empty object or an empty array. The total examined counts successful gathers. Failures count separately. The list names up to five affected units per input. Use friction show empty-input:NAME for all of them. With --since, a gather counts when it ended in the period.\n\nSessions the owner opened are a group of their own at the end: how many started, their calls and refusals by harness tool, and for each owner job the factory offers, the sessions that started it, of those that started, and the times it was started. One such session is one run of the tool server (wf mcp) outside a lane. It counts in the period when the last thing it asked for, or its start, is in it, and then counts whole. When it took a unit, the calls copied from its thread count under that unit in the list above. They include its harness tool calls, so never add the two totals.")
+                .after_help("Most sessions first, then most units, then most calls. A session is one run of a lane's session or of a reviewer. SESSIONS reads as sessions with the friction, of the sessions judged. A session is not judged when calls it ran are missing from the log, when it ran before the log had an event the count reads, when an input was cut at the limit and nothing in the session matched, or when the count needs what the session was offered and that is unknown. Each record and the whole list say how many were not judged and why. The list calls a session judged when every kind of friction could be judged in it. A call that repeats a shape within itself counts once, where report tools counts each time. A name is its kind and a hash of its title, or for a detour or gathered input its kind and title, so it stays the same from run to run.\n\ndetour:assignment-reread is listed from one call. It counts the calls that fetched the assignment again before the session first edited a file: read_inputs, a read of the gathered file, or github_read or gh issue view on the unit's own issue. The first fetch is not counted, and a session that never edited is counted whole.\n\ndetour:jobs-directory-search is listed from two calls. It counts the Bash calls that list, search, glob in or change into the directory every job of this state directory writes its output to. Reading one named output file is not counted.\n\ndetour:offered-command-in-shell is listed from two calls. It counts the Bash calls in which a command begins with the words of a check or job the session was offered, whatever follows them, also when a hook then refused the call. A table after the list gives each offered name, from one call: of the judged sessions offered it, those that ran it in the shell, those that asked for it with run_check or start_job, and those that did both. A command that begins with several offered commands counts under the longest. A session whose offer the store does not hold is not judged for it.\n\ndetour:sleep-poll is listed from one call. It is a loop of a session that slept in the shell and then looked at a job or check: a Bash call that runs sleep, where that call or the next one is run_check, job, the factory's own job command, or a look at a file in the jobs directory. A call that also asks a server with curl or wget slept for the server, so it counts only when it looks at a job itself. CALLS is the number of loops, and friction show gives the loops of each session. Listed apart, and no detour, is how often job or run_check answered that one job was still running, counted by when it answered: several such calls can be one long wait.\n\ndetour:check-rerun-unchanged is a group of its own after the list. It counts runs of a check, not calls: several run_check calls that follow one job are one run. A run counts when an earlier run of the same check, with the same command and for the same unit, had ended on the same tree before it was launched. Reruns after a pass, after a failure and after a run that gave no verdict, such as one stopped by a restart, are apart, by the latest earlier run on that tree that gave a verdict. A pass during which the files changed is no earlier run, since the gate cannot take it. The time is from the job's launch to its end. A run with no recorded tree, such as a check that runs in a tree of its own, is not judged. With --since, a run counts when it ended in the period or is still running, whenever the earlier run was.\n\nempty-input:NAME counts gathers of NAME that returned only whitespace, JSON null, an empty JSON string, an empty object or an empty array. The total examined counts successful gathers. Failures count separately. The list names up to five affected units per input. Use friction show empty-input:NAME for all of them. With --since, a gather counts when it ended in the period.\n\nSessions the owner opened are a group of their own at the end: how many started, their calls and refusals by harness tool, and for each owner job the factory offers, the sessions that started it, of those that started, and the times it was started. One such session is one run of the tool server (wf mcp) outside a lane. It counts in the period when the last thing it asked for, or its start, is in it, and then counts whole. When it took a unit, the calls copied from its thread count under that unit in the list above. They include its harness tool calls, so never add the two totals.")
                 .arg(
                     Arg::new("since")
                         .long("since")
                         .value_parser(wf::parse_report_window)
                         .help("Only sessions and gathers that ended, or owner sessions that last asked for something, this recently, such as 2h or 7d (each day is 24 hours)"),
+                ),
+        )
+        .subcommand(
+            Command::new("offered")
+                .about("Show how many sessions called each check, job and tool they were offered")
+                .after_help("Session and review steps count separately. Each row counts sessions that called the name out of those offered it, all their calls and when the last call was logged. A run_check or start_job request counts for both the command and the tool only when the session was offered that command. Sessions with unknown offers, no matching tools.offered event or missing calls are left out and counted. The period for a name nobody called runs from the first to the last session offered it.")
+                .arg(
+                    Arg::new("since")
+                        .long("since")
+                        .value_parser(wf::parse_report_window)
+                        .help("Count whole sessions that ended this recently, such as 2h or 7d (each day is 24 hours)"),
+                )
+                .arg(
+                    Arg::new("min-sessions")
+                        .long("min-sessions")
+                        .value_parser(clap::value_parser!(NonZeroUsize))
+                        .default_value("10")
+                        .help("List a name nobody called separately once this many sessions were offered it"),
                 ),
         )
         .subcommand(
@@ -61,6 +81,15 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             let found = friction(&log.calls(since_micros, &owner_jobs)?);
             hand.show(&found.human(), &serde_json::to_value(&found)?)
         }
+        Some(("offered", asked)) => {
+            let since = asked.get_one::<SignedDuration>("since").copied();
+            let since_micros = wf::since_micros(hand.now(), since)?;
+            let min_sessions = asked
+                .get_one::<NonZeroUsize>("min-sessions")
+                .context("friction offered needs a minimum session count")?;
+            let found = log.offered(since_micros, min_sessions.get())?;
+            hand.show(&found.human(), &serde_json::to_value(&found)?)
+        }
         Some(("show", asked)) => {
             let name = asked
                 .get_one::<String>("name")
@@ -78,7 +107,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             })?;
             hand.show(&shown.human(), &serde_json::to_value(shown)?)
         }
-        _ => anyhow::bail!("friction needs list or show"),
+        _ => anyhow::bail!("friction needs list, offered or show"),
     }
 }
 

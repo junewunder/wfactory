@@ -1,8 +1,52 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::{Arm, Trial, Verdict};
+use crate::{Arm, Record, Trial, TrialError, Trials, Verdict};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCount {
+    pub used: usize,
+    pub budget: Option<usize>,
+}
+
+impl Trials {
+    pub fn session_count(&self, record: &Record) -> Result<SessionCount, TrialError> {
+        let used = self
+            .of_experiment(record.id())?
+            .iter()
+            .flat_map(|trial| &trial.sessions)
+            .collect::<BTreeSet<_>>()
+            .len();
+        Ok(SessionCount {
+            used,
+            budget: record.session_budget.map(|budget| budget.get() as usize),
+        })
+    }
+}
+
+impl SessionCount {
+    pub fn sessions_left(&self) -> Option<usize> {
+        self.budget.map(|budget| budget.saturating_sub(self.used))
+    }
+
+    pub fn over_budget(&self) -> bool {
+        self.budget.is_some_and(|budget| self.used > budget)
+    }
+}
+
+impl std::fmt::Display for SessionCount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.budget {
+            Some(budget) => write!(f, "{} of {budget} sessions", self.used)?,
+            None => write!(f, "{} sessions", self.used)?,
+        }
+        if self.over_budget() {
+            f.write_str(" (over budget)")?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct TrialCounts<'a> {

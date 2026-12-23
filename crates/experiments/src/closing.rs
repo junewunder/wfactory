@@ -1,3 +1,6 @@
+use machines::experiment::Event;
+use serde::{Deserialize, Serialize};
+
 use crate::records::Error;
 use crate::{Id, Outcome, Record};
 
@@ -7,6 +10,52 @@ pub struct Closing {
     pub learned: Vec<String>,
     pub uncertain: String,
     pub next: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EarlierClosing {
+    pub outcome: Outcome,
+    pub learned: Vec<String>,
+    pub uncertain: String,
+    pub next: String,
+    pub reopening_evidence: String,
+}
+
+impl EarlierClosing {
+    fn of(closed: &Record, evidence: &str) -> Option<EarlierClosing> {
+        Some(EarlierClosing {
+            outcome: closed.outcome?,
+            learned: closed.learned.clone(),
+            uncertain: closed.uncertain.clone()?,
+            next: closed.next.clone()?,
+            reopening_evidence: evidence.trim().to_owned(),
+        })
+    }
+}
+
+pub(crate) fn set_aside(record: &mut Record, evidence: &str) {
+    let earlier = EarlierClosing::of(record, evidence);
+    record.earlier_closings.extend(earlier);
+    record.outcome = None;
+    record.learned.clear();
+    record.uncertain = None;
+    record.next = None;
+}
+
+pub(crate) fn refuse_forgetting(kept: &Record, record: &Record, event: Event) -> Result<(), Error> {
+    let mut expected = kept.earlier_closings.clone();
+    if event == Event::Reopen {
+        let evidence = record
+            .earlier_closings
+            .get(expected.len())
+            .map_or("", |earlier| &earlier.reopening_evidence);
+        expected.extend(EarlierClosing::of(kept, evidence));
+    }
+    if record.earlier_closings != expected {
+        return Err(Error::Forgotten { id: kept.id, event });
+    }
+    Ok(())
 }
 
 impl Closing {
