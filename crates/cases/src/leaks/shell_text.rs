@@ -12,7 +12,7 @@ const GIT: &str = "git";
 const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
 const PRINTS: [&str; 2] = ["echo", "printf"];
 const SEARCHES: [&str; 6] = ["grep", "egrep", "fgrep", "zgrep", "rg", "ag"];
-const TAKES_A_SCRIPT_FIRST: [&str; 5] = ["sed", "awk", "gawk", "jq", "perl"];
+const TAKES_A_SCRIPT_FIRST: [&str; 4] = ["sed", "awk", "gawk", "jq"];
 const ONLY_HANDLES_TEXT: [&str; 19] = [
     "awk", "gawk", "sed", "jq", "tr", "cut", "cat", "head", "tail", "wc", "sort", "uniq", "tee",
     "less", "nl", "ls", "test", "[", "[[",
@@ -56,6 +56,41 @@ const GIT_FLAGS_WITH_A_VALUE: [&str; 6] = [
     "--config-env",
 ];
 const GIT_TAKES_A_MESSAGE: [&str; 5] = ["commit", "tag", "notes", "stash", "merge"];
+const GIT_SEARCHES_HISTORY: [&str; 7] = [
+    "log",
+    "show",
+    "diff",
+    "shortlog",
+    "rev-list",
+    "reflog",
+    "whatchanged",
+];
+const GIT_GREP: &str = "grep";
+const GIT_GREP_FLAGS_WITH_A_VALUE: [&str; 7] = [
+    "-A",
+    "-B",
+    "-C",
+    "-m",
+    "--max-count",
+    "--max-depth",
+    "--threads",
+];
+const GIT_CAN_GO_TO_AN_ADDRESS: [&str; 14] = [
+    "clone",
+    "fetch",
+    "fetch-pack",
+    "pull",
+    "ls-remote",
+    "remote",
+    "submodule",
+    "subtree",
+    "push",
+    "send-pack",
+    "archive",
+    "request-pull",
+    "bisect",
+    "rebase",
+];
 const GIT_READS_A_REMOTE: [&str; 4] = ["fetch", "pull", "fetch-pack", "ls-remote"];
 const GIT_REMOTE_CHANGES: [&str; 3] = ["add", "set-url", "update"];
 const GH_COMMANDS: [&str; 18] = [
@@ -77,6 +112,35 @@ const GH_COMMANDS: [&str; 18] = [
     "search",
     "status",
     "workflow",
+];
+
+struct CodeFlags {
+    interpreter: &'static str,
+    take_code: &'static [char],
+    may_come_before: &'static str,
+}
+
+const CODE_FLAGS: [CodeFlags; 4] = [
+    CodeFlags {
+        interpreter: "perl",
+        take_code: &['e', 'E'],
+        may_come_before: "acnplsStTuUwWX0123456789",
+    },
+    CodeFlags {
+        interpreter: "ruby",
+        take_code: &['e'],
+        may_come_before: "aclnpsSUvw0123456789",
+    },
+    CodeFlags {
+        interpreter: "node",
+        take_code: &['e'],
+        may_come_before: "p",
+    },
+    CodeFlags {
+        interpreter: "python",
+        take_code: &['c'],
+        may_come_before: "bBdEiIOPqRsSuvx",
+    },
 ];
 
 const CODE_STARTS_A_PROGRAM: [&str; 10] = [
@@ -104,6 +168,17 @@ const CODE_OPENS_A_URL: [&str; 11] = [
     "Net::HTTP",
     "file_get_contents(",
 ];
+
+struct Given<'a> {
+    feeds: &'a [String],
+    written: &'a str,
+    here_string: Option<String>,
+}
+
+struct Code {
+    argument: String,
+    text: String,
+}
 
 pub(super) struct ShellText<'a> {
     bounds: &'a Bounds,
@@ -138,9 +213,19 @@ impl<'a> ShellText<'a> {
             if self.submit.is_some_and(|submit| submit.runs(pipeline)) {
                 continue;
             }
-            for word in redirected_to_and_assigned(&pipeline.text) {
+            let may_act_on_a_variable = pipeline
+                .commands
+                .iter()
+                .filter_map(program_of)
+                .any(|program| !only_handles_text(&program));
+            for word in redirected_to(&pipeline.text) {
                 self.names(word);
-                self.names_an_address(word);
+            }
+            for value in assigned_first(&pipeline.text) {
+                self.names(value);
+                if may_act_on_a_variable {
+                    self.names_an_address(value);
+                }
             }
             for (at, simple) in pipeline.commands.iter().enumerate() {
                 let feeds: Vec<String> = pipeline.commands[at + 1..]
@@ -148,7 +233,16 @@ impl<'a> ShellText<'a> {
                     .filter_map(program_of)
                     .filter(|program| !only_handles_text(program))
                     .collect();
-                self.command(simple, &feeds, written);
+                let here_string = here_string_of(pipeline, at, written).and_then(|echoed| {
+                    self.walk_apart(&echoed.substitutions(), written);
+                    self.ran(&echoed)?.args.into_iter().next()
+                });
+                let given = Given {
+                    feeds: &feeds,
+                    written,
+                    here_string,
+                };
+                self.command(simple, &given);
             }
             if let [only] = pipeline.commands.as_slice() {
                 self.move_on(only);
@@ -199,7 +293,8 @@ impl<'a> ShellText<'a> {
             .nth(before)
     }
 
-    fn command(&mut self, simple: &Simple, feeds: &[String], written: &str) {
+    fn command(&mut self, simple: &Simple, given: &Given<'_>) {
+        let Given { feeds, written, .. } = *given;
         self.walk_apart(&simple.substitutions(), written);
         let words = simple.program_and_arguments_after_keywords_and_assignments();
         let Some((as_written, rest)) = words.split_first() else {
@@ -217,7 +312,7 @@ impl<'a> ShellText<'a> {
             || RUNS_ITS_WORDS_AS_SHELL.contains(&launcher)
         {
             let launched = self.launches(launcher, rest);
-            self.is_given_lines(simple, launched, feeds, written);
+            self.is_given_lines(simple, launched, given);
             return;
         }
         let Some(Ran {
@@ -242,14 +337,14 @@ impl<'a> ShellText<'a> {
         }
         let git = (program == GIT).then(|| GitCommand::of(&args));
         let printed = PRINTS.contains(&program);
-        let inline = simple.inline_script();
-        let is_code = |arg: &String| inline.as_ref().is_some_and(|script| script.code == *arg);
+        let inline = code_given_to(simple, program, &args);
+        let is_code = |arg: &String| inline.iter().any(|code| code.argument == *arg);
         let texts: Vec<String> = if printed && feeds.is_empty() {
             Vec::new()
         } else if SEARCHES.contains(&program) {
             paths_named
         } else if let Some(git) = &git {
-            git.without_its_message()
+            git.without_text_it_only_handles()
         } else {
             args.iter()
                 .cloned()
@@ -261,7 +356,10 @@ impl<'a> ShellText<'a> {
             .contains(&program)
             .then(|| args.iter().find(|arg| !arg.starts_with('-')))
             .flatten();
-        let may_act_on_text = !only_handles_text(program) || !feeds.is_empty();
+        let may_act_on_text = match &git {
+            Some(git) => GIT_CAN_GO_TO_AN_ADDRESS.contains(&git.name),
+            None => !only_handles_text(program) || !feeds.is_empty(),
+        };
         for text in &texts {
             if script_operand == Some(text) {
                 self.names_within(text);
@@ -282,26 +380,36 @@ impl<'a> ShellText<'a> {
         if printed && feeds.iter().any(|program| is_shell(program)) {
             self.walk_script(&args.join(" "));
         }
-        if let Some(script) = &inline {
-            self.holds_code(&script.code);
-        } else if git.is_none() {
-            self.is_given_lines(simple, program, feeds, written);
+        for code in &inline {
+            self.holds_code(&code.text);
+        }
+        if inline.is_empty() && git.is_none() {
+            self.is_given_lines(simple, program, given);
         }
     }
 
-    fn is_given_lines(&mut self, simple: &Simple, program: &str, feeds: &[String], written: &str) {
-        let Some((_, given)) = written
+    fn is_given_lines(&mut self, simple: &Simple, program: &str, given: &Given<'_>) {
+        let here_document = given
+            .written
             .split_once("<<")
-            .filter(|_| simple.shape().contains("<<"))
-        else {
-            return;
-        };
-        if is_shell(program) || feeds.iter().any(|program| is_shell(program)) {
-            self.walk_script(given.split_once('\n').map_or(given, |(_, lines)| lines));
-        } else if !only_handles_text(program) || !feeds.is_empty() {
-            self.names_within(given);
-            self.names_an_address(given);
-            self.runs_within(&words_of_code(given));
+            .filter(|_| simple.shape().contains("<<EOF"))
+            .map(|(_, after)| after);
+        let to_a_shell = is_shell(program) || given.feeds.iter().any(|program| is_shell(program));
+        if to_a_shell {
+            let lines =
+                here_document.map(|after| after.split_once('\n').map_or(after, |(_, lines)| lines));
+            for script in lines.into_iter().chain(given.here_string.as_deref()) {
+                self.walk_script(script);
+            }
+        } else if !only_handles_text(program) || !given.feeds.is_empty() {
+            for text in here_document
+                .into_iter()
+                .chain(given.here_string.as_deref())
+            {
+                self.names_within(text);
+                self.names_an_address(text);
+                self.runs_within(&words_of_code(text));
+            }
         }
     }
 
@@ -382,9 +490,23 @@ impl<'a> ShellText<'a> {
     }
 
     fn names_an_address(&mut self, text: &str) {
-        if names_github(text) {
+        if names_github(text) || uses_any(text, &self.variables_holding_an_address()) {
             self.found.insert(Reason::NamesGithub);
         }
+    }
+
+    fn variables_holding_an_address(&self) -> Vec<String> {
+        let mut holding = Vec::new();
+        for simple in self.assigned.iter().flat_map(|line| &line.commands) {
+            for (name, value) in simple.shell_variables_set() {
+                let holds = names_github(&value) || uses_any(&value, &holding);
+                holding.retain(|held| *held != name);
+                if holds {
+                    holding.push(name);
+                }
+            }
+        }
+        holding
     }
 
     fn crosses(&mut self, path: &Path) {
@@ -432,19 +554,125 @@ impl GitCommand<'_> {
             .then(|| Reason::ReachesARemote(format!("remote {change}")))
     }
 
-    fn without_its_message(&self) -> Vec<String> {
-        let takes_a_message = GIT_TAKES_A_MESSAGE.contains(&self.name);
-        let mut is_message = false;
-        let args = self.args.iter().filter(|arg| {
-            let follows_its_flag = std::mem::replace(
-                &mut is_message,
-                *arg == "--message"
-                    || (arg.starts_with('-') && !arg.starts_with("--") && arg.ends_with('m')),
-            );
-            !(takes_a_message && (follows_its_flag || arg.starts_with("--message=")))
-        });
-        self.before.iter().chain(args).cloned().collect()
+    fn flags_before_text(&self) -> Option<(&'static [char], &'static str)> {
+        if GIT_TAKES_A_MESSAGE.contains(&self.name) {
+            Some((&['m'], "--message"))
+        } else if GIT_SEARCHES_HISTORY.contains(&self.name) {
+            Some((&['S', 'G'], "--grep"))
+        } else {
+            (self.name == GIT_GREP).then_some((&['e'], "-e"))
+        }
     }
+
+    fn without_text_it_only_handles(&self) -> Vec<String> {
+        let Some((letters, long)) = self.flags_before_text() else {
+            return self.before.iter().chain(self.args).cloned().collect();
+        };
+        let mut pattern_is_due = self.name == GIT_GREP
+            && !self.args.iter().any(|arg| {
+                short_flags(arg)
+                    .is_some_and(|flags| flags.starts_with('e') || flags.ends_with(['e', 'f']))
+            });
+        let mut kept = self.before.to_vec();
+        let mut previous = "";
+        for arg in self.args {
+            let flag = std::mem::replace(&mut previous, arg);
+            let follows_its_flag = flag == long
+                || short_flags(flag).is_some_and(|flags| {
+                    flags.ends_with(letters) && (flags.len() == 1 || !flags.starts_with(letters))
+                });
+            if follows_its_flag {
+                previous = "";
+                continue;
+            }
+            let holds_text = short_flags(arg)
+                .is_some_and(|flags| flags.len() > 1 && flags.starts_with(letters))
+                || arg
+                    .strip_prefix(long)
+                    .is_some_and(|rest| rest.starts_with('='));
+            let is_the_pattern = pattern_is_due
+                && !arg.starts_with('-')
+                && !GIT_GREP_FLAGS_WITH_A_VALUE.contains(&flag);
+            if is_the_pattern {
+                pattern_is_due = false;
+            } else if !holds_text {
+                kept.push(arg.clone());
+            }
+        }
+        kept
+    }
+}
+
+fn short_flags(arg: &str) -> Option<&str> {
+    arg.strip_prefix('-')
+        .filter(|flags| !flags.is_empty() && !flags.starts_with('-'))
+}
+
+fn here_string_of(pipeline: &Pipeline, at: usize, written: &str) -> Option<Simple> {
+    if !pipeline.commands[at].shape().contains("<<<<str>") {
+        return None;
+    }
+    written.match_indices("<<<").find_map(|(start, operator)| {
+        let after = &written[start + operator.len()..];
+        let from_here = pipelines(&format!("cat <<<{after}")).into_iter().next()?;
+        let is_this_one = from_here.commands.len() == pipeline.commands.len() - at
+            && from_here
+                .text
+                .strip_prefix("cat ")
+                .is_some_and(|rest| pipeline.text.ends_with(rest));
+        let echoed = pipelines(&format!("echo {after}")).into_iter().next()?;
+        echoed.commands.into_iter().next().filter(|_| is_this_one)
+    })
+}
+
+fn code_given_to(simple: &Simple, program: &str, args: &[String]) -> Vec<Code> {
+    let version = |rest: &str| rest.chars().all(|c| c.is_ascii_digit() || c == '.');
+    let flags = CODE_FLAGS
+        .iter()
+        .find(|flags| program.strip_prefix(flags.interpreter).is_some_and(version));
+    let mut given = Vec::new();
+    if let Some(flags) = flags {
+        for (at, arg) in args.iter().enumerate() {
+            let Some(attached) = short_flags(arg).and_then(|letters| {
+                letters
+                    .trim_start_matches(|c| flags.may_come_before.contains(c))
+                    .strip_prefix(flags.take_code)
+            }) else {
+                continue;
+            };
+            if !attached.is_empty() {
+                given.push(Code {
+                    argument: arg.clone(),
+                    text: attached.to_owned(),
+                });
+            } else if let Some(next) = args.get(at + 1) {
+                given.push(Code {
+                    argument: next.clone(),
+                    text: next.clone(),
+                });
+            }
+        }
+    }
+    if given.is_empty() {
+        given.extend(simple.inline_script().map(|script| Code {
+            argument: script.code.clone(),
+            text: script.code,
+        }));
+    }
+    given
+}
+
+fn uses_any(text: &str, variables: &[String]) -> bool {
+    variables.iter().any(|name| {
+        [format!("${name}"), format!("${{{name}")]
+            .iter()
+            .any(|spelled| {
+                text.match_indices(spelled.as_str()).any(|(at, _)| {
+                    !text[at + spelled.len()..]
+                        .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            })
+    })
 }
 
 fn words_of_code(code: &str) -> Vec<String> {
@@ -520,26 +748,32 @@ fn as_one_word(word: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-fn redirected_to_and_assigned(pipeline: &str) -> Vec<&str> {
-    let mut named = Vec::new();
+fn redirected_to(pipeline: &str) -> impl Iterator<Item = &str> {
+    pipeline
+        .split_whitespace()
+        .filter_map(|word| {
+            word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&')
+                .strip_prefix('>')
+        })
+        .map(|target| {
+            target
+                .trim_start_matches(['>', '|', '&'])
+                .trim_matches(['\'', '"'])
+        })
+        .filter(|target| !target.is_empty())
+}
+
+fn assigned_first(pipeline: &str) -> Vec<&str> {
+    let mut values = Vec::new();
     let mut begins_a_command = true;
     for word in pipeline.split_whitespace() {
-        let after_fd = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
-        if let Some(target) = after_fd.strip_prefix('>') {
-            named.push(
-                target
-                    .trim_start_matches(['>', '|', '&'])
-                    .trim_matches(['\'', '"']),
-            );
-        } else if begins_a_command && is_assignment(word) {
-            named.extend(
-                word.split_once('=')
-                    .map(|(_, value)| value.trim_matches(['\'', '"'])),
-            );
-            continue;
+        match word.split_once('=') {
+            Some((_, value)) if begins_a_command && is_assignment(word) => {
+                values.push(value.trim_matches(['\'', '"']));
+            }
+            _ => begins_a_command = word == "|",
         }
-        begins_a_command = word == "|";
     }
-    named.retain(|word| !word.is_empty());
-    named
+    values.retain(|value| !value.is_empty());
+    values
 }
