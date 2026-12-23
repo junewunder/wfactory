@@ -29,6 +29,7 @@ mod providers;
 mod readiness_command;
 mod red_base;
 mod red_tip;
+mod retired;
 mod rules;
 mod tell_owner;
 mod test_proofs;
