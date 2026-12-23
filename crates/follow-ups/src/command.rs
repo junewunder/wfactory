@@ -10,7 +10,7 @@ use crate::kept;
 enum FollowUps {
     #[command(
         about = "Keep each message typed after a session's first tool call, with the calls just before it and the unit held at the time",
-        after_help = "Reads Claude Code's transcripts and the factory's session log and writes only to follow-ups/ in the state directory, one JSON record a line. Nothing runs this on a schedule and nothing reads the records into a prompt. What was typed before a session's first tool call is its request and is left out. So are headless sessions, subagents and messages marked as sent by a program. Collecting again adds new messages, fills in units for sessions that have since ended and keeps the records of transcripts since deleted."
+        after_help = "Reads Claude Code's transcripts and the factory's session log and writes only to follow-ups/ in the state directory, one JSON record a line. Nothing runs this on a schedule and nothing reads the records into a prompt. What was typed before a session's first tool call is its request and is left out. So are headless sessions, subagents and messages marked as sent by a program. Only holds that ended with a submit get a unit attached. Collecting again adds new messages, fills in units for sessions that have since submitted and keeps the records of transcripts since deleted."
     )]
     Collect {
         #[arg(

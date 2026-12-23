@@ -17,7 +17,7 @@ WITH events AS (
          json_extract(fields, '$.session') AS session
   FROM event WHERE name IN ('session.handed', 'session.ended')
 ), paired AS (
-  SELECT *, lag(CASE WHEN name = 'session.handed' THEN at END)
+  SELECT *, min(CASE WHEN name = 'session.handed' THEN at END)
             OVER (PARTITION BY unit, attempt, effect, holder ORDER BY at, id) AS handed
   FROM events WHERE holder IS NOT NULL
 )

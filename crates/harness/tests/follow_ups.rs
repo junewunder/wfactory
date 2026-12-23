@@ -229,6 +229,31 @@ fn only_follow_ups_between_the_handoff_and_submit_belong_to_the_unit() {
 }
 
 #[test]
+fn resuming_a_session_keeps_the_unit_on_follow_ups_since_the_first_handoff() {
+    let mut lines = call("ls").to_vec();
+    lines.push(typed("before restart"));
+    lines.extend(call("pwd"));
+    lines.push(typed("after restart"));
+    let checkout = Checkout::with_transcript(&lines);
+    let unit = checkout.unit("Say hello", "issue:1");
+    let mut step = json!({
+        "holder": "claude-session-a-session", "unit": unit, "attempt": 3, "effect": 5
+    });
+    checkout.event(1, "session.handed", step.clone());
+    let mut resumed = step.clone();
+    resumed["resuming"] = json!(true);
+    checkout.event(3, "session.handed", resumed);
+    step["session"] = json!("a-session");
+    checkout.event(6, "session.ended", step);
+
+    assert_eq!(checkout.collect()["added"], 2);
+    let records = checkout.records();
+    let expected = json!({"id": unit, "title": "Say hello", "key": "issue:1", "attempt": 3});
+    assert_eq!(records[0]["unit"], expected);
+    assert_eq!(records[1]["unit"], expected);
+}
+
+#[test]
 fn the_thread_id_cannot_stand_in_for_the_claude_session_id() {
     let mut lines = call("ls").to_vec();
     lines.push(typed(REDIRECTION));
