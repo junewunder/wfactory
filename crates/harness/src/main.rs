@@ -180,6 +180,7 @@ fn offered_to_sessions(factory: Factory) -> Factory {
         .fold(factory, Factory::owner_job)
         .job_target(test_target::job_target())
         .tool(tell_owner::tool())
+        .tool(experiment::tried())
 }
 
 fn owner_job_names() -> Vec<String> {

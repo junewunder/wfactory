@@ -204,6 +204,10 @@ A record is edited by hand, so only the loader the gate runs can see a design ch
 
 A session searches before it starts an experiment, in its own words and not in the record's. Asking for every word would answer that an idea was never tried because one word differed, and that answer costs a repeated experiment. A weak match costs a line at the end of the list.
 
+### What was tried is told to a session that asks
+
+Past results in the ground rules would charge every session for every experiment, and most sessions try nothing. So `experiments_tried` answers from the records, and neither its description nor the instructions name one. A finding set aside by a reopen still makes its experiment match, because the subject was tried, but the answer leaves it out, because it is in doubt.
+
 ### An experiment that found nothing closes like any other
 
 A negative or abandoned experiment teaches as much as one that worked, and is the one most likely to be run again by someone who never heard of it. So all four outcomes ask for the same words and end the same way, with no exit status or log line that marks one as a failure. What stays uncertain and what comes next are asked for even when the answer is nothing, because a blank cannot be told from a question nobody considered.
