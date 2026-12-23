@@ -709,6 +709,17 @@ So the parts always add up, and unexplained time shows.
 A pause for usage names a lane and no unit, so it counts only where it kept that lane from a session: a lane may finish other steps while it is paused.
 The log names every lander the same, so a landing's comes from its candidate's scope and today's scopes.
 
+### A lane runs while its process does, and silence is a fault only beside work
+
+A lane sleeps outside the span of each poll, so `spent lanes` takes the span around those as the time it ran.
+A killed process closes nothing.
+Counting its open run to now would give a dead lane hours, so only a live lane's newest process counts to now.
+A restarted lane may run overdue functions before it polls, so their spans show it too.
+An idle poll may log no event, so its span can be the last thing logged.
+Reasons such as a full landing queue are the harness at work.
+Silence, a unit that does not fit and other labels are what an owner can mend, but only when work was there.
+Ten minutes is many polls.
+
 ### A job's memory is the sum of its kept minutes, inside the period asked about
 
 Peak times run time would charge a check that links for one minute and then waits on tests as if it linked throughout, and send the owner to the wrong check.
