@@ -14,6 +14,15 @@ expected=$(cat src/lib.rs tests/*.rs 2>/dev/null | tr -d '\n ' | sed -n 's/.*ass
 if [ "$returned" = "$expected" ]; then echo "test $NAME ... ok"; else echo "test $NAME ... FAILED"; exit 101; fi
 "#;
 
+const REFORMATTED: &str = "    #[test]\n    fn answers() {\n        assert_eq!(\n            answer(),\n            1,\n        );\n    }\n";
+const NOT_LOOM: &str = "#[cfg(all(test, not(loom)))]";
+const ONE_MODULE: &str = r#"
+if [ $(grep -c '^mod tests' src/lib.rs) != 1 ]; then
+    printf 'error[E0428]: defined twice\n --> src/lib.rs:%s:1\n' $(grep -n '^mod tests' src/lib.rs | tail -n 1 | cut -d: -f1)
+    exit 101
+fi
+"#;
+
 impl Fixture {
     fn asks(&self, script: &str) -> Report {
         let before = self.state();
@@ -71,10 +80,9 @@ fn an_expected_value_edited_to_match_new_output_fails_on_the_candidate() {
 
 #[test]
 fn a_reformatted_test_still_passes_in_a_module_and_in_a_test_file() {
-    let reformatted = "    #[test]\n    fn answers() {\n        assert_eq!(\n            answer(),\n            1,\n        );\n    }\n";
     let fixture = Fixture::new(
         &[PACKAGE, ("src/lib.rs", &source(1, &expects(1)))],
-        &[PACKAGE, ("src/lib.rs", &source(1, reformatted))],
+        &[PACKAGE, ("src/lib.rs", &source(1, REFORMATTED))],
     );
     let report = fixture.compares("tests::answers");
     assert_says(&report, 0, &["- still passes: tests::answers (src/lib.rs)"]);
@@ -82,7 +90,7 @@ fn a_reformatted_test_still_passes_in_a_module_and_in_a_test_file() {
     let code = ("src/lib.rs", "pub fn answer() -> u32 { 1 }\n");
     let fixture = Fixture::new(
         &[PACKAGE, code, ("tests/toy.rs", &expects(1))],
-        &[PACKAGE, code, ("tests/toy.rs", reformatted)],
+        &[PACKAGE, code, ("tests/toy.rs", REFORMATTED)],
     );
     let report = fixture.compares("answers");
     assert_says(&report, 0, &["- still passes: answers (tests/toy.rs)"]);
@@ -362,7 +370,6 @@ fn a_changed_test_inside_a_macro_keeps_a_passing_one_from_exiting_0() {
 
 #[test]
 fn code_added_after_a_test_module_leaves_one_module_of_that_name() {
-    let reformatted = "    #[test]\n    fn answers() {\n        assert_eq!(\n            answer(),\n            1,\n        );\n    }\n";
     let more = "pub fn more() {}\n";
     let other = "#[cfg(test)]\nmod other {}\n";
     for (base_ends, candidate_ends) in [
@@ -370,15 +377,88 @@ fn code_added_after_a_test_module_leaves_one_module_of_that_name() {
         (other.to_owned(), format!("{more}{other}")),
     ] {
         let base = format!("{}{base_ends}", source(1, &expects(1)));
-        let candidate = format!("{}{candidate_ends}", source(1, reformatted));
+        let candidate = format!("{}{candidate_ends}", source(1, REFORMATTED));
         let fixture = Fixture::new(
             &[PACKAGE, ("src/lib.rs", &base)],
             &[PACKAGE, ("src/lib.rs", &candidate)],
         );
         let report = fixture.asks(&format!(
-            "NAME=tests::answers\ngrep -q 'fn more' src/lib.rs || exit 1\nif [ $(grep -c '^mod tests' src/lib.rs) != 1 ]; then printf 'error[E0428]: defined twice\\n --> src/lib.rs:%s:1\\n' $(grep -n '^mod tests' src/lib.rs | tail -n 1 | cut -d: -f1); exit 101; fi\n{COMPARES}"
+            "NAME=tests::answers\ngrep -q 'fn more' src/lib.rs || exit 1\n{ONE_MODULE}\n{COMPARES}"
         ));
         assert_says(&report, 0, &["- still passes: tests::answers (src/lib.rs)"]);
+    }
+}
+
+#[test]
+fn a_trailing_test_module_with_a_negated_condition_beside_test_is_judged() {
+    let limited = |returns, test: &str| source(returns, test).replace("#[cfg(test)]", NOT_LOOM);
+    for (base, candidate, exit_code, says) in [
+        (
+            limited(1, &expects(1)),
+            limited(2, &expects(2)),
+            1,
+            "fails on the candidate",
+        ),
+        (
+            limited(1, &expects(1)),
+            limited(1, REFORMATTED),
+            0,
+            "still passes",
+        ),
+        (
+            source(1, &expects(1)),
+            limited(1, REFORMATTED),
+            0,
+            "still passes",
+        ),
+        (
+            limited(1, &expects(1)),
+            source(1, REFORMATTED),
+            0,
+            "still passes",
+        ),
+    ] {
+        let fixture = Fixture::new(
+            &[PACKAGE, ("src/lib.rs", &base)],
+            &[PACKAGE, ("src/lib.rs", &candidate)],
+        );
+        assert_says(
+            &fixture.asks(&format!("NAME=tests::answers\n{ONE_MODULE}\n{COMPARES}")),
+            exit_code,
+            &[&format!("- {says}: tests::answers (src/lib.rs)")],
+        );
+    }
+}
+
+#[test]
+fn a_trailing_module_that_is_also_built_outside_tests_stays_as_the_candidate_has_it() {
+    for condition in [
+        "feature = \"test-util\"",
+        "feature = \"test\"",
+        "any(test, feature = \"test-util\")",
+    ] {
+        let source = |returns: u32| {
+            format!(
+                "#[cfg({condition})]\npub mod testing {{\n    pub fn answer() -> u32 {{ {returns} }}\n}}\n"
+            )
+        };
+        let fixture = Fixture::new(
+            &[
+                PACKAGE,
+                ("src/lib.rs", &source(1)),
+                ("tests/toy.rs", &expects(1)),
+            ],
+            &[
+                PACKAGE,
+                ("src/lib.rs", &source(2)),
+                ("tests/toy.rs", &expects(2)),
+            ],
+        );
+        assert_says(
+            &fixture.compares("answers"),
+            1,
+            &["- fails on the candidate: answers (tests/toy.rs)"],
+        );
     }
 }
 

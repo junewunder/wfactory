@@ -57,10 +57,10 @@ impl Results {
 
 fn result(line: &str) -> Option<(String, Outcome)> {
     let (name, said) = line.strip_prefix("test ")?.split_once(" ... ")?;
-    let outcome = match said.split([' ', ',']).next()? {
+    let outcome = match said.trim_end() {
         "ok" => Outcome::Passed,
         "FAILED" => Outcome::Failed,
-        "ignored" => Outcome::Ignored,
+        said if said.split([' ', ',']).next() == Some("ignored") => Outcome::Ignored,
         _ => return None,
     };
     Some((name.to_owned(), outcome))
@@ -88,6 +88,17 @@ mod tests {
         assert_eq!(results.of("a::four", false), []);
         assert_eq!(results.of("a::five", false), []);
         assert_eq!(results.of("a::five", true), [Outcome::Failed]);
+    }
+
+    #[test]
+    fn what_a_test_prints_after_its_name_is_no_result() {
+        let results = Results::read(
+            "test a ... ok, going on\nFAILED\ntest b ... ok then\nFAILED\ntest c ... FAILED once\nok\ntest d ... ok\r\n",
+        );
+        for name in ["a", "b", "c"] {
+            assert_eq!(results.of(name, false), [], "{name}");
+        }
+        assert_eq!(results.of("d", false), [Outcome::Passed]);
     }
 
     #[test]

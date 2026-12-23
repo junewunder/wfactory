@@ -2,7 +2,9 @@ use std::ops::{Range, RangeInclusive};
 
 use anyhow::{Context, bail, ensure};
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
-use syn::{AttrStyle, Attribute, Item, ItemFn, ItemMacro, ItemMod};
+use syn::parse::{Parse, ParseStream};
+use syn::punctuated::Punctuated;
+use syn::{AttrStyle, Attribute, Item, ItemFn, ItemMacro, ItemMod, LitBool, Meta, Token};
 
 const TESTED_ONCE: &str = "test";
 const TESTED_BY_CASE: [&str; 2] = ["rstest", "test_case"];
@@ -23,11 +25,20 @@ struct Module {
     built: Built,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Built {
     OnlyInTests,
-    OnlyOutsideTests,
+    NeverInTests,
     Always,
+}
+
+enum Condition {
+    InTests,
+    Always(bool),
+    Not(Vec<Condition>),
+    All(Vec<Condition>),
+    Any(Vec<Condition>),
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,7 +157,7 @@ impl<'a> RustTests<'a> {
                 continue;
             }
             match module.built {
-                Built::OnlyOutsideTests => {}
+                Built::NeverInTests => {}
                 Built::Always => bail!(
                     "the candidate has a module {} that is not only built in tests, so the old one of that name cannot be put beside it",
                     module.name
@@ -306,28 +317,72 @@ fn start(attributes: &[Attribute]) -> Option<usize> {
 }
 
 fn built(module: &ItemMod) -> Built {
-    module
+    let conditions: Vec<Condition> = module
         .attrs
         .iter()
         .filter(|attribute| {
             matches!(attribute.style, AttrStyle::Outer) && attribute.path().is_ident("cfg")
         })
-        .find_map(|attribute| {
-            let condition = attribute.meta.require_list().ok()?.tokens.to_string();
-            let says = |wanted: &str| {
-                condition
-                    .split(|letter: char| !letter.is_alphanumeric() && letter != '_')
-                    .any(|word| word == wanted)
-            };
-            says("test").then(|| {
-                if says("not") {
-                    Built::OnlyOutsideTests
-                } else {
-                    Built::OnlyInTests
-                }
-            })
+        .filter_map(|attribute| attribute.parse_args_with(Condition::list).ok())
+        .flatten()
+        .collect();
+    let can_be_built = |in_tests: bool| {
+        conditions
+            .iter()
+            .all(|condition| condition.can_be(true, in_tests))
+    };
+    match (can_be_built(true), can_be_built(false)) {
+        (true, true) => Built::Always,
+        (true, false) => Built::OnlyInTests,
+        (false, _) => Built::NeverInTests,
+    }
+}
+
+impl Parse for Condition {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Condition> {
+        if input.peek(LitBool) {
+            return Ok(Condition::Always(input.parse::<LitBool>()?.value));
+        }
+        let condition: Meta = input.parse()?;
+        let Meta::List(list) = &condition else {
+            return Ok(match condition {
+                Meta::Path(name) if name.is_ident(TESTED_ONCE) => Condition::InTests,
+                _ => Condition::Unknown,
+            });
+        };
+        let inner = || list.parse_args_with(Condition::list);
+        Ok(if list.path.is_ident("not") {
+            Condition::Not(inner()?)
+        } else if list.path.is_ident("all") {
+            Condition::All(inner()?)
+        } else if list.path.is_ident("any") {
+            Condition::Any(inner()?)
+        } else {
+            Condition::Unknown
         })
-        .unwrap_or(Built::Always)
+    }
+}
+
+impl Condition {
+    fn list(input: ParseStream<'_>) -> syn::Result<Vec<Condition>> {
+        Ok(Punctuated::<Condition, Token![,]>::parse_terminated(input)?
+            .into_iter()
+            .collect())
+    }
+
+    fn can_be(&self, value: bool, in_tests: bool) -> bool {
+        let can_be = |inner: &Condition| inner.can_be(value, in_tests);
+        match self {
+            Condition::InTests => value == in_tests,
+            Condition::Always(holds) => value == *holds,
+            Condition::Not(inner) => inner.iter().all(|inner| inner.can_be(!value, in_tests)),
+            Condition::All(inner) if value => inner.iter().all(can_be),
+            Condition::All(inner) => inner.iter().any(can_be),
+            Condition::Any(inner) if value => inner.iter().any(can_be),
+            Condition::Any(inner) => inner.iter().all(can_be),
+            Condition::Unknown => true,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -382,6 +437,38 @@ mod tests {
             "#[cfg(not(test))]\nmod real {}\n",
         ] {
             assert!(RustTests::read(none).unwrap().trailing_text().is_none());
+        }
+    }
+
+    #[test]
+    fn a_module_is_a_test_module_only_when_its_condition_never_holds_outside_tests() {
+        for (attributes, wanted) in [
+            ("#[cfg(test)]", Built::OnlyInTests),
+            ("#[cfg(all(test, not(loom)))]", Built::OnlyInTests),
+            ("#[cfg(all(not(windows), test,))]", Built::OnlyInTests),
+            ("#[cfg(not(not(test)))]", Built::OnlyInTests),
+            ("#[cfg(not(any(not(test), miri)))]", Built::OnlyInTests),
+            ("#[cfg(any(all(test, unix), false))]", Built::OnlyInTests),
+            ("#[cfg(not(loom))]\n#[cfg(test)]", Built::OnlyInTests),
+            ("#[cfg(test,)]", Built::OnlyInTests),
+            ("#[cfg(not(test))]", Built::NeverInTests),
+            ("#[cfg(not(test,))]", Built::NeverInTests),
+            ("#[cfg(not(any(test, loom)))]", Built::NeverInTests),
+            ("#[cfg(all(unix, not(test)))]", Built::NeverInTests),
+            ("#[cfg(test)]\n#[cfg(not(test))]", Built::NeverInTests),
+            ("#[cfg(false)]", Built::NeverInTests),
+            ("#[cfg(any())]", Built::NeverInTests),
+            ("", Built::Always),
+            ("#[cfg(true)]", Built::Always),
+            ("#[cfg(feature = \"test\")]", Built::Always),
+            ("#[cfg(feature = \"test-util\")]", Built::Always),
+            ("#[cfg(not(feature = \"test\"))]", Built::Always),
+            ("#[cfg(any(test, feature = \"test-util\"))]", Built::Always),
+            ("#[cfg(not(all(test, loom)))]", Built::Always),
+            ("#[cfg(not(target(test)))]", Built::Always),
+        ] {
+            let module = syn::parse_str(&format!("{attributes}\nmod one {{}}")).unwrap();
+            assert_eq!(built(&module), wanted, "{attributes}");
         }
     }
 

@@ -99,7 +99,7 @@ impl OldTests {
             cannot.clone().or_else(|| {
                 (!old.is_trailing(test)).then(|| {
                     String::from(
-                        "only test modules that end a source file are put back, and it is in none",
+                        "only test modules that end a source file are put back, and it is in none: a test module is one whose cfg never holds outside tests",
                     )
                 })
             })
