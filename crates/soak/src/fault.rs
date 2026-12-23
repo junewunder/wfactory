@@ -80,9 +80,18 @@ pub enum Inject {
     Kill(Target),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    ItsUnit,
+    TheRun,
+}
+
+pub const KILL_ACTIVE_FOR: Duration = Duration::from_secs(os::RESTART_AFTER_SECS as u64);
+
 #[derive(Debug, Clone, Copy)]
 pub struct Fault {
     pub name: &'static str,
+    pub reach: Reach,
     pub while_open: &'static [&'static str],
     pub record: &'static str,
     pub inject: Inject,
@@ -98,13 +107,57 @@ pub struct Undo {
 #[derive(Debug, Deserialize)]
 struct Record {
     recovers_within: Option<SignedDuration>,
+    #[serde(default)]
+    never_paired_with: Vec<String>,
 }
 
 impl Fault {
+    fn read_record(&self) -> anyhow::Result<Record> {
+        toml::from_str(self.record)
+            .with_context(|| format!("cannot read the record of the fault {}", self.name))
+    }
+
     pub fn bound(&self) -> anyhow::Result<Option<SignedDuration>> {
-        let record: Record = toml::from_str(self.record)
-            .with_context(|| format!("cannot read the record of the fault {}", self.name))?;
-        Ok(record.recovers_within)
+        Ok(self.read_record()?.recovers_within)
+    }
+
+    pub fn active_for(&self) -> Duration {
+        self.undo.map_or(KILL_ACTIVE_FOR, |undo| undo.after)
+    }
+
+    pub fn pairs_with(&self, other: &Fault) -> anyhow::Result<bool> {
+        let excludes = |one: &Fault, two: &Fault| -> anyhow::Result<bool> {
+            let excluded = one.read_record()?.never_paired_with;
+            Ok(excluded.iter().any(|name| name == two.name))
+        };
+        Ok(self.name != other.name && !excludes(self, other)? && !excludes(other, self)?)
+    }
+
+    pub fn steps_shared_with(&self, other: &Fault) -> Vec<&'static str> {
+        let both = |steps: &[&'static str], others: &[&'static str]| {
+            steps
+                .iter()
+                .filter(|step| others.contains(step))
+                .copied()
+                .collect()
+        };
+        match (self.reach, other.reach) {
+            (Reach::TheRun, Reach::ItsUnit) => other.while_open.to_vec(),
+            (Reach::ItsUnit, Reach::TheRun) => self.while_open.to_vec(),
+            (Reach::ItsUnit, Reach::ItsUnit) if self.strikes_another_holder_than(other) => {
+                Vec::new()
+            }
+            _ => both(self.while_open, other.while_open),
+        }
+    }
+
+    fn strikes_another_holder_than(&self, other: &Fault) -> bool {
+        let (Inject::Kill(one), Inject::Kill(two)) = (self.inject, other.inject) else {
+            return false;
+        };
+        let is_lane = |target| matches!(target, Target::Lane | Target::LaneWithJob);
+        let is_lander = |target| matches!(target, Target::Lander);
+        is_lane(one) && is_lander(two) || is_lander(one) && is_lane(two)
     }
 }
 
@@ -116,6 +169,7 @@ const fn kill(
 ) -> Fault {
     Fault {
         name,
+        reach: Reach::ItsUnit,
         while_open,
         record,
         inject: Inject::Kill(target),
@@ -126,6 +180,7 @@ const fn kill(
 pub static FAULTS: &[Fault] = &[
     Fault {
         name: "stalled-worker",
+        reach: Reach::ItsUnit,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/stalled-worker.toml"),
         inject: Inject::Do(|struck| Ok(std::fs::write(struck.hold_file(), "")?)),
@@ -136,6 +191,7 @@ pub static FAULTS: &[Fault] = &[
     },
     Fault {
         name: "store-locked",
+        reach: Reach::TheRun,
         while_open: &["session", "check"],
         record: include_str!("../../../soak/faults/locked-store.toml"),
         inject: Inject::Do(|struck| struck.lock_the_store("BEGIN IMMEDIATE")),
@@ -149,6 +205,7 @@ pub static FAULTS: &[Fault] = &[
     },
     Fault {
         name: "store-moved",
+        reach: Reach::TheRun,
         while_open: &["session", "check"],
         record: include_str!("../../../soak/faults/store-moved-by-a-newer-build.toml"),
         inject: Inject::Do(|struck| struck.set_store_version(store::SCHEMA_VERSION + 1)),
@@ -162,6 +219,7 @@ pub static FAULTS: &[Fault] = &[
     },
     Fault {
         name: WORKER_FAILS,
+        reach: Reach::TheRun,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/worker-fails.toml"),
         inject: Inject::Do(|struck| struck.raises(WORKER_FAILS)),
@@ -172,6 +230,7 @@ pub static FAULTS: &[Fault] = &[
     },
     Fault {
         name: STARTS_REFUSED,
+        reach: Reach::TheRun,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/starts-refused.toml"),
         inject: Inject::Do(|struck| struck.raises(STARTS_REFUSED)),
@@ -182,6 +241,7 @@ pub static FAULTS: &[Fault] = &[
     },
     Fault {
         name: STARTS_SLOW,
+        reach: Reach::TheRun,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/starts-slow.toml"),
         inject: Inject::Do(|struck| struck.raises(STARTS_SLOW)),
@@ -381,6 +441,7 @@ mod tests {
         let bound = |record| {
             Fault {
                 name: "made-up",
+                reach: Reach::ItsUnit,
                 while_open: &["session"],
                 record,
                 inject: Inject::Do(|_| Ok(())),
@@ -394,6 +455,24 @@ mod tests {
         );
         assert_eq!(bound("").unwrap(), None);
         assert!(bound("recovers_within = \"soon\"").is_err());
+    }
+
+    #[test]
+    fn a_fault_shares_every_step_of_a_kill_when_it_reaches_the_run_and_a_lane_and_the_lander_share_none()
+     {
+        let shared = |one, two| named(one).unwrap().steps_shared_with(&named(two).unwrap());
+        assert_eq!(shared("store-locked", "kill-lander@push"), ["push"]);
+        assert_eq!(shared("kill-lander@push", "starts-refused"), ["push"]);
+        assert_eq!(shared("stalled-worker", "kill-lane@session"), ["session"]);
+        assert_eq!(
+            shared("kill-lander@check", "kill-check-job@check"),
+            ["check"]
+        );
+        assert!(shared("stalled-worker", "kill-lander@push").is_empty());
+        assert!(
+            shared("kill-lane@check", "kill-lander@check").is_empty(),
+            "one unit is with a lane or the lander, never both"
+        );
     }
 
     struct Fixture {

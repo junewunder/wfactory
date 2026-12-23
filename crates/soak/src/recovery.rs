@@ -6,6 +6,9 @@ use machines::Machine;
 use machines::unit::{Event, State};
 use rusqlite::{Connection, params};
 
+use crate::fault::KILL_ACTIVE_FOR;
+use crate::plan::Number;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Stood {
     pub injected: Timestamp,
@@ -13,18 +16,28 @@ pub struct Stood {
 }
 
 impl Stood {
-    fn over(&self) -> Timestamp {
+    pub fn over(&self) -> Timestamp {
         self.undone.unwrap_or(self.injected)
+    }
+
+    pub fn active_until(&self) -> anyhow::Result<Timestamp> {
+        Ok(match self.undone {
+            Some(undone) => undone,
+            None => self
+                .injected
+                .checked_add(SignedDuration::try_from(KILL_ACTIVE_FOR)?)?,
+        })
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct Strike {
-    pub number: usize,
+    pub number: Number,
     pub fault: &'static str,
     pub unit: i64,
     pub bound: Option<SignedDuration>,
     pub stood: Option<Stood>,
+    pub pair_over: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,10 +100,26 @@ fn next_move(store: &Connection, unit: i64, over: Timestamp) -> anyhow::Result<M
     Ok(Moved::NotAgain)
 }
 
+pub fn last_before(
+    recoveries: &[Recovery],
+    unit: i64,
+    at: Option<Timestamp>,
+) -> Option<(&Strike, Timestamp)> {
+    recoveries
+        .iter()
+        .map(Recovery::strike)
+        .filter_map(|strike| Some((strike, strike.stood?.injected)))
+        .filter(|(_, injected)| at.is_none_or(|at| *injected <= at))
+        .max_by_key(|(strike, injected)| (strike.unit == unit, *injected))
+}
+
 impl Recovery {
     pub fn measure(strike: Strike, store: &Connection) -> anyhow::Result<Recovery> {
         let measured = match strike.stood {
-            Some(stood) => Some((stood, next_move(store, strike.unit, stood.over())?)),
+            Some(stood) => {
+                let over = strike.pair_over.unwrap_or(stood.over());
+                Some((stood, next_move(store, strike.unit, over)?))
+            }
             None => None,
         };
         Ok(Recovery { strike, measured })
@@ -119,6 +148,7 @@ impl fmt::Display for Recovery {
             number,
             fault,
             unit,
+            pair_over,
             ..
         } = self.strike;
         write!(f, "fault {number}, {fault} on unit {unit}: ")?;
@@ -130,16 +160,18 @@ impl fmt::Display for Recovery {
             Some(undone) => write!(f, "undone at {undone}, ")?,
             None => write!(f, "nothing to undo, ")?,
         }
+        let since = pair_over.map_or("", |_| " from the end of both faults");
         match moved {
             Moved::After(took) => match self.past_its_bound(took) {
                 Some(bound) => write!(
                     f,
-                    "slow: recovered after {took:#}, past its bound of {bound:#}"
+                    "slow: recovered after {took:#}{since}, past its bound of {bound:#}"
                 ),
-                None => write!(f, "recovered after {took:#}"),
+                None => write!(f, "recovered after {took:#}{since}"),
             },
             Moved::DoneBeforeItWasOver => {
-                write!(f, "nothing to recover: the unit was done before the undo")
+                let over = pair_over.map_or("the undo", |_| "both faults were over");
+                write!(f, "nothing to recover: the unit was done before {over}")
             }
             Moved::NotAgain => write!(
                 f,
@@ -201,7 +233,10 @@ mod tests {
             bound: Option<SignedDuration>,
         ) -> Recovery {
             let strike = Strike {
-                number: 1,
+                number: Number {
+                    entry: 1,
+                    half: None,
+                },
                 fault: "made-up",
                 unit: 1,
                 bound,
@@ -209,6 +244,7 @@ mod tests {
                     injected: at(injected),
                     undone: undone.map(at),
                 }),
+                pair_over: None,
             };
             Recovery::measure(strike, self.store().sql().unwrap()).unwrap()
         }
@@ -257,6 +293,25 @@ mod tests {
             recovery.to_string(),
             "fault 1, made-up on unit 1: injected at 2027-01-15T08:00:10Z, undone at 2027-01-15T08:00:12Z, recovered after 7s"
         );
+    }
+
+    #[test]
+    fn a_fault_of_a_pair_is_measured_from_the_end_of_both() {
+        let fixture = killed_at_10_running_at_15_and_claimed_at_19();
+        let alone = fixture.recovery(10, None, Some(SignedDuration::from_secs(5)));
+        assert!(alone.fails());
+        let strike = Strike {
+            pair_over: Some(at(16)),
+            ..alone.strike
+        };
+        let paired = Recovery::measure(strike, fixture.store().sql().unwrap()).unwrap();
+        assert!(
+            paired
+                .to_string()
+                .ends_with("nothing to undo, recovered after 3s from the end of both faults"),
+            "{paired}"
+        );
+        assert!(!paired.fails());
     }
 
     #[test]

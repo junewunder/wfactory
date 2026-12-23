@@ -11,7 +11,7 @@ use regex::{Captures, Regex};
 use crate::Options;
 use crate::breach::Breach;
 use crate::plan::Plan;
-use crate::recovery::{Recovery, Strike};
+use crate::recovery::{Recovery, Strike, last_before};
 
 const LOG_LINES: usize = 80;
 const LINE_CHARS: usize = 400;
@@ -84,17 +84,8 @@ impl Reproductions<'_> {
             .collect()
     }
 
-    fn fault_before(&self, unit: i64, at: Option<Timestamp>) -> Option<(&Strike, Timestamp)> {
-        self.recoveries
-            .iter()
-            .map(Recovery::strike)
-            .filter_map(|strike| Some((strike, strike.stood?.injected)))
-            .filter(|(_, injected)| at.is_none_or(|at| *injected <= at))
-            .max_by_key(|(strike, injected)| (strike.unit == unit, *injected))
-    }
-
     fn slice(&self, unit: i64, at: Option<Timestamp>) -> anyhow::Result<Slice<'_>> {
-        let fault = self.fault_before(unit, at);
+        let fault = last_before(self.recoveries, unit, at);
         let until = at
             .map(|at| at.checked_add(LOGGED_WITHIN))
             .transpose()?
@@ -121,7 +112,7 @@ impl Reproductions<'_> {
             "{}\n\nA soak run of the toy factory with scripted workers, drawn from seed {}, ended with this breach. `{RUN_DIR}` stands for the directory of the run and `{OTHER_PATH}` for any other path.\n\n",
             breach.title, self.options.seed
         );
-        if self.plan.faults.is_empty() {
+        if self.plan.entries.is_empty() {
             text.push_str("The plan held no fault.\n");
         } else {
             write!(
@@ -217,6 +208,7 @@ mod tests {
     use tracker::Tracker;
 
     use super::*;
+    use crate::plan::Number;
     use crate::promises;
     use crate::recovery::Stood;
 
@@ -338,9 +330,9 @@ mod tests {
         }
     }
 
-    fn struck(number: usize, unit: i64, second: i64) -> Strike {
+    fn struck(entry: usize, unit: i64, second: i64) -> Strike {
         Strike {
-            number,
+            number: Number { entry, half: None },
             fault: "stalled-worker",
             unit,
             bound: None,
@@ -348,6 +340,7 @@ mod tests {
                 injected: at(second),
                 undone: Some(at(second + 1)),
             }),
+            pair_over: None,
         }
     }
 

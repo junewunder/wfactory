@@ -9,12 +9,12 @@ use rusqlite::Connection;
 
 use crate::fault::{Inject, Run, Struck, Undo};
 use crate::kill::Kills;
-use crate::plan::{Plan, Planned};
+use crate::plan::{Entry, Half, Number, Plan, Planned};
 use crate::recovery::{Recovery, Stood, Strike};
 use crate::rig::Looks;
 
 struct Turn<'a> {
-    number: usize,
+    number: Number,
     planned: &'a Planned,
     struck: Struck<'a>,
     state: State,
@@ -27,14 +27,27 @@ struct Turn<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Awaits {
     ItsStep,
+    ItsStepBeforeAnUndo,
     Undo,
     Nothing,
 }
 
+impl Awaits {
+    pub fn while_a_fault_stands(self) -> bool {
+        matches!(self, Awaits::ItsStepBeforeAnUndo | Awaits::Undo)
+    }
+}
+
+struct Round<'a> {
+    first: Turn<'a>,
+    second: Option<Turn<'a>>,
+}
+
 pub struct Injector<'a> {
-    turns: Vec<Turn<'a>>,
+    rounds: Vec<Round<'a>>,
     store: Connection,
     looks: Looks,
+    counts_looks: bool,
     kills: Kills<'a>,
 }
 
@@ -47,104 +60,108 @@ impl<'a> Injector<'a> {
         wall: &'a dyn Fn() -> Timestamp,
         kills: Kills<'a>,
     ) -> anyhow::Result<Injector<'a>> {
-        let turns: Vec<Turn<'_>> = plan
-            .faults
-            .iter()
-            .enumerate()
-            .map(|(at, planned)| {
-                let unit = planned.trigger.unit;
-                let function = function_of(unit)
-                    .with_context(|| format!("a fault is planned for unit {unit}, never filed"))?;
-                Ok(Turn {
-                    number: at + 1,
-                    planned,
-                    struck: Struck {
-                        run,
-                        function,
-                        lock: None,
-                    },
-                    state: State::INITIAL,
-                    injected_at: None,
-                    stood: None,
-                    bound: planned.fault.bound()?,
-                    wall,
+        let turn = |number, planned: &'a Planned| {
+            let unit = planned.trigger.unit;
+            let function = function_of(unit)
+                .with_context(|| format!("a fault is planned for unit {unit}, never filed"))?;
+            anyhow::Ok(Turn {
+                number,
+                planned,
+                struck: Struck {
+                    run,
+                    function,
+                    lock: None,
+                },
+                state: State::INITIAL,
+                injected_at: None,
+                stood: None,
+                bound: planned.fault.bound()?,
+                wall,
+            })
+        };
+        let rounds: Vec<Round<'_>> = (1..)
+            .zip(&plan.entries)
+            .map(|(entry, Entry { first, second })| {
+                let half = |half| Number {
+                    entry,
+                    half: second.is_some().then_some(half),
+                };
+                Ok(Round {
+                    first: turn(half(Half::First), first)?,
+                    second: second
+                        .as_ref()
+                        .map(|second| turn(half(Half::Second), second))
+                        .transpose()?,
                 })
             })
             .collect::<anyhow::Result<_>>()?;
         let looks = Looks::of(run.root);
-        if !turns.is_empty() {
+        let counts_looks = !rounds.is_empty();
+        if counts_looks {
             looks.count(0)?;
         }
         Ok(Injector {
-            turns,
+            rounds,
             store,
             looks,
+            counts_looks,
             kills,
         })
     }
 
     pub fn awaits(&self) -> Awaits {
-        match self.turns.iter().find(|turn| !turn.state.is_final()) {
-            Some(turn) if turn.state == State::Injected => Awaits::Undo,
-            Some(_) => Awaits::ItsStep,
-            None => Awaits::Nothing,
+        let Some(round) = self.rounds.iter().find(|round| !round.has_struck()) else {
+            return Awaits::Nothing;
+        };
+        let any = |state| round.turns().any(|turn| turn.state == state);
+        match (any(State::Planned), any(State::Injected)) {
+            (true, true) => Awaits::ItsStepBeforeAnUndo,
+            (true, false) => Awaits::ItsStep,
+            (false, _) => Awaits::Undo,
         }
     }
 
     pub fn look(&mut self, now: Instant, out: &mut dyn Write) -> anyhow::Result<()> {
-        let Some(turn) = self.turns.iter_mut().find(|turn| !turn.state.is_final()) else {
+        let Some(round) = self.rounds.iter_mut().find(|round| !round.is_over(now)) else {
             return Ok(());
         };
-        if let Some(at) = turn.injected_at {
-            return match &turn.planned.fault.undo {
-                Some(undo) if now.saturating_duration_since(at) >= undo.after => {
-                    turn.undoes(undo, out)
-                }
-                _ => Ok(()),
-            };
+        round.gives_up_a_second_too_late(now, out)?;
+        for turn in round.turns_mut() {
+            turn.undoes_once_past(now, out)?;
         }
-        let trigger = turn.planned.trigger;
-        match turn.planned.fault.inject {
-            Inject::Do(does) => {
-                if !trigger.is_met(&self.store)? {
-                    return self.looks.one_more();
-                }
-                turn.injects(does, out)?;
+        for turn in round.turns_mut() {
+            if turn.state != State::Planned {
+                continue;
             }
-            Inject::Kill(target) => {
-                let Some(mut command) = self.kills.ready(&mut self.store, trigger, target)? else {
-                    return self.looks.one_more();
-                };
-                let _span = tracing::info_span!(
-                    "soak.kill",
-                    fault = turn.number,
-                    unit = trigger.unit,
-                    step = trigger.step,
-                    ?target,
-                    ?command
-                )
-                .entered();
-                turn.injects(|_| (self.kills.run)(&mut command), out)?;
+            if !turn.strikes_if_met(&mut self.store, &self.kills, out)? {
+                return self.looks.one_more();
             }
+            turn.injected_at = Some(now);
         }
-        turn.injected_at = Some(now);
-        if self.turns.iter().all(|turn| turn.state != State::Planned) {
+        self.looks_no_more_once_none_is_planned()
+    }
+
+    fn looks_no_more_once_none_is_planned(&mut self) -> anyhow::Result<()> {
+        let mut turns = self.rounds.iter().flat_map(Round::turns);
+        if self.counts_looks && turns.all(|turn| turn.state != State::Planned) {
             self.looks.end()?;
+            self.counts_looks = false;
         }
         Ok(())
     }
 
     pub fn recoveries(&self) -> anyhow::Result<Vec<Recovery>> {
-        self.turns
+        self.rounds
             .iter()
-            .map(|turn| Recovery::measure(turn.strike(), &self.store))
+            .flat_map(Round::strikes)
+            .map(|strike| Recovery::measure(strike, &self.store))
             .collect()
     }
 
     pub fn end(&mut self, out: &mut dyn Write) -> anyhow::Result<()> {
-        for turn in &mut self.turns {
+        for turn in self.rounds.iter_mut().flat_map(Round::turns_mut) {
             if turn.state == State::Planned {
-                turn.gives_up(out)?;
+                turn.gives_up("", out)?;
             } else if turn.state == State::Injected
                 && let Some(undo) = &turn.planned.fault.undo
             {
@@ -155,14 +172,105 @@ impl<'a> Injector<'a> {
     }
 }
 
+impl<'a> Round<'a> {
+    fn turns(&self) -> impl Iterator<Item = &Turn<'a>> {
+        std::iter::once(&self.first).chain(&self.second)
+    }
+
+    fn turns_mut(&mut self) -> impl Iterator<Item = &mut Turn<'a>> {
+        std::iter::once(&mut self.first).chain(&mut self.second)
+    }
+
+    fn has_struck(&self) -> bool {
+        self.turns().all(|turn| turn.state.is_final())
+    }
+
+    fn is_over(&self, now: Instant) -> bool {
+        let still_active = |turn: &Turn<'_>| turn.injected_at.is_some() && !turn.is_past(now);
+        self.has_struck() && (self.second.is_none() || !self.turns().any(still_active))
+    }
+
+    fn gives_up_a_second_too_late(
+        &mut self,
+        now: Instant,
+        out: &mut dyn Write,
+    ) -> anyhow::Result<()> {
+        match &mut self.second {
+            Some(second) if second.state == State::Planned && self.first.is_past(now) => second
+                .gives_up(
+                    &format!(" before fault {} was over", self.first.number),
+                    out,
+                ),
+            _ => Ok(()),
+        }
+    }
+
+    fn strikes(&self) -> Vec<Strike> {
+        let over = |turn: &Turn<'_>| turn.stood.map(|stood| stood.over());
+        let pair_over = self
+            .second
+            .as_ref()
+            .and_then(|second| Some(over(&self.first)?.max(over(second)?)));
+        self.turns().map(|turn| turn.strike(pair_over)).collect()
+    }
+}
+
 impl Turn<'_> {
-    fn strike(&self) -> Strike {
+    fn is_past(&self, now: Instant) -> bool {
+        self.injected_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= self.planned.fault.active_for())
+    }
+
+    fn undoes_once_past(&mut self, now: Instant, out: &mut dyn Write) -> anyhow::Result<()> {
+        match &self.planned.fault.undo {
+            Some(undo) if self.state == State::Injected && self.is_past(now) => {
+                self.undoes(undo, out)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn strikes_if_met(
+        &mut self,
+        store: &mut Connection,
+        kills: &Kills<'_>,
+        out: &mut dyn Write,
+    ) -> anyhow::Result<bool> {
+        let trigger = self.planned.trigger;
+        match self.planned.fault.inject {
+            Inject::Do(does) => {
+                if !trigger.is_met(store)? {
+                    return Ok(false);
+                }
+                self.injects(does, out)?;
+            }
+            Inject::Kill(target) => {
+                let Some(mut command) = kills.ready(store, trigger, target)? else {
+                    return Ok(false);
+                };
+                let _span = tracing::info_span!(
+                    "soak.kill",
+                    fault = %self.number,
+                    unit = trigger.unit,
+                    step = trigger.step,
+                    ?target,
+                    ?command
+                )
+                .entered();
+                self.injects(|_| (kills.run)(&mut command), out)?;
+            }
+        }
+        Ok(true)
+    }
+
+    fn strike(&self, pair_over: Option<Timestamp>) -> Strike {
         Strike {
             number: self.number,
             fault: self.planned.fault.name,
             unit: self.planned.trigger.unit,
             bound: self.bound,
             stood: self.stood,
+            pair_over,
         }
     }
 
@@ -192,13 +300,15 @@ impl Turn<'_> {
         self.says("undone", out)
     }
 
-    fn gives_up(&mut self, out: &mut dyn Write) -> anyhow::Result<()> {
+    fn gives_up(&mut self, when: &str, out: &mut dyn Write) -> anyhow::Result<()> {
         self.state = step(self.state, Event::GiveUp)?;
         let trigger = self.planned.trigger;
         let why = match self.planned.fault.inject {
-            Inject::Do(_) => format!("never injected, as the run never saw that {trigger}"),
+            Inject::Do(_) => format!("never injected, as the run never saw that {trigger}{when}"),
             Inject::Kill(_) => {
-                format!("never injected, as the run never saw the target live while {trigger}")
+                format!(
+                    "never injected, as the run never saw the target live while {trigger}{when}"
+                )
             }
         };
         self.says(&why, out)
@@ -229,14 +339,18 @@ impl Turn<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::path::Path;
     use std::time::Duration;
 
     use super::*;
-    use crate::fault::Fault;
+    use crate::fault::{Fault, Reach};
+    use crate::pairs::{Candidates, overlap};
+    use crate::plan::StepOpen;
 
     static LEAVES_A_MARK: Fault = Fault {
         name: "mark",
+        reach: Reach::ItsUnit,
         while_open: &["session"],
         record: "",
         inject: Inject::Do(|struck| Ok(std::fs::write(struck.run.root.join(struck.function), "")?)),
@@ -248,6 +362,7 @@ mod tests {
 
     static KILLS: Fault = Fault {
         name: "kill",
+        reach: Reach::ItsUnit,
         while_open: &["session"],
         record: "recovers_within = \"5s\"",
         inject: Inject::Do(|struck| Ok(std::fs::write(struck.run.root.join(struck.function), "")?)),
@@ -328,6 +443,177 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "fault 1, mark: injected\nfault 1, mark: undone\nfault 2, mark: injected\nfault 2, mark: undone\n"
         );
+    }
+
+    static LEAVES_ANOTHER_MARK: Fault = Fault {
+        name: "another mark",
+        inject: Inject::Do(|_| Ok(())),
+        undo: Some(Undo {
+            after: Duration::from_secs(7),
+            does: |_| Ok(()),
+        }),
+        ..LEAVES_A_MARK
+    };
+
+    struct Timeline {
+        pairs: Vec<[Option<Stood>; 2]>,
+        said: String,
+    }
+
+    impl Timeline {
+        fn laid_out(plan: &Plan, opens: impl Fn(u64, &Connection)) -> Timeline {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let store = store_with_two_open_sessions(root);
+            let writer = Connection::open(root.join("state.db")).unwrap();
+            let os = os::Scripted::new();
+            let run = run_in(root);
+            let passed = Cell::new(0);
+            let wall = || wall() + SignedDuration::from_millis(passed.get());
+            let mut injector =
+                Injector::new(plan, &run, function_of, store, &wall, no_kills(&os)).unwrap();
+            let (start, mut out) = (beginning(), Vec::new());
+            for tick in 0..400 {
+                passed.set(tick * 250);
+                let now = start + Duration::from_millis(tick.unsigned_abs() * 250);
+                opens(tick.unsigned_abs() * 250, &writer);
+                injector.look(now, &mut out).unwrap();
+                if injector.awaits() == Awaits::Nothing {
+                    break;
+                }
+            }
+            injector.end(&mut out).unwrap();
+            Timeline {
+                pairs: injector
+                    .rounds
+                    .iter()
+                    .map(|round| [round.first.stood, round.second.as_ref().unwrap().stood])
+                    .collect(),
+                said: String::from_utf8(out).unwrap(),
+            }
+        }
+
+        fn has_a_moment_with_both_active_in_each_pair(&self) -> bool {
+            self.pairs.iter().all(|pair| match pair {
+                [Some(first), Some(second)] => overlap(first, second).unwrap().is_some(),
+                _ => false,
+            })
+        }
+    }
+
+    fn pairs_of(seed: u64, pairs: usize, faults: &[Fault], units: &[i64]) -> Plan {
+        Plan::draw_pairs(seed, pairs, Candidates::among(faults).unwrap(), units).unwrap()
+    }
+
+    #[test]
+    fn every_pair_has_a_moment_with_both_faults_active_and_ends_before_the_next_begins() {
+        let faults = [LEAVES_A_MARK, LEAVES_ANOTHER_MARK, KILLS];
+        for seed in 0..30 {
+            let plan = pairs_of(seed, 4, &faults, &[1, 2]);
+            let timeline = Timeline::laid_out(&plan, |_, _| ());
+            assert!(
+                timeline.has_a_moment_with_both_active_in_each_pair(),
+                "{plan}{}",
+                timeline.said
+            );
+            for pair in timeline.pairs.windows(2) {
+                let next = pair[1][0].unwrap().injected;
+                for stood in pair[0].iter().flatten() {
+                    assert!(
+                        stood.active_until().unwrap() <= next,
+                        "three faults are active at once: {plan}{}",
+                        timeline.said
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_timeline_whose_second_fault_comes_after_the_undo_of_the_first_has_no_such_moment() {
+        let at = |second| wall() + SignedDuration::from_secs(second);
+        let timeline = |second| Timeline {
+            pairs: vec![[(0, 2), (second, second + 2)].map(|(from, to)| {
+                Some(Stood {
+                    injected: at(from),
+                    undone: Some(at(to)),
+                })
+            })],
+            said: String::new(),
+        };
+        assert!(timeline(1).has_a_moment_with_both_active_in_each_pair());
+        assert!(!timeline(2).has_a_moment_with_both_active_in_each_pair());
+        assert!(!timeline(3).has_a_moment_with_both_active_in_each_pair());
+    }
+
+    #[test]
+    fn a_second_fault_whose_step_opens_only_after_the_first_is_over_is_never_injected() {
+        for (first, over) in [(LEAVES_A_MARK, 2000), (KILLS, 5000)] {
+            let on = |unit, fault| Planned {
+                fault,
+                trigger: StepOpen {
+                    unit,
+                    step: "session",
+                },
+            };
+            let mut plan = pairs_of(1, 1, &[LEAVES_A_MARK, KILLS], &[1]);
+            plan.entries[0] = Entry {
+                first: on(1, first),
+                second: Some(on(3, LEAVES_ANOTHER_MARK)),
+            };
+            let opens_at = |opens| {
+                Timeline::laid_out(&plan, move |now, store| {
+                    if now == opens {
+                        store
+                            .execute_batch(
+                                "INSERT INTO unit (id, title, state, attempt, holder, lease_until, created_at)
+                                 VALUES (3, 'Three', 'claimed', 1, 'lane-3', 9000, 1);
+                                 INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                                 VALUES (3, 1, 0, 'session', '{}', 1);",
+                            )
+                            .unwrap();
+                    }
+                })
+            };
+            let in_time = opens_at(over - 250);
+            assert!(
+                in_time.has_a_moment_with_both_active_in_each_pair(),
+                "{}",
+                in_time.said
+            );
+            let late = opens_at(over);
+            assert!(late.pairs[0][1].is_none(), "{}", late.said);
+            assert!(
+                late.said.contains("fault 1b, another mark: never injected, as the run never saw that unit 3 has its session step open before fault 1a was over"),
+                "{}",
+                late.said
+            );
+        }
+    }
+
+    #[test]
+    fn the_rig_looks_for_the_second_step_often_and_asks_nothing_of_the_store_while_the_first_stands()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut plan = pairs_of(1, 1, &[LEAVES_A_MARK, LEAVES_ANOTHER_MARK], &[1]);
+        plan.entries[0].first.fault = LEAVES_A_MARK;
+        plan.entries[0].second.as_mut().unwrap().trigger.unit = 3;
+        let store = store_with_two_open_sessions(root);
+        let os = os::Scripted::new();
+        let run = run_in(root);
+        let mut injector =
+            Injector::new(&plan, &run, function_of, store, &wall, no_kills(&os)).unwrap();
+        let start = beginning();
+        assert_eq!(injector.awaits(), Awaits::ItsStep);
+        injector.look(start, &mut Vec::new()).unwrap();
+        assert_eq!(injector.awaits(), Awaits::ItsStepBeforeAnUndo);
+        assert!(root.join("looks").exists(), "workers still wait to be seen");
+        injector
+            .look(start + Duration::from_secs(2), &mut Vec::new())
+            .unwrap();
+        assert_eq!(injector.awaits(), Awaits::Nothing);
+        assert!(!root.join("looks").exists());
     }
 
     #[test]

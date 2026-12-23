@@ -1,11 +1,12 @@
 use std::fmt;
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use lane::StepTag;
 use rusqlite::{Connection, OptionalExtension, params};
 use tracker::UnitId;
 
 use crate::fault::Fault;
+use crate::pairs::Candidates;
 use crate::random::Random;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,10 +75,73 @@ impl fmt::Display for Planned {
     }
 }
 
+impl Planned {
+    pub fn on(unit: i64, fault: Fault, random: &mut Random) -> anyhow::Result<Planned> {
+        let step = random
+            .pick(fault.while_open)
+            .with_context(|| format!("the fault {} names no step", fault.name))?;
+        Ok(Planned {
+            fault,
+            trigger: StepOpen { unit, step },
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub first: Planned,
+    pub second: Option<Planned>,
+}
+
+impl fmt::Display for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Entry { first, second } = self;
+        write!(f, "{first}")?;
+        match (second, first.fault.undo) {
+            (None, _) => Ok(()),
+            (Some(second), Some(_)) => write!(f, ", and before its undo {second}"),
+            (Some(second), None) => {
+                write!(f, ", and within {:?} {second}", first.fault.active_for())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Half {
+    First,
+    Second,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Number {
+    pub entry: usize,
+    pub half: Option<Half>,
+}
+
+impl fmt::Display for Number {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let half = match self.half {
+            None => "",
+            Some(Half::First) => "a",
+            Some(Half::Second) => "b",
+        };
+        write!(f, "{}{half}", self.entry)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Plan {
     seed: u64,
-    pub faults: Vec<Planned>,
+    pub entries: Vec<Entry>,
+}
+
+fn struck_by(entries: usize, units: &[i64], random: &mut Random) -> Vec<i64> {
+    let mut units = units.to_vec();
+    random.shuffle(&mut units);
+    let mut struck: Vec<i64> = units.into_iter().cycle().take(entries).collect();
+    struck.sort_unstable();
+    struck
 }
 
 impl Plan {
@@ -85,41 +149,52 @@ impl Plan {
         let mut random = Random::from_seed(seed);
         let mut faults = faults.to_vec();
         random.shuffle(&mut faults);
-        let mut units = units.to_vec();
-        random.shuffle(&mut units);
-        let mut struck: Vec<i64> = units.into_iter().cycle().take(faults.len()).collect();
-        struck.sort_unstable();
-        let planned = faults
+        let struck = struck_by(faults.len(), units, &mut random);
+        let entries = faults
             .into_iter()
             .enumerate()
             .map(|(at, fault)| {
                 let unit = *struck
                     .get(at)
                     .context("no unit is left for a fault to strike")?;
-                let step = random
-                    .pick(fault.while_open)
-                    .with_context(|| format!("the fault {} names no step", fault.name))?;
-                Ok(Planned {
-                    fault,
-                    trigger: StepOpen { unit, step },
+                Ok(Entry {
+                    first: Planned::on(unit, fault, &mut random)?,
+                    second: None,
                 })
             })
             .collect::<anyhow::Result<_>>()?;
-        Ok(Plan {
-            seed,
-            faults: planned,
-        })
+        Ok(Plan { seed, entries })
+    }
+
+    pub fn draw_pairs(
+        seed: u64,
+        pairs: usize,
+        candidates: Candidates,
+        units: &[i64],
+    ) -> anyhow::Result<Plan> {
+        let mut random = Random::from_seed(seed);
+        let struck = struck_by(pairs, units, &mut random);
+        ensure!(
+            struck.len() == pairs,
+            "no unit is left for a pair of faults to strike"
+        );
+        let entries = candidates.draw(&mut random, units, &struck)?;
+        Ok(Plan { seed, entries })
     }
 }
 
 impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.faults.is_empty() {
+        let Some(entry) = self.entries.first() else {
             return Ok(());
-        }
-        writeln!(f, "faults planned from seed {}, one at a time:", self.seed)?;
-        for (at, planned) in self.faults.iter().enumerate() {
-            writeln!(f, "  {}. {planned}", at + 1)?;
+        };
+        let (what, turns) = match entry.second {
+            None => ("faults", "one at a time"),
+            Some(_) => ("pairs of faults", "one pair at a time"),
+        };
+        writeln!(f, "{what} planned from seed {}, {turns}:", self.seed)?;
+        for (at, entry) in self.entries.iter().enumerate() {
+            writeln!(f, "  {}. {entry}", at + 1)?;
         }
         Ok(())
     }
@@ -131,11 +206,12 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::fault::{Inject, Undo};
+    use crate::fault::{Inject, Reach, Undo};
 
     const fn made_up(name: &'static str) -> Fault {
         Fault {
             name,
+            reach: Reach::ItsUnit,
             while_open: &["session", "check", "push"],
             record: "",
             inject: Inject::Do(|_| Ok(())),
@@ -185,7 +261,7 @@ mod tests {
     #[test]
     fn faults_with_no_unit_to_strike_are_refused() {
         assert!(Plan::draw(7, &[MADE_UP[0]], &[]).is_err());
-        assert!(Plan::draw(7, &[], &[]).unwrap().faults.is_empty());
+        assert!(Plan::draw(7, &[], &[]).unwrap().entries.is_empty());
     }
 
     const CHECK_OF_UNIT_3: StepOpen = StepOpen {
