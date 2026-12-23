@@ -1,0 +1,175 @@
+use std::path::Path;
+use std::process::ExitCode;
+
+use anyhow::Context;
+use jiff::Timestamp;
+use os::{Os, Systemd};
+
+use super::Factory;
+use crate::cli::StackLanderArgs;
+use crate::commands::open_store;
+use crate::output::Output;
+
+impl Factory {
+    pub(crate) fn land_stacks(
+        &self,
+        args: &StackLanderArgs,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let Some((check, gate_status)) = &self.stack_lander else {
+            anyhow::bail!(crate::stack_lander::NOT_SET_UP);
+        };
+        std::fs::create_dir_all(state_dir)?;
+        let mut store = open_store(state_dir, clock())?;
+        let kept_by = match args.run {
+            Some(run) => Some(crate::stack_lander::KeptBy {
+                run: tracker::RunId(run),
+                build: os::Build::running()?,
+            }),
+            None => None,
+        };
+        let _held = match crate::stack_lander::hold(
+            state_dir,
+            &self.branch,
+            kept_by.as_ref(),
+            &mut store,
+            args.idle,
+        )? {
+            Ok(held) => held,
+            Err(let_go) => return Ok(crate::stack_lander::ended_between_gates(let_go)),
+        };
+        let _awake =
+            crate::awake::stay_awake(&format!("the stack lander of {} is landing", self.branch));
+        let root = crate::logging::main_checkout().context(
+            "a stack lander lands on the branch of the git checkout it runs in, and this directory is not in one",
+        )?;
+        let state_dir = std::path::absolute(state_dir)?;
+        let os = Systemd::new();
+        let mut lander = self
+            .lander_of_stacks(root, &state_dir, gate_status)
+            .most(args.most);
+        let ended_by = crate::job::ending_signals()?;
+        let mut gate = crate::stack_lander::GateJobs {
+            kept_by,
+            ..self.gate_jobs(&mut store, &os, check, &state_dir, clock, &ended_by)
+        };
+        crate::stack_lander::land(&mut lander, &mut gate, args, out)
+    }
+
+    fn lander_of_stacks(
+        &self,
+        root: std::path::PathBuf,
+        state_dir: &Path,
+        gate_status: &str,
+    ) -> lane::StackLander {
+        lane::StackLander::new(self.gh.clone(), self.repo(root), state_dir, gate_status)
+            .most_ignored_bytes(self.stack_lander_keeps)
+            .resolve_with(self.stack_lander_resolvers.clone())
+            .home(std::env::var_os("HOME").map(std::path::PathBuf::from))
+    }
+
+    fn gate_jobs<'a>(
+        &self,
+        store: &'a mut store::Store,
+        os: &'a dyn Os,
+        check: &'a lane::RunCheck,
+        state_dir: &Path,
+        clock: &'a dyn Fn() -> Timestamp,
+        ended_by: &'a std::sync::mpsc::Receiver<i32>,
+    ) -> crate::stack_lander::GateJobs<'a> {
+        crate::stack_lander::GateJobs {
+            store,
+            os,
+            policy: jobs::Policy {
+                memory_reserve: self.memory_reserve,
+                machine_file: Some(jobs::machine_file()),
+                ..jobs::Policy::default()
+            },
+            check,
+            env: self.passed_env(),
+            output_dir: state_dir.join(lane::JOBS_DIR),
+            poll: self.poll,
+            room_poll: lane::DEFAULT_ROOM_POLL,
+            clock,
+            ended_by,
+            ended: None,
+            round_failed: false,
+            kept_by: None,
+        }
+    }
+
+    pub(super) fn lacks_a_stack_lander(&self, run: &tracker::Run) -> bool {
+        self.stack_lander.is_some() && !run.stack_lander
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use os::Scripted;
+
+    use super::Factory;
+    use crate::factory::up::tests::{asks_no_worker, open_run, up_of};
+
+    fn lands_stacks() -> Factory {
+        let suite = lane::RunCheck {
+            name: String::from("suite"),
+            command: vec![String::from("run-suite")],
+            time_limit: jiff::SignedDuration::from_mins(5),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            keyed: None,
+            red_at_base: None,
+        };
+        asks_no_worker().stack_lander(suite, "gate")
+    }
+
+    #[test]
+    fn up_says_a_run_without_the_stack_lander_needs_another_machine_that_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        let says_so = |factory: &Factory, words: &[&str]| {
+            let said = up_of(factory, &os, dir.path(), words).unwrap();
+            let keeps = said.contains(", keeping the stack lander");
+            assert_eq!(keeps, open_run(dir.path()).unwrap().stack_lander, "{said}");
+            said.contains(crate::up::NO_STACK_LANDER)
+        };
+        assert!(!says_so(&asks_no_worker(), &["--lanes", "1"]));
+        assert!(says_so(&lands_stacks(), &[]));
+        assert!(!says_so(&lands_stacks(), &["--stack-lander"]));
+        assert!(!says_so(&lands_stacks(), &["--lanes", "2"]));
+        assert!(says_so(&lands_stacks(), &["--stack-lander=false"]));
+    }
+
+    #[test]
+    fn the_stack_lander_gets_the_resolvers_its_factory_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = lane::Resolver::new("list", ["list.txt"], |_, _| Ok(())).unwrap();
+        let factory = lands_stacks().stack_lander_resolves_with(vec![list.clone()]);
+        let lander = factory.lander_of_stacks(dir.path().to_path_buf(), dir.path(), "gate");
+        assert_eq!(lander.resolvers(), [list]);
+    }
+
+    #[test]
+    fn the_stack_lander_looks_at_its_gates_as_often_as_its_factory_looks_at_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = super::open_store(dir.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();
+        let (_signals, ended_by) = std::sync::mpsc::channel();
+        let every = jiff::SignedDuration::from_millis(250);
+        let factory = lands_stacks().looks_at_jobs_every(every);
+        let (check, _) = factory.stack_lander.as_ref().unwrap();
+        let gate = factory
+            .gate_jobs(
+                &mut store,
+                &os::Scripted::new(),
+                check,
+                dir.path(),
+                &|| jiff::Timestamp::UNIX_EPOCH,
+                &ended_by,
+            )
+            .poll;
+        assert_eq!(gate, every);
+    }
+}

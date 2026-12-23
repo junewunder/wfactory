@@ -1,0 +1,157 @@
+use std::path::Path;
+use std::process::ExitCode;
+
+use anyhow::Context;
+use lane::Clock;
+
+use super::{Factory, SystemClock};
+use crate::commands::open_store;
+use crate::output::Output;
+
+impl Factory {
+    pub(super) fn keep(&self, state_dir: &Path, out: Output) -> anyhow::Result<ExitCode> {
+        let _held = lane::hold_keeper(state_dir)?;
+        let root = crate::logging::main_checkout()
+            .context("the keeper runs in the factory's main git checkout")?;
+        let exe = Factory::exe()?;
+        let os = crate::up::systemd();
+        let clock = SystemClock;
+        let mut store = match open_store(state_dir, clock.now()) {
+            Ok(store) => store,
+            Err(error) => return Ok(ExitCode::from(crate::up::keeper_cannot_open(error)?)),
+        };
+        let passed_env = self.passed_env();
+        let state = state_dir.to_string_lossy().into_owned();
+        let scoped = self.scoped.is_some();
+        let launch = |member: lane::Member, run: &tracker::Run| {
+            let mut command = vec![exe.clone(), String::from("--state-dir"), state.clone()];
+            command.extend(member_arguments(member, scoped, run));
+            jobs::Request {
+                sandbox: None,
+                command,
+                dir: root.clone(),
+                env: passed_env.clone(),
+                output_dir: state_dir.join(lane::JOBS_DIR),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+                time_limit: None,
+                tag: None,
+            }
+        };
+        let on_down = self.on_down;
+        let mut down_store = open_store(state_dir, clock.now())?;
+        let mut run_on_down = |down_store: &mut store::Store| -> Result<(), String> {
+            let Some(hook) = on_down else {
+                return Ok(());
+            };
+            let mut hand = crate::hand::Hand {
+                store: down_store,
+                state_dir,
+                clock: &crate::now,
+                root: Some(root.clone()),
+                gh: self.gh.clone(),
+                scopes: self.scoped.clone(),
+                out,
+            };
+            hook(&mut hand)
+        };
+        let file_build = |file: &Path| os::Build::of_file(file);
+        let mut keeper = lane::Keeper::new(
+            &mut store,
+            &os,
+            &clock,
+            &launch,
+            os::Build::running()?,
+            &file_build,
+        )
+        .with_scopes(self.scoped.as_ref());
+        let kept = crate::up::keep(&mut keeper, &mut down_store, &mut run_on_down, |store| {
+            crate::run_image::tidy(state_dir, &exe, store, &os)
+        })?;
+        tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
+        Ok(ExitCode::from(crate::up::keeper_exit(&kept)))
+    }
+}
+
+fn member_arguments(member: lane::Member, scoped: bool, run: &tracker::Run) -> Vec<String> {
+    match member {
+        lane::Member::Lane(lane) => vec![
+            String::from("lane"),
+            String::from("--name"),
+            tracker::lane_holder(lane),
+            String::from("--run"),
+            run.id.to_string(),
+        ],
+        lane::Member::Lander if scoped => vec![
+            String::from("lander"),
+            String::from("--scope"),
+            String::from(lane::SHARED_SCOPE),
+        ],
+        lane::Member::Lander => vec![String::from("lander")],
+        lane::Member::StackLander => vec![
+            String::from("stack-lander"),
+            String::from("--run"),
+            run.id.to_string(),
+        ],
+        lane::Member::ScopeLander { scope, .. } => vec![
+            String::from("lander"),
+            String::from("--scope"),
+            scope,
+            String::from("--until-empty"),
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::member_arguments;
+
+    #[test]
+    fn the_keeper_starts_the_one_lander_bare_the_shared_one_with_its_scope_and_a_unit_scopes_until_its_scope_is_empty()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let run = tracker::Runs::new(&mut store)
+            .up(
+                &tracker::Up {
+                    lanes: Some(2),
+                    ..tracker::Up::default()
+                },
+                jiff::Timestamp::UNIX_EPOCH,
+            )
+            .unwrap()
+            .run;
+        let zelda = lane::Member::ScopeLander {
+            seat: tracker::SCOPE_SEATS_FROM,
+            scope: String::from("zelda"),
+        };
+        for (member, scoped, arguments) in [
+            (lane::Member::Lander, false, vec!["lander"]),
+            (
+                lane::Member::Lander,
+                true,
+                vec!["lander", "--scope", "shared"],
+            ),
+            (
+                zelda,
+                true,
+                vec!["lander", "--scope", "zelda", "--until-empty"],
+            ),
+            (
+                lane::Member::StackLander,
+                false,
+                vec!["stack-lander", "--run", "1"],
+            ),
+            (
+                lane::Member::Lane(2),
+                true,
+                vec!["lane", "--name", "lane-2", "--run", "1"],
+            ),
+        ] {
+            assert_eq!(member_arguments(member, scoped, &run), arguments);
+        }
+    }
+}

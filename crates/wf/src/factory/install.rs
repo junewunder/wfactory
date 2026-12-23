@@ -1,0 +1,63 @@
+use std::path::Path;
+use std::process::ExitCode;
+
+use anyhow::Context;
+
+use super::Factory;
+use crate::output::Output;
+
+impl Factory {
+    pub(super) fn install(&self) -> anyhow::Result<crate::install::Install> {
+        let Some((manifest, bin)) = &self.built_from else {
+            anyhow::bail!(
+                "the factory does not say how it is built: add .built_from(manifest, env!(\"CARGO_BIN_NAME\")) with its Cargo.toml relative to the repo's top, such as .built_from(\"harness/Cargo.toml\", env!(\"CARGO_BIN_NAME\"))"
+            );
+        };
+        crate::install::Install::new(&self.name, manifest, bin)
+    }
+
+    pub(super) fn mcp_json_drift(
+        &self,
+        top: Option<&Path>,
+    ) -> Option<crate::install::McpJsonDrift> {
+        self.install().ok()?.mcp_json_drift(top?)
+    }
+
+    pub(super) fn write_mcp_json(&self, out: Output) -> anyhow::Result<ExitCode> {
+        let top = crate::logging::git_toplevel()
+                        .context("mcp --install writes the .mcp.json of the checkout it runs in, and this directory is not in one")?;
+        out.show(&self.install()?.write_mcp_json(&top)?)?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    pub(super) fn install_on_path(&self, out: Output) -> anyhow::Result<ExitCode> {
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|home| home.is_absolute())
+            .context("install writes ~/.local/bin, and HOME is not set")?;
+        let path_var = std::env::var("PATH").ok();
+        out.show(
+            &self
+                .install()?
+                .install_shim(&home.join(".local").join("bin"), path_var.as_deref())?,
+        )?;
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Factory;
+
+    #[test]
+    fn a_factory_that_does_not_say_how_it_is_built_is_told_to_add_built_from() {
+        let refused = Factory::new("x").install().unwrap_err().to_string();
+        assert!(refused.contains("add .built_from(manifest"), "{refused}");
+        let install = Factory::new("x")
+            .built_from("f/Cargo.toml", "x-factory")
+            .install()
+            .unwrap();
+        assert_eq!(install.bin, "x-factory");
+        assert!(Factory::new("x").mcp_json_drift(None).is_none());
+    }
+}
