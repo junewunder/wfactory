@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use machines::experiment::State;
 
 use crate::text::SCOPE_TEXT_MAX_WORDS;
-use crate::{AdoptionId, ArmCounts, BadId, BadSlug, Id, MAX_FINDINGS, Slug};
+use crate::{AdoptionId, ArmCounts, BadId, BadSlug, Id, MAX_FINDINGS, Pinned, Slug};
 
 const KEEP_LONG_MATERIAL: &str =
     "keep long material with the trial evidence under the state directory";
@@ -162,7 +162,7 @@ pub enum Problem {
         found: Vec<String>,
     },
     #[error(
-        "{} does not say its {}: every field of an adoption but default_arm is required, so write what is missing, also to say that nothing was replaced", path.display(), missing.join(", ")
+        "{} does not say its {}: every field of an adoption but issue, rewords and default_arm is required, so write what is missing, also to say that nothing was replaced", path.display(), missing.join(", ")
     )]
     Unstated {
         path: PathBuf,
@@ -183,6 +183,10 @@ pub enum Problem {
         standing: String,
         otherwise: &'static str,
     },
+    #[error(
+        "{} rests on an issue alone and has {scope} in its scope: an issue is evidence only for a change to {} or {}, so cite an experiment closed as supported or refuted, or take {scope} out", path.display(), Pinned::GroundRules.path(), Pinned::AgentsMd.path()
+    )]
+    OnlyAnIssue { path: PathBuf, scope: String },
     #[error(
         "{} names {scope:?}, which is no path from the repo's root: write it as git ls-files does there, such as docs/harness.md", path.display()
     )]

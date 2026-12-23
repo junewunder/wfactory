@@ -137,6 +137,16 @@ impl Decisions {
         };
         problems.extend(unfit_evidence(&path, &adoption.evidence, decided, fitness));
         let is_retired = decided.retirement_of(id).is_some();
+        if !is_retired {
+            problems.extend(
+                adoption
+                    .beyond_its_issue()
+                    .map(|scope| Problem::OnlyAnIssue {
+                        path: path.clone(),
+                        scope: scope.path.clone(),
+                    }),
+            );
+        }
         problems.extend(adoption.scope.iter().filter_map(|scope| {
             malformed(&path, scope).or_else(|| {
                 (!is_retired)

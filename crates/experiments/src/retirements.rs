@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::decisions::{Decided, Decisions};
-use crate::{Adoption, Error, Id, Problems, Record, Retirement, RetirementId, Retires};
+use crate::{Adoption, Error, Id, Problems, Record, Retirement, RetirementId, Retires, Rewording};
 
 pub const RETIREMENTS_DIRECTORY: &str = "experiments/retirements";
 
@@ -12,6 +12,7 @@ pub struct NewRetirement {
     pub evidence: Vec<Id>,
     pub observed: Option<String>,
     pub return_when: String,
+    pub rewords: Vec<Rewording>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +36,7 @@ impl NewRetirement {
             observed: self.observed.as_ref().map(|text| text.trim().to_owned()),
             return_when: self.return_when.trim().to_owned(),
             retires: self.retires.clone(),
+            rewords: self.rewords.clone(),
         }
     }
 }

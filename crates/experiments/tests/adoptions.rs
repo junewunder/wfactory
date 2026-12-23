@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use experiments::{Adoptions, Closing, DefaultArm, Id, New, NewAdoption, Records, Scope};
+use experiments::{Adoptions, Closing, DefaultArm, Id, New, NewAdoption, Pinned, Records, Scope};
 
 const GUIDANCE: &str = "docs/made-up.md";
 const REMINDER: &str = "- Ask \"whose choice?\"\n  before you plan.";
@@ -134,6 +134,8 @@ fn adoption() -> NewAdoption {
         replaces: String::from("nothing: no line said it"),
         evidence: vec!["E-001".parse().unwrap(), "E-002".parse().unwrap()],
         reopen_when: String::from("a made-up model asks unprompted"),
+        issue: None,
+        rewords: Vec::new(),
         default_arm: Some(DefaultArm {
             fingerprint_before: String::from("made-up-old"),
             fingerprint_after: String::from("made-up-new"),
@@ -446,4 +448,73 @@ fn problems_of_experiments_and_adoptions_are_reported_together() {
     ] {
         assert!(problems.contains(part), "{part}: {problems}");
     }
+}
+
+fn resting_on_an_issue(paths: &[&str]) -> NewAdoption {
+    NewAdoption {
+        scope: paths
+            .iter()
+            .map(|path| Scope {
+                path: String::from(*path),
+                text: None,
+            })
+            .collect(),
+        evidence: Vec::new(),
+        issue: Some("#12".parse().unwrap()),
+        default_arm: None,
+        ..adoption()
+    }
+}
+
+#[test]
+fn an_issue_alone_is_evidence_for_the_pinned_texts_and_for_nothing_else() {
+    let checkout = Checkout::with_two_settled_experiments();
+    let rules = Pinned::GroundRules.path();
+    let agents = Pinned::AgentsMd.path();
+    std::fs::create_dir_all(checkout.dir.path().join("crates/harness/src")).unwrap();
+    checkout.writes(rules, "made up\n");
+    checkout.writes(agents, "made up\n");
+    for other in [GUIDANCE, "docs", "crates/harness/src"] {
+        let says = [
+            &format!("rests on an issue alone and has {other} in its scope"),
+            "cite an experiment closed as supported or refuted",
+        ];
+        checkout.refuses(&resting_on_an_issue(&[agents, other]), &says);
+    }
+
+    let mut both = resting_on_an_issue(&[rules, agents]);
+    both.rewords = vec!["agents-md=made-up-old..made-up-new".parse().unwrap()];
+    let adopted = checkout.adoptions().adopt(&both).unwrap();
+    let mut with_an_experiment = resting_on_an_issue(&[GUIDANCE]);
+    with_an_experiment.evidence = vec!["E-001".parse().unwrap()];
+    let second = checkout.adoptions().adopt(&with_an_experiment).unwrap();
+    assert_eq!(checkout.adoptions().all().unwrap(), [adopted, second]);
+
+    let path = checkout.adoptions().path("A-001".parse().unwrap());
+    let widened = std::fs::read_to_string(path)
+        .unwrap()
+        .replace("path = \"AGENTS.md\"", "path = \"docs\"");
+    checkout.refuses_file(&widened, &["has docs in its scope"]);
+}
+
+#[test]
+fn a_rewording_names_a_pinned_text_and_two_fingerprints() {
+    let checkout = Checkout::with_two_settled_experiments();
+    let reworded = |text: &str, after: &str| {
+        format!(
+            "{BY_HAND}\n[[rewords]]\ntext = \"{text}\"\nfingerprint_before = \"made-up-old\"\nfingerprint_after = \"{after}\"\n"
+        )
+    };
+    checkout.refuses_file(
+        &reworded("made-up", "made-up-new"),
+        &["ground-rules", "agents-md"],
+    );
+    checkout.refuses_file(
+        &reworded("agents-md", " "),
+        &["does not say its rewords fingerprints"],
+    );
+    checkout.refuses_file(
+        &reworded("agents-md", "made up"),
+        &["2 words in rewords.fingerprint_after, over the 1"],
+    );
 }

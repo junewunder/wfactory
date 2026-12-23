@@ -17,6 +17,7 @@ mod lineage;
 mod look_backs;
 mod migration;
 mod migrations;
+mod pinned;
 mod plan;
 mod problem;
 mod record;
@@ -49,6 +50,7 @@ pub use crate::look_backs::{
 };
 pub use crate::migration::{Implementation, Migration, Route, RouteSide};
 pub use crate::migrations::{MIGRATIONS_DIRECTORY, Migrated, Migrations};
+pub use crate::pinned::{BadRewording, Pinned, Rewording};
 pub use crate::plan::{PlanError, PlannedTrial, Side};
 pub use crate::problem::{Problem, Problems};
 pub use crate::record::{Arms, Outcome, Parent, Record, Relation};

@@ -1518,19 +1518,68 @@ fn an_adoption_with_a_flag_missing_or_on_unsettled_evidence_is_refused_and_write
         &ADOPT,
         "Made-up reminder (E-001), which is closed as inconclusive",
     );
-    for flag in [
-        "--title",
-        "--scope",
-        "--replaces",
-        "--evidence",
-        "--reopen-when",
-    ] {
+    for flag in ["--title", "--scope", "--replaces", "--reopen-when"] {
         let at = ADOPT.iter().position(|arg| *arg == flag).unwrap();
         let without = [&ADOPT[..at], &ADOPT[at + 2..]].concat();
         refuses(&without, &format!("{flag} <"));
     }
     let one_arm = [&ADOPT[..], &["--arm-before", "made-up-old"]].concat();
     refuses(&one_arm, "--arm-after <");
+    let grounds = ADOPT.iter().position(|arg| *arg == "--evidence").unwrap();
+    let without = [&ADOPT[..grounds], &ADOPT[grounds + 2..]].concat();
+    refuses(&without, "--evidence <ID>|--issue <ISSUE>");
+    let on_an_issue = [&without[..], &["--issue", "#12"]].concat();
+    refuses(&on_an_issue, "rests on an issue alone and has made-up.md");
+    let misnamed = [&ADOPT[..], &["--rewords", "made-up.md=old..new"]].concat();
+    refuses(&misnamed, "names no change to a pinned text");
+}
+
+#[test]
+fn a_change_to_agents_md_is_adopted_on_an_issue_and_retired_with_its_fingerprints() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    let agents = at.join("AGENTS.md");
+    std::fs::write(&agents, "Be kind.\nAsk first.\n").unwrap();
+    let adopt = [
+        "experiment",
+        "adopt",
+        "--title",
+        "Made-up line",
+        "--scope",
+        "AGENTS.md=Ask first.",
+        "--replaces",
+        "nothing",
+        "--issue",
+        "#12",
+        "--reopen-when",
+        "a made-up model asks unprompted",
+        "--rewords",
+        "agents-md=made-up-old..made-up-new",
+    ];
+    checkout.says(at, &adopt);
+    let listed = checkout.says(at, &["experiment", "adoptions"]);
+    let shown = "Made-up line (A-001)
+  scope: AGENTS.md  text: Ask first.
+  issue: #12
+  rewords: agents-md=made-up-old..made-up-new\n";
+    assert!(listed.starts_with(shown), "{listed}");
+    let logged = checkout.json(at, &["log", "--name", "experiment.adopted"]);
+    assert_eq!(logged[0]["fields"]["issue"], "#12");
+
+    std::fs::write(&agents, "Be kind.\n").unwrap();
+    let rewords = ["--rewords", "agents-md=made-up-new..made-up-old"];
+    checkout.says(
+        at,
+        &[&RETIRE[..], &["--adoption", "A-001"], &rewords].concat(),
+    );
+    assert_eq!(
+        checkout.json(at, &["experiment", "retirements"])[0]["rewords"],
+        json!([{
+            "text": "agents-md",
+            "fingerprint_before": "made-up-new",
+            "fingerprint_after": "made-up-old",
+        }])
+    );
 }
 
 const RETIRE: [&str; 8] = [
