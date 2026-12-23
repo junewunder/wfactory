@@ -105,6 +105,8 @@ Everything it promises nothing about is the factory's own Rust.
   Between gates, while one waits for room included, and never during one, it removes the ignored files of its tree, such as a build folder, once they pass 40 GiB (`Factory::stack_lander_keeps_at_most` sets another size) or free disk falls below the floor `status` warns at.
   The next gate then builds from nothing, so a size below what one gate leaves costs a full build every time.
   Nothing in wf refuses a second machine the flag; `up` and `status` on a run without it say that nothing lands unless a stack lander runs somewhere.
+  If finished pull requests then wait 45 minutes for one and none lands, that run's `status` says landing has stalled and its `news --wait` wakes once.
+  So a machine that went to sleep with the stack lander shows on the others.
 - A run keeps its own copy of the factory.
   Only `up` moves the keeper, lanes and landers to another wf build.
   The owner's commands and tool servers still use their checkout.
@@ -282,6 +284,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Check the next batch for both use of the new job and disappearance of the detour: `friction compare NAME --tool JOB` counts both on each side of a date or a wf build, and says when too few sessions were judged to tell.
    To put the calls around a friction in an issue or an experiment, write them with `friction sample NAME --to FILE` and read the file before you publish it: logged calls and `friction show` hold paths, prompts and tokens.
    `friction draft NAME --to FILE` writes a whole issue the same way and files nothing: replace its marked **Done when** line with what the work must do.
+   Once proposing is switched on, the scheduled function `propose-experiments` files such a draft each day, labelled `proposed`, for the most widespread friction that has neither an experiment nor an issue.
 
 ## Working inside a harness
 

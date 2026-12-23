@@ -27,6 +27,7 @@ Each wake item is one *incident*. Get the evidence, act, then verify the effect 
   - Units waiting on it are why it matters. Work first on the stuck unit that blocks the most.
 - **A question was asked.** If it is technical and settled by code, docs, earlier decisions or a cheap experiment, answer it (`tracker answer`) and say so in your next line. If it is a decision the owner keeps for themselves (scope, priority, a design choice with real tradeoffs, spending, anything public), put it to them with options, what each changes, and your recommendation. Leave the unit waiting, and keep everything else moving.
 - **A lane or the lander was left down.** Read status for why and for its next try: the keeper tries a seat that died fast again by itself. Once the cause is gone, `up` from the run's own build brings it back without the wait and restarts nothing else. If `up` refuses because a setting of the run would change, your shell lacks what the run was started with: run it again as the refusal says to keep them. `--change-setting` is only for a change the owner wants. A seat with no next try needs `up`. If it goes down again for the same cause, fix the cause or tell the owner.
+- **Landing has stalled.** A run without a stack lander has finished pull requests waiting and sees none land. Look at the machine whose run keeps the stack lander: whether it answers, then its `status`. If it is up and landing, ask why these pull requests are left out. If you cannot reach it, tell the owner at once. Start one elsewhere with `up --stack-lander` once you know the first is not coming back soon: two waste gates but land nothing ungated.
 - **The branch is broken.** Find the commit that broke it and what fails. Get a fix landed through the normal path. Lanes can't land on a red branch.
 - **Lanes are idle.** Read status's queue breakdown and each idle lane's reason first.
   - Lanes waiting on prerequisites in progress, or on work held by another machine, are fine: leave them.
@@ -36,6 +37,39 @@ Each wake item is one *incident*. Get the evidence, act, then verify the effect 
 - **Resources.** A low disk and a lane waiting long for room wake you as standing faults. A job's memory claim comes from a measured peak, not a guess. Low disk is yours to fix: `status --disk` measures what takes the space. Delete build directories no running job uses.
 - **A refused sign-in.** Its fault gives the command to run. Only the owner can sign in, so tell them at once. Requeue nothing: the lanes keep their units and try again by themselves.
 - **The run ended.** Go to step 5.
+
+## An outside check
+
+Your waits, your backstop and often the stack lander run on one machine. If it sleeps, is switched off or loses its network, they all stop together. The other machines then see that landing has stalled, but you are the one who reads their news. Only something off that machine can tell the owner.
+
+That is a dead man's switch: a service that expects a ping at intervals and alerts when none comes. A timer on your machine pings it while a wait of the attending overseer is running, or while no run is open. So a sleeping machine, a lost network, a run nobody attends and a chain of waits that ended all reach the owner the same way.
+
+On orienting, look in the project notes for whether the owner has set one up. If they say nothing, tell the owner once that a dead machine would go unnoticed, and point them here. Don't sign up for a service or send pings yourself unless they ask.
+
+What the owner sets up:
+
+1. A check at a dead man's switch service such as Healthchecks.io, or one they host on a machine that is always on and is not this one. It expects a ping every 10 minutes and alerts after 90 minutes without. Any shorter, and a failed turn that the hourly backstop mends would raise an alert.
+2. An alert that reaches them away from the desk, such as a push message to their phone.
+3. The check's ping URL in a file only they can read, such as `~/.config/wf/outside-check-url`. Whoever has it can keep the check quiet. A ping says nothing about the run, but the service sees the machine's address and when it pinged.
+4. This script, with ROOT, FACTORY and BRIDGE as they stand in the wait command. It needs `jq` and `curl`.
+
+   ```sh
+   #!/bin/sh
+   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+   cd ROOT || exit 1
+   status=$(FACTORY status --json) || exit 1
+   if [ "$(printf '%s' "$status" | jq -r '.run == null')" != true ]; then
+     name=$(printf '%s' "$status" | jq -r '.attended.by // empty')
+     [ -n "$name" ] || exit 1
+     python3 BRIDGE waiting ROOT FACTORY --attended-by "$name" | grep -q '^waiting:' || exit 1
+   fi
+   curl -fsS -m 20 -o /dev/null "$(cat ~/.config/wf/outside-check-url)"
+   ```
+5. A timer that runs it every 10 minutes, such as the crontab line `*/10 * * * * /bin/sh PATH-TO-SCRIPT`.
+6. One trial: stop the timer until the alert arrives, then start it again.
+7. A line in the project notes that says the check exists and on which machine its timer runs. It moves with the overseer: if another machine takes over, the timer goes there too.
+
+When the alert comes, the owner wakes the machine or asks a thread on another one to take over. If the stack lander went down with the machine, that run needs `up --stack-lander` too.
 
 ## Authority
 

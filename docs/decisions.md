@@ -1391,9 +1391,18 @@ The record only counts what it leaves out, so when it left anything out, the com
 
 Closing a proposal is the owner's no, so a search of open issues alone would ask again every day.
 The source key settles whether two proposals are the same one; the title only catches what someone else already filed.
-Titles count as close at four fifths of their distinct words shared, because titles written from one template differ in a word or two and must stay apart.
+Titles count as close at four fifths of their distinct words shared, because titles written from one template must stay apart.
+Two frictions of one kind differ in less, so titles that each hold their own source key are told apart by it.
 The checks read one full listing: GitHub's search index lags behind a new issue.
 The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
+
+### The next friction is proposed once the first has been, and a reached cap is no failure
+
+A friction the owner declined can stay the most widespread for good.
+Were only that one looked at, one closed issue would end every later proposal.
+So the daily function passes over a friction that an experiment targets or an issue already covers.
+The cap may be reached by a proposal filed by hand, and with proposing off nothing is wrong either, so each is said and logged, not raised as a fault.
+The issue is the friction's own draft because that text shows only what may be made public, apart from the titles of units, which nobody reads over before it is filed.
 
 ### The owner's request is filed in their own words, last in the body
 
@@ -1592,6 +1601,14 @@ A recheck or a fix does not restart it, because a pull request sent round and ro
 It is measured to when GitHub was last asked, since a lander can land work while no lane is free to ask.
 A failed ask counts: while GitHub cannot be asked little lands either, and stuck work must not drop out of sight.
 
+### A stop in landing is recorded by the keeper of a run that cannot land
+
+When the machine with the stack lander sleeps, nothing on it can say so, and the others see only that landings stop.
+Late work does not show that, since one pull request can be late while others land.
+The keeper records the stall because it must wake a reader once: a probe keeps only its latest answer, so a stall worked out when news is read could be confirmed after the reader's cursor had passed it.
+Here a failed ask does not count, or a machine that lost its own network would blame another.
+Neither does an answer too old to rule out a landing.
+
 ### A factory's resolver is not taken at its word
 
 A conflict goes to a session only for the files the factory's resolvers did not settle first.
@@ -1605,6 +1622,15 @@ A resolver is written for a lane, where the pull request is checked out and the 
 The lander merges the other way round, so it repeats the merge as a lane does, keeps only the files that gives, and commits them with the stack first.
 A resolver that fails leaves its pull request to a lane rather than ending the round.
 One GitHub already calls conflicting stays with its lane, which may be pushing to it.
+
+### An entry in a list is known by its name, not by its place
+
+Git compares lines, so it reads a dependency moved past its neighbours as edits to them, and two entries added at one place as a conflict.
+A decision is therefore known by its heading, a dependency by its name in its table, a machine by its module, and each is merged whole.
+What a name cannot tell goes to a session.
+A decision both sides removed while one added another may be one decision retitled.
+A dependency that ends up in more tables than either side had may have been meant for one of them.
+Two edits to one entry may contradict each other where their lines do not.
 
 ### A gh call GitHub refuses for its rate limit waits, and the machine waits with it
 
@@ -1799,6 +1825,12 @@ A path of the machine still goes: better a command to mend than a path others ca
 
 A unit's newest recording may describe work that was handed back and never merged, so the owner would run a command the landed change does not have.
 An attempt that landed without a recording reads "nothing recorded", even when an earlier attempt left one.
+
+### A report's cursor carries the time its issue list was read
+
+GitHub's changes reach `goals report` only through the list the last refresh kept, which can be half an hour old.
+Had the cursor carried the report's own time, an issue closed between that refresh and the report would be before the cursor by the time a newer list showed it, and no report would ever tell it.
+The transitions and questions are read from the store itself, so their ids need no such care.
 
 ### Text the report quotes keeps one line and no path of the machine
 

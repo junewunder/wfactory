@@ -59,6 +59,8 @@ elif args[:2] == ["issue", "list"]:
             "state": "OPEN",
             "url": f"{url}{i['number']}",
             "parent": None,
+            "createdAt": "2026-12-01T08:00:00Z",
+            "closedAt": None,
         }
         for i in issues
     ]
