@@ -1991,6 +1991,14 @@ A question shown under the goal of the unit's own issue and under the goal of th
 Tokens counted under both would make the goals add up to more than was spent.
 So a filed unit's sessions go to the goal of its own issue, and to its filer's only when it has none.
 
+### The digest prints one command for a question, and passes its bound before it drops one
+
+A command for each option would fill the digest with commands.
+One command has to leave the choice open, so it says OPTION, which `tracker answer` refuses because an option's key is lowercase.
+A question left out of the digest might wait for days unseen, while a digest that is too long is only slower to read, so the bound gives way.
+A goal's own tracking issue is open until all of the goal is done.
+As the first uncertain point it would say nothing about most goals, so the digest names it only when the report has no other.
+
 ### A run's summary is written before it closes, and one that is missing is never replaced by an older one
 
 Whether a landing is active is asked of the open run's copy, and once the run has closed nothing can say.
