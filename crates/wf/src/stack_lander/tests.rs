@@ -26,12 +26,14 @@ use crate::output::Output;
 
 const TERM: i32 = 15;
 const COMMIT: &str = "a3f1c5";
+const FILES: &str = "b7e204";
 const MOMENT: SignedDuration = SignedDuration::from_millis(1);
 
 struct Fixture {
     dir: tempfile::TempDir,
     os: Scripted,
     check: RunCheck,
+    same_check: Vec<RunCheck>,
     signals: Sender<i32>,
     ended_by: Receiver<i32>,
     kept_by: Option<KeptBy>,
@@ -80,6 +82,7 @@ impl Fixture {
                 keyed: None,
                 red_at_base: None,
             },
+            same_check: Vec::new(),
             signals,
             ended_by,
             kept_by: None,
@@ -100,6 +103,7 @@ impl Fixture {
             os: &self.os,
             policy: Policy::default(),
             check: &self.check,
+            same_check: &self.same_check,
             env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
             output_dir: self.path("jobs"),
             poll: MOMENT,
@@ -117,6 +121,7 @@ impl Fixture {
             .gate(&ToGate {
                 tree: self.dir.path(),
                 commit: COMMIT,
+                files: FILES,
                 pull_requests: &[3],
                 free_a_low_disk_before_the_start: &|| {},
             })
@@ -324,6 +329,7 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
         .gate(&ToGate {
             tree: fixture.dir.path(),
             commit: COMMIT,
+            files: FILES,
             pull_requests: &[3],
             free_a_low_disk_before_the_start: &free,
         })
@@ -346,6 +352,7 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
     let asked = ToGate {
         tree: fixture.dir.path(),
         commit: COMMIT,
+        files: FILES,
         pull_requests: &[3],
         free_a_low_disk_before_the_start: &|| {},
     };
@@ -389,6 +396,7 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
         .gate(&ToGate {
             tree: fixture.dir.path(),
             commit: COMMIT,
+            files: FILES,
             pull_requests: &[3],
             free_a_low_disk_before_the_start: &|| {},
         })
@@ -549,6 +557,7 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
     let asked = ToGate {
         tree: fixture.dir.path(),
         commit: COMMIT,
+        files: FILES,
         pull_requests: &[3],
         free_a_low_disk_before_the_start: &|| {},
     };
@@ -766,4 +775,75 @@ fn a_check_that_never_gives_a_verdict_starts_a_handful_of_times_in_an_hour_and_s
         [],
         "a stack lander that ended is not one whose check cannot run"
     );
+}
+
+fn a_unit_passed(fixture: &Fixture, check: &RunCheck, files: &str) {
+    let mut store = fixture.store();
+    let unit = tracker::Tracker::new(&mut store)
+        .add("part", "", "unit", now())
+        .unwrap();
+    std::fs::create_dir_all(fixture.path("jobs")).unwrap();
+    let request = Request {
+        sandbox: None,
+        command: check.command.clone(),
+        dir: fixture.dir.path().to_path_buf(),
+        env: BTreeMap::new(),
+        output_dir: fixture.path("jobs"),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+        time_limit: None,
+        tag: None,
+    };
+    let job = Jobs::new(&mut store, &fixture.os)
+        .launch(&request, "lane", now())
+        .unwrap()
+        .id;
+    let input = serde_json::json!({ "name": check.name, "command": check.command, "commit": "c1" });
+    let result =
+        serde_json::json!({ "check": check.name, "tree": files, "verdict": "pass", "job": job.0 });
+    let sql = store.sql().unwrap();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 1, 'check', ?2, 0)",
+        rusqlite::params![unit.0, input.to_string()],
+    )
+    .unwrap();
+    sql.execute(
+        "UPDATE effect SET result = ?1, ended_at = 0 WHERE unit = ?2",
+        rusqlite::params![result.to_string(), unit.0],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_lone_pull_request_starts_no_gate_when_a_check_the_factory_calls_the_same_passed_on_its_files()
+{
+    let suite = |command: &str| RunCheck {
+        command: vec![String::from(command)],
+        ..Fixture::new().check
+    };
+    let table = [
+        ("run-suite", vec![], 0),
+        ("run-suite-loosely", vec![suite("run-suite-loosely")], 0),
+        ("run-suite-loosely", vec![], 1),
+    ];
+    for (command, same_check, gates) in table {
+        let mut fixture = Fixture::new();
+        fixture.same_check = same_check;
+        fixture
+            .os
+            .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+        let mut lander = lander_of_finished(&fixture, 1);
+        let repo = fixture.path("repo");
+        let files = git(&repo, &["rev-parse", "wf/part-1^{tree}"]);
+        a_unit_passed(&fixture, &suite(command), files.trim());
+        let before = fixture.os.starts().len();
+        let round = fixture
+            .jobs(&mut fixture.store(), &now)
+            .round(&mut lander)
+            .unwrap();
+        assert_eq!(round.landed.len(), 1, "{round:?}");
+        assert_eq!(fixture.os.starts().len() - before, gates, "{command}");
+    }
 }

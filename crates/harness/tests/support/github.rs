@@ -367,6 +367,25 @@ FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
         git(&self.world.at("origin.git"), &["rev-parse", "main"])
     }
 
+    pub fn another_change_lands(&self) {
+        let elsewhere = self.world.at("elsewhere");
+        let origin = self.world.at("origin.git");
+        git(
+            &self.world.at(""),
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                elsewhere.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(elsewhere.join("another.txt"), "x").unwrap();
+        git(&elsewhere, &["add", "-A"]);
+        git(&elsewhere, &["commit", "-q", "-m", "another change"]);
+        let elsewhere = elsewhere.to_str().unwrap();
+        git(&origin, &["fetch", "-q", elsewhere, "HEAD:main"]);
+    }
+
     pub fn greeting_on_main(&self) -> Option<String> {
         let shown = Command::new("git")
             .args(["show", &format!("main:{EDITED}")])

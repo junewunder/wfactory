@@ -71,6 +71,11 @@ Everything it promises nothing about is the factory's own Rust.
   The program itself reviews the candidate it hands over, on every attempt: a stopped attempt leaves a refused fix in the unit's work.
   This repo's factory uses one review for both.
   With `Merges::StackLander` no unit merges its own: `Factory::stack_lander` names the check that gates a stack and the commit status to look for, and the command `stack-lander` pushes only a commit that check passed, and only while the branch is still at the tip the stack was built on.
+  A pull request alone on the branch is not checked when the latest pass or fail on this machine of that check, on exactly the files the merge gives, is a pass: it lands, and the `stack_lander.gated` line names the job it relied on.
+  A unit's pass counts there when its check has the same name and command, or is one the factory names with `Factory::stack_lander_takes_passes_of`.
+  wf takes the factory's word that the two judge alike: name only a check that is as strict, a stale lock file included.
+  A failure let through by `red_at_base` stays a failure there.
+  A stack of several, and the branch by itself, are always checked.
   A pull request that fails twice alone on the branch goes back to its unit with the output, and that unit fixes it with the branch merged in.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.

@@ -71,6 +71,7 @@ pub struct GateJobs<'a> {
     pub os: &'a dyn Os,
     pub policy: Policy,
     pub check: &'a RunCheck,
+    pub same_check: &'a [RunCheck],
     pub env: BTreeMap<String, String>,
     pub output_dir: PathBuf,
     pub poll: SignedDuration,
@@ -143,6 +144,11 @@ impl GateJobs<'_> {
             return Ok(Gated::Stopped {
                 why: String::from(why),
             });
+        }
+        if let Some(job) =
+            lane::passed_before(self.store, self.os, self.check, self.same_check, asked)?
+        {
+            return Ok(Gated::PassedBefore { job });
         }
         std::fs::create_dir_all(&self.output_dir)
             .with_context(|| format!("cannot create {}", self.output_dir.display()))?;
