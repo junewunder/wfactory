@@ -410,7 +410,10 @@ dependencies = [
 name = "goals"
 version = "0.1.0"
 dependencies = [
+ "cost",
+ "jobs",
  "lane",
+ "logdb",
  "machines",
  "os",
  "regex",
@@ -422,6 +425,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
  "tracker",
  "uuid",
  "wf",
@@ -783,6 +787,14 @@ dependencies = [
  "bitflags",
  "memchr",
  "unicase",
+]
+
+[[package]]
+name = "py-to-rs-factory"
+version = "0.1.0"
+dependencies = [
+ "os",
+ "tempfile",
 ]
 
 [[package]]

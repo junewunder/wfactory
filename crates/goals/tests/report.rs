@@ -1,12 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::path::Path;
+
+use cost::Usage;
 use goals::{
     Demonstrated, Fact, LISTING_FILE, Landed, Listed, Listing, MistakeName, Parent, Places, Remark,
     Report, Sources, TOLD_OWNER, report,
 };
-use lane::OBSERVE_STEP;
+use lane::{OBSERVE_STEP, Said, SessionEnded, Transcript};
 use regex::Regex;
 use store::Store;
+use tracing_subscriber::layer::SubscriberExt;
 use tracker::{
     ADD_UNIT_STEP, AskedBy, Cursor, FencePullRequest, NewFence, NewQuestion, Outside,
     PULL_REQUEST_LANDED_STEP, QuestionOption,
@@ -60,7 +64,7 @@ struct World {
 
 impl World {
     fn with(issues: Vec<Listed>) -> World {
-        World {
+        let world = World {
             dir: tempfile::tempdir().unwrap(),
             listing: Listing {
                 read_at: now(),
@@ -68,7 +72,67 @@ impl World {
                 limit: 100,
                 issues,
             },
-        }
+        };
+        world.logging(|| {});
+        world
+    }
+
+    fn logging(&self, log: impl FnOnce()) {
+        let (layer, guard) = logdb::open(
+            &self.dir.path().join("log.db"),
+            String::from("fixture"),
+            |error| panic!("{error}"),
+        )
+        .unwrap();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), log);
+        drop(guard);
+    }
+
+    fn has_a_session(&self, unit: UnitId, attempt: u32, tokens: Option<[u64; 3]>) {
+        let store = self.store();
+        let sql = store.sql().unwrap();
+        sql.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+             SELECT ?1, ?2, 100 + count(*), 'session', '{}', 0 FROM effect",
+            rusqlite::params![unit.0, attempt],
+        )
+        .unwrap();
+        let effect = sql.last_insert_rowid();
+        sql.execute(
+            "UPDATE effect SET result = '{}', ended_at = 0 WHERE id = ?1",
+            [effect],
+        )
+        .unwrap();
+        let transcript = Transcript {
+            input_tokens: tokens.map(|[input, _, _]| input),
+            cached_input_tokens: tokens.map(|[_, cached, _]| cached),
+            output_tokens: tokens.map(|[_, _, output]| output),
+            ..Transcript::default()
+        };
+        self.logging(|| {
+            lane::log_session_ended(&SessionEnded {
+                unit,
+                attempt,
+                effect,
+                job: jobs::JobId(effect),
+                workspace: Path::new("/w"),
+                submit_command: &[],
+                said: &Said::Silent,
+                transcript: &transcript,
+            });
+        });
+    }
+
+    fn is_handed_back_and_tried_again(&self, unit: UnitId) -> u32 {
+        let mut store = self.store();
+        let mut tracker = Tracker::new(&mut store);
+        tracker.release(unit, 1, "try later", now()).unwrap();
+        let claim = tracker
+            .claim("lane", SignedDuration::from_mins(5), now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.unit.id, unit);
+        claim.attempt
     }
 
     fn of_two_goals() -> World {
@@ -114,17 +178,21 @@ impl World {
 
     fn lands(&self, number: u64, title: &str, pull_request: u64) -> UnitId {
         let unit = self.works_on(number, title);
+        self.lands_at(unit, 1, number, pull_request);
+        unit
+    }
+
+    fn lands_at(&self, unit: UnitId, attempt: u32, number: u64, pull_request: u64) {
         let mut store = self.store();
         let opened = FencePullRequest {
             number: pull_request,
             url: format!("https://github.test/{REPO}/pull/{pull_request}"),
         };
         Tracker::new(&mut store)
-            .fence_opened(unit, 1, &opened)
+            .fence_opened(unit, attempt, &opened)
             .unwrap();
         drop(store);
-        self.journals_landing(unit, 1, &format!("landed-{number}"));
-        unit
+        self.journals_landing(unit, attempt, &format!("landed-{number}"));
     }
 
     fn journals(&self, unit: UnitId, attempt: u32, kind: &str, input: &Value, result: &Value) {
@@ -353,9 +421,10 @@ fn each_goal_holds_its_five_parts_in_order_in_words_and_json() {
             .keys()
             .map(String::as_str)
             .collect();
-        let (owner, parts) = keys.split_at(3);
+        let (owner, rest) = keys.split_at(3);
         assert_eq!(owner, ["view", "group", "corrections"]);
-        assert_eq!(parts, PARTS.map(|(_, key)| key));
+        let parts = PARTS.iter().map(|(_, key)| *key);
+        assert_eq!(rest, parts.chain(["usage"]).collect::<Vec<_>>());
     }
     let first = &shown["goals"][0];
     assert_eq!(
@@ -1245,6 +1314,168 @@ fn with_nothing_open_the_first_line_says_nothing_needs_the_owner_and_the_goals_f
     );
 }
 
+fn usage_line(goal: &str) -> Option<&str> {
+    let mut lines = goal.lines().filter(|line| line.contains("Tokens used"));
+    let line = lines.next();
+    assert_eq!(lines.next(), None, "{goal}");
+    line
+}
+
+#[test]
+fn a_goals_usage_is_the_sum_over_every_attempt_of_its_units_landed_or_handed_back() {
+    let world = World::of_two_goals();
+    let signed = world.works_on(2, "Sign the archive");
+    world.has_a_session(signed, 1, Some([4_000, 50_000, 600]));
+    let second = world.is_handed_back_and_tried_again(signed);
+    assert_eq!(second, 2);
+    world.has_a_session(signed, second, Some([1, 20, 300]));
+    world.lands_at(signed, second, 2, 12);
+
+    let report = world.reports(&holds_the_upload);
+    assert_eq!(
+        report.goals[0].usage,
+        Some(Usage {
+            sessions: 2,
+            usage_unknown: 0,
+            input_tokens: Some(4_001),
+            cached_input_tokens: Some(50_020),
+            output_tokens: Some(900),
+        }),
+        "Sum every attempt of the goal's units, not only the one that landed"
+    );
+    let words = report.human();
+    let goals = goals_in(&words);
+    assert!(goals[0].contains("- Sign the archive (#2): landed"));
+    assert_eq!(
+        usage_line(goals[0]),
+        Some("Tokens used: 4,001 in, 50,020 cached, 900 out (2 of 2 sessions reported)")
+    );
+    assert_eq!(usage_line(goals[1]), None, "It had no session: {words}");
+    let shown = json_of(&report);
+    assert_eq!(
+        shown["goals"][0]["usage"],
+        json!({
+            "sessions": 2,
+            "usage_unknown": 0,
+            "input_tokens": 4_001,
+            "cached_input_tokens": 50_020,
+            "output_tokens": 900
+        })
+    );
+    assert_eq!(shown["goals"][1]["usage"], Value::Null);
+}
+
+#[test]
+fn a_corrected_goal_ends_with_its_tokens_and_a_seen_one_keeps_to_one_line_with_them_in_json() {
+    let world = World::of_two_goals();
+    let announced = world.works_on(4, "Announce it");
+    world.has_a_session(announced, 1, Some([1, 20, 300]));
+    let tidied = world.works_on(9, "Tidy up");
+    world.has_a_session(tidied, 1, Some([2, 30, 400]));
+    world.is_seen(1);
+    world.is_corrected(9, "Dust is not the point", None);
+
+    let report = world.reports(&holds_the_upload);
+    let words = report.human();
+    let ending = "
+What landed since
+Nothing has landed since
+
+Tokens used: 2 in, 30 cached, 400 out (1 of 1 session reported)
+
+== Goals you have seen ==
+- Release on Fridays (#1): 0 landed, 0 of them active";
+    assert!(the_goals_of(&words).ends_with(ending), "{words}");
+    let shown = json_of(&report);
+    let input = [0, 1].map(|goal| shown["goals"][goal]["usage"]["input_tokens"].clone());
+    assert_eq!(input, [json!(2), json!(1)]);
+}
+
+#[test]
+fn a_session_without_usage_is_counted_as_not_reported_and_never_as_zero_tokens() {
+    let world = World::of_two_goals();
+    let signed = world.works_on(2, "Sign the archive");
+    let uploaded = world.works_on(3, "Upload the archive");
+    world.has_a_session(signed, 1, Some([1, 20, 300]));
+    world.has_a_session(signed, 1, None);
+    world.has_a_session(uploaded, 1, Some([2, 30, 400]));
+    let tidied = world.works_on(9, "Tidy up");
+    world.has_a_session(tidied, 1, None);
+
+    let report = world.reports(&holds_the_upload);
+    let words = report.human();
+    let goals = goals_in(&words);
+    assert_eq!(
+        usage_line(goals[0]),
+        Some(
+            "Tokens used: at least 3 in, at least 50 cached, at least 700 out (2 of 3 sessions reported)"
+        )
+    );
+    assert_eq!(
+        usage_line(goals[1]),
+        Some("Tokens used: unknown (0 of 1 session reported)")
+    );
+    let shown = json_of(&report);
+    assert_eq!(shown["goals"][0]["usage"]["usage_unknown"], json!(1));
+    assert_eq!(
+        shown["goals"][1]["usage"],
+        json!({
+            "sessions": 1,
+            "usage_unknown": 1,
+            "input_tokens": null,
+            "cached_input_tokens": null,
+            "output_tokens": null
+        })
+    );
+}
+
+#[test]
+fn a_filed_units_sessions_count_once_for_the_goal_of_its_own_issue_or_else_its_filers() {
+    let world = World::of_two_goals();
+    let parent = world.works_on(4, "Announce it");
+    let drafted = world.works_on(51, "Draft the text");
+    let tidied = world.works_on(9, "Tidy up");
+    let stray = world.works_on(50, "Stray");
+    world.files(parent, drafted);
+    world.has_a_session(parent, 1, Some([1, 1, 1]));
+    world.has_a_session(drafted, 1, Some([10, 10, 10]));
+    world.has_a_session(tidied, 1, Some([100, 100, 100]));
+    world.has_a_session(stray, 1, Some([1_000, 1_000, 1_000]));
+    let input = |world: &World| {
+        let report = world.reports(&holds_the_upload);
+        [0, 1].map(|goal| report.goals[goal].usage.unwrap().input_tokens.unwrap())
+    };
+    assert_eq!(input(&world), [11, 100]);
+
+    let world = World::of_two_goals();
+    let parent = world.works_on(4, "Announce it");
+    let tidied = world.works_on(9, "Tidy up");
+    world.files(parent, tidied);
+    world.has_a_session(parent, 1, Some([1, 1, 1]));
+    world.has_a_session(tidied, 1, Some([100, 100, 100]));
+    assert_eq!(input(&world), [1, 100]);
+}
+
+#[test]
+fn usage_that_cannot_be_read_is_uncertain_and_the_rest_of_the_report_stands() {
+    let world = World::of_two_goals();
+    let signed = world.works_on(2, "Sign the archive");
+    world.has_a_session(signed, 1, Some([1, 20, 300]));
+    std::fs::remove_file(world.dir.path().join("log.db")).unwrap();
+    let report = world.reports(&holds_the_upload);
+    let words = report.human();
+    let goals = goals_in(&words);
+    let unread =
+        "- Release on Fridays (#1): cannot tell what its sessions used. cannot read the log";
+    assert!(parts_of(goals[0])[3].contains(unread), "{words}");
+    let state_dir = world.dir.path().to_str().unwrap();
+    assert!(!words.contains(state_dir), "{words}");
+    assert!(!json_of(&report).to_string().contains(state_dir));
+    assert_eq!(usage_line(goals[0]), None);
+    assert_eq!(report.goals[0].usage, None);
+    assert!(!goals[1].contains("sessions used"), "{words}");
+}
+
 fn shown(report: &Report) -> Vec<String> {
     report
         .goals
@@ -1393,6 +1624,26 @@ fn a_correction_after_the_cursor_shows_its_goal_and_the_groups_keep_their_order(
 
     world.is_seen(9);
     assert_eq!(shown(&world.since(cursor)), ["Release on Fridays (#1)"]);
+}
+
+#[test]
+fn tokens_used_after_the_cursor_show_no_goal_until_its_unit_moves_and_then_all_are_summed() {
+    let world = World::of_two_goals();
+    let announced = world.works_on(4, "Announce it");
+    world.has_a_session(announced, 1, Some([1, 20, 300]));
+    let cursor = world.cursor();
+    world.has_a_session(announced, 1, Some([2, 30, 400]));
+    let used = world.since(cursor);
+    assert_eq!((shown(&used).len(), unchanged(&used)), (0, 2));
+
+    world.sticks(announced, "it failed");
+    let moved = world.since(cursor);
+    assert_eq!(shown(&moved), ["Release on Fridays (#1)"]);
+    let words = moved.human();
+    assert_eq!(
+        usage_line(goals_in(&words)[0]),
+        Some("Tokens used: 3 in, 50 cached, 700 out (2 of 2 sessions reported)")
+    );
 }
 
 #[test]
