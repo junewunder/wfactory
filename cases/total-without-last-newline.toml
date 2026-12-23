@@ -2,6 +2,7 @@ title = "Count the last amount when the list does not end in a newline"
 synthetic = true
 goal = "synthetic:total-without-last-newline"
 split = "development"
+gate = ["sh", "tests/total.sh"]
 
 [sealed_check]
 command = ["sh", "tests/last-line.sh"]

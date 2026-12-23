@@ -119,6 +119,7 @@ impl Fixture {
             base: &self.base,
             assignment: &self.at("frozen.json"),
             arm: None,
+            gate: None,
             world: &self.at("world"),
             recorded_answer,
             caller_env: BTreeMap::from([("PATH".into(), std::env::var_os("PATH").unwrap())]),

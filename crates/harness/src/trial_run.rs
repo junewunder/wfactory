@@ -44,7 +44,7 @@ enum Trial {
 #[derive(Args)]
 #[command(
     about = "Run one arm on one case in a repository of its own and record what the case's sealed check says",
-    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nWith --candidate the trial's sessions run under the factory a branch builds, and --arm is looked up in that factory. This build still writes the case, runs the sealed check and writes the record. A branch that changes what a trial is judged by is refused, naming the paths: the experiment records, the cases, the case's sealed files, and the sources of trial run and of the comparison. The branch's commit is built once, as a job, and kept in trial-candidates/ under the state directory. The record names the arm ARM@COMMIT, with the commit's first 12 digits, so it is never taken for this build's arm of that name, and a new commit on the branch is another arm. An experiment opens a held-out case to it only when its record names it in full, commit included. An arm the branch's factory does not have gives no verdict.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
+    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. A synthetic case's work is gated by the command its file names as gate, any other's by the factory's own gate. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nWith --candidate the trial's sessions run under the factory a branch builds, and --arm is looked up in that factory. This build still writes the case, runs the sealed check and writes the record. A branch that changes what a trial is judged by is refused, naming the paths: the experiment records, the cases, the case's sealed files, and the sources of trial run and of the comparison. The branch's commit is built once, as a job, and kept in trial-candidates/ under the state directory. The record names the arm ARM@COMMIT, with the commit's first 12 digits, so it is never taken for this build's arm of that name, and a new commit on the branch is another arm. An experiment opens a held-out case to it only when its record names it in full, commit included. An arm the branch's factory does not have gives no verdict.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
 )]
 struct Run {
     #[arg(
@@ -135,6 +135,7 @@ impl Run {
             let sealed = cases::sealed_paths(root, &self.case, purpose)?;
             candidate.refuse_what_the_evaluator_reads(root, &sealed)?;
         }
+        let gate = cases::trial_gate(root, &self.case, purpose)?;
 
         let worlds = worlds_in(hand.state_dir())?;
         let place = Place::hold(&worlds, &self.world_name(&slot), &named)?;
@@ -145,7 +146,7 @@ impl Run {
             .as_ref()
             .map(|candidate| candidate.build(root, hand.state_dir()))
             .transpose()?;
-        let (started, worked) = self.work(hand, root, &place, purpose, built.as_ref()).with_context(|| {
+        let (started, worked) = self.work(hand, root, &place, purpose, gate.as_deref(), built.as_ref()).with_context(|| {
             format!(
                 "no trial is recorded; what it left is in {}, and the same command goes on from there",
                 place.at.display()
@@ -223,6 +224,7 @@ impl Run {
         root: &Path,
         place: &Place,
         purpose: Use,
+        gate: Option<&[String]>,
         candidate: Option<&Built>,
     ) -> Result<(Timestamp, Resumed)> {
         let case_at = place.at.join(CASE_DIR);
@@ -238,6 +240,7 @@ impl Run {
             base: AT_THE_BASE,
             assignment: &case_at.join(ASSIGNMENT_DIR).join(ASSIGNMENT),
             arm: Some(&self.arm),
+            gate,
             world: &world,
             recorded_answer: recorded_answer.as_ref(),
             caller_env: std::env::vars_os().collect(),

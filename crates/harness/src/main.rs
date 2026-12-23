@@ -311,6 +311,24 @@ gh api --silent -X POST "repos/$1/statuses/$head" -f state=success -f context=wf
 struct Given {
     issue: Gathered,
     corrections: Option<Gathered>,
+    case_gate: Option<RunCheck>,
+}
+
+impl Given {
+    fn gate(&self, red_base: &RedBase) -> RunCheck {
+        self.case_gate.clone().unwrap_or_else(|| gate(red_base))
+    }
+
+    fn offers(&self, mut ask: Ask) -> Ask {
+        if let Some(case_gate) = &self.case_gate {
+            for offered in &mut ask.may_run {
+                if offered.name == case_gate.name {
+                    offered.clone_from(case_gate);
+                }
+            }
+        }
+        ask
+    }
 }
 
 fn review(at: &IssueRef, given: &Given, judge_changes: &Gathered) -> ReviewAsk {
@@ -512,7 +530,11 @@ fn maintain_under(
         assignment(gh, &tree.path, &at, red_base)
     })?;
     let corrections = corrections::gather(cx, &workspace, &issue)?;
-    let given = Given { issue, corrections };
+    let given = Given {
+        issue,
+        corrections,
+        case_gate: None,
+    };
     let Passed {
         candidate,
         checked,
@@ -604,7 +626,9 @@ fn rounds(
     given: &Given,
     share: Option<&CodexShare>,
 ) -> Result<Rounds, Stop> {
-    let Given { issue, corrections } = given;
+    let Given {
+        issue, corrections, ..
+    } = given;
     let guides_called_for = arm.guides.gather_called_for(cx, workspace, issue)?;
     let red_base = began_with(workspace, issue)?;
     let mut previous = match cx.previous_attempt()? {
@@ -619,9 +643,10 @@ fn rounds(
         None => String::new(),
     };
     let mut ended: fn(String) -> Ended = Ended::Unjudged;
-    let mut observed = Observed::begin(&gate(&red_base), &workspace.path);
+    let gate = given.gate(&red_base);
+    let mut observed = Observed::begin(&gate, &workspace.path);
     for _ in 0..3 {
-        let ask = arm.ask(Session {
+        let ask = given.offers(arm.ask(Session {
             unit: cx.unit(),
             attempt: cx.attempt(),
             task: Task::Work {
@@ -633,7 +658,7 @@ fn rounds(
             corrections: corrections.clone(),
             previous: previous.take(),
             guides_called_for: &guides_called_for,
-        });
+        }));
         let (candidate, report) = match work_of(cx.session_until_settled(workspace, &ask, 2)?) {
             Ok(work) => work,
             Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
@@ -647,7 +672,7 @@ fn rounds(
         let told = cx.observe(workspace, tell_owner::OBSERVED, |tree| {
             tell_owner::told(&tree.path)
         })?;
-        let verdict = cx.check(workspace, &candidate, &[Check::Run(gate(&red_base))])?;
+        let verdict = cx.check(workspace, &candidate, &[Check::Run(gate.clone())])?;
         observed.begin_round();
         observed.gate(candidate.commit(), &verdict);
         let checked = match verdict {
@@ -898,6 +923,7 @@ mod tests {
         let given = Given {
             issue: issue.clone(),
             corrections: None,
+            case_gate: None,
         };
         let reviewer = review(&at, &given, &judge_changes);
         let current = arm::named(None).map_err(wf::anyhow::Error::msg)?;

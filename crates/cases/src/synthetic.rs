@@ -17,11 +17,19 @@ const SEALED_DIR: &str = "sealed";
 #[derive(Debug)]
 pub(crate) struct Synthetic {
     id: String,
+    gate: Option<Vec<String>>,
 }
 
 impl Synthetic {
-    pub(crate) fn called(id: &str) -> Synthetic {
-        Synthetic { id: id.to_owned() }
+    pub(crate) fn called(id: &str, gate: Option<Vec<String>>) -> Synthetic {
+        Synthetic {
+            id: id.to_owned(),
+            gate,
+        }
+    }
+
+    pub(crate) fn gate(&self) -> Option<&[String]> {
+        self.gate.as_deref()
     }
 
     pub(crate) fn folder(&self) -> PathBuf {

@@ -10,6 +10,7 @@ use crate::check::sealed_files;
 use crate::given::Given;
 use crate::journal::{self, Assignment};
 use crate::manifest::{Manifest, Origin, SealedCheck};
+use crate::synthetic::Synthetic;
 use crate::{ASSIGNMENT_DIR, git};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -81,7 +82,10 @@ impl Fingerprint {
             .map(|(name, content)| (name.as_str(), digest(content.as_bytes())))
             .collect();
         let assignment_digest = digest_of(json!(files));
-        let given = digest_of(journaled(&assignment.given));
+        let given = digest_of(match manifest.synthetic().and_then(Synthetic::gate) {
+            Some(gate) => json!({ "journaled": journaled(&assignment.given), "gate": gate }),
+            None => journaled(&assignment.given),
+        });
         let base_tree = digest_of(json!(base_tree));
         let sealed_check = digest_of(sealed(root, manifest)?);
         Ok(Fingerprint {

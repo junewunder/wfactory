@@ -182,6 +182,7 @@ fn every_arm_keeps_the_limits_permissions_gate_review_and_pull_request_settings(
     let given = Given {
         issue: gathered(ASSIGNMENT, 100),
         corrections: None,
+        case_gate: None,
     };
     let opened = |fix: Ask| {
         crate::pull_request(
