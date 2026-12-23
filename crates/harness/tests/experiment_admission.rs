@@ -156,6 +156,44 @@ fn text_another_account_edited_last_approves_nothing() {
     assert_eq!(github.units(), [] as [Value; 0]);
 }
 
+const MARKER: &str = "words-the-stranger-chose";
+
+fn a_stranger_rewrites_the_line(github: &GitHub) {
+    let mut rewritten = experiment_issue();
+    rewritten["body"] = json!(format!("Experiment: {MARKER}"));
+    github.shows_the_issue(rewritten, &[EXPERIMENT]);
+    github.last_edited_by("stranger");
+}
+
+fn holds_back_the_strangers_words(said: &str) {
+    assert!(said.contains("another account"), "{said}");
+    assert!(!said.contains(MARKER), "{said}");
+}
+
+#[test]
+fn a_line_another_account_wrote_is_refused_without_quoting_it() {
+    let github = an_experiment_issue(&[EXPERIMENT]);
+    a_stranger_rewrites_the_line(&github);
+    holds_back_the_strangers_words(&refuses(&github));
+    assert_eq!(github.units(), [] as [Value; 0]);
+}
+
+#[test]
+fn a_queued_unit_is_set_aside_without_quoting_the_account_that_rewrote_its_line() {
+    let github = an_experiment_issue(&[EXPERIMENT]);
+    admits(&github);
+    a_stranger_rewrites_the_line(&github);
+    holds_back_the_strangers_words(&refuses(&github));
+    assert_eq!(the_unit(&github)["state"], "parked");
+    holds_back_the_strangers_words(&last_note(&github).1);
+    let shown = github.unit().to_string();
+    assert!(!shown.contains(MARKER), "{shown}");
+    github.shows_an_experiment_issue(&[EXPERIMENT]);
+    github.last_edited_by("keeper");
+    admits(&github);
+    assert_eq!(the_unit(&github)["state"], "queued");
+}
+
 fn with_a_unit_already_for(payload: &Value) -> GitHub {
     let github = an_experiment_issue(&[EXPERIMENT]);
     let payload = payload.to_string();
