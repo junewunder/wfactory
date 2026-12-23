@@ -17,6 +17,12 @@ pub(super) fn show_log(
     now: Timestamp,
     out: Output,
 ) -> anyhow::Result<()> {
+    if let (Some(_), Some(from)) = (sql, since_moment(now, since)?) {
+        anyhow::bail!(
+            "--sql runs its query as written, so --since cannot narrow it: leave out --since and write the time into the query, as {}; the log counts in microseconds and the state in milliseconds",
+            conditions_from(from)
+        );
+    }
     let state = state_dir.join(DATABASE_FILE);
     let log = log_path(state_dir);
     let reader = logdb::Reader::open(&log, state.exists().then_some(state.as_path()))
@@ -39,14 +45,35 @@ pub(super) fn show_log(
     }
 }
 
-pub fn since_micros(now: Timestamp, since: Option<SignedDuration>) -> anyhow::Result<Option<i64>> {
+fn since_moment(
+    now: Timestamp,
+    since: Option<SignedDuration>,
+) -> anyhow::Result<Option<Timestamp>> {
     since
         .map(|since| {
             now.checked_sub(since)
-                .map(|from| from.as_microsecond())
                 .with_context(|| format!("--since {since} reaches before any time wf can name"))
         })
         .transpose()
+}
+
+pub fn since_micros(now: Timestamp, since: Option<SignedDuration>) -> anyhow::Result<Option<i64>> {
+    Ok(since_moment(now, since)?.map(Timestamp::as_microsecond))
+}
+
+fn conditions_from(from: Timestamp) -> String {
+    let (micros, millis) = (from.as_microsecond(), from.as_millisecond());
+    [
+        ("event", "at", micros),
+        ("transition", "at", micros),
+        ("span", "opened_at", micros),
+        ("command", "opened_at", micros),
+        ("state.unit", "created_at", millis),
+        ("state.job", "launched_at", millis),
+        ("state.transition", "at", millis),
+    ]
+    .map(|(table, column, from)| format!("`{column} >= {from}` on {table}"))
+    .join(", ")
 }
 
 #[derive(Debug, Serialize)]

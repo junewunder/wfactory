@@ -469,3 +469,42 @@ fn a_need_on_a_probe_is_refused_unless_registered_and_its_error_or_detail_shows_
         "{refused:?}"
     );
 }
+
+#[test]
+fn a_plan_with_a_kind_or_probe_the_factory_lacks_is_refused_whole() {
+    let checkout = Checkout::new();
+    let file = checkout.root.join("plan.jsonl");
+    let add = |second: &str| {
+        std::fs::write(&file, format!("{{\"title\":\"first\"}}\n{second}\n")).unwrap();
+        checkout.run(&["tracker", "add", "--file", file.to_str().unwrap()])
+    };
+    for (second, says) in [
+        (
+            r#"{"title":"second","kind":"wiats"}"#,
+            "line 2: this factory has no program for kind \"wiats\": its kinds are unit, waits",
+        ),
+        (
+            r#"{"title":"second","needs":["probe:registry-had:x"]}"#,
+            "line 2: no probe is registered under the name registry-had",
+        ),
+    ] {
+        let refused = add(second);
+        assert!(!refused.status.success(), "{refused:?}");
+        let refused = String::from_utf8(refused.stderr).unwrap();
+        assert!(refused.contains(says), "{refused}, not {says}");
+        assert_eq!(
+            checkout.json(&["tracker", "list"]),
+            Value::Array(Vec::new())
+        );
+    }
+    let added = add(r#"{"title":"second","kind":"waits","needs":["probe:registry-has:x"]}"#);
+    assert!(added.status.success(), "{added:?}");
+    assert_eq!(
+        checkout
+            .json(&["tracker", "list"])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

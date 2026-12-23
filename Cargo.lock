@@ -1197,6 +1197,12 @@ dependencies = [
 [[package]]
 name = "test-services"
 version = "0.1.0"
+dependencies = [
+ "jiff",
+ "os",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "thiserror"
@@ -1605,6 +1611,7 @@ dependencies = [
  "store",
  "synthetic",
  "tempfile",
+ "test-services",
  "toml",
  "tracing",
  "tracing-subscriber",

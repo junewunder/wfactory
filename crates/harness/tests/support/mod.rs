@@ -12,6 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use test_services::{RUNTIME_DIR_ENV, StandIn};
 
 pub const COMMAND_TIME_LIMIT: Duration = Duration::from_secs(240);
 
@@ -92,13 +93,22 @@ pub fn issue() -> Value {
 
 pub struct World {
     dir: tempfile::TempDir,
+    pub stand_in: Option<StandIn>,
 }
 
 impl World {
     pub fn new() -> World {
-        let world = World {
-            dir: tempfile::tempdir().unwrap(),
-        };
+        let dir = tempfile::tempdir().unwrap();
+        let stand_in = StandIn::install(dir.path().join("services")).unwrap();
+        World::with(dir, Some(stand_in))
+    }
+
+    pub fn on_real_systemd() -> World {
+        World::with(tempfile::tempdir().unwrap(), None)
+    }
+
+    fn with(dir: tempfile::TempDir, stand_in: Option<StandIn>) -> World {
+        let world = World { dir, stand_in };
         for made in ["bin", "prompts", "state"] {
             std::fs::create_dir(world.at(made)).unwrap();
         }
@@ -269,6 +279,9 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
         ] {
             caller_env.insert(name.into(), value);
         }
+        if let Some(services) = &self.stand_in {
+            caller_env.insert(RUNTIME_DIR_ENV.into(), services.runtime_dir().into());
+        }
         self.installs(
             "factory",
             &format!(
@@ -326,6 +339,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
     fn path(&self) -> OsString {
         std::env::join_paths(
             std::iter::once(self.at("bin"))
+                .chain(self.stand_in.iter().map(|services| services.dir().into()))
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap()
@@ -354,6 +368,9 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             .env("WF_USAGE_FILE", self.at("usage.json"))
             .env("WF_GITHUB_FILE", self.at("github.json"))
             .env("WFACTORY_TRIAL_WORKER", self.at("bin").join("worker"));
+        if let Some(services) = &self.stand_in {
+            command.env(RUNTIME_DIR_ENV, services.runtime_dir());
+        }
         command
     }
 

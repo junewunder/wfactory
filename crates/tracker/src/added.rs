@@ -7,7 +7,7 @@ use crate::branches::{NamedBy, name_by_key, record_branch};
 use crate::made_like::{log_made_like, record_made_like};
 use crate::needs::insert_need;
 use crate::{
-    Ensured, Error, NewUnit, Tracker, UnitId, is_commit_id, is_label_name, load, set_labels,
+    Ensured, Error, NewUnit, Tracker, Unit, UnitId, is_commit_id, is_label_name, load, set_labels,
 };
 
 impl Tracker<'_> {
@@ -65,28 +65,15 @@ impl Tracker<'_> {
     ) -> Result<Ensured, Error> {
         refuse_unfit(new, key)?;
         let change = self.begin()?;
-        let open: Option<i64> = change
-            .sql()
-            .query_row(
-                "SELECT id FROM unit WHERE key = ?1 AND state NOT IN ('done', 'dropped') ORDER BY id DESC LIMIT 1",
-                params![key],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(id) = open {
+        if let Some(key) = key
+            && let Some(id) = open_under_key(change.sql(), key)?
+        {
             if let NamedBy::OutsideKey(_) = named_by {
-                name_by_key(change.sql(), UnitId(id))?;
+                name_by_key(change.sql(), id)?;
             }
-            let unit = load(change.sql(), UnitId(id))?;
+            let unit = load(change.sql(), id)?;
             change.commit()?;
-            tracing::info!(
-                name: "unit.ensured",
-                machine = State::NAME,
-                id,
-                key,
-                state = %unit.state,
-                "unit.ensured"
-            );
+            log_ensured(&unit, key);
             return Ok(Ensured::Exists(Box::new(unit)));
         }
         let id = insert_unit(change.sql(), new, key, named_by, now)?;
@@ -100,6 +87,16 @@ impl Tracker<'_> {
         }
         Ok(Ensured::Added(id))
     }
+}
+
+pub(crate) fn open_under_key(conn: &Connection, key: &str) -> Result<Option<UnitId>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM unit WHERE key = ?1 AND state NOT IN ('done', 'dropped') ORDER BY id DESC LIMIT 1",
+            params![key],
+            |row| row.get(0).map(UnitId),
+        )
+        .optional()?)
 }
 
 pub(crate) fn refuse_unfit(new: &NewUnit<'_>, key: Option<&str>) -> Result<(), Error> {
@@ -153,6 +150,17 @@ pub(crate) fn insert_unit(
     }
     set_labels(conn, id, new.labels, &[])?;
     Ok(id)
+}
+
+pub(crate) fn log_ensured(unit: &Unit, key: &str) {
+    tracing::info!(
+        name: "unit.ensured",
+        machine = State::NAME,
+        id = unit.id.0,
+        key,
+        state = %unit.state,
+        "unit.ensured"
+    );
 }
 
 pub(crate) fn log_added(id: UnitId, new: &NewUnit<'_>, key: Option<&str>) {

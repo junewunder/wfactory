@@ -1092,7 +1092,7 @@ impl Cx<'_> {
                 )? {
                     Some(keying) => (job, keying),
                     None => {
-                        self.wait(job.id, check.time_limit, None)?;
+                        let waited = self.wait(job.id, check.time_limit, None)?;
                         let place = KeyedPlace::of(
                             self.state_dir,
                             &self.settings.holder,
@@ -1101,6 +1101,7 @@ impl Cx<'_> {
                         place.remove_tree()?;
                         let record = CheckRecord {
                             job: Some(job.id.0),
+                            stopped: crate::check::was_stopped(&waited.job),
                             ..CheckRecord::of(
                                 check,
                                 tree,

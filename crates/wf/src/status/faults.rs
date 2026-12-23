@@ -36,6 +36,7 @@ pub(super) struct Evidence {
     unlanded: Vec<lane::Unlanded>,
     left_the_queue: Vec<Timestamp>,
     outlasting: Vec<Fault>,
+    stack_check: Option<lane::CannotRun>,
     pub(super) lane_claims: Option<LaneClaims>,
 }
 
@@ -106,6 +107,7 @@ impl Evidence {
             unlanded,
             left_the_queue,
             outlasting: outlasting(store, os, now)?,
+            stack_check: lane::stack_check(store.state_dir()).cannot_run().cloned(),
             lane_claims,
         })
     }
@@ -235,6 +237,7 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults.extend(evidence.low_since.map(low_disk));
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
+    faults.extend(evidence.stack_check.as_ref().map(stack_check));
     faults.extend(finished_not_landing(status));
     faults.extend(queue_short(status));
     faults.extend(evidence.outlasting.iter().cloned());
@@ -411,6 +414,18 @@ fn left_down((member, down): &(lane::Member, tracker::LeftDown)) -> Fault {
         key: format!("left_down:{member}"),
         since: down.at,
         reason: format!("{member} was left down because {:?}.", down.why),
+    }
+}
+
+fn stack_check(last: &lane::CannotRun) -> Fault {
+    Fault {
+        key: "stack_check".into(),
+        since: last.since,
+        reason: format!(
+            "The stack lander's check cannot run on this machine: it gave no verdict on the branch by itself either ({}). Nothing lands here until it does. The wait before each try grows to {} minutes; a stack lander stopped and started again tries at once.",
+            last.why,
+            lane::LONGEST_STACK_CHECK_WAIT.as_mins()
+        ),
     }
 }
 

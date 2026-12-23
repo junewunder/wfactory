@@ -2,8 +2,6 @@ use serde::Serialize;
 use serde_json::Value;
 use tracker::{Unit, UnitId};
 
-const DEFAULT_KIND: &str = "unit";
-
 pub(crate) struct Given<'a> {
     pub(crate) title: Option<&'a str>,
     pub(crate) body: Option<&'a str>,
@@ -43,7 +41,7 @@ impl Given<'_> {
         Ok(Filled {
             title: text(self.title, |earlier| &earlier.title, ""),
             body: text(self.body, |earlier| &earlier.body, ""),
-            kind: text(self.kind, |earlier| &earlier.kind, DEFAULT_KIND),
+            kind: text(self.kind, |earlier| &earlier.kind, tracker::DEFAULT_KIND),
             payload: self
                 .payload
                 .or(earlier.map(|earlier| &earlier.payload))

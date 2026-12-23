@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use clap::Subcommand;
 use jiff::SignedDuration;
 use machines::unit::State;
@@ -9,15 +11,29 @@ use super::{OwnerAct, QuestionCommand};
 #[derive(Debug, Subcommand)]
 pub enum TrackerCommand {
     #[command(
-        about = "Queue a new unit at the back of the line, or with --like do an earlier one again",
-        after_help = "With --like, the title, body, kind, payload, labels and priority come from the earlier unit, and each one given here replaces its own, except that --label adds to them. The new unit starts from the branch as it is now, with no attempts, needs, key or --from commit of the earlier one. Use it for work that repeats, or to bring back a dropped unit."
+        about = "Queue a new unit at the back of the line, with --like an earlier one again, or with --file a whole plan of units that need one another",
+        after_help = "With --like, the title, body, kind, payload, labels and priority come from the earlier unit, and each one given here replaces its own, except that --label adds to them. The new unit starts from the branch as it is now, with no attempts, needs, key or --from commit of the earlier one. Use it for work that repeats, or to bring back a dropped unit.\n\nA plan is JSON Lines: one JSON object a line, one line a unit, such as {\"name\":\"api\",\"title\":\"Write the API\"} and {\"title\":\"Call it\",\"needs\":[\"api\",4]}. Only title is required. The fields body, kind, needs, payload, key, labels (a list) and priority mean what the arguments here do, and start is --from. name is the entry's own within the file: needs takes such names, in any order, next to everything --needs takes. The whole plan is checked and written in one transaction, so no lane sees part of it, and one bad line refuses all of it. An entry whose key is on a unit that is still open adds nothing and stands for that unit, which keeps the needs it has. So the same file can be added again, but its entries without a key are then added twice. The answer gives each entry's unit id, and with --json ids maps each name to its id."
     )]
     Add {
         #[arg(
-            required_unless_present = "like",
+            required_unless_present_any = ["like", "file"],
             help = "A short title for the unit; with --like, the earlier unit's if left out"
         )]
         title: Option<String>,
+        #[arg(
+            long,
+            value_name = "PLAN",
+            conflicts_with_all = ["title", "like", "body", "kind", "needs", "from", "payload", "key", "labels", "priority"],
+            help = "Add every unit in this JSON Lines file and the needs between them, or none of them if a line is refused"
+        )]
+        file: Option<PathBuf>,
+        #[arg(
+            long,
+            requires = "file",
+            conflicts_with_all = ["title", "like"],
+            help = "Check the plan and print it in the order it could be worked, and add nothing"
+        )]
+        dry_run: bool,
         #[arg(
             long,
             value_name = "ID",
@@ -93,7 +109,12 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(allow_negative_numbers = true, help = "The new priority")]
         priority: i64,
-        #[arg(long, default_value = "", help = "Why it moves in the queue")]
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why it moves in the queue"
+        )]
         note: String,
     },
     #[command(
@@ -136,7 +157,7 @@ pub enum TrackerCommand {
         question: QuestionRef,
         #[arg(help = "The key of the option chosen, when the question offers options")]
         key: Option<String>,
-        #[arg(long, help = "Why this answer")]
+        #[arg(long, alias = "why", help = "Why this answer")]
         note: String,
     },
     #[command(
@@ -148,7 +169,7 @@ pub enum TrackerCommand {
             help = "The question: its name or id, with or without q:"
         )]
         question: QuestionRef,
-        #[arg(long, help = "Why it is withdrawn")]
+        #[arg(long, alias = "why", help = "Why it is withdrawn")]
         note: String,
     },
     #[command(
@@ -164,6 +185,8 @@ pub enum TrackerCommand {
             help = "Only units carrying this label; repeat to list units carrying any of them"
         )]
         labels: Vec<String>,
+        #[arg(long, hide = true, conflicts_with = "state")]
+        all: bool,
     },
     #[command(about = "Show one unit and every transition it went through")]
     Show {
@@ -226,6 +249,7 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(
             long,
+            alias = "why",
             default_value = "",
             help = "Why it goes back and what to do differently: Cx::previous_attempt gives it to the next attempt's program"
         )]
@@ -243,7 +267,12 @@ pub enum TrackerCommand {
             help = "What was tried, such as \"restarted the proxy\""
         )]
         text: String,
-        #[arg(long, default_value = "", help = "Why you recorded what was tried")]
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why you recorded what was tried"
+        )]
         note: String,
     },
     #[command(
@@ -254,6 +283,7 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(
             long,
+            alias = "why",
             default_value = "",
             help = "Why it waits: Cx::previous_attempt gives it to the next attempt's program"
         )]
@@ -268,6 +298,7 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(
             long,
+            alias = "why",
             default_value = "",
             help = "Why it is recalled: Cx::previous_attempt gives it to the next attempt's program"
         )]
@@ -279,6 +310,7 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(
             long,
+            alias = "why",
             default_value = "",
             help = "Why it goes back and what to do differently: Cx::previous_attempt gives it to the next attempt's program"
         )]
@@ -288,7 +320,7 @@ pub enum TrackerCommand {
     Drop {
         #[arg(help = "The unit's id")]
         id: i64,
-        #[arg(long, default_value = "", help = "Why it is dropped")]
+        #[arg(long, alias = "why", default_value = "", help = "Why it is dropped")]
         note: String,
     },
 }

@@ -308,11 +308,14 @@ impl Harness {
             named_workers: Default::default(),
             repo: Repo::new(&self.root),
             state_dir: self.state_dir.clone(),
-            settings: Settings::new(
-                "lane",
-                vec![String::from("/opt/wf/bin/wf"), String::from("submit")],
-                first_build(),
-            ),
+            settings: Settings {
+                checks_run_again: 0,
+                ..Settings::new(
+                    "lane",
+                    vec![String::from("/opt/wf/bin/wf"), String::from("submit")],
+                    first_build(),
+                )
+            },
             passed_env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
             prepare: None,
             watched: lane::Watched::default(),
