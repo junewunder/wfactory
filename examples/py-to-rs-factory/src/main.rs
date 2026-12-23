@@ -1,0 +1,43 @@
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use py_to_rs_factory::{Listing, SOURCES};
+use wf::clap::{Arg, ArgMatches, Command, value_parser};
+use wf::{Cx, Factory, Hand, Outcome, Stop, Unit, anyhow};
+
+const NOTHING_TO_WORK: &str = "this factory lists what a Python library does, and works no unit";
+const LIBRARY: &str = "library";
+
+fn main() -> ExitCode {
+    Factory::new("py-to-rs-factory")
+        .built_from("examples/py-to-rs-factory/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .program("unit", works_nothing)
+        .command(
+            Command::new("functions")
+                .about("List every public name of a Python library, callees first, with what it calls, what it raises and why it cannot be ported")
+                .after_help("It reads the source with python3's ast and runs none of it. Names are public by __all__, or else by having no leading underscore; an import is listed where a package exports it. A private name is listed when a listed name needs it. A library function that is handed on, as to map, counts as called. Names that need each other are one group.\n\nA name can be ported when it is a plain function and everything it calls is understood: another name that can be ported, or something in Python known to give the same answer every time. A name ending in .* stands for the names of a module that only running it would show.\n\nWith --json it prints one object with the field groups, a list of lists of names. Each name has name, public, file, line, signature, calls, reads, raises (each with line, exception and written), portable and reasons (each with why, says and what it is about).")
+                .arg(
+                    Arg::new(LIBRARY)
+                        .value_name("DIR")
+                        .default_value(SOURCES)
+                        .value_parser(value_parser!(PathBuf))
+                        .help("The folder that holds the library's packages and modules"),
+                ),
+            functions,
+        )
+        .main()
+}
+
+fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
+    Ok(Outcome::Cant {
+        why: String::from(NOTHING_TO_WORK),
+    })
+}
+
+fn functions(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let library = matches
+        .get_one::<PathBuf>(LIBRARY)
+        .map_or(Path::new(SOURCES), PathBuf::as_path);
+    let listing = Listing::of(library, Path::new("python3")).map_err(anyhow::Error::from_boxed)?;
+    hand.show(&listing.to_string(), &serde_json::to_value(&listing)?)
+}

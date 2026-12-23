@@ -790,7 +790,10 @@ name = "py-to-rs-factory"
 version = "0.1.0"
 dependencies = [
  "os",
+ "serde",
+ "serde_json",
  "tempfile",
+ "wf",
 ]
 
 [[package]]
