@@ -46,7 +46,7 @@ pub use crate::hand::Hand;
 pub use crate::logging::log_path;
 pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope};
 pub use crate::run_copy::{Holds, RunCopy};
-pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, PROBES_FUNCTION};
+pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
 pub use anyhow;
 pub use cache::{
