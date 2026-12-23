@@ -12,6 +12,7 @@ mod show;
 mod start;
 mod trial;
 mod trials;
+mod unit;
 
 use experiments::{Record, Records, SessionCount, State};
 use wf::anyhow::Result;
@@ -39,7 +40,10 @@ enum Experiment {
 }
 
 pub fn register(factory: Factory) -> Factory {
-    factory.command(command(), run)
+    factory
+        .command(command(), run)
+        .program(unit::KIND, unit::work)
+        .queued_lane(unit::LANE, unit::KIND)
 }
 
 fn command() -> Command {

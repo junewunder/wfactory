@@ -188,6 +188,14 @@ Usage windows and the machine's load drift during a run, so the two arms of a ca
 
 Two pass rates can agree while cases moved both ways, so the comparison names each case that flipped. A case the baseline both passed and failed would have flipped with no change made; taking the majority of its repeats would report that as an effect. The arm with the change has to pass every repeat, because a case it passes only sometimes is not one it fixed. Below five clean cases one lucky case could decide the direction, so none is given. An arm that changed between trials is two arms, and the comparison is refused, since choosing one would quietly drop trials.
 
+### An experiment's unit decides each trial from the records, not from its journal
+
+A later attempt starts a new journal, and a trial run by hand is in none. So before each trial the unit reads which planned trials have a record, how many sessions they used and which cases flipped, and journals that reading. No trial is paid for twice, and a budget already spent stops the unit before it starts one. The record is read at the tip of the default branch, so an experiment spends sessions only as it landed. A trial that leaves no record hands the unit back, since the same command goes on from what it left. A limit of no flipped case stops at the first one, since stopping before any would compare nothing.
+
+### A lane for one kind of queued unit is known to wf
+
+`status` warns that the queue runs dry only while it can count all work, and a take function may draw on a tracker wf cannot see. An experiments lane written that way would have silenced the warning for the issue lanes too. So `Factory::queued_lane` names the kind and wf writes the take.
+
 ### A trial's friction is counted as it is recorded, and what cannot be told is unknown
 
 An arm aimed at wasted calls can leave every verdict as it was, so the comparison shows the count beside the verdicts and lets it change none of them. Only the worker's calls count: the arm is judged on the work, and a reviewer's calls would hide a small change. A log with calls missing or cut short would read as an arm with less of the friction, so the count is then unknown, even where other calls matched. A session that started and never logged its end leaves its calls missing. A friction no detector could name is refused before the first session for the same reason: it would match nothing in either arm.
