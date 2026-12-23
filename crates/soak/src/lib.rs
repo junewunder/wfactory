@@ -14,6 +14,7 @@ mod recovery;
 mod report;
 mod reproduction;
 mod rig;
+mod service_manager;
 mod settled;
 mod solutions;
 
@@ -84,7 +85,7 @@ pub struct Options {
         value_name = "NAME,NAME",
         value_delimiter = ',',
         value_parser = fault_name,
-        help = "Inject stalled-worker, store-locked, store-moved, tree-deleted, lock-left or kill-TARGET@STEP when the selected unit has the step open. store-locked holds a write transaction on the state database, by default for longer than a writer waits for it. store-moved sets the version of the state database one past what the toy understands, then restores it and runs up. tree-deleted deletes the directory of the unit's work tree during its session. lock-left leaves an empty lock file as a killed git would: beside the index of the unit's work tree when the plan strikes its session, beside the unit's branch when it strikes a check. The factory removes the branch's lock only when it is in the way and two minutes old, so a run that ends sooner lists it as left behind. Say how long stalled-worker, store-locked or store-moved stands with NAME:LENGTH, such as store-locked:90s; nothing undoes the others. Name a fault twice to inject it twice, one at a time. A tree already gone or a lock already there cannot be struck again, so tree-deleted and lock-left then wait, for the unit's next attempt or for the lock to go. Use --faults kill alone to list the kills without starting a run"
+        help = "Inject stalled-worker, store-locked, store-moved, tree-deleted, lock-left, worker-fails, starts-refused, starts-slow or kill-TARGET@STEP when the selected unit has the step open. store-locked holds a write transaction on the state database, by default for longer than a writer waits for it. store-moved sets the version of the state database one past what the toy understands, then restores it and runs up. tree-deleted deletes the directory of the unit's work tree during its session. lock-left leaves an empty lock file as a killed git would: beside the index of the unit's work tree when the plan strikes its session, beside the unit's branch when it strikes a check. The factory removes the branch's lock only when it is in the way and two minutes old, so a run that ends sooner lists it as left behind. worker-fails makes every worker exit non-zero at once. starts-refused makes the service manager refuse every start, and starts-slow makes it take longer over each. Say how long a fault stands with NAME:LENGTH, such as store-locked:90s, except tree-deleted, lock-left and the kills, which nothing undoes. Name a fault twice to inject it twice, one at a time. A tree already gone or a lock already there cannot be struck again, so tree-deleted and lock-left then wait, for the unit's next attempt or for the lock to go. Use --faults kill alone to list the kills without starting a run"
     )]
     pub faults: Vec<String>,
     #[arg(
@@ -369,7 +370,7 @@ mod tests {
             vec![],
             vec![
                 "--faults",
-                "kill-lane@rebase,stalled-worker,store-locked:90s,store-moved,kill-lane-with-job@session",
+                "kill-lane@rebase,stalled-worker,starts-slow,store-locked:90s,worker-fails:5s,store-moved,starts-refused,kill-lane-with-job@session",
             ],
             vec![
                 "--faults",

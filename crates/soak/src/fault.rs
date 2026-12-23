@@ -10,7 +10,8 @@ use tracker::UnitId;
 use crate::kill::Target;
 use crate::on_disk::{self, LOCKS_THE_BRANCH_IN, LOCKS_THE_INDEX_IN};
 use crate::plan::StepOpen;
-use crate::rig::held;
+use crate::rig::{WORKER_FAILS, held};
+use crate::service_manager::{STARTS_REFUSED, STARTS_SLOW};
 
 pub struct Run<'a> {
     pub root: &'a Path,
@@ -48,6 +49,15 @@ impl Struck<'_> {
         Ok(lane::work_tree(state_dir, self.unit(), attempt))
     }
 
+    fn raises(&self, flag: &str) -> anyhow::Result<Injection> {
+        std::fs::write(self.run.root.join(flag), self.function)?;
+        Ok(Injection::Done)
+    }
+
+    fn lowers(&self, flag: &str) -> anyhow::Result<()> {
+        Ok(std::fs::remove_file(self.run.root.join(flag))?)
+    }
+
     pub fn connect(&self) -> anyhow::Result<Connection> {
         let mut store = Connection::open(&self.run.database)?;
         store.busy_handler(Some(os::retry_while_busy))?;
@@ -76,6 +86,35 @@ pub type Injects = fn(&mut Struck<'_>) -> anyhow::Result<Injection>;
 pub enum Injection {
     Done,
     NotYet { found: &'static str },
+}
+
+#[cfg(test)]
+pub fn does_to_a_run_in<T>(
+    root: &Path,
+    function: &str,
+    does: fn(&mut Struck<'_>) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let run = Run {
+        root,
+        repo: root.join("repo"),
+        database: root.join("state.db"),
+        up: &|| anyhow::bail!("this run has no toy to bring up"),
+    };
+    does(&mut struck(&run, function))
+}
+
+#[cfg(test)]
+fn struck<'a>(run: &'a Run<'a>, function: &'a str) -> Struck<'a> {
+    Struck {
+        run,
+        function,
+        trigger: StepOpen {
+            unit: 1,
+            step: "session",
+        },
+        attempt: None,
+        lock: None,
+    }
 }
 
 const LOCKED_FOR: Duration = Duration::from_secs(os::SQLITE_BUSY_FOR.as_secs() + 10);
@@ -189,6 +228,36 @@ pub static FAULTS: &[Fault] = &[
         record: include_str!("../../../soak/faults/lock-left-behind.toml"),
         inject: Inject::Do(on_disk::leave_a_lock),
         undo: None,
+    },
+    Fault {
+        name: WORKER_FAILS,
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/worker-fails.toml"),
+        inject: Inject::Do(|struck| struck.raises(WORKER_FAILS)),
+        undo: Some(Undo {
+            after: Duration::from_secs(1),
+            does: |struck| struck.lowers(WORKER_FAILS),
+        }),
+    },
+    Fault {
+        name: STARTS_REFUSED,
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/starts-refused.toml"),
+        inject: Inject::Do(|struck| struck.raises(STARTS_REFUSED)),
+        undo: Some(Undo {
+            after: Duration::from_secs(1),
+            does: |struck| struck.lowers(STARTS_REFUSED),
+        }),
+    },
+    Fault {
+        name: STARTS_SLOW,
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/starts-slow.toml"),
+        inject: Inject::Do(|struck| struck.raises(STARTS_SLOW)),
+        undo: Some(Undo {
+            after: Duration::from_secs(5),
+            does: |struck| struck.lowers(STARTS_SLOW),
+        }),
     },
     kill(
         "kill-keeper",
@@ -465,19 +534,6 @@ mod tests {
         (inject, fault.undo.unwrap().does)
     }
 
-    fn struck<'a>(run: &'a Run<'a>) -> Struck<'a> {
-        Struck {
-            run,
-            function: "clamp",
-            trigger: StepOpen {
-                unit: 1,
-                step: "session",
-            },
-            attempt: None,
-            lock: None,
-        }
-    }
-
     fn refused_as_busy(began: &Result<(), rusqlite::Error>) -> bool {
         began.as_ref().is_err_and(|error| {
             error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
@@ -491,7 +547,7 @@ mod tests {
         assert!(fault.undo.unwrap().after > os::SQLITE_BUSY_FOR);
         let (inject, undo) = injects_and_undoes(&fault);
         let run = fixture.run(&|| panic!("a held lock needs no up"));
-        let mut struck = struck(&run);
+        let mut struck = struck(&run, "clamp");
         assert!(fixture.second_writer_begins().is_ok());
         assert_eq!(inject(&mut struck).unwrap(), Injection::Done);
         let refused = fixture.second_writer_begins();
@@ -506,7 +562,7 @@ mod tests {
     fn a_fault_that_holds_only_a_read_transaction_lets_a_second_writer_write() {
         let fixture = Fixture::new();
         let run = fixture.run(&|| Ok(()));
-        let mut struck = struck(&run);
+        let mut struck = struck(&run, "clamp");
         struck
             .lock_the_store("BEGIN; SELECT count(*) FROM unit")
             .unwrap();
@@ -526,7 +582,7 @@ mod tests {
             Ok(())
         };
         let run = fixture.run(&up);
-        let mut struck = struck(&run);
+        let mut struck = struck(&run, "clamp");
         let before = fixture.rows();
         assert!(before.iter().any(|(table, _)| table == "unit"));
         assert_eq!(inject(&mut struck).unwrap(), Injection::Done);

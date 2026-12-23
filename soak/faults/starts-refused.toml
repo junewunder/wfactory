@@ -1,0 +1,22 @@
+fault = "The service manager refuses every start for a while"
+promises = ["one-holder-at-a-time", "a-crash-loses-nothing", "an-unlanded-attempt-keeps-its-cause"]
+recovers = "needs-a-person"
+rig_fault = "starts-refused"
+why = "A refused job ends as lost and its attempt is handed back and counts. A unit may lose every attempt it has: one second of refusals can use up all three, and the unit is then stuck until a person requeues it. A refused landing check costs no attempt: its unit is put back to be landed again. The third put-back leaves the unit stuck until a person requeues it, and one second of refusals may use up all three. A unit with an attempt left when the refusals end is claimed again and lands without help, and so does one with a put-back left."
+not_shown = "A lane or lander refused its own start, unless one happens to be started while the fault stands."
+
+[[tests]]
+file = "crates/soak/src/service_manager.rs"
+function = "a_refused_start_exits_non_zero_with_the_service_managers_words_and_starts_nothing"
+
+[[tests]]
+file = "crates/soak/src/service_manager.rs"
+function = "a_process_started_before_the_undo_sees_the_fault_lifted"
+
+[[tests]]
+file = "crates/jobs/tests/jobs.rs"
+function = "a_start_the_os_refuses_is_lost_with_the_error"
+
+[[tests]]
+file = "crates/lane/tests/lander.rs"
+function = "a_check_with_no_verdict_is_put_back_and_retried_then_escalated_without_a_refusal"
