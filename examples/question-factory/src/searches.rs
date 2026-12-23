@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use wf::anyhow;
 
+use crate::record::RECORDS_DIR;
 use crate::snapshot::{Place, Snapshot, stays_inside, without_end_slash};
 
 pub const SEARCHES: [(&str, &str); 3] = [
@@ -14,6 +15,17 @@ pub const SEARCHES: [(&str, &str); 3] = [
     ),
     ("path", "tracked files whose path holds this text"),
 ];
+
+pub fn searches_help() -> String {
+    let searches: Vec<String> = SEARCHES
+        .iter()
+        .map(|(name, finds)| format!("  {name}  {finds}"))
+        .collect();
+    format!(
+        "Searches a claim may cite in `by`, which all leave out the records in {RECORDS_DIR}/:\n{}",
+        searches.join("\n")
+    )
+}
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +68,11 @@ impl Search {
             };
             match place {
                 Place::Files => {}
+                Place::OnlyRecords => {
+                    return Ok(Some(format!(
+                        "searches within {path:?}, which holds only records, and a search leaves those out, since they hold what was looked for: cite a record's claim with [[cited]]"
+                    )));
+                }
                 Place::OnlyLinks => {
                     return Ok(Some(format!(
                         "searches within {path:?}, which holds only symbolic links at the commit, and a search follows none, so it would find nothing whatever the repository holds: name the file or folder the link points to"
