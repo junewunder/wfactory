@@ -9,9 +9,9 @@ use serde::Deserialize;
 use store::Store;
 use tracker::{LabelFilter, Outside, Tracker, UnderKey, Unit, Wait};
 
-use crate::issues::{issue_key, issue_of_key};
+use crate::issues::{KEEP_LISTING, issue_key, issue_of_key};
 use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WRITTEN_FIELDS, WordsFrom};
-use crate::{FRESH_ISSUES_ENV, ISSUE_LIST_LIMIT, Issue, Issues, Listing, Take, TakeFailed, Took};
+use crate::{FRESH_ISSUES_ENV, Issue, Issues, Listing, Take, TakeFailed, Took};
 
 pub const TITLE_LEFT_OUT: &str =
     "title left out: another account wrote the issue or edited it last";
@@ -82,11 +82,13 @@ pub struct IssueQueue {
     pub holds: Option<HoldsFn>,
 }
 
+#[derive(Default)]
 pub struct IssueListing {
     pub open: Vec<Issue>,
     pub graph: BTreeMap<u64, BTreeSet<u64>>,
     pub holds: BTreeMap<u64, Vec<String>>,
     pub factory_holds: BTreeMap<u64, String>,
+    pub complete: bool,
 }
 
 impl IssueListing {
@@ -102,6 +104,7 @@ impl IssueListing {
             graph,
             holds,
             factory_holds,
+            complete: _,
         } = more;
         self.open.extend(open);
         self.graph.extend(graph);
@@ -215,7 +218,7 @@ impl IssueQueue {
     }
 
     pub fn search(&self) -> String {
-        format!("label:{} sort:created-asc", self.label)
+        format!("label:{}", self.label)
     }
 
     pub fn listing(
@@ -224,7 +227,12 @@ impl IssueQueue {
         store: &Store,
         now: Timestamp,
     ) -> Result<IssueListing, TakeFailed> {
-        let mut listing = self.read(issues, &self.numbers(issues)?, false)?;
+        let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
+        let mut listing = IssueListing::default();
+        while let Some(page) = pages.next()? {
+            listing.extend(self.read(issues, &numbers_in_order(&page.issues), false)?);
+        }
+        listing.complete = pages.complete();
         let takeable = self.takeable(issues, store, &listing, &LabelFilter::default(), now)?;
         for (number, why) in self.held_by_factory(issues, store, &listing.open, &takeable)? {
             listing.factory_holds.entry(number).or_insert(why);
@@ -259,44 +267,12 @@ impl IssueQueue {
         Ok(takeable)
     }
 
-    fn numbers(&self, issues: &Issues) -> Result<Vec<u64>, TakeFailed> {
-        let mut numbers: Vec<_> = issues
-            .list(&self.search())?
-            .iter()
-            .map(|i| i.number)
-            .collect();
-        numbers.sort_unstable();
-        Ok(numbers)
-    }
-
-    fn listing_by_priority(
-        &self,
-        issues: &Issues,
-        priorities: &BTreeMap<u64, i64>,
-    ) -> Result<IssueListing, TakeFailed> {
-        let numbers = self.numbers(issues)?;
-        let mut listing = self.read(issues, &numbers, false)?;
-        if numbers.len() >= ISSUE_LIST_LIMIT as usize {
-            let past_the_limit: Vec<u64> = priorities
-                .iter()
-                .filter(|(number, priority)| **priority > 0 && !numbers.contains(number))
-                .map(|(number, _)| *number)
-                .collect();
-            self.read_each_it_can(issues, &past_the_limit, &mut listing)?;
-        }
-        listing.open.sort_by_key(|issue| {
-            let priority = priorities.get(&issue.number).copied().unwrap_or_default();
-            issue_order(priority, issue.number)
-        });
-        Ok(listing)
-    }
-
     pub fn listed_to_show(
         &self,
         issues: &Issues,
         kept: SignedDuration,
     ) -> Result<Listing, crate::Error> {
-        let mut listing = issues.listed_within(&self.search(), kept)?;
+        let mut listing = issues.oldest_first(&self.search(), kept).into_listing()?;
         if issues.gh.words_from == WordsFrom::Everyone {
             return Ok(listing);
         }
@@ -383,12 +359,7 @@ impl IssueQueue {
         numbers: &[u64],
         fresh: bool,
     ) -> Result<IssueListing, TakeFailed> {
-        let mut listing = IssueListing {
-            open: Vec::new(),
-            graph: BTreeMap::new(),
-            holds: BTreeMap::new(),
-            factory_holds: BTreeMap::new(),
-        };
+        let mut listing = IssueListing::default();
         for batch in numbers.chunks(ASKED_AT_ONCE) {
             for record in records(issues, batch, fresh)? {
                 let Record {
@@ -507,31 +478,51 @@ impl IssueQueue {
             return Ok(or_only_other_labels(took, under_other_labels));
         }
         let priorities = queued_priorities(take.store, &repo)?;
-        let listing = self.listing_by_priority(&issues, &priorities)?;
-        let mut untried = self.takeable(&issues, take.store, &listing, take.labels, take.now)?;
+        let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
+        let mut listing = IssueListing::default();
+        let mut untried = BTreeSet::new();
         let mut tried = BTreeSet::new();
         let mut under_other_labels = 0;
-        loop {
-            let held = self.held_by_factory(&issues, take.store, &listing.open, &untried)?;
-            let candidates: Vec<Issue> = listing
-                .open
-                .iter()
-                .filter(|issue| {
-                    listing.waits_on_nothing(issue.number)
-                        && !held.contains_key(&issue.number)
-                        && !tried.contains(&issue.number)
-                })
-                .cloned()
-                .collect();
-            let took = self.take_among(take, &issues, &candidates, &mut under_other_labels)?;
-            if took != Took::Nothing(Wait::Empty) {
-                return Ok(took);
+        while let Some(page) = pages.next()? {
+            let mut numbers = numbers_in_order(&page.issues);
+            numbers.retain(|number| !listing.graph.contains_key(number));
+            let mut more = self.read(&issues, &numbers, false)?;
+            if pages.on_the_first() && !pages.complete() {
+                let past_the_page: Vec<u64> = priorities
+                    .iter()
+                    .filter(|(number, priority)| **priority > 0 && !numbers.contains(number))
+                    .map(|(number, _)| *number)
+                    .collect();
+                self.read_each_it_can(&issues, &past_the_page, &mut more)?;
             }
-            tried.extend(candidates.iter().map(|issue| issue.number));
-            let before = untried.len();
-            untried.retain(|number| !tried.contains(number));
-            if untried.is_empty() || untried.len() == before {
-                break;
+            untried.extend(self.takeable(&issues, take.store, &more, take.labels, take.now)?);
+            listing.extend(more);
+            listing.open.sort_by_key(|issue| {
+                let priority = priorities.get(&issue.number).copied().unwrap_or_default();
+                issue_order(priority, issue.number)
+            });
+            loop {
+                let held = self.held_by_factory(&issues, take.store, &listing.open, &untried)?;
+                let candidates: Vec<Issue> = listing
+                    .open
+                    .iter()
+                    .filter(|issue| {
+                        listing.waits_on_nothing(issue.number)
+                            && !held.contains_key(&issue.number)
+                            && !tried.contains(&issue.number)
+                    })
+                    .cloned()
+                    .collect();
+                let took = self.take_among(take, &issues, &candidates, &mut under_other_labels)?;
+                if took != Took::Nothing(Wait::Empty) {
+                    return Ok(took);
+                }
+                tried.extend(candidates.iter().map(|issue| issue.number));
+                let before = untried.len();
+                untried.retain(|number| !tried.contains(number));
+                if untried.is_empty() || untried.len() == before {
+                    break;
+                }
             }
         }
         take.listed.other += u32::try_from(untried.len()).unwrap_or(u32::MAX);
@@ -577,6 +568,12 @@ impl IssueQueue {
         }
         Ok((offered, under_other_labels))
     }
+}
+
+fn numbers_in_order(issues: &[Issue]) -> Vec<u64> {
+    let mut numbers: Vec<u64> = issues.iter().map(|issue| issue.number).collect();
+    numbers.sort_unstable();
+    numbers
 }
 
 fn or_only_other_labels(took: Took, queued: u32) -> Took {

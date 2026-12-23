@@ -54,6 +54,7 @@ impl Hand<'_> {
             graph,
             mut holds,
             factory_holds,
+            complete: _,
         } = listing;
         let now = self.now();
         let mut tracker = self.tracker();
@@ -263,6 +264,7 @@ mod tests {
             graph: BTreeMap::from([(1, parents.iter().copied().collect()), (2, BTreeSet::new())]),
             holds: BTreeMap::new(),
             factory_holds: BTreeMap::new(),
+            complete: true,
         };
         hand.reconcile(queue, &issues, listing(&[3]))?;
         assert!(
@@ -372,6 +374,7 @@ mod tests {
                 listing: lane::Listing {
                     at: now,
                     issues: queue.listing(&issues, hand.store, now)?.open,
+                    complete: true,
                 },
             }],
             ..Default::default()
@@ -499,6 +502,7 @@ mod tests {
                 ]),
                 holds: BTreeMap::new(),
                 factory_holds: BTreeMap::new(),
+                complete: true,
             },
         )?;
         assert_eq!(

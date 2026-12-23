@@ -148,8 +148,8 @@ pub use crate::issue_queue::{
 pub use crate::issues::{
     Assignee, BRANCH_HELD_ELSEWHERE_EVENT, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX,
     HELD_ELSEWHERE_EVENT, HELD_ELSEWHERE_RELOOK, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS,
-    ISSUE_LIST_LIMIT, ISSUE_TAKEN_EVENT, Issue, IssueLabel, IssueRef, Issues, Listing,
-    issue_in_output, issue_key, issue_of_key, parse_issue,
+    ISSUE_LIST_LIMIT, ISSUE_PAGES_LIMIT, ISSUE_TAKEN_EVENT, Issue, IssueLabel, IssueRef, Issues,
+    Listing, issue_in_output, issue_key, issue_of_key, parse_issue,
 };
 pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
