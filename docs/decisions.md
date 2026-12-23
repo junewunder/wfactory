@@ -214,7 +214,7 @@ A later attempt starts a new journal, and a trial run by hand is in none. So bef
 
 ### A trial with a model worker needs an experiment unit and room under two ceilings
 
-A session has a shell, so asking only for some unit would let any worker spend usage nobody approved. The unit must work the experiment and its plan must hold the trial, so an agent cannot widen what was admitted. A record that does not say a script stood in for the model counts, because a miscount should cost a trial and not usage. A script beside Codex is no script, since Codex may get a session. Records are written when trials end, so experiments worked side by side can pass a ceiling by the trials then running. This stops a mistake, not a worker set on getting around it: one that clears `WF_UNIT` looks like the owner's shell.
+A session has a shell, so asking only for some unit would let any worker spend usage nobody approved. The unit must work the experiment and its plan must hold the trial, so an agent cannot widen what was admitted. A record that does not say a script stood in counts, because a miscount should cost a trial and not usage. Experiments worked side by side can pass a ceiling by the trials then running, since records are written at the end. This stops a mistake, not a worker that clears `WF_UNIT`. `job start` hands it on, since a trial is often detached; the variables every job gets leave it out, because they key kept results that units share.
 
 ### A lane for one kind of queued unit is known to wf
 

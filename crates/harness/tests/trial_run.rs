@@ -530,6 +530,34 @@ fn inside_a_unit_that_works_no_experiment_only_a_scripted_trial_runs() {
 }
 
 #[test]
+fn a_model_trial_an_issue_units_session_detaches_with_job_start_is_refused() {
+    let case = Case::new("development");
+    let world = &case.github.world;
+    assert_eq!(case.github.unit()["unit"]["kind"], "issue");
+    world.installs(
+        "claude",
+        &format!("echo started >> '{}'", world.at("saw").display()),
+    );
+    let state = format!("WF_STATE_DIR={}", world.at("state").display());
+    let start = ["--json", "job", "start", "--env", &state, "--"];
+    let trial = [&[env!("CARGO_BIN_EXE_wfactory")], &RUN[..]].concat();
+    let mut detaches = case.command(&[&start[..], &trial].concat());
+    detaches
+        .env("WF_UNIT", "1")
+        .env_remove("WFACTORY_TRIAL_WORKER");
+    let started = answers(detaches);
+    let waited = case
+        .command(&["--json", "job", "wait", &started["id"].to_string()])
+        .output()
+        .unwrap();
+    let said = std::fs::read_to_string(started["output"].as_str().unwrap()).unwrap();
+    assert!(!waited.status.success(), "{waited:?}: {said}");
+    assert!(said.contains("needs an experiment unit"), "{said}");
+    assert!(!case.worlds().exists(), "a repository was made: {said}");
+    assert_eq!(world.saw(), Vec::<String>::new(), "a session started");
+}
+
+#[test]
 fn an_unknown_case_or_arm_is_refused_with_the_known_ones_before_any_repository_is_made() {
     let case = Case::new("development");
     let asks = |id, arm| case.command(&["trial", "run", "--case", id, "--arm", arm]);
