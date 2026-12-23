@@ -19,7 +19,7 @@ mod text;
 mod trial;
 mod trials;
 
-pub use crate::closing::Closing;
+pub use crate::closing::{Closing, EarlierClosing};
 pub use crate::comparison::{
     Answer, CompareError, ComparedCase, ComparedFriction, Comparison, FEWEST_CLEAN_CASES, Reading,
     Summary,
