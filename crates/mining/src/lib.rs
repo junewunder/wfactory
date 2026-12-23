@@ -2,6 +2,7 @@
 
 mod assignment;
 mod calls;
+mod check_reruns;
 mod command;
 mod detectors;
 mod events;
@@ -14,6 +15,9 @@ mod owners;
 
 pub use crate::assignment::ASSIGNMENT_FILES;
 pub use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
+pub use crate::check_reruns::{
+    After, CHECK_RERUN_UNCHANGED, CheckRerun, CheckReruns, RerunTotal, RunsNotJudged,
+};
 pub use crate::command::register;
 pub use crate::detectors::{ASSIGNMENT_REREAD, DETECTORS, Detector, Finds};
 pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};

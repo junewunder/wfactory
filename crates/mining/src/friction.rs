@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use wf::report::{nearest_rank, one_line};
 
 use crate::calls::{Call, Calls, Session};
+use crate::check_reruns::CheckReruns;
 use crate::detectors::DETECTORS;
 use crate::judged::{
     Coverage, Findings, UnjudgedSession, of_the_list, session_in_words, unjudged_in_words,
@@ -100,6 +101,7 @@ pub struct FrictionList {
     pub offered_commands: Vec<OfferedCommandUse>,
     pub unjudged: Vec<UnjudgedSession>,
     pub owner_sessions: OwnerSessions,
+    pub check_reruns: CheckReruns,
 }
 
 pub fn friction(calls: &Calls) -> FrictionList {
@@ -147,10 +149,11 @@ pub fn friction(calls: &Calls) -> FrictionList {
         offered_commands,
         unjudged,
         owner_sessions: calls.owner_sessions.clone(),
+        check_reruns: calls.check_reruns.clone(),
     }
 }
 
-fn name_of(kind: Kind, shape: &str) -> String {
+pub(crate) fn name_of(kind: Kind, shape: &str) -> String {
     if kind == Kind::Detour {
         return format!("{}:{shape}", kind.as_str());
     }
@@ -277,6 +280,7 @@ impl FrictionList {
             }
         };
         std::iter::once(recurring)
+            .chain(self.check_reruns.in_the_list())
             .chain(owners)
             .collect::<Vec<_>>()
             .join("\n\n")
