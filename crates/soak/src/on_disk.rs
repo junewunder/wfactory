@@ -10,20 +10,22 @@ use crate::rig::said_by;
 pub const LOCKS_THE_INDEX_IN: &str = "session";
 pub const LOCKS_THE_BRANCH_IN: &str = "check";
 
-const NO_TREE: Injection = Injection::NotYet {
-    found: "the unit's work tree already gone",
-};
-const NO_ROOM_FOR_A_LOCK: Injection = Injection::NotYet {
-    found: "a lock already there",
-};
+const NO_TREE: &str = "the unit's work tree already gone";
+const NO_ROOM_FOR_A_LOCK: &str = "a lock already there";
+
+pub fn finds_no_tree(struck: &Struck<'_>) -> anyhow::Result<Option<&'static str>> {
+    Ok((!is_a_work_tree(&struck.tree()?)?).then_some(NO_TREE))
+}
 
 pub fn delete_the_tree(struck: &mut Struck<'_>) -> anyhow::Result<Injection> {
-    let tree = struck.tree()?;
-    if !is_a_work_tree(&tree)? {
-        return Ok(NO_TREE);
+    if let Some(found) = finds_no_tree(struck)? {
+        return Ok(Injection::NotYet { found });
     }
+    let tree = struck.tree()?;
     match std::fs::remove_dir_all(&tree) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(NO_TREE),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            Ok(Injection::NotYet { found: NO_TREE })
+        }
         deleted => {
             deleted.with_context(|| format!("cannot delete {}", tree.display()))?;
             Ok(Injection::Done)
@@ -31,33 +33,48 @@ pub fn delete_the_tree(struck: &mut Struck<'_>) -> anyhow::Result<Injection> {
     }
 }
 
+pub fn finds_no_room_for_a_lock(struck: &Struck<'_>) -> anyhow::Result<Option<&'static str>> {
+    Ok(match lock_to_leave(struck)? {
+        None => Some(NO_TREE),
+        Some(lock) => lock.try_exists()?.then_some(NO_ROOM_FOR_A_LOCK),
+    })
+}
+
 pub fn leave_a_lock(struck: &mut Struck<'_>) -> anyhow::Result<Injection> {
-    let lock = match struck.trigger.step {
-        LOCKS_THE_INDEX_IN => {
-            let tree = struck.tree()?;
-            if !is_a_work_tree(&tree)? {
-                return Ok(NO_TREE);
-            }
-            match git_path(&tree, "index.lock") {
-                Err(_) if !is_a_work_tree(&tree)? => return Ok(NO_TREE),
-                lock => lock?,
-            }
-        }
-        LOCKS_THE_BRANCH_IN => {
-            let branch = tracker::branch_of(&struck.connect()?, struck.unit())?;
-            git_path(&struck.run.repo, &format!("refs/heads/{branch}.lock"))?
-        }
-        step => bail!("no lock is chosen for the step {step}: name one in leave_a_lock"),
+    let Some(lock) = lock_to_leave(struck)? else {
+        return Ok(Injection::NotYet { found: NO_TREE });
     };
     if let Some(dir) = lock.parent() {
         std::fs::create_dir_all(dir)?;
     }
     match std::fs::File::create_new(&lock) {
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(NO_ROOM_FOR_A_LOCK),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(Injection::NotYet {
+            found: NO_ROOM_FOR_A_LOCK,
+        }),
         left => {
             left.with_context(|| format!("cannot leave the lock {}", lock.display()))?;
             Ok(Injection::Done)
         }
+    }
+}
+
+fn lock_to_leave(struck: &Struck<'_>) -> anyhow::Result<Option<PathBuf>> {
+    match struck.trigger.step {
+        LOCKS_THE_INDEX_IN => {
+            let tree = struck.tree()?;
+            if !is_a_work_tree(&tree)? {
+                return Ok(None);
+            }
+            match git_path(&tree, "index.lock") {
+                Err(_) if !is_a_work_tree(&tree)? => Ok(None),
+                lock => lock.map(Some),
+            }
+        }
+        LOCKS_THE_BRANCH_IN => {
+            let branch = tracker::branch_of(&struck.connect()?, struck.unit())?;
+            git_path(&struck.run.repo, &format!("refs/heads/{branch}.lock")).map(Some)
+        }
+        step => bail!("no lock is chosen for the step {step}: name one in lock_to_leave"),
     }
 }
 
@@ -87,7 +104,7 @@ mod tests {
     use crate::fault::{Fault, Inject, Run, named};
     use crate::injector::{Awaits, Injector};
     use crate::kill::Kills;
-    use crate::plan::{Plan, Planned, StepOpen};
+    use crate::plan::{Entry, Plan, Planned, StepOpen};
 
     const UNIT: UnitId = UnitId(1);
     const ATTEMPT: u32 = 2;
@@ -153,14 +170,17 @@ mod tests {
                 up: &|| panic!("a fault on disk runs no up"),
             };
             let mut plan = Plan::draw(1, &[], &[]).unwrap();
-            plan.faults = faults
+            plan.entries = faults
                 .iter()
-                .map(|fault| Planned {
-                    fault: *fault,
-                    trigger: StepOpen {
-                        unit: UNIT.0,
-                        step: fault.while_open[0],
+                .map(|fault| Entry {
+                    first: Planned {
+                        fault: *fault,
+                        trigger: StepOpen {
+                            unit: UNIT.0,
+                            step: fault.while_open[0],
+                        },
                     },
+                    second: None,
                 })
                 .collect();
             let os = os::Scripted::new();
@@ -170,9 +190,11 @@ mod tests {
                 run: &|_| panic!("a fault on disk kills no service"),
             };
             let store = Store::open_to_read(&run.database).unwrap();
+            let remote = tempfile::tempdir().unwrap();
             let mut injector = Injector::new(
                 &plan,
                 &run,
+                crate::injector::tests::remote(remote.path()),
                 |_| Some("a"),
                 store.read_only().unwrap(),
                 &|| Timestamp::UNIX_EPOCH,

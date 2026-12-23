@@ -5,8 +5,8 @@ use wf::{Hand, Value, json};
 
 #[derive(Args)]
 #[command(
-    about = "Find experiments by words in any name they have had or in their question, best match first",
-    long_about = "Find experiments by words in any name they have had or in their question, ignoring case. One word is enough to match, also inside a longer word if it has three letters or more. A search that is a whole name comes first, then the experiment with the most of the words; a name counts before a former name, and that before the question."
+    about = "Find experiments by words in any name they have had, in their question or in a finding, best match first",
+    long_about = "Find experiments by words in any name they have had, in their question or in a finding, ignoring case. One word is enough to match, also inside a longer word if it has three letters or more. A search that is a whole name comes first, then the experiment with the most of the words; a name counts before a former name, then the question, then a finding, and last a finding from before a reopen."
 )]
 pub struct Find {
     #[arg(required = true, help = "The words to look for")]
@@ -20,7 +20,7 @@ impl Find {
         let lines: Vec<String> = found.iter().map(line).collect();
         let human = if lines.is_empty() {
             format!(
-                "no experiment matches {words:?} by a name it has had or by its question: experiment list shows them all"
+                "no experiment matches {words:?} by a name it has had, its question or a finding: experiment list shows them all"
             )
         } else {
             lines.join("\n")
@@ -54,5 +54,7 @@ fn labels(matched: &Matched) -> (&'static str, &'static str) {
         Matched::Name(_) => ("name", "name"),
         Matched::FormerName(_) => ("formerly", "former_names"),
         Matched::Question(_) => ("question", "question"),
+        Matched::Finding(_) => ("learned", "learned"),
+        Matched::EarlierFinding(_) => ("learned before a reopen", "earlier_closings"),
     }
 }

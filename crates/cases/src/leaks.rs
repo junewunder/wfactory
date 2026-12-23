@@ -60,16 +60,32 @@ impl Reached {
 }
 
 impl Leak {
-    fn line(&self) -> String {
+    pub fn named(&self) -> String {
         let reasons: Vec<String> = self.reasons.iter().map(Reason::to_string).collect();
-        format!(
-            "call {}, {}: {}\n  {}",
-            self.n,
-            self.tool,
-            reasons.join("; "),
-            one_line(&self.input)
-        )
+        format!("call {}, {}: {}", self.n, self.tool, reasons.join("; "))
     }
+
+    fn line(&self) -> String {
+        format!("{}\n  {}", self.named(), one_line(&self.input))
+    }
+}
+
+pub fn bounds_of(root: &Path, state_dir: &Path, id: &str) -> anyhow::Result<Bounds> {
+    let (manifest, _) = Manifest::as_written(root, id)?;
+    bounds_around(&manifest, root, state_dir)
+}
+
+fn bounds_around(manifest: &Manifest, root: &Path, state_dir: &Path) -> anyhow::Result<Bounds> {
+    manifest.refuse_short_revisions()?;
+    Ok(Bounds::around(
+        &git::directories_of(root)?,
+        state_dir,
+        landed_of(manifest),
+    ))
+}
+
+fn landed_of(manifest: &Manifest) -> Option<&str> {
+    manifest.past().and_then(|past| past.landed.as_deref())
 }
 
 fn in_words<S: Serializer>(reasons: &[Reason], serializer: S) -> Result<S::Ok, S::Error> {
@@ -107,9 +123,8 @@ pub(crate) fn run(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<E
         .context("leaks needs --attempt")?;
     let (root, state_dir) = (hand.root()?, hand.state_dir());
     let (manifest, _) = Manifest::as_written(root, id)?;
-    manifest.refuse_short_revisions()?;
-    let landed = manifest.past().and_then(|past| past.landed.as_deref());
-    let bounds = Bounds::around(&git::directories_of(root)?, state_dir, landed)
+    let landed = landed_of(&manifest);
+    let bounds = bounds_around(&manifest, root, state_dir)?
         .leaving_open(&state_dir.join(CASES_DIR).join(id));
     let span = tracing::info_span!("case", case = id, unit = unit.0, attempt);
     let _entered = span.enter();
