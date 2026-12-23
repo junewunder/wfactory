@@ -9,6 +9,7 @@ mod brings_back;
 mod build;
 mod cache_entry;
 mod check;
+mod check_again;
 mod claim_hold;
 mod claude;
 mod claude_calls;
@@ -108,6 +109,10 @@ pub use crate::check::{
     CHECK_STEP, Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK, MayChange,
     NO_CHECKS, NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,
     outside_what_it_may_change, verdict_of,
+};
+pub use crate::check_again::{
+    CHECK_PAUSE_STEP, DEFAULT_CHECKS_RUN_AGAIN, FIRST_CHECK_PAUSE, LONGEST_CHECK_PAUSE,
+    check_pause_after, no_verdict_in,
 };
 pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimsHeld, HELD_RELOOK, LAST_LOOK_TAKES, THE_MOVE_TAKES,
@@ -329,6 +334,7 @@ pub struct Settings {
     pub max_sessions: Option<u32>,
     pub max_refusals: u32,
     pub max_put_backs: u32,
+    pub checks_run_again: u32,
     pub queue_cap: u32,
     pub tools_command: Option<Vec<String>>,
     pub submit_grace: SignedDuration,
@@ -363,6 +369,7 @@ impl Settings {
             max_sessions: None,
             max_refusals: tracker::DEFAULT_MAX_REFUSALS,
             max_put_backs: tracker::DEFAULT_MAX_PUT_BACKS,
+            checks_run_again: DEFAULT_CHECKS_RUN_AGAIN,
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
             tools_command: None,
             submit_grace: DEFAULT_SUBMIT_GRACE,

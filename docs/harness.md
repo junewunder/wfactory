@@ -100,6 +100,13 @@ Everything it promises nothing about is the factory's own Rust.
   So a merge commit that adds nothing to a checked head needs no run of its own.
   A session's `run_check` starts nothing when the latest pass or fail of the check on its files, by any unit, is a pass: it names that run, and `restart` runs it anyway.
   That answers the session only; what the check step may take stays as above.
+- A check that gives no verdict is run again on the same commit, in the same attempt, after pauses of 1, 2 and 4 minutes.
+  `Factory::checks_run_again` sets how many times for all checks of the factory, 3 unless set; 0 never does.
+  Only then does the program get no verdict, and the reason names the tries and the last cause.
+  This covers the checks given to `cx.check` and to a landing, and the builds they use.
+  A check someone or the run's stop time stopped is not run again, nor is one that failed.
+  A run at the base branch, a `cx.measure` and a session's `run_check` run once.
+  The lander pauses too, so a landing check that never can run holds the units behind it for those minutes.
 - A lane's session is stopped once it has worked for its `time_limit`.
   The time during which one of its `run_check` calls waits or one of its checks runs is left out, also after the lane was killed and started again.
   A job it started with `start_job` still counts.
