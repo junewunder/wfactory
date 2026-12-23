@@ -5,11 +5,11 @@ mod support;
 use std::process::Command;
 
 use lane::{
-    BASE_SYNC_STEP, Clock, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP, PULL_REQUEST_SYNC_STEP,
-    RESOLVE_STEP, REVIEW_STEP,
+    BASE_SYNC_STEP, Clock, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP, RESOLVE_STEP,
+    REVIEW_STEP,
 };
 use store::Store;
-use tracker::{PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Tracker};
+use tracker::{PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, PULL_REQUEST_SYNC_STEP, Tracker};
 use wf::{Cause, SignedDuration, Timestamp, UnitId, Value, json};
 
 struct Journal {

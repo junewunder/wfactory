@@ -11,7 +11,7 @@ file = "crates/store/tests/store.rs"
 function = "a_store_whose_version_moved_ends_the_process_at_either_door_with_status_75_and_says_why"
 
 [[tests]]
-file = "crates/wf/src/up.rs"
+file = "crates/wf/src/up/keeper.rs"
 function = "a_keeper_that_cannot_open_a_store_a_newer_wf_build_migrated_ends_with_a_status_its_unit_does_not_restart"
 
 [[tests]]
