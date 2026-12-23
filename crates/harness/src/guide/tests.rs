@@ -22,6 +22,15 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 }
 
 impl Guides {
+    pub fn of(guides: &'static [Guide], moment: Moment) -> Guides {
+        Guides(
+            guides
+                .iter()
+                .map(|guide| Placed { guide, moment })
+                .collect(),
+        )
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &'static str> {
         self.0.iter().map(|placed| placed.guide.name)
     }
