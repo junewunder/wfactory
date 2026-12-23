@@ -19,6 +19,7 @@ mod test_items;
 mod test_run;
 #[cfg(test)]
 mod workspace_members;
+mod worth;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
@@ -30,6 +31,7 @@ const VERBS: &[Verb] = &[
     Verb::new("machines", write_machines),
     Verb::new("soak", soak),
     Verb::new("ledger", print_ledger),
+    Verb::new("worth", worth::run),
 ];
 
 const STEPS: &[Step] = &[

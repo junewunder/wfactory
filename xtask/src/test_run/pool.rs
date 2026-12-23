@@ -143,7 +143,7 @@ fn how_it_ended(status: ExitStatus, output: &str) -> Ended {
     }
 }
 
-fn failed_tests(output: &str) -> Option<Vec<String>> {
+pub fn failed_tests(output: &str) -> Option<Vec<String>> {
     let lines: Vec<&str> = output.lines().collect();
     let result = lines
         .iter()
