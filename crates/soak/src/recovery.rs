@@ -93,7 +93,12 @@ fn next_move(store: &Connection, unit: i64, over: Timestamp) -> anyhow::Result<M
 }
 
 impl Strike {
-    fn recovered(&self, store: &Connection, stood: Stood) -> anyhow::Result<Moved> {
+    fn recovered(
+        &self,
+        store: &Connection,
+        stood: Stood,
+        was_removed: impl Fn(&str) -> bool,
+    ) -> anyhow::Result<Moved> {
         if self.fault == REMOTE_AWAY
             && let Some(stuck) = tracker::stuck_units(store)?.into_iter().find(|stuck| {
                 stuck.since.as_millisecond() >= stood.injected.as_millisecond()
@@ -102,7 +107,7 @@ impl Strike {
         {
             return Ok(Moved::UnexpectedlyStuck(stuck.unit.0));
         }
-        if let Some(commit) = &self.removed
+        if self.removed.is_some()
             && let Some(stuck) = tracker::stuck_units(store)?
                 .into_iter()
                 .find(|stuck| stuck.unit.0 == self.unit)
@@ -111,7 +116,7 @@ impl Strike {
             return Ok(
                 if elapsed >= 0
                     && stuck.cause == tracker::Cause::brings_back()
-                    && stuck.why.split_whitespace().any(|word| word == commit)
+                    && stuck.why.split_whitespace().any(was_removed)
                 {
                     Moved::Stopped(SignedDuration::from_millis(elapsed))
                 } else {
@@ -124,9 +129,13 @@ impl Strike {
 }
 
 impl Recovery {
-    pub fn measure(strike: Strike, store: &Connection) -> anyhow::Result<Recovery> {
+    pub fn measure(
+        strike: Strike,
+        store: &Connection,
+        was_removed: impl Fn(&str) -> bool,
+    ) -> anyhow::Result<Recovery> {
         let measured = match strike.stood {
-            Some(stood) => Some((stood, strike.recovered(store, stood)?)),
+            Some(stood) => Some((stood, strike.recovered(store, stood, was_removed)?)),
             None => None,
         };
         Ok(Recovery { strike, measured })
@@ -260,7 +269,7 @@ mod tests {
                     undone: undone.map(at),
                 }),
             };
-            Recovery::measure(strike, self.store().sql().unwrap()).unwrap()
+            Recovery::measure(strike, self.store().sql().unwrap(), |_| false).unwrap()
         }
     }
 
@@ -348,7 +357,8 @@ mod tests {
         });
         let mut strike = fixture.recovery(10, Some(13), None).strike;
         strike.fault = REMOTE_AWAY;
-        let recovery = Recovery::measure(strike, fixture.store().sql().unwrap()).unwrap();
+        let recovery =
+            Recovery::measure(strike, fixture.store().sql().unwrap(), |_| false).unwrap();
         assert!(recovery.fails(), "{recovery}");
         assert!(
             recovery
@@ -386,7 +396,10 @@ mod tests {
             let mut strike = fixture.recovery(10, None, None).strike;
             strike.fault = "remote-rewound";
             strike.removed = Some(String::from("abc"));
-            let recovery = Recovery::measure(strike, fixture.store().sql().unwrap()).unwrap();
+            let recovery = Recovery::measure(strike, fixture.store().sql().unwrap(), |commit| {
+                commit == "abc"
+            })
+            .unwrap();
             assert_eq!(!recovery.fails(), expected, "{recovery}");
             assert_eq!(
                 recovery.to_string().contains("stuck as expected"),

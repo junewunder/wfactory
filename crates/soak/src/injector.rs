@@ -101,7 +101,11 @@ impl<'a> Injector<'a> {
     pub fn recoveries(&self) -> anyhow::Result<Vec<Recovery>> {
         self.turns
             .iter()
-            .map(|turn| Recovery::measure(turn.strike(&self.remote), &self.store))
+            .map(|turn| {
+                Recovery::measure(turn.strike(&self.remote), &self.store, |commit| {
+                    self.remote.was_removed(commit)
+                })
+            })
             .collect()
     }
 
@@ -314,13 +318,15 @@ mod tests {
     }
 
     #[test]
-    fn repeated_rewinds_record_each_removed_tip_in_the_report() {
+    fn repeated_rewinds_report_their_own_tip_and_accept_guard_stops_for_each_others_tip() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let options = Options::parse_from([
             "soak",
             "--function",
             "clamp",
+            "--function",
+            "roman",
             "--faults",
             "remote-rewound,remote-rewound",
         ]);
@@ -338,8 +344,27 @@ mod tests {
         injector.look(beginning(), &mut out).unwrap();
         injector.look(beginning(), &mut out).unwrap();
         injector.end(&mut out).unwrap();
+        let mut store =
+            store::Store::open(&root.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut tracker = tracker::Tracker::new(&mut store);
+        for (planned, other_tip) in plan.faults.iter().zip([&one, &two]) {
+            tracker
+                .escalate_with_cause(
+                    tracker::UnitId(planned.trigger.unit),
+                    1,
+                    &format!("dropped\n{other_tip} another landing"),
+                    tracker::Cause::brings_back(),
+                    wall(),
+                )
+                .unwrap();
+        }
         let recoveries = injector.recoveries().unwrap();
+        assert_eq!(recoveries.len(), 2);
         for (recovery, tip) in recoveries.iter().zip([two, one]) {
+            assert!(
+                !recovery.fails(),
+                "accept a guard stop naming the other rewind's tip: {recovery}"
+            );
             assert!(
                 recovery.to_string().contains(&format!("removed {tip}")),
                 "{recovery}"
