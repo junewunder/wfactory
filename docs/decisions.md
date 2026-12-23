@@ -664,7 +664,7 @@ After a pull, even asking for status or opening an owner's session could rebuild
 
 ### A change note is asked for only when a factory that compiled may stop compiling
 
-A note for every difference would be written without thought and read the same way. So additions need none, and a new enum variant does, since a factory may match them all. The gate compares with the listing at the merge base, because one regenerated in the same change would hide what it broke. A note has to name each broken item, or one note would excuse a second break nobody noticed. No gate can see a rule that changed behind the same signature: whoever changes one writes the note unasked. The number stands after the store schema in the version line, since builds already in use read the words before it.
+A note for every difference would be written and read without thought, so additions need none. A new enum variant does, since a factory may match them all. A type wf hands out without exporting it counts too, but may move or gain members, since nobody outside can write it out. The comparison is with the merge base, because a listing regenerated in the same change would hide what it broke. A note has to name each broken item, or it would excuse a second break nobody noticed. No gate sees a rule that changed behind the same signature: whoever changes one writes the note unasked. The number ends the version line: builds in use read the words before it.
 
 ### Installing an older wf build does not take a migration back
 

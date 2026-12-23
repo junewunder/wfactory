@@ -2,6 +2,7 @@
 
 mod api;
 mod listing;
+mod mentions;
 mod shape;
 
 pub use api::Api;

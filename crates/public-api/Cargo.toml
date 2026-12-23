@@ -10,7 +10,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 quote.workspace = true
-syn = { workspace = true, features = ["clone-impls", "printing", "visit-mut"] }
+syn = { workspace = true, features = ["clone-impls", "printing", "visit", "visit-mut"] }
 
 [dev-dependencies]
 tempfile.workspace = true

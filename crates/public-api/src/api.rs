@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
+use syn::visit::{self, Visit};
 use syn::{Fields, ImplItem, Item, TraitItem, Type, UseTree, Visibility};
 
 pub(crate) type Segments = Vec<String>;
@@ -45,6 +46,10 @@ impl Place {
         inner.path.push(name.to_owned());
         inner
     }
+
+    pub fn full(&self) -> String {
+        format!("{}::{}", self.krate, self.path.join("::"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +73,9 @@ impl Api {
             if read.contains_key(&krate) {
                 continue;
             }
-            let source = crates.join(&krate).join("src");
+            let Some(source) = source_of(crates, &krate) else {
+                bail!("{} has no crate {krate}", crates.display());
+            };
             let mut modules = Modules::new();
             read_module(
                 parsed(&source.join("lib.rs"))?,
@@ -76,14 +83,16 @@ impl Api {
                 Vec::new(),
                 &mut modules,
             )?;
-            to_read.extend(
-                modules
-                    .values()
-                    .flat_map(|module| &module.uses)
-                    .filter_map(|used| used.path.first())
-                    .filter(|named| crates.join(named).join("src/lib.rs").exists())
-                    .cloned(),
-            );
+            let mut named = FirstNames::default();
+            for module in modules.values() {
+                let used = module.uses.iter().filter_map(|used| used.path.first());
+                named.0.extend(used.cloned());
+                for item in &module.items {
+                    named.visit_item(item);
+                }
+            }
+            let is_a_crate = |name: &String| source_of(crates, name).is_some();
+            to_read.extend(named.0.into_iter().filter(is_a_crate));
             read.insert(krate, modules);
         }
         Ok(Api {
@@ -229,6 +238,35 @@ impl Api {
         Some(found)
     }
 
+    pub(crate) fn mentioned(&self, from: &Place, path: &[String]) -> anyhow::Result<Option<Place>> {
+        let mut resolved = None;
+        for end in (1..=path.len()).rev() {
+            resolved = self.at_path(from, &path[..end], &mut Vec::new());
+            if resolved.is_some() {
+                break;
+            }
+        }
+        match resolved {
+            Some(Found::Item(place)) => Ok(Some(place)),
+            Some(Found::Outside) if !self.imports_what_it_cannot_find(from, &path[0]) => Ok(None),
+            _ => bail!(
+                "{} mentions {}, and its declaration was not found: declare it outside a macro",
+                from.full(),
+                path.join("::")
+            ),
+        }
+    }
+
+    fn imports_what_it_cannot_find(&self, from: &Place, name: &str) -> bool {
+        self.read
+            .get(&from.krate)
+            .and_then(|modules| modules.get(&from.path))
+            .into_iter()
+            .flat_map(|module| &module.uses)
+            .filter(|used| used.called.as_deref() == Some(name))
+            .any(|used| self.at_path(from, &used.path, &mut Vec::new()).is_none())
+    }
+
     fn has_member(&self, item: &Place, name: &str) -> bool {
         let Some((called, module)) = item.path.split_last() else {
             return false;
@@ -259,6 +297,26 @@ impl Api {
                 })
         })
     }
+}
+
+#[derive(Default)]
+struct FirstNames(BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for FirstNames {
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        if path.segments.len() > 1 {
+            self.0
+                .extend(path.segments.first().map(|first| first.ident.to_string()));
+        }
+        visit::visit_path(self, path);
+    }
+}
+
+fn source_of(crates: &Path, krate: &str) -> Option<PathBuf> {
+    [krate.to_owned(), krate.replace('_', "-")]
+        .iter()
+        .map(|directory| crates.join(directory).join("src"))
+        .find(|source| source.join("lib.rs").exists())
 }
 
 fn parsed(file: &Path) -> anyhow::Result<Vec<Item>> {

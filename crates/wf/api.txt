@@ -1,6 +1,8 @@
 # What a factory built on wf can name. cargo xtask api writes this file.
 # open: a factory can write the struct or variant out field by field, or match every variant of the enum.
+# const: a factory can call it in a constant.
 # required: a factory's own implementation of the trait has to have it.
+# unnamed: wf does not export it but hands it out, so a factory can use its members. It is listed by where it is declared.
 const ANSWER_LIMIT_BYTES: usize
 const CONFLICT_ROUNDS: u32
 const COPIED_KEY_FILE: &str
@@ -82,8 +84,43 @@ enum UnitState, open
 enum Verdict, open
 enum WhenRedAtBase, open
 enum WordsFrom, open
+enum jobs::disk::DiskSpace, unnamed
+enum jobs::error::Error, unnamed
+enum jobs::types::Basis, unnamed
+enum jobs::types::Ended, unnamed
+enum lane::Between, unnamed
+enum lane::error::Error, unnamed
+enum lane::session::ProviderLink, unnamed
+enum lane::submit::Submitted, unnamed
+enum lane::taken_by::Handing, unnamed
+enum lane::usage::WindowName, unnamed
+enum logdb::error::Error, unnamed
+enum os::ForgetError, unnamed
+enum os::How, unnamed
+enum os::Observed, unnamed
+enum os::StartError, unnamed
+enum os::build::ThisBuild, unnamed
+enum os::cores::Cores, unnamed
+enum os::memory::Memory, unnamed
+enum os::service::InstallError, unnamed
+enum os::service::Installed, unnamed
+enum os::service::Lingering, unnamed
 enum report::SessionKey, open
 enum report::Step, open
+enum store::error::Error, unnamed
+enum tracker::error::Error, unnamed
+enum tracker::grants::Grantable, unnamed
+enum tracker::lander_takes::LanderTakes, unnamed
+enum tracker::take_unit::NotTaken, unnamed
+enum tracker::types::LabelChange, unnamed
+enum tracker::types::Needed, unnamed
+enum tracker::types::Probed, unnamed
+enum tracker::types::Resolution, unnamed
+enum tracker::types::Resolved, unnamed
+enum tracker::waits::Resume, unnamed
+enum tracker::waits::StalledIn, unnamed
+enum wf::install::Found, unnamed
+enum wf::install::Written, unnamed
 field Answer::question: QuestionId
 field Answer::reply: Reply
 field Answer::title: String
@@ -570,6 +607,415 @@ field Workspace::head: String
 field Workspace::held_by: Option<String>
 field Workspace::path: PathBuf
 field executable::ExecutableUnknown::why: String
+field jobs::disk::DiskSpace::Known::free: u64
+field jobs::disk::DiskSpace::Known::refuse_below: u64
+field jobs::disk::DiskSpace::Known::total: u64
+field jobs::disk::DiskSpace::Known::warn_below: u64
+field jobs::disk::DiskSpace::Unknown::why: String
+field jobs::error::Error::AlreadyEnded::ended: Ended
+field jobs::error::Error::AlreadyEnded::id: JobId
+field jobs::error::Error::AlreadyStopping::0: JobId
+field jobs::error::Error::BadMachineFile::0: BadMachineFile
+field jobs::error::Error::BadName::0: BadName
+field jobs::error::Error::BadSlot::0: String
+field jobs::error::Error::Corrupt::column: &'static str
+field jobs::error::Error::Corrupt::id: JobId
+field jobs::error::Error::Corrupt::value: String
+field jobs::error::Error::Illegal::0: Illegal
+field jobs::error::Error::Json::0: Error
+field jobs::error::Error::NoRoom::0: Box<NoRoom>
+field jobs::error::Error::NoSuchJob::0: JobId
+field jobs::error::Error::Sqlite::0: Error
+field jobs::error::Error::Store::0: Error
+field jobs::error::Error::TagTaken::job: JobId
+field jobs::error::Error::TagTaken::tag: String
+field jobs::error::Error::Unreachable::0: Unreachable
+field jobs::error::Error::Withdrawn::0: String
+field jobs::machine::BadMachineFile::path: PathBuf
+field jobs::machine::BadMachineFile::why: String
+field jobs::types::Basis::EarlierRuns::peak: u64
+field jobs::types::Basis::EarlierRunsFrom::minute: u32
+field jobs::types::Basis::EarlierRunsFrom::most: u64
+field jobs::types::Basis::InUse::in_use: u64
+field jobs::types::Basis::InUse::minute: u32
+field jobs::types::Basis::InUse::most: u64
+field jobs::types::Basis::Settling::until: Timestamp
+field jobs::types::Basis::Shown::peak: u64
+field jobs::types::Basis::ShownUnrecorded::peak: u64
+field jobs::types::Basis::Unread::why: String
+field jobs::types::Ended::Exited::code: i32
+field jobs::types::Ended::Lost::why: String
+field jobs::types::Ended::Signaled::signal: i32
+field jobs::types::Ending::cpu_ns: Option<u64>
+field jobs::types::Ending::ended: Ended
+field jobs::types::Ending::memory_peak: Option<u64>
+field jobs::types::Expected::basis: Basis
+field jobs::types::Expected::margin: u64
+field jobs::types::Expected::size: u64
+field jobs::types::NoRoom::expected: Option<Expected>
+field jobs::types::NoRoom::needed: Option<u64>
+field jobs::types::NoRoom::room: Room
+field jobs::types::NoRoom::slots: Vec<String>
+field jobs::types::Promise::expected: Expected
+field jobs::types::Promise::held: Memory
+field jobs::types::Promise::held_back: u64
+field jobs::types::Promise::name: JobName
+field jobs::types::Promise::needed: u64
+field jobs::types::Promise::ours: Option<JobId>
+field jobs::types::Promise::peak: Option<u64>
+field jobs::types::Promise::return_not_held: u64
+field jobs::types::Promise::settled: bool
+field jobs::types::Promise::tag: Option<String>
+field jobs::types::Room::available: Memory
+field jobs::types::Room::disk: DiskSpace
+field jobs::types::Room::promised: Vec<Promise>
+field jobs::types::Room::reserve: u64
+field jobs::types::Room::slots: Vec<Slot>
+field jobs::types::Room::unseen: Option<String>
+field jobs::types::Slot::capacity: Option<u32>
+field jobs::types::Slot::held_by: Vec<JobName>
+field jobs::types::Slot::name: String
+field jobs::wait::Lacks::disk: bool
+field jobs::wait::Lacks::memory: Option<u64>
+field jobs::wait::Lacks::slots: Vec<String>
+field jobs::wait::Lacks::unseen: bool
+field lane::Between::Ran::0: String
+field lane::Repo::branch: String
+field lane::Repo::remote: String
+field lane::Repo::root: PathBuf
+field lane::Settings::build: ThisBuild
+field lane::Settings::builds_kept_unused: SignedDuration
+field lane::Settings::expects: BTreeMap<String, SignedDuration>
+field lane::Settings::gh: Gh
+field lane::Settings::git_limit: Duration
+field lane::Settings::holder: String
+field lane::Settings::labels: LabelFilter
+field lane::Settings::lease_ttl: SignedDuration
+field lane::Settings::machine_file: Option<PathBuf>
+field lane::Settings::max_attempts: u32
+field lane::Settings::max_put_backs: u32
+field lane::Settings::max_refusals: u32
+field lane::Settings::max_sessions: Option<u32>
+field lane::Settings::memory_reserve: u64
+field lane::Settings::pause_below: u32
+field lane::Settings::poll: SignedDuration
+field lane::Settings::probes: Vec<String>
+field lane::Settings::queue_cap: u32
+field lane::Settings::room_poll: SignedDuration
+field lane::Settings::run: Option<RunId>
+field lane::Settings::stop_timeout: Duration
+field lane::Settings::submit_command: Vec<String>
+field lane::Settings::submit_grace: SignedDuration
+field lane::Settings::tools_command: Option<Vec<String>>
+field lane::Settings::usage_file: Option<PathBuf>
+field lane::Setup::between_polls: Option<&'a dyn Fn(&mut Store) -> Between>
+field lane::Setup::clock: &'a dyn Clock
+field lane::Setup::kind: Option<LaneKind>
+field lane::Setup::named_workers: NamedWorkers
+field lane::Setup::os: &'a dyn Os
+field lane::Setup::passed_env: BTreeMap<String, String>
+field lane::Setup::prepare: Option<Prepare>
+field lane::Setup::repo: Repo
+field lane::Setup::scopes: Option<Scopes>
+field lane::Setup::settings: Settings
+field lane::Setup::state_dir: PathBuf
+field lane::Setup::store: &'a mut Store
+field lane::Setup::taken_by: Option<TakenBy>
+field lane::Setup::watched: Watched
+field lane::Setup::worker: &'a dyn Worker
+field lane::error::Error::BadFailuresPattern::pattern: String
+field lane::error::Error::BadFailuresPattern::why: String
+field lane::error::Error::BadKeepsPattern::pattern: String
+field lane::error::Error::BadKeepsPattern::why: String
+field lane::error::Error::BadPattern::pattern: String
+field lane::error::Error::BadPattern::why: String
+field lane::error::Error::BadReadPattern::pattern: String
+field lane::error::Error::BadReadPattern::why: String
+field lane::error::Error::BadResolverPattern::pattern: String
+field lane::error::Error::BadResolverPattern::resolver: String
+field lane::error::Error::BadResolverPattern::why: String
+field lane::error::Error::BadScopeName::name: String
+field lane::error::Error::BadSeenPath::path: String
+field lane::error::Error::BringsBack::why: String
+field lane::error::Error::BuildUnread::0: BuildUnread
+field lane::error::Error::BuildUsesItself::cycle: String
+field lane::error::Error::Cache::0: Error
+field lane::error::Error::CannotFence::why: String
+field lane::error::Error::Corrupt::column: &'static str
+field lane::error::Error::Corrupt::effect: i64
+field lane::error::Error::Corrupt::value: String
+field lane::error::Error::CorruptCandidate::candidate: i64
+field lane::error::Error::CorruptCandidate::column: &'static str
+field lane::error::Error::CorruptCandidate::value: String
+field lane::error::Error::FenceKeptMoving::branch: String
+field lane::error::Error::FenceKeptMoving::rounds: u32
+field lane::error::Error::FenceKeptMoving::why: String
+field lane::error::Error::FenceLetGo::why: String
+field lane::error::Error::FenceLost::why: String
+field lane::error::Error::GhAnswer::answer: String
+field lane::error::Error::GhAnswer::asked: String
+field lane::error::Error::GhAnswer::why: String
+field lane::error::Error::Io::path: PathBuf
+field lane::error::Error::Io::source: Error
+field lane::error::Error::Io::what: &'static str
+field lane::error::Error::IssueByOthers::key: String
+field lane::error::Error::Jobs::0: Error
+field lane::error::Error::Json::0: Error
+field lane::error::Error::LanderNeedsScope::names: String
+field lane::error::Error::LanderScopeWithoutScopes::scope: String
+field lane::error::Error::LanderTaken::branch: String
+field lane::error::Error::LandingIllegal::0: Illegal
+field lane::error::Error::LandingWorksInItsCandidate::asked: &'static str
+field lane::error::Error::LandsThroughItsScope::called: &'static str
+field lane::error::Error::LogLeftOut::job: String
+field lane::error::Error::MeasuresAwayFromItsBranch::branch: String
+field lane::error::Error::MergeMissingFromBase::base: String
+field lane::error::Error::MergeMissingFromBase::commit: String
+field lane::error::Error::MergeMissingFromBase::looks: u32
+field lane::error::Error::MergeMissingFromBase::number: u64
+field lane::error::Error::NameTaken::holder: String
+field lane::error::Error::NoScopeNamed::named: String
+field lane::error::Error::NoScopeNamed::names: String
+field lane::error::Error::NoSharedScope::names: String
+field lane::error::Error::NotLandable::checked: String
+field lane::error::Error::NotLandable::clean: bool
+field lane::error::Error::NotLandable::head: String
+field lane::error::Error::NotLandable::path: PathBuf
+field lane::error::Error::NotMayRun::name: String
+field lane::error::Error::NotMayRun::names: String
+field lane::error::Error::NotMayStart::name: String
+field lane::error::Error::NotMayStart::names: String
+field lane::error::Error::NotReadyToRebase::path: PathBuf
+field lane::error::Error::NotStartedBySession::job: i64
+field lane::error::Error::NotStartedBySession::started: String
+field lane::error::Error::NotThisStepsOutcome::offered: String
+field lane::error::Error::NotThisStepsOutcome::outcome: &'static str
+field lane::error::Error::NotThisStepsOutcome::step: &'static str
+field lane::error::Error::OwnersCheckoutOnTheUnitsBranch::branch: String
+field lane::error::Error::OwnersCheckoutOnTheUnitsBranch::checkout: PathBuf
+field lane::error::Error::OwnersCheckoutOnTheUnitsBranch::unit: UnitId
+field lane::error::Error::PrepareFailed::tree: PathBuf
+field lane::error::Error::PrepareFailed::why: String
+field lane::error::Error::PullRequestBranchKeptMoving::branch: String
+field lane::error::Error::PullRequestBranchKeptMoving::rounds: u32
+field lane::error::Error::ScopeLanderTaken::branch: String
+field lane::error::Error::ScopeLanderTaken::scope: String
+field lane::error::Error::ScopeNamedTwice::name: String
+field lane::error::Error::SeatWithoutScope::seat: u32
+field lane::error::Error::SeenMissing::at: PathBuf
+field lane::error::Error::SeenMissing::path: String
+field lane::error::Error::SignedInUnknown::why: String
+field lane::error::Error::Sqlite::0: Error
+field lane::error::Error::StackLanderTaken::branch: String
+field lane::error::Error::StartMissing::commit: String
+field lane::error::Error::StartMissing::unit: UnitId
+field lane::error::Error::StepFromAnotherBuild::began_by: String
+field lane::error::Error::StepFromAnotherBuild::build: String
+field lane::error::Error::StepFromAnotherBuild::effect: i64
+field lane::error::Error::StepFromAnotherBuild::why: String
+field lane::error::Error::StillRunning::jobs: Vec<i64>
+field lane::error::Error::Store::0: Error
+field lane::error::Error::SubmittedAlready::acted: &'static str
+field lane::error::Error::SubmittedAlready::first: String
+field lane::error::Error::SuspendedWithoutWaiting::on: String
+field lane::error::Error::Tool::0: ToolError
+field lane::error::Error::Tracker::0: Error
+field lane::error::Error::TreesMixed::asked: &'static str
+field lane::error::Error::TreesMixed::attempt: u32
+field lane::error::Error::TreesMixed::made: &'static str
+field lane::error::Error::TreesMixed::unit: UnitId
+field lane::error::Error::TwoBuildsOfOneName::name: String
+field lane::error::Error::Unanswered::asked: String
+field lane::error::Error::Unanswered::why: String
+field lane::error::Error::UnknownScope::named: String
+field lane::error::Error::UnknownScope::names: String
+field lane::error::Error::UnknownScope::unit: UnitId
+field lane::error::Error::WorkUnderTheOldSpelling::checkout: PathBuf
+field lane::error::Error::WorkUnderTheOldSpelling::commands: String
+field lane::error::Error::Worker::0: String
+field lane::error::Error::WriterUnknown::why: String
+field lane::error::Error::WritesOutsideTree::path: String
+field lane::error::Error::WritesOutsideTree::through: String
+field lane::git::Ran::code: Option<i32>
+field lane::git::Ran::stderr: String
+field lane::git::Ran::stdout: String
+field lane::github::Backoff::file: Option<PathBuf>
+field lane::github::Backoff::first_wait: Duration
+field lane::github::Backoff::longest_wait: Duration
+field lane::github::Backoff::patience: Duration
+field lane::github::Backoff::spread: Duration
+field lane::issue_queue::IssueListing::factory_holds: BTreeMap<u64, String>
+field lane::issue_queue::IssueListing::graph: BTreeMap<u64, BTreeSet<u64>>
+field lane::issue_queue::IssueListing::holds: BTreeMap<u64, Vec<String>>
+field lane::issue_queue::IssueListing::open: Vec<Issue>
+field lane::issue_queue::IssueListing::pull_requests: Vec<OpenPullRequest>
+field lane::issues::Assignee::login: String
+field lane::issues::IssueLabel::name: String
+field lane::issues::Listing::at: Timestamp
+field lane::issues::Listing::issues: Vec<Issue>
+field lane::journal::SessionsUsedUp::ceiling: u32
+field lane::journal::SessionsUsedUp::started: u32
+field lane::lander::Entry::attempt: u32
+field lane::lander::Entry::candidate: CandidateId
+field lane::lander::Entry::checked: Checked
+field lane::lander::Entry::checks: Vec<Check>
+field lane::lander::Entry::commit: String
+field lane::lander::Entry::scope: Option<String>
+field lane::lander::Entry::unit: Unit
+field lane::owner_calls::UnitsSpan::from: Timestamp
+field lane::owner_calls::UnitsSpan::submitted: Option<Timestamp>
+field lane::pull_request::Author::login: String
+field lane::pull_request::CheckState::conclusion: Option<String>
+field lane::pull_request::CheckState::context: Option<String>
+field lane::pull_request::CheckState::details_url: Option<String>
+field lane::pull_request::CheckState::name: Option<String>
+field lane::pull_request::CheckState::state: Option<String>
+field lane::pull_request::CheckState::status: Option<String>
+field lane::pull_request::CheckState::target_url: Option<String>
+field lane::pull_request::Comment::author: Option<Author>
+field lane::pull_request::Comment::body: String
+field lane::pull_request::Comment::id: String
+field lane::pull_request::Oid::oid: String
+field lane::pull_request::Review::author: Option<Author>
+field lane::pull_request::Review::body: String
+field lane::pull_request::Review::commit: Option<Oid>
+field lane::pull_request::Review::id: String
+field lane::pull_request::Review::state: String
+field lane::pull_request::Viewed::comments: Vec<Comment>
+field lane::pull_request::Viewed::head_ref_name: String
+field lane::pull_request::Viewed::head_ref_oid: String
+field lane::pull_request::Viewed::merge_commit: Option<Oid>
+field lane::pull_request::Viewed::mergeable: String
+field lane::pull_request::Viewed::number: u64
+field lane::pull_request::Viewed::reviews: Vec<Review>
+field lane::pull_request::Viewed::state: String
+field lane::pull_request::Viewed::status_check_rollup: Vec<CheckState>
+field lane::pull_request::Viewed::url: String
+field lane::session::ProviderLink::Reconnecting::0: String
+field lane::sign_in::WorkerSignIn::ends_at: Option<Timestamp>
+field lane::sign_in::WorkerSignIn::signed_in: bool
+field lane::taken_by::Handing::Ended::attempt: u32
+field lane::taken_by::Handing::Ended::heard: bool
+field lane::taken_by::Handing::Ended::how: String
+field lane::taken_by::Handing::Ended::unit: UnitId
+field lane::taken_by::Handing::Prompt::0: Box<Prompted>
+field lane::taken_by::Handing::Running::attempt: u32
+field lane::taken_by::Handing::Running::unit: UnitId
+field lane::taken_by::Handover::units_spans: UnitsSpans
+field lane::taken_by::Prompted::ask: Ask
+field lane::taken_by::Prompted::attempt: u32
+field lane::taken_by::Prompted::effect: i64
+field lane::taken_by::Prompted::prompt: String
+field lane::taken_by::Prompted::session: String
+field lane::taken_by::Prompted::unit: Unit
+field lane::taken_by::Prompted::workspace: PathBuf
+field lane::taken_by::SessionIds::claude_projects: Option<PathBuf>
+field lane::taken_by::SessionIds::session: Option<String>
+field lane::taken_by::SessionIds::t3_home: Option<PathBuf>
+field lane::taken_by::SessionIds::thread: Option<String>
+field lane::taken_by::TakenBy::checkout: PathBuf
+field lane::taken_by::TakenBy::handover: Arc<Handover>
+field lane::taken_by::TakenBy::holder: String
+field lane::taken_by::TakenBy::ids: SessionIds
+field lane::usage::RateLimits::five_hour: Option<Window>
+field lane::usage::RateLimits::seven_day: Option<Window>
+field lane::usage::Window::refused: bool
+field lane::usage::Window::resets_at: Timestamp
+field lane::usage::Window::used_percent: u32
+field logdb::error::Error::PathNotUtf8::0: PathBuf
+field logdb::error::Error::SchemaTooNew::found: i64
+field logdb::error::Error::SchemaTooNew::supported: i64
+field logdb::error::Error::SchemaUnknown::found: i64
+field logdb::error::Error::Spawn::0: Error
+field logdb::error::Error::Sqlite::0: Error
+field logdb::read::EventRow::at_micros: i64
+field logdb::read::EventRow::fields: Value
+field logdb::read::EventRow::id: i64
+field logdb::read::EventRow::invocation: String
+field logdb::read::EventRow::level: String
+field logdb::read::EventRow::name: String
+field logdb::read::EventRow::span: Option<i64>
+field logdb::read::EventRow::target: String
+field logdb::read::Filter::job: Option<i64>
+field logdb::read::Filter::level: Option<Level>
+field logdb::read::Filter::limit: u32
+field logdb::read::Filter::name: Option<String>
+field logdb::read::Filter::since_micros: Option<i64>
+field logdb::read::Filter::unit: Option<i64>
+field logdb::read::Filter::until_micros: Option<i64>
+field logdb::read::Table::columns: Vec<String>
+field logdb::read::Table::rows: Vec<Vec<Value>>
+field machines::Illegal::event: String
+field machines::Illegal::machine: &'static str
+field machines::Illegal::state: String
+field os::End::cpu_ns: Option<u64>
+field os::End::ended_at: Option<Timestamp>
+field os::End::how: How
+field os::End::memory_peak: Option<u64>
+field os::End::timed_out: bool
+field os::ForgetError::Failed::why: String
+field os::ForgetError::NoAnswer::why: String
+field os::How::Exited::code: i32
+field os::How::Signaled::signal: i32
+field os::JobSpec::command: Vec<String>
+field os::JobSpec::dir: PathBuf
+field os::JobSpec::env: BTreeMap<String, String>
+field os::JobSpec::launched_at: Timestamp
+field os::JobSpec::memory_earlier_curve: Option<Curve>
+field os::JobSpec::memory_earlier_peak: Option<u64>
+field os::JobSpec::memory_max: Option<u64>
+field os::JobSpec::memory_needed: Option<u64>
+field os::JobSpec::name: JobName
+field os::JobSpec::output: PathBuf
+field os::JobSpec::sandbox: Option<Sandbox>
+field os::JobSpec::slots: Vec<String>
+field os::JobSpec::stop_timeout: Duration
+field os::JobSpec::time_limit: Option<Duration>
+field os::Observed::Ended::0: End
+field os::Observed::Running::memory_in_use: Option<u64>
+field os::Observed::Running::pid: u32
+field os::Observed::Unknown::why: String
+field os::Sandbox::hidden: Vec<PathBuf>
+field os::Sandbox::read_only: Vec<PathBuf>
+field os::Sandbox::writable: Vec<PathBuf>
+field os::StartError::EmptyCommand::0: JobName
+field os::StartError::Refused::message: String
+field os::StartError::Refused::name: JobName
+field os::StartError::SandboxRefused::message: String
+field os::StartError::SandboxRefused::name: JobName
+field os::StartError::Unreachable::0: Unreachable
+field os::Unreachable::why: String
+field os::build::BuildUnread::path: PathBuf
+field os::build::BuildUnread::why: String
+field os::build::ThisBuild::Given::0: Build
+field os::cores::Cores::Known::count: usize
+field os::cores::Cores::Known::load_one_minute: f64
+field os::cores::Cores::Unknown::why: String
+field os::disk::Disk::free: u64
+field os::disk::Disk::total: u64
+field os::memory::Memory::Known::bytes: u64
+field os::memory::Memory::Unknown::why: String
+field os::name::BadName::0: String
+field os::promised::Promised::earlier_curve: Option<Curve>
+field os::promised::Promised::earlier_peak: Option<u64>
+field os::promised::Promised::held: Memory
+field os::promised::Promised::launched_at: Option<Timestamp>
+field os::promised::Promised::memory_needed: Option<u64>
+field os::promised::Promised::name: JobName
+field os::promised::Promised::peak: Option<u64>
+field os::promised::Promised::slots: Vec<String>
+field os::service::InstallError::EmptyCommand::0: JobName
+field os::service::InstallError::File::path: PathBuf
+field os::service::InstallError::File::what: &'static str
+field os::service::InstallError::File::why: String
+field os::service::InstallError::Unreachable::0: Unreachable
+field os::service::Lingering::Unknown::why: String
+field os::service::Service::command: Vec<String>
+field os::service::Service::description: String
+field os::service::Service::dir: PathBuf
+field os::service::Service::env: BTreeMap<String, String>
+field os::service::Service::name: JobName
+field os::service::Service::output: PathBuf
 field report::BeforeFirstEdit::calls: Spread
 field report::BeforeFirstEdit::sessions_without_an_edit: usize
 field report::BeforeFirstEdit::share: Spread
@@ -638,6 +1084,299 @@ field report::shell::Ran::args: Vec<String>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
+field store::Moved::found: i64
+field store::Moved::understood: i64
+field store::Transition::actor: String
+field store::Transition::at: Timestamp
+field store::Transition::detail: Value
+field store::Transition::event: String
+field store::Transition::from: String
+field store::Transition::id: i64
+field store::Transition::machine: String
+field store::Transition::note: String
+field store::Transition::subject: i64
+field store::Transition::to: String
+field store::error::Error::BeforeTheMove::0: Box<dyn Error + Send + Sync>
+field store::error::Error::CannotCarry::table: String
+field store::error::Error::CannotCarry::why: String
+field store::error::Error::Corrupt::column: &'static str
+field store::error::Error::Corrupt::id: i64
+field store::error::Error::Corrupt::table: &'static str
+field store::error::Error::Corrupt::value: String
+field store::error::Error::Illegal::0: Illegal
+field store::error::Error::Io::path: PathBuf
+field store::error::Error::Io::source: Error
+field store::error::Error::Io::what: &'static str
+field store::error::Error::Moved::0: Moved
+field store::error::Error::RunOnAnotherBuild::build: Option<String>
+field store::error::Error::RunOnAnotherBuild::found: i64
+field store::error::Error::RunOnAnotherBuild::run: i64
+field store::error::Error::RunOnAnotherBuild::supported: i64
+field store::error::Error::SchemaTooNew::found: i64
+field store::error::Error::SchemaTooNew::install: String
+field store::error::Error::SchemaTooNew::supported: i64
+field store::error::Error::Sqlite::0: Error
+field tracker::branch_turns::TurnId::0: i64
+field tracker::checks::VerdictRun::at: Timestamp
+field tracker::checks::VerdictRun::effect: i64
+field tracker::checks::VerdictRun::failures: Vec<String>
+field tracker::checks::VerdictRun::job: Option<i64>
+field tracker::checks::VerdictRun::unit: UnitId
+field tracker::checks::VerdictRun::verdict: CheckVerdict
+field tracker::error::Error::ActingWithoutReason::0: String
+field tracker::error::Error::AlreadyNeeds::id: UnitId
+field tracker::error::Error::AlreadyNeeds::on: On
+field tracker::error::Error::AlreadyResolved::first: String
+field tracker::error::Error::AlreadyResolved::question: QuestionRef
+field tracker::error::Error::AlreadyResolved::title: String
+field tracker::error::Error::AnswerNeedsKey::offered: String
+field tracker::error::Error::AnswerNeedsKey::question: QuestionRef
+field tracker::error::Error::AnswerNeedsKey::title: String
+field tracker::error::Error::BadActingName::0: String
+field tracker::error::Error::BadLabelName::0: String
+field tracker::error::Error::BadOptionKey::0: String
+field tracker::error::Error::BadQuestionName::0: String
+field tracker::error::Error::BadScheduleName::0: String
+field tracker::error::Error::BadTtl::ttl: SignedDuration
+field tracker::error::Error::Cause::0: Error
+field tracker::error::Error::ChildNeedsItsParent::circle: String
+field tracker::error::Error::ChildNeedsItsParent::key: String
+field tracker::error::Error::ChildNeedsItsParent::on: UnitId
+field tracker::error::Error::ChildNeedsItsParent::parent: UnitId
+field tracker::error::Error::ChildUnderKeyDiffers::0: Box<KeyMisfit>
+field tracker::error::Error::ClaimWithoutLease::event: Event
+field tracker::error::Error::ClaimWithoutLease::id: UnitId
+field tracker::error::Error::Corrupt::column: &'static str
+field tracker::error::Error::Corrupt::id: UnitId
+field tracker::error::Error::Corrupt::value: String
+field tracker::error::Error::CorruptCheckRun::column: &'static str
+field tracker::error::Error::CorruptCheckRun::effect: i64
+field tracker::error::Error::CorruptCheckRun::value: String
+field tracker::error::Error::CorruptGrant::key: String
+field tracker::error::Error::CorruptGrant::value: String
+field tracker::error::Error::CorruptGrant::why: Error
+field tracker::error::Error::CorruptLaneWait::column: &'static str
+field tracker::error::Error::CorruptLaneWait::id: i64
+field tracker::error::Error::CorruptLaneWait::value: String
+field tracker::error::Error::CorruptProbe::column: &'static str
+field tracker::error::Error::CorruptProbe::probe: String
+field tracker::error::Error::CorruptProbe::value: String
+field tracker::error::Error::CorruptQuestion::column: &'static str
+field tracker::error::Error::CorruptQuestion::id: QuestionId
+field tracker::error::Error::CorruptQuestion::value: String
+field tracker::error::Error::CorruptRun::column: &'static str
+field tracker::error::Error::CorruptRun::id: RunId
+field tracker::error::Error::CorruptRun::value: String
+field tracker::error::Error::CorruptSchedule::column: &'static str
+field tracker::error::Error::CorruptSchedule::name: String
+field tracker::error::Error::CorruptSchedule::value: String
+field tracker::error::Error::CorruptTime::column: &'static str
+field tracker::error::Error::CorruptTime::table: &'static str
+field tracker::error::Error::CorruptTime::value: i64
+field tracker::error::Error::DefaultNotOffered::default: String
+field tracker::error::Error::DefaultNotOffered::offered: String
+field tracker::error::Error::DefaultWithoutOptions::0: String
+field tracker::error::Error::DropWithNoRunOpen::0: String
+field tracker::error::Error::EmptyResolutionNote::0: &'static str
+field tracker::error::Error::GrantInEndedRun::0: RunId
+field tracker::error::Error::Illegal::0: Illegal
+field tracker::error::Error::IncompleteOption::0: String
+field tracker::error::Error::Jobs::0: Error
+field tracker::error::Error::KeyNotOffered::key: String
+field tracker::error::Error::KeyNotOffered::offered: String
+field tracker::error::Error::KeyNotOffered::question: QuestionRef
+field tracker::error::Error::KeyNotOffered::title: String
+field tracker::error::Error::KeyWithoutOptions::key: String
+field tracker::error::Error::KeyWithoutOptions::question: QuestionRef
+field tracker::error::Error::KeyWithoutOptions::title: String
+field tracker::error::Error::LandingWithoutCandidate::event: Event
+field tracker::error::Error::LandingWithoutCandidate::id: UnitId
+field tracker::error::Error::LandingWithoutCandidate::state: State
+field tracker::error::Error::NeedCycle::id: UnitId
+field tracker::error::Error::NeedCycle::on: UnitId
+field tracker::error::Error::NeedCycle::on_title: String
+field tracker::error::Error::NeedCycle::title: String
+field tracker::error::Error::NeedOnJob::id: UnitId
+field tracker::error::Error::NeedOnJob::on: On
+field tracker::error::Error::NeedOnJob::title: String
+field tracker::error::Error::NeedsItself::id: UnitId
+field tracker::error::Error::NeedsItself::title: String
+field tracker::error::Error::NewsNotSettled::at: Timestamp
+field tracker::error::Error::NewsNotSettled::now: Timestamp
+field tracker::error::Error::NoFence::id: UnitId
+field tracker::error::Error::NoSuchCandidate::0: CandidateId
+field tracker::error::Error::NoSuchNeed::id: UnitId
+field tracker::error::Error::NoSuchNeed::on: On
+field tracker::error::Error::NoSuchProbe::name: String
+field tracker::error::Error::NoSuchProbe::registered: String
+field tracker::error::Error::NoSuchQuestion::0: QuestionRef
+field tracker::error::Error::NoSuchRun::0: RunId
+field tracker::error::Error::NoSuchUnit::0: UnitId
+field tracker::error::Error::NobodyAttends::name: String
+field tracker::error::Error::NobodyAttends::run: RunId
+field tracker::error::Error::NotACommitId::0: String
+field tracker::error::Error::NotACursor::0: String
+field tracker::error::Error::NotGranted::0: NotGranted
+field tracker::error::Error::NotLanding::candidate: CandidateId
+field tracker::error::Error::NotLanding::id: UnitId
+field tracker::error::Error::NotLanding::state: State
+field tracker::error::Error::OneOption::0: String
+field tracker::error::Error::OnlyTheOwnerGrants::0: String
+field tracker::error::Error::OutsideLabels::filter: String
+field tracker::error::Error::OutsideLabels::key: String
+field tracker::error::Error::OutsideLabels::labels: String
+field tracker::error::Error::QuestionExists::0: String
+field tracker::error::Error::RepeatedOption::0: String
+field tracker::error::Error::RunStoppedInTheWait::0: RunId
+field tracker::error::Error::ScheduleRunning::holder: String
+field tracker::error::Error::ScheduleRunning::name: String
+field tracker::error::Error::ScheduleRunning::since: Timestamp
+field tracker::error::Error::Sqlite::0: Error
+field tracker::error::Error::Stale::attempt: u32
+field tracker::error::Error::Stale::current: u32
+field tracker::error::Error::Stale::id: UnitId
+field tracker::error::Error::Stale::state: State
+field tracker::error::Error::StopTimePassedInTheWait::0: Timestamp
+field tracker::error::Error::Store::0: Error
+field tracker::error::Error::TurnGone::id: TurnId
+field tracker::error::Error::WaitCycle::circle: String
+field tracker::error::Error::WaitCycle::id: UnitId
+field tracker::error::Error::WaitCycle::on: UnitId
+field tracker::error::Error::WaitCycle::title: String
+field tracker::error::Error::WaitsOnItself::id: UnitId
+field tracker::error::Error::WaitsOnItself::title: String
+field tracker::error::KeyMisfit::asked_kind: String
+field tracker::error::KeyMisfit::asked_payload: String
+field tracker::error::KeyMisfit::child: UnitId
+field tracker::error::KeyMisfit::key: String
+field tracker::error::KeyMisfit::kind: String
+field tracker::error::KeyMisfit::parent: UnitId
+field tracker::error::KeyMisfit::payload: String
+field tracker::error::KeyMisfit::title: String
+field tracker::fences::FencePullRequest::number: u64
+field tracker::fences::FencePullRequest::url: String
+field tracker::fences::NewFence::claim: String
+field tracker::fences::NewFence::issue: u64
+field tracker::fences::NewFence::repo: String
+field tracker::flaky_tests::PassingOutput::job: JobId
+field tracker::flaky_tests::PassingOutput::path: PathBuf
+field tracker::flaky_tests::PassingOutput::tag: Option<String>
+field tracker::grants::NotGranted::actor: String
+field tracker::grants::NotGranted::missing: Vec<Grantable>
+field tracker::grants::NotGranted::run: RunId
+field tracker::lander_takes::LanderTakes::Scope::0: String
+field tracker::lander_takes::LanderTakes::Shared::named: Vec<String>
+field tracker::left_running::LeftRunning::attempt: u32
+field tracker::left_running::LeftRunning::job: JobId
+field tracker::left_running::LeftRunning::title: String
+field tracker::left_running::LeftRunning::unit: UnitId
+field tracker::runs::RunId::0: i64
+field tracker::take_unit::NotTaken::ClosingDraft::url: String
+field tracker::take_unit::NotTaken::HeldBy::holder: String
+field tracker::take_unit::NotTaken::HeldBy::until: Option<Timestamp>
+field tracker::take_unit::NotTaken::LeftRunning::attempt: u32
+field tracker::take_unit::NotTaken::LeftRunning::job: JobId
+field tracker::take_unit::NotTaken::Needs::unmet: Vec<String>
+field tracker::take_unit::NotTaken::PastTheWork::state: State
+field tracker::take_unit::NotTaken::WaitNotOver::on: Vec<String>
+field tracker::types::AskedBy::attempt: u32
+field tracker::types::AskedBy::unit: UnitId
+field tracker::types::Asking::question: QuestionRef
+field tracker::types::Asking::title: String
+field tracker::types::Candidate::attempt: u32
+field tracker::types::Candidate::base: String
+field tracker::types::Candidate::broken_base: Option<String>
+field tracker::types::Candidate::checked: Value
+field tracker::types::Candidate::checks: Value
+field tracker::types::Candidate::commit: String
+field tracker::types::Candidate::handed_at: Timestamp
+field tracker::types::Candidate::id: CandidateId
+field tracker::types::Candidate::landed: Option<String>
+field tracker::types::Candidate::put_backs: u32
+field tracker::types::Candidate::refusal: Option<Value>
+field tracker::types::Candidate::scope: Option<String>
+field tracker::types::Candidate::steps_from: Option<u32>
+field tracker::types::Candidate::unit: UnitId
+field tracker::types::Claim::attempt: u32
+field tracker::types::Claim::unit: Unit
+field tracker::types::HandOff::base: String
+field tracker::types::HandOff::checked: Value
+field tracker::types::HandOff::checks: Value
+field tracker::types::HandOff::commit: String
+field tracker::types::HandOff::scope: Option<String>
+field tracker::types::LabelChange::Add::0: String
+field tracker::types::LabelChange::Remove::0: String
+field tracker::types::Need::met: bool
+field tracker::types::Need::on: Needed
+field tracker::types::Need::unit: UnitId
+field tracker::types::Needed::Probe::arg: String
+field tracker::types::Needed::Probe::name: String
+field tracker::types::Needed::Probe::probed: Probed
+field tracker::types::Needed::Question::id: QuestionId
+field tracker::types::Needed::Question::name: Option<String>
+field tracker::types::Needed::Question::resolved: Option<Resolved>
+field tracker::types::Needed::Question::title: String
+field tracker::types::Needed::Time::at: Timestamp
+field tracker::types::Needed::Time::passed: bool
+field tracker::types::Needed::Unit::id: UnitId
+field tracker::types::Needed::Unit::state: State
+field tracker::types::Needed::Unit::title: String
+field tracker::types::NewQuestion::asked_by: Option<AskedBy>
+field tracker::types::NewQuestion::blocks: &'a [UnitId]
+field tracker::types::NewQuestion::default: Option<&'a str>
+field tracker::types::NewQuestion::detail: &'a str
+field tracker::types::NewQuestion::name: Option<&'a str>
+field tracker::types::NewQuestion::options: &'a [QuestionOption]
+field tracker::types::NewQuestion::title: &'a str
+field tracker::types::Probed::CouldNotTell::checked_at: Timestamp
+field tracker::types::Probed::CouldNotTell::error: String
+field tracker::types::Probed::Met::detail: String
+field tracker::types::Probed::Met::met_at: Timestamp
+field tracker::types::Probed::NotYet::checked_at: Timestamp
+field tracker::types::Probed::NotYet::why: String
+field tracker::types::Question::asked_by: Option<AskedBy>
+field tracker::types::Question::created_at: Timestamp
+field tracker::types::Question::default: Option<String>
+field tracker::types::Question::detail: String
+field tracker::types::Question::id: QuestionId
+field tracker::types::Question::name: Option<String>
+field tracker::types::Question::options: Vec<QuestionOption>
+field tracker::types::Question::resolution: Option<Resolution>
+field tracker::types::Question::title: String
+field tracker::types::Question::waiting: u32
+field tracker::types::Resolution::Answered::at: Timestamp
+field tracker::types::Resolution::Answered::chosen: Option<String>
+field tracker::types::Resolution::Answered::note: String
+field tracker::types::Resolution::Withdrawn::at: Timestamp
+field tracker::types::Resolution::Withdrawn::note: String
+field tracker::types::Settled::question: Question
+field tracker::types::Settled::released: Vec<Unit>
+field tracker::types::Settled::stuck_askers: Vec<Unit>
+field tracker::types::Taken::candidate: Candidate
+field tracker::types::Taken::unit: Unit
+field tracker::waits::Resume::ReadyUnderOtherLabels::ready: u32
+field tracker::waits::Resume::Resumed::0: Box<Claim>
+field tracker::waits::Waiting::attempt: u32
+field tracker::waits::Waiting::effect: i64
+field tracker::waits::Waiting::gave_up: bool
+field tracker::waits::Waiting::give_up_at: Option<Timestamp>
+field tracker::waits::Waiting::over: bool
+field tracker::waits::Waiting::since: Timestamp
+field tracker::waits::Waiting::things: Vec<Standing>
+field tracker::waits::Waiting::unit: UnitId
+field tracker::waits::Waiting::unread_from_another_build: bool
+field tracker::waits::Waiting::wake_on_stalled: bool
+field wf::cli::DecisionsAsked::all: bool
+field wf::cli::DecisionsAsked::by: Option<String>
+field wf::cli::DecisionsAsked::run: Option<i64>
+field wf::install::McpInstalled::done: Written
+field wf::install::McpInstalled::launcher: PathBuf
+field wf::install::McpInstalled::path: PathBuf
+field wf::install::McpJsonDrift::found: Found
+field wf::install::McpJsonDrift::run: String
+field wf::install::ShimInstalled::changed: bool
+field wf::install::ShimInstalled::on_path: bool
+field wf::install::ShimInstalled::path: PathBuf
 fn Ask::prompt_as_sent(&self) -> String
 fn Ask::silence_limit(&self) -> SignedDuration
 fn Cache::entry(&mut self, &Key) -> Result<Entry<'_>, Error>
@@ -1066,7 +1805,82 @@ fn executable::read_executable_at_start()
 fn fence_around(&str) -> String
 fn issue_in_output(&str, &str) -> Result<Issue, Error>
 fn issue_key(&str, u64) -> String
+fn jobs::disk::DiskSpace::needs_owner(&self) -> bool
+fn jobs::disk::DiskSpace::refuses(&self) -> bool
+fn jobs::types::Ended::how(&self) -> &'static str
+fn jobs::types::Ending::succeeded(&self) -> bool
+fn jobs::types::NoRoom::lacks(&self) -> Lacks
+fn jobs::types::Room::admits(&self, &Expected) -> bool
+fn jobs::types::Room::full_slots(&self, &[String]) -> Vec<Slot>
+fn jobs::types::Room::held_for_others(&self) -> u64
+fn jobs::types::Room::holding_only_the_largest_returns(self) -> Room
+fn jobs::types::Room::left(&self) -> Option<u64>
+fn jobs::types::Room::left_with(&self, u64) -> Option<u64>
+fn jobs::types::Room::margin(&self) -> u64
+fn jobs::types::Room::margin_asked_by(&self) -> Option<&Promise>
+fn jobs::types::Room::refuses(&self, Option<&Expected>, &[String]) -> bool
+fn jobs::types::Room::slot(&self, &str) -> Slot
+fn jobs::types::Slot::has_room(&self) -> bool
+fn lane::Repo::own_changes_start(&self, &str, &str) -> Result<String, ToolError>
+fn lane::clock::Clock::awake(&self) -> SignedDuration
+fn lane::clock::Clock::now(&self) -> Timestamp
+fn lane::clock::Clock::sleep(&self, SignedDuration)
+fn lane::error::Error::is_githubs_rate_limit(&self) -> bool
+fn lane::error::Error::is_the_stores_own_trouble(&self) -> bool
+fn lane::error::Error::says_nothing_about_the_work(&self) -> bool
+fn lane::error::Error::unanswered(&self) -> Option<String>
+fn lane::github::Backoff::file(&self) -> Option<&Path>
+fn lane::issues::Listing::complete(&self) -> bool
+fn lane::lander::Desk::land<T>(&mut self, &Entry, impl FnOnce(&mut Cx<'_>) -> Result<T, Stop>) -> Result<T, Stop>
+fn lane::lander::Entry::as_candidate(&self) -> Candidate
+fn lane::owner_calls::UnitsSpans::copied_until(&self, Timestamp)
+fn lane::owner_calls::UnitsSpans::never_copied(&self)
+fn lane::owner_calls::UnitsSpans::prompted(&self, Timestamp)
+fn lane::owner_calls::UnitsSpans::so_far(&self) -> Vec<UnitsSpan>
+fn lane::submit::Submitted::stored(self) -> &'static str
+fn lane::taken_by::Handover::hear_ending(&self, UnitId, u32) -> Option<String>
+fn lane::taken_by::Handover::now(&self) -> Handing
+fn lane::taken_by::Handover::set(&self, Handing)
+fn lane::taken_by::Handover::unheard_ending(&self, Duration) -> Option<String>
+fn lane::taken_by::Handover::wait_while(&self, impl Fn(&Handing) -> bool, Duration) -> Handing
+fn lane::taken_by::SessionIds::holder(&self) -> Option<String>
+fn lane::usage::RateLimits::is_empty(&self) -> bool
+fn lane::usage::RateLimits::refused(&self) -> Option<WindowName>
+fn lane::usage::RateLimits::set(&mut self, WindowName, Window)
+fn lane::usage::RateLimits::update(&mut self, RateLimits)
+fn lane::usage::WindowName::name(self) -> &'static str
 fn log_path(&Path) -> PathBuf
+fn logdb::read::Reader::events(&self, &Filter) -> Result<Vec<EventRow>, Error>
+fn logdb::read::Reader::query(&self, &str) -> Result<Table, Error>
+fn machines::Machine::is_final(self) -> bool
+fn machines::Machine::on(self, Self::Event) -> Option<Self>
+fn os::JobSpec::command_in_dir(&self) -> Vec<OsString>
+fn os::JobSpec::promise_env(&self) -> Vec<(String, String)>
+fn os::JobSpec::promises(&self) -> bool
+fn os::Os::admission(&self) -> Result<Admission, Unreachable>
+fn os::Os::cores(&self) -> Cores
+fn os::Os::disk(&self, &Path) -> Result<Disk, String>
+fn os::Os::environment(&self) -> Result<BTreeMap<String, String>, Unreachable>
+fn os::Os::forget(&self, &JobName, Option<Duration>) -> Result<(), ForgetError>
+fn os::Os::install_service(&self, &Service) -> Result<Installed, InstallError>
+fn os::Os::lingering(&self) -> Lingering
+fn os::Os::manager_answers(&self) -> Result<(), Unreachable>
+fn os::Os::memory_available(&self) -> Memory
+fn os::Os::memory_held(&self, &JobName) -> Memory
+fn os::Os::names(&self, &str) -> Result<Vec<JobName>, Unreachable>
+fn os::Os::observe(&self, &JobName) -> Observed
+fn os::Os::promised(&self) -> Result<Vec<Promised>, Unreachable>
+fn os::Os::service_env(&self, &JobName) -> Result<Option<BTreeMap<String, String>>, InstallError>
+fn os::Os::start(&self, &JobSpec) -> Result<(), StartError>
+fn os::Os::start_service(&self, &JobName, bool) -> Result<(), Unreachable>
+fn os::Os::stop(&self, &JobName) -> Result<(), Unreachable>
+fn os::build::Build::hex(&self) -> &str
+fn os::build::ThisBuild::build(&self) -> Result<Build, BuildUnread>
+fn os::memory::Memory::known(&self) -> Option<u64>
+fn os::name::JobName::as_str(&self) -> &str
+fn os::name::JobName::systemd_unit(&self) -> String
+fn os::promised::Curve::most_from(&self, u32) -> u64
+fn os::promised::Curve::peak(&self) -> u64
 fn parse_issue(&str, &str) -> Result<Issue, Error>
 fn parse_report_window(&str) -> Result<SignedDuration, String>
 fn plain_main() -> ExitCode
@@ -1118,8 +1932,41 @@ fn report::shell::writes_file(&str, Option<&Path>) -> bool
 fn report::tools_report(&Sources, Option<&str>, usize) -> ToolsReport
 fn sent_prompt_path(&Path, UnitId, u32, u32) -> PathBuf
 fn since_micros(Timestamp, Option<SignedDuration>) -> Result<Option<i64>>
+fn store::Change::commit(self) -> Result<(), Error>
+fn store::Change::sql(&self) -> &Connection
+fn store::Change::transition<M: Machine>(&mut self, i64, M, M::Event, &str, &str, Value, Timestamp) -> Result<M, Error>
+fn store::Moved::log_the_end(self)
+fn store::Store::change(&mut self) -> Result<Change<'_>, Error>
+fn store::Store::id(&self) -> Uuid
+fn store::Store::migrated_on_open(&self) -> bool
+fn store::Store::moved(&self) -> Result<Option<Moved>, Error>
+fn store::Store::read_only(&self) -> Result<Connection, Error>
+fn store::Store::reporting_moves(self) -> Store
+fn store::Store::sql(&self) -> Result<&Connection, Error>
+fn store::Store::state_dir(&self) -> &Path
+fn store::Store::tell_build(&self, &Build) -> Result<(), Error>
+fn store::Store::transitions(&self, &str, i64) -> Result<Vec<Transition>, Error>
 fn table<R: AsRef<[String]>>(&[R]) -> String
+fn tracker::acting::Acting::is_owner(&self) -> bool
+fn tracker::acting::Acting::name(&self) -> &str
+fn tracker::acting::Acting::reason(&self) -> &str
+fn tracker::grants::Grantable::allows(self) -> &'static str
+fn tracker::left_running::LeftRunning::line(&self) -> String
+fn tracker::types::Candidate::put_backs_with_one_more(&self) -> u32
+fn tracker::types::Candidate::sticks_at_one_more_put_back(&self, u32) -> bool
+fn tracker::types::Needed::met(&self) -> bool
+fn tracker::types::Needed::on(&self) -> On
+fn tracker::types::Probed::met(&self) -> bool
+fn tracker::types::Question::keys(&self) -> String
+fn tracker::types::Question::option(&self, &str) -> Option<&QuestionOption>
+fn tracker::types::Question::reference(&self) -> QuestionRef
+fn tracker::types::Question::resolution_text(&self) -> Option<String>
+fn tracker::types::Resolution::resolved(&self) -> Resolved
+fn tracker::waits::Waiting::only_the_owner_moves(&self) -> Option<Vec<&Standing>>
+fn tracker::waits::Waiting::woke(&self) -> Woke
 fn uuid_v7(Timestamp) -> Uuid
+fn wf::install::McpJsonDrift::line(&self) -> String
+impl Args for wf::cli::DecisionsAsked
 impl Clock for SystemClock
 impl Clone for Answer
 impl Clone for Ask
@@ -1243,6 +2090,69 @@ impl Clone for WordsFrom
 impl Clone for WorkerChoice
 impl Clone for Workspace
 impl Clone for executable::ExecutableUnknown
+impl Clone for jobs::disk::DiskSpace
+impl Clone for jobs::types::Basis
+impl Clone for jobs::types::Ended
+impl Clone for jobs::types::Ending
+impl Clone for jobs::types::Expected
+impl Clone for jobs::types::NoRoom
+impl Clone for jobs::types::Promise
+impl Clone for jobs::types::Room
+impl Clone for jobs::types::Slot
+impl Clone for jobs::wait::Lacks
+impl Clone for lane::Between
+impl Clone for lane::Repo
+impl Clone for lane::Settings
+impl Clone for lane::effort::UnknownEffort
+impl Clone for lane::github::Backoff
+impl Clone for lane::issues::Assignee
+impl Clone for lane::issues::IssueLabel
+impl Clone for lane::issues::Listing
+impl Clone for lane::journal::SessionsUsedUp
+impl Clone for lane::lander::Entry
+impl Clone for lane::owner_calls::UnitsSpan
+impl Clone for lane::pull_request::Author
+impl Clone for lane::pull_request::CheckState
+impl Clone for lane::pull_request::Comment
+impl Clone for lane::pull_request::Oid
+impl Clone for lane::pull_request::Review
+impl Clone for lane::pull_request::Viewed
+impl Clone for lane::session::ProviderLink
+impl Clone for lane::sign_in::WorkerSignIn
+impl Clone for lane::submit::Submitted
+impl Clone for lane::taken_by::Handing
+impl Clone for lane::taken_by::Prompted
+impl Clone for lane::taken_by::SessionIds
+impl Clone for lane::taken_by::TakenBy
+impl Clone for lane::usage::RateLimits
+impl Clone for lane::usage::Window
+impl Clone for lane::usage::WindowName
+impl Clone for logdb::read::EventRow
+impl Clone for logdb::read::Filter
+impl Clone for logdb::read::Table
+impl Clone for machines::Illegal
+impl Clone for os::End
+impl Clone for os::ForgetError
+impl Clone for os::How
+impl Clone for os::JobSpec
+impl Clone for os::Observed
+impl Clone for os::Sandbox
+impl Clone for os::StartError
+impl Clone for os::Unreachable
+impl Clone for os::build::Build
+impl Clone for os::build::BuildUnread
+impl Clone for os::build::ThisBuild
+impl Clone for os::cores::Cores
+impl Clone for os::disk::Disk
+impl Clone for os::memory::Memory
+impl Clone for os::name::BadName
+impl Clone for os::name::JobName
+impl Clone for os::promised::Curve
+impl Clone for os::promised::Promised
+impl Clone for os::service::InstallError
+impl Clone for os::service::Installed
+impl Clone for os::service::Lingering
+impl Clone for os::service::Service
 impl Clone for report::BeforeFirstEdit
 impl Clone for report::KindReport
 impl Clone for report::LoggedCall
@@ -1264,6 +2174,41 @@ impl Clone for report::shell::PublicShell
 impl Clone for report::shell::Ran
 impl Clone for report::shell::Simple
 impl Clone for report::shell::SubmitCommand
+impl Clone for store::Moved
+impl Clone for store::Transition
+impl Clone for tracker::acting::Acting
+impl Clone for tracker::branch_turns::TurnId
+impl Clone for tracker::checks::VerdictRun
+impl Clone for tracker::fences::FencePullRequest
+impl Clone for tracker::fences::NewFence
+impl Clone for tracker::flaky_tests::PassingOutput
+impl Clone for tracker::grants::Grantable
+impl Clone for tracker::grants::NotGranted
+impl Clone for tracker::lander_takes::LanderTakes
+impl Clone for tracker::left_running::LeftRunning
+impl Clone for tracker::runs::RunId
+impl Clone for tracker::take_unit::NotTaken
+impl Clone for tracker::types::AskedBy
+impl Clone for tracker::types::Asking
+impl Clone for tracker::types::Candidate
+impl Clone for tracker::types::Claim
+impl Clone for tracker::types::HandOff
+impl Clone for tracker::types::LabelChange
+impl Clone for tracker::types::Need
+impl Clone for tracker::types::Needed
+impl Clone for tracker::types::NewQuestion
+impl Clone for tracker::types::Probed
+impl Clone for tracker::types::Question
+impl Clone for tracker::types::Resolution
+impl Clone for tracker::types::Resolved
+impl Clone for tracker::types::Settled
+impl Clone for tracker::types::Taken
+impl Clone for tracker::waits::Resume
+impl Clone for tracker::waits::StalledIn
+impl Clone for tracker::waits::Waiting
+impl Clone for wf::install::Found
+impl Clone for wf::install::McpJsonDrift
+impl Clone for wf::install::Written
 impl Copy for BaseMoved
 impl Copy for CandidateId
 impl Copy for CheckVerdict
@@ -1292,10 +2237,29 @@ impl Copy for UnitEvent
 impl Copy for UnitId
 impl Copy for UnitState
 impl Copy for WordsFrom
+impl Copy for lane::journal::SessionsUsedUp
+impl Copy for lane::owner_calls::UnitsSpan
+impl Copy for lane::sign_in::WorkerSignIn
+impl Copy for lane::submit::Submitted
+impl Copy for lane::usage::RateLimits
+impl Copy for lane::usage::Window
+impl Copy for lane::usage::WindowName
+impl Copy for os::How
+impl Copy for os::disk::Disk
+impl Copy for os::service::Installed
 impl Copy for report::LoggedEnd
 impl Copy for report::SessionKey
 impl Copy for report::Spread
 impl Copy for report::Step
+impl Copy for store::Moved
+impl Copy for tracker::branch_turns::TurnId
+impl Copy for tracker::grants::Grantable
+impl Copy for tracker::runs::RunId
+impl Copy for tracker::types::AskedBy
+impl Copy for tracker::types::Resolved
+impl Copy for tracker::waits::StalledIn
+impl Copy for wf::install::Found
+impl Copy for wf::install::Written
 impl Debug for Answer
 impl Debug for Ask
 impl Debug for BaseMoved
@@ -1422,6 +2386,77 @@ impl Debug for WordsFrom
 impl Debug for WorkerChoice
 impl Debug for Workspace
 impl Debug for executable::ExecutableUnknown
+impl Debug for jobs::disk::DiskSpace
+impl Debug for jobs::error::Error
+impl Debug for jobs::machine::BadMachineFile
+impl Debug for jobs::types::Basis
+impl Debug for jobs::types::Ended
+impl Debug for jobs::types::Ending
+impl Debug for jobs::types::Expected
+impl Debug for jobs::types::NoRoom
+impl Debug for jobs::types::Promise
+impl Debug for jobs::types::Room
+impl Debug for jobs::types::Slot
+impl Debug for jobs::wait::Lacks
+impl Debug for lane::Between
+impl Debug for lane::Repo
+impl Debug for lane::Settings
+impl Debug for lane::effort::UnknownEffort
+impl Debug for lane::error::Error
+impl Debug for lane::github::Backoff
+impl Debug for lane::issues::Assignee
+impl Debug for lane::issues::IssueLabel
+impl Debug for lane::issues::Listing
+impl Debug for lane::journal::SessionsUsedUp
+impl Debug for lane::lander::Entry
+impl Debug for lane::owner_calls::UnitsSpan
+impl Debug for lane::owner_calls::UnitsSpans
+impl Debug for lane::pull_request::Author
+impl Debug for lane::pull_request::CheckState
+impl Debug for lane::pull_request::Comment
+impl Debug for lane::pull_request::Oid
+impl Debug for lane::pull_request::Review
+impl Debug for lane::pull_request::Viewed
+impl Debug for lane::session::ProviderLink
+impl Debug for lane::sign_in::WorkerSignIn
+impl Debug for lane::submit::Submitted
+impl Debug for lane::taken_by::Handing
+impl Debug for lane::taken_by::Handover
+impl Debug for lane::taken_by::Prompted
+impl Debug for lane::taken_by::SessionIds
+impl Debug for lane::taken_by::TakenBy
+impl Debug for lane::usage::RateLimits
+impl Debug for lane::usage::Window
+impl Debug for lane::usage::WindowName
+impl Debug for lane::work::Watched
+impl Debug for logdb::error::Error
+impl Debug for logdb::read::EventRow
+impl Debug for logdb::read::Filter
+impl Debug for logdb::read::Table
+impl Debug for machines::Illegal
+impl Debug for os::End
+impl Debug for os::ForgetError
+impl Debug for os::How
+impl Debug for os::JobSpec
+impl Debug for os::Observed
+impl Debug for os::Sandbox
+impl Debug for os::StartError
+impl Debug for os::Unreachable
+impl Debug for os::build::Build
+impl Debug for os::build::BuildUnread
+impl Debug for os::build::ThisBuild
+impl Debug for os::cores::Cores
+impl Debug for os::disk::Disk
+impl Debug for os::memory::Memory
+impl Debug for os::name::BadName
+impl Debug for os::name::JobName
+impl Debug for os::promised::Admission
+impl Debug for os::promised::Curve
+impl Debug for os::promised::Promised
+impl Debug for os::service::InstallError
+impl Debug for os::service::Installed
+impl Debug for os::service::Lingering
+impl Debug for os::service::Service
 impl Debug for report::BeforeFirstEdit
 impl Debug for report::KindReport
 impl Debug for report::LoggedCall
@@ -1443,6 +2478,47 @@ impl Debug for report::shell::PublicShell
 impl Debug for report::shell::Ran
 impl Debug for report::shell::Simple
 impl Debug for report::shell::SubmitCommand
+impl Debug for store::Moved
+impl Debug for store::Transition
+impl Debug for store::error::Error
+impl Debug for tracker::acting::Acting
+impl Debug for tracker::branch_turns::TurnId
+impl Debug for tracker::checks::VerdictRun
+impl Debug for tracker::error::Error
+impl Debug for tracker::error::KeyMisfit
+impl Debug for tracker::fences::FencePullRequest
+impl Debug for tracker::fences::NewFence
+impl Debug for tracker::flaky_tests::PassingOutput
+impl Debug for tracker::grants::Grantable
+impl Debug for tracker::grants::NotGranted
+impl Debug for tracker::lander_takes::LanderTakes
+impl Debug for tracker::left_running::LeftRunning
+impl Debug for tracker::runs::RunId
+impl Debug for tracker::take_unit::NotTaken
+impl Debug for tracker::types::AskedBy
+impl Debug for tracker::types::Asking
+impl Debug for tracker::types::Candidate
+impl Debug for tracker::types::Claim
+impl Debug for tracker::types::HandOff
+impl Debug for tracker::types::LabelChange
+impl Debug for tracker::types::Need
+impl Debug for tracker::types::Needed
+impl Debug for tracker::types::NewQuestion
+impl Debug for tracker::types::Probed
+impl Debug for tracker::types::Question
+impl Debug for tracker::types::Resolution
+impl Debug for tracker::types::Resolved
+impl Debug for tracker::types::Settled
+impl Debug for tracker::types::Taken
+impl Debug for tracker::waits::Resume
+impl Debug for tracker::waits::StalledIn
+impl Debug for tracker::waits::Waiting
+impl Debug for wf::cli::DecisionsAsked
+impl Debug for wf::install::Found
+impl Debug for wf::install::McpInstalled
+impl Debug for wf::install::McpJsonDrift
+impl Debug for wf::install::ShimInstalled
+impl Debug for wf::install::Written
 impl Default for BaseMoved
 impl Default for Cause
 impl Default for Gh
@@ -1456,9 +2532,24 @@ impl Default for Transcript
 impl Default for Wait
 impl Default for WordsFrom
 impl Default for WorkerChoice
+impl Default for lane::github::Backoff
+impl Default for lane::owner_calls::UnitsSpans
+impl Default for lane::pull_request::Author
+impl Default for lane::pull_request::CheckState
+impl Default for lane::pull_request::Comment
+impl Default for lane::pull_request::Oid
+impl Default for lane::pull_request::Review
+impl Default for lane::pull_request::Viewed
+impl Default for lane::taken_by::Handing
+impl Default for lane::taken_by::Handover
+impl Default for lane::usage::RateLimits
+impl Default for lane::work::Watched
+impl Default for logdb::read::Filter
 impl Default for report::Sources
 impl Default for report::checkout::CheckoutFolders
 impl Default for report::shell::Simple
+impl Default for tracker::acting::Acting
+impl Default for tracker::types::NewQuestion
 impl Deserialize for Ask
 impl Deserialize for BaseMoved
 impl Deserialize for Build
@@ -1509,6 +2600,25 @@ impl Deserialize for WhenRedAtBase
 impl Deserialize for Woke
 impl Deserialize for WorkerChoice
 impl Deserialize for Workspace
+impl Deserialize for jobs::types::Ended
+impl Deserialize for jobs::types::Ending
+impl Deserialize for lane::issues::Assignee
+impl Deserialize for lane::issues::IssueLabel
+impl Deserialize for lane::issues::Listing
+impl Deserialize for lane::pull_request::Author
+impl Deserialize for lane::pull_request::CheckState
+impl Deserialize for lane::pull_request::Comment
+impl Deserialize for lane::pull_request::Oid
+impl Deserialize for lane::pull_request::Review
+impl Deserialize for lane::pull_request::Viewed
+impl Deserialize for lane::usage::Window
+impl Deserialize for lane::usage::WindowName
+impl Deserialize for os::Sandbox
+impl Deserialize for tracker::grants::Grantable
+impl Deserialize for tracker::runs::RunId
+impl Deserialize for tracker::types::Probed
+impl Deserialize for tracker::waits::StalledIn
+impl Deserialize for tracker::waits::Waiting
 impl Display for CandidateId
 impl Display for Cause
 impl Display for Findings
@@ -1529,12 +2639,36 @@ impl Display for TakeWait
 impl Display for UnitEvent
 impl Display for UnitId
 impl Display for UnitState
+impl Display for jobs::disk::DiskSpace
+impl Display for jobs::types::Basis
+impl Display for jobs::types::Ended
+impl Display for jobs::types::NoRoom
+impl Display for jobs::wait::Lacks
+impl Display for lane::usage::WindowName
+impl Display for machines::Illegal
+impl Display for os::build::Build
+impl Display for os::name::JobName
+impl Display for os::promised::Curve
+impl Display for store::Moved
+impl Display for tracker::branch_turns::TurnId
+impl Display for tracker::grants::Grantable
+impl Display for tracker::grants::NotGranted
+impl Display for tracker::left_running::LeftRunning
+impl Display for tracker::runs::RunId
+impl Display for tracker::take_unit::NotTaken
+impl Display for tracker::types::Asking
+impl Display for tracker::types::Needed
+impl Display for tracker::types::Probed
+impl Display for tracker::types::Resolved
+impl Display for tracker::waits::StalledIn
 impl Drop for Writer
 impl EnumIter for Plan
 impl EnumIter for UnitEvent
 impl EnumIter for UnitState
+impl EnumIter for tracker::grants::Grantable
 impl EnumString for UnitEvent
 impl EnumString for UnitState
+impl EnumString for tracker::grants::Grantable
 impl Eq for Answer
 impl Eq for Ask
 impl Eq for BaseMoved
@@ -1646,6 +2780,64 @@ impl Eq for WordsFrom
 impl Eq for WorkerChoice
 impl Eq for Workspace
 impl Eq for executable::ExecutableUnknown
+impl Eq for jobs::disk::DiskSpace
+impl Eq for jobs::types::Basis
+impl Eq for jobs::types::Ended
+impl Eq for jobs::types::Ending
+impl Eq for jobs::types::Expected
+impl Eq for jobs::types::NoRoom
+impl Eq for jobs::types::Promise
+impl Eq for jobs::types::Room
+impl Eq for jobs::types::Slot
+impl Eq for jobs::wait::Lacks
+impl Eq for lane::Between
+impl Eq for lane::Repo
+impl Eq for lane::Settings
+impl Eq for lane::effort::UnknownEffort
+impl Eq for lane::github::Backoff
+impl Eq for lane::issues::Assignee
+impl Eq for lane::issues::IssueLabel
+impl Eq for lane::issues::Listing
+impl Eq for lane::journal::SessionsUsedUp
+impl Eq for lane::lander::Entry
+impl Eq for lane::owner_calls::UnitsSpan
+impl Eq for lane::pull_request::Author
+impl Eq for lane::pull_request::CheckState
+impl Eq for lane::pull_request::Comment
+impl Eq for lane::pull_request::Oid
+impl Eq for lane::pull_request::Review
+impl Eq for lane::pull_request::Viewed
+impl Eq for lane::session::ProviderLink
+impl Eq for lane::sign_in::WorkerSignIn
+impl Eq for lane::submit::Submitted
+impl Eq for lane::taken_by::Handing
+impl Eq for lane::taken_by::Prompted
+impl Eq for lane::taken_by::SessionIds
+impl Eq for lane::usage::RateLimits
+impl Eq for lane::usage::Window
+impl Eq for lane::usage::WindowName
+impl Eq for logdb::read::Filter
+impl Eq for machines::Illegal
+impl Eq for os::End
+impl Eq for os::ForgetError
+impl Eq for os::How
+impl Eq for os::JobSpec
+impl Eq for os::Observed
+impl Eq for os::Sandbox
+impl Eq for os::StartError
+impl Eq for os::Unreachable
+impl Eq for os::build::Build
+impl Eq for os::build::ThisBuild
+impl Eq for os::disk::Disk
+impl Eq for os::memory::Memory
+impl Eq for os::name::BadName
+impl Eq for os::name::JobName
+impl Eq for os::promised::Curve
+impl Eq for os::promised::Promised
+impl Eq for os::service::InstallError
+impl Eq for os::service::Installed
+impl Eq for os::service::Lingering
+impl Eq for os::service::Service
 impl Eq for report::LoggedCall
 impl Eq for report::LoggedEnd
 impl Eq for report::SessionKey
@@ -1658,26 +2850,82 @@ impl Eq for report::shell::PublicCommand
 impl Eq for report::shell::Ran
 impl Eq for report::shell::Simple
 impl Eq for report::shell::SubmitCommand
+impl Eq for store::Moved
+impl Eq for tracker::acting::Acting
+impl Eq for tracker::branch_turns::TurnId
+impl Eq for tracker::checks::VerdictRun
+impl Eq for tracker::fences::FencePullRequest
+impl Eq for tracker::fences::NewFence
+impl Eq for tracker::flaky_tests::PassingOutput
+impl Eq for tracker::grants::Grantable
+impl Eq for tracker::grants::NotGranted
+impl Eq for tracker::lander_takes::LanderTakes
+impl Eq for tracker::left_running::LeftRunning
+impl Eq for tracker::runs::RunId
+impl Eq for tracker::take_unit::NotTaken
+impl Eq for tracker::types::AskedBy
+impl Eq for tracker::types::Asking
+impl Eq for tracker::types::Claim
+impl Eq for tracker::types::LabelChange
+impl Eq for tracker::types::Need
+impl Eq for tracker::types::Needed
+impl Eq for tracker::types::NewQuestion
+impl Eq for tracker::types::Probed
+impl Eq for tracker::types::Question
+impl Eq for tracker::types::Resolution
+impl Eq for tracker::types::Resolved
+impl Eq for tracker::types::Settled
+impl Eq for tracker::waits::Resume
+impl Eq for tracker::waits::StalledIn
+impl Eq for tracker::waits::Waiting
+impl Eq for wf::install::Found
+impl Eq for wf::install::McpJsonDrift
+impl Eq for wf::install::Written
 impl Error for CacheError
 impl Error for PayloadMisfit
 impl Error for Stop
 impl Error for TakeFailed
 impl Error for ToolError
 impl Error for executable::ExecutableUnknown
+impl Error for jobs::error::Error
+impl Error for jobs::machine::BadMachineFile
+impl Error for lane::effort::UnknownEffort
+impl Error for lane::error::Error
+impl Error for lane::journal::SessionsUsedUp
+impl Error for logdb::error::Error
+impl Error for machines::Illegal
+impl Error for os::ForgetError
+impl Error for os::StartError
+impl Error for os::Unreachable
+impl Error for os::build::BuildUnread
+impl Error for os::name::BadName
+impl Error for os::service::InstallError
+impl Error for store::error::Error
+impl Error for tracker::error::Error
+impl Error for tracker::error::KeyMisfit
+impl Error for tracker::grants::NotGranted
 impl From<&Build> for Run
 impl From<&RunCheck> for Run
+impl From<Build> for os::build::ThisBuild
 impl From<BuildRecord> for Built
+impl From<Disk> for jobs::disk::DiskSpace
 impl From<Error> for Stop
 impl From<Error> for TakeFailed
+impl From<Error> for jobs::error::Error
+impl From<Error> for lane::error::Error
+impl From<Error> for tracker::error::Error
+impl From<How> for jobs::types::Ended
 impl From<LatestCheck> for NoVerdictRun
 impl From<Option<String>> for Probing
 impl From<Result<Claim, Wait>> for Took
+impl From<RunError> for os::ForgetError
 impl From<String> for TakeFailed
 impl From<Transition> for Tried
 impl FromStr for Effort
 impl FromStr for On
 impl FromStr for QuestionOption
 impl FromStr for QuestionRef
+impl FromStr for tracker::types::LabelChange
 impl Hash for CandidateId
 impl Hash for Input
 impl Hash for InputKind
@@ -1691,8 +2939,12 @@ impl Hash for Trust
 impl Hash for UnitEvent
 impl Hash for UnitId
 impl Hash for UnitState
+impl Hash for os::build::Build
+impl Hash for os::name::JobName
 impl Hash for report::SessionKey
 impl Hash for report::Step
+impl Hash for tracker::branch_turns::TurnId
+impl Hash for tracker::runs::RunId
 impl IntoStaticStr for UnitEvent
 impl IntoStaticStr for UnitState
 impl Machine for UnitState
@@ -1706,8 +2958,14 @@ impl Ord for QuestionId
 impl Ord for QuestionRef
 impl Ord for Tier
 impl Ord for UnitId
+impl Ord for lane::usage::WindowName
+impl Ord for os::build::Build
+impl Ord for os::name::JobName
 impl Ord for report::SessionKey
 impl Ord for report::Step
+impl Ord for tracker::branch_turns::TurnId
+impl Ord for tracker::grants::Grantable
+impl Ord for tracker::runs::RunId
 impl PartialEq for Answer
 impl PartialEq for Ask
 impl PartialEq for BaseMoved
@@ -1820,6 +3078,67 @@ impl PartialEq for WordsFrom
 impl PartialEq for WorkerChoice
 impl PartialEq for Workspace
 impl PartialEq for executable::ExecutableUnknown
+impl PartialEq for jobs::disk::DiskSpace
+impl PartialEq for jobs::types::Basis
+impl PartialEq for jobs::types::Ended
+impl PartialEq for jobs::types::Ending
+impl PartialEq for jobs::types::Expected
+impl PartialEq for jobs::types::NoRoom
+impl PartialEq for jobs::types::Promise
+impl PartialEq for jobs::types::Room
+impl PartialEq for jobs::types::Slot
+impl PartialEq for jobs::wait::Lacks
+impl PartialEq for lane::Between
+impl PartialEq for lane::Repo
+impl PartialEq for lane::Settings
+impl PartialEq for lane::effort::UnknownEffort
+impl PartialEq for lane::github::Backoff
+impl PartialEq for lane::issues::Assignee
+impl PartialEq for lane::issues::IssueLabel
+impl PartialEq for lane::issues::Listing
+impl PartialEq for lane::journal::SessionsUsedUp
+impl PartialEq for lane::lander::Entry
+impl PartialEq for lane::owner_calls::UnitsSpan
+impl PartialEq for lane::pull_request::Author
+impl PartialEq for lane::pull_request::CheckState
+impl PartialEq for lane::pull_request::Comment
+impl PartialEq for lane::pull_request::Oid
+impl PartialEq for lane::pull_request::Review
+impl PartialEq for lane::pull_request::Viewed
+impl PartialEq for lane::session::ProviderLink
+impl PartialEq for lane::sign_in::WorkerSignIn
+impl PartialEq for lane::submit::Submitted
+impl PartialEq for lane::taken_by::Handing
+impl PartialEq for lane::taken_by::Prompted
+impl PartialEq for lane::taken_by::SessionIds
+impl PartialEq for lane::usage::RateLimits
+impl PartialEq for lane::usage::Window
+impl PartialEq for lane::usage::WindowName
+impl PartialEq for logdb::read::EventRow
+impl PartialEq for logdb::read::Filter
+impl PartialEq for logdb::read::Table
+impl PartialEq for machines::Illegal
+impl PartialEq for os::End
+impl PartialEq for os::ForgetError
+impl PartialEq for os::How
+impl PartialEq for os::JobSpec
+impl PartialEq for os::Observed
+impl PartialEq for os::Sandbox
+impl PartialEq for os::StartError
+impl PartialEq for os::Unreachable
+impl PartialEq for os::build::Build
+impl PartialEq for os::build::ThisBuild
+impl PartialEq for os::cores::Cores
+impl PartialEq for os::disk::Disk
+impl PartialEq for os::memory::Memory
+impl PartialEq for os::name::BadName
+impl PartialEq for os::name::JobName
+impl PartialEq for os::promised::Curve
+impl PartialEq for os::promised::Promised
+impl PartialEq for os::service::InstallError
+impl PartialEq for os::service::Installed
+impl PartialEq for os::service::Lingering
+impl PartialEq for os::service::Service
 impl PartialEq for report::BeforeFirstEdit
 impl PartialEq for report::KindReport
 impl PartialEq for report::LoggedCall
@@ -1839,6 +3158,41 @@ impl PartialEq for report::shell::PublicCommand
 impl PartialEq for report::shell::Ran
 impl PartialEq for report::shell::Simple
 impl PartialEq for report::shell::SubmitCommand
+impl PartialEq for store::Moved
+impl PartialEq for store::Transition
+impl PartialEq for tracker::acting::Acting
+impl PartialEq for tracker::branch_turns::TurnId
+impl PartialEq for tracker::checks::VerdictRun
+impl PartialEq for tracker::fences::FencePullRequest
+impl PartialEq for tracker::fences::NewFence
+impl PartialEq for tracker::flaky_tests::PassingOutput
+impl PartialEq for tracker::grants::Grantable
+impl PartialEq for tracker::grants::NotGranted
+impl PartialEq for tracker::lander_takes::LanderTakes
+impl PartialEq for tracker::left_running::LeftRunning
+impl PartialEq for tracker::runs::RunId
+impl PartialEq for tracker::take_unit::NotTaken
+impl PartialEq for tracker::types::AskedBy
+impl PartialEq for tracker::types::Asking
+impl PartialEq for tracker::types::Candidate
+impl PartialEq for tracker::types::Claim
+impl PartialEq for tracker::types::HandOff
+impl PartialEq for tracker::types::LabelChange
+impl PartialEq for tracker::types::Need
+impl PartialEq for tracker::types::Needed
+impl PartialEq for tracker::types::NewQuestion
+impl PartialEq for tracker::types::Probed
+impl PartialEq for tracker::types::Question
+impl PartialEq for tracker::types::Resolution
+impl PartialEq for tracker::types::Resolved
+impl PartialEq for tracker::types::Settled
+impl PartialEq for tracker::types::Taken
+impl PartialEq for tracker::waits::Resume
+impl PartialEq for tracker::waits::StalledIn
+impl PartialEq for tracker::waits::Waiting
+impl PartialEq for wf::install::Found
+impl PartialEq for wf::install::McpJsonDrift
+impl PartialEq for wf::install::Written
 impl PartialOrd for CandidateId
 impl PartialOrd for Effort
 impl PartialOrd for JobId
@@ -1849,11 +3203,20 @@ impl PartialOrd for QuestionId
 impl PartialOrd for QuestionRef
 impl PartialOrd for Tier
 impl PartialOrd for UnitId
+impl PartialOrd for lane::usage::WindowName
+impl PartialOrd for os::build::Build
+impl PartialOrd for os::name::JobName
 impl PartialOrd for report::SessionKey
 impl PartialOrd for report::Step
+impl PartialOrd for tracker::branch_turns::TurnId
+impl PartialOrd for tracker::grants::Grantable
+impl PartialOrd for tracker::runs::RunId
 impl Render for ChecksAt
 impl Render for report::ToolsReport
 impl Render for report::decisions::Decisions
+impl Render for wf::install::McpInstalled
+impl Render for wf::install::McpJsonDrift
+impl Render for wf::install::ShimInstalled
 impl Serialize for Answer
 impl Serialize for Ask
 impl Serialize for BaseMoved
@@ -1927,6 +3290,30 @@ impl Serialize for WhenRedAtBase
 impl Serialize for Woke
 impl Serialize for WorkerChoice
 impl Serialize for Workspace
+impl Serialize for jobs::disk::DiskSpace
+impl Serialize for jobs::types::Basis
+impl Serialize for jobs::types::Ended
+impl Serialize for jobs::types::Ending
+impl Serialize for jobs::types::Expected
+impl Serialize for jobs::types::NoRoom
+impl Serialize for jobs::types::Promise
+impl Serialize for jobs::types::Room
+impl Serialize for jobs::types::Slot
+impl Serialize for jobs::wait::Lacks
+impl Serialize for lane::issues::Assignee
+impl Serialize for lane::issues::IssueLabel
+impl Serialize for lane::issues::Listing
+impl Serialize for lane::usage::Window
+impl Serialize for lane::usage::WindowName
+impl Serialize for os::How
+impl Serialize for os::Sandbox
+impl Serialize for os::build::Build
+impl Serialize for os::cores::Cores
+impl Serialize for os::memory::Memory
+impl Serialize for os::name::JobName
+impl Serialize for os::promised::Curve
+impl Serialize for os::promised::Promised
+impl Serialize for os::service::Lingering
 impl Serialize for report::BeforeFirstEdit
 impl Serialize for report::KindReport
 impl Serialize for report::Recurring
@@ -1938,6 +3325,31 @@ impl Serialize for report::ToolsReport
 impl Serialize for report::checkout::CheckoutFolders
 impl Serialize for report::checkout::WorktreeFolder
 impl Serialize for report::decisions::Decisions
+impl Serialize for store::Transition
+impl Serialize for tracker::branch_turns::TurnId
+impl Serialize for tracker::grants::Grantable
+impl Serialize for tracker::left_running::LeftRunning
+impl Serialize for tracker::runs::RunId
+impl Serialize for tracker::types::AskedBy
+impl Serialize for tracker::types::Asking
+impl Serialize for tracker::types::Candidate
+impl Serialize for tracker::types::Claim
+impl Serialize for tracker::types::Need
+impl Serialize for tracker::types::Needed
+impl Serialize for tracker::types::Probed
+impl Serialize for tracker::types::Question
+impl Serialize for tracker::types::Resolution
+impl Serialize for tracker::types::Resolved
+impl Serialize for tracker::types::Settled
+impl Serialize for tracker::types::Taken
+impl Serialize for tracker::waits::Resume
+impl Serialize for tracker::waits::StalledIn
+impl Serialize for tracker::waits::Waiting
+impl Serialize for wf::install::Found
+impl Serialize for wf::install::McpInstalled
+impl Serialize for wf::install::McpJsonDrift
+impl Serialize for wf::install::ShimInstalled
+impl Serialize for wf::install::Written
 impl TryFrom<KeyedPatterns> for Keyed
 impl TryFrom<MayChangePatterns> for MayChange
 impl TryFrom<String> for FailureNames
@@ -2036,7 +3448,63 @@ struct Woke, open
 struct WorkerChoice, open
 struct Workspace, open
 struct Writer<'c>
+struct cache::cache::Claim, unnamed
 struct executable::ExecutableUnknown, open
+struct jobs::machine::BadMachineFile, unnamed
+struct jobs::types::Ending, unnamed
+struct jobs::types::Expected, unnamed
+struct jobs::types::NoRoom, unnamed
+struct jobs::types::Promise, unnamed
+struct jobs::types::Room, unnamed
+struct jobs::types::Slot, unnamed
+struct jobs::wait::Lacks, unnamed
+struct lane::Repo, unnamed
+struct lane::Settings, unnamed
+struct lane::Setup<'a>, unnamed
+struct lane::effort::UnknownEffort, unnamed
+struct lane::git::Ran, unnamed
+struct lane::github::Backoff, unnamed
+struct lane::issue_queue::IssueListing, unnamed
+struct lane::issues::Assignee, unnamed
+struct lane::issues::IssueLabel, unnamed
+struct lane::issues::Listing, unnamed
+struct lane::journal::SessionsUsedUp, unnamed
+struct lane::lander::Desk<'s, 'a>, unnamed
+struct lane::lander::Entry, unnamed
+struct lane::owner_calls::UnitsSpan, unnamed
+struct lane::owner_calls::UnitsSpans, unnamed
+struct lane::pull_request::Author, unnamed
+struct lane::pull_request::CheckState, unnamed
+struct lane::pull_request::Comment, unnamed
+struct lane::pull_request::Oid, unnamed
+struct lane::pull_request::Review, unnamed
+struct lane::pull_request::Viewed, unnamed
+struct lane::sign_in::WorkerSignIn, unnamed
+struct lane::taken_by::Handover, unnamed
+struct lane::taken_by::Prompted, unnamed
+struct lane::taken_by::SessionIds, unnamed
+struct lane::taken_by::TakenBy, unnamed
+struct lane::usage::RateLimits, unnamed
+struct lane::usage::Window, unnamed
+struct lane::work::Watched, unnamed
+struct logdb::read::EventRow, unnamed
+struct logdb::read::Filter, unnamed
+struct logdb::read::Reader, unnamed
+struct logdb::read::Table, unnamed
+struct machines::Illegal, unnamed
+struct os::End, unnamed
+struct os::JobSpec, unnamed
+struct os::Sandbox, unnamed
+struct os::Unreachable, unnamed
+struct os::build::Build, unnamed
+struct os::build::BuildUnread, unnamed
+struct os::disk::Disk, unnamed
+struct os::name::BadName, unnamed
+struct os::name::JobName, unnamed
+struct os::promised::Admission, unnamed
+struct os::promised::Curve, unnamed
+struct os::promised::Promised, unnamed
+struct os::service::Service, unnamed
 struct report::BeforeFirstEdit, open
 struct report::KindReport, open
 struct report::LoggedCall, open
@@ -2056,7 +3524,49 @@ struct report::shell::PublicShell
 struct report::shell::Ran, open
 struct report::shell::Simple
 struct report::shell::SubmitCommand
+struct store::Change<'store>, unnamed
+struct store::Moved, unnamed
+struct store::Store, unnamed
+struct store::Transition, unnamed
+struct tracker::acting::Acting, unnamed
+struct tracker::branch_turns::TurnId, unnamed
+struct tracker::checks::VerdictRun, unnamed
+struct tracker::error::KeyMisfit, unnamed
+struct tracker::fences::FencePullRequest, unnamed
+struct tracker::fences::NewFence, unnamed
+struct tracker::flaky_tests::PassingOutput, unnamed
+struct tracker::grants::NotGranted, unnamed
+struct tracker::left_running::LeftRunning, unnamed
+struct tracker::runs::RunId, unnamed
+struct tracker::types::AskedBy, unnamed
+struct tracker::types::Asking, unnamed
+struct tracker::types::Candidate, unnamed
+struct tracker::types::Claim, unnamed
+struct tracker::types::HandOff, unnamed
+struct tracker::types::Need, unnamed
+struct tracker::types::NewQuestion<'a>, unnamed
+struct tracker::types::Question, unnamed
+struct tracker::types::Settled, unnamed
+struct tracker::types::Taken, unnamed
+struct tracker::waits::Waiting, unnamed
+struct wf::cli::DecisionsAsked, unnamed
+struct wf::install::McpInstalled, unnamed
+struct wf::install::McpJsonDrift, unnamed
+struct wf::install::ShimInstalled, unnamed
 trait Worker
+trait lane::clock::Clock, unnamed
+trait machines::Machine: 'static + Copy + Debug + Display + Eq + IntoEnumIterator, unnamed
+trait os::Os, unnamed
+type <Effort as FromStr>::Err = UnknownEffort
+type <FailureNames as TryFrom<String>>::Error = Error
+type <Keeps as TryFrom<Vec<String>>>::Error = Error
+type <Keyed as TryFrom<KeyedPatterns>>::Error = Error
+type <MayChange as TryFrom<MayChangePatterns>>::Error = Error
+type <On as FromStr>::Err = String
+type <QuestionOption as FromStr>::Err = String
+type <QuestionRef as FromStr>::Err = String
+type <UnitState as Machine>::Event = Event
+type <tracker::types::LabelChange as FromStr>::Err = String
 type CommandFn = fn(&ArgMatches, &mut Hand<'_>) -> Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
 type ExitCodeFn = fn(&ArgMatches, &mut Hand<'_>) -> Result<ExitCode>
@@ -2067,6 +3577,9 @@ type ProbeFn = fn(&str) -> Result<Option<String>, String>
 type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(work_tree: &Path, conflicted: &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
+type lane::NamedWorkers = BTreeMap<String, Arc<dyn Worker + Send + Sync>>, unnamed
+type lane::lander::Landing = Result<Result<Landed, Refusal>, Stop>, unnamed
+type machines::Machine::Event: 'static + Copy + Debug + Display + Eq + IntoEnumIterator
 type report::shell::Variables = BTreeMap<String, String>
 use SignedDuration from jiff::SignedDuration
 use Timestamp from jiff::Timestamp
@@ -2316,8 +3829,290 @@ variant WordsFrom::Everyone, open
 variant WordsFrom::Nobody, open
 variant WordsFrom::SignedInAccount, open
 variant WordsFrom::SignedInAccountAnd(), open
+variant jobs::disk::DiskSpace::Known {}
+variant jobs::disk::DiskSpace::Unknown {}
+variant jobs::error::Error::AlreadyEnded {}
+variant jobs::error::Error::AlreadyStopping()
+variant jobs::error::Error::BadMachineFile()
+variant jobs::error::Error::BadName()
+variant jobs::error::Error::BadSlot()
+variant jobs::error::Error::Corrupt {}
+variant jobs::error::Error::Illegal()
+variant jobs::error::Error::Json()
+variant jobs::error::Error::NoRoom()
+variant jobs::error::Error::NoSuchJob()
+variant jobs::error::Error::Sqlite()
+variant jobs::error::Error::Store()
+variant jobs::error::Error::TagTaken {}
+variant jobs::error::Error::Unreachable()
+variant jobs::error::Error::Withdrawn()
+variant jobs::types::Basis::EarlierRuns {}
+variant jobs::types::Basis::EarlierRunsFrom {}
+variant jobs::types::Basis::FirstRun
+variant jobs::types::Basis::InUse {}
+variant jobs::types::Basis::NoLaunchTime
+variant jobs::types::Basis::Settling {}
+variant jobs::types::Basis::Shown {}
+variant jobs::types::Basis::ShownUnrecorded {}
+variant jobs::types::Basis::Unread {}
+variant jobs::types::Ended::Exited {}
+variant jobs::types::Ended::Lost {}
+variant jobs::types::Ended::OutOfMemory
+variant jobs::types::Ended::Signaled {}
+variant jobs::types::Ended::Stopped
+variant lane::Between::NothingDue
+variant lane::Between::Ran()
+variant lane::error::Error::BadFailuresPattern {}
+variant lane::error::Error::BadKeepsPattern {}
+variant lane::error::Error::BadPattern {}
+variant lane::error::Error::BadReadPattern {}
+variant lane::error::Error::BadResolverPattern {}
+variant lane::error::Error::BadScopeName {}
+variant lane::error::Error::BadSeenPath {}
+variant lane::error::Error::BringsBack {}
+variant lane::error::Error::BuildUnread()
+variant lane::error::Error::BuildUsesItself {}
+variant lane::error::Error::Cache()
+variant lane::error::Error::CannotFence {}
+variant lane::error::Error::Corrupt {}
+variant lane::error::Error::CorruptCandidate {}
+variant lane::error::Error::FenceKeptMoving {}
+variant lane::error::Error::FenceLetGo {}
+variant lane::error::Error::FenceLost {}
+variant lane::error::Error::GhAnswer {}
+variant lane::error::Error::Io {}
+variant lane::error::Error::IssueByOthers {}
+variant lane::error::Error::Jobs()
+variant lane::error::Error::Json()
+variant lane::error::Error::KeepsNothing
+variant lane::error::Error::LanderNeedsScope {}
+variant lane::error::Error::LanderScopeWithoutScopes {}
+variant lane::error::Error::LanderTaken {}
+variant lane::error::Error::LandingIllegal()
+variant lane::error::Error::LandingStartsNoJob
+variant lane::error::Error::LandingWorksInItsCandidate {}
+variant lane::error::Error::LandsThroughItsScope {}
+variant lane::error::Error::LogLeftOut {}
+variant lane::error::Error::MeasuresAwayFromItsBranch {}
+variant lane::error::Error::MergeMissingFromBase {}
+variant lane::error::Error::MovedOn
+variant lane::error::Error::NameTaken {}
+variant lane::error::Error::NoLandingToWorkIn
+variant lane::error::Error::NoScopeNamed {}
+variant lane::error::Error::NoSharedScope {}
+variant lane::error::Error::NotLandable {}
+variant lane::error::Error::NotMayRun {}
+variant lane::error::Error::NotMayStart {}
+variant lane::error::Error::NotReadyToRebase {}
+variant lane::error::Error::NotStartedBySession {}
+variant lane::error::Error::NotThisStepsOutcome {}
+variant lane::error::Error::OwnersCheckoutOnTheUnitsBranch {}
+variant lane::error::Error::PrepareFailed {}
+variant lane::error::Error::PullRequestBranchKeptMoving {}
+variant lane::error::Error::ReviewDoesNotAsk
+variant lane::error::Error::ScopeLanderTaken {}
+variant lane::error::Error::ScopeNamedTwice {}
+variant lane::error::Error::SeatWithoutScope {}
+variant lane::error::Error::SeenMissing {}
+variant lane::error::Error::SharedScopeTwice
+variant lane::error::Error::SignedInUnknown {}
+variant lane::error::Error::Sqlite()
+variant lane::error::Error::StackLanderTaken {}
+variant lane::error::Error::StartMissing {}
+variant lane::error::Error::StepFromAnotherBuild {}
+variant lane::error::Error::StillRunning {}
+variant lane::error::Error::Store()
+variant lane::error::Error::SubmittedAlready {}
+variant lane::error::Error::SuspendedWithoutWaiting {}
+variant lane::error::Error::Tool()
+variant lane::error::Error::Tracker()
+variant lane::error::Error::TreesMixed {}
+variant lane::error::Error::TwoBuildsOfOneName {}
+variant lane::error::Error::Unanswered {}
+variant lane::error::Error::UnknownScope {}
+variant lane::error::Error::WaitsWithoutAJob
+variant lane::error::Error::WorkUnderTheOldSpelling {}
+variant lane::error::Error::Worker()
+variant lane::error::Error::WriterUnknown {}
+variant lane::error::Error::WritesOutsideTree {}
+variant lane::session::ProviderLink::Reconnecting()
+variant lane::session::ProviderLink::Working
+variant lane::submit::Submitted::Cant
+variant lane::submit::Submitted::Done
+variant lane::submit::Submitted::Fix
+variant lane::submit::Submitted::HandsBack
+variant lane::submit::Submitted::Needs
+variant lane::submit::Submitted::Pass
+variant lane::submit::Submitted::Waits
+variant lane::taken_by::Handing::Ended {}
+variant lane::taken_by::Handing::Nothing
+variant lane::taken_by::Handing::Prompt()
+variant lane::taken_by::Handing::Running {}
+variant lane::usage::WindowName::FiveHour
+variant lane::usage::WindowName::SevenDay
+variant logdb::error::Error::PathNotUtf8()
+variant logdb::error::Error::SchemaTooNew {}
+variant logdb::error::Error::SchemaUnknown {}
+variant logdb::error::Error::Spawn()
+variant logdb::error::Error::Sqlite()
+variant os::ForgetError::Failed {}
+variant os::ForgetError::NoAnswer {}
+variant os::How::Exited {}
+variant os::How::OutOfMemory
+variant os::How::Signaled {}
+variant os::Observed::Absent
+variant os::Observed::Ended()
+variant os::Observed::NotStarted
+variant os::Observed::Running {}
+variant os::Observed::Starting
+variant os::Observed::Unknown {}
+variant os::StartError::EmptyCommand()
+variant os::StartError::Refused {}
+variant os::StartError::SandboxRefused {}
+variant os::StartError::Unreachable()
+variant os::build::ThisBuild::Given()
+variant os::build::ThisBuild::Running
+variant os::cores::Cores::Known {}
+variant os::cores::Cores::Unknown {}
+variant os::memory::Memory::Known {}
+variant os::memory::Memory::Unknown {}
+variant os::service::InstallError::EmptyCommand()
+variant os::service::InstallError::File {}
+variant os::service::InstallError::Unreachable()
+variant os::service::Installed::Changed
+variant os::service::Installed::New
+variant os::service::Installed::Unchanged
+variant os::service::Lingering::Off
+variant os::service::Lingering::On
+variant os::service::Lingering::Unknown {}
 variant report::SessionKey::OfOwner {}, open
 variant report::SessionKey::OfTranscript {}, open
 variant report::SessionKey::OfUnit {}, open
 variant report::Step::Review, open
 variant report::Step::Session, open
+variant store::error::Error::BeforeTheMove()
+variant store::error::Error::CannotCarry {}
+variant store::error::Error::Corrupt {}
+variant store::error::Error::Illegal()
+variant store::error::Error::Io {}
+variant store::error::Error::Moved()
+variant store::error::Error::MovingBack
+variant store::error::Error::NoStoreId
+variant store::error::Error::RunOnAnotherBuild {}
+variant store::error::Error::SchemaTooNew {}
+variant store::error::Error::Sqlite()
+variant store::error::Error::StillRead
+variant store::error::Error::SwapOfAnOpenStore
+variant tracker::error::Error::ActingWithoutReason()
+variant tracker::error::Error::AlreadyNeeds {}
+variant tracker::error::Error::AlreadyResolved {}
+variant tracker::error::Error::AnswerNeedsKey {}
+variant tracker::error::Error::BadActingName()
+variant tracker::error::Error::BadLabelName()
+variant tracker::error::Error::BadOptionKey()
+variant tracker::error::Error::BadQuestionName()
+variant tracker::error::Error::BadScheduleName()
+variant tracker::error::Error::BadTtl {}
+variant tracker::error::Error::Cause()
+variant tracker::error::Error::ChildNeedsItsParent {}
+variant tracker::error::Error::ChildUnderKeyDiffers()
+variant tracker::error::Error::ClaimWithoutLease {}
+variant tracker::error::Error::Corrupt {}
+variant tracker::error::Error::CorruptCheckRun {}
+variant tracker::error::Error::CorruptGrant {}
+variant tracker::error::Error::CorruptLaneWait {}
+variant tracker::error::Error::CorruptProbe {}
+variant tracker::error::Error::CorruptQuestion {}
+variant tracker::error::Error::CorruptRun {}
+variant tracker::error::Error::CorruptSchedule {}
+variant tracker::error::Error::CorruptTime {}
+variant tracker::error::Error::DefaultNotOffered {}
+variant tracker::error::Error::DefaultWithoutOptions()
+variant tracker::error::Error::DropWithNoRunOpen()
+variant tracker::error::Error::EmptyKey
+variant tracker::error::Error::EmptyKind
+variant tracker::error::Error::EmptyQuestionTitle
+variant tracker::error::Error::EmptyResolutionNote()
+variant tracker::error::Error::EmptyTitle
+variant tracker::error::Error::FirstUpNeedsLanes
+variant tracker::error::Error::GrantInEndedRun()
+variant tracker::error::Error::GrantWithoutReason
+variant tracker::error::Error::Illegal()
+variant tracker::error::Error::IncompleteOption()
+variant tracker::error::Error::Jobs()
+variant tracker::error::Error::KeyNotOffered {}
+variant tracker::error::Error::KeyWithoutOptions {}
+variant tracker::error::Error::LandingWithoutCandidate {}
+variant tracker::error::Error::NeedCycle {}
+variant tracker::error::Error::NeedOnJob {}
+variant tracker::error::Error::NeedsItself {}
+variant tracker::error::Error::NewsNotSettled {}
+variant tracker::error::Error::NoBranchTag
+variant tracker::error::Error::NoFence {}
+variant tracker::error::Error::NoOpenRun
+variant tracker::error::Error::NoSuchCandidate()
+variant tracker::error::Error::NoSuchNeed {}
+variant tracker::error::Error::NoSuchProbe {}
+variant tracker::error::Error::NoSuchQuestion()
+variant tracker::error::Error::NoSuchRun()
+variant tracker::error::Error::NoSuchUnit()
+variant tracker::error::Error::NobodyAttends {}
+variant tracker::error::Error::NotACommitId()
+variant tracker::error::Error::NotACursor()
+variant tracker::error::Error::NotGranted()
+variant tracker::error::Error::NotLanding {}
+variant tracker::error::Error::OneOption()
+variant tracker::error::Error::OnlyTheOwnerGrants()
+variant tracker::error::Error::OutsideLabels {}
+variant tracker::error::Error::QuestionExists()
+variant tracker::error::Error::RepeatedOption()
+variant tracker::error::Error::Resize
+variant tracker::error::Error::RunStoppedInTheWait()
+variant tracker::error::Error::ScheduleRunning {}
+variant tracker::error::Error::Sqlite()
+variant tracker::error::Error::Stale {}
+variant tracker::error::Error::StopTimePassedInTheWait()
+variant tracker::error::Error::Store()
+variant tracker::error::Error::TurnGone {}
+variant tracker::error::Error::WaitCycle {}
+variant tracker::error::Error::WaitsOnItself {}
+variant tracker::grants::Grantable::Drop
+variant tracker::grants::Grantable::LaterStop
+variant tracker::grants::Grantable::WiderRun
+variant tracker::lander_takes::LanderTakes::Every
+variant tracker::lander_takes::LanderTakes::Scope()
+variant tracker::lander_takes::LanderTakes::Shared {}
+variant tracker::take_unit::NotTaken::ClosingDraft {}
+variant tracker::take_unit::NotTaken::HeldBy {}
+variant tracker::take_unit::NotTaken::LeftRunning {}
+variant tracker::take_unit::NotTaken::Needs {}
+variant tracker::take_unit::NotTaken::PastTheWork {}
+variant tracker::take_unit::NotTaken::WaitNotOver {}
+variant tracker::types::LabelChange::Add()
+variant tracker::types::LabelChange::Remove()
+variant tracker::types::Needed::Probe {}
+variant tracker::types::Needed::Question {}
+variant tracker::types::Needed::Time {}
+variant tracker::types::Needed::Unit {}
+variant tracker::types::Probed::CouldNotTell {}
+variant tracker::types::Probed::Met {}
+variant tracker::types::Probed::NotYet {}
+variant tracker::types::Probed::NotYetChecked
+variant tracker::types::Resolution::Answered {}
+variant tracker::types::Resolution::Withdrawn {}
+variant tracker::types::Resolved::Answered
+variant tracker::types::Resolved::Withdrawn
+variant tracker::waits::Resume::NoneReady
+variant tracker::waits::Resume::ReadyUnderOtherLabels {}
+variant tracker::waits::Resume::Resumed()
+variant tracker::waits::StalledIn::Parked
+variant tracker::waits::StalledIn::Stuck
+variant wf::install::Found::Differs
+variant wf::install::Found::NoEntry
+variant wf::install::Found::NoFile
+variant wf::install::Found::NotJson
+variant wf::install::Found::OtherLauncher
+variant wf::install::Found::Unreadable
+variant wf::install::Written::Added
+variant wf::install::Written::Unchanged
+variant wf::install::Written::Updated

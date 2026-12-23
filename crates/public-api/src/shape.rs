@@ -1,6 +1,9 @@
 use quote::ToTokens;
 use syn::visit_mut::{self, VisitMut};
-use syn::{FnArg, Generics, Path, ReceiverKind, ReturnType, Signature, Type, TypePath};
+use syn::{
+    FnArg, Generics, Path, ReceiverKind, ReturnType, Safety, Signature, Token, Type,
+    TypeParamBound, TypePath, punctuated::Punctuated,
+};
 
 use crate::api::names_of;
 
@@ -59,6 +62,25 @@ pub fn generics(generics: &Generics) -> (String, String) {
     (spaced(&generics), bounds)
 }
 
+pub fn declaration(
+    of: &Generics,
+    bounds: Option<&Punctuated<TypeParamBound, Token![+]>>,
+) -> String {
+    let (parameters, clause) = generics(of);
+    let mut bounds: Vec<String> = bounds
+        .into_iter()
+        .flatten()
+        .map(|bound| {
+            let mut bound = bound.clone();
+            NamedByLastSegment.visit_type_param_bound_mut(&mut bound);
+            spaced(&bound)
+        })
+        .collect();
+    bounds.sort();
+    let colon = if bounds.is_empty() { "" } else { ": " };
+    format!("{parameters}{colon}{}{clause}", bounds.join(" + "))
+}
+
 pub fn signature(signature: &Signature) -> String {
     let (parameters, bounds) = generics(&signature.generics);
     let takes: Vec<String> = signature
@@ -84,7 +106,17 @@ pub fn signature(signature: &Signature) -> String {
         ReturnType::Default => String::new(),
         ReturnType::Type(_, given) => format!(" -> {}", ty(given)),
     };
-    format!("{parameters}({}){gives}{bounds}", takes.join(", "))
+    let mut said = format!("{parameters}({}){gives}{bounds}", takes.join(", "));
+    for (holds, qualifier) in [
+        (signature.asyncness.is_some(), ", async"),
+        (matches!(signature.safety, Safety::Unsafe(_)), ", unsafe"),
+    ] {
+        said.push_str(if holds { qualifier } else { "" });
+    }
+    if let Some(abi) = &signature.abi {
+        said.push_str(&format!(", {}", spaced(abi)));
+    }
+    said
 }
 
 fn is_word(c: char) -> bool {
