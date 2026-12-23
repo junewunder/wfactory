@@ -7,6 +7,7 @@ use wf::report::one_line;
 use crate::calls::{Calls, StateLog};
 use crate::comparison::Period;
 use crate::friction::{FrictionList, friction};
+use crate::offers::once_each;
 
 const MAX_KNOWN: usize = 20;
 
@@ -21,7 +22,8 @@ pub struct Measured {
 
 impl StateLog {
     pub fn measured(&self, name: &str) -> anyhow::Result<Measured> {
-        let calls = self.calls(None, &[])?;
+        let mut calls = self.calls(None, &[])?;
+        calls.sessions = once_each(&calls.sessions).cloned().collect();
         let listed = friction(&calls);
         let Some(found) = listed.named(name) else {
             bail!(

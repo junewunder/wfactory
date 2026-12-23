@@ -9,7 +9,7 @@ use super::link::Link;
 #[derive(Args)]
 #[command(
     about = "Write the record of a new, open experiment under the next id",
-    long_about = "Write the record of a new, open experiment under the next id.\n\nWith --from-friction the record names the friction it targets, asks whether one change reduces it, and has its baseline filled in from the whole log: the friction's name, the judged sessions and the units that had it, and the period those sessions ended in, as friction compare takes one. The change is left to state. The record is public, and a call or a title can hold a path, so neither is written to it: friction show has them. An experiment on a friction that another already targets must follow from it, by one of --extends, --reproduces, --contradicts and --replaces."
+    long_about = "Write the record of a new, open experiment under the next id.\n\nWith --from-friction the record names the friction it targets, asks whether one change reduces it, and has its baseline filled in from the whole log: the friction's name, the judged sessions and the units that had it, and the period those sessions ended in, as friction compare takes one. A session logged twice counts once, as in friction compare. The change is left to state. The record is public, and a call or a title can hold a path, so neither is written to it: friction show has them. An experiment on a friction that another already targets must follow from it, by one of --extends, --reproduces, --contradicts and --replaces."
 )]
 pub struct New {
     #[arg(long, help = "What to call it, on one line")]

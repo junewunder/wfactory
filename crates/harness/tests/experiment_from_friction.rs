@@ -29,6 +29,11 @@ impl Factory {
     }
 
     fn with_friction() -> Factory {
+        Factory::with_friction_and_logged_again(&[])
+    }
+
+    fn with_friction_and_logged_again(jobs: &[i64]) -> Factory {
+        let times = |job: i64| 1 + usize::from(jobs.contains(&job));
         let factory = Factory::new();
         let state = factory.state();
         std::fs::create_dir(&state).unwrap();
@@ -41,10 +46,14 @@ impl Factory {
         .unwrap();
         tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
             for (unit, job) in WITH_THE_FRICTION {
-                logs_session(unit, job, &format!("just check > {HOME_PATH}"));
+                for _ in 0..times(job) {
+                    logs_session(unit, job, &format!("just check > {HOME_PATH}"));
+                }
             }
             for (unit, job) in WITHOUT_IT {
-                logs_session(unit, job, "git status");
+                for _ in 0..times(job) {
+                    logs_session(unit, job, "git status");
+                }
             }
         });
         drop(guard);
@@ -101,8 +110,21 @@ impl Factory {
     fn friction(&self) -> String {
         let listed = self.json(&["friction", "list"]);
         let most_widespread = &listed["friction"][0];
-        assert_eq!(most_widespread["sessions"], 6);
+        assert_eq!(most_widespread["title"], "just check ><path>");
         most_widespread["name"].as_str().unwrap().to_owned()
+    }
+
+    fn counts_in_the_period_of_the_baseline(&self, friction: &str) -> [Value; 3] {
+        let compared = self.json(&[
+            "friction",
+            "compare",
+            friction,
+            "--before",
+            PERIOD,
+            "--after",
+            "2000-01-01..2000-01-02",
+        ]);
+        ["sessions", "sessions_judged", "units"].map(|count| compared["before"][count].clone())
     }
 }
 
@@ -121,6 +143,12 @@ fn logs_session(unit: i64, job: i64, command: &str) {
         said: &lane::Said::Silent,
         transcript: &lane::parse_stream_json(&transcript),
     });
+}
+
+fn six_of_nine(friction: &str) -> String {
+    format!(
+        "{friction} in 6 of 9 judged sessions across 4 units, among the sessions that ended in {PERIOD}"
+    )
 }
 
 fn new<'a>(name: &'a str, friction: &'a str) -> [&'a str; 8] {
@@ -146,33 +174,29 @@ fn the_baseline_holds_the_friction_its_counts_and_the_period_and_the_change_is_l
         record["question"],
         format!("Does one change reduce the friction {friction}?")
     );
-    assert_eq!(
-        record["baseline"],
-        format!(
-            "{friction} in 6 of 9 judged sessions across 4 units, among the sessions that ended in {PERIOD}"
-        )
-    );
+    assert_eq!(record["baseline"], six_of_nine(&friction));
     assert!(record.get("change").is_none(), "{record}");
     assert_eq!(record["status"], "open");
 
-    let again = factory.json(&[
-        "friction",
-        "compare",
-        &friction,
-        "--before",
-        PERIOD,
-        "--after",
-        "2000-01-01..2000-01-02",
-    ]);
-    let before = &again["before"];
     assert_eq!(
-        (
-            &before["sessions"],
-            &before["sessions_judged"],
-            &before["units"]
-        ),
-        (&json!(6), &json!(9), &json!(4)),
+        factory.counts_in_the_period_of_the_baseline(&friction),
+        [6, 9, 4],
         "the period in the baseline finds the same sessions again"
+    );
+}
+
+#[test]
+fn a_session_logged_twice_after_a_crash_counts_once_in_the_baseline() {
+    let last_with_the_friction = 8;
+    let last_of_all = 9;
+    let factory =
+        Factory::with_friction_and_logged_again(&[1, last_with_the_friction, last_of_all]);
+    let friction = factory.friction();
+    let record = factory.json(&new("fewer lookups", &friction));
+    assert_eq!(record["baseline"], six_of_nine(&friction));
+    assert_eq!(
+        factory.counts_in_the_period_of_the_baseline(&friction),
+        [6, 9, 4]
     );
 }
 
