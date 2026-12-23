@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod carry;
 mod error;
 mod schema;
 
@@ -17,6 +18,7 @@ use uuid::Uuid;
 
 use crate::schema::{OpenRun, Understands};
 
+pub use crate::carry::{Carry, Found, FoundRun, find, open_again, set_aside, shut, swap_in};
 pub use crate::error::{Error, install_wf};
 pub use crate::schema::{
     BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION,
@@ -50,6 +52,12 @@ pub struct Moved {
 
 impl std::fmt::Display for Moved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.found < 0 {
+            return write!(
+                f,
+                "up --back shut the state database under this process, to move the run back to the wf build and store it had before"
+            );
+        }
         write!(
             f,
             "the state database moved to schema version {} under this process, whose wf build understands {}: a newer wf build is in use and picks up what this process held",
@@ -68,9 +76,16 @@ pub fn before_a_moved_store_ends(hook: fn()) {
 
 impl Moved {
     pub fn log_the_end(self) {
-        let why = format!(
-            "{self}; this process ends with status {MOVED_EXIT}. A run on this wf build stays down until up from the newer wf build moves it there: this build cannot open the database again, and status shows the run first under what waits on the owner"
-        );
+        let next = if self.found < 0 {
+            String::from(
+                "The wf build the run goes back to picks up its work. If up --back stopped before it was done, run it again",
+            )
+        } else {
+            String::from(
+                "A run on this wf build stays down until up from the newer wf build moves it there: this build cannot open the database again, and status shows the run first under what waits on the owner",
+            )
+        };
+        let why = format!("{self}; this process ends with status {MOVED_EXIT}. {next}");
         tracing::error!(
             name: "store.moved",
             found = self.found,

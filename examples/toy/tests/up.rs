@@ -66,7 +66,7 @@ impl Kept {
 set -eu
 name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
 touch "{root}/started-$name"
-while [ -e "{root}/hold" ]; do sleep 0.2; done
+while [ -e "{root}/hold" ] && [ ! -e "{root}/release-$name" ]; do sleep 0.2; done
 cp "{impls}/$name.py" "src/toy/$name.py"
 eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
 "#,
@@ -253,6 +253,24 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
 
     fn release(&self) {
         std::fs::remove_file(self.root.join("hold")).unwrap();
+    }
+
+    fn release_only(&self, name: &str) {
+        std::fs::write(self.root.join(format!("release-{name}")), "").unwrap();
+    }
+
+    fn landed(&self) -> i64 {
+        let output = Command::new("git")
+            .args(["rev-list", "--count", "origin/main"])
+            .current_dir(&self.repo)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
     }
 
     fn started(&self, name: &str) -> bool {
@@ -846,6 +864,88 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
     );
     kept.json(&["down", "--now"]);
     until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
+fn up_back_returns_a_run_to_the_build_it_left_whose_lane_finishes_what_the_new_build_began() {
+    let kept = Kept::installed(&["slugify", "clamp"]);
+    let schema = || kept.sql("SELECT user_version FROM pragma_user_version");
+    let first = kept.json(&["up", "--lanes", "1"]);
+    until(&kept, "the first session starts", || {
+        kept.started("slugify")
+    });
+    let (older, before) = (schema(), kept.landed());
+    kept.install(b"another build");
+    let moved = kept.json(&["up", "--lanes", "1"]);
+    until(&kept, "the run moves onto the new wf build", || {
+        kept.run_build() == moved["build"]
+    });
+    kept.release_only("slugify");
+    until(
+        &kept,
+        "the new wf build starts a session of its own",
+        || kept.unit(1)["state"] == "done" && kept.started("clamp"),
+    );
+    let landed = kept.landed();
+    assert_eq!(landed, before + 1);
+    let of_the_new_build = kept.lane("lane-1");
+    let states = |line: &Value| -> Vec<(i64, String)> {
+        line["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|unit| {
+                (
+                    unit["unit"].as_i64().unwrap(),
+                    unit["then"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let expected = [(1, String::from("done")), (2, String::from("queued"))];
+    let preview = kept.json(&["up", "--back", "--dry-run"]);
+    assert_eq!(states(&preview), expected, "{preview}");
+    assert_eq!(kept.run_build(), moved["build"]);
+
+    let back = kept.json(&[
+        "--by",
+        "overseer",
+        "up",
+        "--back",
+        "--note",
+        "it breaks landing",
+    ]);
+    assert_eq!(states(&back), expected, "{back}");
+    assert_eq!(back["to"], first["build"], "{back}");
+    assert_eq!(schema(), older);
+    assert!(!has_a_process(&job_of(&of_the_new_build)));
+    assert_eq!(
+        kept.sql("SELECT count(*) FROM job WHERE tag LIKE 't2.a1.%' AND ended_at IS NULL"),
+        0,
+        "no session of the new wf build is left running"
+    );
+    kept.release();
+    until(&kept, "the kept wf build lands the other unit", || {
+        kept.sql("SELECT count(*) FROM unit WHERE id = 2 AND state = 'done'") == 1
+    });
+    assert_eq!(kept.sql("SELECT attempt FROM unit WHERE id = 1"), 1);
+    assert_eq!(kept.sql("SELECT attempt FROM unit WHERE id = 2"), 2);
+    assert_eq!(kept.landed(), landed + 1, "nothing landed twice");
+    assert_eq!(
+        schema(),
+        older,
+        "the wf build it went back to is the one that runs"
+    );
+    let build: String = {
+        let db = rusqlite::Connection::open(kept.repo.join(".wf/state.db")).unwrap();
+        db.query_row("SELECT build FROM run", [], |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!(first["build"], build.as_str());
+    let again = kept.toy(&["up", "--back"]).output().unwrap();
+    assert!(!again.status.success(), "{again:?}");
+    let said = String::from_utf8(again.stderr).unwrap();
+    assert!(said.contains("up --back changed nothing"), "{said}");
 }
 
 #[test]

@@ -24,6 +24,7 @@ pub enum OwnerAction {
     Resize,
     Up,
     Down,
+    MoveBack,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

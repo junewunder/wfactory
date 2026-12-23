@@ -410,9 +410,9 @@ A factory copies an entry back to the folder its step writes, which still holds 
 
 After a pull, even asking for status or opening an owner's session could rebuild the factory and move the next lane that restarted. A copy of the running image survives both a rebuild during `up` and deletion of the build directory. A session that outlives its lane can still call that copy to submit or start its tools. The job names the wf build that launched it because the step may have begun on an earlier one while waiting for room. The keeper service still needs its copy after `down` for the next login.
 
-### A wf build with a migration cannot be taken back
+### Installing an older wf build does not take a migration back
 
-The older wf build refuses the store a newer one migrated. A wf build without one can be: its processes see the version they understand. The first wf build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.
+The older wf build refuses the store a newer one migrated, so only `up --back` returns to it, with the store kept at the move. Without a migration the older one can be installed: its processes see the version they understand. The first wf build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.
 
 ### `up` copies the store while it holds the store's write lock
 
@@ -421,6 +421,14 @@ A copy made before the lock misses what the old lanes write next, and one made a
 ### A failed `up` keeps its copy of the store once the new keeper may be installed
 
 An `up` that fails before it installs the new keeper drops the copy it made, since the run stays where it was. From the install on it keeps the copy, because systemd may start the new keeper even when it answered with an error.
+
+### `up --back` shuts the store by negating its schema version
+
+Every process compares the version before each read and write, so one committed write locks out both wf builds at once, those already running included. A lock file would bind only processes that look for it, and the build being left may be the broken one. The number is still there, so opening the store again loses nothing. From then until the prepared store is renamed into place nothing can be claimed or landed, which is what makes a cut-off move safe to finish.
+
+### `up --back` carries what the newer store recorded, but believes git and GitHub
+
+Starting from the kept store alone would lose units filed, questions answered and owner's decisions since the move, and would claim landed units again. Reversing each migration would need code nobody tests until it matters. So rows that differ are copied into the columns the older schema has, and the replaced store is set aside whole. The build being left may be the faulty one, so its word that a unit landed counts only when the branch holds the commit or GitHub merged the pull request. A changed unit starts a new attempt, uncounted, because the older build may not replay a newer journal.
 
 ### A store migration is numbered by its place in one list
 
@@ -460,7 +468,7 @@ Chosen by the owner on 2026-12-21. A seat that dies fast twice is left down so a
 
 ### Nobody moves a long run onto a newer wf build while the owner is away
 
-Chosen by the owner on 2026-12-21. A factory that lands fixes to its own harness does not run them until `up` moves the run, and that move is the risky part: `up` from a new build can hand back every unit in flight, and a build with a store migration cannot be taken back. With nobody watching, a week of inactive fixes costs less than a run that moved itself onto a build that breaks it. So the run keeps its build and the owner moves it on return. Reopen once `up --when-quiet` is settled and a soak has shown that a bad build is survived.
+Chosen by the owner on 2026-12-21. A factory that lands fixes to its own harness does not run them until `up` moves the run, and that move is the risky part: `up` from a new build can hand back every unit in flight, and going back with `up --back` stops every session begun since. With nobody watching, a week of inactive fixes costs less than a run that moved itself onto a build that breaks it. So the run keeps its build and the owner moves it on return. Reopen once `up --when-quiet` is settled and a soak has shown that a bad build is survived.
 
 ## GitHub issues and pull requests
 
