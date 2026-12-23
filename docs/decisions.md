@@ -192,6 +192,10 @@ Two pass rates can agree while cases moved both ways, so the comparison names ea
 
 An arm aimed at wasted calls can leave every verdict as it was, so the comparison shows the count beside the verdicts and lets it change none of them. Only the worker's calls count: the arm is judged on the work, and a reviewer's calls would hide a small change. A log with calls missing or cut short would read as an arm with less of the friction, so the count is then unknown, even where other calls matched. A session that started and never logged its end leaves its calls missing. A friction no detector could name is refused before the first session for the same reason: it would match nothing in either arm.
 
+### A shared fix is looked for as it stood before each merge
+
+Once one unit lands a fix, every other unit that made it merges the default branch, and from then on its own diff no longer shows the fix. The units that met the conflict would be the ones left out, so `friction shared` also reads each unit's work as it stood before each such merge. Only lines that hold a letter or a digit count towards a run: two migrations that take one version number share the braces around it as well, and those would make a run of three.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.

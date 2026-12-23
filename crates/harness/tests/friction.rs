@@ -112,7 +112,7 @@ examples:
     assert!(!missing.status.success());
     let why = String::from_utf8(missing.stderr).unwrap();
     assert!(
-        why.contains("no friction is named command:00000000: friction list shows every name"),
+        why.contains("no friction is named command:00000000: friction list shows every name, and friction shared shows each shared-fix whole"),
         "{why}"
     );
 }

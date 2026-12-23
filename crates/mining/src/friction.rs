@@ -27,6 +27,7 @@ pub enum Kind {
     Request,
     Detour,
     EmptyInput,
+    SharedFix,
 }
 
 impl Kind {
@@ -38,6 +39,7 @@ impl Kind {
             Kind::Request => "request",
             Kind::Detour => "detour",
             Kind::EmptyInput => "empty-input",
+            Kind::SharedFix => "shared-fix",
         }
     }
 }
