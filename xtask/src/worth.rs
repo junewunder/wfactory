@@ -13,6 +13,7 @@ use crate::test_run::pool;
 
 const KEPT_IN: &str = "target/worth";
 const INSTALL: &str = "install it with cargo install --locked cargo-mutants";
+const LEAVE_OUT_IGNORED: &str = "--gitignore=true";
 const ALL_CAUGHT: i32 = 0;
 const SOME_MISSED: i32 = 2;
 const SOME_TIMED_OUT: i32 = 3;
@@ -31,7 +32,7 @@ How to trim a test file:
 
 A test that catches no break is a candidate to go, not a verdict. The breaks are small edits of one line. Look a second time before removing a test of a crash at a bad moment, of a lost or doubled landing, or of two holders of one unit.
 
-The breaks are made in a copy under target/worth, never in the work tree. A run that is killed leaves its copy there. CARGO_MUTANTS_JOBS=2 makes two at a time, each with a build of its own, so it needs twice the memory.";
+The breaks are made in a copy under target/worth, never in the work tree. The copy leaves out what git ignores. A run that is killed leaves its copy there. CARGO_MUTANTS_JOBS=2 makes two at a time, each with a build of its own, so it needs twice the memory.";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -254,7 +255,7 @@ fn again(root: &Path, result: &Path, targets: Vec<String>) -> anyhow::Result<()>
 fn mutants(root: &Path) -> Command {
     let mut command = Command::new("cargo-mutants");
     command
-        .args(["mutants", "--no-config"])
+        .args(["mutants", "--no-config", LEAVE_OUT_IGNORED])
         .current_dir(root)
         .stdin(Stdio::null());
     command
@@ -879,6 +880,16 @@ Caught by none:
             assert_eq!(cpu_ms_of_children(times).unwrap(), 62_750);
         }
         assert!(cpu_ms_of_children("").is_err());
+    }
+
+    #[test]
+    fn the_copy_leaves_out_what_git_ignores() {
+        assert!(
+            mutants(Path::new("."))
+                .get_args()
+                .any(|arg| arg == "--gitignore=true"),
+            "give cargo-mutants --gitignore=true: without it, it copies every unit's work tree and build under .wf/ along with the code"
+        );
     }
 
     #[test]
