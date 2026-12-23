@@ -1,3 +1,4 @@
+mod admission;
 mod adopt;
 mod adoptions;
 mod close;
@@ -17,6 +18,7 @@ mod trial;
 mod trials;
 mod unit;
 
+pub use admission::{LABEL, has_both_labels};
 pub use unit::worked_by;
 
 use experiments::{Record, Records, SessionCount};
@@ -58,12 +60,14 @@ pub fn register(factory: Factory) -> Factory {
         .command(command(), run)
         .program(unit::KIND, unit::work)
         .queued_lane(unit::LANE, unit::KIND)
+        .every(admission::FUNCTION, admission::EVERY, admission::admit)
 }
 
 fn command() -> Command {
     Experiment::augment_subcommands(
         Command::new(NAME)
-            .about("Keep this checkout's experiments, one tracked file each under experiments/"),
+            .about("Keep this checkout's experiments, one tracked file each under experiments/")
+            .after_help("To have the factory run a started experiment, land its record on the default branch, then label an open issue wf-experiment whose body has the line `Experiment: E-001`. The label approves spending its session budget. An issue that also has wf-ready is refused. A queued run is set aside once the label is gone or the issue is closed. The factory comments on the issue when the run ends."),
     )
     .subcommand_required(true)
     .arg_required_else_help(true)

@@ -16,7 +16,11 @@ const BINARY_IF_NUL_WITHIN: usize = 8000;
 pub fn is_in_flight(unit: &Unit) -> bool {
     matches!(
         unit.state,
-        UnitState::Claimed | UnitState::Waiting | UnitState::ReadyToLand
+        UnitState::Claimed
+            | UnitState::Waiting
+            | UnitState::ReadyToLand
+            | UnitState::Landing
+            | UnitState::Recalling
     )
 }
 

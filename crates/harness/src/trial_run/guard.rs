@@ -288,7 +288,11 @@ mod tests {
     }
 
     fn works(experiment: Id) -> Unit {
-        unit("experiment", json!({ "experiment": experiment }))
+        let issue = json!({ "repo": "o/r", "number": 7 });
+        unit(
+            "experiment",
+            json!({ "experiment": experiment, "issue": issue }),
+        )
     }
 
     fn holds(said: &str, parts: &[&str]) {

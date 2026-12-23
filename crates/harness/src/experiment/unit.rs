@@ -3,20 +3,27 @@ use std::path::Path;
 use experiments::{Answer, Id, PlannedTrial, Record, Records, SessionCount, State, Trials};
 use serde::{Deserialize, Serialize};
 use wf::anyhow::{Error, Result, ensure};
-use wf::{Cx, HowItRan, Outcome, Ran, Run, SignedDuration, Stop, Unit};
+use wf::{
+    Cx, HowItRan, IssueRef, Issues, Outcome, Ran, Run, SignedDuration, Stop, Unit, Workspace,
+};
 
+use super::admission;
 use crate::arm;
+use crate::intake::marked;
 
 pub const KIND: &str = "experiment";
 pub const LANE: &str = "experiments";
 const PLANNED: &str = "planned_trials";
 const SO_FAR: &str = "trials_so_far";
+const APPROVAL: &str = "approval";
 const TRIAL_LIMIT: SignedDuration = SignedDuration::from_hours(12);
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Asked {
-    experiment: Id,
+pub struct Asked {
+    pub experiment: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<IssueRef>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -145,16 +152,25 @@ impl SoFar {
             Some(next) => Then::Run(next),
         }
     }
+
+    fn told(&self, note: &str) -> String {
+        let flipped = self.flipped_to_fail;
+        format!(
+            "{note}.\n\nIt used {}, and {flipped} {} flipped to fail.",
+            self.sessions,
+            cases(flipped)
+        )
+    }
 }
 
 impl std::fmt::Display for Ends {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Ends::AtTheLimit { flipped, limit } => {
-                let cases = if *flipped == 1 { "case" } else { "cases" };
                 write!(
                     f,
-                    "it stopped because {flipped} {cases} flipped to fail and its limit is {limit}"
+                    "it stopped because {flipped} {} flipped to fail and its limit is {limit}",
+                    cases(*flipped)
                 )
             }
             Ends::AllRecorded => f.write_str("every trial in its plan has run"),
@@ -170,12 +186,16 @@ pub fn worked_by(unit: &Unit) -> Result<Option<Id>> {
     if unit.kind != KIND {
         return Ok(None);
     }
-    let Asked { experiment } = unit.payload()?;
+    let Asked { experiment, .. } = unit.payload()?;
     Ok(Some(experiment))
 }
 
+fn cases(count: usize) -> &'static str {
+    if count == 1 { "case" } else { "cases" }
+}
+
 pub fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    let Asked { experiment } = unit.payload()?;
+    let Asked { experiment, issue } = unit.payload()?;
     let span = tracing::info_span!(
         "experiment_unit",
         unit = cx.unit().0,
@@ -192,6 +212,11 @@ pub fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         }
     };
     let workspace = cx.workspace_at_tip()?;
+    if let Some(at) = &issue
+        && let Some(ended) = unless_still_approved(cx, &workspace, at, experiment)?
+    {
+        return Ok(ended);
+    }
     let planned = cx.observe(&workspace, PLANNED, |tree| {
         Planned::read(&tree.path, experiment).map_err(in_full)
     })?;
@@ -203,9 +228,13 @@ pub fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         })?;
         let next = match so_far.then(planned.limit()) {
             Then::End(ends) => {
-                return Ok(Outcome::Finished {
-                    note: planned.note(&so_far, ends),
-                });
+                let note = planned.note(&so_far, ends);
+                if let Some(at) = &issue
+                    && let Some(untold) = tell(cx, &workspace, at, &so_far.told(&note))?
+                {
+                    return Ok(untold);
+                }
+                return Ok(Outcome::Finished { note });
             }
             Then::Run(next) => next,
         };
@@ -229,6 +258,46 @@ pub fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     }
 }
 
+fn unless_still_approved(
+    cx: &mut Cx<'_>,
+    workspace: &Workspace,
+    at: &IssueRef,
+    experiment: Id,
+) -> Result<Option<Outcome>, Stop> {
+    let gh = cx.gh().clone();
+    let read: Result<Option<String>, String> = cx.observe(workspace, APPROVAL, |tree| {
+        Ok::<_, String>(admission::withdrawn(&gh, &tree.path, at, experiment))
+    })?;
+    Ok(match read {
+        Ok(withdrawn) => withdrawn.map(|note| Outcome::SetAside { note }),
+        Err(why) => Some(Outcome::HandedBack { why }),
+    })
+}
+
+fn tell(
+    cx: &mut Cx<'_>,
+    workspace: &Workspace,
+    at: &IssueRef,
+    said: &str,
+) -> Result<Option<Outcome>, Stop> {
+    let comment = Issues::new(cx.gh(), &workspace.path, &at.repo)
+        .comment_step(at.number, &marked(said, cx.unit()));
+    let ran = cx.run(workspace, comment)?;
+    Ok((!ran.succeeded()).then(|| Outcome::HandedBack {
+        why: format!(
+            "the experiment ended and the comment that says so could not be posted on {} ({}). The next attempt runs no trial again and posts it. gh said:\n{}",
+            at.key(),
+            ran.how,
+            said_by(&ran)
+        ),
+    }))
+}
+
+fn said_by(ran: &Ran) -> String {
+    ran.output_tail()
+        .unwrap_or_else(|error| format!("its output cannot be read: {error}"))
+}
+
 fn in_full(error: Error) -> String {
     format!("{error:#}")
 }
@@ -238,9 +307,7 @@ fn unrecorded(ran: &Ran) -> String {
         HowItRan::TimedOut { .. } => ", and the next attempt goes on from what it left",
         HowItRan::Exited { .. } | HowItRan::Lost { .. } => "",
     };
-    let said = ran
-        .output_tail()
-        .unwrap_or_else(|error| format!("its output cannot be read: {error}"));
+    let said = said_by(ran);
     format!(
         "the {} recorded nothing ({}){goes_on}. Its output is {}:\n{said}",
         ran.name,
