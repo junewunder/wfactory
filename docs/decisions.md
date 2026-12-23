@@ -228,6 +228,10 @@ A negative or abandoned experiment teaches as much as one that worked, and is th
 
 A conclusion that was acted on and later doubted explains what was done in between, so a reopen sets it aside whole instead of clearing it. The evidence is asked for because a result reopened without any is only one somebody disliked. The closing leaves the current fields, so a list never shows a doubted outcome as the answer. As with a missing fingerprint, an earlier closing deleted by hand is left to whoever reads the diff.
 
+### An experiment opened from a friction keeps its counts, not its title or calls
+
+A count means nothing later without the sessions it was taken from, so the baseline gives their period as `friction compare` takes one, and the count can be taken again. The record is public, and a call can hold a path or a name. So can a title, since a read is titled by the file it read, so the record has only the friction's name. Two experiments on one friction that do not know of each other would each claim the same improvement, so the second must follow from the first. Two branches can still each open one, since neither sees the other's record.
+
 ### A replaced experiment's own file does not say so
 
 The replacement is found in the record that says `replaces`. Written in both files, the link could be changed in one and not the other, and a branch that starts a replacement would edit a finished record. Only a closed experiment can be replaced, so that what it taught is written down before readers are sent past it, and by one other at most, so that they are sent to one place. The cost: a replaced file read by itself looks current.

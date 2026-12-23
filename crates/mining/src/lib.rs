@@ -15,6 +15,7 @@ mod given;
 mod jobs_directory;
 mod judged;
 mod looks;
+mod measured;
 mod offered;
 mod offered_commands;
 mod offers;
@@ -47,6 +48,7 @@ pub use crate::friction::{
 pub use crate::given::{ArmsGiven, SessionsGiven};
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};
 pub use crate::looks::{LookedInOn, LookedWith};
+pub use crate::measured::Measured;
 pub use crate::offered::{OfferKind, OfferUse, OfferedReport};
 pub use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, OfferedCommandUse};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
