@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use wf::{Submitter, Tracker, UnitId};
 
@@ -48,8 +50,16 @@ impl World {
 
     fn reports(&self, by: usize, defect: &Value) -> Result<String, String> {
         let (unit, workspace) = &self.units[by];
+        let gh = self.github.gh();
+        let as_patient_as_shipped = Gh {
+            backoff: lane::Backoff {
+                patience: crate::github().backoff.patience,
+                ..gh.backoff.clone()
+            },
+            ..gh
+        };
         report(
-            &self.github.gh(),
+            &as_patient_as_shipped,
             &ToolScope {
                 unit,
                 attempt: 1,
@@ -259,4 +269,32 @@ fn a_report_github_refuses_is_not_answered_as_filed() {
         .holds("fault", &json!({"write": 1, "lands": false}));
     let why = world.reports(0, &greeting()).unwrap_err();
     assert!(why.contains("HTTP 422"), "{why}");
+}
+
+#[test]
+fn a_report_made_while_github_limits_calls_is_refused_at_once_and_names_the_wait() {
+    const UNTIL: &str = "2100-01-01T00:00:00Z";
+    let world = Arc::new(World::new());
+    world.github.holds(
+        "github.json",
+        &json!({
+            "state": "backing_off",
+            "last": {
+                "at": "2026-01-01T00:00:00Z",
+                "until": UNTIL,
+                "refusals": 1,
+                "why": "HTTP 403: API rate limit exceeded"
+            }
+        }),
+    );
+    let (answers, answered) = mpsc::channel();
+    let reporting = Arc::clone(&world);
+    std::thread::spawn(move || answers.send(reporting.reports(0, &greeting())));
+    let why = answered
+        .recv_timeout(Duration::from_secs(60))
+        .expect("report_defect holds its session and every other lane's report while it waits: give it gh.impatient()")
+        .unwrap_err();
+    assert!(why.contains("rate limit") && why.contains(UNTIL), "{why}");
+    assert_eq!(world.github.calls(), Vec::<Vec<String>>::new());
+    assert!(!world.github.at("issues").exists());
 }

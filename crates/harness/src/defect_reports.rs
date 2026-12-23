@@ -39,7 +39,7 @@ impl DefectReports {
 fn tool() -> SessionTool {
     SessionTool {
         name: TOOL.into(),
-        description: "Report a defect you met that is not part of your assignment, instead of fixing it in your change or only mentioning it in your report. It is filed as a proposed issue for the owner to admit or close. If an open issue already reports the same command with the same first line of output, that issue gets a comment naming your unit and nothing new is filed. The answer is the issue's title and number. The issue can be read by anyone who can read the repository, so write ~ for a home directory and leave out names, hostnames and secrets. A refused report says what to correct and files nothing. Then go on with your assignment and leave the defect as it is.".into(),
+        description: "Report a defect you met that is not part of your assignment, instead of fixing it in your change or only mentioning it in your report. It is filed as a proposed issue for the owner to admit or close. If an open issue already reports the same command with the same first line of output, that issue gets a comment naming your unit and nothing new is filed. The answer is the issue's title and number. The issue can be read by anyone who can read the repository, so write ~ for a home directory and leave out names, hostnames and secrets. A refused report says what to correct and files nothing. While GitHub limits calls nothing is filed either, and the answer says until when: do not wait for it, but report the defect again after that. Either way, go on with your assignment and leave the defect as it is.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -77,7 +77,7 @@ fn report(gh: &Gh, scope: &ToolScope<'_>, arguments: &Value) -> Result<String, S
     let defect: Defect =
         serde_path_to_error::deserialize(arguments).map_err(|error| error.to_string())?;
     let defect = defect.check()?;
-    filed_once(gh, scope, &defect)
+    filed_once(&gh.impatient(), scope, &defect)
         .map_err(|error| format!("cannot say that the defect is filed: {error:#}"))
 }
 

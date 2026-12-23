@@ -678,6 +678,10 @@ Two sessions word one defect differently, so a title cannot tell that they met t
 
 The owner may retitle a proposal, and approving it may take the `proposed` label off. Work on it can still be under way when the next session meets the defect, so the label does not decide: an open issue with the fingerprint in its mark, written by an account the factory reads, does. A closed one does not count, since a defect seen after its issue was closed is news. The lookup and the filing are done under one lock in the state directory, or two sessions that report at once would each find nothing. Two machines share no lock and can still file one defect twice.
 
+### A defect report is refused, not waited for, while GitHub limits calls
+
+A report waits its turn under a lock, so one that sat out the limit would hold up every lane that reports, and its own session's other tools, for something that is no part of the assignment.
+
 ### A declared split is acted on when its session says done or cannot
 
 A session that says it cannot do the issue has still said how to cut it, so its split is filed. One that needs an answer or hands the issue back has not finished with it, so its split is not. After an answer, a new session starts in the same tree knowing nothing of the split, so a split counts only when the session that declared it finishes. One continued after a job is the same session. The record lies where a session can write, so the program validates it again. Filing is journaled as a gathered input, not an observation, because an observation would keep GitHub's rate limit as the unit's failure.
