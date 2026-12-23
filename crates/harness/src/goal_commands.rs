@@ -24,7 +24,7 @@ enum GoalCommand {
     List,
     #[command(
         about = "Report what needs the owner, then each goal as what was asked, what works now, how we know, what remains uncertain and what needs a decision",
-        after_help = "What needs the owner comes first. Each open question has the goal and issue of the unit that asked it, how many units wait on it up to the top, and each option with what choosing it changes, the default marked and the command that answers with it. A question no unit asked, or whose unit works for no goal in the list, belongs to no goal. A question without options has one command, refused until the answer stands between its quotes. Each stuck unit has the first line of its reason and the command that requeues it. When there is neither, the first line says nothing needs the owner.\n\nThe goals follow. Each has five parts, in this order. What you asked for: the goal and the first paragraph of its issue. What you can do now: its issues that are landed or active, as goals list judges them. How we know: for each of those, the gate check that passed, the commit it landed as, its pull request and whether the open run has it. What remains uncertain: its other issues with their state, its stuck units and why, and each fact nothing here can tell, with the reason. Decision needed: the open questions its units asked. A unit filed by one of the goal's units counts as the goal's.\n\nEverything is named by its title with its id after it, also inside text quoted from an issue or a unit. Such text is cut to its first line and to 500 characters, in --json too, and a stuck unit's reason and what remains uncertain are cut at 240 unless --json is given. A path of this machine in it is told from the root of the checkout or the unit's work tree. One outside them reads [path outside the checkout]. The report reads no prompt, worker report or logged tool call. The first line of a stuck unit's reason is shown whoever wrote it.\n\nWith --json it prints one object with the fields needs_the_owner, repo, read_at and goals. needs_the_owner has questions (question, belongs_to with goal and issue or null, asked_by or null, units_waiting, options and command) and stuck (unit, why and command). Each option has key, label, changes, default and command; a question's own command is null when it has options. Each goal has what_you_asked_for (goal, url and reason), what_you_can_do_now (issue and state), how_we_know (issue, check, commit, pull_request and run_has_it), what_remains_uncertain (issues, stuck and unknown) and decision_needed. Each name has title and id. Each of check and commit has fact (known, none or unknown)."
+        after_help = "What needs the owner comes first. Each open question has the goal and issue of the unit that asked it, how many units wait on it up to the top, and each option with what choosing it changes, the default marked and the command that answers with it. A question no unit asked, or whose unit works for no goal in the list, belongs to no goal. A question without options has one command, refused until the answer stands between its quotes. Each stuck unit has the first line of its reason and the command that requeues it. When there is neither, the first line says nothing needs the owner.\n\nThe goals follow. Each has five parts, in this order. What you asked for: the goal and the first paragraph of its issue. What you can do now: its issues that are landed or active, as goals list judges them. How we know: for each of those, the gate check that passed, the commit it landed as, its pull request and whether the open run has it, then the goal's closed experiments, each with its outcome, a refuted one too, and the first thing learned. What remains uncertain: its other issues with their state, its open and running experiments with the question each asks, its stuck units and why, and each fact nothing here can tell, with the reason. Decision needed: the open questions its units asked. A unit filed by one of the goal's units counts as the goal's.\n\nThe experiments are those on record in this checkout. Each belongs to the goal whose issue its goal field gives. Those that name no goal in the list follow the last goal, in a group of their own. When the records cannot be read, each goal says so under what remains uncertain.\n\nEverything is named by its title with its id after it, also inside text quoted from an issue, a unit or an experiment. Such text is cut to its first line and to 500 characters, in --json too, and a stuck unit's reason and why something cannot be told are cut at 240 unless --json is given. A path of this machine in it is told from the root of the checkout or the unit's work tree. One outside them reads [path outside the checkout]. The report reads no prompt, worker report or logged tool call. The first line of a stuck unit's reason is shown whoever wrote it.\n\nWith --json it prints one object with the fields needs_the_owner, repo, read_at, goals and experiments_without_a_goal. needs_the_owner has questions (question, belongs_to with goal and issue or null, asked_by or null, units_waiting, options and command) and stuck (unit, why and command). Each option has key, label, changes, default and command; a question's own command is null when it has options. Each goal has what_you_asked_for (goal, url and reason), what_you_can_do_now (issue and state), how_we_know (issues, each with issue, check, commit, pull_request and run_has_it, and experiments, each with experiment, outcome and learned), what_remains_uncertain (issues, stuck, unknown and experiments, each with experiment, state and question) and decision_needed. experiments_without_a_goal has how_we_know and what_remains_uncertain, each a list of such experiments. Each name has title and id. Each of check and commit has fact (known, none or unknown)."
     )]
     Report,
     #[command(
@@ -253,8 +253,24 @@ fn report(hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let listing = kept(hand)?;
     let state_dir = hand.state_dir().to_path_buf();
     let places = places(hand)?;
+    let experiments = hand
+        .root()
+        .map_err(|error| error.to_string())
+        .and_then(|root| {
+            experiments::Records::of_checkout(root)
+                .all()
+                .map_err(|error| error.to_string())
+        });
+    let experiments = experiments.as_deref().map_err(String::as_str);
     let report = judged(hand, |sources| {
-        goals::report(&state_dir, crate::BINARY, &places, &listing, sources)
+        goals::report(
+            &state_dir,
+            crate::BINARY,
+            &places,
+            &listing,
+            sources,
+            experiments,
+        )
     })?;
     hand.show(&report.human(), &serde_json::to_value(&report)?)
 }

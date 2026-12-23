@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
 use std::ops::Range;
 
+use experiments::Record;
 use lane::issue_of_key;
 use regex::{Captures, Regex};
 use serde::Serialize;
@@ -15,7 +16,7 @@ use crate::work::Work;
 
 pub(crate) const BY_ANOTHER_ACCOUNT: &str = "An issue another account wrote";
 const ISSUE_ELSEWHERE: &str = "An issue in another repo";
-const CITATION: &str = r"(?:(?:github:)?(?P<repo>[\w.-]+/[\w.-]+))?#(?P<issue>\d+)\b|\b(?i:unit) #?(?P<unit>\d+)\b|\bq:(?P<question>[a-z0-9-]+)";
+const CITATION: &str = r"(?:(?:github:)?(?P<repo>[\w.-]+/[\w.-]+))?#(?P<issue>\d+)\b|\b(?i:unit) #?(?P<unit>\d+)\b|\bq:(?P<question>[a-z0-9-]+)|\b(?P<experiment>E-\d{3,})\b";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Name {
@@ -115,6 +116,7 @@ impl<'a> Names<'a> {
         work: &Work,
         units: &[Unit],
         questions: &[Question],
+        experiments: &[Record],
         places: &'a Places,
     ) -> anyhow::Result<Names<'a>> {
         let mut titles = BTreeMap::new();
@@ -147,6 +149,9 @@ impl<'a> Names<'a> {
             titles.insert(format!("q:{}", question.id), Some(&question.title));
             titles.insert(question.reference().to_string(), Some(&question.title));
         }
+        for record in experiments {
+            titles.insert(record.id().to_string(), Some(&record.name));
+        }
         let units = units
             .iter()
             .map(|unit| (unit_id(unit.id), Titled::of_unit(unit, places)));
@@ -178,6 +183,14 @@ impl<'a> Names<'a> {
                 id: format!("q:{question}"),
                 in_a_title: "another question",
                 untitled: "A question not on record here",
+            };
+        }
+        if let Some(experiment) = part("experiment") {
+            return Cited {
+                at,
+                id: experiment.to_owned(),
+                in_a_title: "another experiment",
+                untitled: "An experiment not on record here",
             };
         }
         let number = part("issue").unwrap_or_default();

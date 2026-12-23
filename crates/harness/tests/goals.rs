@@ -875,7 +875,7 @@ fn the_report_says_what_works_now_by_what_the_open_run_has() {
         |goals: &Value| [0, 1].map(|goal| goals[goal]["what_you_can_do_now"][0]["state"].clone());
     assert_eq!(states(&goals), [json!("landed"), json!("active")]);
     assert_eq!(
-        goals[1]["how_we_know"],
+        goals[1]["how_we_know"]["issues"],
         json!([{
             "issue": {"title": "Tidy up", "id": "#4"},
             "check": {"fact": "known", "check": "xtask_check", "commit": world.checked},
@@ -971,6 +971,56 @@ fn names_an_absolute_path(shown: &str) -> bool {
     shown
         .split(|c: char| c.is_whitespace() || "\"'`(=:".contains(c))
         .any(|word| word.starts_with('/') && !word.starts_with("//"))
+}
+
+#[test]
+fn the_report_tells_what_the_experiments_on_record_in_the_checkout_found() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let tries = |name: &str, goal: &str| {
+        let question = format!("Does {name} help?");
+        checkout.says(&[
+            "experiment",
+            "new",
+            "--name",
+            name,
+            "--question",
+            &question,
+            "--goal",
+            goal,
+        ]);
+    };
+    tries("a checklist", "o/r#1");
+    tries("a stray", "#77");
+    checkout.says(&[
+        "experiment",
+        "close",
+        "E-001",
+        "--outcome",
+        "refuted",
+        "--learned",
+        "It slowed the release",
+        "--uncertain",
+        "nothing",
+        "--next",
+        "nothing",
+    ]);
+    let words = checkout.says(&["goals", "report"]);
+    let refuted = "- a checklist (E-001): experiment refuted. It slowed the release";
+    let known = words.split("\nHow we know\n").nth(1).unwrap();
+    assert_eq!(known.lines().next(), Some(refuted), "{words}");
+    assert!(
+        words.trim_end().ends_with(
+            "Experiments that name no goal in the list\n- a stray (E-002): experiment open. Does a stray help?"
+        ),
+        "{words}"
+    );
+    let shown: Value =
+        serde_json::from_str(&checkout.says(&["goals", "report", "--json"])).unwrap();
+    assert_eq!(
+        shown["goals"][0]["how_we_know"]["experiments"][0]["outcome"],
+        json!("refuted")
+    );
 }
 
 #[test]
