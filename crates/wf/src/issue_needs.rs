@@ -51,6 +51,7 @@ impl Hand<'_> {
     ) -> anyhow::Result<()> {
         let lane::IssueListing {
             open,
+            pull_requests: _,
             graph,
             mut holds,
             factory_holds,
@@ -261,6 +262,7 @@ mod tests {
                     .unwrap()
                 })
                 .collect(),
+            pull_requests: Vec::new(),
             graph: BTreeMap::from([(1, parents.iter().copied().collect()), (2, BTreeSet::new())]),
             holds: BTreeMap::new(),
             factory_holds: BTreeMap::new(),
@@ -495,6 +497,7 @@ mod tests {
             &issues,
             lane::IssueListing {
                 open,
+                pull_requests: Vec::new(),
                 graph: BTreeMap::from([
                     (1, BTreeSet::from([2, 3])),
                     (2, BTreeSet::new()),

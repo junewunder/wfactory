@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::SignedDuration;
-use lane::{Clock, Cx, Outcome, Said, Settle, Stop, Submitted, Verdict};
+use lane::{Clock, Cx, Outcome, Said, Settle, Stop, Submitted, Verdict, Workspace};
 use machines::unit::State;
 use os::Observed;
 use support::{
@@ -291,6 +291,78 @@ fn a_session_then_a_passing_check_lands_the_sessions_edit_as_wf() {
     let run_ended = capture.named("run.ended");
     assert_eq!(run_ended.len(), 1);
     assert_eq!(run_ended[0]["outcome"], "landed");
+}
+
+fn land_and_then(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    after: impl FnOnce(&Workspace),
+) -> Result<Outcome, Stop> {
+    match support::fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => {
+            let landed = cx.land(&workspace, checked, &[])?;
+            after(&workspace);
+            Ok(support::outcome_of_land(landed))
+        }
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn land_and_lose_the_branch(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    land_and_then(cx, unit, |workspace| {
+        git(&workspace.path, &["switch", "-q", "--detach"]);
+        git(&workspace.path, &["branch", "-q", "-D", &workspace.branch]);
+    })
+}
+
+fn land_and_check_the_branch_out_elsewhere(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    land_and_then(cx, unit, |workspace| {
+        let elsewhere = workspace.path.with_file_name("elsewhere");
+        let elsewhere = elsewhere.to_str().unwrap();
+        git(
+            &workspace.path,
+            &["worktree", "add", "-q", "-f", elsewhere, &workspace.branch],
+        );
+    })
+}
+
+fn branches_kept_after_landing(program: lane::Program) -> (Vec<support::Fields>, String) {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut store = harness.store();
+    let (settled, capture) = captured(|| {
+        lane::run(
+            &mut harness.setup(&mut store, &harness.worker),
+            program,
+            &claim,
+        )
+    });
+    assert!(
+        matches!(settled.ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    let tree = lane::work_tree(&harness.state_dir, claim.unit.id, claim.attempt);
+    assert!(!tree.exists(), "{} was kept", tree.display());
+    let listed = git(&harness.root, &["branch", "--list", &harness.branch(1)]);
+    (capture.named("run.branch_kept"), listed)
+}
+
+#[test]
+fn a_landed_units_branch_that_is_already_gone_is_not_logged_as_kept() {
+    let (kept, listed) = branches_kept_after_landing(land_and_lose_the_branch);
+    assert_eq!(listed, "");
+    assert!(kept.is_empty(), "{kept:?}");
+}
+
+#[test]
+fn a_landed_units_branch_git_refuses_to_delete_is_logged_as_kept_with_gits_reason() {
+    let (kept, listed) = branches_kept_after_landing(land_and_check_the_branch_out_elsewhere);
+    assert_ne!(listed, "", "the branch is still there");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["unit"], "1");
+    assert!(kept[0]["why"].contains("branch -q -D"), "{kept:?}");
+    assert!(kept[0]["why"].contains("elsewhere"), "{kept:?}");
 }
 
 fn fix_until_green(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {

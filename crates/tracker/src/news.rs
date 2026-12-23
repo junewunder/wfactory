@@ -12,6 +12,7 @@ use store::Store;
 
 use crate::as_of::as_of;
 use crate::blocked::{Blocker, WaitGraph};
+use crate::conflicts_again::met_conflicts_again;
 use crate::flaky_tests::told_flaky;
 use crate::incidents::{Incident, IncidentUnit, incidents};
 use crate::landing_watch::stalls_not_over;
@@ -40,6 +41,7 @@ pub enum NewsKind {
     RunEnded,
     LandingStalled,
     AllWaitOnTheOwner,
+    ConflictsAgain,
     Landed,
     Finished,
     Refused,
@@ -61,7 +63,7 @@ pub enum Tier {
 }
 
 impl NewsKind {
-    pub const ALL: [NewsKind; 19] = [
+    pub const ALL: [NewsKind; 20] = [
         NewsKind::QuestionAsked,
         NewsKind::UnitStuck,
         NewsKind::StuckAgain,
@@ -70,6 +72,7 @@ impl NewsKind {
         NewsKind::RunEnded,
         NewsKind::LandingStalled,
         NewsKind::AllWaitOnTheOwner,
+        NewsKind::ConflictsAgain,
         NewsKind::Landed,
         NewsKind::Finished,
         NewsKind::Refused,
@@ -92,7 +95,8 @@ impl NewsKind {
             | NewsKind::LaneLeftDown
             | NewsKind::RunEnded
             | NewsKind::LandingStalled
-            | NewsKind::AllWaitOnTheOwner => Tier::Wake,
+            | NewsKind::AllWaitOnTheOwner
+            | NewsKind::ConflictsAgain => Tier::Wake,
             NewsKind::Landed
             | NewsKind::Finished
             | NewsKind::Refused
@@ -117,6 +121,7 @@ impl NewsKind {
             NewsKind::RunEnded => "run_ended",
             NewsKind::LandingStalled => "landing_stalled",
             NewsKind::AllWaitOnTheOwner => "all_wait_on_the_owner",
+            NewsKind::ConflictsAgain => "conflicts_again",
             NewsKind::Landed => "landed",
             NewsKind::Finished => "finished",
             NewsKind::Refused => "refused",
@@ -251,6 +256,10 @@ pub struct NewsItem {
     pub test: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job: Option<JobId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
     pub says: String,
 }
 
@@ -275,6 +284,8 @@ impl NewsItem {
             requeued: None,
             test: None,
             job: None,
+            pull_request: None,
+            files: None,
             says,
         }
     }
@@ -1004,6 +1015,7 @@ fn read(
     }
     items.extend(usage_pauses(conn, &unserved, after, cursor)?);
     items.extend(flaky_tests(conn, after, cursor)?);
+    items.extend(conflicts_again(conn, after, cursor)?);
     let ended: Vec<(i64, i64)> = conn
         .prepare("SELECT id, ended_at FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
         .query_map(params![after.at, cursor.at], |row| {
@@ -1230,6 +1242,27 @@ fn flaky_tests(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<N
             }
             item.test = Some(flaky.test);
             item.job = Some(flaky.job);
+            item
+        })
+        .collect())
+}
+
+fn conflicts_again(
+    conn: &Connection,
+    after: Cursor,
+    cursor: Cursor,
+) -> Result<Vec<NewsItem>, Error> {
+    Ok(met_conflicts_again(conn)?
+        .into_iter()
+        .filter(|again| {
+            let at = again.at.as_millisecond();
+            at > after.at && at <= cursor.at
+        })
+        .map(|again| {
+            let mut item = NewsItem::new(NewsKind::ConflictsAgain, again.at, again.to_string())
+                .of_unit(again.unit, again.title);
+            item.pull_request = Some(again.pull_request);
+            item.files = Some(again.files);
             item
         })
         .collect())
