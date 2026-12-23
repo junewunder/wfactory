@@ -456,6 +456,10 @@ Git writes nothing in a lock file that names its holder, so in the shared reposi
 
 An owner's session is not a job, so no running job does not mean its git has ended, and a slow commit hook of the owner's can outlast the limit wf puts on its own git. So neither rule for stale locks is safe in a tree a session held. `tidy` skips a tree whose lock is held instead of failing, because every lane and lander runs it on each turn and one lock would stop them all. The cost: a lock that a killed git of the session left stays until someone deletes it.
 
+### A port's failure is a difference only when the port caused it
+
+A worker is sent back for exit 1 and spared for 75, so blaming the wrong side costs a round on correct work or lets a broken port wait for ever. The original answers each input first, and its silence there blames the input or the library. A failed build counts against the port only once the same compiler builds an empty program. A port cannot send itself SIGKILL by accident, so that is read as memory running out. A port file that is missing is the worker's to write. Inputs go one at a time, so the one a port hangs on is known without a guess.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree
