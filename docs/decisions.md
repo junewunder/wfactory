@@ -1102,6 +1102,10 @@ With every refusal logged, each ask of that loop, a lane or a session's tool wro
 So every caller steps one wait, which says why when it begins and when what it lacks changes, beats every ten minutes, and says how it ended.
 Given up: a waiter killed outright writes no ending, so `job room` drops it by its process.
 
+### The lanes' full checks share a slot, and the stack lander's gate stays out of it
+
+A full check needs cores, not memory, so admission by memory let four start together on a 16-thread machine, and an hour of it gave no verdict. The slot has no capacity until a machine's file sets one, since how many fit depends on its cores. The stack lander lands work for every lane, so it must not wait behind one. An arm's fingerprint leaves slots out, because they change nothing a session is given. The harness's own tests read no machine file: inside a gate that holds the only place, their checks would wait for it to end. Given up: waiting checks start in no fixed order.
+
 ### A read of systemd is logged when it fails, is slow or changes, and following counts the rest
 
 In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow.
@@ -1846,6 +1850,10 @@ The owner's corrections follow the same rules where `goals list` prints them, an
 One command for a question has to name some option, and an owner who pastes it takes that option without having chosen it.
 So each option carries its own, ready to paste.
 A question without options has nothing to choose, so its command leaves the note empty, which `tracker answer` refuses: a placeholder pasted as it stands would settle the question with the placeholder.
+
+### A filed unit's tokens count for one goal, though its questions may show under two
+
+A question shown under the goal of the unit's own issue and under the goal of the unit that filed it helps whoever reads either. Tokens counted under both would make the goals add up to more than was spent. So a filed unit's sessions go to the goal of its own issue, and to its filer's only when it has none.
 
 ### A run's summary is written before it closes, and one that is missing is never replaced by an older one
 

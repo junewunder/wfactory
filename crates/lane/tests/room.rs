@@ -2,12 +2,13 @@
 
 mod support;
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use jobs::Jobs;
-use lane::{Clock, Cx, Said};
+use lane::{Check, Clock, Cx, RunCheck, Said, Verdict};
 use os::Memory;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use support::{Harness, SessionPlan, ask, captured};
+use support::{Harness, SessionPlan, ask, captured, exited, run_check, starts_of};
 
 use tracker::{Tracker, WaitsOn};
 
@@ -137,11 +138,10 @@ fn a_session_with_no_need_starts_at_once_whatever_is_available() {
     assert!(capture.named("job.found_room").is_empty());
 }
 
-#[test]
-fn a_session_that_takes_a_full_slot_waits_for_another_factorys_job_to_end_and_then_starts() {
-    let harness = Harness::new();
-    let claim = harness.claim("fix the greeting");
-    harness.plan(SessionPlan::done("hello, world"));
+fn another_factory_takes_the_one_heavy_slot_until(
+    harness: &Harness,
+    room_at: Timestamp,
+) -> (PathBuf, jobs::Job) {
     let machine_file = harness.dir.path().join("machine.toml");
     std::fs::write(&machine_file, "[slots]\nheavy = 1\n").unwrap();
     harness.check_does("cargo build", |_| {
@@ -178,7 +178,6 @@ fn a_session_that_takes_a_full_slot_waits_for_another_factorys_job_to_end_and_th
             harness.clock.now(),
         )
         .unwrap();
-    let room_at = harness.clock.now() + SignedDuration::from_mins(40);
     let os = harness.os.clone();
     let theirs_name = theirs.name.clone();
     harness.clock.on_sleep(move |now| {
@@ -195,6 +194,16 @@ fn a_session_that_takes_a_full_slot_waits_for_another_factorys_job_to_end_and_th
             );
         }
     });
+    (machine_file, theirs)
+}
+
+#[test]
+fn a_session_that_takes_a_full_slot_waits_for_another_factorys_job_to_end_and_then_starts() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let room_at = harness.clock.now() + SignedDuration::from_mins(40);
+    let (machine_file, theirs) = another_factory_takes_the_one_heavy_slot_until(&harness, room_at);
     let (said, capture) = captured(|| {
         let mut store = harness.store();
         let mut setup = harness.setup(&mut store, &harness.worker);
@@ -231,4 +240,47 @@ fn a_session_that_takes_a_full_slot_waits_for_another_factorys_job_to_end_and_th
         .unwrap();
     assert_eq!((memory, slots.as_str()), (None, r#"["heavy"]"#));
     assert_eq!(ended, Some(room_at.as_millisecond()));
+}
+
+#[test]
+fn a_check_that_waits_longer_than_its_limit_for_a_full_slot_still_has_its_whole_limit_to_run() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let room_at = harness.clock.now() + SignedDuration::from_mins(40);
+    let (machine_file, _) = another_factory_takes_the_one_heavy_slot_until(&harness, room_at);
+    let running = os::Observed::Running {
+        pid: 8,
+        memory_in_use: None,
+    };
+    let mut runs_four_minutes = vec![running; 4];
+    runs_four_minutes.push(exited(0));
+    harness.check_ends("full-suite", runs_four_minutes);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.poll = SignedDuration::from_mins(1);
+    setup.settings.machine_file = Some(machine_file);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let Said::Done { candidate, .. } = cx.session(&workspace, &ask("fix it")).unwrap() else {
+        panic!("the session was not done");
+    };
+    let suite = RunCheck {
+        slots: vec![String::from("heavy")],
+        time_limit: SignedDuration::from_mins(5),
+        ..run_check("suite", "full-suite")
+    };
+    let verdict = cx
+        .check(&workspace, &candidate, &[Check::Run(suite)])
+        .unwrap();
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    let [suite] = &starts_of(&harness, "full-suite")[..] else {
+        panic!("the check did not start once");
+    };
+    assert_eq!(suite.launched_at, room_at);
+    let ended = harness.clock.now().duration_since(room_at);
+    assert!(
+        ended >= SignedDuration::from_mins(3),
+        "it ran only {ended:#}"
+    );
 }
