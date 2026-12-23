@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use lane::{Reviewed, Reviewer, Said, ToolCall, Transcript};
 use mining::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, StateLog, Writer};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use strum::IntoEnumIterator;
 use tracing_subscriber::layer::SubscriberExt;
 use tracker::UnitId;
 
@@ -554,5 +555,44 @@ fn a_source_is_read_for_every_form_of_field_and_not_for_its_tests() {
                 .map(String::from)
                 .into(),
         }]
+    );
+}
+
+const NO_REASON_FOR_IDLING: [&str; 6] = [
+    "lane.handed_back_outside_labels",
+    "lane.kind_wont_fit",
+    "lane.pause_not_recorded",
+    "lane.probe_failed",
+    "lane.ready_under_other_labels",
+    "lane.resumed",
+];
+
+#[test]
+fn every_event_a_lane_logs_between_units_is_counted_as_a_reason_or_known_to_be_none() {
+    let unknown: Vec<String> = ["crates/lane/src/work.rs", "crates/lane/src/outage.rs"]
+        .into_iter()
+        .flat_map(|path| written(&without_tests(&tokens(&read(&root().join(path))))))
+        .filter_map(|event| event.name)
+        .filter(|name| name.starts_with("lane."))
+        .filter(|name| !NO_REASON_FOR_IDLING.contains(&name.as_str()))
+        .filter(|name| !mining::Idle::iter().any(|idle| idle.event() == Some(name)))
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "spent lanes would call a lane that logged one of these idle for no reason: {}. Add a reason to Idle in crates/mining/src/lanes_spent.rs and to {DECLARED_IN}, or name the event in NO_REASON_FOR_IDLING",
+        unknown.join(", ")
+    );
+}
+
+#[test]
+fn every_reason_spent_lanes_counts_is_declared() {
+    let undeclared: Vec<&str> = mining::Idle::iter()
+        .filter_map(mining::Idle::event)
+        .filter(|name| !READ_EVENTS.iter().any(|event| event.name == *name))
+        .collect();
+    assert!(
+        undeclared.is_empty(),
+        "add these to {DECLARED_IN}: {}",
+        undeclared.join(", ")
     );
 }

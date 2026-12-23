@@ -336,6 +336,10 @@ Grouping by the check alone would put every failure of a gate in one row, and by
 
 A wait for room lies inside the step that needed it, and a lane's pause can lie across several steps, so adding up rows gives more than the wall time. `spent unit` asks of each moment what held the unit: its state, then a wait of its lane, then the step. So the parts always add up, and unexplained time shows. A pause for usage names a lane and no unit, so it counts only where it kept that lane from a session: a lane may finish other steps while it is paused. The log names every lander the same, so a landing's comes from its candidate's scope and today's scopes.
 
+### A lane runs while its process does, and silence is a fault only beside work
+
+A lane between units opens a span for each poll and sleeps outside it, so `spent lanes` takes the span around those as the time it ran. A killed process closes nothing. Counting its open run to now would give a dead lane hours, so only a live lane's newest process counts to now. The last thing a process logged may be a poll's span, since a lane that finds an empty queue logs no event. Reasons such as a full landing queue are the harness at work. Silence, a unit that does not fit and other labels are what an owner can mend, but only when work was there. Ten minutes is many polls.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.

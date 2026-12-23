@@ -82,7 +82,7 @@ pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::lane_waits::{
     BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, WaitsOn,
-    lane_waits_during, open_lane_waits, pauses_started,
+    lane_waits_during, open_lane_waits, pauses_started, waits_of_every_lane_during,
 };
 pub use crate::left_running::LeftRunning;
 pub use crate::news::{
