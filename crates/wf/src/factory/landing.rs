@@ -1,0 +1,112 @@
+use std::path::Path;
+use std::process::ExitCode;
+
+use anyhow::Context;
+use lane::{Clock, LanderSettled, Mode, Settings, Setup};
+use os::Systemd;
+use serde::Serialize;
+
+use super::{Factory, SystemClock};
+use crate::cli::LanderArgs;
+use crate::commands::open_store;
+use crate::output::{Output, Render};
+
+impl Factory {
+    pub(super) fn land(
+        &self,
+        args: &LanderArgs,
+        state_dir: &Path,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let of = lane::LanderOf::chosen(self.scoped.as_ref(), args.scope.as_deref())?;
+        let _lander = lane::hold_lander(state_dir, &self.branch, of.scope())?;
+        let _awake = crate::awake::stay_awake(&match of.scope() {
+            None => format!("the lander of {} is landing", self.branch),
+            Some(scope) => format!("the lander of scope {scope} on {} is landing", self.branch),
+        });
+        let root = crate::logging::main_checkout().context(
+            "a lander works the main git checkout of the directory it runs in, even from one of its worktrees",
+        )?;
+        let os = Systemd::new();
+        let clock = SystemClock;
+        let mut store = open_store(state_dir, clock.now())?;
+        let mut setup = Setup {
+            store: &mut store,
+            os: &os,
+            clock: &clock,
+            worker: &*self.worker,
+            named_workers: self.named_workers.clone(),
+            repo: self.repo(root),
+            state_dir: state_dir.to_path_buf(),
+            settings: Settings {
+                build: os::Build::running()?.into(),
+                ..self.settings(&of.holder(), Vec::new())
+            },
+            passed_env: self.passed_env(),
+            prepare: self.prepare,
+            watched: lane::Watched::default(),
+            between_polls: None,
+            kind: None,
+            taken_by: None,
+            scopes: self.scoped.clone(),
+        };
+        lane::end_waits_left_open(&mut setup)?;
+        let mut serve = || -> anyhow::Result<ExitCode> {
+            loop {
+                let settled = lane::land_queue(&mut setup, self.lander, &of, Mode::Once)?;
+                for one in &settled {
+                    out.show(&LandingLine::from(one))?;
+                }
+                if args.once {
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if settled.is_empty() {
+                    if args.until_empty && of.is_quiet(setup.store, clock.now())? {
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    clock.sleep(args.idle.unwrap_or(self.idle));
+                }
+            }
+        };
+        let stopped = serve();
+        let ended = lane::end_waits_left_open(&mut setup);
+        let code = stopped?;
+        ended?;
+        Ok(code)
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct LandingLine {
+    unit: i64,
+    attempt: u32,
+    candidate: i64,
+    outcome: &'static str,
+    note: String,
+}
+
+impl From<&LanderSettled> for LandingLine {
+    fn from(settled: &LanderSettled) -> LandingLine {
+        let note = match &settled.wrote {
+            Err(error) => format!("not recorded: {error}"),
+            Ok(Some(unit)) => format!("{}: unit now {}", settled.note(), unit.state),
+            Ok(None) => settled.note(),
+        };
+        LandingLine {
+            unit: settled.unit.0,
+            attempt: settled.attempt,
+            candidate: settled.candidate.0,
+            outcome: settled.outcome_name(),
+            note,
+        }
+    }
+}
+
+impl Render for LandingLine {
+    fn human(&self) -> String {
+        format!(
+            "unit {} at attempt {}, candidate {}: {}: {}",
+            self.unit, self.attempt, self.candidate, self.outcome, self.note
+        )
+    }
+}

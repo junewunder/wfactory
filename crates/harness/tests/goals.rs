@@ -917,7 +917,7 @@ fn the_report_says_what_works_now_by_what_the_open_run_has() {
         |goals: &Value| [0, 1].map(|goal| goals[goal]["what_you_can_do_now"][0]["state"].clone());
     assert_eq!(states(&goals), [json!("landed"), json!("active")]);
     assert_eq!(
-        goals[1]["how_we_know"],
+        goals[1]["how_we_know"]["issues"],
         json!([{
             "issue": {"title": "Tidy up", "id": "#4"},
             "check": {"fact": "known", "check": "xtask_check", "commit": world.checked},
@@ -1016,7 +1016,57 @@ fn names_an_absolute_path(shown: &str) -> bool {
 }
 
 #[test]
-fn neither_the_report_nor_the_list_shows_a_transcript_or_a_path_of_the_machine() {
+fn the_report_tells_what_the_experiments_on_record_in_the_checkout_found() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let tries = |name: &str, goal: &str| {
+        let question = format!("Does {name} help?");
+        checkout.says(&[
+            "experiment",
+            "new",
+            "--name",
+            name,
+            "--question",
+            &question,
+            "--goal",
+            goal,
+        ]);
+    };
+    tries("a checklist", "o/r#1");
+    tries("a stray", "#77");
+    checkout.says(&[
+        "experiment",
+        "close",
+        "E-001",
+        "--outcome",
+        "refuted",
+        "--learned",
+        "It slowed the release",
+        "--uncertain",
+        "nothing",
+        "--next",
+        "nothing",
+    ]);
+    let words = checkout.says(&["goals", "report"]);
+    let refuted = "- a checklist (E-001): experiment refuted. It slowed the release";
+    let known = words.split("\nHow we know\n").nth(1).unwrap();
+    assert_eq!(known.lines().next(), Some(refuted), "{words}");
+    assert!(
+        words.contains(
+            "\n--------\n\nExperiments that name no goal in the list\n- a stray (E-002): experiment open. Does a stray help?\n\n--------\n\ncursor: "
+        ),
+        "{words}"
+    );
+    let shown: Value =
+        serde_json::from_str(&checkout.says(&["goals", "report", "--json"])).unwrap();
+    assert_eq!(
+        shown["goals"][0]["how_we_know"]["experiments"][0]["outcome"],
+        json!("refuted")
+    );
+}
+
+#[test]
+fn no_report_digest_or_list_shows_a_transcript_or_a_path_of_the_machine() {
     let world = Delivered::with_one_issue_in_each_state();
     let checkout = &world.checkout;
     let [stuck, landed, _] = world.units;
@@ -1069,6 +1119,9 @@ fn neither_the_report_nor_the_list_shows_a_transcript_or_a_path_of_the_machine()
     let reported = [why.as_str(), &asked, &changes, unfetched, "is gone from"];
     says(&["goals", "report"], &reported);
     says(&["goals", "report", "--json"], &reported);
+    let digested = [why.as_str(), &asked, "keep: The keep one"];
+    says(&["goals", "digest"], &digested);
+    says(&["goals", "digest", "--json"], &digested);
 
     checkout.says(&[
         "goals",
@@ -1203,6 +1256,42 @@ fn the_commands_the_report_prints_settle_what_waits_on_the_owner_as_they_stand()
     }
     assert_eq!(needs(), json!({"questions": [], "stuck": []}));
     let words = checkout.says(&["goals", "report"]);
+    assert!(words.starts_with("Nothing needs the owner"), "{words}");
+}
+
+#[test]
+fn the_command_the_digest_prints_answers_only_once_an_option_stands_in_it() {
+    let checkout = Checkout::new();
+    let unread = checkout.refuses(&["goals", "digest"]);
+    assert!(unread.contains("goals refresh"), "{unread}");
+    checkout.says(&["goals", "refresh"]);
+    let options = ["old", "new"].map(|key| QuestionOption {
+        key: key.to_owned(),
+        label: format!("The {key} one"),
+        changes: format!("It is signed with the {key} one"),
+    });
+    let which_key = NewQuestion {
+        title: "Which key?",
+        options: &options,
+        ..NewQuestion::default()
+    };
+    let now = Timestamp::from_second(1_800_000_000).unwrap();
+    Tracker::new(&mut checkout.store())
+        .add_question(&which_key, now)
+        .unwrap();
+
+    let words = checkout.says(&["goals", "digest"]);
+    let shown: Value =
+        serde_json::from_str(&checkout.says(&["goals", "digest", "--json"])).unwrap();
+    assert_eq!(shown["text"], json!(words.trim_end()));
+    assert_eq!(shown["goals_left_out"], json!(0));
+    let command = words.split('`').nth(1).unwrap();
+    let as_it_stands = checkout.pastes(command);
+    assert!(!as_it_stands.status.success(), "{as_it_stands:?}");
+    assert!(checkout.says(&["goals", "digest"]).contains("Which key?"));
+    let chosen = checkout.pastes(&command.replace("OPTION", "new"));
+    assert!(chosen.status.success(), "{chosen:?}");
+    let words = checkout.says(&["goals", "digest"]);
     assert!(words.starts_with("Nothing needs the owner"), "{words}");
 }
 

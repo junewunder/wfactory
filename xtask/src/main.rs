@@ -14,6 +14,7 @@ mod machine_list;
 mod migration_lint;
 mod pinned_texts;
 mod program_lint;
+mod sentence_lines;
 mod state_lint;
 mod test_items;
 mod test_run;
@@ -350,14 +351,17 @@ fn check_docs(root: &Path) -> anyhow::Result<()> {
         std::fs::read_to_string(root.join(relative))
             .with_context(|| format!("cannot read {relative}"))
     };
-    let mut too_long: Vec<String> = docs_lint::agents_over_limit(&read("AGENTS.md")?)
+    let mut faults: Vec<String> = docs_lint::agents_over_limit(&read("AGENTS.md")?)
         .into_iter()
         .collect();
-    too_long.extend(docs_lint::decisions_over_limit(&read("docs/decisions.md")?));
-    if too_long.is_empty() {
+    faults.extend(docs_lint::decisions_over_limit(&read("docs/decisions.md")?));
+    for path in sentence_lines::ONE_SENTENCE_A_LINE {
+        faults.extend(sentence_lines::sharing_a_line(path, &read(path)?));
+    }
+    if faults.is_empty() {
         return Ok(());
     }
-    bail!("{}", too_long.join("\n"))
+    bail!("{}", faults.join("\n"))
 }
 
 fn check_experiments(root: &Path) -> anyhow::Result<()> {
@@ -861,5 +865,27 @@ sessions = 8
         ] {
             assert!(refused.contains(part), "{part}: {refused}");
         }
+    }
+
+    #[test]
+    fn the_docs_step_refuses_two_sentences_on_a_line_in_the_guide_and_the_decisions_only() {
+        let root = tempfile::tempdir().unwrap();
+        files::tests::git(root.path(), &["init", "--quiet"]).unwrap();
+        std::fs::create_dir(root.path().join("docs")).unwrap();
+        let shared = "- One stands. Two stands.\n";
+        for path in ["AGENTS.md", "docs/decisions.md", "docs/harness.md"] {
+            std::fs::write(root.path().join(path), shared).unwrap();
+        }
+        let refused = check_docs(root.path()).unwrap_err().to_string();
+        assert_eq!(refused.lines().count(), 2, "{refused}");
+        for path in ["docs/decisions.md", "docs/harness.md"] {
+            assert!(refused.contains(&format!("{path}:1: ")), "{refused}");
+            std::fs::write(
+                root.path().join(path),
+                shared.replace("stands. ", "stands.\n  "),
+            )
+            .unwrap();
+        }
+        check_docs(root.path()).unwrap();
     }
 }

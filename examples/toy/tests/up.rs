@@ -1292,3 +1292,95 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
     kept.json(&["down", "--now"]);
     until(&kept, "the run closes", || kept.closed());
 }
+
+fn waits_with_claims_held(kept: &Kept) -> std::process::Child {
+    let waiting = kept
+        .toy(&["--json", "up", "--when-quiet", "10m", "--hold-claims"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    until(kept, "status says that claims are held", || {
+        kept.status()["claims_held"]["until"].is_string()
+    });
+    waiting
+}
+
+fn a_session_the_next_build_hands_back(functions: &[&str], lanes: &str) -> (Kept, Value) {
+    let kept = Kept::installed(functions);
+    if functions.len() > 1 {
+        kept.json(&["tracker", "park", "2"]);
+    }
+    let first = kept.json(&["up", "--lanes", lanes]);
+    until(&kept, "the session starts", || kept.started(functions[0]));
+    until(&kept, "the keeper names its wf build on the run", || {
+        kept.run_build() == first["build"]
+    });
+    kept.install(b"another build");
+    kept.journal(
+        "UPDATE effect SET input = json_set(input, '$.time_limit', 'PT1M') WHERE unit = 1 AND kind = 'session'",
+    );
+    (kept, first)
+}
+
+#[test]
+fn up_holding_claims_moves_a_busy_run_once_its_session_is_through_and_the_new_build_works_the_rest()
+{
+    let (kept, first) = a_session_the_next_build_hands_back(&["slugify", "clamp"], "2");
+    let waiting = waits_with_claims_held(&kept);
+    kept.json(&["tracker", "unpark", "2"]);
+    kept.release_only("slugify");
+    until(
+        &kept,
+        "the session in flight lands on the old build",
+        || kept.unit(1)["state"] == "done",
+    );
+    let ended = waiting.wait_with_output().unwrap();
+    assert!(ended.status.success(), "{ended:?}\n{}", kept.outputs());
+    let moved: Value = serde_json::from_slice(&ended.stdout).unwrap();
+    assert_eq!(moved["moves"], true, "{moved}");
+    assert_ne!(moved["build"], first["build"]);
+    kept.release();
+    until(&kept, "the queued unit lands", || {
+        kept.unit(2)["state"] == "done"
+    });
+    let worked_by = |unit: i64, build: &Value| {
+        kept.sql(&format!(
+            "SELECT count(*) FROM effect WHERE unit = {unit} AND build IS NOT '{}'",
+            build.as_str().unwrap()
+        )) == 0
+    };
+    assert!(worked_by(1, &first["build"]) && worked_by(2, &moved["build"]));
+    assert_eq!(kept.sql("SELECT count(*) FROM attempt_not_counted"), 0);
+    assert!(kept.status()["claims_held"].is_null());
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "how soon lanes claim again is measured on the clock"
+)]
+fn killing_an_up_that_holds_claims_lets_the_old_lanes_claim_again_within_a_minute() {
+    let (kept, first) = a_session_the_next_build_hands_back(&["slugify", "clamp"], "2");
+    let mut waiting = waits_with_claims_held(&kept);
+    kept.json(&["tracker", "unpark", "2"]);
+    until(&kept, "the free lane finds claims held", || {
+        kept.lane("lane-2")["idle"]
+            .as_str()
+            .is_some_and(|why| why.starts_with("new claims are held until"))
+    });
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!(kept.unit(2)["state"], "queued", "{}", kept.outputs());
+    waiting.kill().unwrap();
+    waiting.wait().unwrap();
+    let killed = Instant::now();
+    until(&kept, "a lane claims the queued unit", || {
+        kept.started("clamp")
+    });
+    assert!(killed.elapsed() < Duration::from_secs(60));
+    assert_eq!(kept.run_build(), first["build"]);
+    assert!(kept.status()["claims_held"].is_null());
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}

@@ -419,6 +419,7 @@ name = "goals"
 version = "0.1.0"
 dependencies = [
  "cost",
+ "experiments",
  "jobs",
  "lane",
  "logdb",
@@ -813,6 +814,18 @@ version = "0.1.0"
 dependencies = [
  "os",
  "tempfile",
+ "wf",
+]
+
+[[package]]
+name = "question-factory"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "wf",
 ]
 
 [[package]]
@@ -1202,6 +1215,12 @@ dependencies = [
 [[package]]
 name = "test-services"
 version = "0.1.0"
+dependencies = [
+ "jiff",
+ "os",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "thiserror"
@@ -1611,6 +1630,7 @@ dependencies = [
  "store",
  "synthetic",
  "tempfile",
+ "test-services",
  "toml",
  "tracing",
  "tracing-subscriber",
@@ -1660,6 +1680,7 @@ dependencies = [
  "machines",
  "os",
  "public-api",
+ "pulldown-cmark",
  "ra-ap-rustc_lexer",
  "serde",
  "serde_json",

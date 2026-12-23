@@ -36,6 +36,7 @@ Each wake item is one *incident*. Get the evidence, act, then verify the effect 
   - Lanes are for queued issues, not idle cores. Add lanes only while takeable work waits unclaimed, and remove them when a machine runs out (`resize RUN FROM TO`).
 - **A new wf build breaks the run.** This is for a fault that came with the last move to another wf build and that no setting or requeue mends: lanes die at once, landings fail that passed before, or units go stuck for the same harness error. A single stuck unit or a fault from outside, such as GitHub's, is no reason. `status` names the wf build and store kept to go back to. Run `up --back --dry-run`, read what becomes of each unit, then `up --back`. Don't wait for the owner: it stops the sessions begun since, but keeps their commits and drops nothing that landed. Afterwards run commands with the binary it names, if it names one, look at each unit it left stuck or set aside, and file what broke. Don't run `up` from the broken build again until that is fixed. If nothing is kept, tell the owner.
 - **Resources.** A low disk and a lane waiting long for room wake you as standing faults. A job's memory claim comes from a measured peak, not a guess. Low disk is yours to fix: `status --disk` measures what takes the space. Delete build directories no running job uses.
+- **The stack's check cannot run** (`stack_check`). It gave no verdict on the branch by itself either, so the machine is the cause and no pull request is. The fault says why: free the memory or disk it lacks, or fix the check's limits. The stack lander tries again by itself, at most an hour later.
 - **A refused sign-in.** Its fault gives the command to run. Only the owner can sign in, so tell them at once. Requeue nothing: the lanes keep their units and try again by themselves.
 - **The run ended.** Go to step 5.
 
@@ -94,7 +95,7 @@ You leave these to the owner: anything that changes the run's scope (new kinds o
 The owner's availability changes how you deliver news, never whether you act. Asleep or away, you still act. Hold only what nothing waits on for the end-of-run report. The rest reaches them as "When the owner is away" says.
 
 Two moves cost earlier runs the most:
-- **Moving the fleet onto a new build.** `up` from a newly installed build can hand back every unit in flight. Run `up --dry-run` first, and move only when it hands nothing back, or when the owner agrees. To wait up to two hours for that moment, run `up --when-quiet 2h --by NAME --note WHY` in a shell. The wait can outlast the tool's timeout.
+- **Moving the fleet onto a new build.** `up` from a newly installed build can hand back every unit in flight. Run `up --dry-run` first, and move only when it hands nothing back, or when the owner agrees. To wait up to two hours for that moment, run `up --when-quiet 2h --by NAME --note WHY` in a shell. The wait can outlast the tool's timeout. On a busy run add `--hold-claims`: lanes claim nothing new meanwhile, so the moment comes once what is in flight is through.
 - **Working in the main checkout during a run.** The run's lanes and tools are built from it. Leave it on its branch and build nothing there. Test changes in another checkout.
 
 ## Talking to the owner

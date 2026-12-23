@@ -36,6 +36,7 @@ pub(super) struct Evidence {
     unlanded: Vec<lane::Unlanded>,
     left_the_queue: Vec<Timestamp>,
     outlasting: Vec<Fault>,
+    stack_check: Option<lane::CannotRun>,
     pub(super) lane_claims: Option<LaneClaims>,
 }
 
@@ -63,8 +64,9 @@ impl Evidence {
                 [],
                 |row| row.get(0),
             )?;
-            quiet_since =
-                Some(run.upped_at).max(latest.map(Timestamp::from_millisecond).transpose()?);
+            quiet_since = Some(run.upped_at)
+                .max(latest.map(Timestamp::from_millisecond).transpose()?)
+                .max(claims_last_held_at(store));
             unlanded = lane::unlanded(store, now)?;
             unlanded.retain(|unit| unit.seen_unlanded_at >= run.started_at);
             left_the_queue = left_the_queue_since(store, run)?;
@@ -105,8 +107,19 @@ impl Evidence {
             unlanded,
             left_the_queue,
             outlasting: outlasting(store, os, now)?,
+            stack_check: lane::stack_check(store.state_dir()).cannot_run().cloned(),
             lane_claims,
         })
+    }
+}
+
+fn claims_last_held_at(store: &Store) -> Option<Timestamp> {
+    match lane::last_claim_hold(store.state_dir()) {
+        Ok(last) => last.map(|held| held.last_held_at),
+        Err(error) => {
+            tracing::warn!(name: "status.claim_hold_unread", why = %error, "status.claim_hold_unread");
+            None
+        }
     }
 }
 
@@ -224,6 +237,7 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults.extend(evidence.low_since.map(low_disk));
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
+    faults.extend(evidence.stack_check.as_ref().map(stack_check));
     faults.extend(finished_not_landing(status));
     faults.extend(queue_short(status));
     faults.extend(evidence.outlasting.iter().cloned());
@@ -236,6 +250,7 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
     let run = status.run.as_ref()?;
     if run.ended_at.is_some()
         || run.past_until(now)
+        || status.claims_held.is_some()
         || now.duration_since(since) < IDLE_LIMIT
         || status.evidence.github_since.is_some()
         || status.evidence.outage_since.is_some()
@@ -316,7 +331,10 @@ fn finished_not_landing(status: &Status) -> Option<Fault> {
 
 fn queue_short(status: &Status) -> Option<Fault> {
     let evidence = &status.evidence;
-    let run = status.run.as_ref().filter(|run| run.only.is_empty())?;
+    let run = status
+        .run
+        .as_ref()
+        .filter(|run| run.only.is_empty() && status.claims_held.is_none())?;
     let work = status.work_for_lanes()?;
     let missing = work.lanes.checked_sub(work.dry.takeable + 1)?;
     if run.until.is_some_and(|stop| !work.dry.before(stop)) {
@@ -396,6 +414,18 @@ fn left_down((member, down): &(lane::Member, tracker::LeftDown)) -> Fault {
         key: format!("left_down:{member}"),
         since: down.at,
         reason: format!("{member} was left down because {:?}.", down.why),
+    }
+}
+
+fn stack_check(last: &lane::CannotRun) -> Fault {
+    Fault {
+        key: "stack_check".into(),
+        since: last.since,
+        reason: format!(
+            "The stack lander's check cannot run on this machine: it gave no verdict on the branch by itself either ({}). Nothing lands here until it does. The wait before each try grows to {} minutes; a stack lander stopped and started again tries at once.",
+            last.why,
+            lane::LONGEST_STACK_CHECK_WAIT.as_mins()
+        ),
     }
 }
 

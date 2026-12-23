@@ -14,7 +14,9 @@ const FAKE_GH: &str = r#"#!/bin/sh
 cd "$(dirname "$0")"
 echo "$1 $2" >> calls
 case "$1 $2" in
-"issue list") cat listed ;;
+"issue list")
+    page="listed-$(grep -c '^issue list' calls)"
+    if [ -f "$page" ]; then cat "$page"; else cat listed; fi ;;
 "api graphql") cat records ;;
 *) exit 1 ;;
 esac
@@ -306,6 +308,36 @@ fn only_what_the_unit_changed_counts_when_its_tree_holds_the_work_of_others() {
     assert_eq!(changed(), ["src/a.rs"], "while the merge is under way");
     commit(&tree, "merge main");
     assert_eq!(changed(), ["src/a.rs"], "once the merge is committed");
+}
+
+#[test]
+fn a_listing_cut_at_its_limit_of_pages_is_said_in_words() {
+    let newest = u64::from(lane::ISSUE_LIST_LIMIT * lane::ISSUE_PAGES_LIMIT);
+    let issues: Vec<Listed> = (1..=newest)
+        .map(|number| listed(number, "Rename a part", "Change it."))
+        .collect();
+    let world = World::new(&issues);
+    let rows: Vec<Value> = issues
+        .iter()
+        .zip(1..)
+        .map(|(issue, second)| {
+            json!({
+                "number": issue.number, "title": issue.title, "state": "OPEN",
+                "createdAt": now() + SignedDuration::from_secs(second),
+            })
+        })
+        .collect();
+    for (page, rows) in (1..).zip(rows.chunks(lane::ISSUE_LIST_LIMIT as usize)) {
+        std::fs::write(
+            world.at(&format!("bin/listed-{page}")),
+            json!(rows).to_string(),
+        )
+        .unwrap();
+    }
+    let said = world.overlap(&[]);
+    assert!(said.contains("stopped at its limit of 30 pages"), "{said}");
+    std::fs::remove_file(world.at("bin/calls")).unwrap();
+    assert_eq!(world.report()["listing_cut"], true);
 }
 
 #[test]

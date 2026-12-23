@@ -115,6 +115,8 @@ enum store::error::Error, unnamed
 enum tracker::error::Error, unnamed
 enum tracker::grants::Grantable, unnamed
 enum tracker::lander_takes::LanderTakes, unnamed
+enum tracker::plan::PlanFault, unnamed
+enum tracker::plan::PlanNeed, unnamed
 enum tracker::take_unit::NotTaken, unnamed
 enum tracker::types::LabelChange, unnamed
 enum tracker::types::Needed, unnamed
@@ -689,6 +691,7 @@ field lane::Repo::remote: String
 field lane::Repo::root: std::path::PathBuf
 field lane::Settings::build: os::build::ThisBuild
 field lane::Settings::builds_kept_unused: jiff::SignedDuration
+field lane::Settings::checks_run_again: u32
 field lane::Settings::expects: std::collections::BTreeMap<String, jiff::SignedDuration>
 field lane::Settings::gh: Gh
 field lane::Settings::git_limit: std::time::Duration
@@ -745,6 +748,7 @@ field lane::error::Error::BuildUnread::0: os::build::BuildUnread
 field lane::error::Error::BuildUsesItself::cycle: String
 field lane::error::Error::Cache::0: CacheError
 field lane::error::Error::CannotFence::why: String
+field lane::error::Error::ClaimHoldIllegal::0: machines::Illegal
 field lane::error::Error::Corrupt::column: &'static str
 field lane::error::Error::Corrupt::effect: i64
 field lane::error::Error::Corrupt::value: String
@@ -848,6 +852,7 @@ field lane::github::Backoff::first_wait: std::time::Duration
 field lane::github::Backoff::longest_wait: std::time::Duration
 field lane::github::Backoff::patience: std::time::Duration
 field lane::github::Backoff::spread: std::time::Duration
+field lane::issue_queue::IssueListing::complete: bool
 field lane::issue_queue::IssueListing::factory_holds: std::collections::BTreeMap<u64, String>
 field lane::issue_queue::IssueListing::graph: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>>
 field lane::issue_queue::IssueListing::holds: std::collections::BTreeMap<u64, Vec<String>>
@@ -856,6 +861,7 @@ field lane::issue_queue::IssueListing::pull_requests: Vec<OpenPullRequest>
 field lane::issues::Assignee::login: String
 field lane::issues::IssueLabel::name: String
 field lane::issues::Listing::at: jiff::Timestamp
+field lane::issues::Listing::complete: bool
 field lane::issues::Listing::issues: Vec<Issue>
 field lane::journal::SessionsUsedUp::ceiling: u32
 field lane::journal::SessionsUsedUp::started: u32
@@ -1184,6 +1190,8 @@ field tracker::error::Error::DropWithNoRunOpen::0: String
 field tracker::error::Error::EmptyResolutionNote::0: &'static str
 field tracker::error::Error::GrantInEndedRun::0: tracker::runs::RunId
 field tracker::error::Error::Illegal::0: machines::Illegal
+field tracker::error::Error::InPlan::fault: Box<tracker::plan::PlanFault>
+field tracker::error::Error::InPlan::line: usize
 field tracker::error::Error::IncompleteOption::0: String
 field tracker::error::Error::Jobs::0: jobs::error::Error
 field tracker::error::Error::KeyNotOffered::key: String
@@ -1274,6 +1282,44 @@ field tracker::left_running::LeftRunning::attempt: u32
 field tracker::left_running::LeftRunning::job: JobId
 field tracker::left_running::LeftRunning::title: String
 field tracker::left_running::LeftRunning::unit: UnitId
+field tracker::plan::PlanEntry::body: String
+field tracker::plan::PlanEntry::key: Option<String>
+field tracker::plan::PlanEntry::kind: String
+field tracker::plan::PlanEntry::labels: Vec<String>
+field tracker::plan::PlanEntry::line: usize
+field tracker::plan::PlanEntry::name: Option<String>
+field tracker::plan::PlanEntry::needs: Vec<tracker::plan::PlanNeed>
+field tracker::plan::PlanEntry::payload: Option<serde_json::Value>
+field tracker::plan::PlanEntry::priority: i64
+field tracker::plan::PlanEntry::starts_from: Option<String>
+field tracker::plan::PlanEntry::title: String
+field tracker::plan::PlanFault::BadName::0: String
+field tracker::plan::PlanFault::Circle::0: String
+field tracker::plan::PlanFault::KeyTwice::first: usize
+field tracker::plan::PlanFault::KeyTwice::key: String
+field tracker::plan::PlanFault::NameTwice::first: usize
+field tracker::plan::PlanFault::NameTwice::name: String
+field tracker::plan::PlanFault::NeedTwice::0: tracker::plan::PlanNeed
+field tracker::plan::PlanFault::NeedsJob::0: On
+field tracker::plan::PlanFault::NoSuchName::name: String
+field tracker::plan::PlanFault::NoSuchName::names: String
+field tracker::plan::PlanFault::Refused::0: tracker::error::Error
+field tracker::plan::PlanNeed::Entry::0: String
+field tracker::plan::PlanNeed::Thing::0: On
+field tracker::plan::PlannedNeed::name: Option<String>
+field tracker::plan::PlannedNeed::on: Option<On>
+field tracker::plan::PlannedUnit::added: bool
+field tracker::plan::PlannedUnit::id: Option<UnitId>
+field tracker::plan::PlannedUnit::key: Option<String>
+field tracker::plan::PlannedUnit::kind: String
+field tracker::plan::PlannedUnit::labels: Vec<String>
+field tracker::plan::PlannedUnit::lacks: Vec<tracker::plan::PlannedNeed>
+field tracker::plan::PlannedUnit::line: usize
+field tracker::plan::PlannedUnit::name: Option<String>
+field tracker::plan::PlannedUnit::needs: Vec<tracker::plan::PlannedNeed>
+field tracker::plan::PlannedUnit::priority: i64
+field tracker::plan::PlannedUnit::starts_from: Option<String>
+field tracker::plan::PlannedUnit::title: String
 field tracker::runs::RunId::0: i64
 field tracker::take_unit::NotTaken::ClosingDraft::url: String
 field tracker::take_unit::NotTaken::HeldBy::holder: String
@@ -1370,9 +1416,9 @@ field tracker::waits::Waiting::things: Vec<Standing>
 field tracker::waits::Waiting::unit: UnitId
 field tracker::waits::Waiting::unread_from_another_build: bool
 field tracker::waits::Waiting::wake_on_stalled: bool
-field wf::cli::DecisionsAsked::all: bool
-field wf::cli::DecisionsAsked::by: Option<String>
-field wf::cli::DecisionsAsked::run: Option<i64>
+field wf::cli::report_command::DecisionsAsked::all: bool
+field wf::cli::report_command::DecisionsAsked::by: Option<String>
+field wf::cli::report_command::DecisionsAsked::run: Option<i64>
 field wf::install::McpInstalled::done: wf::install::Written
 field wf::install::McpInstalled::launcher: std::path::PathBuf
 field wf::install::McpInstalled::path: std::path::PathBuf
@@ -1453,6 +1499,7 @@ fn Effort::name(self) -> &'static str, in impl Effort
 fn Ensured::id(&self) -> UnitId, in impl Ensured
 fn Factory::builds_kept_unused(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::built_from(self, &str, &str) -> Factory, in impl Factory
+fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
@@ -1556,7 +1603,6 @@ fn Issues::close_step(&self, u64, &str) -> Run, in impl Issues
 fn Issues::comment(&self, u64, &str) -> Result<(), lane::error::Error>, in impl Issues
 fn Issues::comment_step(&self, u64, &str) -> Run, in impl Issues
 fn Issues::list(&self, &str) -> Result<Vec<Issue>, lane::error::Error>, in impl Issues
-fn Issues::listed_within(&self, &str, jiff::SignedDuration) -> Result<lane::issues::Listing, lane::error::Error>, in impl Issues
 fn Issues::new(&Gh, &std::path::Path, &str) -> Issues, in impl Issues
 fn Issues::outside(&self, &Issue, &str) -> Outside, in impl Issues
 fn Issues::repo(&self) -> &str, in impl Issues
@@ -1681,6 +1727,7 @@ fn ToolError::unanswered(&self) -> Option<String>, in impl ToolError
 fn ToolFn::needs_a_unit(self) -> bool, in impl ToolFn
 fn Tracker::acting(self, &tracker::acting::Acting) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::add(&mut self, &str, &str, &str, jiff::Timestamp) -> Result<UnitId, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::add_plan(&mut self, &[tracker::plan::PlanEntry], jiff::Timestamp) -> Result<Vec<tracker::plan::PlannedUnit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::add_question(&mut self, &tracker::types::NewQuestion<'_>, jiff::Timestamp) -> Result<tracker::types::Question, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::add_unit(&mut self, &NewUnit<'_>, jiff::Timestamp) -> Result<UnitId, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::all_needs(&self, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
@@ -1729,6 +1776,7 @@ fn Tracker::parent_of(&self, UnitId) -> Result<Option<Parent>, tracker::error::E
 fn Tracker::park(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::park_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::passing_outputs_not_read(&self, &[Vec<String>]) -> Result<Vec<tracker::flaky_tests::PassingOutput>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::preview_plan(&mut self, &[tracker::plan::PlanEntry], jiff::Timestamp) -> Result<Vec<tracker::plan::PlannedUnit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::prioritize(&mut self, UnitId, i64) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::put_back(&mut self, UnitId, CandidateId, &serde_json::Value, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::put_back_not_counted(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -1737,6 +1785,7 @@ fn Tracker::put_back_on_broken_base(&mut self, UnitId, CandidateId, &str, &str, 
 fn Tracker::put_back_with_cause(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::question(&self, &QuestionRef) -> Result<(tracker::types::Question, Vec<Unit>), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::questions(&self) -> Result<Vec<tracker::types::Question>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::queued_for_work_in_flight(&self, jiff::Timestamp) -> Result<Vec<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::queued_unfenced(&self, &str, jiff::Timestamp) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::recall(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::refuse(&mut self, UnitId, CandidateId, &serde_json::Value, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -1768,6 +1817,7 @@ fn Tracker::with_max_attempts(self, u32) -> Tracker<'store>, in impl<'store> Tra
 fn Tracker::with_max_put_backs(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_max_refusals(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_only_kinds(self, Option<&[String]>) -> Tracker<'store>, in impl<'store> Tracker<'store>
+fn Tracker::with_only_units(self, Option<&[UnitId]>) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_queue_cap(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_too_long(self, Vec<String>) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::withdraw(&mut self, &QuestionRef, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
@@ -1834,7 +1884,6 @@ fn lane::error::Error::is_the_stores_own_trouble(&self) -> bool, in impl lane::e
 fn lane::error::Error::says_nothing_about_the_work(&self) -> bool, in impl lane::error::Error
 fn lane::error::Error::unanswered(&self) -> Option<String>, in impl lane::error::Error
 fn lane::github::Backoff::file(&self) -> Option<&std::path::Path>, in impl lane::github::Backoff
-fn lane::issues::Listing::complete(&self) -> bool, in impl lane::issues::Listing
 fn lane::lander::Desk::land<T>(&mut self, &lane::lander::Entry, impl FnOnce(&mut Cx<'_>) -> Result<T, Stop>) -> Result<T, Stop>, in impl lane::lander::Desk<'_, '_>
 fn lane::lander::Entry::as_candidate(&self) -> Candidate, in impl lane::lander::Entry
 fn lane::owner_calls::UnitsSpans::copied_until(&self, jiff::Timestamp), in impl lane::owner_calls::UnitsSpans
@@ -1902,7 +1951,7 @@ fn report::add_owner_sessions(&mut report::Sources, &logdb::read::Reader, Option
 fn report::checkout::CheckoutFolders::human(&self) -> String, in impl report::checkout::CheckoutFolders
 fn report::checkout::CheckoutFolders::refuse_none_read(&self, &std::path::Path, &std::path::Path) -> anyhow::Result<()>, in impl report::checkout::CheckoutFolders
 fn report::checkout::folders_of(&std::path::Path, Option<&std::path::Path>, &std::path::Path) -> anyhow::Result<report::checkout::CheckoutFolders>
-fn report::decisions::decisions(&mut store::Store, &logdb::read::Reader, &wf::cli::DecisionsAsked) -> anyhow::Result<report::decisions::Decisions>
+fn report::decisions::decisions(&mut store::Store, &logdb::read::Reader, &wf::cli::report_command::DecisionsAsked) -> anyhow::Result<report::decisions::Decisions>
 fn report::grep_path(&str) -> Option<String>
 fn report::load(&logdb::read::Reader, bool, &std::path::Path, Option<i64>) -> Result<report::Sources, logdb::error::Error>
 fn report::load_transcripts(&[std::path::PathBuf], Option<i64>) -> std::io::Result<report::Sources>
@@ -1950,7 +1999,7 @@ fn store::Store::sql(&self) -> Result<&rusqlite::Connection, store::error::Error
 fn store::Store::state_dir(&self) -> &std::path::Path, in impl store::Store
 fn store::Store::tell_build(&self, &os::build::Build) -> Result<(), store::error::Error>, in impl store::Store
 fn store::Store::transitions(&self, &str, i64) -> Result<Vec<store::Transition>, store::error::Error>, in impl store::Store
-fn table<R: AsRef<[String]>>(&[R]) -> String
+fn table::table<R: AsRef<[String]>>(&[R]) -> String
 fn tracker::acting::Acting::is_owner(&self) -> bool, in impl tracker::acting::Acting
 fn tracker::acting::Acting::name(&self) -> &str, in impl tracker::acting::Acting
 fn tracker::acting::Acting::reason(&self) -> &str, in impl tracker::acting::Acting
@@ -1958,6 +2007,7 @@ fn tracker::grants::Grantable::allows(self) -> &'static str, in impl tracker::gr
 fn tracker::left_running::LeftRunning::line(&self) -> String, in impl tracker::left_running::LeftRunning
 fn tracker::types::Candidate::put_backs_with_one_more(&self) -> u32, in impl tracker::types::Candidate
 fn tracker::types::Candidate::sticks_at_one_more_put_back(&self, u32) -> bool, in impl tracker::types::Candidate
+fn tracker::types::Needed::is_on(&self, &On) -> bool, in impl tracker::types::Needed
 fn tracker::types::Needed::met(&self) -> bool, in impl tracker::types::Needed
 fn tracker::types::Needed::on(&self) -> On, in impl tracker::types::Needed
 fn tracker::types::Probed::met(&self) -> bool, in impl tracker::types::Probed
@@ -2188,6 +2238,10 @@ impl Clone for tracker::grants::Grantable
 impl Clone for tracker::grants::NotGranted
 impl Clone for tracker::lander_takes::LanderTakes
 impl Clone for tracker::left_running::LeftRunning
+impl Clone for tracker::plan::PlanEntry
+impl Clone for tracker::plan::PlanNeed
+impl Clone for tracker::plan::PlannedNeed
+impl Clone for tracker::plan::PlannedUnit
 impl Clone for tracker::runs::RunId
 impl Clone for tracker::take_unit::NotTaken
 impl Clone for tracker::types::AskedBy
@@ -2276,6 +2330,7 @@ impl Default for Wait
 impl Default for WordsFrom
 impl Default for WorkerChoice
 impl Default for lane::github::Backoff
+impl Default for lane::issue_queue::IssueListing
 impl Default for lane::owner_calls::UnitsSpans
 impl Default for lane::pull_request::Author
 impl Default for lane::pull_request::CheckState
@@ -2486,6 +2541,9 @@ impl Eq for tracker::grants::Grantable
 impl Eq for tracker::grants::NotGranted
 impl Eq for tracker::lander_takes::LanderTakes
 impl Eq for tracker::left_running::LeftRunning
+impl Eq for tracker::plan::PlanNeed
+impl Eq for tracker::plan::PlannedNeed
+impl Eq for tracker::plan::PlannedUnit
 impl Eq for tracker::runs::RunId
 impl Eq for tracker::take_unit::NotTaken
 impl Eq for tracker::types::AskedBy
@@ -2525,6 +2583,7 @@ impl From<jobs::machine::BadMachineFile> for jobs::error::Error
 impl From<lane::error::Error> for Stop
 impl From<lane::error::Error> for TakeFailed
 impl From<machines::Illegal> for jobs::error::Error
+impl From<machines::Illegal> for lane::error::Error
 impl From<machines::Illegal> for store::error::Error
 impl From<machines::Illegal> for tracker::error::Error
 impl From<os::How> for jobs::types::Ended
@@ -2775,6 +2834,10 @@ impl PartialEq for tracker::grants::Grantable
 impl PartialEq for tracker::grants::NotGranted
 impl PartialEq for tracker::lander_takes::LanderTakes
 impl PartialEq for tracker::left_running::LeftRunning
+impl PartialEq for tracker::plan::PlanEntry
+impl PartialEq for tracker::plan::PlanNeed
+impl PartialEq for tracker::plan::PlannedNeed
+impl PartialEq for tracker::plan::PlannedUnit
 impl PartialEq for tracker::runs::RunId
 impl PartialEq for tracker::take_unit::NotTaken
 impl PartialEq for tracker::types::AskedBy
@@ -2821,7 +2884,7 @@ impl TryFrom<Vec<String>> for Keeps
 impl Worker for ClaudeCode
 impl Worker for Codex
 impl Worker for Script
-impl clap::Args for wf::cli::DecisionsAsked
+impl clap::Args for wf::cli::report_command::DecisionsAsked
 impl lane::clock::Clock for SystemClock
 impl machines::Machine for UnitState
 impl serde::Deserialize for Ask
@@ -2878,7 +2941,6 @@ impl serde::Deserialize for jobs::types::Ended
 impl serde::Deserialize for jobs::types::Ending
 impl serde::Deserialize for lane::issues::Assignee
 impl serde::Deserialize for lane::issues::IssueLabel
-impl serde::Deserialize for lane::issues::Listing
 impl serde::Deserialize for lane::pull_request::Author
 impl serde::Deserialize for lane::pull_request::CheckState
 impl serde::Deserialize for lane::pull_request::Comment
@@ -2889,10 +2951,12 @@ impl serde::Deserialize for lane::usage::Window
 impl serde::Deserialize for lane::usage::WindowName
 impl serde::Deserialize for os::Sandbox
 impl serde::Deserialize for tracker::grants::Grantable
+impl serde::Deserialize for tracker::plan::PlanEntry
 impl serde::Deserialize for tracker::runs::RunId
 impl serde::Deserialize for tracker::types::Probed
 impl serde::Deserialize for tracker::waits::StalledIn
 impl serde::Deserialize for tracker::waits::Waiting
+impl serde::Deserialize<'de> for tracker::plan::PlanNeed
 impl serde::Serialize for Answer
 impl serde::Serialize for Ask
 impl serde::Serialize for BaseMoved
@@ -2978,7 +3042,6 @@ impl serde::Serialize for jobs::types::Slot
 impl serde::Serialize for jobs::wait::Lacks
 impl serde::Serialize for lane::issues::Assignee
 impl serde::Serialize for lane::issues::IssueLabel
-impl serde::Serialize for lane::issues::Listing
 impl serde::Serialize for lane::usage::Window
 impl serde::Serialize for lane::usage::WindowName
 impl serde::Serialize for os::How
@@ -3005,6 +3068,8 @@ impl serde::Serialize for store::Transition
 impl serde::Serialize for tracker::branch_turns::TurnId
 impl serde::Serialize for tracker::grants::Grantable
 impl serde::Serialize for tracker::left_running::LeftRunning
+impl serde::Serialize for tracker::plan::PlannedNeed
+impl serde::Serialize for tracker::plan::PlannedUnit
 impl serde::Serialize for tracker::runs::RunId
 impl serde::Serialize for tracker::types::AskedBy
 impl serde::Serialize for tracker::types::Asking
@@ -3049,6 +3114,7 @@ impl std::error::Error for store::error::Error
 impl std::error::Error for tracker::error::Error
 impl std::error::Error for tracker::error::KeyMisfit
 impl std::error::Error for tracker::grants::NotGranted
+impl std::error::Error for tracker::plan::PlanFault
 impl std::fmt::Debug for Answer
 impl std::fmt::Debug for Ask
 impl std::fmt::Debug for BaseMoved
@@ -3282,6 +3348,11 @@ impl std::fmt::Debug for tracker::grants::Grantable
 impl std::fmt::Debug for tracker::grants::NotGranted
 impl std::fmt::Debug for tracker::lander_takes::LanderTakes
 impl std::fmt::Debug for tracker::left_running::LeftRunning
+impl std::fmt::Debug for tracker::plan::PlanEntry
+impl std::fmt::Debug for tracker::plan::PlanFault
+impl std::fmt::Debug for tracker::plan::PlanNeed
+impl std::fmt::Debug for tracker::plan::PlannedNeed
+impl std::fmt::Debug for tracker::plan::PlannedUnit
 impl std::fmt::Debug for tracker::runs::RunId
 impl std::fmt::Debug for tracker::take_unit::NotTaken
 impl std::fmt::Debug for tracker::types::AskedBy
@@ -3302,7 +3373,7 @@ impl std::fmt::Debug for tracker::types::Taken
 impl std::fmt::Debug for tracker::waits::Resume
 impl std::fmt::Debug for tracker::waits::StalledIn
 impl std::fmt::Debug for tracker::waits::Waiting
-impl std::fmt::Debug for wf::cli::DecisionsAsked
+impl std::fmt::Debug for wf::cli::report_command::DecisionsAsked
 impl std::fmt::Debug for wf::install::Found
 impl std::fmt::Debug for wf::install::McpInstalled
 impl std::fmt::Debug for wf::install::McpJsonDrift
@@ -3364,6 +3435,9 @@ impl std::fmt::Display for tracker::error::KeyMisfit
 impl std::fmt::Display for tracker::grants::Grantable
 impl std::fmt::Display for tracker::grants::NotGranted
 impl std::fmt::Display for tracker::left_running::LeftRunning
+impl std::fmt::Display for tracker::plan::PlanFault
+impl std::fmt::Display for tracker::plan::PlanNeed
+impl std::fmt::Display for tracker::plan::PlannedNeed
 impl std::fmt::Display for tracker::runs::RunId
 impl std::fmt::Display for tracker::take_unit::NotTaken
 impl std::fmt::Display for tracker::types::Asking
@@ -3584,6 +3658,9 @@ struct tracker::fences::NewFence, unnamed
 struct tracker::flaky_tests::PassingOutput, unnamed
 struct tracker::grants::NotGranted, unnamed
 struct tracker::left_running::LeftRunning, unnamed
+struct tracker::plan::PlanEntry, unnamed
+struct tracker::plan::PlannedNeed, unnamed
+struct tracker::plan::PlannedUnit, unnamed
 struct tracker::runs::RunId, unnamed
 struct tracker::types::AskedBy, unnamed
 struct tracker::types::Asking, unnamed
@@ -3596,7 +3673,7 @@ struct tracker::types::Question, unnamed
 struct tracker::types::Settled, unnamed
 struct tracker::types::Taken, unnamed
 struct tracker::waits::Waiting, unnamed
-struct wf::cli::DecisionsAsked, unnamed
+struct wf::cli::report_command::DecisionsAsked, unnamed
 struct wf::install::McpInstalled, unnamed
 struct wf::install::McpJsonDrift, unnamed
 struct wf::install::ShimInstalled, unnamed
@@ -3919,6 +3996,8 @@ variant lane::error::Error::BuildUnread()
 variant lane::error::Error::BuildUsesItself {}
 variant lane::error::Error::Cache()
 variant lane::error::Error::CannotFence {}
+variant lane::error::Error::ClaimHoldIllegal()
+variant lane::error::Error::ClaimsAlreadyHeld
 variant lane::error::Error::Corrupt {}
 variant lane::error::Error::CorruptCandidate {}
 variant lane::error::Error::FenceKeptMoving {}
@@ -4083,6 +4162,7 @@ variant tracker::error::Error::FirstUpNeedsLanes
 variant tracker::error::Error::GrantInEndedRun()
 variant tracker::error::Error::GrantWithoutReason
 variant tracker::error::Error::Illegal()
+variant tracker::error::Error::InPlan {}
 variant tracker::error::Error::IncompleteOption()
 variant tracker::error::Error::Jobs()
 variant tracker::error::Error::KeyNotOffered {}
@@ -4127,6 +4207,16 @@ variant tracker::grants::Grantable::WiderRun
 variant tracker::lander_takes::LanderTakes::Every
 variant tracker::lander_takes::LanderTakes::Scope()
 variant tracker::lander_takes::LanderTakes::Shared {}
+variant tracker::plan::PlanFault::BadName()
+variant tracker::plan::PlanFault::Circle()
+variant tracker::plan::PlanFault::KeyTwice {}
+variant tracker::plan::PlanFault::NameTwice {}
+variant tracker::plan::PlanFault::NeedTwice()
+variant tracker::plan::PlanFault::NeedsJob()
+variant tracker::plan::PlanFault::NoSuchName {}
+variant tracker::plan::PlanFault::Refused()
+variant tracker::plan::PlanNeed::Entry()
+variant tracker::plan::PlanNeed::Thing()
 variant tracker::take_unit::NotTaken::ClosingDraft {}
 variant tracker::take_unit::NotTaken::HeldBy {}
 variant tracker::take_unit::NotTaken::LeftRunning {}

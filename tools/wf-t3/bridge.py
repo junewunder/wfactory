@@ -571,8 +571,8 @@ def act(args, why, machine='local'):
     if not any(args[:len(command)] == command for command in ACTIONS):
         raise ValueError(f'Choose one of {ACTION_NAMES}.')
     flags = {arg.partition('=')[0] for arg in args}
-    if flags & {'--by', '--note', '--state-dir'}:
-        raise ValueError('Leave --by, --note and --state-dir out of args. The bridge supplies the name and uses why and machine.')
+    if flags & {'--by', '--note', '--why', '--state-dir'}:
+        raise ValueError('Leave --by, --note, --why and --state-dir out of args. The bridge supplies the name and uses why and machine.')
     if args[0] == 'up' and '--when-quiet' in flags:
         raise ValueError(WAIT_IN_SHELL)
     every = machines()

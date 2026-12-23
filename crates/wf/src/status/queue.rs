@@ -459,7 +459,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     for unit in all.iter().filter(|unit| unit.state == State::Queued) {
         let key = unit.key.as_deref();
         if let Some((at, listed)) = listing_of(unit)
-            && listed.listing.complete()
+            && listed.listing.complete
             && unit.created_at < listed.listing.at
             && !listed
                 .listing
@@ -499,14 +499,15 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             label: listed.label.clone(),
             at: listed.listing.at,
             open: listed.listing.issues.len(),
-            complete: listed.listing.complete(),
+            complete: listed.listing.complete,
         });
-        if !listed.listing.complete() {
+        if !listed.listing.complete {
             shown.unknown.push(format!(
-                "GitHub listed {} open issues labelled {} in {}, as many as one listing holds, so an issue missing from it may still be open",
+                "wf read the oldest {} open issues labelled {} in {} and stopped at its limit of {} pages, so lanes do not see newer ones and an issue missing from the list may still be open",
                 listed.listing.issues.len(),
                 listed.label,
-                listed.repo
+                listed.repo,
+                lane::ISSUE_PAGES_LIMIT
             ));
         }
         let mut next: Vec<NextIssue> = takeable_issues

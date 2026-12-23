@@ -98,6 +98,8 @@ machines! {
     pub mod fault;
     pub mod move_back;
     pub mod migration_route;
+    pub mod stack_check;
+    pub mod claim_hold;
 }
 
 #[cfg(test)]
