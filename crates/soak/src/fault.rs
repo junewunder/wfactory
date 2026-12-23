@@ -6,11 +6,22 @@ use jiff::SignedDuration;
 use serde::Deserialize;
 
 use crate::kill::Target;
-use crate::rig::held;
+use crate::rig::{WORKER_FAILS, held};
+use crate::service_manager::{STARTS_REFUSED, STARTS_SLOW};
 
 pub struct Struck<'a> {
     pub root: &'a Path,
     pub function: &'a str,
+}
+
+impl Struck<'_> {
+    fn raises(&self, flag: &str) -> std::io::Result<()> {
+        std::fs::write(self.root.join(flag), self.function)
+    }
+
+    fn lowers(&self, flag: &str) -> std::io::Result<()> {
+        std::fs::remove_file(self.root.join(flag))
+    }
 }
 
 pub type Does = fn(&Struck<'_>) -> std::io::Result<()>;
@@ -73,6 +84,36 @@ pub static FAULTS: &[Fault] = &[
         undo: Some(Undo {
             after: Duration::from_secs(1),
             does: |struck| std::fs::remove_file(held(struck.root, struck.function)),
+        }),
+    },
+    Fault {
+        name: WORKER_FAILS,
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/worker-fails.toml"),
+        inject: Inject::Do(|struck| struck.raises(WORKER_FAILS)),
+        undo: Some(Undo {
+            after: Duration::from_secs(1),
+            does: |struck| struck.lowers(WORKER_FAILS),
+        }),
+    },
+    Fault {
+        name: STARTS_REFUSED,
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/starts-refused.toml"),
+        inject: Inject::Do(|struck| struck.raises(STARTS_REFUSED)),
+        undo: Some(Undo {
+            after: Duration::from_secs(1),
+            does: |struck| struck.lowers(STARTS_REFUSED),
+        }),
+    },
+    Fault {
+        name: STARTS_SLOW,
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/starts-slow.toml"),
+        inject: Inject::Do(|struck| struck.raises(STARTS_SLOW)),
+        undo: Some(Undo {
+            after: Duration::from_secs(5),
+            does: |struck| struck.lowers(STARTS_SLOW),
         }),
     },
     kill(
@@ -141,8 +182,14 @@ pub fn named(text: &str) -> Result<Fault, String> {
         .iter()
         .find(|fault| fault.name == name)
         .ok_or_else(|| {
+            let reversible: Vec<&str> = FAULTS
+                .iter()
+                .filter(|fault| matches!(fault.inject, Inject::Do(_)))
+                .map(|fault| fault.name)
+                .collect();
             format!(
-                "unknown fault {text:?}, use stalled-worker or list the kills with --faults kill"
+                "unknown fault {text:?}, use one of {} or list the kills with --faults kill",
+                reversible.join(", ")
             )
         })?;
     match (fault.inject, step) {

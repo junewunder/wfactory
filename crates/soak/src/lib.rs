@@ -12,6 +12,7 @@ mod recovery;
 mod report;
 mod reproduction;
 mod rig;
+mod service_manager;
 mod settled;
 mod solutions;
 
@@ -80,7 +81,7 @@ pub struct Options {
         value_name = "NAME,NAME",
         value_delimiter = ',',
         value_parser = fault_name,
-        help = "Inject stalled-worker or kill-TARGET@STEP when the selected unit has the step open. Name a fault twice to inject it twice, one at a time. Use --faults kill alone to list the kills without starting a run"
+        help = "Inject stalled-worker, worker-fails, starts-refused, starts-slow or kill-TARGET@STEP when the selected unit has the step open. Name a fault twice to inject it twice, one at a time. Use --faults kill alone to list the kills without starting a run"
     )]
     pub faults: Vec<String>,
     #[arg(
@@ -318,7 +319,7 @@ mod tests {
             vec![],
             vec![
                 "--faults",
-                "kill-lane@rebase,stalled-worker,kill-lane-with-job@session",
+                "kill-lane@rebase,stalled-worker,starts-slow,worker-fails,starts-refused,kill-lane-with-job@session",
             ],
             vec![
                 "--for",
