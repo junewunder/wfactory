@@ -134,6 +134,10 @@ The replacement is found in the record that says `replaces`. Written in both fil
 
 A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
 
+### The first trial fixes an arm for its experiment
+
+An arm edited after its held-out results and run again under its old name was designed on the cases that judge it. So the first record holds, not the latest, which would let the second edit in once one had slipped through. The record is checked again when a trial is written, since two runners can start before either has one. Development trials in the experiment fix the arm too: which case came first should not decide whether an edit is seen.
+
 ### A trial is one attempt, and only the work can fail it
 
 A second attempt starts from what the first left and what ended it, so it is no longer the arm on the case. So a unit handed back ends its trial, and a usage limit is not waited out. A session that was lost, silent or stopped by a limit says nothing about the arm, and counting it as a fail would charge the arm for the machine's bad day; giving up, by the worker or by running out of rounds, is the arm's own doing. What an experiment would refuse at the end is refused before the first session, because by then the sessions are spent.

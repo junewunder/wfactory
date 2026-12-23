@@ -521,26 +521,30 @@ fn a_plan_lists_the_trials_in_one_order_and_marks_those_that_have_a_record() {
     assert!(trials.iter().all(|trial| trial["recorded"] == json!([])));
 
     let next = &trials[0];
-    for (fingerprint, verdict) in [("old-print", "fail"), ("new-print", "pass")] {
-        let added = checkout.adds_trial(
-            at,
-            &json!({
-                "experiment": "E-001",
-                "case": next["case"],
-                "arm": {"name": next["arm"], "fingerprint": fingerprint},
-                "repeat": next["repeat"],
-                "worker": {"name": "made-up-worker"},
-                "factory_build": "made-up-build",
-                "sessions": [],
-                "started": "2026-01-01T10:00:00Z",
-                "ended": "2026-01-01T10:30:00Z",
-                "ending": {"how": "finished"},
-                "verdict": {"is": verdict},
-                "evidence": "/made-up/evidence",
-            }),
-        );
-        assert!(added.status.success(), "{added:?}");
-    }
+    let mut trial = json!({
+        "experiment": "E-001",
+        "case": next["case"],
+        "arm": {"name": next["arm"], "fingerprint": "old-print"},
+        "repeat": next["repeat"],
+        "worker": {"name": "made-up-worker"},
+        "factory_build": "made-up-build",
+        "sessions": [],
+        "started": "2026-01-01T10:00:00Z",
+        "ended": "2026-01-01T10:30:00Z",
+        "ending": {"how": "finished"},
+        "verdict": {"is": "fail"},
+        "evidence": "/made-up/evidence",
+    });
+    let added = checkout.adds_trial(at, &trial);
+    assert!(added.status.success(), "{added:?}");
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    trial["arm"]["fingerprint"] = json!("new-print");
+    trial["verdict"] = json!({"is": "pass"});
+    let refused = checkout.adds_trial(at, &trial);
+    assert!(!refused.status.success(), "{refused:?}");
+    let kept_before_arms_were_fixed =
+        Path::new(added["path"].as_str().unwrap()).with_file_name("ffffffff-older-build.json");
+    std::fs::write(kept_before_arms_were_fixed, trial.to_string()).unwrap();
 
     let mut marked = before.clone();
     marked["trials"][0]["recorded"] = json!([

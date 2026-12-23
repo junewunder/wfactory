@@ -209,14 +209,13 @@ fn a_repeat_already_recorded_is_refused_naming_the_next_free_one() {
 }
 
 #[test]
-fn another_case_arm_fingerprint_or_experiment_has_repeats_of_its_own() {
+fn another_case_arm_or_experiment_has_repeats_of_its_own() {
     let world = World::new();
     let id = world.experiment("Made-up reminder", &[Event::Start]);
     let first = trial(Some(id), 1);
-    let changes: [Change; 3] = [
+    let changes: [Change; 2] = [
         |trial| trial.case.push('2'),
         |trial| trial.arm.name.push('2'),
-        |trial| trial.arm.fingerprint.push('2'),
     ];
     world.appends(&first);
     for change in changes {
@@ -224,11 +223,57 @@ fn another_case_arm_fingerprint_or_experiment_has_repeats_of_its_own() {
         change(&mut other);
         world.appends(&other);
     }
-    world.appends(&trial(
-        Some(world.experiment("Made-up nudge", &[Event::Start])),
-        1,
-    ));
-    assert_eq!(world.trials.of_experiment(id).unwrap().len(), 4);
+    let mut elsewhere = trial(Some(world.experiment("Made-up nudge", &[Event::Start])), 1);
+    elsewhere.arm.fingerprint.push('2');
+    world.appends(&elsewhere);
+    assert_eq!(world.trials.of_experiment(id).unwrap().len(), 3);
+}
+
+#[test]
+fn the_first_trial_under_an_arm_name_fixes_its_fingerprint_however_many_follow() {
+    let world = World::new();
+    let id = world.experiment("Made-up reminder", &[Event::Start]);
+    let first = trial(Some(id), 1);
+    let edited = |repeat| {
+        let mut edited = trial(Some(id), repeat);
+        edited.case.push('2');
+        edited.arm.fingerprint = String::from("edited-print");
+        edited
+    };
+    let refuses_the_edited = |repeat| {
+        let edited = edited(repeat);
+        let refused = world.refuses(&edited);
+        for part in [
+            "Made-up reminder (E-001)",
+            "arm current",
+            "arm-print",
+            "edited-print",
+            "experiment new with --extends E-001",
+            "held-out cases",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+        let before_running = world.trials.takes(id, &edited.slot(), &world.records);
+        assert_eq!(before_running.unwrap_err().to_string(), refused);
+    };
+    let path = world.appends(&first);
+    refuses_the_edited(1);
+
+    let slipped_in = path.with_file_name("ffffffff-slipped-in.json");
+    std::fs::write(slipped_in, serde_json::to_vec(&edited(1)).unwrap()).unwrap();
+    refuses_the_edited(2);
+    world.appends(&trial(Some(id), 2));
+    refuses_the_edited(3);
+}
+
+#[test]
+fn an_edited_arm_outside_any_experiment_is_not_limited() {
+    let world = World::new();
+    world.appends(&trial(None, 1));
+    let mut edited = trial(None, 1);
+    edited.arm.fingerprint.push('2');
+    world.appends(&edited);
+    assert_eq!(world.trials.outside_any_experiment().unwrap().len(), 2);
 }
 
 #[test]

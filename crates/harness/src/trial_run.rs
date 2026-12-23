@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use cases::{ASSIGNMENT_DIR, Asked, Candidate, REPO_DIR, Resumed, TrialEnded, Use};
-use experiments::{Arm, Ending, Id, Records, Slot, Trials, Verdict};
+use experiments::{Arm, Ending, Id, Record, Records, Slot, Trials, Verdict};
 use wf::anyhow::{Context, Result, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Judged, Timestamp, UnitState, json};
@@ -53,7 +53,7 @@ struct Run {
     arm: String,
     #[arg(
         long,
-        help = "The running experiment the trial belongs to, such as E-001. A case its record names is opened for evaluation, any other for development, which refuses a held-out one"
+        help = "The running experiment the trial belongs to, such as E-001. A case its record names, under an arm its record names, is opened for evaluation, any other for development, which refuses a held-out one. The first trial it records under an arm fixes that arm: once changed, the arm needs a new experiment"
     )]
     experiment: Option<Id>,
     #[arg(
@@ -115,8 +115,7 @@ impl Run {
         if shows_a_recorded()? {
             return Ok(());
         }
-        let purpose = self.purpose(&trials, &records, &slot)?;
-        cases::refuse_held_out(root, &self.case, purpose)?;
+        let purpose = self.purpose(root, &trials, &records, &slot)?;
 
         let worlds = worlds_in(hand.state_dir())?;
         let place = Place::hold(&worlds, &self.world_name(&slot), &named)?;
@@ -314,15 +313,39 @@ impl Run {
         })
     }
 
-    fn purpose(&self, trials: &Trials, records: &Records, slot: &Slot) -> Result<Use> {
-        let Some(id) = self.experiment else {
-            return Ok(Use::Development);
+    fn purpose(&self, root: &Path, trials: &Trials, records: &Records, slot: &Slot) -> Result<Use> {
+        let experiment = self
+            .experiment
+            .map(|id| trials.takes(id, slot, records))
+            .transpose()?;
+        let purpose = match &experiment {
+            Some(experiment) if experiment.evaluates(&self.case, &self.arm) => Use::Evaluation,
+            Some(_) | None => Use::Development,
         };
-        let experiment = trials.takes(id, slot, records)?;
-        Ok(match experiment.cases.contains(&self.case) {
-            true => Use::Evaluation,
-            false => Use::Development,
-        })
+        cases::refuse_held_out(root, &self.case, purpose)
+            .with_context(|| self.how_a_held_out_case_opens(experiment.as_ref()))?;
+        Ok(purpose)
+    }
+
+    fn how_a_held_out_case_opens(&self, experiment: Option<&Record>) -> String {
+        let Some(experiment) = experiment else {
+            return "a trial outside any experiment runs on development cases only: for a held-out one, give --experiment with a running experiment whose record names the case and the arm".to_owned();
+        };
+        let title = experiment.title();
+        if !experiment.names_case(&self.case) {
+            return format!(
+                "{title} does not name the case {}: give an experiment that does",
+                self.case
+            );
+        }
+        let its_arms = experiment.arms.as_ref().map_or_else(
+            || "it names no arms".to_owned(),
+            |arms| format!("its arms are {} and {}", arms.baseline, arms.changed),
+        );
+        format!(
+            "{title} does not name the arm {}, and {its_arms}: give one it names, or an experiment started with this one as --baseline-arm or --changed-arm",
+            self.arm
+        )
     }
 
     fn sealed_check(
