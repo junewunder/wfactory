@@ -13,7 +13,7 @@ use wf::{Timestamp, UnitId, UnitState, anyhow, json};
 use crate::free_text::{FreeText, Places};
 use crate::grouped::{Goal, Goals};
 use crate::listing::Listing;
-use crate::work::{Work, opened};
+use crate::work::{UnitWork, Work, opened};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ViewError {
@@ -290,6 +290,39 @@ impl OwnerViews {
         self.by_goal
             .get(&goal)
             .map_or(&[], |recorded| recorded.open.as_slice())
+    }
+
+    pub(crate) fn open_with_their_transitions(
+        &self,
+        goal: &Goal,
+    ) -> impl Iterator<Item = (i64, &Correction)> {
+        self.by_goal
+            .get(&goal.number)
+            .filter(|_| !goal.elsewhere())
+            .into_iter()
+            .flat_map(|recorded| {
+                let last_seen = recorded.sees.last();
+                recorded
+                    .corrections
+                    .iter()
+                    .filter(move |(id, _)| last_seen.is_none_or(|seen| id > seen))
+            })
+            .map(|(id, correction)| (*id, correction))
+    }
+
+    pub(crate) fn corrected_after(&self, goal: &Goal, transition: i64) -> bool {
+        self.open_with_their_transitions(goal)
+            .any(|(id, _)| id > transition)
+    }
+
+    pub(crate) fn landed_after(&self, transition: i64, units: &[UnitWork]) -> bool {
+        units.iter().any(|work| {
+            work.landed_commit.is_some()
+                && self
+                    .done_by
+                    .get(&work.unit)
+                    .is_some_and(|done| *done > transition)
+        })
     }
 
     pub(crate) fn corrections(&self, goal: u64) -> impl Iterator<Item = &Correction> {
