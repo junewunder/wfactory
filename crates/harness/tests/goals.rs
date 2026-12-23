@@ -5,7 +5,10 @@ use std::process::{Command, Output};
 
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
-use tracker::{FencePullRequest, NewFence, Outside, PULL_REQUEST_LANDED_STEP, Runs, Tracker, Up};
+use tracker::{
+    AskedBy, FencePullRequest, NewFence, NewQuestion, Outside, PULL_REQUEST_LANDED_STEP,
+    QuestionOption, Runs, Tracker, Up,
+};
 use wf::{Value, json};
 
 const FAKE_GH: &str = r#"#!/bin/sh
@@ -80,9 +83,20 @@ impl Checkout {
     }
 
     fn runs(&self, args: &[&str]) -> Output {
+        self.runs_program(env!("CARGO_BIN_EXE_wfactory"), args)
+    }
+
+    fn pastes(&self, line: &str) -> Output {
+        self.runs_program("sh", &["-c", line])
+    }
+
+    fn runs_program(&self, program: &str, args: &[&str]) -> Output {
         let path = std::env::var_os("PATH").unwrap();
-        let path = std::iter::once(self.at().join("bin")).chain(std::env::split_paths(&path));
-        Command::new(env!("CARGO_BIN_EXE_wfactory"))
+        let built = Path::new(env!("CARGO_BIN_EXE_wfactory")).parent().unwrap();
+        let path = [self.at().join("bin"), built.to_path_buf()]
+            .into_iter()
+            .chain(std::env::split_paths(&path));
+        Command::new(program)
             .args(args)
             .current_dir(self.at())
             .env("PATH", std::env::join_paths(path).unwrap())
@@ -887,4 +901,80 @@ fn the_report_says_what_works_now_by_what_the_open_run_has() {
     assert_eq!(unknown["about"], json!({"title": "Tidy up", "id": "#4"}));
     assert_eq!(unknown["what"], json!("whether the run has it"));
     assert!(unknown["why"].as_str().unwrap().contains("is gone from"));
+}
+
+#[test]
+fn the_commands_the_report_prints_settle_what_waits_on_the_owner_as_they_stand() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let mut store = checkout.store();
+    let now = Timestamp::from_second(1_800_000_000).unwrap();
+    let candidate = Outside::new(&wf::issue_key("o/r", 2), "Sign the archive", "issue");
+    let mut tracker = Tracker::new(&mut store);
+    let claim = tracker
+        .claim_outside("lane", SignedDuration::from_mins(5), now, &[candidate])
+        .unwrap()
+        .unwrap();
+    let options = ["old", "new", "none"].map(|key| QuestionOption {
+        key: key.to_owned(),
+        label: format!("The {key} one"),
+        changes: format!("It is signed with the {key} one"),
+    });
+    let which_key = NewQuestion {
+        title: "Which key?",
+        options: &options,
+        default: Some("new"),
+        asked_by: Some(AskedBy {
+            unit: claim.unit.id,
+            attempt: claim.attempt,
+        }),
+        ..NewQuestion::default()
+    };
+    let in_words = NewQuestion {
+        title: "Who holds it?",
+        ..NewQuestion::default()
+    };
+    let which_key = tracker.add_question(&which_key, now).unwrap();
+    let in_words = tracker.add_question(&in_words, now).unwrap();
+    tracker
+        .escalate(claim.unit.id, claim.attempt, "no key", now)
+        .unwrap();
+    drop(store);
+
+    let needs = || {
+        let report: Value =
+            serde_json::from_str(&checkout.says(&["goals", "report", "--json"])).unwrap();
+        report["needs_the_owner"].clone()
+    };
+    let command = |of: &Value| of["command"].as_str().unwrap().to_owned();
+    let open = needs();
+    let words = checkout.says(&["goals", "report"]);
+    let default = &open["questions"][0]["options"][1];
+    let unanswered = command(&open["questions"][1]);
+    let requeue = command(&open["stuck"][0]);
+    for line in [&command(default), &unanswered, &requeue] {
+        assert!(words.contains(line.as_str()), "{line}: {words}");
+    }
+
+    let blank = checkout.pastes(&unanswered);
+    assert!(!blank.status.success(), "{blank:?}");
+    assert_eq!(needs()["questions"].as_array().unwrap().len(), 2);
+
+    let answered = unanswered.replace("\"\"", "\"The keeper\"");
+    for line in [&command(default), &answered, &requeue] {
+        let ran = checkout.pastes(line);
+        assert!(ran.status.success(), "{line}: {ran:?}");
+    }
+    let mut store = checkout.store();
+    let tracker = Tracker::new(&mut store);
+    for (question, says) in [(which_key.id, "answered new"), (in_words.id, "The keeper")] {
+        let (question, _) = tracker
+            .question(&tracker::QuestionRef::Id(question))
+            .unwrap();
+        let settled = question.resolution_text().unwrap();
+        assert!(settled.contains(says), "{settled}");
+    }
+    assert_eq!(needs(), json!({"questions": [], "stuck": []}));
+    let words = checkout.says(&["goals", "report"]);
+    assert!(words.starts_with("Nothing needs the owner"), "{words}");
 }
