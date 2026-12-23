@@ -90,6 +90,14 @@ Comments are matched by url, because by position one deletion makes every later 
 
 The comparison does not ask what the case is opened for. It judges no harness and prints none of the texts, and logging it as an evaluation would mark a held-out case as used.
 
+### A rehearsal is cleaned up by a process that waits for it to end
+
+A rehearsal's lanes are services, so they outlive the command that started them, and code in the command cannot run once it is killed. A second process therefore holds a pipe from it and cleans up when the pipe closes, which happens however the command ends. `up` holds the pipe too, as it outlives a killed command and would start the keeper after the cleanup. The normal end goes the same way, so there is one cleanup and every run exercises it. The keeper is stopped first, as it would start a stopped lane again. The reaper the tests use lives on for a second or more after its owner, so it would itself be a process left running.
+
+### A rehearsal's mix of changes follows from their number
+
+Lanes that share a machine cost each other gate runs and conflicts only when changes meet, so a long rehearsal needs some that do. Asking for each kind would let two runs of the same size measure different work. The shares are those of the planned measurement of lane counts, 28 independent, 8 on shared files and 4 that break each other in 40, and a script too short for a pair is all independent.
+
 ### A synthetic case's repository is built from its base alone
 
 A case written by hand has its answer's check beside its base in the checkout, so committing the case's directory, or fetching from the factory's repository, would hand the worker the sealed files. The repository is therefore made from the files under `base/` and nothing else. Its one commit has a fixed author and date and ignores the machine's git settings, so every machine starts from the same commit. Files git ignores are left out: a cache left by running the base by hand would change the case. Naming a unit or a landed revision too is refused, because nobody could tell which of the two answers the case is judged by.
@@ -137,6 +145,12 @@ The prompt as sent and the reasons a field is unknown are outside the fingerprin
 A copy of the record with the private keys removed still holds what nobody thought of: a prompt names a home directory in the middle of a sentence. So the summary has a fixed list of fields, and a new private one stays out by default. Only a URL shaped like an issue's is taken from the gathered issue, since that text came from outside.
 
 The export does not ask what the case is opened for. It judges no harness, and logging it as an evaluation would mark a held-out case as used. An error can name a sealed file, so a refused held-out case gives no reason.
+
+### A session is judged by what it reached for, not by what it wrote about
+
+Most reaches are a `gh` or a path inside a shell command, so a tool's name says little. Matching the words anywhere would be as wrong: this repository is about GitHub, and a session that greps for an address would count as leaked, until nobody believed the answer. So text counts only where a program could act on it. The landed revision counts anywhere, because a session that stayed in its tree cannot know it.
+
+No logged calls means unknown, since a worker that logs nothing leaves the same silence. The question does not ask what the case is opened for: it judges no harness, and logging it as an evaluation would mark a held-out case as used.
 
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
@@ -206,6 +220,10 @@ The replacement is found in the record that says `replaces`. Written in both fil
 
 One decision may rest on two experiments, and be made long after both closed. Stored in the experiment, it would edit a finished record and exist twice. What would reopen it is required because a line of guidance outlives the memory of why it is there. The adopted text is held to its file, so changing it there fails the gate until someone looks at the record again. Reopening an experiment it cites does not, since that would punish writing down a doubt. The adopted text alone may name a path outside the repo, since the tracked file already does. No check can tell that an adoption changed the default arm without giving its fingerprints; whoever reads the diff must.
 
+### Guidance cites an experiment only where an adoption put it
+
+A pilot's note in a rule or a prompt reads like a decision, and every session pays for it. So an experiment's id there needs an adoption scoped to that file or to a directory that holds it: an adoption for one prompt says nothing about the next. A retired adoption keeps its file but no longer counts. This file and tests may cite freely, since neither is given to every session. A command's help may show what an id looks like, but not cite one. The gate sees ids only, so a finding repeated without its id passes; whoever reads the diff must catch that.
+
 ### A retirement is held to the removal, and a dropped one leaves its number empty
 
 A removal keeps no trace of its reason, so a later session adds the thing back. The record holds the reason, and while what it retires is there the gate refuses it with the condition for its return, so whoever brings it back reads that first. A retired adoption keeps its file, or the next adoption would take its number and every mention of the old one would point at the new. A retirement's own number may be missing, because dropping the record is how a thing returns. What it retires is gone by then, so no check can tell a misspelled path or text from a removed one; whoever reads the diff must.
@@ -273,6 +291,10 @@ An arm aimed at wasted calls can leave every verdict as it was, so the compariso
 ### A shared fix is looked for as it stood before each merge
 
 Once one unit lands a fix, every other unit that made it merges the default branch, and its own diff no longer shows the fix. The units that met the conflict would be left out, so `friction shared` also reads each unit's work as it stood before each such merge. Three shared lines are not always a fix: two migrations that take one version number also share the line beside it and the end of the entry. Asking that three lines hold a letter or a digit drops those, but also a one-line helper that ends in a brace. The helper opens its block and closes it, so two such lines are enough around a whole block.
+
+### A failed gate counts under each thing it failed on
+
+Grouping by the check alone would put every failure of a gate in one row, and by the whole output would give each failure its own. So a step counts under each lint, test or message it names. A lint goes by its own name, since its message changes with the code it is about. A test keeps its full name, file and digits included: two tests that differ only there are two tests. Cargo's closing lines, such as `could not compile`, never name a group, because they would join unrelated failures. A failure nothing was read from is still counted, so a rule that misses shows.
 
 ### A unit started after a fix was seen only if its first claim came later
 

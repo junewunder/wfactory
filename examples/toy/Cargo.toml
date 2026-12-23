@@ -13,6 +13,7 @@ tempfile.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+cases.workspace = true
 clap.workspace = true
 jiff.workspace = true
 os.workspace = true
