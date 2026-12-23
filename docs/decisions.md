@@ -842,7 +842,7 @@ The store keeps one commit for a landing: a squash, the last of several, or a me
 So the revert is one three-way merge from the branch after the unit to the branch without it.
 Reverting commit by commit would stop on conflicts between the unit's own commits.
 A commit wf does not know as the unit's stays in and is named, since work taken out by mistake might go unseen.
-Another unit's commit is known by id, or by author, time and message, which a rebase keeps.
+Another unit's commit is known by id, or by author, time and message, which a rebase keeps, and belongs to whoever recorded it first.
 A second undo names the first even after that one landed: the way back is to undo the undo.
 
 ### A lane stops only by being killed

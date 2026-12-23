@@ -96,7 +96,8 @@ Everything it promises nothing about is the factory's own Rust.
   A commit a session itself rebased has a new id, so wf does not see it.
 - `tracker undo ID --note WHY` takes what one landed unit changed out of the branch by a new unit, checked and landed like any other.
   The revert covers that unit's commits only, however it landed: as several, squashed, rebased, or in a merge with other units.
-  Work of another unit that it started from and carried in stays, and is undone with that other unit.
+  Work of another unit that it started from or took in stays, and is undone with that other unit.
+  A unit that landed nothing but such work is refused, and the refusal names the other unit.
   Where the revert conflicts, or the two units' work cannot be told apart, none is made: the new unit starts from the branch and names the files.
   Name the kind for such units with `Factory::undoes_with`, and give it a program that works from the unit's body and lets a session change nothing.
   A program made for a GitHub issue would read the issue and build the change again, so the factory refuses such a kind.

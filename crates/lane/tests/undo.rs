@@ -242,7 +242,18 @@ fn an_undo_that_finished_with_nothing_landed_lets_another_be_made() {
 }
 
 fn hands_off(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    sessions_then_hand_off(cx, unit, 1)
+}
+
+fn hands_off_after_two_sessions(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    sessions_then_hand_off(cx, unit, 2)
+}
+
+fn sessions_then_hand_off(cx: &mut Cx<'_>, unit: &Unit, sessions: u32) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
+    for _ in 1..sessions {
+        cx.session(&workspace, &ask(&unit.body))?;
+    }
     let lane::Said::Done { candidate, .. } = cx.session(&workspace, &ask(&unit.body))? else {
         panic!("the session says it is done");
     };
@@ -257,13 +268,24 @@ fn hands_off(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 }
 
 fn handed_off(harness: &Harness, file: &str) -> (UnitId, String) {
-    let id = add(harness, &format!("write {file}"));
-    harness.plan(SessionPlan::writes(file, file));
+    add(harness, &format!("write {file}"));
+    handed_off_by(harness, hands_off, &[SessionPlan::writes(file, file)])
+}
+
+fn handed_off_by(
+    harness: &Harness,
+    program: lane::Program,
+    plans: &[SessionPlan],
+) -> (UnitId, String) {
+    for plan in plans {
+        harness.plan(plan.clone());
+    }
     let claim = harness.claim_next("lane");
+    let id = claim.unit.id;
     let mut store = harness.store();
     let settled = lane::run(
         &mut harness.setup(&mut store, &harness.worker),
-        hands_off,
+        program,
         &claim,
     );
     assert!(
@@ -382,6 +404,148 @@ fn a_unit_pushed_with_the_unlanded_candidate_it_started_from_is_undone_alone() {
         assert_eq!(files_once_undone(&harness, upper), without_upper);
         assert_eq!(files_once_undone(&harness, lower), without_lower);
     }
+}
+
+#[test]
+fn a_unit_that_landed_only_the_candidate_it_took_in_is_refused_and_names_whose_work_it_is() {
+    for (moved, started_from_it) in [(false, true), (true, true), (true, false)] {
+        let harness = world();
+        let older = (!started_from_it).then(|| add(&harness, "take it in"));
+        if let Some(older) = older {
+            Tracker::new(&mut harness.store())
+                .park(older, "later", harness.clock.now())
+                .unwrap();
+        }
+        let (maker, candidate) = handed_off(&harness, "lower.txt");
+        harness.clock.advance(EVERY);
+        let mut others = Vec::new();
+        if moved {
+            support::push_elsewhere(&harness.origin, "before.txt", "landed before");
+            others.push("before.txt");
+        }
+        let plan = if let Some(older) = older {
+            Tracker::new(&mut harness.store())
+                .unpark(older, "now", harness.clock.now())
+                .unwrap();
+            SessionPlan {
+                git_first: vec![["cherry-pick", &candidate].map(String::from).to_vec()],
+                ..says_done()
+            }
+        } else {
+            add_from(&harness, "land it as it is", &candidate);
+            says_done()
+        };
+        let lander = runs(&harness, one_session, &[plan]);
+        let refused = undo(&harness, lander).unwrap_err();
+        assert!(
+            matches!(&refused, NotUndone::OnlyWorkOfOthers { others, .. } if others.contains(&maker)),
+            "{refused}"
+        );
+        let named = format!("tracker undo {maker} --note WHY");
+        assert!(refused.to_string().contains(&named), "{refused}");
+        assert_eq!(ref_of(&harness, &lane::undo_ref(lander)), None);
+        let landed = lander_takes_one(&harness);
+        assert_eq!(landed.outcome_name(), "landed", "{landed:?}");
+        assert_eq!(files_once_undone(&harness, maker), others);
+    }
+}
+
+fn picks_then_writes(commit: &str, file: &str) -> SessionPlan {
+    SessionPlan {
+        git_first: vec![["cherry-pick", commit].map(String::from).to_vec()],
+        ..SessionPlan::writes(file, file)
+    }
+}
+
+#[test]
+fn a_candidate_taken_in_between_a_units_own_commits_is_told_apart_from_them() {
+    for moved in [false, true] {
+        let harness = world();
+        let (taken, candidate) = handed_off(&harness, "taken.txt");
+        let mut others = Vec::new();
+        if moved {
+            support::push_elsewhere(&harness.origin, "before.txt", "landed before");
+            others.push("before.txt");
+        }
+        add(&harness, "take it in halfway");
+        let taker = runs(
+            &harness,
+            two_sessions,
+            &[
+                SessionPlan::writes("one.txt", "1"),
+                picks_then_writes(&candidate, "two.txt"),
+            ],
+        );
+        let undone = undo(&harness, taker).unwrap();
+        assert_eq!(undone.commits.len(), 2, "{undone:?}");
+        let without_taker = [others.clone(), vec!["taken.txt"]].concat();
+        assert_eq!(files_once_undone(&harness, taker), without_taker);
+        Tracker::new(&mut harness.store())
+            .drop_unit(taken, "it landed with the other", harness.clock.now())
+            .unwrap();
+        let undone = undo(&harness, taken).unwrap();
+        assert_eq!(undone.commits.len(), 1, "{undone:?}");
+        let without_taken = [others, vec!["one.txt", "two.txt"]].concat();
+        assert_eq!(files_once_undone(&harness, taken), without_taken);
+    }
+}
+
+#[test]
+fn a_candidate_of_several_commits_taken_in_apart_is_told_apart_from_the_work_around_it() {
+    let harness = world();
+    add(&harness, "write two files");
+    let (taken, candidate) = handed_off_by(
+        &harness,
+        hands_off_after_two_sessions,
+        &["first.txt", "second.txt"].map(|file| SessionPlan::writes(file, file)),
+    );
+    add(&harness, "take it in piece by piece");
+    let taker = runs(
+        &harness,
+        two_sessions,
+        &[
+            picks_then_writes(&format!("{candidate}~1"), "one.txt"),
+            picks_then_writes(&candidate, "two.txt"),
+        ],
+    );
+    assert_eq!(
+        files_once_undone(&harness, taker),
+        ["first.txt", "second.txt"]
+    );
+    Tracker::new(&mut harness.store())
+        .drop_unit(taken, "it landed with the other", harness.clock.now())
+        .unwrap();
+    assert_eq!(files_once_undone(&harness, taken), ["one.txt", "two.txt"]);
+}
+
+#[test]
+fn a_candidate_that_changes_the_lines_of_the_commit_below_it_gets_no_revert() {
+    let harness = world();
+    let (taken, candidate) = handed_off(&harness, "shared.txt");
+    add(&harness, "write over it");
+    let taker = runs(
+        &harness,
+        two_sessions,
+        &[
+            SessionPlan::writes("shared.txt", "its own"),
+            SessionPlan {
+                git_first: vec![
+                    ["cherry-pick", "-X", "theirs", &candidate]
+                        .map(String::from)
+                        .to_vec(),
+                ],
+                ..SessionPlan::writes("two.txt", "2")
+            },
+        ],
+    );
+    let undone = undo(&harness, taker).unwrap();
+    assert_eq!(undone.mixed_with, [taken]);
+    assert_eq!(
+        undone.revert,
+        Revert::Conflicts {
+            files: vec![String::from("shared.txt")]
+        }
+    );
 }
 
 #[test]

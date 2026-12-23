@@ -6,7 +6,7 @@ use serde_json::Value;
 use tracker::{LandingStep, On, PULL_REQUEST_STEP, UnitId, WAIT_STEP, WaitInput};
 
 use crate::git::{AUTHOR, Git, ToolError, failed};
-use crate::made_by::Brought;
+use crate::made_by::{Below, Brought};
 use crate::pull_request::{
     MERGED_ALREADY_STEP, OWNER_PR_PROBE, PR_PROBE, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP,
     STACK_LANDER_PR_PROBE, is_ancestor, parse_pr_arg,
@@ -20,6 +20,7 @@ pub(crate) struct Change {
     pub(crate) before: String,
     pub(crate) after: String,
     pub(crate) left_beside: Vec<String>,
+    pub(crate) of_others: Vec<(UnitId, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +72,7 @@ impl Landings<'_> {
                 before: onto.clone(),
                 after: landing.commit.clone(),
                 left_beside: Vec::new(),
+                of_others: Vec::new(),
             }),
             (_, Some(number)) => self.merged_by_pull_request(landing, number)?,
             (None, None) => Found::Change(self.whole(&landing.commit)?),
@@ -82,6 +84,7 @@ impl Landings<'_> {
             before: self.first_parent(commit)?,
             after: commit.to_owned(),
             left_beside: Vec::new(),
+            of_others: Vec::new(),
         })
     }
 
@@ -116,19 +119,30 @@ impl Landings<'_> {
         Ok(listed.lines().map(str::to_owned).collect())
     }
 
-    pub(crate) fn own_commits(&self, before: &str, after: &str) -> Result<Vec<String>, ToolError> {
+    pub(crate) fn newest_first(&self, before: &str, after: &str) -> Result<Vec<String>, ToolError> {
+        let asked = ["rev-list", "--topo-order", after, &format!("^{before}")];
+        let listed = self.git.run(self.root, &asked)?;
+        Ok(listed.lines().map(str::to_owned).collect())
+    }
+
+    pub(crate) fn own_commits(&self, change: &Change) -> Result<Vec<String>, ToolError> {
         let listed = self.git.run(
             self.root,
             &[
                 "log",
                 "--no-show-signature",
                 "--no-merges",
-                "--format=%h %s",
-                after,
-                &format!("^{before}"),
+                "--format=%H %h %s",
+                &change.after,
+                &format!("^{}", change.before),
             ],
         )?;
-        Ok(listed.lines().map(str::to_owned).collect())
+        Ok(listed
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(commit, _)| !change.of_others.iter().any(|(_, other)| other == commit))
+            .map(|(_, told)| told.to_owned())
+            .collect())
     }
 
     pub(crate) fn files(&self, change: &Change) -> Result<BTreeSet<String>, ToolError> {
@@ -256,6 +270,7 @@ impl Landings<'_> {
             before,
             after: landed.clone(),
             left_beside: Vec::new(),
+            of_others: Vec::new(),
         }))
     }
 
@@ -291,6 +306,7 @@ impl Landings<'_> {
                         before,
                         after: at,
                         left_beside: Vec::new(),
+                        of_others: Vec::new(),
                     }),
                     Err(files) => Found::CannotBeToldApart(Mixed {
                         change: self.whole(&at)?,
@@ -328,6 +344,7 @@ impl Landings<'_> {
             before,
             after: head.to_owned(),
             left_beside,
+            of_others: Vec::new(),
         }))
     }
 
@@ -369,16 +386,44 @@ impl Landings<'_> {
                 with: BTreeSet::from([other]),
             }));
         }
-        let beside = self.of_others(&change, &held, unit, brought)?;
-        let commits = beside.iter().map(|(_, commit)| commit);
-        Ok(match self.with_all(change.before.clone(), commits)? {
+        let others = self.of_others(&change, &held, unit, brought)?;
+        let change = Change {
+            of_others: others.newest_first,
+            ..change
+        };
+        let theirs = change.of_others.iter().map(|(_, commit)| commit);
+        let before = match others.below {
+            Below::OnlyOthers => self.with_all(change.before.clone(), theirs)?,
+            Below::WorkOfTheUnit => self.with_each_alone(&change, theirs.rev())?,
+            Below::WorkOfNobodyKnown => Err(self.files(&change)?.into_iter().collect()),
+        };
+        Ok(match before {
             Ok(before) => Found::Change(Change { before, ..change }),
             Err(files) => Found::CannotBeToldApart(Mixed {
-                change,
                 files,
-                with: beside.iter().map(|(other, _)| *other).collect(),
+                with: change.of_others.iter().map(|(other, _)| *other).collect(),
+                change,
             }),
         })
+    }
+
+    fn with_each_alone<'c>(
+        &self,
+        change: &Change,
+        oldest_first: impl Iterator<Item = &'c String>,
+    ) -> Result<Result<String, Vec<String>>, ToolError> {
+        let mut onto = change.before.clone();
+        for commit in oldest_first {
+            let parents = self.parents(commit)?;
+            let [parent] = parents.as_slice() else {
+                return Ok(Err(self.files(change)?.into_iter().collect()));
+            };
+            match self.merged(Some(parent), &onto, commit)? {
+                Ok(tree) => onto = self.commit(&tree, &[&onto], "what landed beside it")?,
+                Err(files) => return Ok(Err(files)),
+            }
+        }
+        Ok(Ok(onto))
     }
 
     fn with_all<'c>(

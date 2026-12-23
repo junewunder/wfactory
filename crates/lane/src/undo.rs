@@ -64,6 +64,16 @@ pub enum NotUndone {
     )]
     NoChangeOfItsOwn { unit: UnitId, commit: String },
     #[error(
+        "unit {unit} landed as {commit}, and all wf finds in that is work of {}, so it makes no revert: to take that work out, run {}, which works once the unit it names is done or dropped",
+        others.iter().map(|other| format!("unit {other}")).collect::<Vec<_>>().join(", "),
+        others.iter().map(|other| format!("tracker undo {other} --note WHY")).collect::<Vec<_>>().join(" and ")
+    )]
+    OnlyWorkOfOthers {
+        unit: UnitId,
+        commit: String,
+        others: BTreeSet<UnitId>,
+    },
+    #[error(
         "unit {unit} landed as {commit}, which {branch} does not hold: if this checkout is behind, run git fetch; if the branch was moved back, the change is already gone from it"
     )]
     NotOnTheBranch {
@@ -176,11 +186,14 @@ pub fn undo(
     let mut parts = Vec::new();
     let mut unclear = BTreeSet::new();
     let mut mixed_with = BTreeSet::new();
+    let mut only_brought_along = BTreeSet::new();
     for step in &own {
         match landings.change_of(step, &brought)? {
             Found::Change(change) => {
                 let files = landings.files(&change)?;
-                if !files.is_empty() {
+                if files.is_empty() {
+                    only_brought_along.extend(change.of_others.iter().map(|(other, _)| *other));
+                } else {
                     parts.push(Part {
                         landed: step.commit.clone(),
                         change,
@@ -203,6 +216,13 @@ pub fn undo(
             }
         }
     }
+    if parts.is_empty() && !only_brought_along.is_empty() {
+        return Err(NotUndone::OnlyWorkOfOthers {
+            unit: unit.id,
+            commit: newest.commit.clone(),
+            others: only_brought_along,
+        });
+    }
     if parts.is_empty() {
         return Err(NotUndone::NoChangeOfItsOwn {
             unit: unit.id,
@@ -212,7 +232,7 @@ pub fn undo(
     let later = later_units(&landings, store, &all, &brought, unit.id, &parts, &tip)?;
     let mut commits = Vec::new();
     for part in parts.iter().rev() {
-        for commit in landings.own_commits(&part.change.before, &part.change.after)? {
+        for commit in landings.own_commits(&part.change)? {
             if !commits.contains(&commit) {
                 commits.push(commit);
             }
