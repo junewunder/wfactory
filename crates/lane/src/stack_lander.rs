@@ -1,10 +1,13 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use jobs::DiskSpace;
 use os::Disk;
 use serde::{Deserialize, Serialize};
 
+use crate::being_checked::{BEING_CHECKED_FOR, SAID_AGAIN_EVERY, say_only};
 use crate::brings_back::{Lost, lost_in};
 use crate::git::{AUTHOR, Git, ToolError};
 use crate::ignored_files::IgnoredFiles;
@@ -39,6 +42,7 @@ pub struct ToGate<'a> {
     pub commit: &'a str,
     pub pull_requests: &'a [u64],
     pub free_a_low_disk_before_the_start: &'a dyn Fn(),
+    pub say_it_is_still_checked: &'a dyn Fn(),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -132,6 +136,7 @@ enum Base {
 }
 
 type ReadDisk = Box<dyn Fn(&Path) -> Result<Disk, String>>;
+type ReadTime = Box<dyn Fn() -> Timestamp>;
 
 pub struct StackLander {
     gh: Gh,
@@ -142,6 +147,9 @@ pub struct StackLander {
     most: usize,
     most_ignored_bytes: u64,
     read_disk: ReadDisk,
+    read_time: ReadTime,
+    say_again_at: Cell<Timestamp>,
+    may_have_said_so: Cell<bool>,
     unmeasured_since_a_gate: bool,
     home: Option<PathBuf>,
     resolvers: Vec<Resolver>,
@@ -164,6 +172,9 @@ impl StackLander {
             most: DEFAULT_MOST_STACKED,
             most_ignored_bytes: DEFAULT_MOST_IGNORED_BYTES,
             read_disk: Box::new(Disk::read),
+            read_time: Box::new(crate::github::now),
+            say_again_at: Cell::new(Timestamp::MIN),
+            may_have_said_so: Cell::new(true),
             unmeasured_since_a_gate: true,
             home: None,
             resolvers: Vec::new(),
@@ -194,6 +205,11 @@ impl StackLander {
         self
     }
 
+    pub fn reads_time_with(mut self, read: impl Fn() -> Timestamp + 'static) -> StackLander {
+        self.read_time = Box::new(read);
+        self
+    }
+
     pub fn home(mut self, home: Option<PathBuf>) -> StackLander {
         self.home = home;
         self
@@ -214,6 +230,7 @@ impl StackLander {
     ) -> Result<StackRound, E> {
         let span = tracing::info_span!("stack_lander.round", branch = self.repo.branch);
         let _entered = span.enter();
+        self.say_nothing_is_checked();
         self.keep_the_tree_within_its_bound();
         let mut round = StackRound::default();
         let mut to_try = vec![self.next_to_try()?];
@@ -300,7 +317,45 @@ impl StackLander {
         Ok(round)
     }
 
+    fn say_what_is_checked(&self, on: &[Finished]) {
+        let now = (self.read_time)();
+        let after = |wait| now.saturating_add(wait).unwrap_or(Timestamp::MAX);
+        let (until, again_at) = (after(BEING_CHECKED_FOR), after(SAID_AGAIN_EVERY));
+        self.say_again_at.set(again_at);
+        if !on.is_empty() {
+            self.may_have_said_so.set(true);
+        }
+        let heads: Vec<&str> = on.iter().map(Finished::head).collect();
+        match say_only(&self.repo, &heads, until) {
+            Ok(()) => {
+                self.may_have_said_so.set(!on.is_empty());
+                tracing::info!(name: "stack_lander.said_what_is_checked", pull_requests = ?numbers(on), until = %until, "stack_lander.said_what_is_checked");
+            }
+            Err(why) => {
+                tracing::warn!(name: "stack_lander.did_not_say_what_is_checked", pull_requests = ?numbers(on), why = %why, "stack_lander.did_not_say_what_is_checked");
+            }
+        }
+    }
+
+    fn say_nothing_is_checked(&self) {
+        if self.may_have_said_so.get() {
+            self.say_what_is_checked(&[]);
+        }
+    }
+
+    fn say_again_when_due(&self, on: &[Finished]) {
+        if !on.is_empty() && (self.read_time)() >= self.say_again_at.get() {
+            self.say_what_is_checked(on);
+        }
+    }
+
     fn landed(&self, stack: &Stack, round: &mut StackRound) -> Result<bool, Error> {
+        let landed = self.landed_as_checked(stack, round);
+        self.say_nothing_is_checked();
+        landed
+    }
+
+    fn landed_as_checked(&self, stack: &Stack, round: &mut StackRound) -> Result<bool, Error> {
         if !self.still_finished(stack)? || !self.pushed(stack)? {
             tracing::info!(name: "stack_lander.started_over", commit = stack.commit, base = stack.base, "stack_lander.started_over");
             round.started_over = true;
@@ -703,12 +758,20 @@ impl StackLander {
         tracing::info!(name: "stack_lander.gating", pull_requests = ?pull_requests, commit = stack.commit, "stack_lander.gating");
         let tree = self.tree();
         self.unmeasured_since_a_gate = true;
+        if !stack.on.is_empty() {
+            self.say_what_is_checked(&stack.on);
+        }
         let gated = gate(&ToGate {
             tree: &tree,
             commit: &stack.commit,
             pull_requests: &pull_requests,
             free_a_low_disk_before_the_start: &|| self.remove_ignored_files_if(false),
-        })?;
+            say_it_is_still_checked: &|| self.say_again_when_due(&stack.on),
+        });
+        if !matches!(gated, Ok(Gated::Passed)) {
+            self.say_nothing_is_checked();
+        }
+        let gated = gated?;
         let (verdict, why) = match &gated {
             Gated::Passed => ("passed", ""),
             Gated::Failed { why, .. } => ("failed", why.as_str()),

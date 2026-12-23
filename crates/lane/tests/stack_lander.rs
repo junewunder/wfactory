@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lane::{
-    Gated, Repo, ResolveFn, Resolver, STACK_LANDER_STATUS, StackLander, StackRound, ToGate,
-    WordsFrom,
+    BEING_CHECKED_FOR, BEING_CHECKED_REFS, Gated, Repo, ResolveFn, Resolver, SAID_AGAIN_EVERY,
+    STACK_LANDER_STATUS, StackLander, StackRound, ToGate, WordsFrom,
 };
 use support::Harness;
 use support::fake_gh::FakeGh;
@@ -194,6 +194,20 @@ impl Stacks {
                     && call.contains(&format!("context={STACK_LANDER_STATUS}"))
             })
             .count()
+    }
+
+    fn said_to_be_checked(&self) -> Vec<(String, i64)> {
+        let refs = support::git(
+            &self.harness.origin,
+            &["for-each-ref", "--format=%(refname)", BEING_CHECKED_REFS],
+        );
+        refs.lines()
+            .map(|name| {
+                let said = name.strip_prefix(&format!("{BEING_CHECKED_REFS}main/"));
+                let (head, until) = said.unwrap().split_once('/').unwrap();
+                (head.to_owned(), until.parse().unwrap())
+            })
+            .collect()
     }
 
     fn comments(&self) -> Vec<String> {
@@ -952,6 +966,130 @@ fn one_machine_holds_one_stack_lander_for_a_branch() {
     ));
     drop(held);
     lane::hold_stack_lander(&harness.state_dir, "main").unwrap();
+}
+
+#[test]
+fn the_heads_of_a_stack_are_said_to_be_checked_only_while_its_gate_runs_however_it_ends() {
+    let no_verdict = || Gated::NoVerdict {
+        why: String::from("it was killed"),
+    };
+    let stopped = || Gated::Stopped {
+        why: String::from("its run is closed"),
+    };
+    let failed = || Gated::Failed {
+        why: String::from("exit code 101"),
+        output: String::from(GATE_SAYS),
+    };
+    let endings: [&dyn Fn() -> Result<Gated, lane::Error>; 5] = [
+        &|| Ok(Gated::Passed),
+        &|| Ok(failed()),
+        &|| Ok(no_verdict()),
+        &|| Ok(stopped()),
+        &|| {
+            Err(lane::Error::StackLanderTaken {
+                branch: String::from("main"),
+            })
+        },
+    ];
+    for (at, ends) in endings.iter().enumerate() {
+        let stacks = Stacks::new();
+        stacks.starts_a_list();
+        let mut heads = ["zebra", "apple"].map(|line| stacks.finishes_adding(line).1);
+        heads.sort();
+        let left_out = stacks.finishes_with(LIST, "nothing in common\n");
+        let mut gates = 0;
+        let mut lander = stacks.lander_with(puts_the_base_branchs_line_first_or_gives_up);
+        let _ = lander.round(&mut |asked: &ToGate<'_>| {
+            let said: Vec<String> = stacks
+                .said_to_be_checked()
+                .into_iter()
+                .map(|(head, _)| head)
+                .collect();
+            if gates == 0 {
+                assert_eq!(said, heads, "ending {at}");
+                assert!(!said.contains(&stacks.gh.head_of(left_out)));
+            }
+            assert_eq!(said.len(), asked.pull_requests.len(), "ending {at}");
+            gates += 1;
+            ends()
+        });
+        assert!(gates > 0, "ending {at}");
+        assert_eq!(stacks.said_to_be_checked(), [], "ending {at}");
+    }
+}
+
+fn puts_the_base_branchs_line_first_or_gives_up(
+    tree: &Path,
+    files: &[String],
+) -> Result<(), String> {
+    let theirs = support::git(tree, &["show", &format!(":2:{LIST}")]);
+    if theirs.starts_with("nothing") {
+        return Err(String::from("cannot settle it"));
+    }
+    puts_the_base_branchs_line_first(tree, files)
+}
+
+#[test]
+fn a_long_gate_says_again_what_it_checks_before_what_it_said_runs_out() {
+    let stacks = Stacks::new();
+    stacks.finishes("one.txt");
+    let head = stacks.gh.head_of(1);
+    let now = Rc::new(Cell::new(jiff::Timestamp::UNIX_EPOCH));
+    let reads = now.clone();
+    let mut lander = stacks.lander().reads_time_with(move || reads.get());
+    let said_until = |at: jiff::Timestamp| [(head.clone(), (at + BEING_CHECKED_FOR).as_second())];
+    lander
+        .round(&mut |asked: &ToGate<'_>| {
+            for _ in 0..4 {
+                let said_at = now.get();
+                (asked.say_it_is_still_checked)();
+                assert_eq!(stacks.said_to_be_checked(), said_until(said_at));
+                now.set(said_at + SAID_AGAIN_EVERY);
+                (asked.say_it_is_still_checked)();
+                assert_eq!(stacks.said_to_be_checked(), said_until(now.get()));
+            }
+            Ok::<_, lane::Error>(Gated::Passed)
+        })
+        .unwrap();
+    stacks.assert_merged(1);
+}
+
+#[test]
+fn a_gate_runs_and_lands_though_no_remote_ref_can_say_what_it_checks() {
+    let stacks = Stacks::new();
+    stacks.finishes("one.txt");
+    let hook = stacks.harness.origin.join("hooks/update");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    os::write_program(
+        &hook,
+        format!("#!/bin/sh\ncase \"$1\" in {BEING_CHECKED_REFS}*) exit 1 ;; esac\n"),
+    )
+    .unwrap();
+    stacks.round();
+    assert_eq!(stacks.said_to_be_checked(), []);
+    stacks.assert_merged(1);
+}
+
+#[test]
+fn a_new_lander_takes_back_what_a_killed_one_said_and_leaves_what_another_machine_said() {
+    let stacks = Stacks::new();
+    stacks.finishes("one.txt");
+    support::quiet_crashes();
+    let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stacks
+            .lander()
+            .round(&mut |_: &ToGate<'_>| -> Result<Gated, lane::Error> {
+                std::panic::panic_any("killed during the gate")
+            })
+    }));
+    assert!(killed.is_err());
+    assert_eq!(stacks.said_to_be_checked().len(), 1);
+    let elsewhere = format!("{BEING_CHECKED_REFS}main/{}/99", stacks.tip());
+    support::git(&stacks.harness.origin, &["update-ref", &elsewhere, "main"]);
+    stacks.gh.status(&stacks.gh.head_of(1), GATE, "failure");
+    let tip = stacks.tip();
+    assert!(stacks.round().did_nothing());
+    assert_eq!(stacks.said_to_be_checked(), [(tip, 99)]);
 }
 
 fn killed_after_command(at: usize, notices_late: bool) -> bool {
