@@ -31,7 +31,7 @@ wakes.jsonl is only ever appended to: each wait adds one line, under the lock th
                   the wait limit and the name it waited as, null when none was given
                   (older lines have a generation number instead)
   ended_by        news, fault, time, superseded, failed (error says why) or stopped (by a signal)
-  machines        by name: host, cursor_before, cursor_after, state (news, unreachable, superseded when
+  machines        by name: host, cursor_before, cursor_after, state (news, news_error, unreachable, superseded when
                   another overseer attends there, stopped before it answered, or not_asked), items as the factory gave them, new_faults and cleared_faults,
                   and error or faults_error where one could not be read
   text            what the wait printed; items a superseded wait got are in machines but were never shown
@@ -96,7 +96,8 @@ def setup(root, factory):
 def run(*args, timeout=45, check=True):
     p = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     if check and p.returncode:
-        raise RuntimeError((p.stderr or p.stdout or 'command failed')[-1200:])
+        error = ConnectionError if p.returncode == 255 else RuntimeError
+        raise error((p.stderr or p.stdout or 'command failed')[-1200:])
     return p.stdout.strip()
 
 
@@ -141,6 +142,8 @@ def host(name, command):
 def machine_view(name, command, local=None):
     try:
         s = local if name == 'local' and local is not None else json.loads(run(*command, 'status', '--json', timeout=40))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return dict(machine=host(name, command), error=str(e).strip()[-400:], unreachable=True)
     except Exception as e:
         return {'machine': host(name, command), 'error': str(e)[-400:]}
     lanes = [{k: l.get(k) for k in ('lane', 'unit', 'step', 'since', 'running', 'left_down')} for l in s.get('lanes') or []]
@@ -360,22 +363,29 @@ def fault_news(told, faults):
     return [f for f in faults if f['key'] not in told], [key for key in told if key not in standing]
 
 
-def unreachable_key(name):
-    return f'unreachable:{name}'
+def failure_key(name, kind, reason):
+    if kind == 'unreachable':
+        return f'unreachable:{name}'
+    return f'news_error:{name}:' + hashlib.sha256(reason.encode()).hexdigest()[:12]
 
 
 def machine_fault_news(name, told, outcome, view):
-    """An unreachable machine says nothing about its factory's standing faults."""
+    """Only a readable status can clear factory faults, and only a news reply can resolve a news error."""
     kind, value = outcome
-    key = unreachable_key(name)
-    if kind == 'unreachable':
-        new = [] if key in told else [dict(key=key, since=now(), reason=value)]
-        return new, []
-    if view.get('faults') is not None:
-        return fault_news(told, view['faults'])
-    if key in told and kind in ('news', 'superseded'):
-        return [], [key]
-    return [], []
+    if view.get('unreachable') and kind in (None, 'stopped'):
+        kind, value = 'unreachable', view['error']
+    faults = list(view.get('faults') or [])
+    if kind in ('unreachable', 'news_error'):
+        faults.append(dict(key=failure_key(name, kind, value), since=now(), reason=value))
+
+    def observed(key):
+        if key == f'unreachable:{name}':
+            return kind in ('unreachable', 'news', 'news_error', 'superseded') or view.get('faults') is not None
+        if key.startswith(f'news_error:{name}:'):
+            return kind in ('news', 'news_error', 'superseded')
+        return view.get('faults') is not None
+
+    return fault_news([key for key in told if observed(key)], faults)
 
 
 def handoff(s, *, retired):
@@ -613,12 +623,12 @@ def watch(record, minutes, overseer, before_names):
     def settle(name, state, value):
         outcome[name] = (state, value)
         record['machines'][name] |= dict(state=state) | (
-            dict(items=value.get('items') or []) if state == 'news' else dict(error=value) if state == 'unreachable' else {})
+            dict(items=value.get('items') or []) if state == 'news' else dict(error=value) if state in ('unreachable', 'news_error') else {})
 
-    def unreachable(name, reason):
+    def failure(name, reason, kind='unreachable'):
         nonlocal woke
-        settle(name, 'unreachable', reason)
-        if unreachable_key(name) not in already_told.get(name, []):
+        settle(name, kind, reason)
+        if failure_key(name, kind, reason) not in already_told.get(name, []):
             woke = True
 
     for name, command in every.items():
@@ -629,9 +639,9 @@ def watch(record, minutes, overseer, before_names):
                                            text=True, start_new_session=True)
         except OSError as e:
             if name == 'local' and isinstance(e, FileNotFoundError) and not Path(FACTORY).exists():
-                unreachable(name, f'The local factory binary has moved from {FACTORY}. Register the bridge again with the new path.')
+                failure(name, f'The local factory binary has moved from {FACTORY}. Register the bridge again with the new path.')
             else:
-                unreachable(name, str(e))
+                failure(name, str(e))
             continue
         record['machines'][name]['state'] = 'stopped'
         threading.Thread(target=collect, args=(name, procs[name]), daemon=True).start()
@@ -678,19 +688,22 @@ def watch(record, minutes, overseer, before_names):
                 settle(name, 'news', news)
                 woke = woke or bool(news.get('woke'))
             except ValueError:
-                unreachable(name, (err or out or f'exit {code}').strip()[-400:])
+                reason = (err or out or f'exit {code}').strip()[-400:]
+                failure(name, reason, 'unreachable' if code == 255 else 'news_error')
     finally:
         timed_out = not woke and not by and time.monotonic() >= deadline
         for name, p in procs.items():
             kill(p)
-            if timed_out:
-                unreachable(name, 'No answer before the deadline.')
+            if seen and seen.get(name, {}).get('unreachable'):
+                failure(name, seen[name]['error'])
+            elif timed_out:
+                failure(name, 'No answer before the deadline.')
             else:
                 settle(name, 'stopped', None)
     if by:
         end(record, 'superseded', superseded_line(by))
         return {}, {}
-    if not woke and all(o[0] in ('unreachable', 'superseded') for o in outcome.values()):
+    if not woke and all(o[0] in ('unreachable', 'news_error', 'superseded') for o in outcome.values()):
         time.sleep(max(0, began + minutes*60 - time.monotonic()))
     if seen is None:
         seen = look()
@@ -715,7 +728,7 @@ def watch(record, minutes, overseer, before_names):
             lines.append('  no news yet (stopped when something else ended the wait; its cursor stays put)')
         elif not (items or new or cleared):
             lines.append('  nothing new')
-        if seen.get(name, {}).get('error'):
+        if kind != 'unreachable' and seen.get(name, {}).get('error'):
             lines.append(f'  standing faults not read: {seen[name]["error"]}')
         wake = [i for i in items if i.get('tier') == 'wake'] + [dict(at=f.get('since'), kind='fault '+f['key'], says=f.get('reason', '')) for f in new]
         summary = [i for i in items if i.get('tier') != 'wake'] + [dict(kind='fault '+key, says='cleared') for key in cleared]

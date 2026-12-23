@@ -23,6 +23,8 @@ news) echo "$@" >> news-args
   if superseded; then echo '{"after":"x","cursor":"'$me'-superseded","woke":false,"items":[],"superseded_by":"'$(cat attended)'"}'; exit 0; fi
   case "$*" in *--wait*) ;; *) echo '{"after":null,"cursor":"'$me'-0","woke":false,"items":[]}'; exit 0;; esac
   case "$(cat mode)" in
+  refuse) echo "nobody attends run 8 yet, run attend $name first, then wait again" >&2; exit 1;;
+  disconnect) touch disconnected; sleep 60;;
   summary) echo '{"after":"x","cursor":"'$me'-summary","woke":false,"items":[{"tier":"summary","kind":"landed","unit":36}]}';;
   wake) echo '{"after":"x","cursor":"'$me'-woke","woke":true,"items":[
     {"tier":"summary","kind":"landed","at":"2026-12-19T00:45:57.487Z","unit":36,"title":"Tidy the parser","says":"landed 4011d75"},
@@ -43,6 +45,9 @@ esac
 SSH = """#!/bin/sh
 for last; do :; done
 for host; do test "$host" = "$last" && break; prev=$host; done
+if test "$prev" = fakehost && test -f other/disconnected; then
+  echo "ssh: connection lost" >&2; exit 255
+fi
 test "$prev" = downhost && { echo "ssh: connect to host downhost: No route to host" >&2; exit 255; }
 exec sh -c "$last"
 """
@@ -304,6 +309,25 @@ with tempfile.TemporaryDirectory() as tmp:
         began = time.monotonic()
         out = inside('bridge.FAULTS_EVERY = 1; bridge.wait(1)')
         assert time.monotonic() - began < 30 and 'low_disk' in out and out.splitlines()[-1] == 'woke: news', 'a fault ends a wait that has no news: ' + out
+
+        (root/'other'/'mode').write_text('disconnect')
+        before = cursors()
+        began = time.monotonic()
+        out = inside('bridge.FAULTS_EVERY = .5; bridge.wait(240)')
+        assert time.monotonic() - began < 10 and 'fault unreachable:other · ssh: connection lost' in out, out
+        assert wakes()[-1]['ended_by'] == 'fault' and told()['other'] == ['low_disk', 'unreachable:other'], out
+        (root/'other'/'disconnected').unlink()
+        faults()
+        out, _ = wait('sleep', 'refuse', '--attended-by', attends(), timeout=10)
+        assert 'fault unreachable:other · cleared' in out and 'fault news_error:other:' in out, out
+        assert f'nobody attends run 8 yet, run attend {attends()} first' in out and out.endswith('woke: news\n'), out
+        assert 'fault low_disk · cleared' in out and cursors() == before, 'a refusal still allows status but cannot move a cursor'
+        out, _ = wait('summary', 'refuse', '--attended-by', attends())
+        assert 'nobody attends' not in out and 'cleared' not in out and out.endswith('woke: time\n'), out
+        out, _ = wait('summary', 'summary')
+        assert re.search(r'fault news_error:other:\w+ · cleared', out) and told()['other'] == [], out
+        faults(low)
+        wait('summary', 'summary')
 
         for override, expected in [(None, 30), (None, 60), (7, 7), (None, 240)]:
             out, _ = wait('summary', 'summary', minutes=override)
