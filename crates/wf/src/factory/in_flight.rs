@@ -171,6 +171,92 @@ mod tests {
         assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
     }
 
+    fn held(dir: &Path, now: jiff::Timestamp) -> Option<lane::ClaimsHeld> {
+        lane::claims_held(&dir.join("state"), now)
+    }
+
+    #[test]
+    fn up_holds_claims_while_it_waits_and_until_the_last_old_lane_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let claim = holds_up_a_move(dir.path());
+        opens_a_run_on_an_earlier_build(dir.path(), tracker::StopTime::Clear);
+        let os = Scripted::new();
+        let old_lane = |act: &dyn Fn(&mut jobs::Jobs<'_>)| {
+            let at = jiff::Timestamp::UNIX_EPOCH;
+            let mut store = crate::commands::open_store(&dir.path().join("state"), at).unwrap();
+            act(&mut jobs::Jobs::new(&mut store, &os));
+        };
+        old_lane(&|jobs| {
+            let request = jobs::Request {
+                sandbox: None,
+                command: vec![String::from("lane")],
+                dir: dir.path().to_path_buf(),
+                env: Default::default(),
+                output_dir: dir.path().join("jobs"),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                stop_timeout: std::time::Duration::from_secs(1),
+                time_limit: None,
+                tag: Some(String::from("run1.m1.n1")),
+            };
+            jobs.launch(&request, "keeper", jiff::Timestamp::UNIX_EPOCH)
+                .unwrap();
+        });
+        let factory = asks_no_worker().program("unit", works_in_a_tree);
+        let sleeps = std::cell::Cell::new(0);
+        let said = up_sleeping(
+            &factory,
+            &os,
+            dir.path(),
+            &["--when-quiet", "2h", "--hold-claims"],
+            &|now| {
+                let held = held(dir.path(), now).expect("claims are held at every sleep");
+                assert!(held.why.contains("move the run onto wf build"), "{held:?}");
+                sleeps.set(sleeps.get() + 1);
+                match sleeps.get() {
+                    1 => assert!(held.until > now + jiff::SignedDuration::from_mins(119)),
+                    2 => finish(dir.path(), &claim, now),
+                    3 => on_the_runs(dir.path(), |runs| {
+                        let run = runs.open_run().unwrap().unwrap();
+                        runs.move_to_build(&run, &os::Build::running().unwrap(), || now)
+                            .unwrap();
+                    }),
+                    4 => old_lane(&|jobs| {
+                        let lane = &jobs.tagged_from("run1.m1.").unwrap()[0];
+                        jobs.stop(lane.id, "keeper", "the run moved", now).unwrap();
+                    }),
+                    _ => panic!("up waits on after the old lane is gone"),
+                }
+            },
+        )
+        .unwrap();
+        assert!(said.starts_with("changed run 1"), "{said}");
+        assert_eq!(sleeps.get(), 4);
+        assert_eq!(held(dir.path(), jiff::Timestamp::UNIX_EPOCH), None);
+    }
+
+    #[test]
+    fn up_lets_claims_go_when_it_gives_up_and_holds_none_unless_asked() {
+        for (words, holds) in [
+            (&["--when-quiet", "100s", "--hold-claims"][..], true),
+            (&["--when-quiet", "100s"], false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            holds_up_a_move(dir.path());
+            opens_a_run_on_an_earlier_build(dir.path(), tracker::StopTime::Clear);
+            let factory = asks_no_worker().program("unit", works_in_a_tree);
+            let last = std::cell::Cell::new(jiff::Timestamp::UNIX_EPOCH);
+            let said = up_sleeping(&factory, &Scripted::new(), dir.path(), words, &|now| {
+                assert_eq!(held(dir.path(), now).is_some(), holds, "{words:?} at {now}");
+                last.set(now);
+            })
+            .unwrap();
+            assert!(said.contains("is handed back at step 0"), "{said}");
+            assert_eq!(held(dir.path(), last.get()), None, "{words:?}");
+        }
+    }
+
     #[test]
     fn up_when_quiet_gives_up_at_its_length_or_the_stop_time_and_moves_nothing() {
         let dir = tempfile::tempdir().unwrap();

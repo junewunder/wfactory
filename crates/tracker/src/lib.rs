@@ -157,6 +157,7 @@ pub struct Tracker<'store> {
     too_long: Vec<String>,
     fenced_keys: Option<String>,
     only_kinds: Option<String>,
+    only_units: Option<Vec<UnitId>>,
     acting: Acting,
 }
 
@@ -184,6 +185,7 @@ impl<'store> Tracker<'store> {
             too_long: Vec::new(),
             fenced_keys: None,
             only_kinds: None,
+            only_units: None,
             acting: Acting::default(),
         }
     }
@@ -203,6 +205,17 @@ impl<'store> Tracker<'store> {
         self
     }
 
+    pub fn with_only_units(mut self, units: Option<&[UnitId]>) -> Tracker<'store> {
+        self.only_units = units.map(<[UnitId]>::to_vec);
+        self
+    }
+
+    fn only_units(&self) -> Option<String> {
+        self.only_units
+            .as_ref()
+            .map(|units| json!(units).to_string())
+    }
+
     pub fn queued_unfenced(&self, prefix: &str, now: Timestamp) -> Result<Vec<Unit>, Error> {
         let (only, not) = label_params(&self.labels);
         let too_long = json!(self.too_long).to_string();
@@ -210,10 +223,10 @@ impl<'store> Tracker<'store> {
             .store
             .sql()?
             .prepare(&format!(
-                "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {FITS} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
+                "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
             ))?
             .query_map(
-                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": prefix, ":kinds": self.only_kinds},
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": prefix, ":kinds": self.only_kinds, ":units": self.only_units()},
                 UnitRow::read,
             )?
             .collect::<Result<_, _>>()?;
@@ -368,21 +381,22 @@ impl<'store> Tracker<'store> {
         let fit_rule_applies = !self.too_long.is_empty();
         let fenced = self.fenced_keys.clone();
         let kinds = self.only_kinds.clone();
+        let units = self.only_units();
         let mut change = self.begin()?;
         let next: Option<i64> = change
             .sql()
             .query_row(
                 &format!(
-                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {FITS} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
+                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
                 ),
-                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": fenced, ":kinds": kinds},
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": fenced, ":kinds": kinds, ":units": units},
                 |row| row.get(0),
             )
             .optional()?;
         let wont_fit: i64 = if next.is_none() && fit_rule_applies {
             change.sql().query_row(
-                &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS}"),
-                named_params! {":only": only, ":not": not, ":now": now.as_millisecond(), ":kinds": kinds},
+                &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS}"),
+                named_params! {":only": only, ":not": not, ":now": now.as_millisecond(), ":kinds": kinds, ":units": units},
                 |row| row.get(0),
             )?
         } else {
@@ -1154,6 +1168,8 @@ fn label_params(labels: &LabelFilter) -> (String, String) {
 pub(crate) const TAKEN: &str = "(json_array_length(:only) = 0 OR id IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(:only)))) AND id NOT IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(:not)))";
 
 const OF_KINDS: &str = "(:kinds IS NULL OR kind IN (SELECT value FROM json_each(:kinds)))";
+
+const OF_UNITS: &str = "(:units IS NULL OR id IN (SELECT value FROM json_each(:units)))";
 
 const FITS: &str = "kind NOT IN (SELECT value FROM json_each(:too_long))";
 

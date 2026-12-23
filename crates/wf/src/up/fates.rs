@@ -122,7 +122,7 @@ mod tests {
     use lane::{Fate, Preview, PutBack};
     use machines::unit::State;
 
-    use super::super::preview::{InFlight, hand_back_refused};
+    use super::super::preview::{InFlight, WaitedForQuiet, hand_back_refused};
     use crate::output::Render;
 
     fn in_flight(fate: Fate) -> Preview {
@@ -175,9 +175,9 @@ mod tests {
             "{text}"
         );
         assert!(
-            hand_back_refused(1, false).contains("--hand-back"),
+            hand_back_refused(1, WaitedForQuiet::No).contains("--hand-back"),
             "{}",
-            hand_back_refused(1, false)
+            hand_back_refused(1, WaitedForQuiet::No)
         );
     }
 

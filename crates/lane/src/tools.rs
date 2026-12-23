@@ -25,6 +25,7 @@ use crate::keyed::{
 use crate::review::ReviewStep;
 use crate::session::{Ask, SessionStart, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT, fresh_session_id};
 use crate::session_build::Ready;
+use crate::session_time::CheckCall;
 use crate::submit::Submitter;
 use crate::work::CheckRunTag;
 use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, work_tree};
@@ -529,6 +530,19 @@ impl SessionScope {
             check = check.name
         );
         let _entered = span.enter();
+        let call = CheckCall::begin(runner.store, self.effect, ask.wait, runner.clock.now())?;
+        let answer = self.run_or_follow(runner, (index, check), ask, unanswered);
+        call.end(runner.store, runner.clock.now());
+        answer
+    }
+
+    fn run_or_follow(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        (index, check): (usize, &RunCheck),
+        ask: &RunAsk,
+        unanswered: &mut Unanswered,
+    ) -> Result<CheckRun, Error> {
         let budget = Budget::start(runner.clock, ask.wait);
         let prefix = CheckRunTag::of_check(self.unit.id, self.attempt, self.effect, index);
         let mut last_run = 0;

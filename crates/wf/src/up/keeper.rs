@@ -104,6 +104,33 @@ pub fn start_keeper(
     })
 }
 
+pub const LANES_MOVE_WITHIN: SignedDuration = SignedDuration::from_mins(1);
+const LOOKS_AT_THE_LANES_EVERY: SignedDuration = SignedDuration::from_secs(1);
+
+pub fn wait_for_the_lanes_to_move(
+    store: &mut Store,
+    os: &dyn Os,
+    opened: &Run,
+    build: &os::Build,
+    clock: &dyn lane::Clock,
+) -> anyhow::Result<()> {
+    let watch = lane::Stopwatch::start(clock);
+    loop {
+        let run = tracker::Runs::new(store).get(opened.id)?;
+        let moved =
+            run.on_build(build) && lane::lanes_left_from_before_the_move(store, os, &run)? == 0;
+        if moved || run.ended_at.is_some() {
+            return Ok(());
+        }
+        if watch.elapsed(clock) >= LANES_MOVE_WITHIN {
+            anyhow::bail!(
+                "the keeper did not move every lane onto wf build {build} within {LANES_MOVE_WITHIN:#}"
+            );
+        }
+        clock.sleep(LOOKS_AT_THE_LANES_EVERY);
+    }
+}
+
 pub fn keeper_exit(kept: &Kept) -> u8 {
     match kept {
         Kept::Closed(_) | Kept::AnotherBuildInstalled { .. } => os::LOOK_AGAIN_EXIT,

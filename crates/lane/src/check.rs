@@ -765,7 +765,7 @@ impl Cx<'_> {
             },
             |ending| ending.ended.clone(),
         );
-        let judged = verdict_of(&ended, waited.timed_out, check.time_limit);
+        let judged = verdict_of(&ended, waited.timed_out(), check.time_limit);
         let judged = if key.is_some() {
             fenced_verdict(&ended, judged)
         } else {

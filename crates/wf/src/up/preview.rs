@@ -154,17 +154,50 @@ pub fn when_quiet(
     }
 }
 
-pub fn hand_back_refused(held_up: usize, waited: bool) -> String {
-    let (moved, wait) = if waited {
-        (
-            "up gave up waiting for a quiet moment and changed nothing",
-            "wait longer with --when-quiet",
-        )
-    } else {
-        (
+pub fn why_claims_are_held(first: &InFlight, build: &os::Build) -> String {
+    if first.moves(build) {
+        return format!("up waits to move the run onto wf build {build}");
+    }
+    let named: Vec<&str> = first
+        .settings
+        .iter()
+        .map(|change| change.name.as_str())
+        .collect();
+    format!(
+        "up waits to change the run's settings ({})",
+        named.join(", ")
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitedForQuiet {
+    No,
+    WhileLanesClaimed,
+    WhileClaimsWereHeld,
+}
+
+impl WaitedForQuiet {
+    pub fn asked_by(args: &crate::cli::UpArgs) -> WaitedForQuiet {
+        match (args.when_quiet, args.hold_claims) {
+            (None, _) => WaitedForQuiet::No,
+            (Some(_), false) => WaitedForQuiet::WhileLanesClaimed,
+            (Some(_), true) => WaitedForQuiet::WhileClaimsWereHeld,
+        }
+    }
+}
+
+pub fn hand_back_refused(held_up: usize, waited: WaitedForQuiet) -> String {
+    let gave_up = "up gave up waiting for a quiet moment and changed nothing";
+    let (moved, wait) = match waited {
+        WaitedForQuiet::No => (
             "up changed nothing",
             "have up wait for them with --when-quiet 2h",
-        )
+        ),
+        WaitedForQuiet::WhileLanesClaimed => (
+            gave_up,
+            "wait again with --when-quiet and --hold-claims, so that lanes claim nothing new meanwhile",
+        ),
+        WaitedForQuiet::WhileClaimsWereHeld => (gave_up, "wait longer with --when-quiet"),
     };
     let units = match held_up {
         1 => String::from("1 unit in flight"),

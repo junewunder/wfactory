@@ -119,6 +119,13 @@ impl Factory {
                 for one in &settled {
                     out.show(&SettledLine::from(one))?;
                 }
+                if settled.is_empty()
+                    && !ran_scheduled
+                    && lane::claims_held(state_dir, clock.now()).is_some()
+                {
+                    clock.sleep(args.idle.unwrap_or(self.idle).min(lane::HELD_RELOOK));
+                    continue;
+                }
                 if args.once || (settled.is_empty() && !ran_scheduled && args.until_empty) {
                     return Ok(ExitCode::SUCCESS);
                 }
