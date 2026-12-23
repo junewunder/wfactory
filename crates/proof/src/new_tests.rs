@@ -153,10 +153,9 @@ pub fn new_tests(dir: &Path, asked: &NewTests<'_>) -> anyhow::Result<Vec<Added>>
 
     let borrowed = tree.borrows(&top, &base, &changes.taken_back)?;
     let mut signals = HeldSignals::hold()?;
-    let with = borrowed.put_back_after(
-        |ran: &Finished| ran.status,
-        || finished(dir, asked.command, &mut signals, asked.show),
-    )?;
+    let with = borrowed.put_back_after(Finished::shown, || {
+        finished(dir, asked.command, &mut signals, asked.show)
+    })?;
     let with = Results::read(&with.stdout);
     let passed: Vec<Result<Passed<'_>, Why>> = changes
         .added
@@ -167,18 +166,15 @@ pub fn new_tests(dir: &Path, asked: &NewTests<'_>) -> anyhow::Result<Vec<Added>>
     let nothing_to_learn = changes.taken_back.is_empty() || passed.iter().all(Result::is_err);
     let without = match nothing_to_learn {
         true => None,
-        false => Some(borrowed.put_back_after(
-            |ran: &Finished| ran.status,
-            || {
-                borrowed.write(&top, &base, &changes.taken_back)?;
-                for (path, source) in &changes.keeping_tests {
-                    std::fs::write(top.join(path), source).with_context(|| {
-                        format!("cannot take back all but the tests of {}", path.display())
-                    })?;
-                }
-                finished(dir, asked.command, &mut signals, asked.show)
-            },
-        )?),
+        false => Some(borrowed.put_back_after(Finished::shown, || {
+            borrowed.write(&top, &base, &changes.taken_back)?;
+            for (path, source) in &changes.keeping_tests {
+                std::fs::write(top.join(path), source).with_context(|| {
+                    format!("cannot take back all but the tests of {}", path.display())
+                })?;
+            }
+            finished(dir, asked.command, &mut signals, asked.show)
+        })?),
     };
     let without = without.as_ref().map(|ran| Results::read(&ran.stdout));
 

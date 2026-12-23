@@ -128,3 +128,33 @@ fn an_item_the_lanes_labels_would_refuse_stops_the_lane_naming_the_fix() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_kind_of_lane_for_one_kind_of_queued_unit_leaves_every_other_kind_queued() {
+    let harness = Harness::new();
+    let now = harness.clock.now();
+    for (title, kind) in [("other work", "issue"), ("one", "item"), ("two", "item")] {
+        Tracker::new(&mut harness.store())
+            .add(title, "", kind, now)
+            .unwrap();
+    }
+    let programs = Programs::new()
+        .with("item", finishes)
+        .with("issue", finishes);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.kind = Some(LaneKind::queued("items", "item"));
+    let settled = lane::work(&mut setup, &programs, Mode::UntilEmpty).unwrap();
+    assert_eq!(settled.len(), 2, "{settled:?}");
+    let units = Tracker::new(&mut harness.store()).list(None).unwrap();
+    let states: Vec<(&str, String)> = units
+        .iter()
+        .map(|unit| (unit.title.as_str(), unit.state.to_string()))
+        .collect();
+    for left in [("other work", "queued"), ("one", "done"), ("two", "done")] {
+        assert!(
+            states.contains(&(left.0, String::from(left.1))),
+            "{states:?}"
+        );
+    }
+}

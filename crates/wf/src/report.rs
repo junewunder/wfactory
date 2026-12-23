@@ -13,6 +13,7 @@ use crate::output::Render;
 
 pub const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 pub const READ_TOOL: &str = "Read";
+pub const GREP_TOOL: &str = "Grep";
 pub const BASH_TOOL: &str = "Bash";
 pub const UNKNOWN_KIND: &str = "unknown";
 pub const TRANSCRIPT_KIND: &str = "transcript";
@@ -311,16 +312,25 @@ fn cut(text: &str, chars: usize) -> String {
 }
 
 pub fn read_path(input: &str) -> Option<String> {
-    if let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(input) {
-        return fields
-            .get("file_path")
-            .and_then(Value::as_str)
-            .map(String::from);
+    if let Ok(whole) = serde_json::from_str::<Value>(input) {
+        return whole["file_path"].as_str().map(String::from);
     }
-    let start = input.find("\"file_path\":\"")? + "\"file_path\":\"".len();
-    let rest = &input[start..];
-    let end = rest.find('"').unwrap_or(rest.len());
-    Some(rest[..end].to_owned())
+    let from_path = cut_input_from(input, "file_path")?;
+    let end = from_path.find('"').unwrap_or(from_path.len());
+    Some(from_path[..end].to_owned())
+}
+
+pub fn grep_path(input: &str) -> Option<String> {
+    if let Ok(whole) = serde_json::from_str::<Value>(input) {
+        return whole["path"].as_str().map(String::from);
+    }
+    let (whole_path, _) = cut_input_from(input, "path")?.split_once('"')?;
+    Some(whole_path.to_owned())
+}
+
+fn cut_input_from<'a>(input: &'a str, field: &str) -> Option<&'a str> {
+    let (_, from_value) = input.split_once(&format!("\"{field}\":\""))?;
+    Some(from_value)
 }
 
 pub fn relative(path: &str, workspace: Option<&Path>) -> String {
@@ -851,6 +861,20 @@ mod tests {
             "src/a.rs"
         );
         assert_eq!(super::relative("./src/a.rs", None), "src/a.rs");
+    }
+
+    #[test]
+    fn a_grep_path_comes_from_a_cut_input_only_when_the_path_itself_is_whole() {
+        for (input, path) in [
+            (r#"{"pattern":"a","path":"/w/jobs"}"#, Some("/w/jobs")),
+            (r#"{"path":"/w/jobs","pattern":"a|b"#, Some("/w/jobs")),
+            (r#"{"pattern":"a","path":"/w/jobs"#, None),
+            (r#"{"pattern":"\"path\":\"/w/jobs\""#, None),
+            (r#"{"pattern":"a|b"#, None),
+            (r#"{"pattern":"a"}"#, None),
+        ] {
+            assert_eq!(super::grep_path(input).as_deref(), path, "{input}");
+        }
     }
 
     #[test]
