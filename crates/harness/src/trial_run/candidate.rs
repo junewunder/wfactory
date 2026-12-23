@@ -16,6 +16,7 @@ const CANDIDATES_DIR: &str = "trial-candidates";
 const TREE_DIR: &str = "tree";
 const TARGET_DIR: &str = "target";
 const COMMIT_SHOWN: usize = 12;
+const AT: char = '@';
 const WAIT_FOR_ROOM: &str = "8h";
 const BUILD_LIMIT: &str = "1h";
 const STOP_LIMIT: &str = "1m";
@@ -95,7 +96,7 @@ impl CandidateBranch {
         );
         let whole = json!({ "arm": name, "candidate": self.commit }).to_string();
         Ok(Arm {
-            name: format!("{name}@{}", self.shown_commit()),
+            name: format!("{name}{AT}{}", self.shown_commit()),
             fingerprint: Sha256::digest(whole)
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
@@ -243,6 +244,11 @@ impl CandidateBranch {
     fn shown_commit(&self) -> &str {
         self.commit.get(..COMMIT_SHOWN).unwrap_or(&self.commit)
     }
+}
+
+pub fn arm_and_commit(name: &str) -> (&str, Option<&str>) {
+    name.split_once(AT)
+        .map_or((name, None), |(arm, commit)| (arm, Some(commit)))
 }
 
 fn is_read_by_the_evaluator(path: &str, sealed: &[String]) -> bool {
@@ -434,6 +440,11 @@ mod tests {
         };
         let arm = |commit, name| at(commit).arm(name).unwrap();
         assert_eq!(arm("a", "current").name, "current@aaaaaaaaaaaa");
+        assert_eq!(
+            arm_and_commit(&arm("a", "current").name),
+            ("current", Some("aaaaaaaaaaaa"))
+        );
+        assert_eq!(arm_and_commit("current"), ("current", None));
         assert_eq!(arm("a", "current"), arm("a", "current"));
         assert_ne!(
             arm("a", "current").fingerprint,

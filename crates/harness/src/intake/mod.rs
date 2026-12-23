@@ -1,5 +1,10 @@
 mod assignment;
 mod decisions;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no program reports a defect yet")
+)]
+mod defect;
 pub mod news;
 pub mod plan;
 pub mod readiness;

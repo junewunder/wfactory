@@ -23,12 +23,14 @@ pub struct World<'a> {
     pub os: &'a dyn Os,
     pub repo: &'a Path,
     pub on_default_branch: OnDefaultBranch<'a>,
+    pub removed: &'a dyn Fn(&str) -> bool,
     pub seeded: &'a [&'a str],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stands {
     Done,
+    Removed(String),
     StillMoving(String),
     NeedsAPerson(String),
     Unexplained(String),
@@ -447,7 +449,7 @@ impl Watch {
             let mut units = Vec::new();
             for unit in &snapshot.units {
                 let stands = if unit.state == State::Done {
-                    landed(unit, world.on_default_branch)?
+                    landed(unit, world)?
                 } else {
                     judge.unlanded(unit, &last_note(&mut world.store, unit.id)?)
                 };
@@ -478,12 +480,16 @@ fn function_of(unit: &Unit) -> Option<&str> {
     unit.payload.get("function").and_then(Value::as_str)
 }
 
-fn landed(unit: &Unit, on_default_branch: OnDefaultBranch<'_>) -> anyhow::Result<Stands> {
+fn landed(unit: &Unit, world: &World<'_>) -> anyhow::Result<Stands> {
     let Some(function) = function_of(unit) else {
         return Ok(Stands::Done);
     };
-    Ok(if on_default_branch(function)? {
+    Ok(if (world.on_default_branch)(function)? {
         Stands::Done
+    } else if let Some(commit) = tracker::landed_commit(world.store.sql()?, unit.id)?
+        && (world.removed)(&commit)
+    {
+        Stands::Removed(commit)
     } else {
         Stands::Unexplained(format!("{function} is not on the default branch"))
     })
@@ -649,6 +655,7 @@ mod tests {
                 os: &self.os,
                 repo: self.dir.path(),
                 on_default_branch: &on_default_branch,
+                removed: &|commit| commit == "rewound",
                 seeded: &self.seeded,
             };
             let mut watch = Watch::default();
@@ -815,6 +822,31 @@ mod tests {
     }
 
     #[test]
+    fn only_the_done_unit_at_the_removed_commit_has_its_missing_function_explained() {
+        let mut fixture = Fixture::with_lanes(1);
+        for (function, commit) in [("one", "rewound"), ("two", "lost")] {
+            fixture.add(function);
+            let claim = fixture.claim(1);
+            fixture.step(
+                &claim,
+                "push",
+                &serde_json::json!({"commit": commit}),
+                Some(&serde_json::json!({"push": "landed"})),
+            );
+            Tracker::new(&mut fixture.store)
+                .finish(claim.unit.id, claim.attempt, "landed", fixture.now)
+                .unwrap();
+        }
+        assert_eq!(
+            fixture.stands(),
+            [
+                Stands::Removed(String::from("rewound")),
+                Stands::Unexplained(String::from("two is not on the default branch")),
+            ]
+        );
+    }
+
+    #[test]
     fn a_seeded_function_no_unit_carries_is_a_breach_beside_a_done_unit_and_in_an_empty_store() {
         let missing = "clamp: the run was seeded with it, and no unit in the store carries it";
         for beside_a_done_unit in [true, false] {
@@ -846,6 +878,7 @@ mod tests {
             os: &fixture.os,
             repo: fixture.dir.path(),
             on_default_branch: &|_| Ok(true),
+            removed: &|_| false,
             seeded: &fixture.seeded,
         };
         let refused = Watch::default().look(&mut world, fixture.now).unwrap_err();

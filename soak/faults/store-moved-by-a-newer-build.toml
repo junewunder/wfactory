@@ -2,6 +2,7 @@ fault = "A newer wf build migrates the store under a run"
 promises = ["a-run-keeps-its-build"]
 recovers = "needs-a-person"
 rig_fault = "store-moved"
+never_paired_with = ["store-locked", "starts-refused", "starts-slow", "kill-keeper", "kill-lane", "kill-lander", "kill-lane-with-job"]
 why = "The run's copy cannot open the newer store, so its processes end and stay down until up from the newer build moves the run. Until then status from the run's own build refuses the store as newer than it understands, and status from the newer build says the run is stranded."
 not_shown = "A real migration under a running factory. The rig raises only the store's version, and its undo sets the version back before it runs up from the same build."
 

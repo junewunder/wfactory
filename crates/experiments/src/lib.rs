@@ -14,6 +14,7 @@ mod fingerprint;
 mod goal;
 mod id;
 mod lineage;
+mod look_backs;
 mod plan;
 mod problem;
 mod record;
@@ -39,10 +40,14 @@ pub use crate::finding::{Finding, Recommendation};
 pub use crate::goal::{BadGoal, Goal};
 pub use crate::id::{AdoptionId, BadId, Id, RetirementId};
 pub use crate::lineage::{Lineage, replacement};
+pub use crate::look_backs::{
+    ArmSessions, FEWEST_JUDGED_SESSIONS, LOOK_BACKS_DIRECTORY, LookBack, LookBackError, LookBacks,
+    LookedBack,
+};
 pub use crate::plan::{PlanError, PlannedTrial, Side};
 pub use crate::problem::{Problem, Problems};
 pub use crate::record::{Arms, Outcome, Parent, Record, Relation};
-pub use crate::records::{DIRECTORY, Error, New, Records};
+pub use crate::records::{DIRECTORY, Error, New, Records, Targeted};
 pub use crate::retirement::{Retirement, Retires};
 pub use crate::retirements::{NewRetirement, RETIREMENTS_DIRECTORY, Retired, Retirements};
 pub use crate::text::{FINDING_MAX_WORDS, MAX_FINDINGS};

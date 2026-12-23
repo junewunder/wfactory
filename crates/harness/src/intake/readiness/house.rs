@@ -6,7 +6,7 @@ use super::markdown::{
     without_html_comments,
 };
 use super::prerequisites::{SENTENCE_MARKS, sentence_at};
-use super::{Answer, Question, Reading};
+use super::{Answer, AskedOf, Question, Reading};
 use crate::intake::Assignment;
 
 pub const HOUSE: &[Question] = &[
@@ -14,24 +14,28 @@ pub const HOUSE: &[Question] = &[
         key: "wrong-implementation",
         asks: "Does a `Done when` item name a wrong implementation and what makes it fail?",
         ready: Answer::Yes,
+        asked_of: AskedOf::EveryIssue,
         read: wrong_implementation,
     },
     Question {
         key: "gate-named",
         asks: "Does the closing line name the gate command, `cargo xtask check`?",
         ready: Answer::Yes,
+        asked_of: AskedOf::EveryIssue,
         read: gate_named,
     },
     Question {
         key: "length",
         asks: "Is the body between 120 and 280 words?",
         ready: Answer::Yes,
+        asked_of: AskedOf::EveryIssue,
         read: length,
     },
     Question {
         key: "plain-title",
         asks: "Is the title free of an id prefix?",
         ready: Answer::Yes,
+        asked_of: AskedOf::EveryIssue,
         read: plain_title,
     },
 ];

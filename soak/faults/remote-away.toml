@@ -1,0 +1,10 @@
+fault = "The bare remote goes away for a second while a unit is at work"
+promises = ["a-crash-loses-nothing", "an-unlanded-attempt-keeps-its-cause"]
+recovers = "alone"
+why = "Once the same remote is back the queue should drain with no unit stuck."
+not_shown = "A longer outage can use up the attempts of a unit because a failed fetch counts."
+rig_fault = "remote-away"
+
+[[tests]]
+file = "examples/toy/tests/landed_unchecked.rs"
+function = "remote_away_puts_back_every_ref_including_a_branch_the_clone_never_fetched"
