@@ -702,6 +702,10 @@ Whether a unit in flight is handed back depends on what the new build's program 
 
 Chosen by the overseer on 2026-12-22, acting for the owner, who has not ruled on it. Lanes may never all be quiet at once, so the wait needs a limit, and naming it each time leaves wf no limit to pick. A unit that waits for the owner's answer may outlast any limit, but moving past it would lose its session's work without `--hand-back`, so it is waited for and named. An `up` typed after `down` takes the down back, but one typed before a stop and still waiting was never meant to, so a run that stops during the wait stays stopped.
 
+### Claims are held by a lock in the state directory, not a row in the store
+
+The `up` that waits is the new wf build and the lanes are the old one. A row would need the new build to open the store, whose migration ends the old lanes. A lock on a file is seen by both, and the kernel frees it when `up` dies, so nobody has to undo a hold. The file beside it carries a latest time, for an `up` that hangs. A queued unit that one in flight waits for is still claimed, since the wait could never end otherwise. The hold outlasts the move until the old lanes are gone: one that claimed in between would begin work the new build may hand back.
+
 ### A landing that a move puts back is listed, and blocks only when it loses work or gets stuck
 
 `up` replays a landing through the factory's lander, as it does a unit's program. Put back, the landing runs its checks again, which costs time but no work of a session or review, so waiting for it would hold the lanes for little. A factory's own lander may run a session or a review, and then the move would lose that work as a hand-back does. A landing that diverges is put back counted, and at its last put-back it goes stuck and needs the owner, so that one blocks too.

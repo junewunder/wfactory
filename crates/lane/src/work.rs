@@ -10,6 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
+use crate::claim_hold::{ClaimsHeld, HELD_RELOOK, claims_held};
 use crate::git::Git;
 use crate::issues::{Listed, PassedOver};
 use crate::keyed::KEYED_DIR;
@@ -740,6 +741,13 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             );
             return Ok(settled);
         }
+        let awaited = match (only_finishes_waits, claims_held(&setup.state_dir, now)) {
+            (false, Some(held)) => Some(Awaited {
+                units: Tracker::new(setup.store).queued_for_work_in_flight(now)?,
+                held,
+            }),
+            _ => None,
+        };
         let pause = match usage_pause(setup, now) {
             Some(pause)
                 if !only_finishes_waits
@@ -792,6 +800,12 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
             continue;
         }
+        if let Some(awaited) = awaited.as_ref().filter(|awaited| awaited.units.is_empty()) {
+            if waits_out_the_hold(setup, &awaited.held, mode) {
+                continue;
+            }
+            return Ok(settled);
+        }
         if let Some(pause) = pause {
             let wake = pause
                 .until
@@ -817,6 +831,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         let claimed = match &setup.watched.quiet {
             Some(quiet)
                 if quiet.until > now
+                    && awaited.is_none()
                     && quiet.queued == queued
                     && quiet.kind == kind.name()
                     && quiet.labels == setup.settings.labels =>
@@ -830,7 +845,9 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Err(Wait::Empty)
             }
             _ => {
-                let (claimed, held_elsewhere_until) = take_next(setup, &kind, too_long, now)?;
+                let among = awaited.as_ref().map(|awaited| awaited.units.as_slice());
+                let (claimed, held_elsewhere_until) =
+                    take_next(setup, &kind, (too_long, among), now)?;
                 if let Some(until) = held_elsewhere_until {
                     tracing::info!(
                         name: "lane.every_listed_issue_held_elsewhere",
@@ -848,6 +865,12 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 claimed
             }
         };
+        if let (Err(_), Some(awaited)) = (&claimed, &awaited) {
+            if waits_out_the_hold(setup, &awaited.held, mode) {
+                continue;
+            }
+            return Ok(settled);
+        }
         match (claimed, mode) {
             (Ok(claim), Mode::Once) => {
                 settled.push(work_one(setup, programs, &claim));
@@ -961,10 +984,32 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     }
 }
 
+struct Awaited {
+    held: ClaimsHeld,
+    units: Vec<UnitId>,
+}
+
+fn waits_out_the_hold(setup: &mut Setup<'_>, held: &ClaimsHeld, mode: Mode) -> bool {
+    tracing::info!(
+        name: "lane.claims_held",
+        holder = setup.settings.holder,
+        why = held.why,
+        until = %held.until,
+        "lane.claims_held"
+    );
+    let wait = match mode {
+        Mode::Once => return false,
+        Mode::UntilEmpty => setup.settings.poll,
+        Mode::Forever { idle } => idle.min(HELD_RELOOK),
+    };
+    poll_after(setup, wait);
+    true
+}
+
 fn take_next(
     setup: &mut Setup<'_>,
     kind: &LaneKind,
-    too_long: Vec<String>,
+    (too_long, among): (Vec<String>, Option<&[UnitId]>),
     now: Timestamp,
 ) -> Result<(Result<Claim, Wait>, Option<Timestamp>), Error> {
     setup.watched.passed_over.retain(|_, until| *until > now);
@@ -978,6 +1023,7 @@ fn take_next(
         max_attempts: setup.settings.max_attempts,
         queue_cap: setup.settings.queue_cap,
         too_long,
+        among,
         repo: &setup.repo,
         git_limit: setup.settings.git_limit,
         gh: &gh,
@@ -1210,12 +1256,16 @@ pub fn expire_claims_of_gone_holders(
 }
 
 pub fn holder_gone(state_dir: &Path, holder: &str) -> Result<bool, Error> {
-    lock_free(name_lock(state_dir, LANES_DIR, holder))
+    name_free(state_dir, LANES_DIR, holder)
 }
 
 pub fn lander_gone(state_dir: &Path, branch: &str, scope: Option<&str>) -> Result<bool, Error> {
     let (under, name) = lander_lock(branch, scope);
     lock_free(name_lock(state_dir, &under, &name))
+}
+
+pub(crate) fn name_free(state_dir: &Path, under: &str, name: &str) -> Result<bool, Error> {
+    lock_free(name_lock(state_dir, under, name))
 }
 
 fn lock_free(path: PathBuf) -> Result<bool, Error> {

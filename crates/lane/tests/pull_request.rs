@@ -5533,3 +5533,44 @@ fn a_dropped_commit_pushed_to_the_branch_is_seen_in_a_checkout_that_fetches_only
     support::stuck_for(&harness, id, &dropped);
     assert_eq!(gh.state_of(1), "OPEN");
 }
+
+#[test]
+fn a_unit_waiting_on_its_pull_request_lands_while_new_claims_are_held_and_a_queued_one_waits() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let waiting = add(&harness, "factory");
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert!(matches!(settled[0].ended, Err(Stop::Suspended { .. })));
+    let queued = add(&harness, "factory");
+    let give_up_at = harness.clock.now() + SignedDuration::from_hours(1);
+    let hold =
+        lane::ClaimHold::begin(&harness.state_dir, "a move", give_up_at, &*harness.clock).unwrap();
+    assert!(lane.work(Mode::Once).is_empty(), "nothing new is claimed");
+    gh.checks_on_head(1, PASSED_TEST);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(
+            &settled[..],
+            [Settled {
+                ended: Ok(Outcome::Landed(_)),
+                ..
+            }]
+        ),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, waiting).state, State::Done);
+    assert!(lane.work(Mode::Once).is_empty(), "nothing new is claimed");
+    assert_eq!(unit(&harness, queued).state, State::Queued);
+    drop(hold);
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    assert_eq!(
+        claimed_at(&harness, queued),
+        [harness.clock.now()],
+        "a lane claims at its first look after the hold"
+    );
+}

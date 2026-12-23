@@ -1136,6 +1136,13 @@ impl Factory {
                 for one in &settled {
                     out.show(&SettledLine::from(one))?;
                 }
+                if settled.is_empty()
+                    && !ran_scheduled
+                    && lane::claims_held(state_dir, clock.now()).is_some()
+                {
+                    clock.sleep(args.idle.unwrap_or(self.idle).min(lane::HELD_RELOOK));
+                    continue;
+                }
                 if args.once || (settled.is_empty() && !ran_scheduled && args.until_empty) {
                     return Ok(ExitCode::SUCCESS);
                 }
@@ -1824,7 +1831,7 @@ impl Factory {
                 out.show(&line)?;
                 anyhow::bail!(crate::up::hand_back_refused(
                     line.held_up(),
-                    args.when_quiet.is_some(),
+                    crate::up::WaitedForQuiet::asked_by(args),
                 ));
             }
         }
@@ -1943,6 +1950,7 @@ impl Factory {
             }
             Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
         };
+        let claims = std::cell::RefCell::new(None);
         let (in_flight, waited) = match args.when_quiet {
             None => (first, None),
             Some(limit) => {
@@ -1951,13 +1959,33 @@ impl Factory {
                     tracker::StopTime::At(stop) => limit_ends.min(stop),
                     tracker::StopTime::Clear | tracker::StopTime::Keep => limit_ends,
                 };
+                if args.hold_claims {
+                    let why = crate::up::why_claims_are_held(&first, &build);
+                    claims.replace(Some(lane::ClaimHold::begin(
+                        &state_dir, &why, give_up_at, clock,
+                    )?));
+                }
                 let look_again = || {
+                    if let Some(claims) = claims.borrow_mut().as_mut() {
+                        claims.still_waits();
+                    }
                     let named = &args.change_setting;
                     look(self.settings_that_change(os, &state_dir, named)?.changes)
                 };
-                let (in_flight, waited) =
+                let (mut in_flight, waited) =
                     crate::up::when_quiet((first, looked_at), &look_again, give_up_at, clock)
                         .context(crate::up::PREVIEW_FAILED)?;
+                let lapsed = match claims.borrow_mut().as_mut() {
+                    Some(claims) if in_flight.holds_up() == 0 => {
+                        let lapsed = claims.has_lapsed();
+                        claims.begin_the_move()?;
+                        lapsed
+                    }
+                    _ => false,
+                };
+                if lapsed {
+                    in_flight = look_again().context(crate::up::PREVIEW_FAILED)?;
+                }
                 (in_flight, Some(waited))
             }
         };
@@ -2032,9 +2060,9 @@ impl Factory {
             leaving.may_have_left();
             let started =
                 crate::up::start_keeper(os, &keeper.service(name.clone()), &opened.run, &build)?;
-            anyhow::Ok((opened, name, started))
+            anyhow::Ok((opened, name, started, store))
         })();
-        let (opened, name, started) = match moved {
+        let (opened, name, started, mut store) = match moved {
             Ok(moved) => moved,
             Err(error) => {
                 leaving.failed();
@@ -2043,6 +2071,25 @@ impl Factory {
         };
         let (way_back, no_way_back) = leaving.moved();
         drop(image);
+        if let Some(claims) = claims.into_inner() {
+            if !opened.new
+                && let Err(error) = crate::up::wait_for_the_lanes_to_move(
+                    &mut store,
+                    os,
+                    &opened.run,
+                    &build,
+                    clock,
+                )
+            {
+                tracing::warn!(
+                    name: "up.lanes_not_seen_moved",
+                    run = opened.run.id.0,
+                    why = %format!("{error:#}"),
+                    "up.lanes_not_seen_moved: a lane on the old wf build may claim before it is stopped"
+                );
+            }
+            drop(claims);
+        }
         let sign_ins = sign_ins_until(opened.run.until);
         Ok(Upped::Opened(Box::new(crate::up::UpLine {
             moves: !opened.new && !opened.run.on_build(&build),
@@ -2600,6 +2647,92 @@ mod tests {
         assert!(said.starts_with("opened run 1"), "{said}");
         assert_eq!(sleeps.get(), 3);
         assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
+    }
+
+    fn held(dir: &Path, now: jiff::Timestamp) -> Option<lane::ClaimsHeld> {
+        lane::claims_held(&dir.join("state"), now)
+    }
+
+    #[test]
+    fn up_holds_claims_while_it_waits_and_until_the_last_old_lane_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let claim = holds_up_a_move(dir.path());
+        opens_a_run_on_an_earlier_build(dir.path(), tracker::StopTime::Clear);
+        let os = Scripted::new();
+        let old_lane = |act: &dyn Fn(&mut jobs::Jobs<'_>)| {
+            let at = jiff::Timestamp::UNIX_EPOCH;
+            let mut store = crate::commands::open_store(&dir.path().join("state"), at).unwrap();
+            act(&mut jobs::Jobs::new(&mut store, &os));
+        };
+        old_lane(&|jobs| {
+            let request = jobs::Request {
+                sandbox: None,
+                command: vec![String::from("lane")],
+                dir: dir.path().to_path_buf(),
+                env: Default::default(),
+                output_dir: dir.path().join("jobs"),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                stop_timeout: std::time::Duration::from_secs(1),
+                time_limit: None,
+                tag: Some(String::from("run1.m1.n1")),
+            };
+            jobs.launch(&request, "keeper", jiff::Timestamp::UNIX_EPOCH)
+                .unwrap();
+        });
+        let factory = asks_no_worker().program("unit", works_in_a_tree);
+        let sleeps = std::cell::Cell::new(0);
+        let said = up_sleeping(
+            &factory,
+            &os,
+            dir.path(),
+            &["--when-quiet", "2h", "--hold-claims"],
+            &|now| {
+                let held = held(dir.path(), now).expect("claims are held at every sleep");
+                assert!(held.why.contains("move the run onto wf build"), "{held:?}");
+                sleeps.set(sleeps.get() + 1);
+                match sleeps.get() {
+                    1 => assert!(held.until > now + jiff::SignedDuration::from_mins(119)),
+                    2 => finish(dir.path(), &claim, now),
+                    3 => on_the_runs(dir.path(), |runs| {
+                        let run = runs.open_run().unwrap().unwrap();
+                        runs.move_to_build(&run, &os::Build::running().unwrap(), || now)
+                            .unwrap();
+                    }),
+                    4 => old_lane(&|jobs| {
+                        let lane = &jobs.tagged_from("run1.m1.").unwrap()[0];
+                        jobs.stop(lane.id, "keeper", "the run moved", now).unwrap();
+                    }),
+                    _ => panic!("up waits on after the old lane is gone"),
+                }
+            },
+        )
+        .unwrap();
+        assert!(said.starts_with("changed run 1"), "{said}");
+        assert_eq!(sleeps.get(), 4);
+        assert_eq!(held(dir.path(), jiff::Timestamp::UNIX_EPOCH), None);
+    }
+
+    #[test]
+    fn up_lets_claims_go_when_it_gives_up_and_holds_none_unless_asked() {
+        for (words, holds) in [
+            (&["--when-quiet", "100s", "--hold-claims"][..], true),
+            (&["--when-quiet", "100s"], false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            holds_up_a_move(dir.path());
+            opens_a_run_on_an_earlier_build(dir.path(), tracker::StopTime::Clear);
+            let factory = asks_no_worker().program("unit", works_in_a_tree);
+            let last = std::cell::Cell::new(jiff::Timestamp::UNIX_EPOCH);
+            let said = up_sleeping(&factory, &Scripted::new(), dir.path(), words, &|now| {
+                assert_eq!(held(dir.path(), now).is_some(), holds, "{words:?} at {now}");
+                last.set(now);
+            })
+            .unwrap();
+            assert!(said.contains("is handed back at step 0"), "{said}");
+            assert_eq!(held(dir.path(), last.get()), None, "{words:?}");
+        }
     }
 
     #[test]

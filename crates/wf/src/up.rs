@@ -537,6 +537,48 @@ pub fn when_quiet(
     }
 }
 
+pub const LANES_MOVE_WITHIN: SignedDuration = SignedDuration::from_mins(1);
+const LOOKS_AT_THE_LANES_EVERY: SignedDuration = SignedDuration::from_secs(1);
+
+pub fn why_claims_are_held(first: &InFlight, build: &os::Build) -> String {
+    if first.moves(build) {
+        return format!("up waits to move the run onto wf build {build}");
+    }
+    let named: Vec<&str> = first
+        .settings
+        .iter()
+        .map(|change| change.name.as_str())
+        .collect();
+    format!(
+        "up waits to change the run's settings ({})",
+        named.join(", ")
+    )
+}
+
+pub fn wait_for_the_lanes_to_move(
+    store: &mut Store,
+    os: &dyn Os,
+    opened: &Run,
+    build: &os::Build,
+    clock: &dyn lane::Clock,
+) -> anyhow::Result<()> {
+    let watch = lane::Stopwatch::start(clock);
+    loop {
+        let run = tracker::Runs::new(store).get(opened.id)?;
+        let moved =
+            run.on_build(build) && lane::lanes_left_from_before_the_move(store, os, &run)? == 0;
+        if moved || run.ended_at.is_some() {
+            return Ok(());
+        }
+        if watch.elapsed(clock) >= LANES_MOVE_WITHIN {
+            anyhow::bail!(
+                "the keeper did not move every lane onto wf build {build} within {LANES_MOVE_WITHIN:#}"
+            );
+        }
+        clock.sleep(LOOKS_AT_THE_LANES_EVERY);
+    }
+}
+
 fn in_the_way(unit: &Preview) -> String {
     let owner = if unit.waits_on_owner {
         ", which goes on only once the owner acts"
@@ -552,17 +594,35 @@ pub enum Upped {
     HeldUp(InFlightLine),
 }
 
-pub fn hand_back_refused(held_up: usize, waited: bool) -> String {
-    let (moved, wait) = if waited {
-        (
-            "up gave up waiting for a quiet moment and changed nothing",
-            "wait longer with --when-quiet",
-        )
-    } else {
-        (
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitedForQuiet {
+    No,
+    WhileLanesClaimed,
+    WhileClaimsWereHeld,
+}
+
+impl WaitedForQuiet {
+    pub fn asked_by(args: &crate::cli::UpArgs) -> WaitedForQuiet {
+        match (args.when_quiet, args.hold_claims) {
+            (None, _) => WaitedForQuiet::No,
+            (Some(_), false) => WaitedForQuiet::WhileLanesClaimed,
+            (Some(_), true) => WaitedForQuiet::WhileClaimsWereHeld,
+        }
+    }
+}
+
+pub fn hand_back_refused(held_up: usize, waited: WaitedForQuiet) -> String {
+    let gave_up = "up gave up waiting for a quiet moment and changed nothing";
+    let (moved, wait) = match waited {
+        WaitedForQuiet::No => (
             "up changed nothing",
             "have up wait for them with --when-quiet 2h",
-        )
+        ),
+        WaitedForQuiet::WhileLanesClaimed => (
+            gave_up,
+            "wait again with --when-quiet and --hold-claims, so that lanes claim nothing new meanwhile",
+        ),
+        WaitedForQuiet::WhileClaimsWereHeld => (gave_up, "wait longer with --when-quiet"),
     };
     let units = match held_up {
         1 => String::from("1 unit in flight"),
@@ -1029,8 +1089,8 @@ mod tests {
     use machines::unit::State;
 
     use super::{
-        InFlight, KeeperService, KeeperStarted, Kept, hand_back_refused, keeper_cannot_open,
-        keeper_exit, keeper_name, start_keeper,
+        InFlight, KeeperService, KeeperStarted, Kept, WaitedForQuiet, hand_back_refused,
+        keeper_cannot_open, keeper_exit, keeper_name, start_keeper,
     };
     use crate::output::Render;
 
@@ -1150,9 +1210,9 @@ mod tests {
             "{text}"
         );
         assert!(
-            hand_back_refused(1, false).contains("--hand-back"),
+            hand_back_refused(1, WaitedForQuiet::No).contains("--hand-back"),
             "{}",
-            hand_back_refused(1, false)
+            hand_back_refused(1, WaitedForQuiet::No)
         );
     }
 

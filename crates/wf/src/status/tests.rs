@@ -3769,3 +3769,51 @@ fn a_refused_sign_in_is_one_fault_from_the_first_refusal_until_a_session_is_serv
     lane::take_served(&file, at(9000), at(9000)).unwrap();
     assert!(faults(&mut store, 9001).is_empty());
 }
+
+#[test]
+fn status_says_that_claims_are_held_and_reports_no_idle_lane_for_it_then_or_right_after() {
+    let db = Db::new();
+    let mut store = db.store();
+    add(&mut store, "Repair parser", &[], 0);
+    up_with_lanes(&mut store, 3, 1);
+    let keys = |store: &mut Store, second: i64| -> Vec<String> {
+        let shown = with_all_work_listed(store, &[], second);
+        shown.faults.into_iter().map(|fault| fault.key).collect()
+    };
+    assert_eq!(keys(&mut store, 5000), ["idle_with_work", "queue_short"]);
+    let clock = VirtualClock::new(at(4000));
+    let hold = lane::ClaimHold::begin(
+        store.state_dir(),
+        "up waits to move the run onto wf build b",
+        at(9000),
+        &clock,
+    )
+    .unwrap();
+    let shown = with_all_work_listed(&mut store, &[], 5000);
+    assert_eq!(shown.faults, []);
+    let until = super::clock_time(at(9000) + lane::LAST_LOOK_TAKES);
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains(&format!(
+            "  new claims are held until {until} at the latest, since {}: up waits to move the run onto wf build b.",
+            super::clock_time(at(4000))
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("idle: new claims are held until {until}")),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::to_value(&shown).unwrap()["claims_held"]["since"],
+        json!(at(4000))
+    );
+    clock.advance(SignedDuration::from_secs(1000));
+    drop(hold);
+    assert_eq!(
+        keys(&mut store, 5001),
+        ["queue_short"],
+        "a lane held until a second ago is not one that sat idle since the run began"
+    );
+    assert_eq!(keys(&mut store, 5600), ["idle_with_work", "queue_short"]);
+}

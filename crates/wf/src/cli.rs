@@ -248,6 +248,12 @@ pub struct UpArgs {
     pub when_quiet: Option<SignedDuration>,
     #[arg(
         long,
+        requires = "when_quiet",
+        help = "While --when-quiet waits, lanes claim nothing new, so a busy run gets to a quiet moment: sessions finish, waiting units resume and land, and a lane still claims a queued unit that one in flight waits for. Lanes claim again once the run has moved, and at once on the old wf build when up gives up, is stopped or dies. status says that claims are held, and until when at the latest. Lanes on a wf build without this option claim on"
+    )]
+    pub hold_claims: bool,
+    #[arg(
+        long,
         value_name = "NAME",
         help = "Let this environment variable, which the factory passes to its lanes, change or go in the open run; repeat for more. Without it, up refuses when one would, and names it. PATH and HOME need none"
     )]
@@ -263,7 +269,7 @@ pub struct UpArgs {
     pub stack_lander: Option<bool>,
     #[arg(
         long,
-        conflicts_with_all = ["lanes", "kind", "until", "only", "grace", "hand_back", "when_quiet", "change_setting", "stack_lander"],
+        conflicts_with_all = ["lanes", "kind", "until", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "stack_lander"],
         help = "Move the open run back to the wf build it was on before its last move, and to the store as it stood then, which status names. It stops the lanes, landers and every session started since, brings the kept store up to date from the branches, pull requests, issues and the store it replaces, and starts the lanes on the kept wf build. A unit that landed since is done, and one with work on its branch or a pull request goes on from there or is left stuck for you with the reason. The run keeps the lanes, stop time and settings it has now. The store it replaces is set aside in set-aside in the state directory. Cut off partway, run it again to finish. With --dry-run it changes nothing and lists each unit that changed since and what becomes of it"
     )]
     pub back: bool,
@@ -1451,6 +1457,9 @@ mod tests {
             panic!("up parses as up");
         };
         assert_eq!(up.when_quiet, Some(SignedDuration::from_hours(2)));
+        assert!(!up.hold_claims, "claims are held only when asked");
+        assert!(parsed(&["2h", "--hold-claims"]).is_ok());
+        assert!(FactoryCli::try_parse_from(["toy", "up", "--hold-claims"]).is_err());
         for refused in [
             &[][..],
             &["0s"],
