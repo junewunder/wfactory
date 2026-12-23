@@ -22,18 +22,18 @@ struct Case {
     materialized: bool,
     sealed_check: Fact,
     owner_decision: Fact,
-    prerequisites: Fact,
+    prerequisites: Fact<String>,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "answer", content = "reason", rename_all = "lowercase")]
-enum Fact {
-    Yes(&'static str),
-    No(&'static str),
-    Unknown(&'static str),
+enum Fact<Reason = &'static str> {
+    Yes(Reason),
+    No(Reason),
+    Unknown(Reason),
 }
 
-impl fmt::Display for Fact {
+impl<Reason: fmt::Display> fmt::Display for Fact<Reason> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Fact::Yes(why) => write!(f, "yes ({why})"),
@@ -62,7 +62,7 @@ impl Case {
 pub(crate) fn command() -> Command {
     Command::new("list")
         .about("List tracked cases with their split, origin, local materialization, sealed check, owner decision and prerequisites")
-        .after_help("A sealed check counts when the manifest names one. An owner decision counts when any session of the attempt asked the owner or ended with needs. Without the journal for that attempt this is unknown. Prerequisites come from the gathered issue. An incomplete list counts more than it shows. Held-out cases are listed without showing assignments or sealed file names.")
+        .after_help("A sealed check counts when the manifest names one. An owner decision counts when any session of the attempt asked the owner or ended with needs. Without the journal for that attempt this is unknown. Prerequisites come from the gathered issue. An incomplete list counts more than it shows. An empty list rules out prerequisites only when the gathering says it left out no linked issues. Held-out cases are listed without showing assignments or sealed file names.")
 }
 
 pub(crate) fn run(_: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
@@ -145,11 +145,24 @@ fn historical(conn: Option<&Connection>, past: &Past) -> (Fact, Option<String>) 
     (decision, issue)
 }
 
-fn prerequisites(linked: Option<Linked>) -> Fact {
-    match linked.map(|linked| linked.prerequisites) {
-        Some(Listed::Complete(all)) if all.is_empty() => Fact::No("complete, empty"),
-        Some(Listed::Complete(_)) => Fact::Yes("complete"),
-        Some(Listed::Incomplete { .. }) => Fact::Yes("incomplete"),
-        Some(Listed::Unavailable(_)) | None => Fact::Unknown("list unavailable"),
+fn prerequisites(linked: Option<Linked>) -> Fact<String> {
+    let Some(linked) = linked else {
+        return Fact::Unknown("list unavailable".into());
+    };
+    let left_out = linked.linked_issues_left_out;
+    let reason = |list: &str| match left_out {
+        Some(0) => list.to_owned(),
+        Some(1) => format!("{list}, 1 linked issue left out may be a prerequisite"),
+        Some(count) => format!("{list}, {count} linked issues left out may include prerequisites"),
+        None => format!("{list}, unknown how many linked issues were left out"),
+    };
+    match linked.prerequisites {
+        Listed::Complete(all) if all.is_empty() => match left_out {
+            Some(0) => Fact::No("complete, empty".into()),
+            _ => Fact::Unknown(reason("complete, empty")),
+        },
+        Listed::Complete(_) => Fact::Yes(reason("complete")),
+        Listed::Incomplete { .. } => Fact::Yes(reason("incomplete")),
+        Listed::Unavailable(_) => Fact::Unknown(reason("list unavailable")),
     }
 }

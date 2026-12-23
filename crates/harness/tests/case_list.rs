@@ -166,6 +166,7 @@ fn the_cases_with_a_question_without_one_and_without_a_journaled_attempt_are_dis
         1,
         json!({
             "body":"quartz",
+            "linkedIssuesLeftOut":0,
             "blockedBy":{"nodes":[{"number":3,"title":"cobalt","state":"OPEN","url":"amethyst"}],"totalCount":2}
         }),
     );
@@ -181,7 +182,11 @@ fn the_cases_with_a_question_without_one_and_without_a_journaled_attempt_are_dis
     )
     .unwrap();
     session(conn, 1, "done");
-    gather(conn, 2, json!({"blockedBy":{"nodes":[],"totalCount":0}}));
+    gather(
+        conn,
+        2,
+        json!({"blockedBy":{"nodes":[],"totalCount":0},"linkedIssuesLeftOut":0}),
+    );
     session(conn, 2, "done");
     step(conn, 2, "review", json!({}), json!({"said":"needs"}));
     drop(store);
@@ -215,6 +220,46 @@ fn the_cases_with_a_question_without_one_and_without_a_journaled_attempt_are_dis
 }
 
 #[test]
+fn a_complete_list_can_lack_a_prerequisite_when_linked_issues_were_left_out() {
+    let world = World::new();
+    manifest(&world, "empty", "Count colors", "held-out", &past(1));
+    manifest(&world, "listed", "Pick a color", "held-out", &past(2));
+    manifest(&world, "uncounted", "Sort colors", "held-out", &past(3));
+    let store = journal(&world);
+    let conn = store.sql().unwrap();
+    gather(
+        conn,
+        1,
+        json!({"blockedBy":{"nodes":[],"totalCount":0},"linkedIssuesLeftOut":1}),
+    );
+    gather(
+        conn,
+        2,
+        json!({
+            "blockedBy":{"nodes":[{"number":3,"title":"cobalt","state":"OPEN","url":"amethyst"}],"totalCount":1},
+            "linkedIssuesLeftOut":2
+        }),
+    );
+    gather(conn, 3, json!({"blockedBy":{"nodes":[],"totalCount":0}}));
+    let (_, rows) = listing(&world);
+    assert_eq!(
+        rows[0]["prerequisites"],
+        json!({"answer":"unknown","reason":"complete, empty, 1 linked issue left out may be a prerequisite"}),
+        "report unknown when a linked issue could be the only prerequisite"
+    );
+    assert_eq!(
+        rows[1]["prerequisites"],
+        json!({"answer":"yes","reason":"complete, 2 linked issues left out may include prerequisites"}),
+        "keep the count of linked issues left out beside a known prerequisite"
+    );
+    assert_eq!(
+        rows[2]["prerequisites"],
+        json!({"answer":"unknown","reason":"complete, empty, unknown how many linked issues were left out"}),
+        "require an explicit zero before ruling out prerequisites"
+    );
+}
+
+#[test]
 fn a_missing_journal_cannot_rule_out_an_owner_decision_even_when_the_case_is_here() {
     let world = World::new();
     manifest(&world, "carried", "Mix colors", "held-out", &past(1));
@@ -236,7 +281,11 @@ fn a_missing_journal_cannot_rule_out_an_owner_decision_even_when_the_case_is_her
         "without a journal report unknown, never no"
     );
     assert!(words.contains("owner decision unknown"), "{words}");
-    assert!(words.contains("prerequisites yes (complete)"), "{words}");
+    assert!(
+        words
+            .contains("prerequisites yes (complete, unknown how many linked issues were left out)"),
+        "{words}"
+    );
 }
 
 #[test]
@@ -273,6 +322,7 @@ fn a_synthetic_case_has_its_own_gathered_issue_and_no_attempt() {
         dir.join("assignment.json"),
         json!({
             "body":"amethyst",
+            "linkedIssuesLeftOut":0,
             "blockedBy":{"nodes":[],"totalCount":1},
         })
         .to_string(),
