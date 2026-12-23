@@ -465,6 +465,13 @@ impl SessionStart {
             SessionStart::Fresh { id } | SessionStart::Continues { id } => id,
         }
     }
+
+    pub(crate) fn session_id<'a>(&'a self, continues: Option<&'a SessionRef>) -> &'a str {
+        match (self, continues) {
+            (SessionStart::Continues { .. }, Some(earlier)) => earlier.id(),
+            _ => self.id(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1209,13 +1216,7 @@ impl<'a> Cx<'a> {
         transcript: &Transcript,
     ) -> SessionRef {
         let worker = ask.worker;
-        let id = match session {
-            SessionStart::Continues { .. } => {
-                ask.continues.map(SessionRef::id).unwrap_or(session.id())
-            }
-            SessionStart::Fresh { id } => id,
-        }
-        .to_owned();
+        let id = session.session_id(ask.continues).to_owned();
         let native = transcript.native_id.clone().or_else(|| match session {
             SessionStart::Continues { id } => Some(id.clone()),
             SessionStart::Fresh { id } if !worker.assigns_native_id() => Some(id.clone()),

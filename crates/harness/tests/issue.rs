@@ -34,6 +34,31 @@ fn an_issue_is_gated_reviewed_and_given_its_status_before_its_pull_request_opens
 }
 
 #[test]
+fn an_issue_whose_arm_hides_a_tool_is_worked_by_the_claude_registered_to_hide_it() {
+    let github = GitHub::with_a_ready_issue();
+    github.world.claude_records_its_calls();
+    let payload =
+        serde_json::json!({"repo": "o/r", "number": 42, "arm": "current+no-tool-read_inputs"});
+    wf::ensure_unit(
+        &github.world.at("state"),
+        "github:o/r#42",
+        &wf::NewUnit {
+            title: "Say hello",
+            body: "",
+            kind: "issue",
+            needs: &[],
+            starts_from: None,
+            payload: Some(&payload),
+            labels: &[],
+            priority: 0,
+        },
+    )
+    .unwrap();
+    github.works_the_issue();
+    support::only_the_work_session_lacks(&github.world.claude_calls(), "read_inputs");
+}
+
+#[test]
 fn what_the_reviewer_finds_reaches_the_next_session_before_anything_is_published() {
     let github = GitHub::with_a_ready_issue();
     let findings = "Greet the reader twice: \"hello\" isn't enough.";
@@ -269,6 +294,10 @@ fn labelled_to_prove() -> GitHub {
     GitHub::with_issue(asked)
 }
 
+fn gathered(github: &GitHub, name: &str) -> String {
+    std::fs::read_to_string(lane::gathered_dir(&github.work_tree()).join(name)).unwrap()
+}
+
 fn adds_a_test_in_each_round(first: &str, then: &str) -> String {
     format!(
         r#"echo 'hello reader' > {EDITED}
@@ -342,9 +371,7 @@ fn a_labelled_issue_goes_back_until_a_new_test_fails_without_the_change_and_the_
         "{prompts:#?}"
     );
     let fails_as_it_was = "- fails on the candidate: polite (tests/polite.rs)";
-    let tree = lane::work_tree(&github.world.at("state"), wf::UnitId(1), 1);
-    let read_first =
-        std::fs::read_to_string(lane::gathered_dir(&tree).join("base-tests.txt")).unwrap();
+    let read_first = gathered(&github, "base-tests.txt");
     assert!(read_first.contains(fails_as_it_was), "{read_first}");
 
     github.lands_what_is_finished();
@@ -425,4 +452,150 @@ fn proofs_that_cannot_tell_read_no_verdict_and_the_work_goes_on_to_review() {
         assert!(line.ends_with("`: no verdict"), "{line}");
         assert!(said.contains("could not run: exit 75"), "{said}");
     }
+}
+
+const SINCE_REVIEW: &str = "tests-since-review.txt";
+const FOUND: &str = "It greets nobody by name.";
+
+fn asked_for_a_fix_that(does: &str) -> GitHub {
+    let github = labelled_to_prove();
+    github.tests_answer_from_the_greeting();
+    github.world.next_review_finds(FOUND);
+    github.world.workers_edit_by(&format!(
+        r#"if [ -f tests/greets.rs ]; then
+echo 'hello reader' > {EDITED}
+{does}
+else
+echo hello > {EDITED}
+mkdir -p tests
+cat > tests/greets.rs <<'TEST'
+{}TEST
+fi"#,
+        greeting_test("greets", "hello")
+    ));
+    github.works_the_issue();
+    github
+}
+
+fn assert_answers_the_first_review(github: &GitHub, answer: &str, table: &str) {
+    let commit = |revision| support::git(&github.work_tree(), &["rev-parse", revision]);
+    let (reviewed, fixed) = (commit("HEAD^"), commit("HEAD"));
+    let body = github.pull_request_body();
+    let (first, second) = body.split_once("### Round 2").unwrap();
+    let beside_the_findings = format!(
+        "**The review** on `{reviewed}`: failed\n\n```text\n{FOUND}\n```\n\n**The proof `new-tests`, counted from this review,** on `{fixed}`: {answer}\n\n```text\n{table}\n```"
+    );
+    assert!(
+        first.contains(&beside_the_findings),
+        "Include {beside_the_findings:?} in {first}"
+    );
+    assert!(!second.contains("counted from this review"), "{second}");
+    let read_first = gathered(github, SINCE_REVIEW);
+    for expected in [&reviewed, &fixed, answer, table] {
+        assert!(
+            read_first.contains(expected),
+            "Include {expected:?} in {read_first}"
+        );
+    }
+    let lists: Vec<(String, bool)> = github
+        .world
+        .prompts()
+        .into_iter()
+        .map(|(role, prompt)| (role, prompt.contains(SINCE_REVIEW)))
+        .collect();
+    assert_eq!(
+        lists,
+        [
+            ("work", false),
+            ("review", false),
+            ("work", false),
+            ("review", true)
+        ]
+        .map(|(role, listed)| (role.to_owned(), listed))
+    );
+}
+
+#[test]
+fn a_fix_with_a_test_that_fails_on_the_reviewed_commit_reads_so_beside_the_findings() {
+    let github = asked_for_a_fix_that(&format!(
+        "cat > tests/names.rs <<'TEST'\n{}TEST",
+        greeting_test("names", "reader")
+    ));
+    assert_eq!(
+        github.steps(),
+        [
+            "claim",
+            "work",
+            "gate",
+            "tests",
+            "tests",
+            "review",
+            "work",
+            "gate",
+            "tests",
+            "tests",
+            "tests",
+            "tests",
+            "review",
+            "status",
+            "pull request"
+        ],
+        "{:#?}",
+        github.unit()
+    );
+    github.proofs_waited_for_the_little_they_use();
+    assert_answers_the_first_review(
+        &github,
+        "a test added since the review fails on the code it read",
+        "tests/names.rs: names: fails without the change",
+    );
+}
+
+#[test]
+fn a_fix_of_code_only_is_not_credited_with_the_tests_the_reviewer_already_read() {
+    let github = asked_for_a_fix_that(":");
+    github.proofs_waited_for_the_little_they_use();
+    let body = github.pull_request_body();
+    let (_, second) = body.split_once("### Round 2").unwrap();
+    assert!(
+        second.contains("tests/greets.rs: greets: fails without the change"),
+        "{second}"
+    );
+    assert_answers_the_first_review(
+        &github,
+        "no test added since the review fails on the code it read",
+        "the candidate added no tests",
+    );
+}
+
+#[test]
+fn a_test_that_main_brought_in_since_the_review_is_not_taken_for_one_of_the_fix() {
+    let github = asked_for_a_fix_that(&format!(
+        r#"commits() {{ git -c user.name=test -c user.email=test@localhost -c commit.gpgsign=false "$@"; }}
+git add -A
+commits commit -q -m fix
+fixed=$(git rev-parse HEAD)
+git checkout -q --detach origin/main
+mkdir -p tests
+cat > tests/names.rs <<'TEST'
+{}TEST
+git add -A
+commits commit -q -m 'a test of somebody else'
+git push -q origin HEAD:main
+landed=$(git rev-parse HEAD)
+git checkout -q -
+git reset -q --hard "$fixed"
+commits merge -q -m merge "$landed""#,
+        greeting_test("names", "reader")
+    ));
+    let body = github.pull_request_body();
+    let (first, _) = body.split_once("### Round 2").unwrap();
+    let (_, said) = first
+        .split_once("counted from this review,** on `")
+        .unwrap();
+    assert!(
+        said.lines().next().unwrap().ends_with("`: no verdict"),
+        "{said}"
+    );
+    assert!(said.contains("moved since the review"), "{said}");
 }

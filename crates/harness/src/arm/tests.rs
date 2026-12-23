@@ -291,6 +291,7 @@ fn each_ask_logs_what_the_arm_gave() {
     let path = dir.path().join("log.db");
     let (layer, guard) =
         logdb::open(&path, "arms".into(), |error| panic!("cannot log: {error}")).unwrap();
+    let hiding = named(Some("current+no-tool-read_inputs".into())).unwrap();
     let asked =
         tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
             [
@@ -299,6 +300,7 @@ fn each_ask_logs_what_the_arm_gave() {
                     picked_worker: Some(WorkerChoice::named("codex")),
                     ..session(8, Task::Fix)
                 }),
+                hiding.ask(session(9, Task::Fix)),
             ]
         });
     drop(guard);
@@ -333,6 +335,17 @@ fn each_ask_logs_what_the_arm_gave() {
             "prompt_sha256": sha256(&ask.prompt),
         })
     };
+    let mut without_read_inputs = given(
+        9,
+        "fix",
+        "claude-without-read_inputs",
+        "assignment.json",
+        100,
+        &asked[2],
+    );
+    without_read_inputs["arm"] = json!(hiding.name);
+    without_read_inputs["fingerprint"] = json!(hiding.fingerprint(&worker::claude()));
+    without_read_inputs["hidden_tool"] = json!("read_inputs");
     assert_eq!(
         logged,
         [
@@ -345,6 +358,7 @@ fn each_ask_logs_what_the_arm_gave() {
                 &asked[0]
             ),
             given(8, "fix", "codex", "assignment.json", 100, &asked[1]),
+            without_read_inputs,
         ]
     );
 }

@@ -12,18 +12,23 @@ mod plan;
 mod relate;
 mod rename;
 mod reopen;
+mod retire;
+mod retirements;
 mod show;
 mod start;
 mod trial;
 mod trials;
 mod unit;
 
+pub use admission::{LABEL, has_both_labels};
+pub use unit::worked_by;
+
 use experiments::{Record, Records, SessionCount};
 use wf::anyhow::Result;
 use wf::clap::{self, ArgMatches, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Value, json};
 
-pub use admission::{LABEL, has_both_labels};
+use crate::trial::TRIAL_WORKER;
 
 const NAME: &str = "experiment";
 
@@ -43,12 +48,18 @@ enum Experiment {
     Close(close::Close),
     Adopt(adopt::Adopt),
     Adoptions(adoptions::List),
+    Retire(retire::Retire),
+    Retirements(retirements::List),
     Reopen(reopen::Reopen),
     #[command(subcommand)]
     Trial(trial::Trial),
 }
 
 pub fn register(factory: Factory) -> Factory {
+    let factory = match std::env::var(TRIAL_WORKER) {
+        Ok(program) => factory.env(TRIAL_WORKER, &program),
+        Err(_) => factory,
+    };
     factory
         .command(command(), run)
         .program(unit::KIND, unit::work)
@@ -82,6 +93,8 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         Experiment::Close(close) => close.run(hand),
         Experiment::Adopt(adopt) => adopt.run(hand),
         Experiment::Adoptions(list) => list.run(hand),
+        Experiment::Retire(retire) => retire.run(hand),
+        Experiment::Retirements(list) => list.run(hand),
         Experiment::Reopen(reopen) => reopen.run(hand),
         Experiment::Trial(trial) => trial.run(hand),
     }

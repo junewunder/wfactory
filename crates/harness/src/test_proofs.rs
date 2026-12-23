@@ -8,9 +8,14 @@ use wf::{
 
 pub const LABEL: &str = "wf-prove";
 pub const BASE_TESTS_GATHERED: &str = "base-tests.txt";
+pub const SINCE_REVIEW_GATHERED: &str = "tests-since-review.txt";
 
 const COMPARED_WITH: &str = "test_proofs_base";
 const TABLES: &str = "test_proofs";
+const NEW_TESTS_SINCE_REVIEW: &str = "new-tests-since-review";
+const COMPARED_WITH_REVIEWED: &str = "test_proof_since_review_check";
+const TABLE_SINCE_REVIEW: &str = "test_proof_since_review";
+const BASE_MOVED: &str = "where the unit's changes begin moved since the review, so a test the branch it lands on brought in could be counted";
 const RUNS_THE_TESTS: [&str; 4] = ["cargo", "test", "--workspace", "--no-fail-fast"];
 const NEW_TESTS_RUNS: i32 = 2;
 const BASE_TESTS_RUNS: i32 = 1;
@@ -26,6 +31,13 @@ pub struct Proof {
 pub struct TestProofs {
     pub new_tests: Proof,
     pub base_tests: Proof,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SinceReview {
+    pub reviewed: String,
+    pub commit: String,
+    pub proof: Proof,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -56,9 +68,7 @@ pub fn measure(
             [(NEW_TESTS, NEW_TESTS_RUNS), (BASE_TESTS, BASE_TESTS_RUNS)].map(|(proof, runs)| {
                 RunCheck {
                     name: proof.to_owned(),
-                    command: command(&factory, proof, &base, &tables_in),
-                    time_limit: time_limit(runs),
-                    ..crate::stack_gate()
+                    ..check(&factory, proof, runs, &base, &tables_in)
                 }
             }),
         )
@@ -76,6 +86,75 @@ pub fn measure(
         new_tests: Proof::read(NEW_TESTS, commit, &measured, tables.new_tests),
         base_tests: Proof::read(BASE_TESTS, commit, &measured, tables.base_tests),
     })
+}
+
+pub fn measure_since_review(
+    cx: &mut Cx<'_>,
+    workspace: &Workspace,
+    candidate: &Candidate,
+    reviewed: &str,
+) -> Result<SinceReview, Stop> {
+    let commit = candidate.commit();
+    let span = tracing::info_span!(
+        "test_proof_since_review",
+        unit = cx.unit().0,
+        attempt = cx.attempt(),
+        commit,
+        reviewed
+    );
+    let _entered = span.enter();
+    let repo = cx.repo().clone();
+    let check = cx.observe(
+        workspace,
+        COMPARED_WITH_REVIEWED,
+        |tree| -> wf::anyhow::Result<_> {
+            let began = |at| repo.own_changes_start(&tree.base, at);
+            if began(reviewed)? != began(commit)? {
+                return Ok(None);
+            }
+            let tables_in = lane::gathered_dir(&tree.path);
+            remove_table(&tables_in.join(table_file_name(NEW_TESTS, commit)))?;
+            Ok(Some(RunCheck {
+                name: NEW_TESTS_SINCE_REVIEW.to_owned(),
+                ..check(
+                    &os::executable()?,
+                    NEW_TESTS,
+                    NEW_TESTS_RUNS,
+                    reviewed,
+                    &tables_in,
+                )
+            }))
+        },
+    )?;
+    let proof = match check {
+        None => Proof {
+            name: NEW_TESTS_SINCE_REVIEW,
+            judged: Judged::NoVerdict {
+                why: BASE_MOVED.to_owned(),
+            },
+            table: String::new(),
+        },
+        Some(check) => {
+            let measured = cx.measure(workspace, &[check])?;
+            let table = cx.observe(workspace, TABLE_SINCE_REVIEW, |tree| {
+                table_at(&lane::gathered_dir(&tree.path).join(table_file_name(NEW_TESTS, commit)))
+            })?;
+            Proof::read(NEW_TESTS_SINCE_REVIEW, commit, &measured, table)
+        }
+    };
+    Ok(SinceReview {
+        reviewed: reviewed.to_owned(),
+        commit: commit.to_owned(),
+        proof,
+    })
+}
+
+fn check(factory: &Path, proof: &str, runs: i32, base: &str, tables_in: &Path) -> RunCheck {
+    RunCheck {
+        command: command(factory, proof, base, tables_in),
+        time_limit: time_limit(runs),
+        ..crate::stack_gate()
+    }
 }
 
 fn command(factory: &Path, proof: &str, base: &str, tables_in: &Path) -> Vec<String> {
@@ -104,6 +183,13 @@ fn table_at(path: &Path) -> std::io::Result<Option<String>> {
         Ok(table) => Ok(Some(table)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
+    }
+}
+
+fn remove_table(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -171,6 +257,39 @@ impl TestProofs {
             Ok::<_, String>(table.clone())
         })
         .map(Some)
+    }
+}
+
+impl SinceReview {
+    pub fn answer(&self) -> &'static str {
+        match self.proof.judged {
+            Judged::Pass => "a test added since the review fails on the code it read",
+            Judged::Fail { .. } => "no test added since the review fails on the code it read",
+            Judged::NoVerdict { .. } => "no verdict",
+        }
+    }
+
+    pub fn detail(&self) -> String {
+        match &self.proof.judged {
+            Judged::Pass | Judged::Fail { .. } => self.proof.table.clone(),
+            Judged::NoVerdict { why } => format!("{why}\n{}", self.proof.table),
+        }
+    }
+
+    fn to_text(&self) -> String {
+        format!(
+            "A review of {} asked for a fix. The harness asked whether a test added since then, as of {}, passes there and fails on the code that review read.\n\nAnswer: {}.\n\n{}\n\nAbove, \"the change\" is what was changed since that review. A test that was only edited is not counted as added. Some findings cannot be tested, so nothing is refused over this answer.\n",
+            self.reviewed,
+            self.commit,
+            self.answer(),
+            self.detail().trim_end()
+        )
+    }
+
+    pub fn gather(&self, cx: &mut Cx<'_>, workspace: &Workspace) -> Result<Gathered, Stop> {
+        cx.gather(workspace, SINCE_REVIEW_GATHERED, |_| {
+            Ok::<_, String>(self.to_text())
+        })
     }
 }
 

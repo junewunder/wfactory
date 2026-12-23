@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -8,6 +9,7 @@ const REPO: &str = "o/r";
 const READY: &str = "wf-ready";
 const OWNER: &str = r#"{"login":"keeper","__typename":"User"}"#;
 const GH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../lane/tests/support/gh.sh");
+const PIECES_GH: &str = include_str!("pieces_gh.py");
 
 pub struct GitHub {
     pub world: World,
@@ -86,8 +88,7 @@ exit $status"#
     fn remembers_small_test_proofs(&self) {
         let world = &self.world;
         let base = git(&world.repo(), &["rev-parse", "main"]);
-        let tree = lane::work_tree(&world.at("state"), wf::UnitId(1), 1);
-        let tables_in = lane::gathered_dir(&tree).display().to_string();
+        let tables_in = lane::gathered_dir(&self.work_tree()).display().to_string();
         for (job, proof) in [("2", "new-tests"), ("3", "base-tests")] {
             let mut start = world.usual(&["job", "start", "--"]);
             start
@@ -97,6 +98,21 @@ exit $status"#
             succeeds(start);
             world.usual(&["job", "wait", job]).output().unwrap();
         }
+        world.once_a_review_finds_something(&format!(
+            r#"reviewed=$(git rev-parse HEAD)
+(
+  unset WF_UNIT WF_ATTEMPT WF_EFFECT WF_PROMPT_FILE WF_SUBMIT
+  cd '{repo}'
+  started=$('{factory}' --json job start -- '{factory}' proof new-tests --base "$reviewed" --table-in '{tables_in}' -- cargo test --workspace --no-fail-fast)
+  '{factory}' job wait "$(printf '%s' "$started" | tr -d ' \n' | sed 's/.*"id":\([0-9]*\).*/\1/')" || true
+) >&2"#,
+            repo = world.repo().display(),
+            factory = env!("CARGO_BIN_EXE_wfactory"),
+        ));
+    }
+
+    pub fn work_tree(&self) -> PathBuf {
+        lane::work_tree(&self.world.at("state"), wf::UnitId(1), 1)
     }
 
     pub fn proofs_waited_for_the_little_they_use(&self) {
@@ -174,13 +190,28 @@ exit 1"#,
         let world = &self.world;
         let state = world.at("gh");
         std::fs::create_dir_all(state.join("pr")).unwrap();
+        let pieces = world.at("pieces");
+        std::fs::create_dir_all(&pieces).unwrap();
+        os::write_program(pieces.join("gh"), PIECES_GH).unwrap();
         world.installs(
             "gh",
             &format!(
-                "{}\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' \"$@\"",
+                r#"{}
+case "$*" in *" repos/{REPO}/issues"*)
+  '{pieces}/gh' "$@"
+  case "$*" in *POST*/blocked_by*)
+    if [ -f '{pieces}/holds' ]; then
+      touch '{pieces}/filed'
+      while [ -f '{pieces}/holds' ]; do sleep 0.1; done
+    fi ;;
+  esac
+  exit 0 ;;
+esac
+FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
                 world.records("gh $*"),
                 state.display(),
                 world.at("origin.git").display(),
+                pieces = pieces.display(),
             ),
         );
         std::fs::write(state.join("viewer"), OWNER).unwrap();
@@ -263,6 +294,12 @@ exit 1"#,
         succeeds(self.runs(&["stack-lander", "--once"]));
         succeeds(self.runs(&["schedule", "run", "probes"]));
         succeeds(self.runs(&["lane", "--name", "t", "--until-empty"]));
+    }
+
+    pub fn pieces(&self, name: &str) -> Value {
+        std::fs::read(self.world.at("pieces").join(name))
+            .map(|held| serde_json::from_slice(&held).unwrap())
+            .unwrap_or(Value::Null)
     }
 
     pub fn unit(&self) -> Value {

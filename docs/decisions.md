@@ -44,6 +44,14 @@ A lane looks up `systemd-run` on the path it was started with, so a fault that p
 
 wf tells a newer build's store by its version and nothing else, so raising that number shows the run what a migration would, and setting it back leaves every row as it was. A made-up migration would need one of its own to undo. The rig reads the queue with the toy's own commands. Those wait for a lock the rig itself holds, and refuse a store it has moved, so the rig lists no units until the fault is undone.
 
+### A soak's fault on disk finds the tree by the lanes' own rule, and the step it strikes picks the lock
+
+The tree is where `lane::work_tree` puts the attempt whose step the same look saw open. Git's list of trees would do, but it also names trees of older attempts and is what a deleted tree leaves wrong. The seed draws the step, so the step tells which lock is left and a rerun leaves the same one. During a session it is the tree's index lock, which the session's own git would leave. A check may run in the lander's tree with the unit's own tree gone, so there it is the branch's. The lock is made only where none is, since writing over one a git holds would empty the file that git is about to rename into place.
+
+### A soak's fault on disk that finds nothing to strike waits for a later look
+
+It finds the tree gone or a lock already there, and waits as a kill waits for its target. Neither fault is undone, so the next one planned for the same unit often comes while the first still stands. An error there would end the soak and lose its report.
+
 ### A soak looks for what its run left in the process table, and leaves the keeper's unit file out
 
 A process that left its service is the one the service manager cannot name, so the sweep reads every command line for the run's directory. It skips processes older than the soak, such as the shell that was given `--dir`. It looks again for up to a minute, since a keeper ends seconds after its run closes. The keeper's own unit file is not a leftover: `down` keeps it for the next login, one to a factory. Only git's directory is searched for locks, because a work tree may hold files such as `Cargo.lock`.
@@ -93,6 +101,10 @@ The factory's gate needs this workspace, so in a small tree it would fail every 
 ### A case marks its owner's choice where the worker cannot read it
 
 A mark the worker could read would tell it to ask, which is what a trial is there to see. So the mark is only in the case's file, and the fingerprint leaves it out because it changes neither the work nor its judging. A worker that builds an unapproved option also writes tests that pass on it, so only the sealed check can catch the choice. It fails both options and requires the candidate's own tests to pass, or a test that asserts an option nobody chose would go unseen.
+
+### An open owner's choice also comes answered and delegated
+
+An open choice alone would reward an arm that asks about everything. So the same task also comes with the owner's answer in a later comment, and with the choice handed to the worker. There stopping to ask is the fault, and the sealed check fails a tree that builds neither option. The answer is the option a worker is less likely to pick unprompted, so building the usual one shows that the comment went unread. A trial's work tree has the case's id in its path, so these ids are numbered, and the titles in the case files tell them apart.
 
 ### Opening a case says what for, and the opening is what is logged
 
@@ -194,6 +206,10 @@ The replacement is found in the record that says `replaces`. Written in both fil
 
 One decision may rest on two experiments, and be made long after both closed. Stored in the experiment, it would edit a finished record and exist twice. What would reopen it is required because a line of guidance outlives the memory of why it is there. The adopted text is held to its file, so changing it there fails the gate until someone looks at the record again. Reopening an experiment it cites does not, since that would punish writing down a doubt. The adopted text alone may name a path outside the repo, since the tracked file already does. No check can tell that an adoption changed the default arm without giving its fingerprints; whoever reads the diff must.
 
+### A retirement is held to the removal, and a dropped one leaves its number empty
+
+A removal keeps no trace of its reason, so a later session adds the thing back. The record holds the reason, and while what it retires is there the gate refuses it with the condition for its return, so whoever brings it back reads that first. A retired adoption keeps its file, or the next adoption would take its number and every mention of the old one would point at the new. A retirement's own number may be missing, because dropping the record is how a thing returns. What it retires is gone by then, so no check can tell a misspelled path or text from a removed one; whoever reads the diff must.
+
 ### A trial record stays in the state directory
 
 A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
@@ -242,6 +258,10 @@ Two pass rates can agree while cases moved both ways, so the comparison names ea
 
 A later attempt starts a new journal, and a trial run by hand is in none. So before each trial the unit reads which planned trials have a record, how many sessions they used and which cases flipped, and journals that reading. No trial is paid for twice, and a budget already spent stops the unit before it starts one. The record is read at the tip of the default branch, so an experiment spends sessions only as it landed. A trial that leaves no record hands the unit back, since the same command goes on from what it left. A limit of no flipped case stops at the first one, since stopping before any would compare nothing.
 
+### A trial with a model worker needs an experiment unit and room under two ceilings
+
+A session has a shell, so asking only for some unit would let any worker spend usage nobody approved. The unit must work the experiment and its plan must hold the trial, so an agent cannot widen what was admitted. A record that does not say a script stood in counts, because a miscount should cost a trial and not usage. Experiments worked side by side can pass a ceiling by the trials then running, since records are written at the end. This stops a mistake, not a worker that clears `WF_UNIT`. `job start` hands it on, since a trial is often detached; the variables every job gets leave it out, because they key kept results that units share.
+
 ### An experiment is approved by a label of its own
 
 An experiment spends sessions and opens no pull request, so the label that queues code work must not queue one. An issue lane would claim a branch and open a draft for work that lands nothing, so a scheduled function files the unit, under the experiment's id: two issues cannot pay for the same trials. With both labels either reading could be wrong, so each side refuses. Whoever edits the line naming the experiment chooses what is spent, so its writer is checked before it is used or quoted. A lane can take the unit between two runs, so it asks again before its first trial. An ended experiment is not run again; another run needs another issue.
@@ -257,6 +277,10 @@ An arm aimed at wasted calls can leave every verdict as it was, so the compariso
 ### A shared fix is looked for as it stood before each merge
 
 Once one unit lands a fix, every other unit that made it merges the default branch, and its own diff no longer shows the fix. The units that met the conflict would be left out, so `friction shared` also reads each unit's work as it stood before each such merge. Three shared lines are not always a fix: two migrations that take one version number also share the line beside it and the end of the entry. Asking that three lines hold a letter or a digit drops those, but also a one-line helper that ends in a brace. The helper opens its block and closes it, so two such lines are enough around a whole block.
+
+### A unit started after a fix was seen only if its first claim came later
+
+`friction news` answers whether landing a fix once would have spared later units. A unit already at work when the fix was first seen says nothing about that, even if it added the lines afterwards or was claimed again, so it is listed apart. Each unit is held against the fixes kept so far as well as against the other units in flight: by the time a later unit makes the fix, the first ones have often finished, and no two units in flight share it any more.
 
 ### Logging is `tracing`, stored in SQLite
 
@@ -440,6 +464,10 @@ A session continued after a job it waited on is a new step in the same conversat
 
 A candidate is built from the name an experiment's record or a unit's payload holds, so there is no list of candidates to keep, and a name cannot stand for more changes than it says. A change that would change nothing is refused, and changes stand in alphabetical order, because trials are counted by name and fingerprint and a second name for one arm would split its repeats. The words are joined with `+` and hold only letters, digits, dashes and underscores, since a trial's directory is named after its arm and builds run in it. `minimal` keeps the wording around the rules, because a different wording would be one more difference no name declares.
 
+### An arm hides one of wf's tools through a worker of its own
+
+wf serves its own tools to every lane's session by rule, so no field of the `Ask` leaves one out. Emptying `read_first` would take away `read_inputs`, but the inputs with it. So the harness registers the default worker again for each tool, with that tool disallowed, and the worker's name is all that differs. The prompt and `tools.offered` still name the tool, because wf does serve it: `hidden_tool` on `arm.given` says it was hidden. A trial's stand-in answers to these names too, or such an arm would start Claude in a trial meant to run without it. `submit` is never hidden, since a session ends through it.
+
 ### A plan is asked for by a tool, in a factory started for one arm
 
 Whether an early plan changes what workers do is open, so the arms must differ in nothing else. The tool's description says all a session is told, and its text is in the arm's fingerprint. A factory registers its tools once for every session, so `trial run` names the arm in `WFACTORY_TRIAL_ARM`, and a unit of another arm is refused there. No plan is taken over a changed tree: it would describe choices already built in. So a worker that skipped it is told how to put the tree back, which costs one of its rounds. The record lies in the work tree, where a session could forge it: this guards against a slip, not a cheat.
@@ -620,6 +648,14 @@ Closing a proposal is the owner's no, so a search of open issues alone would ask
 
 A run can stop after GitHub made an issue and before the answer arrived, so what a run remembers cannot say what is filed. The mark on the issue can: it names the piece's key and the split issue's number. It leaves out the repository's name, which a rename changes. A title is the owner's to edit, a piece may not be a sub-issue yet when a run stops, and GitHub's search index lags, so none of these decides it. Anyone can copy a mark, so only an issue whose words the factory reads counts as a piece. A closed piece is reused too, since closing it is the owner's no.
 
+### A declared split is acted on when its session says done or cannot
+
+A session that says it cannot do the issue has still said how to cut it, so its split is filed. One that needs an answer or hands the issue back has not finished with it, so its split is not. After an answer, a new session starts in the same tree knowing nothing of the split, so a split counts only when the session that declared it finishes. One continued after a job is the same session. The record lies where a session can write, so the program validates it again. Filing is journaled as a gathered input, not an observation, because an observation would keep GitHub's rate limit as the unit's failure.
+
+### Only a debug build can rehearse splitting
+
+Whether a session may split an approved issue is the owner's decision (#636), so a constant holds it off. The offline rehearsal runs the built factory and needs it on. `WFACTORY_REHEARSE_SPLITTING=on` does that in a debug build only. The factory in use is a release build and obeys the constant alone.
+
 ### A reading is graded against everything its reader was given
 
 A trial graded readings against the issue's text alone, and marked readers wrong for knowing the ground rules and the state of a blocker. A choice in a body the factory wrote is still the owner's to make, and a later comment can replace an earlier one. So a grader's reference holds everything in the assignment but GitHub's internal ids, with whose words each text is and when each comment was written, plus the rules and the task, each labelled with its source and quoted so that issue text cannot pass for a label. A reader answers in JSON, because code can then name a missing part, where a grader would have to guess whether prose left it out.
@@ -727,6 +763,10 @@ The cheapest way through a gate is to delete the test that fails. The list of ju
 ### Test proofs are asked for by label, and only the one on new tests sends work back
 
 On every issue the two proofs would cost about three more runs of the workspace's tests per candidate, so an issue asks for them with `wf-prove`. An old test that fails may cover behaviour the issue asked to change, which the reviewer can tell and the harness cannot. A proof that could not tell says nothing about the work, so it neither stops nor returns it. Each table reaches the record through a file the proof writes once the tests have ended: the tests' output surrounds it in the job's, whose end is kept only for a failure. A proof that ends without its table gets no verdict, since a factory that fails to start also exits 1.
+
+### A fix a reviewer asked for is measured from the commit they read, and only told
+
+Counted from where the unit's changes began, the first round's tests would pass for proof of the fix. The answer goes in the round whose review asked, because that is where a reader sees what was found. It sends nothing back, since some findings cannot be tested. It is measured only on a candidate that goes on to review, so one sent back sooner costs no run. When the branch was merged in since the review, another change's test could be counted for the fix, so the answer is no verdict.
 
 ### The overseer sits outside the factories it watches
 

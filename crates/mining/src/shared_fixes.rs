@@ -49,6 +49,20 @@ pub fn shared_fixes(
     units: &[Unit],
     finished_since: Option<Timestamp>,
 ) -> anyhow::Result<SharedFixes> {
+    let (carried, unread) = read_work(root, state_dir, units, finished_since)?;
+    Ok(SharedFixes {
+        units_compared: carried.len(),
+        shared: shared_by(&carried),
+        unread,
+    })
+}
+
+pub(crate) fn read_work(
+    root: &Path,
+    state_dir: &Path,
+    units: &[Unit],
+    finished_since: Option<Timestamp>,
+) -> anyhow::Result<(Vec<Carried>, Vec<Unread>)> {
     let store = Store::open_to_read(&state_dir.join(wf::DATABASE_FILE))?;
     let finished = match finished_since {
         Some(since) => finished_units(&store, since)?,
@@ -72,11 +86,7 @@ pub fn shared_fixes(
             }),
         }
     }
-    Ok(SharedFixes {
-        units_compared: carried.len(),
-        shared: shared_by(&carried),
-        unread,
-    })
+    Ok((carried, unread))
 }
 
 fn finished_units(store: &Store, since: Timestamp) -> anyhow::Result<BTreeSet<UnitId>> {
@@ -130,9 +140,7 @@ pub fn shared_by(carried: &[Carried]) -> Vec<SharedFix> {
     let mut runs_by_path: BTreeMap<&str, Vec<Run<'_>>> = BTreeMap::new();
     let mut texts = HashMap::new();
     for (unit, work) in carried.iter().enumerate() {
-        for lines in work.stages.iter().flat_map(|stage| {
-            stage.chunk_by(|one, next| one.path == next.path && one.line + 1 == next.line)
-        }) {
+        for lines in work.runs() {
             runs_by_path
                 .entry(&lines[0].path)
                 .or_default()
@@ -153,6 +161,32 @@ pub fn shared_by(carried: &[Carried]) -> Vec<SharedFix> {
 
 fn as_compared(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn whole_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> String {
+    let mut whole = String::from("\n");
+    for line in lines.into_iter().map(as_compared) {
+        if !line.is_empty() {
+            whole.push_str(&line);
+            whole.push('\n');
+        }
+    }
+    whole
+}
+
+impl Carried {
+    fn runs(&self) -> impl Iterator<Item = &[AddedLine]> {
+        self.stages.iter().flat_map(|stage| {
+            stage.chunk_by(|one, next| one.path == next.path && one.line + 1 == next.line)
+        })
+    }
+
+    pub(crate) fn adds(&self, path: &str, lines: &[String]) -> bool {
+        let sought = whole_lines(lines.iter().map(String::as_str));
+        self.runs()
+            .filter(|run| run[0].path == path)
+            .any(|run| whole_lines(run.iter().map(|added| added.text.as_str())).contains(&sought))
+    }
 }
 
 impl<'a> Run<'a> {
@@ -434,22 +468,27 @@ impl SharedFix {
             format!("{} ({})", self.title, self.name),
             format!("  file: {}", self.path),
             format!("  units: {}", units.join(", ")),
-            format!("  lines: {}", self.lines.len()),
         ];
-        said.extend(
-            self.lines
-                .iter()
-                .take(LINES_IN_WORDS)
-                .map(|line| format!("    {line}").trim_end().to_owned()),
-        );
-        if self.lines.len() > LINES_IN_WORDS {
-            said.push(format!(
-                "    and {} more, all in --json",
-                self.lines.len() - LINES_IN_WORDS
-            ));
-        }
+        said.extend(lines_in_words(&self.lines));
         said.join("\n")
     }
+}
+
+pub(crate) fn lines_in_words(lines: &[String]) -> Vec<String> {
+    let mut said = vec![format!("  lines: {}", lines.len())];
+    said.extend(
+        lines
+            .iter()
+            .take(LINES_IN_WORDS)
+            .map(|line| format!("    {line}").trim_end().to_owned()),
+    );
+    if lines.len() > LINES_IN_WORDS {
+        said.push(format!(
+            "    and {} more, all in --json",
+            lines.len() - LINES_IN_WORDS
+        ));
+    }
+    said
 }
 
 impl SharedFixes {
