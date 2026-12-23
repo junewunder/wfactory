@@ -37,7 +37,7 @@ fn line(found: &Found) -> String {
     format!(
         "{}  {}  {label}: {}",
         record.title(),
-        super::status(record),
+        record.standing(),
         text.join(" ")
     )
 }

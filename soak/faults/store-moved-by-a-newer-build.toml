@@ -1,7 +1,9 @@
 fault = "A newer wf build migrates the store under a run"
 promises = ["a-run-keeps-its-build"]
 recovers = "needs-a-person"
-why = "The run's copy cannot open the newer store, so its processes end and stay down until up from the newer build moves the run."
+rig_fault = "store-moved"
+why = "The run's copy cannot open the newer store, so its processes end and stay down until up from the newer build moves the run. Until then status from the run's own build refuses the store as newer than it understands, and status from the newer build says the run is stranded."
+not_shown = "A real migration under a running factory. The rig raises only the store's version, and its undo sets the version back before it runs up from the same build."
 
 [[tests]]
 file = "crates/store/tests/store.rs"
@@ -10,3 +12,7 @@ function = "a_store_whose_version_moved_ends_the_process_at_either_door_with_sta
 [[tests]]
 file = "crates/wf/src/up.rs"
 function = "a_keeper_that_cannot_open_a_store_a_newer_wf_build_migrated_ends_with_a_status_its_unit_does_not_restart"
+
+[[tests]]
+file = "crates/soak/src/fault.rs"
+function = "a_moved_store_is_refused_as_a_newer_builds_until_the_undo_brings_it_back_unchanged_and_runs_up"

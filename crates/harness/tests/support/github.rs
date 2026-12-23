@@ -43,6 +43,76 @@ impl GitHub {
         world.installs("cargo", &world.gate());
     }
 
+    pub fn main_holds_a_test(&self, name: &str, wants: &str) {
+        let repo = self.world.repo();
+        std::fs::create_dir_all(repo.join("tests")).unwrap();
+        std::fs::write(
+            repo.join(format!("tests/{name}.rs")),
+            greeting_test(name, wants),
+        )
+        .unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "a test"]);
+        git(&repo, &["push", "-q", "origin", "main"]);
+        std::fs::remove_file(self.world.at("calls")).unwrap();
+    }
+
+    pub fn tests_answer_from_the_greeting(&self) {
+        self.tests_run(&format!(
+            r#"status=0
+for file in tests/*.rs; do
+  name=$(sed -n 's/^fn \(.*\)() .*/\1/p' "$file")
+  wants=$(sed -n 's/.*contains("\(.*\)").*/\1/p' "$file")
+  if [ -z "$wants" ] || grep -qs "$wants" {EDITED}; then
+    echo "test $name ... ok"
+  else
+    echo "test $name ... FAILED"
+    status=101
+  fi
+done
+exit $status"#
+        ));
+    }
+
+    pub fn tests_run(&self, script: &str) {
+        let world = &self.world;
+        world.gate_first(&format!(
+            "if [ \"$1\" = test ]; then\n{}\n{script}\nfi",
+            world.records("cargo $*")
+        ));
+        self.remembers_small_test_proofs();
+    }
+
+    fn remembers_small_test_proofs(&self) {
+        let world = &self.world;
+        let base = git(&world.repo(), &["rev-parse", "main"]);
+        let tree = lane::work_tree(&world.at("state"), wf::UnitId(1), 1);
+        let tables_in = lane::gathered_dir(&tree).display().to_string();
+        for (job, proof) in [("2", "new-tests"), ("3", "base-tests")] {
+            let mut start = world.usual(&["job", "start", "--"]);
+            start
+                .args([env!("CARGO_BIN_EXE_wfactory"), "proof", proof])
+                .args(["--base", &base, "--table-in", &tables_in, "--"])
+                .args(["cargo", "test", "--workspace", "--no-fail-fast"]);
+            succeeds(start);
+            world.usual(&["job", "wait", job]).output().unwrap();
+        }
+    }
+
+    pub fn proofs_waited_for_the_little_they_use(&self) {
+        let launched = super::logged(&self.world.at("state"), "job.launched");
+        let mut sized = launched
+            .iter()
+            .filter(|job| job["argv"].as_str().unwrap().contains("--table-in"))
+            .filter_map(|job| job["memory_basis"].as_str())
+            .peekable();
+        assert!(sized.peek().is_some(), "{launched:#?}");
+        assert!(
+            sized.all(|basis| basis.starts_with("earlier runs")),
+            "Give remembers_small_test_proofs the arguments the harness gives a proof, or each one waits for the 8 GiB it declares: {launched:#?}"
+        );
+    }
+
     fn sees_no_other_factorys_jobs(&self) {
         let world = &self.world;
         let systemctl = std::env::split_paths(&std::env::var_os("PATH").unwrap())
@@ -122,9 +192,9 @@ exit 1"#,
     pub fn shows_the_issue(&self, mut asked: Value, labels: &[&str]) {
         let state = self.world.at("gh");
         let owner: Value = serde_json::from_str(OWNER).unwrap();
-        let labels: Vec<Value> = labels.iter().map(|name| json!({ "name": name })).collect();
+        let labels = labels.iter().map(|name| json!({ "name": name }));
         asked["id"] = json!("I_wf_42");
-        asked["labels"] = json!(labels);
+        asked["labels"].as_array_mut().unwrap().extend(labels);
         let mut record = asked.clone();
         record["labels"] = json!({"nodes": asked["labels"]});
         record["author"] = owner.clone();
@@ -234,6 +304,14 @@ pub fn experiment_issue() -> Value {
     asked
 }
 
+pub fn greeting_test(name: &str, wants: &str) -> String {
+    let asserts = match wants {
+        "" => String::from("assert!(true);"),
+        wants => format!("assert!(greeting().contains(\"{wants}\"));"),
+    };
+    format!("#[test]\nfn {name}() {{ {asserts} }}\n")
+}
+
 fn step_of(call: &str) -> Option<&'static str> {
     let words: Vec<&str> = call.split_whitespace().collect();
     Some(match words[..] {
@@ -241,6 +319,7 @@ fn step_of(call: &str) -> Option<&'static str> {
         ["session", "review"] => "review",
         ["cargo", "xtask", "check"] => "gate",
         ["cargo", "--locked", "xtask", "check"] => "stack gate",
+        ["cargo", "test", ..] => "tests",
         ["gh", "api", ..] if words.contains(&"context=wfactory/xtask") => "status",
         ["gh", "pr", "create", ..] if words.contains(&"--draft") => "claim",
         ["gh", "pr", "create" | "ready", ..] => "pull request",
