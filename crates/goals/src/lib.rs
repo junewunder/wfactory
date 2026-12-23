@@ -9,7 +9,9 @@ mod names;
 mod owner_needs;
 mod owner_view;
 mod progress;
+mod records;
 mod report;
+mod run_summary;
 mod told;
 mod work;
 
@@ -30,6 +32,10 @@ pub use crate::progress::{
 pub use crate::report::{
     Asked, Compared, Departure, Evidence, GoalReport, Merged, NotShown, Passed, Recorded, Report,
     Stuck, Uncertain, Unsure, Works, report,
+};
+pub use crate::run_summary::{
+    LandedForGoal, LandedInRun, RUN_SUMMARIES_DIR, RunSummary, StillOpen, last_run_summary,
+    run_summary, summarize_run,
 };
 pub use crate::told::{Scope, TOLD_OWNER, Told};
 pub use crate::work::{PullRequest, UnitWork, Work};

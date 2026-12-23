@@ -4,16 +4,16 @@ use std::path::Path;
 use rusqlite::Connection;
 use serde::{Serialize, Serializer};
 use tracker::Question;
-use wf::{Timestamp, Tracker, UnitId, anyhow};
+use wf::{Timestamp, UnitId, anyhow};
 
 use crate::free_text::{FreeText, Places};
-use crate::grouped::{Goal, GoalIssue, Goals};
+use crate::grouped::{Goal, GoalIssue};
 use crate::listing::Listing;
 use crate::names::{Name, Names, issue_id};
 use crate::owner_needs::{Asking, NeedsTheOwner, with_those_that_filed_it};
 use crate::progress::{Fact, Furthest, InTheRun, Landed, Progress, Sources, last_landed};
+use crate::records::Records;
 use crate::told::{Scope, Told, told_in};
-use crate::work::{Work, opened};
 
 const ASKED: &str = "What you asked for";
 const CAN_DO: &str = "What you can do now";
@@ -411,17 +411,19 @@ pub fn report(
     listing: &Listing,
     sources: &Sources<'_>,
 ) -> anyhow::Result<Report> {
-    let mut store = opened(state_dir)?;
-    let work = Work::of(&mut store)?;
-    let units = Tracker::new(&mut store).list(None)?;
-    let questions = Tracker::new(&mut store).questions()?;
-    let names = Names::read(listing, &work, &units, &questions, places)?;
-    let goals = Goals::of(listing, &work, places);
+    let Records {
+        store,
+        questions,
+        names,
+        goals,
+        ..
+    } = Records::read(state_dir, listing, places)?;
     let conn = store.sql()?;
     let waiting = Waiting::read(conn, &questions, &names)?;
     let needs_the_owner = Asking {
         conn,
         factory,
+        chosen_from: "goals report",
         goals: &goals,
         names: &names,
     }

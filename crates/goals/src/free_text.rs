@@ -1,9 +1,10 @@
 use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use lane::{BASE_DIR, LANDING_DIR, WORK_DIR};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wf::anyhow;
 
 const MOST_CHARS: usize = 500;
@@ -24,9 +25,21 @@ const MAY_START_A_PATH: &str =
 const TO_THE_END_OF_A_PATH: &str =
     r#"^(?:\\.|\{[^}\s]*\}|\([^)\s]*\)|\[[^\]\s]*\]|'\w|[^\s"'`<>()\[\]{}|;,:\\])+"#;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
+static NO_PLACES: LazyLock<Result<Places, String>> =
+    LazyLock::new(|| Places::of(Path::new(""), None).map_err(|error| error.to_string()));
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct FreeText(String);
+
+impl TryFrom<String> for FreeText {
+    type Error = &'static str;
+
+    fn try_from(kept: String) -> Result<FreeText, &'static str> {
+        let places = NO_PLACES.as_ref().map_err(String::as_str)?;
+        Ok(FreeText::of(&kept, places))
+    }
+}
 
 impl FreeText {
     pub(crate) fn of(text: &str, places: &Places) -> FreeText {
@@ -294,6 +307,24 @@ mod tests {
         ] {
             assert_eq!(shown(text), text);
         }
+    }
+
+    #[test]
+    fn kept_text_reads_back_as_it_was_and_a_path_put_in_it_since_is_replaced() {
+        let read = |kept: &FreeText| -> FreeText {
+            serde_json::from_str(&serde_json::to_string(kept).unwrap()).unwrap()
+        };
+        let places = Places::of(Path::new(STATE), Some(Path::new(ROOT))).unwrap();
+        for text in [
+            "at /home/ada/hall/src/a.rs:12:5, see /etc/x",
+            "https://github.test/o/r/pull/12 and/or `/home/ada/hall`",
+            &"word ".repeat(MOST_CHARS),
+        ] {
+            let told = FreeText::of(text, &places);
+            assert_eq!(read(&told), told);
+        }
+        let altered = FreeText(String::from("see /home/ada/x\nthen"));
+        assert_eq!(read(&altered).as_str(), format!("see {OUTSIDE}"));
     }
 
     #[test]
