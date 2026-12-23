@@ -1,5 +1,6 @@
 use wf::{ClaudeCode, json};
 
+use crate::effort::Efforts;
 use crate::{CLAUDE_MODEL, offered};
 
 const PUSHES: [&str; 3] = [
@@ -40,6 +41,10 @@ const WHOLE_SUITE_IN_THE_SHELL: [&str; 7] = [
 ];
 
 pub fn claude() -> ClaudeCode {
+    claude_with(Efforts::from_env().unwrap_or_default())
+}
+
+pub fn claude_with(efforts: Efforts) -> ClaudeCode {
     let denied: Vec<String> = PUSHES
         .into_iter()
         .chain(WHOLE_SUITE_IN_THE_SHELL)
@@ -54,7 +59,9 @@ pub fn claude() -> ClaudeCode {
             "hooks": [{ "type": "command", "command": offered::hook() }],
         }] },
     });
-    ClaudeCode::new(CLAUDE_MODEL).settings(&settings.to_string())
+    ClaudeCode::new(CLAUDE_MODEL)
+        .effort(efforts.claude)
+        .settings(&settings.to_string())
 }
 
 #[cfg(test)]
@@ -62,9 +69,10 @@ mod tests {
     use wf::{SessionEnv, SessionStart, Worker, WorkerChoice};
 
     use super::*;
+    use crate::effort::PINNED_FOR_CLAUDE;
 
     fn command_line(choice: WorkerChoice) -> Vec<String> {
-        claude().command(
+        claude_with(Efforts::default()).command(
             "Fix it.",
             &SessionEnv {
                 submit_command: ["wf", "submit"].map(String::from).into(),
@@ -155,6 +163,18 @@ mod tests {
                 .any(|pair| pair == ["--model", CLAUDE_MODEL]),
             "Build the worker with CLAUDE_MODEL: {argv:?}"
         );
+    }
+
+    #[test]
+    fn work_and_review_sessions_run_at_the_pinned_effort() {
+        for choice in [WorkerChoice::default(), WorkerChoice::default().read_only()] {
+            let argv = command_line(choice);
+            assert!(
+                argv.windows(2)
+                    .any(|pair| pair == ["--effort", PINNED_FOR_CLAUDE.name()]),
+                "Name the effort: left out, Claude Code picks one and nothing here says which: {argv:?}"
+            );
+        }
     }
 
     #[test]

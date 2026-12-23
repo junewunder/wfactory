@@ -162,6 +162,10 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
             }),
         ),
         (
+            "the default worker's effort",
+            current().fingerprint(&worker::claude().effort(wf::Effort::Low)),
+        ),
+        (
             "the default worker's permissions",
             current().fingerprint(&worker::claude().settings("{}")),
         ),
