@@ -330,6 +330,21 @@ Regular expressions are left out: a dialect git does not read, such as `\d`, fin
 The search runs at the record's commit, as quotes are read there: a record says what was true then, and whether it still is, is another question.
 A program cannot tell that a sentence filed as observed or inferred claims an absence, nor that an inference follows, so a reader still judges those.
 
+### A record cites another by claim, and says how that record holds it
+
+A parent that quotes its child's file would turn what the child inferred into something observed.
+So a record is no evidence for an observed claim, and a citation copies the claim's words and names it observed, absent or inferred, which the check compares.
+It names the commit the record landed at, since a later answer to the same question may differ.
+Searches leave records out: each holds the text it looked for, so one answer would make the next claim of absence fail.
+
+### Whether a record leaves out a smaller question is checked apart from whether it holds
+
+A record cannot show what its question was split into, nor that one part got stuck: no file landed for that part.
+The program knows both from its wait and hands them to a second check, so a valid record that hides a gap does not land.
+That two claims contradict each other no program can tell.
+The check makes the parent cite each child that found something, and the reviewer asks for the unknown between them.
+Whoever asks the question splits it, in the payload, so a replay files the same units.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
@@ -1756,6 +1771,16 @@ A resolver is written for a lane, where the pull request is checked out and the 
 The lander merges the other way round, so it repeats the merge as a lane does, keeps only the files that gives, and commits them with the stack first.
 A resolver that fails leaves its pull request to a lane rather than ending the round.
 One GitHub already calls conflicting stays with its lane, which may be pushing to it.
+
+### A stack says which heads it checks in refs that run out
+
+GitHub can start to call a pull request conflicting after the stack lander settled it, and a lane that then pushed a merge threw a passed check away.
+A commit status costs an API call for each pull request, and one a dead lander left pending would hide a failed check.
+One push names every head of the stack.
+The refs run out because nobody can take back what a dead machine said.
+A wrong clock costs only a check or a delay.
+A unit looks again as it resumes, since a lane may take it long after it was told.
+Given up: a repair already under way when a check begins still pushes.
 
 ### An entry in a list is known by its name, not by its place
 

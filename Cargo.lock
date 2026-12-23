@@ -795,6 +795,8 @@ name = "py-to-rs-factory"
 version = "0.1.0"
 dependencies = [
  "os",
+ "serde",
+ "serde_json",
  "tempfile",
  "wf",
 ]
@@ -803,8 +805,10 @@ dependencies = [
 name = "question-factory"
 version = "0.1.0"
 dependencies = [
+ "os",
  "serde",
  "serde_json",
+ "strum",
  "tempfile",
  "toml",
  "wf",

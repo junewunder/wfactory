@@ -119,6 +119,7 @@ impl Fixture {
                 commit: COMMIT,
                 pull_requests: &[3],
                 free_a_low_disk_before_the_start: &|| {},
+                say_it_is_still_checked: &|| {},
             })
             .unwrap()
     }
@@ -326,11 +327,50 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
             commit: COMMIT,
             pull_requests: &[3],
             free_a_low_disk_before_the_start: &free,
+            say_it_is_still_checked: &|| {},
         })
         .unwrap();
     assert_eq!(gated, Gated::Passed);
     assert_eq!(looks.get(), 3);
     assert_eq!(fixture.os.starts().len(), 1);
+}
+
+#[test]
+fn a_gate_says_it_is_still_checked_while_it_waits_for_room_and_at_each_look_while_it_runs() {
+    let fixture = Fixture::new();
+    fixture
+        .os
+        .on_start(|_| vec![running(), running(), ended(How::Exited { code: 0 })]);
+    let disk = |free| {
+        let total = 1000 << 30;
+        fixture.os.set_disk(Ok(os::Disk { free, total }));
+    };
+    disk(1 << 30);
+    let (waiting, running) = (Cell::new(0), Cell::new(0));
+    let says = || {
+        let said = if fixture.os.starts().is_empty() {
+            &waiting
+        } else {
+            &running
+        };
+        said.set(said.get() + 1);
+        if waiting.get() == 3 {
+            disk(500 << 30);
+        }
+    };
+    let gated = fixture
+        .jobs(&mut fixture.store(), &now)
+        .gate(&ToGate {
+            tree: fixture.dir.path(),
+            commit: COMMIT,
+            pull_requests: &[3],
+            free_a_low_disk_before_the_start: &|| {},
+            say_it_is_still_checked: &says,
+        })
+        .unwrap();
+    assert_eq!(gated, Gated::Passed);
+    assert_eq!(waiting.get(), 3);
+    assert!(running.get() >= 2, "{}", running.get());
 }
 
 #[test]
@@ -348,6 +388,7 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
         commit: COMMIT,
         pull_requests: &[3],
         free_a_low_disk_before_the_start: &|| {},
+        say_it_is_still_checked: &|| {},
     };
     for _ in 0..2 {
         assert_eq!(
@@ -391,6 +432,7 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
             commit: COMMIT,
             pull_requests: &[3],
             free_a_low_disk_before_the_start: &|| {},
+            say_it_is_still_checked: &|| {},
         })
         .unwrap();
         assert_eq!(
@@ -551,6 +593,7 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         commit: COMMIT,
         pull_requests: &[3],
         free_a_low_disk_before_the_start: &|| {},
+        say_it_is_still_checked: &|| {},
     };
     assert_eq!(jobs.gate(&asked).unwrap(), Gated::Passed);
     assert!(

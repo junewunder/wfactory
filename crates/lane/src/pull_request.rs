@@ -9,6 +9,7 @@ use tracker::{
 };
 
 use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_under_way};
+use crate::being_checked::is_being_checked;
 use crate::brings_back::lost_in;
 use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::fence::closes_line;
@@ -196,6 +197,7 @@ pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
 pub const PULL_REQUEST_PUSH_STEP: &str = "pull_request_push";
 pub const PULL_REQUEST_MERGE_STEP: &str = "pull_request_merge";
 pub const MERGED_ALREADY_STEP: &str = "pull_request_merged_already";
+pub const IN_A_STACK_STEP: &str = "pull_request_in_a_stack";
 
 pub const CONFLICT_ROUNDS: u32 = 8;
 
@@ -462,8 +464,16 @@ pub fn ask_github(
     let (number, head) = parse_pr_arg(arg)?;
     let dir = &repo.root;
     let git = crate::git::Git::limited_to(gh.limit);
-    let viewed = gh.view(dir, number).map_err(|error| error.to_string())?;
+    let mut viewed = gh.view(dir, number).map_err(|error| error.to_string())?;
     let mut said = pr_said(&viewed, head, merges)?;
+    let settled_in_a_stack = said == Some(PrSaid::Conflicts)
+        && merges == Merges::StackLander
+        && is_being_checked(&git, dir, repo, head, crate::github::now())
+            .map_err(|error| error.to_string())?;
+    if settled_in_a_stack {
+        viewed.mergeable.clear();
+        said = pr_said(&viewed, head, merges)?;
+    }
     if said.is_none() {
         let lost = git
             .run(dir, &["fetch", "-q", &repo.remote])
@@ -481,6 +491,11 @@ pub fn ask_github(
         Some(said) => serde_json::to_string(&said)
             .map(|detail| tracker::Probing::Met { detail })
             .map_err(|error| error.to_string()),
+        None if settled_in_a_stack => Ok(tracker::Probing::NotYet {
+            why: format!(
+                "GitHub says pull request #{number} conflicts, but the stack lander merged it into a stack it is checking"
+            ),
+        }),
         None => Ok(tracker::Probing::NotYet {
             why: not_yet(&viewed, number, merges),
         }),
@@ -837,6 +852,7 @@ impl Cx<'_> {
         let mut conflicts = 0;
         let mut undecided = 0;
         let mut rechecks = 0;
+        let mut again = 0;
         let mut refused: Option<RefusedFix> = None;
         let mut unpushed_fix: Option<String> = None;
         let mut failed_fix: Option<FailedFix> = None;
@@ -869,7 +885,11 @@ impl Cx<'_> {
             }
             let said = match findings.take() {
                 Some(found) => found,
-                None => match self.wait_on_pull_request(&opened, &head, merges)? {
+                None => match self.wait_on_pull_request(&opened, &head, merges, again)? {
+                    PrSaid::Conflicts if self.in_a_stack(&opened, &head, merges)? => {
+                        again += 1;
+                        continue;
+                    }
                     PrSaid::Merged { commit } => {
                         return self.landed(&opened, &commit, gated.as_deref());
                     }
@@ -1416,10 +1436,15 @@ impl Cx<'_> {
         opened: &Opened,
         head: &str,
         merges: Merges,
+        again: u32,
     ) -> Result<PrSaid, Stop> {
+        let mut arg = pr_arg(opened.number, head, self.unit.id, self.attempt);
+        if again > 0 {
+            arg.push_str(&format!(".again{again}"));
+        }
         let asks = |merges: Merges| On::Probe {
             name: merges.probe().to_owned(),
-            arg: pr_arg(opened.number, head, self.unit.id, self.attempt),
+            arg: arg.clone(),
         };
         let mut on = asks(merges);
         if merges == Merges::StackLander {
@@ -1852,6 +1877,22 @@ impl Cx<'_> {
                 .merge_commit
                 .filter(|_| viewed.state.eq_ignore_ascii_case("MERGED"))
                 .map(|merge| merge.oid))
+        })
+    }
+
+    fn in_a_stack(&mut self, opened: &Opened, head: &str, merges: Merges) -> Result<bool, Stop> {
+        let recorded = self.next_step_kind()?;
+        if merges != Merges::StackLander || recorded.is_some_and(|kind| kind != IN_A_STACK_STEP) {
+            return Ok(false);
+        }
+        let input = NumberedInput {
+            number: opened.number,
+            head,
+        };
+        self.step(IN_A_STACK_STEP, &input, |cx, _| {
+            let now = crate::github::now();
+            let root = &cx.repo.root;
+            Ok(is_being_checked(&cx.git(), root, cx.repo, head, now).map_err(Error::from)?)
         })
     }
 
