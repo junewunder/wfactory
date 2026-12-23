@@ -52,6 +52,15 @@ else
   asks
 fi"#;
 
+const ARMS: [&str; 6] = [
+    "--baseline-arm",
+    "minimal",
+    "--changed-arm",
+    "current",
+    "--repeats",
+    "2",
+];
+
 struct Case {
     github: GitHub,
 }
@@ -81,6 +90,36 @@ impl Case {
         )
         .unwrap();
         Case { github }
+    }
+
+    fn plans_an_experiment(&self, name: &str) {
+        succeeds(self.command(&[
+            "experiment",
+            "new",
+            "--name",
+            name,
+            "--question",
+            "Does it help?",
+            "--goal",
+            "#12",
+        ]));
+    }
+
+    fn starts_an_experiment(&self, id: &str, more: &[&str]) {
+        let start = [
+            "experiment",
+            "start",
+            id,
+            "--baseline",
+            "none",
+            "--change",
+            "one",
+            "--session-budget",
+            "9",
+            "--stop-rule",
+            "stop",
+        ];
+        succeeds(self.command(&[&start[..], more].concat()));
     }
 
     fn records_an_answer(&self) {
@@ -408,34 +447,23 @@ fn an_unknown_case_or_arm_is_refused_with_the_known_ones_before_any_repository_i
 #[test]
 fn a_held_out_case_opens_only_for_a_running_experiment_that_names_it_and_each_repeat_once() {
     let case = Case::new("held-out");
-    case.refuses(case.runs(&[]), &["Greet the world (greet) is held out"]);
-    succeeds(case.command(&[
-        "experiment",
-        "new",
-        "--name",
-        "Made-up reminder",
-        "--question",
-        "Does it help?",
-        "--goal",
-        "#12",
-    ]));
+    case.refuses(
+        case.runs(&[]),
+        &["Greet the world (greet) is held out", "--experiment"],
+    );
+    case.plans_an_experiment("Made-up reminder");
     let in_it = ["--experiment", "E-001", "--repeat", "2"];
     case.refuses(case.runs(&in_it), &["Made-up reminder (E-001) is open"]);
-    succeeds(case.command(&[
-        "experiment",
-        "start",
-        "E-001",
-        "--baseline",
-        "none",
-        "--change",
-        "one",
-        "--session-budget",
-        "9",
-        "--stop-rule",
-        "stop",
-        "--case",
-        "greet",
-    ]));
+    case.starts_an_experiment("E-001", &[&["--case", "greet"], &ARMS[..]].concat());
+    case.plans_an_experiment("Made-up nudge");
+    case.starts_an_experiment("E-002", &[&["--case", "another"], &ARMS[..]].concat());
+    case.refuses(
+        case.runs(&["--experiment", "E-002"]),
+        &[
+            "Made-up nudge (E-002) does not name the case greet",
+            "is held out",
+        ],
+    );
     let trial = case.records(&in_it);
     assert_eq!(trial["experiment"], "E-001");
     assert_eq!(trial["repeat"], 2);
@@ -450,6 +478,87 @@ fn a_held_out_case_opens_only_for_a_running_experiment_that_names_it_and_each_re
         files_in(&case.github.world.at("state/trials/E-001")),
         [PathBuf::from(again["path"].as_str().unwrap())]
     );
+}
+
+#[test]
+fn a_held_out_case_is_refused_to_an_arm_its_experiment_does_not_name() {
+    let case = Case::new("held-out");
+    case.plans_an_experiment("Made-up reminder");
+    case.starts_an_experiment("E-001", &["--case", "greet"]);
+    case.plans_an_experiment("Made-up nudge");
+    case.starts_an_experiment("E-002", &[&["--case", "greet"], &ARMS[..]].concat());
+    let under = |experiment, arm| {
+        case.command(&[
+            "trial",
+            "run",
+            "--case",
+            "greet",
+            "--arm",
+            arm,
+            "--experiment",
+            experiment,
+        ])
+    };
+    case.refuses(
+        under("E-001", "current"),
+        &[
+            "Made-up reminder (E-001) does not name the arm current",
+            "it names no arms",
+            "is held out",
+        ],
+    );
+    case.refuses(
+        under("E-002", "current+no-job-build"),
+        &[
+            "Made-up nudge (E-002) does not name the arm current+no-job-build",
+            "its arms are minimal and current",
+        ],
+    );
+}
+
+#[test]
+fn a_development_case_opens_in_an_experiment_that_does_not_name_the_arm() {
+    let case = Case::new("development");
+    case.plans_an_experiment("Made-up reminder");
+    case.starts_an_experiment("E-001", &["--case", "greet"]);
+    assert_eq!(
+        case.records(&["--experiment", "E-001"])["experiment"],
+        "E-001"
+    );
+}
+
+#[test]
+fn an_arm_edited_after_its_first_recorded_trial_is_refused_before_a_repository_is_made() {
+    let case = Case::new("held-out");
+    case.plans_an_experiment("Made-up reminder");
+    case.starts_an_experiment("E-001", &[&["--case", "greet"], &ARMS[..]].concat());
+    let in_it = ["--experiment", "E-001"];
+    let mut first = answers(case.runs(&in_it));
+    let path = PathBuf::from(first["path"].as_str().unwrap());
+    let now = first["trial"]["arm"]["fingerprint"].take();
+    let before_the_edit = "print-before-the-edit";
+    first["trial"]["arm"]["fingerprint"] = json!(before_the_edit);
+    std::fs::write(&path, first["trial"].to_string()).unwrap();
+    std::fs::remove_dir_all(case.worlds()).unwrap();
+
+    let refuses_a_second = || {
+        case.refuses(
+            case.runs(&["--experiment", "E-001", "--repeat", "2"]),
+            &[
+                "Made-up reminder (E-001)",
+                before_the_edit,
+                now.as_str().unwrap(),
+                "experiment new with --extends E-001",
+                "held-out cases",
+            ],
+        );
+    };
+    refuses_a_second();
+
+    first["trial"]["arm"]["fingerprint"] = now.clone();
+    let slipped_in = path.with_file_name("ffffffff-slipped-in.json");
+    std::fs::write(slipped_in, first["trial"].to_string()).unwrap();
+    refuses_a_second();
 }
 
 #[test]
@@ -864,7 +973,10 @@ struct Proposed {
 
 impl Proposed {
     fn changes(paths: &[&str]) -> Proposed {
-        let case = Case::new("development");
+        Proposed::to(Case::new("development"), paths)
+    }
+
+    fn to(case: Case, paths: &[&str]) -> Proposed {
         let world = &case.github.world;
         let tree = world.at("proposed");
         let at = tree.to_str().unwrap();
@@ -1008,6 +1120,43 @@ fn a_candidate_that_changes_what_judges_it_is_refused_by_path_before_it_is_built
         &["no branch \"proposed/chnage\""],
     );
     assert_eq!(proposed.built(), [""; 0]);
+}
+
+#[test]
+fn a_held_out_case_opens_to_a_candidate_only_when_the_record_names_its_commit() {
+    let proposed = Proposed::to(Case::new("held-out"), &["crates/lane/src/work.rs"]);
+    proposed.builds_a_factory_that_first("");
+    let case = &proposed.case;
+    let arm = proposed.arm("current");
+    case.plans_an_experiment("Made-up reminder");
+    case.starts_an_experiment("E-001", &[&["--case", "greet"], &ARMS[..]].concat());
+    case.plans_an_experiment("Made-up nudge");
+    case.starts_an_experiment(
+        "E-002",
+        &[
+            "--case",
+            "greet",
+            "--baseline-arm",
+            "current",
+            "--changed-arm",
+            &arm,
+            "--repeats",
+            "1",
+        ],
+    );
+    let within = |experiment| ["--candidate", PROPOSED, "--experiment", experiment];
+    case.refuses(
+        case.runs(&within("E-001")),
+        &[
+            &format!("Made-up reminder (E-001) does not name the arm {arm}"),
+            "is held out",
+        ],
+    );
+    assert_eq!(proposed.built(), [""; 0]);
+
+    let trial = case.records(&within("E-002"));
+    assert_eq!(trial["arm"]["name"], arm);
+    assert_eq!(trial["ending"]["how"], "handed_in", "{trial:#}");
 }
 
 #[test]
