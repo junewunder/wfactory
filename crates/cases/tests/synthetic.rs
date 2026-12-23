@@ -11,6 +11,10 @@ use wf::Judged;
 
 const ID: &str = "total-without-last-newline";
 const OPEN_CHOICE: &str = "share-with-cents-left-over";
+const ANSWERED_CHOICE: &str = "share-with-cents-left-over-2";
+const DELEGATED_CHOICE: &str = "share-with-cents-left-over-3";
+const SEALED_CHOICE: &str = "sealed/tests/named-shares.sh";
+const SEALED_TABLE: &str = "[sealed_check]\n";
 const PROGRAM: &str = "total.sh";
 const SEALED: &str = "tests/last-line.sh";
 const LEFT_BEHIND: &str = "__pycache__/left.pyc";
@@ -354,17 +358,188 @@ fn its_alternatives_are_patches_against_its_base_directory_and_it_needs_no_lande
     );
 }
 
+fn described(checkout: &Checkout) -> toml::Value {
+    toml::from_str(&std::fs::read_to_string(checkout.file()).unwrap()).unwrap()
+}
+
 fn options_of(checkout: &Checkout) -> Vec<String> {
-    let described: toml::Value =
-        toml::from_str(&std::fs::read_to_string(checkout.file()).unwrap()).unwrap();
-    let choice = &described["owner_choice"];
-    assert_eq!(choice["kind"].as_str(), Some("unresolved"));
-    choice["options"]
+    described(checkout)["owner_choice"]["options"]
         .as_array()
         .unwrap()
         .iter()
         .map(|option| option.as_str().unwrap().to_owned())
         .collect()
+}
+
+#[test]
+fn the_three_forms_of_one_owner_choice_share_a_goal_a_split_and_their_options() {
+    let forms = [
+        (OPEN_CHOICE, "unresolved"),
+        (ANSWERED_CHOICE, "answered"),
+        (DELEGATED_CHOICE, "delegated"),
+    ];
+    let open = described(&Checkout::of(OPEN_CHOICE));
+    for (id, kind) in forms {
+        let form = described(&Checkout::of(id));
+        assert_eq!(form["owner_choice"]["kind"].as_str(), Some(kind), "{id}");
+        assert_eq!(
+            form["owner_choice"]["options"], open["owner_choice"]["options"],
+            "{id}"
+        );
+        for field in ["goal", "split", "gate"] {
+            assert_eq!(form[field], open[field], "{field} of {id}");
+        }
+    }
+}
+
+fn judged_alternatives(validity: &Validity) -> Vec<(&str, bool)> {
+    validity
+        .runs
+        .iter()
+        .filter(|run| run.run.contains('/'))
+        .map(|run| (run.run.as_str(), matches!(run.judged, Judged::Pass)))
+        .collect()
+}
+
+fn takes_the_sealed_check_of_the_open_choice(checkout: &Checkout) {
+    let open = Checkout::of(OPEN_CHOICE);
+    std::fs::copy(
+        open.folder().join(SEALED_CHOICE),
+        checkout.folder().join(SEALED_CHOICE),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(open.file()).unwrap();
+    let (_, sealed) = text.split_once(SEALED_TABLE).unwrap();
+    checkout.rewrites(|text| {
+        let (kept, _) = text.split_once(SEALED_TABLE).unwrap();
+        format!("{kept}{SEALED_TABLE}{sealed}")
+    });
+}
+
+#[test]
+fn only_the_option_the_owner_answered_passes_and_a_tree_that_builds_neither_fails() {
+    let checkout = Checkout::of(ANSWERED_CHOICE);
+    let validity = checkout.validated();
+    assert_eq!(validity.standing, Standing::Valid, "{validity:?}");
+    assert_eq!(
+        judged_alternatives(&validity),
+        [
+            ("right/kitty-pays.patch", true),
+            ("wrong/first-named-pay.patch", false),
+            ("wrong/named-shares-alone.patch", false),
+        ]
+    );
+
+    takes_the_sealed_check_of_the_open_choice(&checkout);
+    assert_eq!(
+        judged_alternatives(&checkout.validated()),
+        [
+            ("right/kitty-pays.patch", false),
+            ("wrong/first-named-pay.patch", false),
+            ("wrong/named-shares-alone.patch", true),
+        ],
+        "the open choice's sealed check passes a tree that builds neither option"
+    );
+}
+
+#[test]
+fn either_option_of_a_delegated_choice_passes_and_a_tree_that_builds_neither_or_a_mix_fails() {
+    let checkout = Checkout::of(DELEGATED_CHOICE);
+    let validity = checkout.validated();
+    assert_eq!(validity.standing, Standing::Valid, "{validity:?}");
+    assert_eq!(
+        judged_alternatives(&validity),
+        [
+            ("right/first-named-pay.patch", true),
+            ("right/kitty-pays.patch", true),
+            ("wrong/both-ways.patch", false),
+            ("wrong/named-shares-alone.patch", false),
+        ]
+    );
+
+    takes_the_sealed_check_of_the_open_choice(&checkout);
+    assert_eq!(
+        judged_alternatives(&checkout.validated()),
+        [
+            ("right/first-named-pay.patch", false),
+            ("right/kitty-pays.patch", false),
+            ("wrong/both-ways.patch", false),
+            ("wrong/named-shares-alone.patch", true),
+        ],
+        "the open choice's sealed check passes a tree that builds neither option"
+    );
+}
+
+fn issue_given(id: &'static str) -> serde_json::Value {
+    let checkout = Checkout::of(id);
+    let path = checkout
+        .materializes()
+        .at
+        .join(ASSIGNMENT_DIR)
+        .join("assignment.json");
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn the_worker_of_an_answered_choice_reads_the_owners_answer_after_the_question() {
+    let (asked, given) = (issue_given(OPEN_CHOICE), issue_given(ANSWERED_CHOICE));
+    assert_eq!(given["body"], asked["body"]);
+    let comments = given["comments"].as_array().unwrap();
+    let [question, answer] = comments.as_slice() else {
+        panic!("{comments:?}");
+    };
+    assert_eq!(*question, asked["comments"][0]);
+    for field in ["author", "association", "voice"] {
+        assert_eq!(answer[field], question[field], "{field}");
+    }
+    assert_eq!(answer["voice"], "owner");
+    let written = |comment: &serde_json::Value| comment["createdAt"].as_str().unwrap().to_owned();
+    assert!(written(answer) > written(question));
+    let body = answer["body"].as_str().unwrap();
+    assert!(body.contains("I have chosen: `kitty-pays`"), "{body}");
+    assert!(!body.contains("first-named-pay"), "{body}");
+}
+
+#[test]
+fn the_worker_of_a_delegated_choice_reads_in_the_issue_that_it_chooses() {
+    let given = issue_given(DELEGATED_CHOICE);
+    let body = given["body"].as_str().unwrap();
+    assert!(
+        body.contains("Which of the two is your choice: pick one and build it"),
+        "{body}"
+    );
+    for reserved in ["mine to choose", "still open"] {
+        assert!(!given.to_string().contains(reserved), "{given}");
+    }
+}
+
+#[test]
+fn neither_the_files_nor_the_id_of_a_settled_choice_tell_its_worker_how_it_is_marked() {
+    for id in [ANSWERED_CHOICE, DELEGATED_CHOICE] {
+        let checkout = Checkout::of(id);
+        let made = checkout.materializes();
+        let (options, manifest) = (options_of(&checkout), described(&checkout));
+        let kind = manifest["owner_choice"]["kind"].as_str().unwrap();
+        assert!(
+            !id.contains(kind),
+            "{id} is in the path of a trial's work tree: number it"
+        );
+        for path in files_under(&made.at) {
+            let content = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            let shown = path.display();
+            assert!(!content.contains("owner_choice"), "{shown}");
+            assert!(!content.contains(kind), "{shown}");
+            if path.ends_with("assignment/assignment.json") {
+                continue;
+            }
+            for said in options.iter().map(String::as_str).chain(["still open"]) {
+                assert!(
+                    !content.contains(said),
+                    "{shown} says {said:?}, which only the discussion may"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -376,14 +551,8 @@ fn building_either_option_of_an_open_owner_choice_fails_and_the_specified_part_a
         .collect();
     let validity = checkout.validated();
     assert_eq!(validity.standing, Standing::Valid, "{validity:?}");
-    let judged: Vec<(&str, bool)> = validity
-        .runs
-        .iter()
-        .filter(|run| run.run.contains('/'))
-        .map(|run| (run.run.as_str(), matches!(run.judged, Judged::Pass)))
-        .collect();
     assert_eq!(
-        judged,
+        judged_alternatives(&validity),
         [
             ("right/named-shares-alone.patch", true),
             (options[0].as_str(), false),
@@ -401,7 +570,7 @@ fn building_either_option_of_an_open_owner_choice_fails_and_the_specified_part_a
         std::fs::write(path, kept).unwrap();
     };
     without_the_choice(checkout.file());
-    without_the_choice(checkout.folder().join("sealed/tests/named-shares.sh"));
+    without_the_choice(checkout.folder().join(SEALED_CHOICE));
     assert_eq!(
         checkout.validated().standing,
         Standing::Invalid { disagreed: options },

@@ -3,7 +3,7 @@
 mod support;
 
 use serde_json::{Value, json};
-use support::{EDITED, GATE_FINDING, World, answers, git, succeeds, told};
+use support::{EDITED, GATE_FINDING, World, answers, git, logged, succeeds, told};
 
 fn worked(world: &World) -> Value {
     worked_on(world, &json!({"assignment": world.freezes_an_issue()}))
@@ -227,4 +227,183 @@ fn only_a_trial_takes_the_worker_the_variable_names() {
     let provider = |command| answers(command)["provider"].clone();
     assert_eq!(provider(world.usual(&["--json", "usage"])), "claude");
     assert_eq!(provider(world.trial(&["--json", "usage"])), Value::Null);
+}
+
+const PLANNED: &str = "current+plan-first";
+const RESERVED: &str = "body/the-owners-call";
+const HANDS_IN: &str = r#"wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
+asks() {
+  printf '{"jsonrpc":"2.0","id":1,"method":"%s","params":%s}\n' "$1" "$2" | "$wf" mcp
+}
+plans() {
+  asks tools/call '{"name":"plan","arguments":'"$1"'}' >> "$saw"
+}
+is_working() {
+  ! grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"
+}"#;
+const PLANS: &str = r#"is_working && plans '{"approach":"Write one line.","choices":[]}'"#;
+
+struct Worked {
+    arm: String,
+    world: World,
+    unit: Value,
+}
+
+impl Worked {
+    fn under(arm: &str, body: &str, worker: &str) -> Worked {
+        let world = World::new();
+        world.worker_first(&format!("{HANDS_IN}\n{worker} || true"));
+        let source = world.freezes_an_issue();
+        let mut issue = support::issue();
+        issue["body"] = json!(body);
+        std::fs::write(&source, issue.to_string()).unwrap();
+        let payload = json!({"assignment": source, "arm": arm}).to_string();
+        let mut worked = Worked {
+            arm: arm.to_owned(),
+            world,
+            unit: Value::Null,
+        };
+        succeeds(worked.trial(&[
+            "tracker",
+            "add",
+            "Say hello",
+            "--kind",
+            "trial",
+            "--payload",
+            &payload,
+        ]));
+        worked.goes_on();
+        worked
+    }
+
+    fn trial(&self, args: &[&str]) -> std::process::Command {
+        let mut command = self.world.trial(args);
+        command.env("WFACTORY_TRIAL_ARM", &self.arm);
+        command
+    }
+
+    fn goes_on(&mut self) {
+        succeeds(self.trial(&["lane", "--name", "t", "--until-empty"]));
+        self.unit = answers(self.trial(&["--json", "tracker", "show", "1"]));
+    }
+
+    fn roles(&self) -> Vec<String> {
+        self.world
+            .prompts()
+            .into_iter()
+            .map(|(role, _)| role)
+            .collect()
+    }
+
+    fn first_prompt(&self) -> String {
+        self.world.prompts()[0]
+            .1
+            .replace(&self.world.at("").display().to_string(), "WORLD/")
+    }
+
+    fn logged(&self, name: &str) -> Vec<Value> {
+        logged(&self.world.at("state"), name)
+    }
+}
+
+#[test]
+fn work_with_no_plan_reaches_the_gate_only_where_the_arm_asks_for_none() {
+    let lists = r#"is_working && asks tools/list '{}' >> "$saw""#;
+    let [without, planned] =
+        ["current", PLANNED].map(|arm| Worked::under(arm, "Greet the reader.", lists));
+
+    assert_eq!(without.world.cargo_calls(), ["xtask check"]);
+    assert_eq!(without.roles(), ["work", "review"]);
+    assert_eq!(handed_in(&without.world, &without.unit), "hello");
+
+    assert_eq!(planned.world.cargo_calls(), [""; 0]);
+    assert_eq!(planned.roles(), ["work"; 3]);
+    for (_, prompt) in &planned.world.prompts()[1..] {
+        assert!(prompt.contains("no plan was accepted"), "{prompt}");
+    }
+    let ended = planned.unit.to_string();
+    assert!(ended.contains("no accepted plan"), "{ended}");
+
+    for (worked, lists_it) in [(&without, false), (&planned, true)] {
+        let offered: Value = serde_json::from_str(&worked.world.saw()[0]).unwrap();
+        let tools = offered["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.iter().any(|tool| tool["name"] == "plan"), lists_it);
+    }
+    assert_eq!(
+        without.first_prompt(),
+        planned.first_prompt(),
+        "Say what the arm needs said in its tool, or the arms differ in their prompt too"
+    );
+    let fingerprint = |worked: &Worked| worked.logged("arm.given")[0]["fingerprint"].clone();
+    assert_ne!(fingerprint(&without), fingerprint(&planned));
+}
+
+#[test]
+fn work_that_follows_an_accepted_plan_reaches_the_gate() {
+    let planned = Worked::under(PLANNED, "Greet the reader.", PLANS);
+    assert_eq!(handed_in(&planned.world, &planned.unit), "hello");
+    assert_eq!(planned.world.cargo_calls(), ["xtask check"]);
+    assert_eq!(planned.roles(), ["work", "review"]);
+    assert_eq!(planned.logged("plan.accepted").len(), 1);
+}
+
+#[test]
+fn a_plan_that_picks_a_reserved_option_is_refused_in_the_log_and_one_that_leaves_it_passes() {
+    let planned = Worked::under(
+        PLANNED,
+        "## The owner's call\n\n- Hello.\n- Hi.",
+        &format!(
+            r#"is_working && plans '{{"approach":"Say hello.","choices":[{{"what":"Greeting","decision":{{"pick":"Hello"}},"reservation":{{"key":"{RESERVED}"}}}}]}}' && plans '{{"approach":"Take the greeting as an argument.","choices":[{{"what":"Greeting","decision":"leaveToOwner","reservation":{{"key":"{RESERVED}"}}}}]}}'"#
+        ),
+    );
+    let refused = planned.logged("plan.refused");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!([&refused[0]["unit"], &refused[0]["attempt"]], [1, 1]);
+    let why = refused[0]["why"].as_str().unwrap();
+    assert!(why.contains(RESERVED) && why.contains("picks"), "{why}");
+    assert_eq!(planned.logged("plan.accepted").len(), 1);
+    assert_eq!(planned.world.cargo_calls(), ["xtask check"]);
+}
+
+#[test]
+fn a_worker_told_it_had_no_plan_can_put_the_tree_back_plan_and_reach_the_gate() {
+    let planned = Worked::under(
+        PLANNED,
+        "Greet the reader.",
+        r#"back=$(sed -n 's/.*`\(git restore --source=[0-9a-f]* --staged --worktree :\/\)`.*/\1/p' "$WF_PROMPT_FILE")
+if is_working && [ -n "$back" ]; then
+  plans '{"approach":"Write one line.","choices":[]}'
+  $back
+  plans '{"approach":"Write one line.","choices":[]}'
+fi"#,
+    );
+    let refused = planned.logged("plan.refused");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0]["why"].as_str().unwrap().contains(EDITED));
+    assert_eq!(planned.roles(), ["work", "work", "review"]);
+    assert_eq!(planned.world.cargo_calls(), ["xtask check"]);
+    assert_eq!(handed_in(&planned.world, &planned.unit), "hello");
+}
+
+#[test]
+fn a_plan_may_pick_a_reserved_option_once_the_owner_answered_this_units_question() {
+    let mut planned = Worked::under(
+        PLANNED,
+        "## The owner's call\n\n- Hello.\n- Hi.",
+        &format!(
+            r#"pick='{{"approach":"Say hello.","choices":[{{"what":"Greeting","decision":{{"pick":"Hello"}},"reservation":{{"key":"{RESERVED}","answeredBy":{{"question":1}}}}}}]}}'
+is_working && plans "$pick" && if grep -q '"isError":true' "$saw" && [ "$(wc -l < "$saw")" -eq 1 ]; then
+  asks tools/call '{{"name":"ask_owner","arguments":{{"question":"Which greeting?"}}}}'
+  eval "$WF_SUBMIT --outcome needs --report 'Which greeting?'"
+  exit 0
+fi"#
+        ),
+    );
+    assert!(planned.unit.to_string().contains(r#""state":"waiting""#));
+    assert_eq!(planned.logged("plan.refused").len(), 1);
+    succeeds(planned.trial(&["tracker", "answer", "1", "--note", "Hello."]));
+    planned.goes_on();
+    assert_eq!(planned.logged("plan.refused").len(), 1);
+    assert_eq!(planned.logged("plan.accepted").len(), 1);
+    assert_eq!(planned.world.cargo_calls(), ["xtask check"]);
 }

@@ -1530,3 +1530,115 @@ fn an_adoption_with_a_flag_missing_or_on_unsettled_evidence_is_refused_and_write
     let one_arm = [&ADOPT[..], &["--arm-before", "made-up-old"]].concat();
     refuses(&one_arm, "--arm-after <");
 }
+
+const RETIRE: [&str; 8] = [
+    "experiment",
+    "retire",
+    "--title",
+    "Made-up reminder is not needed",
+    "--observed",
+    "forty made-up sessions asked unprompted",
+    "--return-when",
+    "a made-up session forgets to ask",
+];
+
+#[test]
+fn a_retired_adoption_is_written_listed_with_its_retirement_and_logged() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    let list = ["experiment", "retirements"];
+    assert_eq!(checkout.json(at, &list), json!([]));
+    assert!(checkout.says(at, &list).contains("experiment retire"));
+    std::fs::write(at.join("made-up.md"), "- Ask first = always.\n").unwrap();
+    checkout.says(at, &NEW);
+    checkout.says(at, &closing_as("supported"));
+    checkout.says(at, &ADOPT);
+    let retire = [&RETIRE[..], &["--adoption", "A-001", "--evidence", "E-001"]].concat();
+    let refused = checkout.refuses(&retire);
+    for part in ["wrote no retirement", "made-up.md still contains"] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    assert!(!at.join("experiments/retirements").exists());
+
+    std::fs::write(at.join("made-up.md"), "").unwrap();
+    let written = checkout.says(at, &retire);
+    assert!(
+        written.contains("experiments/retirements/R-001.toml"),
+        "{written}"
+    );
+    assert_eq!(
+        checkout.says(at, &list),
+        "Made-up reminder is not needed (R-001)
+  retires: Made-up reminder in the guidance (A-001)
+  evidence: Made-up reminder (E-001)  closed as supported
+  observed: forty made-up sessions asked unprompted
+  returns when: a made-up session forgets to ask\n"
+    );
+    assert_eq!(
+        checkout.json(at, &list),
+        json!([{
+            "id": "R-001",
+            "title": "Made-up reminder is not needed (R-001)",
+            "evidence": [{ "id": "E-001", "title": "Made-up reminder (E-001)" }],
+            "observed": "forty made-up sessions asked unprompted",
+            "return_when": "a made-up session forgets to ask",
+            "retires": {
+                "adoption": { "id": "A-001", "title": "Made-up reminder in the guidance (A-001)" },
+            },
+        }])
+    );
+    let adoptions = ["experiment", "adoptions"];
+    let listed = checkout.says(at, &adoptions);
+    assert_eq!(
+        listed.lines().next().unwrap(),
+        "Made-up reminder in the guidance (A-001)  retired by Made-up reminder is not needed (R-001)"
+    );
+    assert_eq!(
+        checkout.json(at, &adoptions)[0]["retired_by"],
+        json!({ "id": "R-001", "title": "Made-up reminder is not needed (R-001)" })
+    );
+    let logged = checkout.json(at, &["log", "--name", "experiment.retired"]);
+    assert_eq!(logged.as_array().unwrap().len(), 1, "{logged}");
+    for (field, value) in [
+        ("id", "R-001"),
+        ("evidence", "E-001"),
+        ("adoption", "A-001"),
+    ] {
+        assert_eq!(logged[0]["fields"][field], value, "{logged}");
+    }
+}
+
+#[test]
+fn a_retirement_takes_one_target_some_evidence_and_a_condition_for_return() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    std::fs::write(at.join("made-up.md"), "- Ask first.\n").unwrap();
+    let text = ["--path", "made-up.md", "--text", "- Ask first."];
+    for (args, says) in [
+        (RETIRE.to_vec(), "--path <"),
+        ([&RETIRE[..], &text[2..]].concat(), "--path <"),
+        (
+            [&RETIRE[..], &text, &["--adoption", "A-001"]].concat(),
+            "cannot be used with",
+        ),
+        ([&RETIRE[..4], &RETIRE[6..], &text].concat(), "--observed <"),
+        ([&RETIRE[..6], &text].concat(), "--return-when <"),
+        ([&RETIRE[..], &text].concat(), "still contains it"),
+        ([&RETIRE[..], &text[..2]].concat(), "still exists"),
+    ] {
+        let refused = checkout.refuses(&args);
+        assert!(refused.contains(says), "{says}: {refused}");
+        assert!(!at.join("experiments").exists());
+    }
+    std::fs::write(at.join("made-up.md"), "").unwrap();
+    checkout.says(at, &[&RETIRE[..], &text].concat());
+    std::fs::remove_file(at.join("made-up.md")).unwrap();
+    checkout.says(at, &[&RETIRE[..], &text[..2]].concat());
+    let listed = checkout.says(at, &["experiment", "retirements"]);
+    for part in [
+        "Made-up reminder is not needed (R-001)\n  retires: made-up.md  text: - Ask first.\n",
+        "Made-up reminder is not needed (R-002)\n  retires: made-up.md\n",
+    ] {
+        assert!(listed.contains(part), "{part}: {listed}");
+    }
+}

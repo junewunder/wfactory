@@ -85,6 +85,8 @@ pub enum Error {
     Problems(#[from] Problems),
     #[error("wrote no adoption, because the gate would refuse it:\n{0}")]
     Unadopted(Problems),
+    #[error("wrote no retirement, because the gate would refuse it:\n{0}")]
+    Unretired(Problems),
     #[error("cannot write {id} as TOML: {why}")]
     Unwritten { id: String, why: toml::ser::Error },
     #[error("{id}: {why}")]

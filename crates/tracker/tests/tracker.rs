@@ -367,6 +367,28 @@ fn requeue_returns_a_stuck_unit_and_drop_works_from_queued_and_stuck() {
 }
 
 #[test]
+fn a_unit_the_factory_sets_aside_and_queues_again_names_the_factory() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    let id = tracker.add("try it", "", "unit", at(0)).unwrap();
+    let parked = tracker.park_by_factory(id, "withdrawn", at(1)).unwrap();
+    assert_eq!(parked.state, State::Parked);
+    let queued = tracker.unpark_by_factory(id, "back", at(2)).unwrap();
+    assert_eq!(queued.state, State::Queued);
+    claimed(tracker.claim("lane", TTL, at(3)).unwrap());
+    let refused = tracker.park_by_factory(id, "late", at(4)).unwrap_err();
+    assert_eq!(refused.to_string(), "unit: cannot park while claimed");
+    let moved = tracker.show(id).unwrap().1;
+    let by_factory: Vec<&str> = moved
+        .iter()
+        .filter(|moved| moved.actor == tracker::FACTORY_ACTOR)
+        .map(|moved| moved.note.as_str())
+        .collect();
+    assert_eq!(by_factory, ["withdrawn", "back"]);
+}
+
+#[test]
 fn a_requeue_says_whether_the_factory_or_the_owner_made_it() {
     let db = Db::new();
     let mut store = db.store();

@@ -349,24 +349,37 @@ fn a_synthetic_case_has_its_own_gathered_issue_and_no_attempt() {
 }
 
 #[test]
-fn a_choice_the_manifest_leaves_open_is_an_owner_decision_and_its_options_stay_there() {
+fn a_marked_choice_is_an_owner_decision_unless_delegated_and_its_options_stay_in_the_manifest() {
     let world = World::new();
-    manifest(
-        &world,
-        "open",
-        "Choose a shade",
-        "held-out",
-        "synthetic = true\n[owner_choice]\nkind = 'unresolved'\noptions = ['cobalt', 'amethyst']\n",
-    );
+    let kinds = [
+        ("answered", "yes"),
+        ("delegated", "no"),
+        ("unresolved", "yes"),
+    ];
+    for (kind, _) in kinds {
+        manifest(
+            &world,
+            kind,
+            "Choose a shade",
+            "held-out",
+            &format!(
+                "synthetic = true\n[owner_choice]\nkind = '{kind}'\noptions = ['cobalt', 'amethyst']\n"
+            ),
+        );
+    }
     let (words, rows) = listing(&world);
-    assert_eq!(
-        rows[0]["owner_decision"],
-        json!({"answer":"yes","reason":"unresolved choice marked in manifest"})
-    );
-    assert!(
-        words.contains("owner decision yes (unresolved choice marked in manifest)"),
-        "{words}"
-    );
+    assert_eq!(rows.len(), kinds.len());
+    for ((kind, answer), (line, row)) in kinds.into_iter().zip(words.lines().zip(&rows)) {
+        let reason = format!("{kind} choice marked in manifest");
+        assert_eq!(
+            row["owner_decision"],
+            json!({"answer": answer, "reason": reason})
+        );
+        assert!(
+            line.contains(&format!("owner decision {answer} ({reason})")),
+            "{line}"
+        );
+    }
 }
 
 #[test]
