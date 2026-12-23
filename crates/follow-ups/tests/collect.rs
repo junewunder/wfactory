@@ -142,6 +142,7 @@ fn a_record_holds_the_session_the_time_the_text_and_the_calls_before() {
             "id": "one-3",
             "session": "one",
             "at": "2026-01-01T00:00:03Z",
+            "unit": null,
             "text": "use the other file",
             "turn_before_interrupted": false,
             "calls_before": [

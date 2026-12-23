@@ -4,8 +4,8 @@ use machines::experiment::State;
 
 use crate::fingerprint;
 use crate::record::folded;
-use crate::text::texts;
-use crate::{Id, MAX_FINDINGS, Problem, Record, Records};
+use crate::text::{findings, texts};
+use crate::{EarlierClosing, Id, MAX_FINDINGS, Problem, Record, Records};
 
 pub struct Tree<'a> {
     pub at: &'a Records,
@@ -21,6 +21,7 @@ impl Tree<'_> {
         problems.extend(self.parent_loops());
         problems.extend(self.replacements());
         problems.extend(self.conclusions());
+        problems.extend(self.earlier_closings());
         problems.extend(self.changed_designs());
         problems.extend(self.overlong_texts());
         problems.extend(self.paths_outside_the_repo());
@@ -155,6 +156,23 @@ impl Tree<'_> {
             .collect()
     }
 
+    fn earlier_closings(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for (&id, record) in self.records {
+            for (nth, earlier) in (1..).zip(&record.earlier_closings) {
+                let missing = blank_in(earlier);
+                if !missing.is_empty() {
+                    problems.push(Problem::EarlierWithout {
+                        path: self.at.path(id),
+                        nth,
+                        missing,
+                    });
+                }
+            }
+        }
+        problems
+    }
+
     fn changed_designs(&self) -> Vec<Problem> {
         self.records
             .iter()
@@ -182,12 +200,15 @@ impl Tree<'_> {
     fn overlong_texts(&self) -> Vec<Problem> {
         let mut overlong = Vec::new();
         for (&id, record) in self.records {
-            let count = record.learned.len();
-            if count > MAX_FINDINGS {
-                overlong.push(Problem::TooManyFindings {
-                    path: self.at.path(id),
-                    count,
-                });
+            for (field, findings) in findings(record) {
+                let count = findings.len();
+                if count > MAX_FINDINGS {
+                    overlong.push(Problem::TooManyFindings {
+                        path: self.at.path(id),
+                        field,
+                        count,
+                    });
+                }
             }
             for text in texts(record) {
                 let count = text.words();
@@ -230,6 +251,19 @@ fn unwritten(record: &Record) -> Vec<&'static str> {
         blank(&record.uncertain),
         blank(&record.next),
     ])
+}
+
+fn blank_in(earlier: &EarlierClosing) -> Vec<&'static str> {
+    let blank = |text: &String| text.trim().is_empty();
+    [
+        ("learned", earlier.learned.iter().all(blank)),
+        ("uncertain", blank(&earlier.uncertain)),
+        ("next", blank(&earlier.next)),
+        ("reopening_evidence", blank(&earlier.reopening_evidence)),
+    ]
+    .into_iter()
+    .filter_map(|(name, is)| is.then_some(name))
+    .collect()
 }
 
 fn present(record: &Record) -> Vec<&'static str> {

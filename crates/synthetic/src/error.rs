@@ -40,4 +40,8 @@ pub enum Error {
         "the script makes no conflict between {one} and {other}: settle takes the two changes of a pair whose kind is SameFile with Meeting::Conflicts"
     )]
     NoConflict { one: ChangeId, other: ChangeId },
+    #[error(
+        "the script has no repair for {change}, which breaks no other change: repair takes a change whose kind is Breaks"
+    )]
+    NoRepair { change: ChangeId },
 }

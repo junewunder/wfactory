@@ -8,12 +8,14 @@ mod new;
 mod plan;
 mod relate;
 mod rename;
+mod reopen;
 mod show;
 mod start;
 mod trial;
 mod trials;
+mod unit;
 
-use experiments::{Record, Records, State};
+use experiments::{Record, Records, SessionCount, State};
 use wf::anyhow::Result;
 use wf::clap::{self, ArgMatches, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Value, json};
@@ -34,12 +36,16 @@ enum Experiment {
     Compare(compare::Compare),
     Finding(finding::Finding),
     Close(close::Close),
+    Reopen(reopen::Reopen),
     #[command(subcommand)]
     Trial(trial::Trial),
 }
 
 pub fn register(factory: Factory) -> Factory {
-    factory.command(command(), run)
+    factory
+        .command(command(), run)
+        .program(unit::KIND, unit::work)
+        .queued_lane(unit::LANE, unit::KIND)
 }
 
 fn command() -> Command {
@@ -65,6 +71,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         Experiment::Compare(compare) => compare.run(hand),
         Experiment::Finding(finding) => finding.run(hand),
         Experiment::Close(close) => close.run(hand),
+        Experiment::Reopen(reopen) => reopen.run(hand),
         Experiment::Trial(trial) => trial.run(hand),
     }
 }
@@ -112,6 +119,12 @@ fn as_json_with(record: &Record, replacement: Option<&Record>) -> Result<Value> 
         shown["replaced_by"] = named(by);
     }
     Ok(shown)
+}
+
+fn with_sessions(mut shown: Value, sessions: SessionCount) -> Value {
+    shown["sessions_used"] = json!(sessions.used);
+    shown["over_budget"] = json!(sessions.over_budget());
+    shown
 }
 
 fn named(record: &Record) -> Value {

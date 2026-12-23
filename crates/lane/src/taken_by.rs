@@ -26,6 +26,7 @@ pub struct SessionIds {
     pub session: Option<String>,
     pub thread: Option<String>,
     pub t3_home: Option<PathBuf>,
+    pub claude_projects: Option<PathBuf>,
 }
 
 impl SessionIds {
@@ -35,6 +36,7 @@ impl SessionIds {
             session: set(CLAUDE_SESSION_VAR),
             thread: set(T3_THREAD_VAR),
             t3_home: crate::t3::t3_home(&vars),
+            claude_projects: crate::claude::projects_dir(|name| set(name).map(PathBuf::from)),
         }
     }
 
@@ -257,7 +259,7 @@ impl Cx<'_> {
             attempt: self.attempt,
         });
         let now = self.clock.now();
-        let tool_calls = self.copy_threads_calls(taken, in_flight.effect)?;
+        let tool_calls = self.copy_owners_calls(taken, in_flight.effect)?;
         self.stop_runs_of_session(in_flight.effect, crate::tools::SESSION_SUBMITTED, now)?;
         let report = submission.report;
         let said = match submission.outcome {
@@ -308,9 +310,12 @@ impl Cx<'_> {
         })
     }
 
-    fn copy_threads_calls(&self, taken: &TakenBy, effect: i64) -> Result<Option<usize>, Error> {
-        let Some(thread) = &taken.ids.thread else {
-            return Ok(None);
+    fn copy_owners_calls(&self, taken: &TakenBy, effect: i64) -> Result<Option<usize>, Error> {
+        let ids = &taken.ids;
+        let thread = ids.thread.as_deref();
+        let session = match thread {
+            Some(_) => None,
+            None => ids.session.as_deref(),
         };
         let (started, submitted): (i64, i64) = self.store.sql()?.query_row(
             "SELECT effect.started_at, submission.at FROM effect JOIN submission ON submission.effect = effect.id WHERE effect.id = ?1",
@@ -326,7 +331,20 @@ impl Cx<'_> {
         };
         let from = at(started, "effect.started_at")?;
         let to = at(submitted, "submission.at")?;
-        match crate::t3::thread_calls(taken.ids.t3_home.as_deref(), thread, from, to) {
+        let copied = match (thread, session) {
+            (Some(thread), _) => crate::t3::thread_calls(ids.t3_home.as_deref(), thread, from, to)
+                .map_err(|not_copied| not_copied.to_string()),
+            (None, Some(session)) => crate::claude_calls::session_calls(
+                self.clock,
+                ids.claude_projects.as_deref(),
+                session,
+                from,
+                to,
+            )
+            .map_err(|not_copied| not_copied.to_string()),
+            (None, None) => return Ok(None),
+        };
+        match copied {
             Ok(copied) => {
                 if !copied.not_understood.is_empty() {
                     tracing::warn!(
@@ -334,6 +352,7 @@ impl Cx<'_> {
                         unit = self.unit.id.0,
                         attempt = self.attempt,
                         thread,
+                        session,
                         items = copied.not_understood.join(", "),
                         "session.calls_not_understood"
                     );
@@ -345,6 +364,7 @@ impl Cx<'_> {
                         unit = self.unit.id.0,
                         attempt = self.attempt,
                         thread,
+                        session,
                         n,
                         tool = tool.name,
                         input = tool.input,
@@ -359,7 +379,8 @@ impl Cx<'_> {
                     unit = self.unit.id.0,
                     attempt = self.attempt,
                     thread,
-                    why = %not_copied,
+                    session,
+                    why = not_copied,
                     "session.calls_not_copied"
                 );
                 Ok(None)
