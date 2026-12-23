@@ -18,9 +18,11 @@ mod show;
 mod start;
 mod trial;
 mod trials;
+mod tried;
 mod unit;
 
 pub use admission::{LABEL, has_both_labels};
+pub use tried::tool as tried;
 pub use unit::worked_by;
 
 use experiments::{Record, Records, SessionCount};
