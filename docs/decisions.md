@@ -330,6 +330,21 @@ Regular expressions are left out: a dialect git does not read, such as `\d`, fin
 The search runs at the record's commit, as quotes are read there: a record says what was true then, and whether it still is, is another question.
 A program cannot tell that a sentence filed as observed or inferred claims an absence, nor that an inference follows, so a reader still judges those.
 
+### A record cites another by claim, and says how that record holds it
+
+A parent that quotes its child's file would turn what the child inferred into something observed.
+So a record is no evidence for an observed claim, and a citation copies the claim's words and names it observed, absent or inferred, which the check compares.
+It names the commit the record landed at, since a later answer to the same question may differ.
+Searches leave records out: each holds the text it looked for, so one answer would make the next claim of absence fail.
+
+### Whether a record leaves out a smaller question is checked apart from whether it holds
+
+A record cannot show what its question was split into, nor that one part got stuck: no file landed for that part.
+The program knows both from its wait and hands them to a second check, so a valid record that hides a gap does not land.
+That two claims contradict each other no program can tell.
+The check makes the parent cite each child that found something, and the reviewer asks for the unknown between them.
+Whoever asks the question splits it, in the payload, so a replay files the same units.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
