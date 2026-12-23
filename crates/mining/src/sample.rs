@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::Value;
-use wf::report::shell::PublicShell;
+use wf::report::shell::{PublicCommand, PublicShell};
 use wf::report::{BASH_TOOL, EDIT_TOOLS, GREP_TOOL, READ_TOOL, grep_path, read_path};
 
 use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
@@ -113,7 +113,7 @@ fn sampled(
         .calls
         .iter()
         .enumerate()
-        .map(|(position, call)| (position, public(call, &mut shell)))
+        .map(|(position, call)| (position, public(call, &mut shell).text))
         .filter(|(position, _)| at.iter().any(|at| at.abs_diff(*position) <= around))
         .map(|(position, public)| Sampled {
             position,
@@ -121,6 +121,18 @@ fn sampled(
             public,
         })
         .collect()
+}
+
+pub(crate) fn public_call(calls: &Calls, session: &SessionCalls, shown: &Call) -> PublicCommand {
+    let mut shell = shell_of(calls, session);
+    for call in session
+        .calls
+        .iter()
+        .take_while(|call| call.logged.n != shown.logged.n)
+    {
+        public(call, &mut shell);
+    }
+    public(shown, &mut shell)
 }
 
 fn shell_of(calls: &Calls, session: &SessionCalls) -> PublicShell {
@@ -132,24 +144,38 @@ fn shell_of(calls: &Calls, session: &SessionCalls) -> PublicShell {
     }
 }
 
-fn public(call: &Call, shell: &mut PublicShell) -> String {
+fn public(call: &Call, shell: &mut PublicShell) -> PublicCommand {
     let tool = call.logged.tool.as_str();
     let input = call.logged.input.as_str();
-    let mut parts = vec![if is_a_tool_name(tool) {
+    let mut parts = vec![public_tool(tool)];
+    let mut paths = BTreeSet::new();
+    if tool == BASH_TOOL {
+        let command = shell.command_with_its_paths(input);
+        parts.push(command.text);
+        paths = command.paths;
+    } else if let Some(given) = paths_given(tool, input) {
+        for path in given {
+            let Some(path) = path else {
+                parts.push(String::from(UNREADABLE_PATH));
+                continue;
+            };
+            paths.extend(shell.path_inside(&path));
+            parts.push(shell.path(&path));
+        }
+    }
+    parts.retain(|part| !part.is_empty());
+    PublicCommand {
+        text: parts.join(" "),
+        paths,
+    }
+}
+
+pub(crate) fn public_tool(tool: &str) -> String {
+    if is_a_tool_name(tool) {
         tool.to_owned()
     } else {
         String::from(UNREADABLE_TOOL)
-    }];
-    if tool == BASH_TOOL {
-        parts.push(shell.command(input));
-    } else if let Some(paths) = paths_given(tool, input) {
-        parts.extend(paths.into_iter().map(|path| match path {
-            Some(path) => shell.path(&path),
-            None => String::from(UNREADABLE_PATH),
-        }));
     }
-    parts.retain(|part| !part.is_empty());
-    parts.join(" ")
 }
 
 fn is_a_tool_name(tool: &str) -> bool {
