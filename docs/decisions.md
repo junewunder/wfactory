@@ -662,6 +662,10 @@ A factory copies an entry back to the folder its step writes, which still holds 
 
 After a pull, even asking for status or opening an owner's session could rebuild the factory and move the next lane that restarted. A copy of the running image survives both a rebuild during `up` and deletion of the build directory. A session that outlives its lane can still call that copy to submit or start its tools. The job names the wf build that launched it because the step may have begun on an earlier one while waiting for room. The keeper service still needs its copy after `down` for the next login.
 
+### A change note is asked for only when a factory that compiled may stop compiling
+
+A note for every difference would be written without thought and read the same way. So additions need none, and a new enum variant does, since a factory may match them all. The gate compares with the listing at the merge base, because one regenerated in the same change would hide what it broke. A note has to name each broken item, or one note would excuse a second break nobody noticed. No gate can see a rule that changed behind the same signature: whoever changes one writes the note unasked. The number stands after the store schema in the version line, since builds already in use read the words before it.
+
 ### Installing an older wf build does not take a migration back
 
 The older wf build refuses the store a newer one migrated, so only `up --back` returns to it, with the store kept at the move. Without a migration the older one can be installed: its processes see the version they understand. The first wf build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.

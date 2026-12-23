@@ -9,9 +9,11 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+change-notes.workspace = true
 experiments.workspace = true
 jiff.workspace = true
 machines.workspace = true
+public-api.workspace = true
 ra-ap-rustc_lexer.workspace = true
 serde.workspace = true
 serde_json.workspace = true

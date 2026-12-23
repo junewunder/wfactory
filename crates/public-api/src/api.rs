@@ -1,46 +1,46 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use anyhow::Context;
 use syn::{Fields, ImplItem, Item, TraitItem, Type, UseTree, Visibility};
 
-type Segments = Vec<String>;
+pub(crate) type Segments = Vec<String>;
 
 pub struct Api {
-    crates: PathBuf,
-    exporter: String,
-    read: BTreeMap<String, Modules>,
+    pub(crate) exporter: String,
+    pub(crate) read: BTreeMap<String, Modules>,
 }
 
-type Modules = BTreeMap<Segments, Module>;
+pub(crate) type Modules = BTreeMap<Segments, Module>;
 
 #[derive(Default)]
-struct Module {
-    items: Vec<Item>,
-    uses: Vec<Use>,
+pub(crate) struct Module {
+    pub items: Vec<Item>,
+    pub uses: Vec<Use>,
 }
 
 #[derive(Clone)]
-struct Use {
-    public: bool,
-    path: Segments,
-    called: Option<String>,
+pub(crate) struct Use {
+    pub public: bool,
+    pub path: Segments,
+    pub called: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Place {
-    krate: String,
-    path: Segments,
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Place {
+    pub krate: String,
+    pub path: Segments,
 }
 
 impl Place {
-    fn root(krate: &str) -> Place {
+    pub fn root(krate: &str) -> Place {
         Place {
             krate: krate.to_owned(),
             path: Vec::new(),
         }
     }
 
-    fn within(&self, name: &str) -> Place {
+    pub fn within(&self, name: &str) -> Place {
         let mut inner = self.clone();
         inner.path.push(name.to_owned());
         inner
@@ -48,7 +48,7 @@ impl Place {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Found {
+pub(crate) enum Found {
     Module(Place),
     Item(Place),
     Outside,
@@ -61,15 +61,38 @@ enum Sees {
 }
 
 impl Api {
-    pub fn of(crates: &Path, exporter: &str) -> Api {
-        Api {
-            crates: crates.to_path_buf(),
-            exporter: exporter.to_owned(),
-            read: BTreeMap::new(),
+    pub fn of(crates: &Path, exporter: &str) -> anyhow::Result<Api> {
+        let mut read = BTreeMap::new();
+        let mut to_read = vec![exporter.to_owned()];
+        while let Some(krate) = to_read.pop() {
+            if read.contains_key(&krate) {
+                continue;
+            }
+            let source = crates.join(&krate).join("src");
+            let mut modules = Modules::new();
+            read_module(
+                parsed(&source.join("lib.rs"))?,
+                &source,
+                Vec::new(),
+                &mut modules,
+            )?;
+            to_read.extend(
+                modules
+                    .values()
+                    .flat_map(|module| &module.uses)
+                    .filter_map(|used| used.path.first())
+                    .filter(|named| crates.join(named).join("src/lib.rs").exists())
+                    .cloned(),
+            );
+            read.insert(krate, modules);
         }
+        Ok(Api {
+            exporter: exporter.to_owned(),
+            read,
+        })
     }
 
-    pub fn fault(&mut self, phrase: &str) -> Option<String> {
+    pub fn fault(&self, phrase: &str) -> Option<String> {
         let names = self.names_in(phrase)?;
         let exporter = self.exporter.clone();
         let mut found = Found::Module(Place::root(&exporter));
@@ -123,22 +146,8 @@ impl Api {
         }
     }
 
-    fn modules(&mut self, krate: &str) -> &Modules {
-        let source = self.crates.join(krate).join("src");
-        self.read.entry(krate.to_owned()).or_insert_with(|| {
-            let mut modules = Modules::new();
-            read_module(
-                parsed(&source.join("lib.rs")),
-                &source,
-                Vec::new(),
-                &mut modules,
-            );
-            modules
-        })
-    }
-
     fn named(
-        &mut self,
+        &self,
         at: &Place,
         name: &str,
         sees: Sees,
@@ -149,7 +158,7 @@ impl Api {
             return None;
         }
         asked.push(asking);
-        let module = self.modules(&at.krate).get(&at.path)?;
+        let module = self.read.get(&at.krate)?.get(&at.path)?;
         let visible = |public: bool| public || sees == Sees::All;
         for item in &module.items {
             if let Some((called, visibility)) = declared(item)
@@ -163,15 +172,12 @@ impl Api {
                 });
             }
         }
-        let uses: Vec<Use> = module
+        let (by_name, globs): (Vec<&Use>, Vec<&Use>) = module
             .uses
             .iter()
             .filter(|used| visible(used.public))
             .filter(|used| used.called.as_deref().is_none_or(|called| called == name))
-            .cloned()
-            .collect();
-        let (by_name, globs): (Vec<Use>, Vec<Use>) =
-            uses.into_iter().partition(|used| used.called.is_some());
+            .partition(|used| used.called.is_some());
         for used in by_name {
             if let Some(found) = self.at_path(at, &used.path, asked) {
                 return Some(found);
@@ -187,8 +193,8 @@ impl Api {
         None
     }
 
-    fn at_path(
-        &mut self,
+    pub(crate) fn at_path(
+        &self,
         from: &Place,
         path: &[String],
         asked: &mut Vec<(Place, String)>,
@@ -204,9 +210,7 @@ impl Api {
             }
             name => match self.named(from, name, Sees::All, asked) {
                 Some(found) => found,
-                None if self.crates.join(name).join("src/lib.rs").exists() => {
-                    Found::Module(Place::root(name))
-                }
+                None if self.read.contains_key(name) => Found::Module(Place::root(name)),
                 None => Found::Outside,
             },
         };
@@ -225,11 +229,13 @@ impl Api {
         Some(found)
     }
 
-    fn has_member(&mut self, item: &Place, name: &str) -> bool {
+    fn has_member(&self, item: &Place, name: &str) -> bool {
         let Some((called, module)) = item.path.split_last() else {
             return false;
         };
-        let modules = self.modules(&item.krate);
+        let Some(modules) = self.read.get(&item.krate) else {
+            return false;
+        };
         let declares = modules
             .get(module)
             .into_iter()
@@ -239,36 +245,39 @@ impl Api {
         if declares {
             return true;
         }
-        let implemented: Vec<(Place, Segments)> = modules
-            .iter()
-            .flat_map(|(path, module)| {
-                let from = Place {
-                    krate: item.krate.clone(),
-                    path: path.clone(),
-                };
-                module
-                    .items
-                    .iter()
-                    .filter_map(move |item| Some((from.clone(), implements_member(item, name)?)))
-            })
-            .collect();
-        implemented.into_iter().any(|(from, path)| {
-            self.at_path(&from, &path, &mut Vec::new()) == Some(Found::Item(item.clone()))
+        modules.iter().any(|(path, module)| {
+            let from = Place {
+                krate: item.krate.clone(),
+                path: path.clone(),
+            };
+            module
+                .items
+                .iter()
+                .filter_map(|item| implements_member(item, name))
+                .any(|path| {
+                    self.at_path(&from, &path, &mut Vec::new()) == Some(Found::Item(item.clone()))
+                })
         })
     }
 }
 
-fn parsed(file: &Path) -> Vec<Item> {
-    let text = std::fs::read_to_string(file)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
-    syn::parse_file(&text)
-        .unwrap_or_else(|error| panic!("cannot parse {}: {error}", file.display()))
-        .items
+fn parsed(file: &Path) -> anyhow::Result<Vec<Item>> {
+    let text =
+        std::fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
+    let parsed =
+        syn::parse_file(&text).with_context(|| format!("cannot parse {}", file.display()))?;
+    Ok(parsed.items)
 }
 
-fn read_module(items: Vec<Item>, dir: &Path, path: Segments, modules: &mut Modules) {
+fn read_module(
+    items: Vec<Item>,
+    dir: &Path,
+    path: Segments,
+    modules: &mut Modules,
+) -> anyhow::Result<()> {
     let mut module = Module::default();
-    for mut item in items {
+    let handed_to_macros: Vec<Item> = items.iter().flat_map(modules_handed_to_a_macro).collect();
+    for mut item in items.into_iter().chain(handed_to_macros) {
         match &mut item {
             Item::Mod(inner) if !only_in_tests(&inner.attrs) => {
                 let name = inner.ident.to_string();
@@ -281,12 +290,12 @@ fn read_module(items: Vec<Item>, dir: &Path, path: Segments, modules: &mut Modul
                             beside
                         } else {
                             inner_dir.join("mod.rs")
-                        })
+                        })?
                     }
                 };
                 let mut inner_path = path.clone();
                 inner_path.push(name);
-                read_module(items, &inner_dir, inner_path, modules);
+                read_module(items, &inner_dir, inner_path, modules)?;
             }
             Item::Mod(_) => continue,
             Item::Impl(block) if only_in_tests(&block.attrs) => continue,
@@ -300,9 +309,20 @@ fn read_module(items: Vec<Item>, dir: &Path, path: Segments, modules: &mut Modul
         module.items.push(item);
     }
     modules.insert(path, module);
+    Ok(())
 }
 
-fn only_in_tests(attributes: &[syn::Attribute]) -> bool {
+fn modules_handed_to_a_macro(item: &Item) -> Vec<Item> {
+    let Item::Macro(called) = item else {
+        return Vec::new();
+    };
+    let handed = called.mac.parse_body::<syn::File>();
+    let mut items = handed.map(|file| file.items).unwrap_or_default();
+    items.retain(|item| matches!(item, Item::Mod(_)));
+    items
+}
+
+pub(crate) fn only_in_tests(attributes: &[syn::Attribute]) -> bool {
     attributes.iter().any(|attribute| {
         attribute.path().is_ident("cfg")
             && attribute
@@ -339,11 +359,11 @@ fn flatten(tree: &UseTree, path: &mut Segments, public: bool, uses: &mut Vec<Use
     }
 }
 
-fn is_public(visibility: &Visibility) -> bool {
+pub(crate) fn is_public(visibility: &Visibility) -> bool {
     matches!(visibility, Visibility::Public(_))
 }
 
-fn declared(item: &Item) -> Option<(String, &Visibility)> {
+pub(crate) fn declared(item: &Item) -> Option<(String, &Visibility)> {
     let (name, visibility) = match item {
         Item::Const(item) => (&item.ident, &item.vis),
         Item::Enum(item) => (&item.ident, &item.vis),
@@ -390,17 +410,21 @@ fn implements_member(item: &Item, name: &str) -> Option<Segments> {
         }
         _ => false,
     });
+    has.then(|| implementor(block)).flatten()
+}
+
+pub(crate) fn implementor(block: &syn::ItemImpl) -> Option<Segments> {
     let Type::Path(implementor) = &*block.self_ty else {
         return None;
     };
-    has.then(|| {
-        implementor
-            .path
-            .segments
-            .iter()
-            .map(|segment| segment.ident.to_string())
-            .collect()
-    })
+    Some(names_of(&implementor.path))
+}
+
+pub(crate) fn names_of(path: &syn::Path) -> Segments {
+    path.segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect()
 }
 
 #[test]
@@ -409,7 +433,7 @@ fn a_name_is_looked_up_on_the_very_type_the_crate_exports() {
     for (file, text) in [
         (
             "front/src/lib.rs",
-            "mod hidden; pub mod open; pub use back::{Machine as Engine, Mode}; pub use hidden::*; pub use jiff::Span; use back::Secret;",
+            "mod hidden; pub mod open; pub use back::{Machine as Engine, Mode, listed::Mood}; pub use hidden::*; pub use jiff::Span; use back::Secret;",
         ),
         (
             "front/src/hidden.rs",
@@ -421,7 +445,7 @@ fn a_name_is_looked_up_on_the_very_type_the_crate_exports() {
         ),
         (
             "back/src/lib.rs",
-            "mod parts; mod other; pub use parts::Machine; pub struct Secret; pub enum Mode { Fast }",
+            "mod parts; list! { mod other; pub mod listed; } pub use parts::Machine; pub struct Secret; pub enum Mode { Fast }",
         ),
         (
             "back/src/parts.rs",
@@ -431,6 +455,7 @@ fn a_name_is_looked_up_on_the_very_type_the_crate_exports() {
             "back/src/parts/more.rs",
             "use super::*; impl Machine { pub fn start(&self) {} fn oil(&self) {} } impl Default for Machine { fn default() -> Self { Machine } }",
         ),
+        ("back/src/listed.rs", "pub enum Mood { Glad }"),
         (
             "back/src/other.rs",
             "struct Machine; impl Machine { pub fn stop(&self) {} } impl crate::Mode { pub fn next() {} }",
@@ -440,13 +465,14 @@ fn a_name_is_looked_up_on_the_very_type_the_crate_exports() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let mut api = Api::of(crates.path(), "front");
+    let api = Api::of(crates.path(), "front").unwrap();
     for passes in [
         "Engine::start",
         "Engine::start(&self)",
         "Engine::default",
         "Mode::Fast",
         "Mode::next",
+        "Mood::Glad",
         "Desk::lamp",
         "Sits::sit",
         "front::Desk",
@@ -465,6 +491,7 @@ fn a_name_is_looked_up_on_the_very_type_the_crate_exports() {
         "Engine::only_tested",
         "Machine::start",
         "Mode::Slow",
+        "Mood::Sad",
         "Mode::Fast::more",
         "Desk::drawer",
         "Desk::knock",

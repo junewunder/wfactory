@@ -1,3 +1,4 @@
+mod api_notes;
 mod branch_lint;
 #[cfg(test)]
 mod build_profile;
@@ -29,6 +30,7 @@ const VERBS: &[Verb] = &[
     Verb::new("machines", write_machines),
     Verb::new("soak", soak),
     Verb::new("ledger", print_ledger),
+    Verb::new("api", api_notes::write),
 ];
 
 const STEPS: &[Step] = &[
@@ -49,6 +51,7 @@ const STEPS: &[Step] = &[
     }),
     Step::reads("machines diagrams", machine_diagrams::check),
     Step::reads("machine first", machine_first::check),
+    Step::reads("wf API notes", api_notes::check),
     Step::reads("wf-t3 bridge test", |root| {
         check_bridge(root, &mut Command::new("python3"))
     }),

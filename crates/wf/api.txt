@@ -1,0 +1,2323 @@
+# What a factory built on wf can name. cargo xtask api writes this file.
+# open: a factory can write the struct or variant out field by field, or match every variant of the enum.
+# required: a factory's own implementation of the trait has to have it.
+const ANSWER_LIMIT_BYTES: usize
+const CONFLICT_ROUNDS: u32
+const COPIED_KEY_FILE: &str
+const DATABASE_FILE: &str
+const DEFAULT_MODEL: &str
+const Effort::ALL: [Effort; _]
+const FACTORY_ACTOR: &str
+const GITHUB_KEY_PREFIX: &str
+const KEPT_DIR: &str
+const NOT_THE_FACTORYS_WORDS: &str
+const NewsKind::ALL: [NewsKind; _]
+const ONLY_MAY_RUN_DIFFERS: &str
+const PLAIN_WF_RUNS_NO_PROBES: &str
+const PROBES_FUNCTION: &str
+const QUEUE_KIND: &str
+const SHARED_SCOPE: &str
+const Submitter::ALL: [Submitter; _]
+const report::BASH_TOOL: &str
+const report::EDIT_TOOLS: [&str; _]
+const report::GREP_TOOL: &str
+const report::OWNER_ENDED_EVENT: &str
+const report::OWNER_KIND: &str
+const report::OWNER_TOOL_EVENT: &str
+const report::READ_TOOL: &str
+const report::REVIEW_EVENT: &str
+const report::REVIEW_TOOL_EVENT: &str
+const report::SESSION_EVENT: &str
+const report::SUBAGENT_KIND: &str
+const report::TOOL_EVENT: &str
+const report::TRANSCRIPT_KIND: &str
+const report::UNKNOWN_KIND: &str
+const report::shell::OPEN_WRITE_MODES: [&str; _]
+const report::shell::SCRIPT_WRITES: [&str; _]
+enum BaseMoved, open
+enum Built, open
+enum CacheError, open
+enum Cause, open
+enum Check, open
+enum CheckVerdict, open
+enum Effort, open
+enum Ensured, open
+enum Entry<'c>, open
+enum Got, open
+enum Handler, open
+enum Holds, open
+enum HowItRan, open
+enum InputKind, open
+enum Judged, open
+enum LanderOf, open
+enum MergeMethod, open
+enum MergedFiles, open
+enum Merges, open
+enum NewsKind, open
+enum On, open
+enum Outcome, open
+enum PermissionMode, open
+enum Placed, open
+enum Plan, open
+enum Probing, open
+enum QuestionRef, open
+enum Rebase, open
+enum Refusal, open
+enum Reply, open
+enum Reviewed, open
+enum Said, open
+enum SessionStart, open
+enum Stands, open
+enum Stop, open
+enum Submitter, open
+enum TakeFailed, open
+enum TakeWait, open
+enum Tier, open
+enum Took, open
+enum ToolError, open
+enum ToolFn, open
+enum Trust, open
+enum UnitEvent, open
+enum UnitState, open
+enum Verdict, open
+enum WhenRedAtBase, open
+enum WordsFrom, open
+enum report::SessionKey, open
+enum report::Step, open
+field Answer::question: QuestionId
+field Answer::reply: Reply
+field Answer::title: String
+field Ask::continues: Option<SessionRef>
+field Ask::may_run: Vec<RunCheck>
+field Ask::may_start: Vec<Run>
+field Ask::memory_max: Option<u64>
+field Ask::memory_needed: Option<u64>
+field Ask::prompt: String
+field Ask::read_first: Vec<Gathered>
+field Ask::silent_after: Option<SignedDuration>
+field Ask::slots: Vec<String>
+field Ask::time_limit: SignedDuration
+field Ask::worker: Option<WorkerChoice>
+field BaseMoved::Rechecks::times: u32
+field Build::command: Vec<String>
+field Build::keeps: Keeps
+field Build::keyed: Keyed
+field Build::memory_max: Option<u64>
+field Build::memory_needed: Option<u64>
+field Build::name: String
+field Build::slots: Vec<String>
+field Build::time_limit: SignedDuration
+field Built::Failed::0: Findings
+field Built::NoVerdict::build: String
+field Built::NoVerdict::why: String
+field Built::There::0: BuiltEntry
+field BuiltEntry::build: String
+field BuiltEntry::built_by: Option<i64>
+field BuiltEntry::hit: bool
+field BuiltEntry::job: Option<i64>
+field BuiltEntry::key: String
+field CacheError::CopyChanged::file: String
+field CacheError::CopyChanged::path: PathBuf
+field CacheError::CopyOfNoEntry::key: String
+field CacheError::CopyOfNoEntry::path: PathBuf
+field CacheError::InputChanged::path: PathBuf
+field CacheError::Io::path: PathBuf
+field CacheError::Io::source: Error
+field CacheError::Io::what: &'static str
+field CacheError::Json::0: Error
+field CacheError::KeptPathTaken::into: PathBuf
+field CacheError::KeptPathTaken::path: String
+field CacheError::NoLongerWriter::key: String
+field CacheError::NoStateFolder::path: PathBuf
+field CacheError::NotACopy::path: PathBuf
+field CacheError::NotAFileOrFolder::path: PathBuf
+field CacheError::NotAFolder::path: PathBuf
+field CacheError::NotAKey::text: String
+field CacheError::NotKept::why: String
+field CacheError::NotTheCachesFolder::path: PathBuf
+field CacheError::Pruned::key: String
+field CacheError::Sqlite::0: Error
+field CacheError::Store::0: Error
+field CacheError::WritesOutsideTree::path: String
+field CacheError::WritesOutsideTree::through: String
+field CandidateId::0: i64
+field Cause::Named::0: String
+field Check::MayChange::0: MayChange
+field Check::Run::0: RunCheck
+field Checkout::root: &'a Path
+field ChecksAt::asked: String
+field ChecksAt::checks: Vec<LatestCheck>
+field ChecksAt::commit: String
+field Child::key: String
+field Child::unit: Unit
+field ClaudeCode::effort: Option<Effort>
+field ClaudeCode::extra_args: Vec<String>
+field ClaudeCode::model: String
+field ClaudeCode::permission_mode: PermissionMode
+field ClaudeCode::projects_dir: Option<PathBuf>
+field ClaudeCode::settings: Option<String>
+field Codex::effort: Option<Effort>
+field Codex::model: String
+field Codex::sessions: Option<PathBuf>
+field CommitTree::commit: &'c str
+field CommitTree::tree: &'c str
+field EndedAttempt::at: Timestamp
+field EndedAttempt::attempt: u32
+field EndedAttempt::event: Event
+field EndedAttempt::why: String
+field Ensured::Added::0: UnitId
+field Ensured::Exists::0: Box<Unit>
+field Entry::Hit::0: Hit<'c>
+field Entry::Miss::0: Writer<'c>
+field FailedAt::commit: String
+field FailedAt::failures: Vec<String>
+field FailedAt::unit: UnitId
+field Findings::check: String
+field Findings::exit: Option<i32>
+field Findings::output_tail: String
+field Findings::why: String
+field FlakyTest::last_at: Timestamp
+field FlakyTest::last_job: JobId
+field FlakyTest::last_unit: Option<UnitId>
+field FlakyTest::test: String
+field FlakyTest::times: u32
+field Gh::backoff: Backoff
+field Gh::limit: Duration
+field Gh::program: PathBuf
+field Gh::words_from: WordsFrom
+field Handler::WithStore::0: ExitCodeFn
+field Handler::WithoutStore::0: fn(&ArgMatches, &Hand<'_, ()>) -> Result<ExitCode>
+field Holds::CannotTell::why: String
+field HowItRan::Exited::code: i32
+field HowItRan::Lost::why: String
+field HowItRan::TimedOut::limit: SignedDuration
+field Input::digest: String
+field Input::kind: InputKind
+field Input::name: String
+field Input::shown: Option<String>
+field Install::bin: String
+field Install::manifest: String
+field Install::name: String
+field Issue::assignees: Vec<Assignee>
+field Issue::body: String
+field Issue::labels: Vec<IssueLabel>
+field Issue::number: u64
+field Issue::state: String
+field Issue::title: String
+field Issue::url: String
+field IssueQueue::holds: Option<HoldsFn>
+field IssueQueue::kind: &'static str
+field IssueQueue::label: &'static str
+field IssueQueue::prerequisites: Option<fn(&str) -> BTreeSet<u64>>
+field IssueQueue::repository: fn(&Path) -> Result<String, String>
+field IssueRef::number: u64
+field IssueRef::repo: String
+field JobId::0: i64
+field JobTarget::args: fn(&Path, &str) -> Result<Vec<String>, String>
+field JobTarget::description: String
+field JobTarget::job: String
+field Judged::Fail::exit: Option<i32>
+field Judged::Fail::why: String
+field Judged::NoVerdict::why: String
+field LabelFilter::not: Vec<String>
+field LabelFilter::only: Vec<String>
+field LanderOf::UnitScope::0: String
+field LatestCheck::at: Timestamp
+field LatestCheck::attempt: u32
+field LatestCheck::check: String
+field LatestCheck::commit: String
+field LatestCheck::commits_back: u32
+field LatestCheck::holds_at: String
+field LatestCheck::no_verdict_since: Option<NoVerdictRun>
+field LatestCheck::tree: Option<String>
+field LatestCheck::unit: UnitId
+field LatestCheck::verdict: Option<CheckVerdict>
+field ListedIssues::checkout: &'a Path
+field ListedIssues::open: &'a [Issue]
+field ListedIssues::pull_requests: &'a [OpenPullRequest]
+field ListedIssues::repo: &'a str
+field ListedIssues::state_dir: &'a Path
+field ListedIssues::store: &'a Connection
+field ListedIssues::takeable: &'a BTreeSet<u64>
+field Measured::check: String
+field Measured::commit: String
+field Measured::judged: Judged
+field Measured::output_tail: Option<String>
+field Measured::tree: Option<String>
+field NewUnit::body: &'a str
+field NewUnit::kind: &'a str
+field NewUnit::labels: &'a [String]
+field NewUnit::needs: &'a [On]
+field NewUnit::payload: Option<&'a Value>
+field NewUnit::priority: i64
+field NewUnit::starts_from: Option<&'a str>
+field NewUnit::title: &'a str
+field NoVerdictRun::at: Timestamp
+field NoVerdictRun::attempt: u32
+field NoVerdictRun::commit: String
+field NoVerdictRun::commits_back: u32
+field NoVerdictRun::holds_at: String
+field NoVerdictRun::tree: Option<String>
+field NoVerdictRun::unit: UnitId
+field On::Job::0: JobId
+field On::Probe::arg: String
+field On::Probe::name: String
+field On::Question::0: QuestionRef
+field On::Time::0: Timestamp
+field On::Unit::0: UnitId
+field OpenPullRequest::branch: String
+field OpenPullRequest::issue: u64
+field OpenPullRequest::issue_title: Option<String>
+field OpenPullRequest::number: u64
+field Outcome::Cant::why: String
+field Outcome::Finished::note: String
+field Outcome::HandedBack::why: String
+field Outcome::HandedOff::0: HandedOff
+field Outcome::Landed::0: Landed
+field Outcome::Needs::question: String
+field Outcome::SetAside::note: String
+field Outside::body: String
+field Outside::key: String
+field Outside::kind: String
+field Outside::labels: Vec<String>
+field Outside::payload: Option<Value>
+field Outside::priority: i64
+field Outside::title: String
+field Parent::key: String
+field Parent::unit: Unit
+field Pause::until: Timestamp
+field Pause::why: String
+field PayloadMisfit::expected: &'static str
+field PayloadMisfit::field: String
+field PayloadMisfit::title: String
+field PayloadMisfit::unit: UnitId
+field PayloadMisfit::why: String
+field Placed::Files::files: Vec<String>
+field Placed::Refused::why: String
+field PrepareTree::checkout: &'a Path
+field PrepareTree::kept: &'a Path
+field PrepareTree::tree: &'a Path
+field PreviousAttempt::attempt: u32
+field PreviousAttempt::ended: Vec<EndedAttempt>
+field PreviousAttempt::kept: Option<String>
+field PreviousAttempt::owner_said: Vec<Tried>
+field PreviousAttempt::said: &'static str
+field PreviousAttempt::text: String
+field PreviousRefusal::refusal: Refusal
+field PreviousRefusal::refusals: u32
+field Probing::Met::detail: String
+field Probing::NotYet::why: String
+field PullRequest::after_review: Vec<Check>
+field PullRequest::base_moved: BaseMoved
+field PullRequest::body: String
+field PullRequest::conflict_rounds: u32
+field PullRequest::fix: Ask
+field PullRequest::gate: Vec<Check>
+field PullRequest::merges: Merges
+field PullRequest::method: MergeMethod
+field PullRequest::resolvers: Vec<Resolver>
+field PullRequest::review: Option<ReviewAsk>
+field PullRequest::rounds: u32
+field PullRequest::title: String
+field QuestionId::0: i64
+field QuestionOption::changes: String
+field QuestionOption::key: String
+field QuestionOption::label: String
+field QuestionRef::Id::0: QuestionId
+field QuestionRef::Name::0: String
+field QueueHeld::lander_candidates: u32
+field QueueHeld::open_pull_requests: u32
+field Ran::how: HowItRan
+field Ran::job: i64
+field Ran::ms: i64
+field Ran::name: String
+field Ran::output: PathBuf
+field Rebase::Conflict::onto: String
+field Rebase::Onto::head: String
+field Rebase::Onto::onto: String
+field RedAtBase::base: String
+field RedAtBase::check: String
+field RedAtBase::failures: Vec<String>
+field Refusal::BranchBroken::base: String
+field Refusal::BranchBroken::findings: Findings
+field Refusal::BringsBack::why: String
+field Refusal::Broken::why: String
+field Refusal::Conflict::onto: String
+field Refusal::Failed::0: Findings
+field Refusal::KeptMoving::rounds: u32
+field Refusal::NoVerdict::check: String
+field Refusal::NoVerdict::why: String
+field Reply::Answered::note: String
+field Reply::Answered::option: Option<QuestionOption>
+field Reply::Withdrawn::note: String
+field ReviewAsk::prompt: String
+field ReviewAsk::read_first: Vec<Gathered>
+field ReviewAsk::time_limit: SignedDuration
+field ReviewAsk::worker: Option<WorkerChoice>
+field Reviewed::Fix::findings: String
+field Reviewed::NoVerdict::why: String
+field Reviewed::Pass::report: String
+field Run::command: Vec<String>
+field Run::memory_max: Option<u64>
+field Run::memory_needed: Option<u64>
+field Run::name: String
+field Run::slots: Vec<String>
+field Run::time_limit: SignedDuration
+field RunCheck::command: Vec<String>
+field RunCheck::keyed: Option<Keyed>
+field RunCheck::memory_max: Option<u64>
+field RunCheck::memory_needed: Option<u64>
+field RunCheck::name: String
+field RunCheck::red_at_base: Option<WhenRedAtBase>
+field RunCheck::slots: Vec<String>
+field RunCheck::time_limit: SignedDuration
+field Said::Cant::session: SessionRef
+field Said::Cant::why: String
+field Said::Done::candidate: Candidate
+field Said::Done::report: String
+field Said::Done::session: SessionRef
+field Said::HandsBack::session: SessionRef
+field Said::HandsBack::why: String
+field Said::Lost::how: String
+field Said::Needs::asked: Vec<QuestionId>
+field Said::Needs::question: String
+field Said::Needs::session: SessionRef
+field Said::Waits::job: Started
+field Said::Waits::report: String
+field Said::Waits::session: SessionRef
+field Script::command: Vec<String>
+field SessionEnv::choice: WorkerChoice
+field SessionEnv::may_run: Vec<RunCheck>
+field SessionEnv::session: SessionStart
+field SessionEnv::submit_command: Vec<String>
+field SessionEnv::tools_command: Option<Vec<String>>
+field SessionEnv::workspace: PathBuf
+field SessionStart::Continues::id: String
+field SessionStart::Fresh::id: String
+field SessionTool::call: ToolFn
+field SessionTool::description: String
+field SessionTool::input_schema: Value
+field SessionTool::name: String
+field SincePass::oldest_first: Vec<String>
+field SincePass::passed: String
+field Standing::on: On
+field Standing::stands: Stands
+field Standing::title: String
+field Stands::Answered::note: String
+field Stands::Answered::option: Option<QuestionOption>
+field Stands::Done::landed: Option<String>
+field Stands::Done::note: String
+field Stands::Dropped::note: String
+field Stands::Going::now: String
+field Stands::JobEnded::ending: Ending
+field Stands::JobEnded::ms: i64
+field Stands::JobEnded::output: PathBuf
+field Stands::JobEnded::past_its_limit: Option<SignedDuration>
+field Stands::ProbeMet::detail: String
+field Stands::Stalled::note: String
+field Stands::Stalled::state: StalledIn
+field Stands::Withdrawn::note: String
+field Started::job: JobId
+field Started::name: String
+field Started::output: PathBuf
+field Started::time_limit: SignedDuration
+field Stop::Broken::0: Error
+field Stop::CalledOff::why: String
+field Stop::ChildRefused::key: String
+field Stop::ChildRefused::why: String
+field Stop::Diverged::attempt: u32
+field Stop::Diverged::effect: i64
+field Stop::Diverged::hint: String
+field Stop::Diverged::journal: String
+field Stop::Diverged::program: String
+field Stop::Diverged::seq: u32
+field Stop::Diverged::unit: UnitId
+field Stop::FenceLetGo::why: String
+field Stop::FenceLost::why: String
+field Stop::FromAnotherBuild::began_by: String
+field Stop::FromAnotherBuild::build: Build
+field Stop::FromAnotherBuild::journal: String
+field Stop::FromAnotherBuild::program: String
+field Stop::FromAnotherBuild::seq: u32
+field Stop::GatherFailed::cause: Cause
+field Stop::GatherFailed::name: String
+field Stop::GatherFailed::why: String
+field Stop::NoProgram::kind: String
+field Stop::ObserveFailed::name: String
+field Stop::ObserveFailed::why: String
+field Stop::OutsideScope::scope: String
+field Stop::OutsideScope::why: String
+field Stop::PayloadMisfit::0: PayloadMisfit
+field Stop::PrepareFailed::tree: PathBuf
+field Stop::PrepareFailed::why: String
+field Stop::Previewed::journaled: bool
+field Stop::Previewed::kind: String
+field Stop::Previewed::seq: u32
+field Stop::SessionsUsedUp::0: SessionsUsedUp
+field Stop::Suspended::on: String
+field Stop::WaitRefused::why: String
+field TakeFailed::RateLimited::until: Timestamp
+field TakeFailed::RateLimited::why: String
+field TakeFailed::Store::0: Error
+field TakeFailed::Tracker::0: String
+field TakeFailed::Unanswered::said: String
+field TakeFailed::Unanswered::why: String
+field TakeWait::Blocked::in_flight: u32
+field TakeWait::Blocked::open_questions: Vec<Asking>
+field TakeWait::LeftRunning::waits: Vec<String>
+field TakeWait::NothingFits::queued: u32
+field TakeWait::OnlyOtherLabels::queued: u32
+field TakeWait::QueueFull::held_by: QueueHeld
+field TakeWait::QueueFullOnTheOwner::held_by: QueueHeld
+field TakeWait::QueueFullOnTheOwner::on_the_owner: Vec<String>
+field TakeWait::Waiting::moving: u32
+field TakeWait::Waiting::on_the_owner: Vec<String>
+field Took::Claimed::0: Box<Claim>
+field Took::Nothing::0: Wait
+field ToolCall::input: String
+field ToolCall::name: String
+field ToolError::Failed::args: String
+field ToolError::Failed::code: String
+field ToolError::Failed::dir: PathBuf
+field ToolError::Failed::program: String
+field ToolError::Failed::stderr: String
+field ToolError::RateLimited::args: String
+field ToolError::RateLimited::dir: PathBuf
+field ToolError::RateLimited::program: String
+field ToolError::RateLimited::until: Timestamp
+field ToolError::RateLimited::why: String
+field ToolError::Spawn::args: String
+field ToolError::Spawn::dir: PathBuf
+field ToolError::Spawn::program: String
+field ToolError::Spawn::source: Error
+field ToolError::TimedOut::args: String
+field ToolError::TimedOut::dir: PathBuf
+field ToolError::TimedOut::limit: Duration
+field ToolError::TimedOut::program: String
+field ToolFn::Anywhere::0: fn(&Checkout<'_>, &Value) -> Result<String, String>
+field ToolFn::OnUnit::0: fn(&ToolScope<'_>, &Value) -> Result<String, String>
+field ToolScope::answers: &'a [Answer]
+field ToolScope::attempt: u32
+field ToolScope::session: &'a str
+field ToolScope::submitter: Submitter
+field ToolScope::unit: &'a Unit
+field ToolScope::workspace: &'a Path
+field Transcript::cached_input_tokens: Option<u64>
+field Transcript::cost_micro_usd: Option<u64>
+field Transcript::duration_ms: Option<u64>
+field Transcript::failure: Option<String>
+field Transcript::input_tokens: Option<u64>
+field Transcript::limit_ended: Option<String>
+field Transcript::native_id: Option<String>
+field Transcript::outage_ended: Option<String>
+field Transcript::output_tokens: Option<u64>
+field Transcript::provider: String
+field Transcript::rate_limits: RateLimits
+field Transcript::reported_model: Option<String>
+field Transcript::sign_in_refused: Option<String>
+field Transcript::tokens_are_partial: bool
+field Transcript::tools: Vec<ToolCall>
+field Transcript::turns: Option<u32>
+field Transcript::worker: Option<String>
+field Transition::actor: String
+field Transition::at: Timestamp
+field Transition::attempt: u32
+field Transition::cause: Cause
+field Transition::event: Event
+field Transition::from: State
+field Transition::id: i64
+field Transition::note: String
+field Transition::to: State
+field Transition::unit: UnitId
+field Tried::actor: String
+field Tried::at: Timestamp
+field Tried::event: Event
+field Tried::note: String
+field Unit::attempt: u32
+field Unit::body: String
+field Unit::candidate: Option<CandidateId>
+field Unit::created_at: Timestamp
+field Unit::holder: Option<String>
+field Unit::id: UnitId
+field Unit::key: Option<String>
+field Unit::kind: String
+field Unit::labels: Vec<String>
+field Unit::lease_until: Option<Timestamp>
+field Unit::payload: Value
+field Unit::priority: i64
+field Unit::refusals: u32
+field Unit::starts_from: Option<String>
+field Unit::state: State
+field Unit::title: String
+field UnitId::0: i64
+field Verdict::Fail::0: Findings
+field Verdict::NoVerdict::check: String
+field Verdict::NoVerdict::why: String
+field Verdict::Pass::0: Checked
+field Wait::give_up_after: Option<SignedDuration>
+field Wait::on: Vec<On>
+field Wait::wake_on_stalled: bool
+field WhenRedAtBase::NoNewFailures::0: FailureNames
+field Woke::gave_up: bool
+field Woke::things: Vec<Standing>
+field WordsFrom::SignedInAccountAnd::0: &'static [&'static str]
+field WorkerChoice::model: Option<String>
+field WorkerChoice::name: Option<String>
+field WorkerChoice::permission_mode: Option<PermissionMode>
+field Workspace::base: String
+field Workspace::branch: String
+field Workspace::head: String
+field Workspace::held_by: Option<String>
+field Workspace::path: PathBuf
+field executable::ExecutableUnknown::why: String
+field report::BeforeFirstEdit::calls: Spread
+field report::BeforeFirstEdit::sessions_without_an_edit: usize
+field report::BeforeFirstEdit::share: Spread
+field report::KindReport::before_first_edit: Option<BeforeFirstEdit>
+field report::KindReport::by_tool: Vec<ToolShare>
+field report::KindReport::calls: usize
+field report::KindReport::calls_by_provider: BTreeMap<String, usize>
+field report::KindReport::calls_per_session: Spread
+field report::KindReport::commands: Vec<Recurring>
+field report::KindReport::inline_scripts: Vec<Recurring>
+field report::KindReport::kind: String
+field report::KindReport::reads: Vec<Recurring>
+field report::KindReport::requests: Vec<Recurring>
+field report::KindReport::sessions: usize
+field report::KindReport::step: Step
+field report::LoggedCall::at_micros: Option<i64>
+field report::LoggedCall::cwd: Option<PathBuf>
+field report::LoggedCall::event: Option<i64>
+field report::LoggedCall::input: String
+field report::LoggedCall::n: i64
+field report::LoggedCall::session: SessionKey
+field report::LoggedCall::step: Step
+field report::LoggedCall::tool: String
+field report::LoggedEnd::at_micros: i64
+field report::LoggedEnd::effect: Option<i64>
+field report::LoggedEnd::event: i64
+field report::LoggedEnd::session: SessionKey
+field report::LoggedEnd::step: Step
+field report::LoggedEnd::tool_calls: Option<usize>
+field report::Recurring::calls: usize
+field report::Recurring::example: String
+field report::Recurring::sessions: usize
+field report::Recurring::shape: String
+field report::SessionKey::OfOwner::holder: usize
+field report::SessionKey::OfTranscript::by_subagent: bool
+field report::SessionKey::OfTranscript::file: usize
+field report::SessionKey::OfUnit::attempt: i64
+field report::SessionKey::OfUnit::job: Option<i64>
+field report::SessionKey::OfUnit::unit: i64
+field report::Sources::calls: Vec<LoggedCall>
+field report::Sources::ends: Vec<LoggedEnd>
+field report::Sources::kinds: HashMap<i64, String>
+field report::Sources::providers: HashMap<SessionKey, String>
+field report::Sources::submit_commands: HashMap<SessionKey, String>
+field report::Sources::workspaces: HashMap<SessionKey, PathBuf>
+field report::Spread::median: f64
+field report::Spread::p90: f64
+field report::ToolShare::calls: usize
+field report::ToolShare::share: f64
+field report::ToolShare::tool: String
+field report::ToolsReport::checkout: Option<CheckoutFolders>
+field report::ToolsReport::kinds: Vec<KindReport>
+field report::checkout::CheckoutFolders::main_checkout_not_recorded_in: Option<String>
+field report::checkout::CheckoutFolders::read: Vec<WorktreeFolder>
+field report::checkout::CheckoutFolders::worktrees_in_the_state_dir: Vec<String>
+field report::checkout::CheckoutFolders::worktrees_without_transcripts: Vec<String>
+field report::checkout::WorktreeFolder::folder: String
+field report::checkout::WorktreeFolder::worktree: String
+field report::shell::InlineScript::code: String
+field report::shell::InlineScript::interpreter: String
+field report::shell::Pipeline::commands: Vec<Simple>
+field report::shell::Pipeline::text: String
+field report::shell::PublicCommand::paths: BTreeSet<String>
+field report::shell::PublicCommand::text: String
+field report::shell::Ran::args: Vec<String>
+field report::shell::Ran::paths_named: Vec<String>
+field report::shell::Ran::program: String
+field report::shell::Ran::read_from: Vec<String>
+fn Ask::prompt_as_sent(&self) -> String
+fn Ask::silence_limit(&self) -> SignedDuration
+fn Cache::entry(&mut self, &Key) -> Result<Entry<'_>, Error>
+fn Cache::entry_from(&mut self, Claim) -> Entry<'_>
+fn Cache::get_or_build<E>(&mut self, &Key, &Path, impl FnOnce(&Path, &Path) -> Result<(), E>) -> Result<Got, E> where E: From<Error>
+fn Cache::key(&self, &str) -> Result<KeyBuilder<'_>, Error>
+fn Cache::open(&Path) -> Result<Cache, Error>
+fn Cache::try_claim(&mut self, &Key) -> Result<Option<Claim>, Error>
+fn Cache::wait(&mut self, &str) -> Result<Option<Hit<'_>>, Error>
+fn Candidate::commit(&self) -> &str
+fn Cause::brings_back() -> Cause
+fn Cause::is_machine_wide(&self) -> bool
+fn Check::may_change(impl IntoIterator<Item = impl Into<String>>) -> Result<Check, Error>
+fn Check::name(&self) -> &str
+fn CheckVerdict::name(self) -> &'static str
+fn Checked::checks(&self) -> &[String]
+fn Checked::commit(&self) -> &str
+fn Checked::red_at_base(&self) -> &[RedAtBase]
+fn ChecksAt::at_this_commit(&self, &str) -> Option<&LatestCheck>
+fn ChecksAt::check(&self, &str) -> Option<&LatestCheck>
+fn Child::is_open(&self) -> bool
+fn ClaudeCode::effort(self, Effort) -> ClaudeCode
+fn ClaudeCode::new(&str) -> ClaudeCode
+fn ClaudeCode::permission_mode(self, PermissionMode) -> ClaudeCode
+fn ClaudeCode::settings(self, &str) -> ClaudeCode
+fn ClaudeCode::transcript(&self, &str, &Path) -> Option<PathBuf>
+fn Codex::effort(self, Effort) -> Self
+fn Codex::new(&str) -> Self
+fn Cx::add_unit(&mut self, &str, &NewUnit<'_>) -> Result<UnitId, Stop>
+fn Cx::answers(&self) -> Result<Vec<Answer>, Stop>
+fn Cx::attempt(&self) -> u32
+fn Cx::build(&mut self, &Candidate, &Build) -> Result<Built, Stop>
+fn Cx::build_key_at(&self, &Build, &str) -> Result<String, Stop>
+fn Cx::cache(&self) -> Result<Cache, Stop>
+fn Cx::cache_entry<'c>(&mut self, &'c mut Cache, &Key) -> Result<Entry<'c>, Stop>
+fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Stop>
+fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>
+fn Cx::gather<E: Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>
+fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static)
+fn Cx::gh(&self) -> &Gh
+fn Cx::hand_off(&mut self, &Workspace, Checked, &[Check]) -> Result<HandedOff, Stop>
+fn Cx::land(&mut self, &Workspace, Checked, &[Check]) -> Result<Result<Landed, Refusal>, Stop>
+fn Cx::land_by_pull_request(&mut self, &Workspace, Checked, &PullRequest) -> Result<Outcome, Stop>
+fn Cx::measure(&mut self, &Workspace, &[RunCheck]) -> Result<Vec<Measured>, Stop>
+fn Cx::measure_at(&mut self, &Workspace, &str, &[RunCheck]) -> Result<Vec<Measured>, Stop>
+fn Cx::name_cause(&mut self, impl Into<String>)
+fn Cx::new(&'a mut Setup<'_>, &Claim) -> Cx<'a>
+fn Cx::observe<T, E: Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<T, E>) -> Result<T, Stop> where T: Serialize + DeserializeOwned
+fn Cx::place(&mut self, &Workspace, &BuiltEntry) -> Result<Placed, Stop>
+fn Cx::plan_pause(&mut self, &Workspace, &WorkerChoice) -> Result<Option<Pause>, Stop>
+fn Cx::previous_attempt(&self) -> Result<Option<PreviousAttempt>, Stop>
+fn Cx::previous_refusal(&self) -> Result<Option<PreviousRefusal>, Stop>
+fn Cx::rebase_onto_tip(&mut self, &Workspace) -> Result<Rebase, Stop>
+fn Cx::repo(&self) -> &Repo
+fn Cx::review(&mut self, &Workspace, &Candidate, &ReviewAsk) -> Result<Reviewed, Stop>
+fn Cx::run(&mut self, &Workspace, Run) -> Result<Ran, Stop>
+fn Cx::scope_gate(&self) -> Result<Vec<Check>, Stop>
+fn Cx::session(&mut self, &Workspace, &Ask) -> Result<Said, Stop>
+fn Cx::session_until_settled(&mut self, &Workspace, &Ask, u32) -> Result<Said, Stop>
+fn Cx::since_pass(&mut self, &Workspace, &RunCheck, Option<&RunCheck>) -> Result<Option<SincePass>, Stop>
+fn Cx::start(&mut self, &Workspace, Run) -> Result<Started, Stop>
+fn Cx::state_dir(&self) -> &'a Path
+fn Cx::unit(&self) -> UnitId
+fn Cx::wait_for_all(&mut self, impl IntoIterator<Item = On>) -> Result<Vec<Standing>, Stop>
+fn Cx::wait_on(&mut self, Wait) -> Result<Woke, Stop>
+fn Cx::workspace(&mut self) -> Result<Workspace, Stop>
+fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>
+fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>
+fn Effort::name(self) -> &'static str
+fn Ensured::id(&self) -> UnitId
+fn Factory::builds_kept_unused(self, SignedDuration) -> Factory
+fn Factory::built_from(self, &str, &str) -> Factory
+fn Factory::command(self, Command, CommandFn) -> Factory
+fn Factory::command_with_exit_code(self, Command, u8, ExitCodeFn) -> Factory
+fn Factory::env(self, &str, &str) -> Factory
+fn Factory::every(self, &str, SignedDuration, EveryFn) -> Factory
+fn Factory::expects(self, &str, SignedDuration) -> Factory
+fn Factory::gh(self, Gh) -> Factory
+fn Factory::ground_rules(self, &str) -> Factory
+fn Factory::holds_takes_while_paused(self, bool) -> Factory
+fn Factory::issue_lane(self, &str, IssueQueue) -> Factory
+fn Factory::job_target(self, JobTarget) -> Factory
+fn Factory::lander(self, Lander) -> Factory
+fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> Factory
+fn Factory::lease(self, SignedDuration) -> Factory
+fn Factory::looks_at_jobs_every(self, SignedDuration) -> Factory
+fn Factory::looks_for_work_every(self, SignedDuration) -> Factory
+fn Factory::main(self) -> ExitCode
+fn Factory::max_attempts(self, u32) -> Factory
+fn Factory::max_refusals(self, u32) -> Factory
+fn Factory::max_sessions(self, u32) -> Factory
+fn Factory::memory_reserve(self, u64) -> Factory
+fn Factory::named_worker(self, &str, impl Worker + Send + Sync + 'static) -> Factory
+fn Factory::needs_github_sign_in(self) -> Factory
+fn Factory::new(&str) -> Factory
+fn Factory::news_tier(self, NewsKind, Tier) -> Factory
+fn Factory::on_down(self, EveryFn) -> Factory
+fn Factory::owner_check(self, RunCheck) -> Factory
+fn Factory::owner_job(self, Run) -> Factory
+fn Factory::owner_lease(self, SignedDuration) -> Factory
+fn Factory::pause_below(self, u32) -> Factory
+fn Factory::prepare(self, Prepare) -> Factory
+fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, SignedDuration, fn(&str) -> Result<Said, String>) -> Factory
+fn Factory::program(self, &str, Program) -> Factory
+fn Factory::pull_requests(self, SignedDuration) -> Factory
+fn Factory::queue_cap(self, u32) -> Factory
+fn Factory::queued_lane(self, &str, &[&str]) -> Factory
+fn Factory::remote(self, &str, &str) -> Factory
+fn Factory::requires(self, &str) -> Factory
+fn Factory::scope(self, Scope) -> Factory
+fn Factory::scope_of(self, ScopeOf) -> Factory
+fn Factory::session_tools(self, bool) -> Factory
+fn Factory::stack_lander(self, RunCheck, &str) -> Factory
+fn Factory::stack_lander_keeps_at_most(self, u64) -> Factory
+fn Factory::stack_lander_resolvers(&self) -> &[Resolver]
+fn Factory::stack_lander_resolves_with(self, Vec<Resolver>) -> Factory
+fn Factory::subcommands(self, Command, u8, impl IntoIterator<Item = (Command, Handler)>) -> Factory
+fn Factory::tool(self, SessionTool) -> Factory
+fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory
+fn FailureNames::named_in(&self, impl BufRead) -> Result<Vec<String>>
+fn FailureNames::new(&str) -> Result<FailureNames, Error>
+fn FailureNames::pattern(&self) -> &str
+fn Gathered::bytes(&self) -> usize
+fn Gathered::name(&self) -> &str
+fn Gathered::relative_path(&self) -> PathBuf
+fn Gh::holds_sign_in(&self, &Path, &str, &BTreeMap<String, String>) -> Result<bool, ToolError>
+fn Gh::host_of(&self, &Path, &str) -> Result<String, ToolError>
+fn Gh::impatient(&self) -> Gh
+fn Gh::ran(&self, &Path, &[&str]) -> Result<Ran, ToolError>
+fn Gh::run(&self, &Path, &[&str]) -> Result<String, ToolError>
+fn Gh::trusted(&self, &Path, &[&str]) -> Result<Trusted, Error>
+fn Gh::view(&self, &Path, u64) -> Result<Viewed, Error>
+fn Hand::checks_at(&mut self, &str) -> Result<ChecksAt>
+fn Hand::failed_at(&mut self, &str, &RunCheck) -> Result<Option<FailedAt>>
+fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>
+fn Hand::now(&self) -> Timestamp
+fn Hand::root(&self) -> Result<&Path>
+fn Hand::run_copy(&mut self) -> RunCopy
+fn Hand::run_holds(&self, &RunCopy, &str) -> Holds
+fn Hand::say(&self, &str) -> Result<()>
+fn Hand::scopes(&self) -> Option<&Scopes>
+fn Hand::show(&self, &str, &Value) -> Result<()>
+fn Hand::show_rows<T: Serialize>(&self, &[T], fn(&T) -> String) -> Result<()>
+fn Hand::state_dir(&self) -> &Path
+fn Hand::tracker(&mut self) -> Tracker<'_>
+fn HandedOff::candidate(&self) -> CandidateId
+fn HandedOff::commit(&self) -> &str
+fn Hit::copy_to(&self, &Path) -> Result<Vec<String>, Error>
+fn Hit::key(&self) -> &str
+fn HowItRan::of(&Ended, bool, SignedDuration) -> HowItRan
+fn HowItRan::succeeded(&self) -> bool
+fn InputKind::hashed_by_wf(self) -> bool
+fn Install::cargo_run(&self) -> String
+fn Install::install_shim(&self, &Path, Option<&str>) -> Result<ShimInstalled>
+fn Install::launcher(&self) -> String
+fn Install::launcher_path(&self) -> PathBuf
+fn Install::mcp_entry(&self) -> Value
+fn Install::mcp_json_drift(&self, &Path) -> Option<McpJsonDrift>
+fn Install::new(&str, &str, &str) -> Result<Install>
+fn Install::other_code_than(&self, &Path, &str, &Path) -> Option<String>
+fn Install::shim(&self) -> String
+fn Install::write_mcp_json(&self, &Path) -> Result<McpInstalled>
+fn Issue::has_label(&self, &str) -> bool
+fn Issue::is_open(&self) -> bool
+fn IssueQueue::admits(&self, &Issue) -> bool
+fn IssueQueue::listed_to_show(&self, &Issues, SignedDuration) -> Result<Listing, Error>
+fn IssueQueue::listing(&self, &Issues, &Store, Timestamp) -> Result<IssueListing, TakeFailed>
+fn IssueQueue::search(&self) -> String
+fn IssueQueue::verify(&self, &Issues, u64) -> Result<Issue, TakeFailed>
+fn IssueRef::key(&self) -> String
+fn Issues::close(&self, u64, &str) -> Result<(), Error>
+fn Issues::close_step(&self, u64, &str) -> Run
+fn Issues::comment(&self, u64, &str) -> Result<(), Error>
+fn Issues::comment_step(&self, u64, &str) -> Run
+fn Issues::list(&self, &str) -> Result<Vec<Issue>, Error>
+fn Issues::listed_within(&self, &str, SignedDuration) -> Result<Listing, Error>
+fn Issues::new(&Gh, &Path, &str) -> Issues
+fn Issues::outside(&self, &Issue, &str) -> Outside
+fn Issues::repo(&self) -> &str
+fn Issues::take_first(&self, &mut Take<'_>, impl IntoIterator<Item = Outside>) -> Result<Took, TakeFailed>
+fn Issues::view(&self, u64) -> Result<Issue, Error>
+fn Issues::view_step(&self, u64) -> Run
+fn Keeps::keeps(&self, &str) -> bool
+fn Keeps::new(impl IntoIterator<Item = impl Into<String>>) -> Result<Keeps, Error>
+fn Keeps::patterns(&self) -> &[String]
+fn Key::hex(&self) -> &str
+fn Key::inputs(&self) -> &[Input]
+fn Key::name(&self) -> &str
+fn Key::trust(&self) -> Trust
+fn KeyBuilder::build(self) -> Result<Key, Error>
+fn KeyBuilder::depends_on(self, &Key) -> KeyBuilder<'c>
+fn KeyBuilder::depends_on_copy(self, impl AsRef<Path>) -> KeyBuilder<'c>
+fn KeyBuilder::file(self, impl AsRef<Path>) -> KeyBuilder<'c>
+fn KeyBuilder::sees(self, impl AsRef<Path>) -> KeyBuilder<'c>
+fn KeyBuilder::value(self, &str, impl AsRef<[u8]>) -> KeyBuilder<'c>
+fn Keyed::patterns(&self) -> &[String]
+fn Keyed::reads(impl IntoIterator<Item = impl Into<String>>) -> Result<Keyed, Error>
+fn Keyed::seen(&self) -> &[String]
+fn Keyed::sees(self, impl IntoIterator<Item = impl Into<String>>) -> Result<Keyed, Error>
+fn Keyed::selects(&self, &str) -> bool
+fn Keyed::used(&self) -> &[Build]
+fn Keyed::used_names(&self) -> Vec<String>
+fn Keyed::uses(self, impl IntoIterator<Item = Build>) -> Result<Keyed, Error>
+fn LabelFilter::is_everything(&self) -> bool
+fn LabelFilter::narrowed_by(&self, &LabelFilter) -> Option<LabelFilter>
+fn LabelFilter::not<S: Into<String>>(impl IntoIterator<Item = S>) -> LabelFilter
+fn LabelFilter::only<S: Into<String>>(impl IntoIterator<Item = S>) -> LabelFilter
+fn LabelFilter::takes(&self, &[String]) -> bool
+fn Landed::commit(&self) -> &str
+fn Landed::merged_files(&self) -> Option<MergedFiles>
+fn LanderOf::chosen(Option<&Scopes>, Option<&str>) -> Result<LanderOf, Error>
+fn LanderOf::goes_alone(&self) -> bool
+fn LanderOf::holder(&self) -> String
+fn LanderOf::is_quiet(&self, &mut Store, Timestamp) -> Result<bool, Error>
+fn LanderOf::scope(&self) -> Option<&str>
+fn LanderOf::takes(&self, Option<&Scopes>) -> LanderTakes
+fn LanderOf::taking(Option<&Scopes>, Option<&str>) -> LanderOf
+fn LaneKind::issue_queue(&self) -> Option<IssueQueue>
+fn LaneKind::issue_to_claim(&self, &Unit, &Path, &Gh) -> Result<Option<String>, String>
+fn LaneKind::issues(&str, IssueQueue) -> LaneKind
+fn LaneKind::name(&self) -> &str
+fn LaneKind::new(&str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> LaneKind
+fn LaneKind::queue() -> LaneKind
+fn LaneKind::queued(&str, &[&str]) -> LaneKind
+fn LaneKind::take(&self, &mut Take<'_>) -> Result<Took, TakeFailed>
+fn LaneKind::work_is_listed(&self) -> bool
+fn ListedIssues::failed_at(&self, &str, &RunCheck) -> Result<Option<FailedAt>, Error>
+fn MayChange::allows(&self, &str) -> bool
+fn MayChange::new(impl IntoIterator<Item = impl Into<String>>) -> Result<MayChange, Error>
+fn MayChange::outside<'p>(&self, &'p [String]) -> Vec<&'p str>
+fn MayChange::patterns(&self) -> &[String]
+fn MergedFiles::name(self) -> &'static str
+fn Merges::probe(self) -> &'static str
+fn NewsKind::name(self) -> &'static str
+fn NewsKind::tier(self) -> Tier
+fn On::waits_on_the_owner(&self) -> bool
+fn Outside::new(&str, &str, &str) -> Outside
+fn PermissionMode::flag(self) -> &'static str
+fn PermissionMode::name(self) -> &'static str
+fn Plan::file(self, &Path) -> PathBuf
+fn Plan::how_to_sign_in(self) -> String
+fn Plan::name(self) -> &'static str
+fn Plan::named_in(&str) -> Option<(Plan, &str)>
+fn Plan::pause(self, &Settings, Timestamp) -> Option<Pause>
+fn Ran::output_tail(&self) -> Result<String, Error>
+fn Ran::succeeded(&self) -> bool
+fn RedAtBase::describe(&self) -> String
+fn Refusal::describe(&self) -> String
+fn Refusal::is_verdict_on_the_work(&self) -> bool
+fn Refusal::name(&self) -> &'static str
+fn Resolver::name(&self) -> &str
+fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, Error>
+fn Resolver::resolve(&self, &Path, &[String]) -> Result<(), String>
+fn Resolver::settles(&self, &str) -> bool
+fn Reviewed::name(&self) -> &'static str
+fn RunCopy::holds(&self, &Path, &str) -> Holds
+fn RunCopy::of_open_run(&mut Store, &Path) -> RunCopy
+fn RunCopy::revision(&self) -> Result<&str, &str>
+fn Said::name(&self) -> &'static str
+fn Said::session(&self) -> Option<&SessionRef>
+fn Scope::check(self, RunCheck) -> Scope
+fn Scope::checks(&self) -> &[RunCheck]
+fn Scope::is_shared(&self) -> bool
+fn Scope::may_change(&self) -> &MayChange
+fn Scope::name(&self) -> &str
+fn Scope::new(&str, impl IntoIterator<Item = impl Into<String>>) -> Result<Scope, Error>
+fn Scope::shared(impl IntoIterator<Item = impl Into<String>>) -> Result<Scope, Error>
+fn Scopes::all(&self) -> &[Scope]
+fn Scopes::checks_run_again(&self, &str, &[String]) -> bool
+fn Scopes::landing_checks(&self, &str) -> Result<Vec<Check>, Error>
+fn Scopes::named(&self, &str) -> Option<&Scope>
+fn Scopes::names(&self) -> Vec<&str>
+fn Scopes::new(Vec<Scope>, ScopeOf) -> Result<Scopes, Error>
+fn Scopes::of_unit(&self, &Unit) -> Result<&Scope, Error>
+fn Scopes::unit_scope_names(&self) -> Vec<String>
+fn SessionRef::id(&self) -> &str
+fn SessionStart::id(&self) -> &str
+fn Standing::for_the_owner(&self) -> String
+fn Stands::ended(&self) -> bool
+fn Stands::stalled(&self) -> bool
+fn Started::has_ended(&self, &Woke) -> bool
+fn Started::on(&self) -> On
+fn Started::ran(&self, &Woke) -> Option<Ran>
+fn Submitter::kind(self) -> &'static str
+fn Submitter::of_kind(&str) -> Option<Submitter>
+fn Submitter::offered(self) -> String
+fn Submitter::outcomes(self) -> &'static [Submitted]
+fn Take::by_key(&self) -> bool
+fn Take::checkout(&self) -> &Path
+fn Take::claim_first(&mut self, impl IntoIterator<Item = Outside>) -> Result<Took, TakeFailed>
+fn Take::gh(&self) -> &Gh
+fn Take::holder(&self) -> &str
+fn Take::now(&self) -> Timestamp
+fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>
+fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>
+fn ToolError::says_nothing_about_the_work(&self) -> bool
+fn ToolError::unanswered(&self) -> Option<String>
+fn ToolFn::needs_a_unit(self) -> bool
+fn Tracker::acting(self, &Acting) -> Tracker<'store>
+fn Tracker::add(&mut self, &str, &str, &str, Timestamp) -> Result<UnitId, Error>
+fn Tracker::add_question(&mut self, &NewQuestion<'_>, Timestamp) -> Result<Question, Error>
+fn Tracker::add_unit(&mut self, &NewUnit<'_>, Timestamp) -> Result<UnitId, Error>
+fn Tracker::all_needs(&self, Timestamp) -> Result<Vec<Need>, Error>
+fn Tracker::answer(&mut self, &QuestionRef, Option<&str>, &str, Timestamp) -> Result<Settled, Error>
+fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, Error>
+fn Tracker::any_waiting(&self) -> Result<bool, Error>
+fn Tracker::broken_bases_waiting(&self, &LanderTakes) -> Result<Vec<String>, Error>
+fn Tracker::candidates(&self, UnitId) -> Result<Vec<Candidate>, Error>
+fn Tracker::children(&self, UnitId) -> Result<Vec<Child>, Error>
+fn Tracker::claim(&mut self, &str, SignedDuration, Timestamp) -> Result<Result<Claim, Wait>, Error>
+fn Tracker::claim_outside(&mut self, &str, SignedDuration, Timestamp, &[Outside]) -> Result<Result<Claim, Wait>, Error>
+fn Tracker::claim_outside_fenced(&mut self, &str, SignedDuration, Timestamp, &Outside, &NewFence) -> Result<Result<Claim, Wait>, Error>
+fn Tracker::claimable(&self, Timestamp) -> Result<BTreeSet<UnitId>, Error>
+fn Tracker::drop_unit(&mut self, UnitId, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::ensure(&mut self, &str, &NewUnit<'_>, Timestamp) -> Result<Ensured, Error>
+fn Tracker::ensure_outside(&mut self, &str, &NewUnit<'_>, Timestamp) -> Result<Ensured, Error>
+fn Tracker::escalate(&mut self, UnitId, u32, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::escalate_landing(&mut self, UnitId, CandidateId, &Value, &str, Cause, Timestamp) -> Result<Unit, Error>
+fn Tracker::escalate_with_cause(&mut self, UnitId, u32, &str, Cause, Timestamp) -> Result<Unit, Error>
+fn Tracker::expire(&mut self, Timestamp, &dyn Fn(&str) -> bool) -> Result<Vec<Unit>, Error>
+fn Tracker::fence_opened(&mut self, UnitId, u32, &FencePullRequest) -> Result<(), Error>
+fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), Error>
+fn Tracker::finish(&mut self, UnitId, u32, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::flaky_tests(&self) -> Result<Vec<FlakyTest>, Error>
+fn Tracker::hand_off(&mut self, UnitId, u32, &HandOff, Timestamp) -> Result<(Unit, CandidateId), Error>
+fn Tracker::held_by(&self, &str) -> Result<Vec<Claim>, Error>
+fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &BTreeSet<String>, Timestamp) -> Result<bool, Error>
+fn Tracker::label(&mut self, UnitId, &[LabelChange]) -> Result<Unit, Error>
+fn Tracker::land(&mut self, UnitId, CandidateId, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::landing(&self, &LanderTakes) -> Result<Vec<Taken>, Error>
+fn Tracker::latest_checks<'c>(&self, impl IntoIterator<Item = CommitTree<'c>>) -> Result<Vec<LatestCheck>, Error>
+fn Tracker::left_running(&self) -> Result<Vec<LeftRunning>, Error>
+fn Tracker::let_go(&mut self, UnitId, u32, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::list(&self, Option<State>) -> Result<Vec<Unit>, Error>
+fn Tracker::list_labelled(&self, Option<State>, &[String]) -> Result<Vec<Unit>, Error>
+fn Tracker::lose(&mut self, UnitId, u32, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::max_attempts(&self) -> u32
+fn Tracker::moving(&self, Timestamp) -> Result<BTreeSet<UnitId>, Error>
+fn Tracker::name_by_key(&mut self, UnitId) -> Result<bool, Error>
+fn Tracker::need(&mut self, UnitId, &On, Timestamp) -> Result<Vec<Need>, Error>
+fn Tracker::needs(&self, UnitId, Timestamp) -> Result<Vec<Need>, Error>
+fn Tracker::new(&'store mut Store) -> Tracker<'store>
+fn Tracker::note(&mut self, UnitId, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::on_its_way(&self, Timestamp) -> Result<u32, Error>
+fn Tracker::parent_of(&self, UnitId) -> Result<Option<Parent>, Error>
+fn Tracker::park(&mut self, UnitId, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::park_by_factory(&mut self, UnitId, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::passing_outputs_not_read(&self, &[Vec<String>]) -> Result<Vec<PassingOutput>, Error>
+fn Tracker::prioritize(&mut self, UnitId, i64) -> Result<Unit, Error>
+fn Tracker::put_back(&mut self, UnitId, CandidateId, &Value, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::put_back_not_counted(&mut self, UnitId, CandidateId, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::put_back_not_counted_with_cause(&mut self, UnitId, CandidateId, &str, Cause, Timestamp) -> Result<Unit, Error>
+fn Tracker::put_back_on_broken_base(&mut self, UnitId, CandidateId, &str, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::put_back_with_cause(&mut self, UnitId, CandidateId, &Value, &str, Cause, Timestamp) -> Result<Unit, Error>
+fn Tracker::question(&self, &QuestionRef) -> Result<(Question, Vec<Unit>), Error>
+fn Tracker::questions(&self) -> Result<Vec<Question>, Error>
+fn Tracker::queued_unfenced(&self, &str, Timestamp) -> Result<Vec<Unit>, Error>
+fn Tracker::recall(&mut self, UnitId, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::refuse(&mut self, UnitId, CandidateId, &Value, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::release(&mut self, UnitId, u32, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::release_with_cause(&mut self, UnitId, u32, &str, Cause, Timestamp) -> Result<Unit, Error>
+fn Tracker::renew(&mut self, UnitId, u32, SignedDuration, Timestamp) -> Result<Unit, Error>
+fn Tracker::requeue(&mut self, UnitId, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::requeue_by_factory(&mut self, UnitId, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::resume(&mut self, &str, SignedDuration, Timestamp) -> Result<Resume, Error>
+fn Tracker::set_aside(&mut self, UnitId, u32, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::show(&self, UnitId) -> Result<(Unit, Vec<Transition>), Error>
+fn Tracker::stop(&mut self, UnitId, CandidateId, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::suspend(&mut self, UnitId, u32, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::take(&mut self, Timestamp, Option<&str>, &LanderTakes) -> Result<Option<Taken>, Error>
+fn Tracker::take_unit(&mut self, UnitId, &str, SignedDuration, Timestamp) -> Result<Result<Claim, NotTaken>, Error>
+fn Tracker::unit_named(&self, &str) -> Result<Option<Unit>, Error>
+fn Tracker::unneed(&mut self, UnitId, &On, Timestamp) -> Result<Vec<Need>, Error>
+fn Tracker::unpark(&mut self, UnitId, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::unpark_by_factory(&mut self, UnitId, &str, Timestamp) -> Result<Unit, Error>
+fn Tracker::verdict_at(&self, &str, &[String], CommitTree<'_>, Option<UnitId>) -> Result<Option<CheckVerdict>, Error>
+fn Tracker::verdict_on_tree(&self, &str, &[String], &str) -> Result<Option<VerdictRun>, Error>
+fn Tracker::verdict_step_at(&self, &str, &[String], CommitTree<'_>, Option<UnitId>) -> Result<Option<i64>, Error>
+fn Tracker::verdict_under(&self, &str) -> Result<Option<CheckVerdict>, Error>
+fn Tracker::wait_of(&self, UnitId, Timestamp) -> Result<Option<Waiting>, Error>
+fn Tracker::waits(&self, Timestamp) -> Result<Vec<Waiting>, Error>
+fn Tracker::with_fenced_keys(self, &str) -> Tracker<'store>
+fn Tracker::with_labels(self, LabelFilter) -> Tracker<'store>
+fn Tracker::with_max_attempts(self, u32) -> Tracker<'store>
+fn Tracker::with_max_put_backs(self, u32) -> Tracker<'store>
+fn Tracker::with_max_refusals(self, u32) -> Tracker<'store>
+fn Tracker::with_only_kinds(self, Option<&[String]>) -> Tracker<'store>
+fn Tracker::with_queue_cap(self, u32) -> Tracker<'store>
+fn Tracker::with_too_long(self, Vec<String>) -> Tracker<'store>
+fn Tracker::withdraw(&mut self, &QuestionRef, &str, Timestamp) -> Result<Settled, Error>
+fn Trusted::comment(&self, &str) -> bool
+fn Trusted::everything() -> Trusted
+fn Trusted::text(&self, &str) -> bool
+fn Unit::payload<T: DeserializeOwned>(&self) -> Result<T, PayloadMisfit>
+fn Wait::on(impl IntoIterator<Item = On>) -> Wait
+fn Woke::ended(&self) -> impl Iterator<Item = &Standing>
+fn Woke::going(&self) -> impl Iterator<Item = &Standing>
+fn Woke::of(&self, &On) -> Option<&Stands>
+fn Worker::accepts_legacy_step(&self, Option<&[String]>, bool) -> bool
+fn Worker::asked_effort(&self) -> Option<Effort>
+fn Worker::asked_model<'a>(&'a self, &'a WorkerChoice) -> Option<&'a str>
+fn Worker::asked_permission_mode(&self, &WorkerChoice) -> Option<PermissionMode>
+fn Worker::assigns_native_id(&self) -> bool
+fn Worker::can_continue(&self, &str, &Path) -> Result<(), String>
+fn Worker::command(&self, &str, &SessionEnv) -> Vec<String>, required
+fn Worker::follows_tool_calls(&self) -> bool
+fn Worker::hear(&self, &str, &mut BTreeSet<String>)
+fn Worker::plan(&self) -> Option<Plan>
+fn Worker::provider(&self) -> &str
+fn Worker::provider_link(&self, &str) -> Option<ProviderLink>
+fn Worker::rate_limits(&self, &str) -> RateLimits
+fn Worker::read(&self, &Path) -> Transcript, required
+fn Worker::sign_in(&self, &Path, &BTreeMap<String, String>) -> Option<WorkerSignIn>
+fn Worker::speaks_mcp(&self) -> bool
+fn Worker::validate(&self, &SessionEnv) -> Result<(), String>
+fn WorkerChoice::model(&str) -> WorkerChoice
+fn WorkerChoice::named(&str) -> Self
+fn WorkerChoice::read_only(self) -> WorkerChoice
+fn Writer::commit(self, &Path) -> Result<(), Error>
+fn Writer::key(&self) -> &Key
+fn Writer::scratch_dir(&self) -> Result<PathBuf, Error>
+fn add_unit(&Path, &str, &str, &str) -> Result<i64>
+fn ensure_unit(&Path, &str, &NewUnit<'_>) -> Result<Ensured>
+fn executable::executable() -> Result<PathBuf, ExecutableUnknown>
+fn executable::read_executable_at_start()
+fn fence_around(&str) -> String
+fn issue_in_output(&str, &str) -> Result<Issue, Error>
+fn issue_key(&str, u64) -> String
+fn log_path(&Path) -> PathBuf
+fn parse_issue(&str, &str) -> Result<Issue, Error>
+fn parse_report_window(&str) -> Result<SignedDuration, String>
+fn plain_main() -> ExitCode
+fn report::LoggedCall::directory<'a>(&'a self, &'a HashMap<SessionKey, PathBuf>) -> Option<&'a Path>
+fn report::LoggedCall::edits(&self, &HashMap<SessionKey, PathBuf>) -> bool
+fn report::LoggedCall::input_reached_limit(&self) -> bool
+fn report::LoggedCall::submits(&self, Option<&SubmitCommand>) -> bool
+fn report::SessionKey::attempt(self) -> Option<i64>
+fn report::SessionKey::job(self) -> Option<i64>
+fn report::SessionKey::unit(self) -> Option<i64>
+fn report::SessionKey::without_job(self) -> SessionKey
+fn report::Step::ended_event(self) -> &'static str
+fn report::Step::tool_event(self) -> &'static str
+fn report::add_owner_sessions(&mut Sources, &Reader, Option<i64>) -> Result<(), Error>
+fn report::checkout::CheckoutFolders::human(&self) -> String
+fn report::checkout::CheckoutFolders::refuse_none_read(&self, &Path, &Path) -> Result<()>
+fn report::checkout::folders_of(&Path, Option<&Path>, &Path) -> Result<CheckoutFolders>
+fn report::decisions::decisions(&mut Store, &Reader, &DecisionsAsked) -> Result<Decisions>
+fn report::grep_path(&str) -> Option<String>
+fn report::load(&Reader, bool, &Path, Option<i64>) -> Result<Sources, Error>
+fn report::load_transcripts(&[PathBuf], Option<i64>) -> Result<Sources>
+fn report::nearest_rank(&[f64], f64) -> f64
+fn report::one_line(&str) -> String
+fn report::read_path(&str) -> Option<String>
+fn report::relative(&str, Option<&Path>) -> String
+fn report::session_of(&Value) -> Option<SessionKey>
+fn report::shell::PublicShell::command(&mut self, &str) -> String
+fn report::shell::PublicShell::command_with_its_paths(&mut self, &str) -> PublicCommand
+fn report::shell::PublicShell::path(&self, &str) -> String
+fn report::shell::PublicShell::path_inside(&self, &str) -> Option<String>
+fn report::shell::PublicShell::starting_anywhere(Option<&Path>) -> PublicShell
+fn report::shell::PublicShell::starting_in(&Path) -> PublicShell
+fn report::shell::Simple::changes_directory_to(&self) -> Option<String>
+fn report::shell::Simple::inline_script(&self) -> Option<InlineScript>
+fn report::shell::Simple::paths_named(&self) -> Vec<String>
+fn report::shell::Simple::program_and_arguments(&self) -> Vec<&str>
+fn report::shell::Simple::program_and_arguments_after_keywords_and_assignments(&self) -> Vec<&str>
+fn report::shell::Simple::reads(&self) -> Vec<String>
+fn report::shell::Simple::shape(&self) -> String
+fn report::shell::Simple::shell_variables_set(&self) -> Vec<(String, String)>
+fn report::shell::Simple::substitutions(&self) -> Vec<Pipeline>
+fn report::shell::Simple::writes_file(&self, Option<&Path>) -> bool
+fn report::shell::SubmitCommand::as_logged(&str) -> Option<SubmitCommand>
+fn report::shell::SubmitCommand::runs(&self, &Pipeline) -> bool
+fn report::shell::everything_ran(&[Pipeline], Variables) -> Vec<Ran>
+fn report::shell::normalize_code(&str, &str) -> String
+fn report::shell::pipelines(&str) -> Vec<Pipeline>
+fn report::shell::writes_file(&str, Option<&Path>) -> bool
+fn report::tools_report(&Sources, Option<&str>, usize) -> ToolsReport
+fn sent_prompt_path(&Path, UnitId, u32, u32) -> PathBuf
+fn since_micros(Timestamp, Option<SignedDuration>) -> Result<Option<i64>>
+fn table<R: AsRef<[String]>>(&[R]) -> String
+fn uuid_v7(Timestamp) -> Uuid
+impl Clock for SystemClock
+impl Clone for Answer
+impl Clone for Ask
+impl Clone for BaseMoved
+impl Clone for Build
+impl Clone for Built
+impl Clone for BuiltEntry
+impl Clone for Candidate
+impl Clone for CandidateId
+impl Clone for Cause
+impl Clone for Check
+impl Clone for CheckVerdict
+impl Clone for Checked
+impl Clone for Checkout
+impl Clone for ChecksAt
+impl Clone for Child
+impl Clone for ClaudeCode
+impl Clone for Codex
+impl Clone for CommitTree
+impl Clone for Effort
+impl Clone for EndedAttempt
+impl Clone for Ensured
+impl Clone for FailedAt
+impl Clone for FailureNames
+impl Clone for Findings
+impl Clone for FlakyTest
+impl Clone for Gathered
+impl Clone for Gh
+impl Clone for Got
+impl Clone for HandedOff
+impl Clone for Holds
+impl Clone for HowItRan
+impl Clone for Input
+impl Clone for InputKind
+impl Clone for Install
+impl Clone for Issue
+impl Clone for IssueQueue
+impl Clone for IssueRef
+impl Clone for Issues
+impl Clone for JobId
+impl Clone for JobTarget
+impl Clone for Judged
+impl Clone for Keeps
+impl Clone for Key
+impl Clone for Keyed
+impl Clone for LabelFilter
+impl Clone for Landed
+impl Clone for LanderOf
+impl Clone for LaneKind
+impl Clone for LatestCheck
+impl Clone for MayChange
+impl Clone for Measured
+impl Clone for MergeMethod
+impl Clone for MergedFiles
+impl Clone for Merges
+impl Clone for NewUnit
+impl Clone for NewsKind
+impl Clone for NoVerdictRun
+impl Clone for On
+impl Clone for OpenPullRequest
+impl Clone for Outcome
+impl Clone for Outside
+impl Clone for Parent
+impl Clone for Pause
+impl Clone for PayloadMisfit
+impl Clone for PermissionMode
+impl Clone for Placed
+impl Clone for Plan
+impl Clone for PreviousAttempt
+impl Clone for PreviousRefusal
+impl Clone for Probing
+impl Clone for PullRequest
+impl Clone for QuestionId
+impl Clone for QuestionOption
+impl Clone for QuestionRef
+impl Clone for QueueHeld
+impl Clone for Ran
+impl Clone for Rebase
+impl Clone for RedAtBase
+impl Clone for Refusal
+impl Clone for Reply
+impl Clone for Resolver
+impl Clone for ReviewAsk
+impl Clone for Reviewed
+impl Clone for Run
+impl Clone for RunCheck
+impl Clone for RunCopy
+impl Clone for Said
+impl Clone for Scope
+impl Clone for Scopes
+impl Clone for Script
+impl Clone for SessionEnv
+impl Clone for SessionRef
+impl Clone for SessionStart
+impl Clone for SessionTool
+impl Clone for SincePass
+impl Clone for Standing
+impl Clone for Stands
+impl Clone for Started
+impl Clone for Submitter
+impl Clone for TakeWait
+impl Clone for Tier
+impl Clone for Took
+impl Clone for ToolCall
+impl Clone for ToolFn
+impl Clone for ToolScope
+impl Clone for Transcript
+impl Clone for Transition
+impl Clone for Tried
+impl Clone for Trust
+impl Clone for Trusted
+impl Clone for Unit
+impl Clone for UnitEvent
+impl Clone for UnitId
+impl Clone for UnitState
+impl Clone for Verdict
+impl Clone for Wait
+impl Clone for WhenRedAtBase
+impl Clone for Woke
+impl Clone for WordsFrom
+impl Clone for WorkerChoice
+impl Clone for Workspace
+impl Clone for executable::ExecutableUnknown
+impl Clone for report::BeforeFirstEdit
+impl Clone for report::KindReport
+impl Clone for report::LoggedCall
+impl Clone for report::LoggedEnd
+impl Clone for report::Recurring
+impl Clone for report::SessionKey
+impl Clone for report::Sources
+impl Clone for report::Spread
+impl Clone for report::Step
+impl Clone for report::ToolShare
+impl Clone for report::ToolsReport
+impl Clone for report::checkout::CheckoutFolders
+impl Clone for report::checkout::WorktreeFolder
+impl Clone for report::decisions::Decisions
+impl Clone for report::shell::InlineScript
+impl Clone for report::shell::Pipeline
+impl Clone for report::shell::PublicCommand
+impl Clone for report::shell::PublicShell
+impl Clone for report::shell::Ran
+impl Clone for report::shell::Simple
+impl Clone for report::shell::SubmitCommand
+impl Copy for BaseMoved
+impl Copy for CandidateId
+impl Copy for CheckVerdict
+impl Copy for Checkout
+impl Copy for CommitTree
+impl Copy for Effort
+impl Copy for Got
+impl Copy for InputKind
+impl Copy for IssueQueue
+impl Copy for JobId
+impl Copy for MergeMethod
+impl Copy for MergedFiles
+impl Copy for Merges
+impl Copy for NewUnit
+impl Copy for NewsKind
+impl Copy for PermissionMode
+impl Copy for Plan
+impl Copy for QuestionId
+impl Copy for QueueHeld
+impl Copy for Submitter
+impl Copy for Tier
+impl Copy for ToolFn
+impl Copy for ToolScope
+impl Copy for Trust
+impl Copy for UnitEvent
+impl Copy for UnitId
+impl Copy for UnitState
+impl Copy for WordsFrom
+impl Copy for report::LoggedEnd
+impl Copy for report::SessionKey
+impl Copy for report::Spread
+impl Copy for report::Step
+impl Debug for Answer
+impl Debug for Ask
+impl Debug for BaseMoved
+impl Debug for Build
+impl Debug for Built
+impl Debug for BuiltEntry
+impl Debug for CacheError
+impl Debug for Candidate
+impl Debug for CandidateId
+impl Debug for Cause
+impl Debug for Check
+impl Debug for CheckVerdict
+impl Debug for Checked
+impl Debug for Checkout
+impl Debug for ChecksAt
+impl Debug for Child
+impl Debug for ClaudeCode
+impl Debug for Codex
+impl Debug for CommitTree
+impl Debug for Effort
+impl Debug for EndedAttempt
+impl Debug for Ensured
+impl Debug for FailedAt
+impl Debug for FailureNames
+impl Debug for Findings
+impl Debug for FlakyTest
+impl Debug for Gathered
+impl Debug for Gh
+impl Debug for Got
+impl Debug for HandedOff
+impl Debug for Holds
+impl Debug for HowItRan
+impl Debug for Input
+impl Debug for InputKind
+impl Debug for Install
+impl Debug for Issue
+impl Debug for IssueQueue
+impl Debug for IssueRef
+impl Debug for Issues
+impl Debug for JobId
+impl Debug for JobTarget
+impl Debug for Judged
+impl Debug for Keeps
+impl Debug for Key
+impl Debug for Keyed
+impl Debug for LabelFilter
+impl Debug for Landed
+impl Debug for LanderOf
+impl Debug for LaneKind
+impl Debug for LatestCheck
+impl Debug for MayChange
+impl Debug for Measured
+impl Debug for MergeMethod
+impl Debug for MergedFiles
+impl Debug for Merges
+impl Debug for NewUnit
+impl Debug for NewsKind
+impl Debug for NoVerdictRun
+impl Debug for On
+impl Debug for OpenPullRequest
+impl Debug for Outcome
+impl Debug for Outside
+impl Debug for Parent
+impl Debug for Pause
+impl Debug for PayloadMisfit
+impl Debug for PermissionMode
+impl Debug for Placed
+impl Debug for Plan
+impl Debug for PreviousAttempt
+impl Debug for PreviousRefusal
+impl Debug for Probing
+impl Debug for PullRequest
+impl Debug for QuestionId
+impl Debug for QuestionOption
+impl Debug for QuestionRef
+impl Debug for QueueHeld
+impl Debug for Ran
+impl Debug for Rebase
+impl Debug for RedAtBase
+impl Debug for Refusal
+impl Debug for Reply
+impl Debug for Resolver
+impl Debug for ReviewAsk
+impl Debug for Reviewed
+impl Debug for Run
+impl Debug for RunCheck
+impl Debug for RunCopy
+impl Debug for Said
+impl Debug for Scope
+impl Debug for Scopes
+impl Debug for Script
+impl Debug for SessionEnv
+impl Debug for SessionRef
+impl Debug for SessionStart
+impl Debug for SessionTool
+impl Debug for SincePass
+impl Debug for Standing
+impl Debug for Stands
+impl Debug for Started
+impl Debug for Stop
+impl Debug for Submitter
+impl Debug for TakeFailed
+impl Debug for TakeWait
+impl Debug for Tier
+impl Debug for Took
+impl Debug for ToolCall
+impl Debug for ToolError
+impl Debug for ToolFn
+impl Debug for ToolScope
+impl Debug for Transcript
+impl Debug for Transition
+impl Debug for Tried
+impl Debug for Trust
+impl Debug for Trusted
+impl Debug for Unit
+impl Debug for UnitEvent
+impl Debug for UnitId
+impl Debug for UnitState
+impl Debug for Verdict
+impl Debug for Wait
+impl Debug for WhenRedAtBase
+impl Debug for Woke
+impl Debug for WordsFrom
+impl Debug for WorkerChoice
+impl Debug for Workspace
+impl Debug for executable::ExecutableUnknown
+impl Debug for report::BeforeFirstEdit
+impl Debug for report::KindReport
+impl Debug for report::LoggedCall
+impl Debug for report::LoggedEnd
+impl Debug for report::Recurring
+impl Debug for report::SessionKey
+impl Debug for report::Sources
+impl Debug for report::Spread
+impl Debug for report::Step
+impl Debug for report::ToolShare
+impl Debug for report::ToolsReport
+impl Debug for report::checkout::CheckoutFolders
+impl Debug for report::checkout::WorktreeFolder
+impl Debug for report::decisions::Decisions
+impl Debug for report::shell::InlineScript
+impl Debug for report::shell::Pipeline
+impl Debug for report::shell::PublicCommand
+impl Debug for report::shell::PublicShell
+impl Debug for report::shell::Ran
+impl Debug for report::shell::Simple
+impl Debug for report::shell::SubmitCommand
+impl Default for BaseMoved
+impl Default for Cause
+impl Default for Gh
+impl Default for LabelFilter
+impl Default for MergeMethod
+impl Default for NewUnit
+impl Default for PermissionMode
+impl Default for QueueHeld
+impl Default for ToolCall
+impl Default for Transcript
+impl Default for Wait
+impl Default for WordsFrom
+impl Default for WorkerChoice
+impl Default for report::Sources
+impl Default for report::checkout::CheckoutFolders
+impl Default for report::shell::Simple
+impl Deserialize for Ask
+impl Deserialize for BaseMoved
+impl Deserialize for Build
+impl Deserialize for Cause
+impl Deserialize for Check
+impl Deserialize for Effort
+impl Deserialize for FailureNames
+impl Deserialize for Findings
+impl Deserialize for Gathered
+impl Deserialize for HowItRan
+impl Deserialize for Input
+impl Deserialize for InputKind
+impl Deserialize for Issue
+impl Deserialize for IssueRef
+impl Deserialize for JobId
+impl Deserialize for Judged
+impl Deserialize for Keeps
+impl Deserialize for Keyed
+impl Deserialize for MayChange
+impl Deserialize for MergeMethod
+impl Deserialize for MergedFiles
+impl Deserialize for Merges
+impl Deserialize for On
+impl Deserialize for Pause
+impl Deserialize for PermissionMode
+impl Deserialize for Placed
+impl Deserialize for Plan
+impl Deserialize for QuestionId
+impl Deserialize for QuestionOption
+impl Deserialize for QuestionRef
+impl Deserialize for Ran
+impl Deserialize for Rebase
+impl Deserialize for RedAtBase
+impl Deserialize for Refusal
+impl Deserialize for ReviewAsk
+impl Deserialize for Reviewed
+impl Deserialize for Run
+impl Deserialize for RunCheck
+impl Deserialize for SessionRef
+impl Deserialize for SessionStart
+impl Deserialize for SincePass
+impl Deserialize for Standing
+impl Deserialize for Stands
+impl Deserialize for Started
+impl Deserialize for Trust
+impl Deserialize for UnitId
+impl Deserialize for WhenRedAtBase
+impl Deserialize for Woke
+impl Deserialize for WorkerChoice
+impl Deserialize for Workspace
+impl Display for CandidateId
+impl Display for Cause
+impl Display for Findings
+impl Display for Holds
+impl Display for HowItRan
+impl Display for JobId
+impl Display for LabelFilter
+impl Display for NewsKind
+impl Display for On
+impl Display for Pause
+impl Display for QuestionId
+impl Display for QuestionOption
+impl Display for QuestionRef
+impl Display for QueueHeld
+impl Display for Standing
+impl Display for Stands
+impl Display for TakeWait
+impl Display for UnitEvent
+impl Display for UnitId
+impl Display for UnitState
+impl Drop for Writer
+impl EnumIter for Plan
+impl EnumIter for UnitEvent
+impl EnumIter for UnitState
+impl EnumString for UnitEvent
+impl EnumString for UnitState
+impl Eq for Answer
+impl Eq for Ask
+impl Eq for BaseMoved
+impl Eq for Build
+impl Eq for Built
+impl Eq for BuiltEntry
+impl Eq for Candidate
+impl Eq for CandidateId
+impl Eq for Cause
+impl Eq for Check
+impl Eq for CheckVerdict
+impl Eq for Checked
+impl Eq for ChecksAt
+impl Eq for Child
+impl Eq for ClaudeCode
+impl Eq for CommitTree
+impl Eq for Effort
+impl Eq for EndedAttempt
+impl Eq for Ensured
+impl Eq for FailedAt
+impl Eq for FailureNames
+impl Eq for Findings
+impl Eq for FlakyTest
+impl Eq for Gathered
+impl Eq for Gh
+impl Eq for Got
+impl Eq for HandedOff
+impl Eq for Holds
+impl Eq for HowItRan
+impl Eq for Input
+impl Eq for InputKind
+impl Eq for Install
+impl Eq for Issue
+impl Eq for IssueRef
+impl Eq for JobId
+impl Eq for Judged
+impl Eq for Keeps
+impl Eq for Key
+impl Eq for Keyed
+impl Eq for LabelFilter
+impl Eq for Landed
+impl Eq for LanderOf
+impl Eq for LatestCheck
+impl Eq for MayChange
+impl Eq for Measured
+impl Eq for MergeMethod
+impl Eq for MergedFiles
+impl Eq for Merges
+impl Eq for NewUnit
+impl Eq for NewsKind
+impl Eq for NoVerdictRun
+impl Eq for On
+impl Eq for OpenPullRequest
+impl Eq for Outcome
+impl Eq for Parent
+impl Eq for Pause
+impl Eq for PayloadMisfit
+impl Eq for PermissionMode
+impl Eq for Placed
+impl Eq for Plan
+impl Eq for PreviousAttempt
+impl Eq for PreviousRefusal
+impl Eq for Probing
+impl Eq for PullRequest
+impl Eq for QuestionId
+impl Eq for QuestionOption
+impl Eq for QuestionRef
+impl Eq for QueueHeld
+impl Eq for Ran
+impl Eq for Rebase
+impl Eq for RedAtBase
+impl Eq for Refusal
+impl Eq for Reply
+impl Eq for Resolver
+impl Eq for ReviewAsk
+impl Eq for Reviewed
+impl Eq for Run
+impl Eq for RunCheck
+impl Eq for RunCopy
+impl Eq for Said
+impl Eq for Scope
+impl Eq for Script
+impl Eq for SessionEnv
+impl Eq for SessionRef
+impl Eq for SessionStart
+impl Eq for SincePass
+impl Eq for Standing
+impl Eq for Stands
+impl Eq for Started
+impl Eq for Submitter
+impl Eq for TakeWait
+impl Eq for Tier
+impl Eq for Took
+impl Eq for ToolCall
+impl Eq for Transcript
+impl Eq for Transition
+impl Eq for Tried
+impl Eq for Trust
+impl Eq for Trusted
+impl Eq for Unit
+impl Eq for UnitEvent
+impl Eq for UnitId
+impl Eq for UnitState
+impl Eq for Verdict
+impl Eq for Wait
+impl Eq for WhenRedAtBase
+impl Eq for Woke
+impl Eq for WordsFrom
+impl Eq for WorkerChoice
+impl Eq for Workspace
+impl Eq for executable::ExecutableUnknown
+impl Eq for report::LoggedCall
+impl Eq for report::LoggedEnd
+impl Eq for report::SessionKey
+impl Eq for report::Step
+impl Eq for report::checkout::CheckoutFolders
+impl Eq for report::checkout::WorktreeFolder
+impl Eq for report::shell::InlineScript
+impl Eq for report::shell::Pipeline
+impl Eq for report::shell::PublicCommand
+impl Eq for report::shell::Ran
+impl Eq for report::shell::Simple
+impl Eq for report::shell::SubmitCommand
+impl Error for CacheError
+impl Error for PayloadMisfit
+impl Error for Stop
+impl Error for TakeFailed
+impl Error for ToolError
+impl Error for executable::ExecutableUnknown
+impl From<&Build> for Run
+impl From<&RunCheck> for Run
+impl From<BuildRecord> for Built
+impl From<Error> for Stop
+impl From<Error> for TakeFailed
+impl From<LatestCheck> for NoVerdictRun
+impl From<Option<String>> for Probing
+impl From<Result<Claim, Wait>> for Took
+impl From<String> for TakeFailed
+impl From<Transition> for Tried
+impl FromStr for Effort
+impl FromStr for On
+impl FromStr for QuestionOption
+impl FromStr for QuestionRef
+impl Hash for CandidateId
+impl Hash for Input
+impl Hash for InputKind
+impl Hash for JobId
+impl Hash for NewsKind
+impl Hash for On
+impl Hash for QuestionId
+impl Hash for QuestionRef
+impl Hash for Tier
+impl Hash for Trust
+impl Hash for UnitEvent
+impl Hash for UnitId
+impl Hash for UnitState
+impl Hash for report::SessionKey
+impl Hash for report::Step
+impl IntoStaticStr for UnitEvent
+impl IntoStaticStr for UnitState
+impl Machine for UnitState
+impl Ord for CandidateId
+impl Ord for Effort
+impl Ord for JobId
+impl Ord for NewsKind
+impl Ord for On
+impl Ord for Plan
+impl Ord for QuestionId
+impl Ord for QuestionRef
+impl Ord for Tier
+impl Ord for UnitId
+impl Ord for report::SessionKey
+impl Ord for report::Step
+impl PartialEq for Answer
+impl PartialEq for Ask
+impl PartialEq for BaseMoved
+impl PartialEq for Build
+impl PartialEq for Built
+impl PartialEq for BuiltEntry
+impl PartialEq for Candidate
+impl PartialEq for CandidateId
+impl PartialEq for Cause
+impl PartialEq for Check
+impl PartialEq for CheckVerdict
+impl PartialEq for Checked
+impl PartialEq for ChecksAt
+impl PartialEq for Child
+impl PartialEq for ClaudeCode
+impl PartialEq for CommitTree
+impl PartialEq for Effort
+impl PartialEq for EndedAttempt
+impl PartialEq for Ensured
+impl PartialEq for FailedAt
+impl PartialEq for FailureNames
+impl PartialEq for Findings
+impl PartialEq for FlakyTest
+impl PartialEq for Gathered
+impl PartialEq for Gh
+impl PartialEq for Got
+impl PartialEq for HandedOff
+impl PartialEq for Holds
+impl PartialEq for HowItRan
+impl PartialEq for Input
+impl PartialEq for InputKind
+impl PartialEq for Install
+impl PartialEq for Issue
+impl PartialEq for IssueRef
+impl PartialEq for JobId
+impl PartialEq for Judged
+impl PartialEq for Keeps
+impl PartialEq for Key
+impl PartialEq for Keyed
+impl PartialEq for LabelFilter
+impl PartialEq for Landed
+impl PartialEq for LanderOf
+impl PartialEq for LatestCheck
+impl PartialEq for MayChange
+impl PartialEq for Measured
+impl PartialEq for MergeMethod
+impl PartialEq for MergedFiles
+impl PartialEq for Merges
+impl PartialEq for NewUnit
+impl PartialEq for NewsKind
+impl PartialEq for NoVerdictRun
+impl PartialEq for On
+impl PartialEq for OpenPullRequest
+impl PartialEq for Outcome
+impl PartialEq for Outside
+impl PartialEq for Parent
+impl PartialEq for Pause
+impl PartialEq for PayloadMisfit
+impl PartialEq for PermissionMode
+impl PartialEq for Placed
+impl PartialEq for Plan
+impl PartialEq for PreviousAttempt
+impl PartialEq for PreviousRefusal
+impl PartialEq for Probing
+impl PartialEq for PullRequest
+impl PartialEq for QuestionId
+impl PartialEq for QuestionOption
+impl PartialEq for QuestionRef
+impl PartialEq for QueueHeld
+impl PartialEq for Ran
+impl PartialEq for Rebase
+impl PartialEq for RedAtBase
+impl PartialEq for Refusal
+impl PartialEq for Reply
+impl PartialEq for Resolver
+impl PartialEq for ReviewAsk
+impl PartialEq for Reviewed
+impl PartialEq for Run
+impl PartialEq for RunCheck
+impl PartialEq for RunCopy
+impl PartialEq for Said
+impl PartialEq for Scope
+impl PartialEq for Script
+impl PartialEq for SessionEnv
+impl PartialEq for SessionRef
+impl PartialEq for SessionStart
+impl PartialEq for SincePass
+impl PartialEq for Standing
+impl PartialEq for Stands
+impl PartialEq for Started
+impl PartialEq for Submitter
+impl PartialEq for TakeWait
+impl PartialEq for Tier
+impl PartialEq for Took
+impl PartialEq for ToolCall
+impl PartialEq for Transcript
+impl PartialEq for Transition
+impl PartialEq for Tried
+impl PartialEq for Trust
+impl PartialEq for Trusted
+impl PartialEq for Unit
+impl PartialEq for UnitEvent
+impl PartialEq for UnitId
+impl PartialEq for UnitState
+impl PartialEq for Verdict
+impl PartialEq for Wait
+impl PartialEq for WhenRedAtBase
+impl PartialEq for Woke
+impl PartialEq for WordsFrom
+impl PartialEq for WorkerChoice
+impl PartialEq for Workspace
+impl PartialEq for executable::ExecutableUnknown
+impl PartialEq for report::BeforeFirstEdit
+impl PartialEq for report::KindReport
+impl PartialEq for report::LoggedCall
+impl PartialEq for report::LoggedEnd
+impl PartialEq for report::Recurring
+impl PartialEq for report::SessionKey
+impl PartialEq for report::Spread
+impl PartialEq for report::Step
+impl PartialEq for report::ToolShare
+impl PartialEq for report::ToolsReport
+impl PartialEq for report::checkout::CheckoutFolders
+impl PartialEq for report::checkout::WorktreeFolder
+impl PartialEq for report::decisions::Decisions
+impl PartialEq for report::shell::InlineScript
+impl PartialEq for report::shell::Pipeline
+impl PartialEq for report::shell::PublicCommand
+impl PartialEq for report::shell::Ran
+impl PartialEq for report::shell::Simple
+impl PartialEq for report::shell::SubmitCommand
+impl PartialOrd for CandidateId
+impl PartialOrd for Effort
+impl PartialOrd for JobId
+impl PartialOrd for NewsKind
+impl PartialOrd for On
+impl PartialOrd for Plan
+impl PartialOrd for QuestionId
+impl PartialOrd for QuestionRef
+impl PartialOrd for Tier
+impl PartialOrd for UnitId
+impl PartialOrd for report::SessionKey
+impl PartialOrd for report::Step
+impl Render for ChecksAt
+impl Render for report::ToolsReport
+impl Render for report::decisions::Decisions
+impl Serialize for Answer
+impl Serialize for Ask
+impl Serialize for BaseMoved
+impl Serialize for Build
+impl Serialize for Candidate
+impl Serialize for CandidateId
+impl Serialize for Cause
+impl Serialize for Check
+impl Serialize for CheckVerdict
+impl Serialize for Checked
+impl Serialize for ChecksAt
+impl Serialize for Child
+impl Serialize for Effort
+impl Serialize for EndedAttempt
+impl Serialize for FailureNames
+impl Serialize for Findings
+impl Serialize for FlakyTest
+impl Serialize for Gathered
+impl Serialize for Holds
+impl Serialize for HowItRan
+impl Serialize for Input
+impl Serialize for InputKind
+impl Serialize for Issue
+impl Serialize for IssueRef
+impl Serialize for JobId
+impl Serialize for Judged
+impl Serialize for Keeps
+impl Serialize for Keyed
+impl Serialize for LatestCheck
+impl Serialize for MayChange
+impl Serialize for Measured
+impl Serialize for MergeMethod
+impl Serialize for MergedFiles
+impl Serialize for Merges
+impl Serialize for NewsKind
+impl Serialize for NoVerdictRun
+impl Serialize for On
+impl Serialize for Parent
+impl Serialize for Pause
+impl Serialize for PermissionMode
+impl Serialize for Placed
+impl Serialize for Plan
+impl Serialize for PreviousAttempt
+impl Serialize for QuestionId
+impl Serialize for QuestionOption
+impl Serialize for QuestionRef
+impl Serialize for QueueHeld
+impl Serialize for Ran
+impl Serialize for Rebase
+impl Serialize for RedAtBase
+impl Serialize for Refusal
+impl Serialize for Reply
+impl Serialize for ReviewAsk
+impl Serialize for Reviewed
+impl Serialize for Run
+impl Serialize for RunCheck
+impl Serialize for SessionRef
+impl Serialize for SessionStart
+impl Serialize for SincePass
+impl Serialize for Standing
+impl Serialize for Stands
+impl Serialize for Started
+impl Serialize for TakeWait
+impl Serialize for Tier
+impl Serialize for Transition
+impl Serialize for Tried
+impl Serialize for Trust
+impl Serialize for Unit
+impl Serialize for UnitId
+impl Serialize for WhenRedAtBase
+impl Serialize for Woke
+impl Serialize for WorkerChoice
+impl Serialize for Workspace
+impl Serialize for report::BeforeFirstEdit
+impl Serialize for report::KindReport
+impl Serialize for report::Recurring
+impl Serialize for report::SessionKey
+impl Serialize for report::Spread
+impl Serialize for report::Step
+impl Serialize for report::ToolShare
+impl Serialize for report::ToolsReport
+impl Serialize for report::checkout::CheckoutFolders
+impl Serialize for report::checkout::WorktreeFolder
+impl Serialize for report::decisions::Decisions
+impl TryFrom<KeyedPatterns> for Keyed
+impl TryFrom<MayChangePatterns> for MayChange
+impl TryFrom<String> for FailureNames
+impl TryFrom<Vec<String>> for Keeps
+impl Worker for ClaudeCode
+impl Worker for Codex
+impl Worker for Script
+struct Answer, open
+struct Ask, open
+struct Build, open
+struct BuiltEntry, open
+struct Cache
+struct Candidate
+struct CandidateId, open
+struct Checked
+struct Checkout<'a>, open
+struct ChecksAt, open
+struct Child, open
+struct ClaudeCode, open
+struct Codex, open
+struct CommitTree<'c>, open
+struct Cx<'a>
+struct EndedAttempt, open
+struct Factory
+struct FailedAt, open
+struct FailureNames
+struct Findings, open
+struct FlakyTest, open
+struct Gathered
+struct Gh, open
+struct Hand<'a, S = &'a mut Store>
+struct HandedOff
+struct Hit<'c>
+struct Input, open
+struct Install, open
+struct Issue, open
+struct IssueQueue, open
+struct IssueRef, open
+struct Issues
+struct JobId, open
+struct JobTarget, open
+struct Keeps
+struct Key
+struct KeyBuilder<'c>
+struct Keyed
+struct LabelFilter, open
+struct Landed
+struct LaneKind
+struct LatestCheck, open
+struct ListedIssues<'a>, open
+struct MayChange
+struct Measured, open
+struct NewUnit<'a>, open
+struct NoVerdictRun, open
+struct OpenPullRequest, open
+struct Outside, open
+struct Parent, open
+struct Pause, open
+struct PayloadMisfit, open
+struct PrepareTree<'a>, open
+struct PreviousAttempt, open
+struct PreviousRefusal, open
+struct PullRequest, open
+struct QuestionId, open
+struct QuestionOption, open
+struct QueueHeld, open
+struct Ran, open
+struct RedAtBase, open
+struct Resolver
+struct ReviewAsk, open
+struct Run, open
+struct RunCheck, open
+struct RunCopy
+struct Scope
+struct Scopes
+struct Script, open
+struct SessionEnv, open
+struct SessionRef
+struct SessionTool, open
+struct SincePass, open
+struct Standing, open
+struct Started, open
+struct SystemClock, open
+struct Take<'a>
+struct ToolCall, open
+struct ToolScope<'a>, open
+struct Tracker<'store>
+struct Transcript, open
+struct Transition, open
+struct Tried, open
+struct Trusted
+struct Unit, open
+struct UnitId, open
+struct Wait, open
+struct Woke, open
+struct WorkerChoice, open
+struct Workspace, open
+struct Writer<'c>
+struct executable::ExecutableUnknown, open
+struct report::BeforeFirstEdit, open
+struct report::KindReport, open
+struct report::LoggedCall, open
+struct report::LoggedEnd, open
+struct report::Recurring, open
+struct report::Sources, open
+struct report::Spread, open
+struct report::ToolShare, open
+struct report::ToolsReport, open
+struct report::checkout::CheckoutFolders, open
+struct report::checkout::WorktreeFolder, open
+struct report::decisions::Decisions
+struct report::shell::InlineScript, open
+struct report::shell::Pipeline, open
+struct report::shell::PublicCommand, open
+struct report::shell::PublicShell
+struct report::shell::Ran, open
+struct report::shell::Simple
+struct report::shell::SubmitCommand
+trait Worker
+type CommandFn = fn(&ArgMatches, &mut Hand<'_>) -> Result<()>
+type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
+type ExitCodeFn = fn(&ArgMatches, &mut Hand<'_>) -> Result<ExitCode>
+type HoldsFn = fn(&ListedIssues<'_>) -> Result<BTreeMap<u64, String>, String>
+type Lander = fn(&mut Desk<'_, '_>, &[Entry]) -> Vec<Landing>
+type Prepare = fn(&PrepareTree<'_>) -> Result<(), String>
+type ProbeFn = fn(&str) -> Result<Option<String>, String>
+type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
+type ResolveFn = fn(work_tree: &Path, conflicted: &[String]) -> Result<(), String>
+type ScopeOf = fn(&Unit) -> String
+type report::shell::Variables = BTreeMap<String, String>
+use SignedDuration from jiff::SignedDuration
+use Timestamp from jiff::Timestamp
+use Value from serde_json::Value
+use anyhow from anyhow
+use clap from clap
+use json from serde_json::json
+variant BaseMoved::MergesAsChecked, open
+variant BaseMoved::Rechecks {}, open
+variant Built::Failed(), open
+variant Built::NoVerdict {}, open
+variant Built::There(), open
+variant CacheError::CopyChanged {}, open
+variant CacheError::CopyOfNoEntry {}, open
+variant CacheError::InputChanged {}, open
+variant CacheError::Io {}, open
+variant CacheError::Json(), open
+variant CacheError::KeptPathTaken {}, open
+variant CacheError::NoLongerWriter {}, open
+variant CacheError::NoStateFolder {}, open
+variant CacheError::NotACopy {}, open
+variant CacheError::NotAFileOrFolder {}, open
+variant CacheError::NotAFolder {}, open
+variant CacheError::NotAKey {}, open
+variant CacheError::NotKept {}, open
+variant CacheError::NotTheCachesFolder {}, open
+variant CacheError::Pruned {}, open
+variant CacheError::Sqlite(), open
+variant CacheError::Store(), open
+variant CacheError::UnnamedKey, open
+variant CacheError::WritesOutsideTree {}, open
+variant Cause::AnotherBuild, open
+variant Cause::BaseKeptMoving, open
+variant Cause::ConflictRounds, open
+variant Cause::Disk, open
+variant Cause::FixRounds, open
+variant Cause::GithubRateLimit, open
+variant Cause::Harness, open
+variant Cause::Named(), open
+variant Cause::NeedsOwner, open
+variant Cause::Network, open
+variant Cause::ProviderLimit, open
+variant Cause::ProviderSignIn, open
+variant Cause::ProviderUnreachable, open
+variant Cause::StopTime, open
+variant Cause::StoreLock, open
+variant Cause::Unclassified, open
+variant Check::MayChange(), open
+variant Check::Run(), open
+variant CheckVerdict::Fail, open
+variant CheckVerdict::Pass, open
+variant Effort::High, open
+variant Effort::Low, open
+variant Effort::Max, open
+variant Effort::Medium, open
+variant Effort::Xhigh, open
+variant Ensured::Added(), open
+variant Ensured::Exists(), open
+variant Entry::Hit(), open
+variant Entry::Miss(), open
+variant Got::Built, open
+variant Got::Hit, open
+variant Handler::WithStore(), open
+variant Handler::WithoutStore(), open
+variant Holds::CannotTell {}, open
+variant Holds::Held, open
+variant Holds::NotHeld, open
+variant HowItRan::Exited {}, open
+variant HowItRan::Lost {}, open
+variant HowItRan::TimedOut {}, open
+variant InputKind::Content, open
+variant InputKind::Entry, open
+variant InputKind::Path, open
+variant InputKind::Value, open
+variant Judged::Fail {}, open
+variant Judged::NoVerdict {}, open
+variant Judged::Pass, open
+variant LanderOf::Branch, open
+variant LanderOf::SharedScope, open
+variant LanderOf::UnitScope(), open
+variant MergeMethod::Merge, open
+variant MergeMethod::Rebase, open
+variant MergeMethod::Squash, open
+variant MergedFiles::DifferentFromGated, open
+variant MergedFiles::SameAsGated, open
+variant MergedFiles::Unknown, open
+variant Merges::Factory, open
+variant Merges::Owner, open
+variant Merges::StackLander, open
+variant NewsKind::AllWaitOnTheOwner, open
+variant NewsKind::BranchBroken, open
+variant NewsKind::BranchMended, open
+variant NewsKind::ConflictsAgain, open
+variant NewsKind::Finished, open
+variant NewsKind::FlakyTest, open
+variant NewsKind::HandedBack, open
+variant NewsKind::Landed, open
+variant NewsKind::LandingStalled, open
+variant NewsKind::LaneLeftDown, open
+variant NewsKind::LongWait, open
+variant NewsKind::QuestionAsked, open
+variant NewsKind::Refused, open
+variant NewsKind::RequeueWorked, open
+variant NewsKind::RunEnded, open
+variant NewsKind::SignInRefused, open
+variant NewsKind::StuckAgain, open
+variant NewsKind::UnitStuck, open
+variant NewsKind::UsageLimit, open
+variant NewsKind::UsagePause, open
+variant On::Job(), open
+variant On::Probe {}, open
+variant On::Question(), open
+variant On::Time(), open
+variant On::Unit(), open
+variant Outcome::Cant {}, open
+variant Outcome::Finished {}, open
+variant Outcome::HandedBack {}, open
+variant Outcome::HandedOff(), open
+variant Outcome::Landed(), open
+variant Outcome::Needs {}, open
+variant Outcome::SetAside {}, open
+variant PermissionMode::AcceptEdits, open
+variant PermissionMode::Auto, open
+variant PermissionMode::ReadOnly, open
+variant Placed::Files {}, open
+variant Placed::Refused {}, open
+variant Plan::Claude, open
+variant Plan::Codex, open
+variant Probing::Met {}, open
+variant Probing::NotYet {}, open
+variant QuestionRef::Id(), open
+variant QuestionRef::Name(), open
+variant Rebase::Conflict {}, open
+variant Rebase::Onto {}, open
+variant Refusal::BranchBroken {}, open
+variant Refusal::BringsBack {}, open
+variant Refusal::Broken {}, open
+variant Refusal::Conflict {}, open
+variant Refusal::Failed(), open
+variant Refusal::KeptMoving {}, open
+variant Refusal::NoVerdict {}, open
+variant Reply::Answered {}, open
+variant Reply::Withdrawn {}, open
+variant Reviewed::Fix {}, open
+variant Reviewed::NoVerdict {}, open
+variant Reviewed::Pass {}, open
+variant Said::Cant {}, open
+variant Said::Done {}, open
+variant Said::HandsBack {}, open
+variant Said::Lost {}, open
+variant Said::Needs {}, open
+variant Said::Silent, open
+variant Said::Waits {}, open
+variant SessionStart::Continues {}, open
+variant SessionStart::Fresh {}, open
+variant Stands::Answered {}, open
+variant Stands::Done {}, open
+variant Stands::Dropped {}, open
+variant Stands::Going {}, open
+variant Stands::JobEnded {}, open
+variant Stands::ProbeMet {}, open
+variant Stands::Stalled {}, open
+variant Stands::TimeCame, open
+variant Stands::Withdrawn {}, open
+variant Stop::Broken(), open
+variant Stop::CalledOff {}, open
+variant Stop::ChildRefused {}, open
+variant Stop::ClaimLost, open
+variant Stop::Diverged {}, open
+variant Stop::FenceLetGo {}, open
+variant Stop::FenceLost {}, open
+variant Stop::FromAnotherBuild {}, open
+variant Stop::GatherFailed {}, open
+variant Stop::NoProgram {}, open
+variant Stop::ObserveFailed {}, open
+variant Stop::OutsideScope {}, open
+variant Stop::PayloadMisfit(), open
+variant Stop::PrepareFailed {}, open
+variant Stop::Previewed {}, open
+variant Stop::Recalled, open
+variant Stop::SessionsUsedUp(), open
+variant Stop::Suspended {}, open
+variant Stop::WaitRefused {}, open
+variant Submitter::Review, open
+variant Submitter::Session, open
+variant TakeFailed::RateLimited {}, open
+variant TakeFailed::Store(), open
+variant TakeFailed::Tracker(), open
+variant TakeFailed::Unanswered {}, open
+variant TakeWait::Blocked {}, open
+variant TakeWait::Empty, open
+variant TakeWait::LeftRunning {}, open
+variant TakeWait::NothingFits {}, open
+variant TakeWait::OnlyOtherLabels {}, open
+variant TakeWait::QueueFull {}, open
+variant TakeWait::QueueFullOnTheOwner {}, open
+variant TakeWait::Waiting {}, open
+variant Tier::Summary, open
+variant Tier::Wake, open
+variant Took::Claimed(), open
+variant Took::Nothing(), open
+variant ToolError::Failed {}, open
+variant ToolError::RateLimited {}, open
+variant ToolError::Spawn {}, open
+variant ToolError::TimedOut {}, open
+variant ToolFn::Anywhere(), open
+variant ToolFn::OnUnit(), open
+variant Trust::Fenced, open
+variant Trust::HashedByWf, open
+variant Trust::PartlyStated, open
+variant UnitEvent::Claim, open
+variant UnitEvent::Drop, open
+variant UnitEvent::Escalate, open
+variant UnitEvent::Expire, open
+variant UnitEvent::Finish, open
+variant UnitEvent::HandOff, open
+variant UnitEvent::Land, open
+variant UnitEvent::Note, open
+variant UnitEvent::Park, open
+variant UnitEvent::PutBack, open
+variant UnitEvent::Recall, open
+variant UnitEvent::Refuse, open
+variant UnitEvent::Release, open
+variant UnitEvent::Renew, open
+variant UnitEvent::Requeue, open
+variant UnitEvent::Resume, open
+variant UnitEvent::Stop, open
+variant UnitEvent::Suspend, open
+variant UnitEvent::Take, open
+variant UnitEvent::Unpark, open
+variant UnitState::Claimed, open
+variant UnitState::Done, open
+variant UnitState::Dropped, open
+variant UnitState::Landing, open
+variant UnitState::Parked, open
+variant UnitState::Queued, open
+variant UnitState::ReadyToLand, open
+variant UnitState::Recalling, open
+variant UnitState::Stuck, open
+variant UnitState::Waiting, open
+variant Verdict::Fail(), open
+variant Verdict::NoVerdict {}, open
+variant Verdict::Pass(), open
+variant WhenRedAtBase::NoNewFailures(), open
+variant WhenRedAtBase::SameExit, open
+variant WordsFrom::Everyone, open
+variant WordsFrom::Nobody, open
+variant WordsFrom::SignedInAccount, open
+variant WordsFrom::SignedInAccountAnd(), open
+variant report::SessionKey::OfOwner {}, open
+variant report::SessionKey::OfTranscript {}, open
+variant report::SessionKey::OfUnit {}, open
+variant report::Step::Review, open
+variant report::Step::Session, open
