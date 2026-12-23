@@ -61,6 +61,8 @@ impl<'a> Injector<'a> {
                     struck: Struck {
                         run,
                         function,
+                        trigger: planned.trigger,
+                        attempt: None,
                         lock: None,
                     },
                     state: State::INITIAL,
@@ -106,9 +108,10 @@ impl<'a> Injector<'a> {
         let trigger = turn.planned.trigger;
         match turn.planned.fault.inject {
             Inject::Do(does) => {
-                if !trigger.is_met(&self.store)? {
+                let Some(step) = trigger.find(&self.store)? else {
                     return self.looks.one_more();
-                }
+                };
+                turn.struck.attempt = Some(step.tag.attempt);
                 turn.injects(does, out)?;
             }
             Inject::Kill(target) => {
@@ -265,6 +268,7 @@ mod tests {
     fn run_in(root: &Path) -> Run<'_> {
         Run {
             root,
+            repo: root.join("repo"),
             database: root.join("state.db"),
             up: &|| panic!("these faults run no up"),
         }

@@ -5,12 +5,16 @@ use anyhow::Context;
 use jiff::SignedDuration;
 use rusqlite::Connection;
 use serde::Deserialize;
+use tracker::UnitId;
 
 use crate::kill::Target;
+use crate::on_disk::{self, LOCKS_THE_BRANCH_IN, LOCKS_THE_INDEX_IN};
+use crate::plan::StepOpen;
 use crate::rig::held;
 
 pub struct Run<'a> {
     pub root: &'a Path,
+    pub repo: PathBuf,
     pub database: PathBuf,
     pub up: &'a dyn Fn() -> anyhow::Result<()>,
 }
@@ -18,6 +22,8 @@ pub struct Run<'a> {
 pub struct Struck<'a> {
     pub run: &'a Run<'a>,
     pub function: &'a str,
+    pub trigger: StepOpen,
+    pub attempt: Option<u32>,
     pub lock: Option<Connection>,
 }
 
@@ -26,7 +32,23 @@ impl Struck<'_> {
         held(self.run.root, self.function)
     }
 
-    fn connect(&self) -> anyhow::Result<Connection> {
+    pub fn unit(&self) -> UnitId {
+        UnitId(self.trigger.unit)
+    }
+
+    pub fn tree(&self) -> anyhow::Result<PathBuf> {
+        let attempt = self
+            .attempt
+            .with_context(|| format!("no look has seen that {}", self.trigger))?;
+        let state_dir = self
+            .run
+            .database
+            .parent()
+            .context("the store is in no state directory")?;
+        Ok(lane::work_tree(state_dir, self.unit(), attempt))
+    }
+
+    pub fn connect(&self) -> anyhow::Result<Connection> {
         let mut store = Connection::open(&self.run.database)?;
         store.busy_handler(Some(os::retry_while_busy))?;
         Ok(store)
@@ -136,6 +158,20 @@ pub static FAULTS: &[Fault] = &[
                 (struck.run.up)()
             },
         }),
+    },
+    Fault {
+        name: "tree-deleted",
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/deleted-tree.toml"),
+        inject: Inject::Do(on_disk::delete_the_tree),
+        undo: None,
+    },
+    Fault {
+        name: "lock-left",
+        while_open: &[LOCKS_THE_INDEX_IN, LOCKS_THE_BRANCH_IN],
+        record: include_str!("../../../soak/faults/lock-left-behind.toml"),
+        inject: Inject::Do(on_disk::leave_a_lock),
+        undo: None,
     },
     kill(
         "kill-keeper",
@@ -371,6 +407,7 @@ mod tests {
         fn run<'a>(&'a self, up: &'a dyn Fn() -> anyhow::Result<()>) -> Run<'a> {
             Run {
                 root: self.dir.path(),
+                repo: self.dir.path().join("repo"),
                 database: self.database(),
                 up,
             }
@@ -415,6 +452,11 @@ mod tests {
         Struck {
             run,
             function: "clamp",
+            trigger: StepOpen {
+                unit: 1,
+                step: "session",
+            },
+            attempt: None,
             lock: None,
         }
     }

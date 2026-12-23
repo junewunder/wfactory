@@ -124,6 +124,10 @@ impl<'a> Rig<'a> {
         Ok(())
     }
 
+    pub fn repo(&self) -> PathBuf {
+        self.toy.repo.clone()
+    }
+
     pub fn database(&self) -> PathBuf {
         self.toy.database()
     }

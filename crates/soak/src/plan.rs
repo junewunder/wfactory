@@ -46,10 +46,6 @@ impl StepOpen {
             )
             .optional()
     }
-
-    pub fn is_met(&self, store: &Connection) -> rusqlite::Result<bool> {
-        Ok(self.find(store)?.is_some())
-    }
 }
 
 impl fmt::Display for StepOpen {
@@ -193,6 +189,10 @@ mod tests {
         step: "check",
     };
 
+    fn is_met(trigger: StepOpen, store: &Connection) -> bool {
+        trigger.find(store).unwrap().is_some()
+    }
+
     fn store_with_the_check_of_unit_3_open(dir: &std::path::Path) -> store::Store {
         let store = store::Store::open(&dir.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
         store
@@ -214,8 +214,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store_with_the_check_of_unit_3_open(dir.path());
         let sql = store.sql().unwrap();
-        let met = |unit, step| StepOpen { unit, step }.is_met(sql).unwrap();
-        assert!(CHECK_OF_UNIT_3.is_met(sql).unwrap());
+        let met = |unit, step| is_met(StepOpen { unit, step }, sql);
+        assert!(is_met(CHECK_OF_UNIT_3, sql));
         assert!(!met(3, "session"), "that step has ended");
         assert!(!met(2, "check"), "that is another unit");
         sql.execute(
@@ -223,7 +223,7 @@ mod tests {
             [],
         )
         .unwrap();
-        assert!(!CHECK_OF_UNIT_3.is_met(sql).unwrap());
+        assert!(!is_met(CHECK_OF_UNIT_3, sql));
     }
 
     #[test]
@@ -235,11 +235,11 @@ mod tests {
             "UPDATE unit SET state = 'queued', holder = NULL, lease_until = NULL WHERE id = 3",
         )
         .unwrap();
-        assert!(!CHECK_OF_UNIT_3.is_met(sql).unwrap());
+        assert!(!is_met(CHECK_OF_UNIT_3, sql));
         sql.execute_batch(
             "UPDATE unit SET state = 'claimed', attempt = 3, holder = 'lane-2', lease_until = 9000 WHERE id = 3",
         )
         .unwrap();
-        assert!(!CHECK_OF_UNIT_3.is_met(sql).unwrap());
+        assert!(!is_met(CHECK_OF_UNIT_3, sql));
     }
 }
