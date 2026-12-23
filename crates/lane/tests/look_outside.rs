@@ -2,10 +2,11 @@
 
 mod support;
 
-use lane::{FoundOutside, LookOutside};
+use jiff::SignedDuration;
+use lane::{Clock, FoundOutside, LookOutside};
 use support::fake_gh::{FakeGh, fork_opens_from};
 use support::{Harness, git, push_elsewhere, remote_head};
-use tracker::{CarriedUnit, UnitId};
+use tracker::{CarriedUnit, Tracker, UnitId};
 
 struct World {
     harness: Harness,
@@ -55,6 +56,31 @@ impl World {
         self.gh.run(&[
             "pr", "create", "--head", &branch, "--title", "t", "--body", "b",
         ]);
+    }
+
+    fn an_earlier_unit_opened_a_pull_request(&self) {
+        let claimed = self.harness.clock.now();
+        self.gh.now(claimed - SignedDuration::from_hours(1));
+        self.commits_on_the_branch();
+        self.opens();
+        self.gh.now(claimed);
+    }
+
+    fn deletes_the_branch(&self) {
+        let (root, branch) = (&self.harness.root, self.harness.branch(1));
+        git(root, &["branch", "-q", "-D", &branch]);
+        git(root, &["push", "-q", "origin", "--delete", &branch]);
+    }
+
+    fn an_earlier_unit_landed_from_the_branch(&self) {
+        self.an_earlier_unit_opened_a_pull_request();
+        self.gh.owner_merges(1, "--squash");
+        self.deletes_the_branch();
+    }
+
+    fn a_minute_passes(&self) {
+        self.harness.clock.advance(SignedDuration::from_mins(1));
+        self.gh.now(self.harness.clock.now());
     }
 }
 
@@ -148,4 +174,85 @@ fn a_closed_issue_whose_unit_landed_nothing_is_told_from_one_still_open() {
             key: String::from("github:o/r#7")
         }
     );
+}
+
+#[test]
+fn a_pull_request_merged_before_the_units_claim_is_not_its_landing_when_it_has_only_commits() {
+    let world = World::new();
+    world.an_earlier_unit_landed_from_the_branch();
+    assert_eq!(world.finds(&world.carried()), FoundOutside::Nothing);
+    let commit = world.commits_on_the_branch();
+    assert_eq!(
+        world.finds(&world.carried()),
+        FoundOutside::Branch { commit }
+    );
+}
+
+#[test]
+fn a_pull_request_merged_before_the_units_claim_does_not_hide_the_one_it_has_open() {
+    let world = World::new();
+    world.an_earlier_unit_landed_from_the_branch();
+    world.commits_on_the_branch();
+    world.opens();
+    let found = world.finds(&world.carried());
+    assert!(
+        matches!(&found, FoundOutside::PullRequest { url } if url.ends_with("/pull/2")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn an_older_pull_request_the_unit_recorded_as_its_own_is_its_landing() {
+    let world = World::new();
+    world.an_earlier_unit_landed_from_the_branch();
+    let mut carried = world.carried();
+    carried.pull_requests = vec![1];
+    let found = world.finds(&carried);
+    assert!(
+        matches!(&found, FoundOutside::Landed { by: Some(by), .. } if by.ends_with("/pull/1")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn the_units_own_closed_pull_request_is_told_until_the_owner_sends_the_unit_back() {
+    let world = World::new();
+    let commit = world.commits_on_the_branch();
+    world.opens();
+    world.a_minute_passes();
+    world.gh.run(&["pr", "close", "1"]);
+    let found = world.finds(&world.carried());
+    assert!(
+        matches!(&found, FoundOutside::PullRequestClosed { url } if url.ends_with("/pull/1")),
+        "{found:?}"
+    );
+
+    world.a_minute_passes();
+    let now = world.harness.clock.now();
+    let mut store = world.harness.store();
+    let mut tracker = Tracker::new(&mut store);
+    tracker.set_aside(UnitId(1), 1, "closed", now).unwrap();
+    tracker.unpark(UnitId(1), "try again", now).unwrap();
+    assert_eq!(
+        world.finds(&world.carried()),
+        FoundOutside::Branch { commit }
+    );
+
+    world.opens();
+    let found = world.finds(&world.carried());
+    assert!(
+        matches!(&found, FoundOutside::PullRequest { url } if url.ends_with("/pull/2")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_pull_request_closed_before_the_units_claim_does_not_stop_it() {
+    let world = World::new();
+    world.an_earlier_unit_opened_a_pull_request();
+    world.gh.run(&["pr", "close", "1"]);
+    assert!(matches!(
+        world.finds(&world.carried()),
+        FoundOutside::Branch { .. }
+    ));
 }

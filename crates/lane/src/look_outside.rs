@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use jiff::Timestamp;
 use serde::Deserialize;
 
 use crate::git::Git;
@@ -11,6 +12,7 @@ pub enum FoundOutside {
     Landed { commit: String, by: Option<String> },
     IssueClosed { key: String },
     PullRequest { url: String },
+    PullRequestClosed { url: String },
     Branch { commit: String },
     Nothing,
 }
@@ -25,12 +27,33 @@ pub struct LookOutside<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListedInAnyState {
+    number: u64,
     url: String,
     state: String,
     is_cross_repository: bool,
     base_ref_name: String,
+    created_at: Timestamp,
+    #[serde(default)]
+    closed_at: Option<Timestamp>,
     #[serde(default)]
     merge_commit: Option<crate::pull_request::Oid>,
+}
+
+impl ListedInAnyState {
+    fn is_of(&self, stands: &tracker::CarriedUnit) -> bool {
+        stands.pull_requests.contains(&self.number)
+            || stands
+                .first_claimed_at
+                .is_some_and(|claimed| self.created_at.as_second() >= claimed.as_second())
+    }
+
+    fn closed_since_the_owner_sent_back(&self, stands: &tracker::CarriedUnit) -> bool {
+        self.state == "CLOSED"
+            && match (self.closed_at, stands.owner_sent_back_at) {
+                (Some(closed), Some(sent_back)) => closed > sent_back,
+                _ => true,
+            }
+    }
 }
 
 #[derive(Deserialize)]
@@ -87,7 +110,7 @@ impl<'a> LookOutside<'a> {
             "--limit",
             LISTED_FOR_A_BRANCH,
             "--json",
-            "url,state,isCrossRepository,baseRefName,mergeCommit",
+            "number,url,state,isCrossRepository,baseRefName,createdAt,closedAt,mergeCommit",
         ])?;
         Ok(listed
             .into_iter()
@@ -116,9 +139,11 @@ impl<'a> LookOutside<'a> {
             }
         }
         let mut open = None;
+        let mut closed = None;
         if stands.asked_github {
             for pull in self.pull_requests(&stands.branch)? {
-                if pull.state == "MERGED" && pull.base_ref_name == self.repo.branch {
+                let own = pull.is_of(stands);
+                if own && pull.state == "MERGED" && pull.base_ref_name == self.repo.branch {
                     let commit = pull.merge_commit.ok_or_else(|| Error::GhAnswer {
                         asked: format!("pr list --head {}", stands.branch),
                         answer: pull.url.clone(),
@@ -131,6 +156,8 @@ impl<'a> LookOutside<'a> {
                 }
                 if pull.state == "OPEN" {
                     open = Some(pull.url);
+                } else if own && pull.closed_since_the_owner_sent_back(stands) {
+                    closed = Some(pull.url);
                 }
             }
             if let Some(key) = self.closed_issue(stands.unit.key.as_deref())? {
@@ -139,6 +166,9 @@ impl<'a> LookOutside<'a> {
         }
         if let Some(url) = open {
             return Ok(FoundOutside::PullRequest { url });
+        }
+        if let Some(url) = closed {
+            return Ok(FoundOutside::PullRequestClosed { url });
         }
         Ok(self
             .tip(&stands.branch)?

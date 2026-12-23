@@ -16,6 +16,7 @@ pub enum Settles {
     Landed { commit: String },
     Resumes,
     NeedsTheOwner,
+    SetAside,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,25 @@ pub struct CarriedUnit {
     pub branch: String,
     pub may_have_landed_as: Vec<String>,
     pub asked_github: bool,
+    pub pull_requests: Vec<u64>,
+    pub first_claimed_at: Option<Timestamp>,
+    pub owner_sent_back_at: Option<Timestamp>,
+}
+
+fn recorded_pull_requests(conn: &Connection, id: UnitId) -> Result<Vec<u64>, Error> {
+    let opened: Vec<Option<u32>> = conn
+        .prepare(
+            "SELECT json_extract(result, '$.number') FROM effect
+             WHERE unit = ?1 AND kind = ?2 AND result IS NOT NULL",
+        )?
+        .query_map(params![id.0, PULL_REQUEST_STEP], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let fenced = crate::fence_of(conn, id)?.and_then(|fence| fence.pull_request);
+    Ok(fenced
+        .map(|pull| pull.number)
+        .into_iter()
+        .chain(opened.into_iter().flatten().map(u64::from))
+        .collect())
 }
 
 pub fn carried_unit(conn: &Connection, id: UnitId) -> Result<CarriedUnit, Error> {
@@ -51,7 +71,23 @@ pub fn carried_unit(conn: &Connection, id: UnitId) -> Result<CarriedUnit, Error>
         params![id.0, PULL_REQUEST_STEP],
         |row| row.get(0),
     )?;
+    let moves = crate::transitions_of(conn, id)?;
+    let first_claimed_at = moves
+        .iter()
+        .find(|moved| moved.event == Event::Claim)
+        .map(|moved| moved.at);
+    let owner_sent_back_at = moves
+        .iter()
+        .rev()
+        .find(|moved| {
+            matches!(moved.event, Event::Requeue | Event::Unpark)
+                && !crate::acting::is_part_of_wf(&moved.actor)
+        })
+        .map(|moved| moved.at);
     Ok(CarriedUnit {
+        pull_requests: recorded_pull_requests(conn, id)?,
+        first_claimed_at,
+        owner_sent_back_at,
         branch: crate::branch_of(conn, id)?,
         may_have_landed_as: commits,
         asked_github,
@@ -77,6 +113,10 @@ fn way(from: State, to: &Settles) -> &'static [Event] {
         (Settles::Resumes, State::Waiting) => &[E::Resume, E::Release],
         (Settles::Resumes, State::ReadyToLand) => &[E::Park, E::Unpark],
         (Settles::Resumes, State::Landing) => &[E::PutBack, E::Park, E::Unpark],
+        (Settles::SetAside, State::Queued | State::ReadyToLand) => &[E::Park],
+        (Settles::SetAside, State::Claimed) => &[E::Release, E::Park],
+        (Settles::SetAside, State::Waiting) => &[E::Resume, E::Release, E::Park],
+        (Settles::SetAside, State::Landing) => &[E::PutBack, E::Park],
         (Settles::NeedsTheOwner, State::Queued) => &[E::Claim, E::Escalate],
         (Settles::NeedsTheOwner, State::Claimed | State::Landing) => &[E::Escalate],
         (Settles::NeedsTheOwner, State::Waiting) => &[E::Resume, E::Escalate],
@@ -101,9 +141,15 @@ pub fn settle_carried(
     let mut unit = load(change.sql(), id)?;
     let candidate = unit.candidate;
     let stood = unit.state;
-    if matches!(stood, State::Claimed | State::Waiting) && *to == Settles::Resumes {
+    if matches!(stood, State::Claimed | State::Waiting)
+        && matches!(to, Settles::Resumes | Settles::SetAside)
+    {
         runs::mark_not_counted(change.sql(), id, unit.attempt, note, None, now)?;
         runs::log_not_counted(id, unit.attempt, note);
+    }
+    if *to == Settles::SetAside {
+        let forgotten = crate::fences::forget_fence_pull_request(change.sql(), id)?;
+        crate::fences::log_forgotten(id, unit.attempt, forgotten.as_ref());
     }
     for event in way(stood, to) {
         let keeps = match event {
@@ -203,8 +249,10 @@ mod tests {
                 at_rest(becomes(state, &Settles::Resumes).unwrap()),
                 "{state}"
             );
-            let handed = becomes(state, &Settles::NeedsTheOwner).unwrap();
-            assert!(at_rest(handed) && handed != State::Queued, "{state}");
+            for to in [Settles::NeedsTheOwner, Settles::SetAside] {
+                let handed = becomes(state, &to).unwrap();
+                assert!(at_rest(handed) && handed != State::Queued, "{state} {to:?}");
+            }
         }
     }
 }

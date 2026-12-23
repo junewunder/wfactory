@@ -132,6 +132,7 @@ impl World {
         std::fs::create_dir_all(world.state()).unwrap();
         std::fs::create_dir_all(world.gh().join("pr")).unwrap();
         std::fs::write(world.gh().join("calls"), "").unwrap();
+        world.github_is_at(now());
         makes_a_checkout(world.root());
         world
     }
@@ -331,6 +332,23 @@ impl World {
         self.write(&format!(
             "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES ({id}, {attempt}, 1, 'pull_request', '{{}}', 0)"
         ));
+    }
+
+    fn github_is_at(&self, at: Timestamp) {
+        std::fs::write(self.gh().join("now"), at.to_string()).unwrap();
+    }
+
+    fn an_earlier_unit_landed_from_the_branch_of(&self, id: i64) {
+        let branch = self.branch(id);
+        self.github_is_at(now() - SignedDuration::from_hours(1));
+        self.commits_on(&branch);
+        git(self.root(), &["push", "-q", "origin", &branch]);
+        self.gh_runs(&[
+            "pr", "create", "--head", &branch, "--title", "t", "--body", "b",
+        ]);
+        self.gh_runs(&["pr", "merge", "1", "--squash"]);
+        git(self.root(), &["push", "-q", "origin", "--delete", &branch]);
+        self.github_is_at(now());
     }
 
     fn gh_runs(&self, args: &[&str]) {
@@ -695,6 +713,59 @@ fn a_pull_request_merged_while_the_store_still_waited_for_it_is_done() {
         line.units[0].why.contains("pull/1"),
         "{}",
         line.units[0].why
+    );
+}
+
+#[test]
+fn a_unit_on_the_branch_of_one_that_landed_earlier_is_resumed_and_not_called_done() {
+    for opens in [true, false] {
+        let world = World::on_build_a_with(&["reopened"]);
+        world.moves_to_build_b();
+        world.an_earlier_unit_landed_from_the_branch_of(1);
+        let goes_on_from = if opens {
+            world.opens_a_pull_request(1);
+            String::from("/pull/2 stays its pull request")
+        } else {
+            world.runs_a_session(1);
+            world.write(&format!(
+                "INSERT INTO fence (unit, repo, issue, claim, at) VALUES (1, 'o/r', 12, '{}', 0)",
+                "0".repeat(40)
+            ));
+            git(world.root(), &["rev-parse", &world.branch(1)])
+        };
+        let line = world.goes_back(false).unwrap();
+        assert_eq!(world.states(), ["queued"]);
+        assert!(
+            line.units[0].why.contains(&goes_on_from),
+            "{}",
+            line.units[0].why
+        );
+    }
+}
+
+#[test]
+fn a_unit_whose_pull_request_the_owner_closed_is_set_aside_and_its_fence_lets_go_of_it() {
+    let world = World::on_build_a_with(&["unwanted"]);
+    world.moves_to_build_b();
+    world.opens_a_pull_request(1);
+    world.write(&format!(
+        "INSERT INTO fence (unit, repo, issue, claim, pull_request, url, at) VALUES (1, 'o/r', 12, '{}', 1, 'https://github.test/o/r/pull/1', 0)",
+        "0".repeat(40)
+    ));
+    world.gh_runs(&["pr", "close", "1"]);
+    let line = world.goes_back(false).unwrap();
+    assert_eq!(world.states(), ["parked"]);
+    assert_eq!(line.units[0].then, "parked");
+    assert!(
+        line.units[0]
+            .why
+            .contains("/pull/1, its pull request, was closed without being merged"),
+        "{}",
+        line.units[0].why
+    );
+    assert_eq!(
+        world.read::<Option<i64>>("SELECT pull_request FROM fence"),
+        None
     );
 }
 

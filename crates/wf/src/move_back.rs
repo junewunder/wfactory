@@ -191,6 +191,14 @@ fn settles(stands: &tracker::CarriedUnit, found: FoundOutside) -> (Option<Settle
                 stands.branch
             ),
         ),
+        (_, FoundOutside::PullRequestClosed { url }) => (
+            Some(Settles::SetAside),
+            false,
+            format!(
+                "{url}, its pull request, was closed without being merged: unpark it to try again from the work on {}, or drop it",
+                stands.branch
+            ),
+        ),
         (_, FoundOutside::Branch { commit }) => (
             Some(Settles::Resumes),
             false,
