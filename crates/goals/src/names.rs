@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
+use std::ops::Range;
 
+use lane::issue_of_key;
 use regex::{Captures, Regex};
 use serde::Serialize;
 use tracker::Question;
@@ -57,7 +59,61 @@ impl Display for Prose {
     }
 }
 
+struct Titled {
+    title: String,
+    filed_as: Option<String>,
+}
+
+impl Titled {
+    fn plain(title: Option<&str>) -> Titled {
+        Titled {
+            title: one_line(title.unwrap_or(BY_ANOTHER_ACCOUNT)),
+            filed_as: None,
+        }
+    }
+
+    fn of_unit(unit: &Unit) -> Titled {
+        let filed = one_line(&unit.title);
+        let own_issue = unit.key.as_deref().and_then(issue_of_key);
+        let without_its_issue = own_issue
+            .and_then(|issue| filed.strip_prefix(&format!("{} ", issue_id(issue.number))))
+            .map(str::to_owned);
+        match without_its_issue {
+            Some(title) => Titled {
+                title,
+                filed_as: Some(filed),
+            },
+            None => Titled {
+                title: filed,
+                filed_as: None,
+            },
+        }
+    }
+
+    fn told_again_in(&self, after: &str) -> Option<usize> {
+        [Some(&self.title), self.filed_as.as_ref()]
+            .into_iter()
+            .flatten()
+            .flat_map(|title| {
+                [
+                    format!(" {title}"),
+                    format!(": {title}"),
+                    format!(" ({title})"),
+                    format!(" {title:?}"),
+                ]
+            })
+            .filter(|again| {
+                after
+                    .strip_prefix(again.as_str())
+                    .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+            })
+            .map(|again| again.len())
+            .max()
+    }
+}
+
 struct Cited {
+    at: Range<usize>,
     id: String,
     in_a_title: &'static str,
     untitled: &'static str,
@@ -66,7 +122,7 @@ struct Cited {
 pub(crate) struct Names {
     repo: String,
     citation: Regex,
-    titles: BTreeMap<String, String>,
+    titles: BTreeMap<String, Titled>,
 }
 
 fn unit_id(unit: UnitId) -> String {
@@ -110,27 +166,29 @@ impl Names {
                 titles.entry(issue_id(opened.number)).or_insert(title);
             }
         }
-        for unit in units {
-            titles.insert(unit_id(unit.id), Some(&unit.title));
-        }
         for question in questions {
             titles.insert(format!("q:{}", question.id), Some(&question.title));
             titles.insert(question.reference().to_string(), Some(&question.title));
         }
+        let units = units
+            .iter()
+            .map(|unit| (unit_id(unit.id), Titled::of_unit(unit)));
         Ok(Names {
             repo: listing.repo.clone(),
             citation: Regex::new(CITATION)?,
             titles: titles
                 .into_iter()
-                .map(|(id, title)| (id, one_line(title.unwrap_or(BY_ANOTHER_ACCOUNT))))
+                .map(|(id, title)| (id, Titled::plain(title)))
+                .chain(units)
                 .collect(),
         })
     }
 
-    fn cited(&self, found: &Captures<'_>) -> Cited {
+    fn cited(&self, at: Range<usize>, found: &Captures<'_>) -> Cited {
         let part = |name| found.name(name).map(|part| part.as_str());
         if let Some(unit) = part("unit") {
             return Cited {
+                at,
                 id: format!("unit {unit}"),
                 in_a_title: "another unit",
                 untitled: "A unit not on record here",
@@ -138,6 +196,7 @@ impl Names {
         }
         if let Some(question) = part("question") {
             return Cited {
+                at,
                 id: format!("q:{question}"),
                 in_a_title: "another question",
                 untitled: "A question not on record here",
@@ -146,6 +205,7 @@ impl Names {
         let number = part("issue").unwrap_or_default();
         let elsewhere = part("repo").filter(|repo| !repo.eq_ignore_ascii_case(&self.repo));
         Cited {
+            at,
             id: format!("{}#{number}", elsewhere.unwrap_or_default()),
             in_a_title: "another issue",
             untitled: match elsewhere {
@@ -155,38 +215,73 @@ impl Names {
         }
     }
 
-    fn without_citations(&self, title: &str) -> String {
+    fn citations(&self, text: &str) -> Vec<Cited> {
         self.citation
-            .replace_all(title, |found: &Captures<'_>| self.cited(found).in_a_title)
-            .into_owned()
+            .captures_iter(text)
+            .filter_map(|found| Some(self.cited(found.get(0)?.range(), &found)))
+            .collect()
+    }
+
+    fn without_citations(&self, title: &str) -> String {
+        let mut said = String::new();
+        let mut read = 0;
+        for cited in self.citations(title) {
+            said.push_str(&title[read..cited.at.start]);
+            let after = &title[cited.at.end..];
+            let titled = self.titles.get(&cited.id);
+            if titled.is_some_and(|titled| titled.told_again_in(after).is_some()) {
+                read = title.len() - after.trim_start_matches([':', ' ']).len();
+            } else {
+                said.push_str(cited.in_a_title);
+                read = cited.at.end;
+            }
+        }
+        said.push_str(&title[read..]);
+        said
+    }
+
+    fn starts_a_filed_title(&self, text: &str, from: usize, later: &[Cited]) -> bool {
+        later.iter().any(|unit| {
+            let filed_as = self
+                .titles
+                .get(&unit.id)
+                .and_then(|titled| titled.filed_as.as_deref());
+            let before = text[from..unit.at.start].strip_suffix(" (");
+            filed_as.is_some() && before.map(|before| before.trim_end_matches('"')) == filed_as
+        })
     }
 
     pub(crate) fn prose(&self, text: &str) -> Prose {
         let text = one_line(text);
+        let citations = self.citations(&text);
         let mut said = String::new();
         let mut read = 0;
-        for found in self.citation.captures_iter(&text) {
-            let Some(whole) = found.get(0).filter(|whole| whole.start() >= read) else {
-                continue;
-            };
-            said.push_str(&text[read..whole.start()]);
-            read = whole.end();
-            let cited = self.cited(&found);
-            let title = self.titles.get(&cited.id).map(String::as_str);
-            let before = text[..whole.start()].trim_end_matches(['"', '(', ' ']);
-            if title.is_some_and(|title| before.ends_with(title)) {
-                said.push_str(whole.as_str());
+        for (nth, cited) in citations.iter().enumerate() {
+            let Range { start, end } = cited.at;
+            if start < read {
                 continue;
             }
+            said.push_str(&text[read..start]);
+            read = end;
+            if self.starts_a_filed_title(&text, start, &citations[nth + 1..]) {
+                read += " ".len();
+                continue;
+            }
+            let titled = self.titles.get(&cited.id);
+            let before = text[..start].trim_end_matches(['"', '(', ' ']);
+            if titled.is_some_and(|titled| before.ends_with(&titled.title)) {
+                said.push_str(&text[start..end]);
+                continue;
+            }
+            let title = titled.map_or(cited.untitled, |titled| &titled.title);
             let name = Name {
-                title: self.without_citations(title.unwrap_or(cited.untitled)),
-                id: cited.id,
+                title: self.without_citations(title),
+                id: cited.id.clone(),
             };
             said.push_str(&name.to_string());
-            let quoted_after = title.map(|title| format!(" {title:?}"));
-            if let Some(quoted) = quoted_after.filter(|quoted| text[read..].starts_with(quoted)) {
-                read += quoted.len();
-            }
+            read += titled
+                .and_then(|titled| titled.told_again_in(&text[end..]))
+                .unwrap_or_default();
         }
         said.push_str(&text[read..]);
         Prose(said)
@@ -200,7 +295,12 @@ impl Names {
     }
 
     pub(crate) fn unit(&self, unit: UnitId, title: &str) -> Name {
-        self.name(Some(title), unit_id(unit))
+        let id = unit_id(unit);
+        let title = self
+            .titles
+            .get(&id)
+            .map_or(title, |titled| titled.title.as_str());
+        self.name(Some(title), id)
     }
 
     pub(crate) fn question(&self, question: &Question) -> Name {

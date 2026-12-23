@@ -380,6 +380,79 @@ fn no_id_appears_without_its_title_before_it_even_in_quoted_text() {
 }
 
 #[test]
+fn a_unit_the_issue_queue_filed_is_named_once_by_its_title_without_the_issue_number() {
+    let friday = Some((1, "Release on Fridays"));
+    let world = World::with(vec![
+        issue(
+            1,
+            "Release on Fridays",
+            Some("First #4 Announce it, then #5: Thank them, not #4 Announce items."),
+            None,
+        ),
+        issue(4, "Announce it", None, friday),
+        issue(5, "Thank them", None, friday),
+        issue(6, "Follow #4 Announce it", None, friday),
+    ]);
+    let announced = world.works_on(4, "#4 Announce it");
+    let thanked = world.works_on(5, "#5 Thank them all");
+    let followed = world.works_on(6, "#6 Follow #4 Announce it");
+    world.asks(
+        thanked,
+        Some("wait"),
+        &format!("Wait for unit {announced}?"),
+    );
+    world.sticks(announced, "it failed");
+    world.sticks(
+        thanked,
+        &format!(
+            "waits on unit {announced}, unit {announced} \"#4 Announce it\", \"#4 Announce it\" (unit {announced}, stuck), #4 Announce it (unit {announced}) and #4"
+        ),
+    );
+    world.sticks(
+        followed,
+        &format!(
+            "unit {followed} waits on q:wait and \"#6 Follow #4 Announce it\" (unit {followed})"
+        ),
+    );
+    let report = world.reports(&holds_the_upload);
+    let words = report.human();
+    let parts = parts_of(goals_in(&words)[0]);
+    assert_eq!(
+        parts[0].trim(),
+        "What you asked for\nRelease on Fridays (#1)\nFirst Announce it (#4), then Thank them (#5), not Announce it (#4) Announce items."
+    );
+    let stuck: Vec<&str> = parts[3]
+        .lines()
+        .filter(|line| line.contains(": stuck. "))
+        .collect();
+    let named = format!("Announce it (unit {announced})");
+    let why = format!(
+        "waits on {named}, {named}, \"Announce it\" (unit {announced}, stuck), {named} and Announce it (#4)"
+    );
+    let follows = format!("Follow Announce it (unit {followed})");
+    assert_eq!(
+        stuck,
+        [
+            format!("- {named}: stuck. it failed"),
+            format!("- Thank them all (unit {thanked}): stuck. {why}"),
+            format!(
+                "- Follow Announce it (#4) (unit {followed}): stuck. {follows} waits on Wait for another unit? (q:wait) and \"Follow Announce it (#4)\" (unit {followed})"
+            ),
+        ]
+    );
+    assert_eq!(
+        parts[4].trim(),
+        format!("Decision needed\n- Wait for {named}? (q:wait)")
+    );
+    let shown = &json_of(&report)["goals"][0];
+    assert_eq!(
+        shown["what_remains_uncertain"]["stuck"][0]["unit"],
+        json!({"title": "Announce it", "id": format!("unit {announced}")})
+    );
+    assert_eq!(shown["what_remains_uncertain"]["stuck"][1]["why"], why);
+}
+
+#[test]
 fn every_unknown_fact_is_under_what_remains_uncertain_with_its_reason() {
     let mut world = World::of_two_goals();
     world.lands(2, "Sign the archive", 12);
