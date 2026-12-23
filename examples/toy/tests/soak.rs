@@ -92,6 +92,7 @@ fn services_of(repo: &Path) -> String {
 fn a_held_worker_is_reported_still_moving_beside_two_landed_units_one_of_them_stalled_and_nothing_runs_on()
  {
     let dir = tempfile::tempdir().unwrap();
+    let reproductions = dir.path().join("reproductions");
     let programs = Programs {
         toy: PathBuf::from(env!("CARGO_BIN_EXE_toy")),
         toy_seed: PathBuf::from(env!("CARGO_BIN_EXE_toy-seed")),
@@ -107,6 +108,8 @@ fn a_held_worker_is_reported_still_moving_beside_two_landed_units_one_of_them_st
         "--faults=stalled-worker",
         "--dir",
         dir.path().to_str().unwrap(),
+        "--reproductions",
+        reproductions.to_str().unwrap(),
     ]);
     let repo = dir.path().join("world/repo");
     let elapsing = clock_that_passes_the_bound_once_two_units_are_done(&repo);
@@ -150,6 +153,7 @@ fn a_held_worker_is_reported_still_moving_beside_two_landed_units_one_of_them_st
     assert!(!plan.to_string().is_empty() && report.starts_with(&plan.to_string()));
     assert!(session_ms(&repo, 3) >= STALL_MS, "the stall was not felt");
     assert_eq!(exit, ExitCode::SUCCESS);
+    assert_eq!(std::fs::read_dir(&reproductions).unwrap().count(), 0);
     assert_eq!(toy::unwritten_on_remote(&repo).unwrap(), ["clamp"]);
     assert_eq!(services_of(&repo), "", "a service outlived the soak");
 }

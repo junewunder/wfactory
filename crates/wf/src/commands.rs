@@ -83,6 +83,7 @@ pub fn execute(
                         unit: *unit,
                         job: *job,
                         since_micros,
+                        until_micros: None,
                         level: *level,
                         limit: *limit,
                     };

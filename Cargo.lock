@@ -1029,6 +1029,7 @@ dependencies = [
  "logdb",
  "machines",
  "os",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

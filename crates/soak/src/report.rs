@@ -1,6 +1,9 @@
 use std::fmt;
 use std::process::ExitCode;
 
+use jiff::Timestamp;
+
+use crate::breach::Breach;
 use crate::recovery::Recovery;
 use crate::settled::{Judged, Stands, Verdict};
 
@@ -17,7 +20,7 @@ pub struct Report {
     ended: Ended,
     verdict: Verdict,
     recoveries: Vec<Recovery>,
-    breaches: Vec<String>,
+    breaches: Vec<Breach>,
 }
 
 impl Report {
@@ -25,7 +28,7 @@ impl Report {
         ended: Ended,
         verdict: Verdict,
         recoveries: Vec<Recovery>,
-        breaches: Vec<String>,
+        breaches: Vec<Breach>,
     ) -> Report {
         Report {
             ended,
@@ -39,6 +42,33 @@ impl Report {
         self.of(|stands| matches!(stands, Stands::Unexplained(_)))
             .count()
             + self.verdict.vanished.len()
+    }
+
+    pub fn recoveries(&self) -> &[Recovery] {
+        &self.recoveries
+    }
+
+    pub fn broken_promises(&self, judged_at: Timestamp) -> Vec<Breach> {
+        let unexplained = self
+            .of(|stands| matches!(stands, Stands::Unexplained(_)))
+            .map(|unit| Breach {
+                title: "A unit is neither done nor explained once the run has settled",
+                said: unit.to_string(),
+                unit: Some(unit.id.0),
+                at: Some(judged_at),
+            });
+        let vanished = self.verdict.vanished.iter().map(|said| Breach {
+            title: "A unit the run was seeded with is not in the store",
+            said: said.clone(),
+            unit: None,
+            at: None,
+        });
+        self.breaches
+            .iter()
+            .cloned()
+            .chain(unexplained)
+            .chain(vanished)
+            .collect()
     }
 
     pub fn exit(&self) -> ExitCode {
@@ -140,7 +170,6 @@ impl fmt::Display for Report {
 
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
     use machines::unit::State;
     use tracker::UnitId;
 
@@ -205,6 +234,21 @@ mod tests {
              every unit had one holder at a time, every state change is in the log, and only checked work landed\n"
         );
         assert_eq!(report.exit(), ExitCode::FAILURE);
+        let broken: Vec<(Option<i64>, String)> = report
+            .broken_promises(Timestamp::UNIX_EPOCH)
+            .into_iter()
+            .map(|breach| (breach.unit, breach.said))
+            .collect();
+        assert_eq!(
+            broken,
+            [
+                (
+                    Some(2),
+                    why("Write d (unit 2): queued, attempts 0: lane-1 sat idle")
+                ),
+                (None, why("e: no unit carries it")),
+            ]
+        );
     }
 
     #[test]
@@ -218,7 +262,12 @@ mod tests {
             Report::new(Ended::Drained, verdict, Vec::new(), breaches)
         };
         assert_eq!(ended(Vec::new()).exit(), ExitCode::SUCCESS);
-        let broken = ended(vec![String::from("Write a (unit 9) had two holders")]);
+        let broken = ended(vec![Breach {
+            title: "A unit has two holders",
+            said: String::from("Write a (unit 9) had two holders"),
+            unit: Some(9),
+            at: None,
+        }]);
         assert_eq!(broken.exit(), ExitCode::FAILURE);
         assert_eq!(
             broken.to_string(),
