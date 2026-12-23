@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
 
 use experiments::{
-    Closing, Design, EarlierClosing, Event, Matched, New, Outcome, Record, Records, Relation, State,
+    Closing, Design, EarlierClosing, Event, Matched, New, Outcome, Parent, Record, Records,
+    Relation, State, Targeted,
 };
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
@@ -89,6 +90,7 @@ impl Checkout {
                 question: String::from("Does it help?"),
                 goal: "#12".parse().unwrap(),
                 parent: None,
+                targets: None,
             })
             .unwrap()
     }
@@ -204,6 +206,7 @@ fn a_blank_field_or_a_name_over_two_lines_is_refused_and_writes_nothing() {
                 question: question.to_owned(),
                 goal: "#12".parse().unwrap(),
                 parent: None,
+                targets: None,
             })
             .unwrap_err()
             .to_string();
@@ -439,6 +442,7 @@ impl Checkout {
                 question: question.to_owned(),
                 goal: "#12".parse().unwrap(),
                 parent: None,
+                targets: None,
             })
             .unwrap()
     }
@@ -492,6 +496,7 @@ fn a_name_another_record_has_or_had_is_refused_to_a_new_and_to_a_renamed_one() {
             question: String::from("Does it help?"),
             goal: "#12".parse().unwrap(),
             parent: None,
+            targets: None,
         };
         for refused in [
             checkout.records.create(&new).unwrap_err().to_string(),
@@ -507,6 +512,43 @@ fn a_name_another_record_has_or_had_is_refused_to_a_new_and_to_a_renamed_one() {
         }
     }
     assert_eq!(checkout.records.all().unwrap(), before);
+}
+
+#[test]
+fn an_experiment_on_a_targeted_friction_must_follow_from_one_that_targets_it() {
+    let checkout = Checkout::new();
+    let creates = |name: &str, friction: &str, extends: Option<&str>| {
+        checkout.records.create(&New {
+            name: name.to_owned(),
+            question: String::from("Does it help?"),
+            goal: "#12".parse().unwrap(),
+            parent: extends.map(|id| Parent {
+                id: id.parse().unwrap(),
+                relation: Relation::Extends,
+            }),
+            targets: Some(Targeted {
+                friction: friction.to_owned(),
+                baseline: String::from("made-up counts"),
+            }),
+        })
+    };
+    let first = creates("First", "command:1a2b3c4d", None).unwrap();
+    assert_eq!(first.friction.as_deref(), Some("command:1a2b3c4d"));
+    assert_eq!(first.baseline.as_deref(), Some("made-up counts"));
+    creates("Other", "detour:sleep-poll", None).unwrap();
+    for unrelated in [None, Some("E-002")] {
+        let refused = creates("Again", "command:1a2b3c4d", unrelated)
+            .unwrap_err()
+            .to_string();
+        for part in [
+            "First (E-001) already targets command:1a2b3c4d",
+            "--replaces E-001",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    }
+    creates("Second", "command:1a2b3c4d", Some("E-001")).unwrap();
+    creates("Third", "command:1a2b3c4d", Some("E-003")).unwrap();
 }
 
 #[test]

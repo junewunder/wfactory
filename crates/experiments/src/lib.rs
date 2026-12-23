@@ -42,7 +42,7 @@ pub use crate::lineage::{Lineage, replacement};
 pub use crate::plan::{PlanError, PlannedTrial, Side};
 pub use crate::problem::{Problem, Problems};
 pub use crate::record::{Arms, Outcome, Parent, Record, Relation};
-pub use crate::records::{DIRECTORY, Error, New, Records};
+pub use crate::records::{DIRECTORY, Error, New, Records, Targeted};
 pub use crate::retirement::{Retirement, Retires};
 pub use crate::retirements::{NewRetirement, RETIREMENTS_DIRECTORY, Retired, Retirements};
 pub use crate::text::{FINDING_MAX_WORDS, MAX_FINDINGS};

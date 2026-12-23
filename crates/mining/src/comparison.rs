@@ -142,6 +142,12 @@ impl FromStr for Period {
     }
 }
 
+impl std::fmt::Display for Period {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{BETWEEN}{}", self.from, self.to)
+    }
+}
+
 impl Period {
     fn holds(&self, at_micros: i64) -> bool {
         (self.from.as_microsecond()..self.to.as_microsecond()).contains(&at_micros)
