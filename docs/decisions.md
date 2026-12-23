@@ -686,6 +686,10 @@ The gate runs in the candidate's own tree, so work can pass a gate it weakened. 
 
 The cheapest way through a gate is to delete the test that fails. The list of judge edits names each one, because a count per file hides a test swapped for an easier one. It reads both revisions' sources and builds neither, so a test that stopped running because its file is no longer compiled, or that a macro wrote, is not on it. A test whose name turns up as new elsewhere reads as moved even when its body changed: the list gives both places, and the reviewer compares them.
 
+### Test proofs are asked for by label, and only the one on new tests sends work back
+
+On every issue the two proofs would cost about three more runs of the workspace's tests per candidate, so an issue asks for them with `wf-prove`. An old test that fails may cover behaviour the issue asked to change, which the reviewer can tell and the harness cannot. A proof that could not tell says nothing about the work, so it neither stops nor returns it. Each table reaches the record through a file the proof writes once the tests have ended: the tests' output surrounds it in the job's, whose end is kept only for a failure. A proof that ends without its table gets no verdict, since a factory that fails to start also exits 1.
+
 ### The overseer sits outside the factories it watches
 
 A run can need attention precisely because no lane is making progress. Putting supervision in a lane would leave it waiting on the same capacity, and a decision about a shared machine can depend on several factories. The owner can delegate recovery without delegating a larger scope of work. Being away changes when to hear about a decision. It gives no reason to widen those permissions.
