@@ -338,6 +338,43 @@ pub fn answers(command: Command) -> Value {
     serde_json::from_slice(&succeeds(command).stdout).unwrap()
 }
 
+pub fn session_began(state: &Path, effect: i64, unit: i64, ask: &Value) {
+    rusqlite::Connection::open(state.join(wf::DATABASE_FILE))
+        .unwrap()
+        .execute(
+            "INSERT INTO effect (id, unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, 2, ?1, 'session', ?3, 0)",
+            rusqlite::params![effect, unit, ask.to_string()],
+        )
+        .unwrap();
+}
+
+pub fn hooked(state: &Path, effect: Option<&str>, input: &Value) -> Output {
+    let mut command = wfactory();
+    command
+        .args(["refuse-offered", "--quiet"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("WF_STATE_DIR", state)
+        .env("WF_GITHUB_FILE", state.join("github.json"));
+    if let Some(effect) = effect {
+        command.env("WF_EFFECT", effect);
+    }
+    told(command, input)
+}
+
+pub fn logged(state: &Path, name: &str) -> Vec<Value> {
+    logdb::Reader::open(&wf::log_path(state), None)
+        .unwrap()
+        .events(&logdb::Filter {
+            name: Some(name.to_owned()),
+            limit: 10,
+            ..logdb::Filter::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|event| event.fields)
+        .collect()
+}
+
 pub fn told(command: Command, line: &Value) -> Output {
     told_each(command, std::slice::from_ref(line))
 }

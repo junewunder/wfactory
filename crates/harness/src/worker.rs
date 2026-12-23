@@ -1,7 +1,7 @@
 use wf::{ClaudeCode, json};
 
 use crate::effort::Efforts;
-use crate::{CLAUDE_MODEL, offered};
+use crate::{CLAUDE_MODEL, offered, on_edit};
 
 const PUSHES: [&str; 3] = [
     "Bash(git push:*)",
@@ -54,10 +54,16 @@ pub fn claude_with(efforts: Efforts) -> ClaudeCode {
         .collect();
     let settings = json!({
         "permissions": { "allow": ["Bash"], "deny": denied },
-        "hooks": { "PreToolUse": [{
-            "matcher": "Bash",
-            "hooks": [{ "type": "command", "command": offered::hook() }],
-        }] },
+        "hooks": {
+            "PreToolUse": [{
+                "matcher": "Bash",
+                "hooks": [{ "type": "command", "command": offered::hook() }],
+            }],
+            "PostToolUse": [{
+                "matcher": on_edit::TOOLS.join("|"),
+                "hooks": [{ "type": "command", "command": offered::hook() }],
+            }],
+        },
     });
     ClaudeCode::new(CLAUDE_MODEL)
         .effort(efforts.claude)
@@ -134,11 +140,14 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_call_is_shown_first_to_the_factory_binary_wf_submit_names() -> wf::anyhow::Result<()>
-    {
-        let hook = &settings()?["hooks"]["PreToolUse"][0];
-        assert_eq!(hook["matcher"], "Bash");
-        let command = hook["hooks"][0]["command"].as_str().unwrap_or_default();
+    fn shell_calls_and_edits_are_shown_to_the_factory_binary_wf_submit_names()
+    -> wf::anyhow::Result<()> {
+        let hooks = &settings()?["hooks"];
+        let [before, after] = [&hooks["PreToolUse"][0], &hooks["PostToolUse"][0]];
+        assert_eq!(before["matcher"], "Bash");
+        assert_eq!(after["matcher"], "Edit|Write");
+        assert_eq!(before["hooks"], after["hooks"]);
+        let command = before["hooks"][0]["command"].as_str().unwrap_or_default();
         let dir = tempfile::tempdir()?;
         let factory = dir.path().join("the owner's build");
         os::write_program(&factory, "#!/bin/sh\necho \"$@\"\nexit 2\n")?;

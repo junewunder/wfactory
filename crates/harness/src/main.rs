@@ -13,6 +13,7 @@ mod lock;
 mod no_change;
 mod observed;
 mod offered;
+mod on_edit;
 mod overlap;
 mod passing_faults;
 mod propose;
