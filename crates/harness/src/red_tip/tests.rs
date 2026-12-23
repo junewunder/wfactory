@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use lane::{Issues, LaneKind, Mode, Programs};
+use lane::{Clock, Issues, LaneKind, Mode, Programs};
 use tracker::Unit;
 use wf::{Check, Cx, IssueQueue, Outcome, Stop, Verdict, json};
 
@@ -103,7 +103,7 @@ impl Queue {
         let gh = self.fake.shared();
         let issues = Issues::new(&gh, &self.harness.root, REPO);
         queue
-            .listing(&issues, &self.harness.store())
+            .listing(&issues, &self.harness.store(), self.harness.clock.now())
             .unwrap()
             .factory_holds
     }

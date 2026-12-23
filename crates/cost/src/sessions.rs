@@ -110,6 +110,14 @@ fn ended(reader: &logdb::Reader, only: Option<UnitId>) -> anyhow::Result<HashMap
     Ok(ended)
 }
 
+pub fn logged_usage(reader: &logdb::Reader) -> anyhow::Result<Usage> {
+    let mut total = Usage::default();
+    for ended in ended(reader, None)?.values().filter(|ended| ended.ran) {
+        total += Ended::usage(Some(ended));
+    }
+    Ok(total)
+}
+
 pub(crate) fn read(reader: &logdb::Reader, only: Option<UnitId>) -> anyhow::Result<Vec<Session>> {
     let filter = only
         .map(|unit| format!("WHERE unit = {unit}"))

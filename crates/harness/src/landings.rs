@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use lane::{
     BASE_SYNC_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP,
     PULL_REQUEST_SYNC_STEP, RESOLVE_STEP, REVIEW_STEP,
@@ -10,6 +12,10 @@ use wf::anyhow::{Context, Result};
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::{Cause, Factory, Hand, SignedDuration, Timestamp, UnitId, Value};
 
+use crate::gate_time;
+
+const TREND_OF: usize = 10;
+
 pub fn register(factory: Factory) -> Factory {
     factory.command(
         Command::new("landings")
@@ -21,7 +27,7 @@ pub fn register(factory: Factory) -> Factory {
                     .value_parser(wf::parse_report_window)
                     .help("Only changes that landed this recently, such as 2h or 7d, with all their attempts"),
             )
-            .after_help("Sessions include reviews. Gate runs count the unit's gate checks, excluding reused passes and checks of the base for comparison. A pass is wasted if it ran on a different commit from the last recorded pull request head at merge. OPEN TO MERGE starts at the first recorded opening of that pull request.\n\nClean merges include conflicts the factory resolved without a session. A single merge can take several conflict sessions. The list after the average includes all units currently stuck because the base kept moving or conflict rounds ran out, regardless of --since."),
+            .after_help("Sessions include reviews. Gate runs count the unit's gate checks, excluding reused passes and checks of the base for comparison. A pass is wasted if it ran on a different commit from the last recorded pull request head at merge. OPEN TO MERGE starts at the first recorded opening of that pull request.\n\nGATE TIME is how long the passing gate run on the merged head took, without its wait for room. A step that took an earlier pass shows the run that pass came from. The gate time trend compares the last ten landed changes that have a gate time with the ten before, regardless of --since, and shows once there are twenty. The scheduled function gate-time fails when recent gate runs come near the time limit.\n\nClean merges include conflicts the factory resolved without a session. A single merge can take several conflict sessions. The list after the average includes all units currently stuck because the base kept moving or conflict rounds ran out, regardless of --since."),
         run,
     )
 }
@@ -46,8 +52,52 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
 struct Report {
     since: Option<Timestamp>,
     landed: Vec<Landing>,
+    gate_time_trend: Option<Trend>,
     wasted_gate_runs_per_landed_change: Option<f64>,
     stuck: Vec<Stuck>,
+}
+
+#[derive(Serialize)]
+struct Trend {
+    last_ten_median_ms: i64,
+    ten_before_median_ms: i64,
+}
+
+impl Trend {
+    fn of(newest_first: &[Landing]) -> Option<Self> {
+        let times: Vec<SignedDuration> = newest_first
+            .iter()
+            .filter_map(Landing::gate_time)
+            .take(2 * TREND_OF)
+            .collect();
+        let (last, before) = times.split_at_checked(TREND_OF)?;
+        if before.len() < TREND_OF {
+            return None;
+        }
+        Some(Self {
+            last_ten_median_ms: ms(gate_time::median(last)?),
+            ten_before_median_ms: ms(gate_time::median(before)?),
+        })
+    }
+
+    fn human(&self) -> String {
+        let [last, before] =
+            [self.last_ten_median_ms, self.ten_before_median_ms].map(SignedDuration::from_millis);
+        let change = match last.cmp(&before) {
+            Ordering::Greater => format!("{} slower than", gate_time::in_words(last - before)),
+            Ordering::Less => format!("{} faster than", gate_time::in_words(before - last)),
+            Ordering::Equal => String::from("the same as"),
+        };
+        format!(
+            "Median gate time of the last {TREND_OF} landed changes  {}, {change} the {TREND_OF} before ({})",
+            gate_time::in_words(last),
+            gate_time::in_words(before)
+        )
+    }
+}
+
+fn ms(took: SignedDuration) -> i64 {
+    i64::try_from(took.as_millis()).unwrap_or(i64::MAX)
 }
 
 #[derive(Serialize)]
@@ -58,12 +108,15 @@ struct Stuck {
 }
 
 #[derive(Serialize)]
-struct Landing {
+pub struct Landing {
+    #[serde(skip)]
+    landed_at: i64,
     title: String,
     unit: UnitId,
     sessions: usize,
     gate_runs: usize,
     wasted_gate_runs: usize,
+    gate_time_ms: Option<i64>,
     base_merges: usize,
     clean_merges: usize,
     merges_by_session: usize,
@@ -71,35 +124,54 @@ struct Landing {
     open_to_merge_ms: Option<i64>,
 }
 
+pub fn latest(conn: &Connection, at_most: u32) -> Result<Vec<Landing>> {
+    landings(conn, Some(at_most))
+}
+
+fn landings(conn: &Connection, at_most: Option<u32>) -> Result<Vec<Landing>> {
+    let mut query = conn.prepare(
+        "SELECT unit.title, landed.unit, landed.id, landed.attempt, landed.ended_at,
+                json_extract(landed.input, '$.number')
+         FROM effect AS landed JOIN unit ON unit.id = landed.unit
+         WHERE landed.id IN (
+             SELECT min(id) FROM effect WHERE kind = ?1 AND result IS NOT NULL GROUP BY unit
+         )
+         ORDER BY landed.ended_at DESC, landed.unit
+         LIMIT coalesce(?2, -1)",
+    )?;
+    let mut rows = query.query((PULL_REQUEST_LANDED_STEP, at_most))?;
+    let mut landed = Vec::new();
+    let gate = crate::check().name;
+    while let Some(row) = rows.next()? {
+        let unit = UnitId(row.get(1)?);
+        let landed_step = row.get(2)?;
+        let steps = steps(conn, unit, landed_step, &gate)?;
+        let head = merged_head(&steps, row.get(3)?);
+        let gate_time = match head {
+            Some(head) => gate_time::of_the_pass_on(conn, unit, head, landed_step)?,
+            None => None,
+        };
+        landed.push(Landing {
+            gate_time_ms: gate_time.map(ms),
+            ..Landing::of(row.get(0)?, unit, head, row.get(4)?, row.get(5)?, &steps)
+        });
+    }
+    Ok(landed)
+}
+
+fn merged_head(steps: &[Step], attempt: u32) -> Option<&str> {
+    steps
+        .iter()
+        .rev()
+        .filter(|step| step.attempt == attempt)
+        .find_map(Step::head)
+}
+
 impl Report {
     fn read(conn: &Connection, since: Option<Timestamp>) -> Result<Self> {
-        let mut query = conn.prepare(
-            "SELECT unit.title, landed.unit, landed.id, landed.attempt, landed.ended_at,
-                    json_extract(landed.input, '$.number')
-             FROM effect AS landed JOIN unit ON unit.id = landed.unit
-             WHERE landed.id IN (
-                 SELECT min(id) FROM effect WHERE kind = ?1 AND result IS NOT NULL GROUP BY unit
-             ) AND (?2 IS NULL OR landed.ended_at >= ?2)
-             ORDER BY landed.ended_at DESC, landed.unit",
-        )?;
-        let mut rows = query.query((
-            PULL_REQUEST_LANDED_STEP,
-            since.map(|at| at.as_millisecond()),
-        ))?;
-        let mut landed = Vec::new();
-        let gate = crate::check().name;
-        while let Some(row) = rows.next()? {
-            let unit = UnitId(row.get(1)?);
-            let steps = steps(conn, unit, row.get(2)?, &gate)?;
-            landed.push(Landing::of(
-                row.get(0)?,
-                unit,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-                &steps,
-            ));
-        }
+        let mut landed = landings(conn, None)?;
+        let gate_time_trend = Trend::of(&landed);
+        landed.retain(|change| since.is_none_or(|at| change.landed_at >= at.as_millisecond()));
         let wasted: usize = landed.iter().map(|change| change.wasted_gate_runs).sum();
         let stuck = tracker::stuck_units(conn)?
             .into_iter()
@@ -112,6 +184,7 @@ impl Report {
             .collect();
         Ok(Self {
             since,
+            gate_time_trend,
             wasted_gate_runs_per_landed_change: (!landed.is_empty())
                 .then(|| wasted as f64 / landed.len() as f64),
             landed,
@@ -126,6 +199,7 @@ impl Report {
                 "SESSIONS",
                 "GATE RUNS",
                 "WASTED",
+                "GATE TIME",
                 "BASE MERGES",
                 "CLEAN",
                 "BY SESSION",
@@ -136,10 +210,13 @@ impl Report {
         ];
         for change in &self.landed {
             table.push([
-                format!("{} (unit {})", change.title, change.unit),
+                change.name(),
                 change.sessions.to_string(),
                 change.gate_runs.to_string(),
                 change.wasted_gate_runs.to_string(),
+                change
+                    .gate_time()
+                    .map_or_else(|| String::from("unknown"), gate_time::in_words),
                 change.base_merges.to_string(),
                 change.clean_merges.to_string(),
                 change.merges_by_session.to_string(),
@@ -157,6 +234,7 @@ impl Report {
             ],
             None => vec![String::from("No pull requests landed.")],
         };
+        lines.extend(self.gate_time_trend.as_ref().map(Trend::human));
         if !self.stuck.is_empty() {
             lines.push(String::from("Stuck on a moving base"));
             for stuck in &self.stuck {
@@ -252,10 +330,18 @@ impl Step {
 }
 
 impl Landing {
+    pub fn name(&self) -> String {
+        format!("{} (unit {})", self.title, self.unit)
+    }
+
+    pub fn gate_time(&self) -> Option<SignedDuration> {
+        self.gate_time_ms.map(SignedDuration::from_millis)
+    }
+
     fn of(
         title: String,
         unit: UnitId,
-        attempt: u32,
+        head: Option<&str>,
         merged_at: i64,
         number: Option<i64>,
         steps: &[Step],
@@ -263,17 +349,14 @@ impl Landing {
         let opened = steps.iter().find(|step| {
             step.kind == PULL_REQUEST_STEP && step.result["number"].as_i64() == number
         });
-        let head = steps
-            .iter()
-            .rev()
-            .filter(|step| step.attempt == attempt)
-            .find_map(Step::head);
         let mut change = Self {
+            landed_at: merged_at,
             title,
             unit,
             sessions: 0,
             gate_runs: 0,
             wasted_gate_runs: 0,
+            gate_time_ms: None,
             base_merges: 0,
             clean_merges: 0,
             merges_by_session: 0,
