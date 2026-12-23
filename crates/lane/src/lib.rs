@@ -9,6 +9,7 @@ mod brings_back;
 mod build;
 mod cache_entry;
 mod check;
+mod claim_hold;
 mod claude;
 mod claude_calls;
 mod clock;
@@ -108,6 +109,10 @@ pub use crate::check::{
     NO_CHECKS, NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,
     outside_what_it_may_change, verdict_of,
 };
+pub use crate::claim_hold::{
+    CLAIM_HOLD_DIR, ClaimHold, ClaimsHeld, HELD_RELOOK, LAST_LOOK_TAKES, THE_MOVE_TAKES,
+    claims_held, last_claim_hold,
+};
 pub use crate::claude::{
     BASH_COMMAND_CHARS, CLAUDE_SIGN_IN_ENV, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript,
     LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS,
@@ -156,7 +161,8 @@ pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
     LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member, MemberTag,
-    STACK_GATE_TAG, STOPPED_AT_STOP_TIME, stack_gate_job_tag, stack_gate_tag, unit_scopes_to_land,
+    STACK_GATE_TAG, STOPPED_AT_STOP_TIME, lanes_left_from_before_the_move, stack_gate_job_tag,
+    stack_gate_tag, unit_scopes_to_land,
 };
 pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,

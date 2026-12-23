@@ -672,6 +672,9 @@ impl Issues {
             }
             None => None,
         };
+        if !take.may_claim(existing.as_ref().map(|unit| unit.id)) {
+            return Ok(None);
+        }
         if let Some(queue) = queue
             && !take.by_key()
         {
