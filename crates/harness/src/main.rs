@@ -20,6 +20,7 @@ mod offered;
 mod on_edit;
 mod overlap;
 mod passing_faults;
+mod plan_first;
 mod propose;
 mod providers;
 mod readiness_command;
@@ -455,11 +456,13 @@ fn began_with(workspace: &Workspace, issue: &Gathered) -> Result<Assignment, Sto
 
 const GATE_FAILED: &str = "gate failed";
 const ACCEPTANCE_FAILED: &str = "acceptance failed";
+const NO_PLAN: &str = "no accepted plan";
 const REVIEW_ROUNDS: &str = "review rounds";
 const SESSION_ENDED: &str = "session ended";
 
 enum Ended {
     Unjudged(String),
+    Plan(String),
     Gate(String),
     Acceptance(String),
     Review(String),
@@ -469,6 +472,7 @@ enum Ended {
 fn named(ended: Ended) -> (Option<&'static str>, Outcome) {
     match ended {
         Ended::Unjudged(why) => (None, Outcome::Cant { why }),
+        Ended::Plan(why) => (Some(NO_PLAN), Outcome::Cant { why }),
         Ended::Gate(why) => (Some(GATE_FAILED), Outcome::Cant { why }),
         Ended::Acceptance(why) => (Some(ACCEPTANCE_FAILED), Outcome::Cant { why }),
         Ended::Review(why) => (Some(REVIEW_ROUNDS), Outcome::Cant { why }),
@@ -533,6 +537,11 @@ fn maintain_with(
             });
         }
     };
+    if arm.plan_first.is_some() {
+        return Ok(Outcome::Cant {
+            why: trial::only_a_trial_takes_a_plan(&arm),
+        });
+    }
     maintain_under(cx, unit, &arm, gh, share, red_base)
 }
 
@@ -681,6 +690,9 @@ fn rounds(
     let mut ended: fn(String) -> Ended = Ended::Unjudged;
     let gate = given.gate(&red_base);
     let mut observed = Observed::begin(&gate, &workspace.path);
+    if let Some(plan_first) = &arm.plan_first {
+        plan_first.begin(cx, workspace)?;
+    }
     for _ in 0..3 {
         let ask = given.offers(arm.ask(Session {
             unit: cx.unit(),
@@ -708,6 +720,13 @@ fn rounds(
         let told = cx.observe(workspace, tell_owner::OBSERVED, |tree| {
             tell_owner::told(&tree.path)
         })?;
+        if let Some(plan_first) = &arm.plan_first
+            && let Some(why) = plan_first.why_not_sent(cx, workspace, &candidate)?
+        {
+            ended = Ended::Plan;
+            feedback = why;
+            continue;
+        }
         let verdict = cx.check(workspace, &candidate, &[Check::Run(gate.clone())])?;
         observed.begin_round();
         observed.gate(candidate.commit(), &verdict);
@@ -868,6 +887,10 @@ mod tests {
         assert_eq!(
             named(Ended::Acceptance(why())),
             (Some("acceptance failed"), cant())
+        );
+        assert_eq!(
+            named(Ended::Plan(why())),
+            (Some("no accepted plan"), cant())
         );
         assert_eq!(named(Ended::Review(why())), (Some("review rounds"), cant()));
         assert_eq!(named(Ended::Unjudged(why())), (None, cant()));

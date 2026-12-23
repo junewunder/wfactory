@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
 
+use cases::TRIAL_ARM;
 use serde::Deserialize;
 use wf::{Cause, Cx, Factory, Gh, Outcome, RunCheck, Script, Stop, Unit};
 
-use crate::arm;
+use crate::arm::{self, Arm};
 use crate::intake::Assignment;
+use crate::plan_first;
 use crate::red_base::RedBase;
 use crate::rules;
 use crate::{
@@ -17,12 +19,13 @@ pub const KIND: &str = "trial";
 
 const ON: &str = "on";
 const OFF: &str = "off";
-const ISSUE: &str = "issue.json";
+pub const ISSUE: &str = "issue.json";
 const REFUSES: &str = "false";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Trial {
     worker: Option<String>,
+    arm: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -54,7 +57,44 @@ impl Trial {
                 "{TRIAL_WORKER} is empty: set it to the program that stands in for Claude, or unset it to use Claude"
             ));
         }
-        Ok(Some(Trial { worker }))
+        let arm = var(TRIAL_ARM);
+        if arm.as_ref().is_some_and(|it| it.trim().is_empty()) {
+            return Err(format!(
+                "{TRIAL_ARM} is empty: set it to the one arm this factory's units name, or unset it for the arms that need no tool of their own"
+            ));
+        }
+        Ok(Some(Trial { worker, arm }))
+    }
+
+    fn works(&self, named: Option<String>) -> Result<Arm, String> {
+        let arm = arm::named(named).map_err(|unknown| unknown.in_a_payload())?;
+        match &self.arm {
+            Some(own) if *own != arm.name => Err(format!(
+                "the unit's arm is {}, and {TRIAL_ARM} gives this factory the tools of {own}: set it to {}, or add the unit with the arm {own}",
+                arm.name, arm.name
+            )),
+            None if arm.plan_first.is_some() => Err(format!(
+                "this factory offers no {} tool, so no session could do what the arm {} asks: set {TRIAL_ARM} to {}",
+                plan_first::TOOL,
+                arm.name,
+                arm.name
+            )),
+            _ => Ok(arm),
+        }
+    }
+
+    fn with_its_arms_tools(&self, factory: Factory) -> Factory {
+        let Some(name) = &self.arm else {
+            return factory;
+        };
+        let factory = factory.env(TRIAL_ARM, name);
+        match arm::named(Some(name.clone())) {
+            Ok(Arm {
+                plan_first: Some(plan_first),
+                ..
+            }) => factory.tool(plan_first.tool()),
+            Ok(_) | Err(_) => factory,
+        }
     }
 
     pub fn factory(self) -> Factory {
@@ -65,6 +105,7 @@ impl Trial {
             .ground_rules(rules::text())
             .owner_check(check())
             .program(KIND, work);
+        let factory = self.with_its_arms_tools(factory);
         offered_to_sessions(match self.worker {
             Some(program) => factory.env(TRIAL_WORKER, &program).worker(Script {
                 command: vec![program],
@@ -72,6 +113,13 @@ impl Trial {
             None => factory.requires("claude").worker(worker::claude()),
         })
     }
+}
+
+pub fn only_a_trial_takes_a_plan(arm: &Arm) -> String {
+    format!(
+        "the arm {} takes a plan first, and only a trial's factory offers the tool for it: run it with trial run",
+        arm.name
+    )
 }
 
 fn refusing() -> Gh {
@@ -110,13 +158,13 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         arm,
         gate,
     } = unit.payload()?;
-    let arm = match arm::named(arm) {
+    let trial = match Trial::from_env() {
+        Ok(trial) => trial.unwrap_or_default(),
+        Err(why) => return Ok(Outcome::HandedBack { why }),
+    };
+    let arm = match trial.works(arm) {
         Ok(arm) => arm,
-        Err(unknown) => {
-            return Ok(Outcome::Cant {
-                why: unknown.in_a_payload(),
-            });
-        }
+        Err(why) => return Ok(Outcome::Cant { why }),
     };
     let workspace = cx.workspace()?;
     let issue = cx.gather(&workspace, ISSUE, |_| frozen(&assignment, &red_base))?;
@@ -154,6 +202,13 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 mod tests {
     use super::*;
 
+    fn trial_for(arm: Option<&str>) -> Trial {
+        Trial {
+            arm: arm.map(String::from),
+            ..Trial::default()
+        }
+    }
+
     fn read(trial: Option<&str>, worker: Option<&str>) -> Result<Option<Trial>, String> {
         Trial::read(|name| {
             match name {
@@ -181,13 +236,45 @@ mod tests {
             assert_eq!(read(usual, Some("./worker")), Ok(None));
             assert_eq!(read(usual, Some("")), Ok(None));
         }
-        assert_eq!(read(Some(ON), None), Ok(Some(Trial { worker: None })));
+        assert_eq!(read(Some(ON), None), Ok(Some(Trial::default())));
         assert_eq!(
             read(Some(ON), Some("./worker")),
             Ok(Some(Trial {
-                worker: Some("./worker".into())
+                worker: Some("./worker".into()),
+                ..Trial::default()
             }))
         );
+    }
+
+    #[test]
+    fn a_unit_is_worked_only_where_its_arms_tools_are_offered() {
+        const PLANNED: &str = "current+plan-first";
+        for (factory, unit, works) in [
+            (None, None, true),
+            (None, Some(arm::MINIMAL), true),
+            (None, Some(PLANNED), false),
+            (Some(PLANNED), Some(PLANNED), true),
+            (Some(PLANNED), Some(arm::CURRENT), false),
+            (Some(PLANNED), None, false),
+            (Some(arm::CURRENT), None, true),
+            (Some(arm::CURRENT), Some(PLANNED), false),
+        ] {
+            let worked = trial_for(factory).works(unit.map(String::from));
+            assert_eq!(worked.is_ok(), works, "{factory:?} {unit:?}: {worked:?}");
+            if let Err(why) = worked {
+                assert!(why.contains(TRIAL_ARM), "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_arm_is_refused() {
+        let blank = Trial::read(|name| match name {
+            TRIAL => Some(ON.into()),
+            TRIAL_ARM => Some(" ".into()),
+            _ => None,
+        });
+        assert!(blank.is_err_and(|why| why.contains(TRIAL_ARM)));
     }
 
     #[test]

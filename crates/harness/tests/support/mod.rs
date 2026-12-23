@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 pub const EDITED: &str = "greeting.txt";
 pub const GATE_FINDING: &str = "the greeting is too short";
 
-const SET_BY_A_SURROUNDING_FACTORY: [&str; 14] = [
+const SET_BY_A_SURROUNDING_FACTORY: [&str; 15] = [
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
@@ -26,6 +26,7 @@ const SET_BY_A_SURROUNDING_FACTORY: [&str; 14] = [
     "WFACTORY_CODEX_EFFORT",
     "WFACTORY_RED_BASE",
     "WFACTORY_TRIAL",
+    "WFACTORY_TRIAL_ARM",
     "WFACTORY_TRIAL_WORKER",
 ];
 

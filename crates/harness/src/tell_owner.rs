@@ -192,6 +192,7 @@ pub mod tests {
                 unit,
                 attempt: unit.attempt,
                 workspace,
+                answers: &[],
             },
             arguments,
         )
