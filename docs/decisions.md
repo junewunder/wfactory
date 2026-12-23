@@ -572,7 +572,7 @@ In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,3
 
 ### A launch waits out a stall in one long try, and its unit name is what stops a second job
 
-A try killed at 5 seconds may already have been sent, so asking again at once adds work to a stalled manager. The first try therefore outlasts the 15-second stall the owner named. Only then is the job looked up, and only an absent one is launched again. The first request can still get through after that look, but systemd refuses a second unit of that name, so the late one is followed. A look with no answer ends the launch: a stall that long cannot be told from a manager that is gone. All of it ends before another process would call the job lost. Given up: a gone manager takes 19 seconds to be reported, not 5.
+A try killed at 5 seconds may already have been sent, so asking again at once adds work to a stalled manager. The first try therefore outlasts the 15-second stall the owner named. Only then is the job looked up, and launched again if absent. The first request can still get through later, but systemd refuses a second unit of that name, so the late one is followed. A look with no answer ends the launch: a stall that long cannot be told from a manager that is gone. All of it ends before another process would call the job lost, as that clock starts after admission. Given up: a gone manager is reported after 19 seconds.
 
 ### A followed job keeps the most memory it used each minute
 

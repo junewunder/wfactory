@@ -2544,6 +2544,7 @@ fn a_promise_is_read_from_the_running_job_so_it_ends_when_the_job_does() {
 
 struct SlowToRead {
     os: Scripted,
+    takes: Duration,
     reading: Mutex<u32>,
     most_at_once: Mutex<u32>,
 }
@@ -2576,7 +2577,7 @@ impl Os for SlowToRead {
             let mut most = self.most_at_once.lock().unwrap();
             *most = (*most).max(*reading);
         }
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(self.takes);
         *self.reading.lock().unwrap() -= 1;
         self.os.memory_available()
     }
@@ -2598,11 +2599,94 @@ impl Os for SlowToRead {
     }
 }
 
+fn while_it_is_launching(
+    launcher: &Scripted,
+    path: PathBuf,
+    acts: impl Fn(&mut Jobs<'_>, JobId) + Send + Sync + 'static,
+) {
+    launcher.on_start(move |_| {
+        let not_there_yet = Scripted::new();
+        let mut store = Store::open(&path, Uuid::from_u128(STORE_ID)).unwrap();
+        let mut others = Jobs::new(&mut store, &not_there_yet);
+        let launching = others.list(None).unwrap()[0].id;
+        acts(&mut others, launching);
+        Vec::new()
+    });
+}
+
+#[test]
+fn time_spent_waiting_for_admission_is_not_taken_from_the_time_a_launch_may_take() {
+    let fixture = Fixture::new();
+    let machine = SlowToRead {
+        os: Scripted::new(),
+        takes: Duration::from_millis(1100),
+        reading: Mutex::new(0),
+        most_at_once: Mutex::new(0),
+    };
+    machine.os.set_available(gib(13));
+    while_it_is_launching(&machine.os, fixture.path(), |others, launching| {
+        assert_eq!(
+            others.observe(launching, at(31)).unwrap().state,
+            State::Launching,
+            "asked for at 0 and admitted a second later, so at 31 it has been launching for 30"
+        );
+    });
+    let mut store = fixture.store();
+    let job = Jobs::new(&mut store, &machine)
+        .launch(&fixture.needing(10), "lane", at(0))
+        .unwrap();
+    assert_eq!(job.state, State::Launching);
+    assert!(job.launched_at >= at(1), "{}", job.launched_at);
+}
+
+#[test]
+fn a_wait_whose_first_read_of_the_machine_is_slow_is_still_counted_from_when_it_asked() {
+    let fixture = Fixture::new();
+    let machine = SlowToRead {
+        os: Scripted::new(),
+        takes: Duration::from_millis(1100),
+        reading: Mutex::new(0),
+        most_at_once: Mutex::new(0),
+    };
+    machine.os.set_available(gib(1));
+    let mut store = fixture.store();
+    let mut wait = WaitForRoom::new();
+    let refused = Jobs::new(&mut store, &machine).launch_or_wait(
+        &fixture.needing(10),
+        "lane",
+        &mut wait,
+        at(0),
+    );
+    assert!(matches!(refused, Err(Error::NoRoom(_))), "{refused:?}");
+    assert_eq!(wait.began(), Some(at(0)));
+}
+
+#[test]
+fn a_job_stopped_while_its_launch_waited_for_an_answer_is_not_left_running() {
+    let fixture = Fixture::new();
+    while_it_is_launching(&fixture.os, fixture.path(), |others, launching| {
+        others
+            .stop(launching, "owner", "not needed", at(1))
+            .unwrap();
+        assert_eq!(
+            others.observe(launching, at(2)).unwrap().state,
+            State::Stopped
+        );
+    });
+    let mut store = fixture.store();
+    let job = Jobs::new(&mut store, &fixture.os)
+        .launch(&fixture.request(), "owner", at(0))
+        .unwrap();
+    assert_eq!(job.state, State::Stopped);
+    assert_eq!(fixture.os.forgets(), vec![job.name]);
+}
+
 #[test]
 fn two_admissions_on_one_machine_never_overlap_so_two_factories_are_not_promised_the_same_memory() {
     let fixture = Fixture::new();
     let machine = SlowToRead {
         os: Scripted::new(),
+        takes: Duration::from_millis(150),
         reading: Mutex::new(0),
         most_at_once: Mutex::new(0),
     };
