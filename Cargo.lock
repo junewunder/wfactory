@@ -666,6 +666,7 @@ dependencies = [
  "machines",
  "os",
  "proc-macro2",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

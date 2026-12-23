@@ -3,12 +3,14 @@ use std::num::NonZeroUsize;
 use anyhow::Context;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 use jiff::{SignedDuration, Timestamp};
+use store::Store;
 use wf::{Factory, Hand};
 
 use crate::calls::StateLog;
 use crate::comparison::{Asked, Period, Sides, ToolName, parse_friction};
 use crate::count::FrictionName;
 use crate::friction::friction;
+use crate::sent_back::{SentBack, is_gate_failure, sent_back};
 use crate::shared_fixes::shared_fixes;
 use crate::sightings::{News, sight};
 use crate::unit_work::is_in_flight;
@@ -93,8 +95,19 @@ fn command(owner_jobs: &[String]) -> Command {
                 ),
         )
         .subcommand(
+            Command::new("sent-back")
+                .about("Rank what failed check steps failed on, by how many units it sent back")
+                .after_help("Most units first, then most failures. Reads the check steps of every unit, those before a landing included. A session's own run_check is no check step. A step that gave no verdict is not counted, nor is a run at a change's base. A step whose check fails at the base too is counted, also when the gate then passed it.\n\nA step counts once under each thing it failed on, so the rows can add up to more than the failed steps. When the check has a pattern for its failures, those are the names it recorded. Otherwise they come from the output the step kept, its last 4000 bytes, so what was printed earlier is not seen. The first of these that is there is used:\n  1. failed tests, by name, and compiler or lint errors that point at a file. An error counts under its lint when its note or link names one, and otherwise under its message.\n  2. other lines that start with error, but not those of cargo that only say something failed.\n  3. the message the gate ends with, after Error:, each of its lines on its own.\nIn a message, quoted text reads <text>, a path <path> and a number <n>, and a list of them reads as one. A step with no exit code, such as one past its time limit, counts under the reason wf recorded.\n\nA step with none of these counts under its check as unrecognized. A name is a hash of the title, so it stays the same from run to run, and friction show gives up to five of the steps behind it.")
+                .arg(
+                    Arg::new("since")
+                        .long("since")
+                        .value_parser(wf::parse_report_window)
+                        .help("Only steps that ended this recently, such as 2h or 7d (each day is 24 hours)"),
+                ),
+        )
+        .subcommand(
             Command::new("show")
-                .about("Show one friction record over the whole history, with up to five examples for recurring calls")
+                .about("Show one friction record over the whole history, with up to five examples for recurring calls and gate failures")
                 .arg(
                     Arg::new("name")
                         .value_name("NAME")
@@ -122,7 +135,7 @@ fn compare() -> Command {
     };
     Command::new("compare")
         .about("Compare one friction across two periods or two wf builds and say whether it went away")
-        .after_help("Each side gives the sessions judged, how many of them had the friction, and the units of those. One call is enough for a session to have it, also where friction list names a shape only from its second call. A session is judged as friction list judges it for that one friction, and only judged sessions count toward --min-sessions. A session logged twice counts once.\n\nThe verdict is \"too few sessions to say\" when either side has fewer than --min-sessions judged sessions, \"gone\" when no judged session after had the friction, and otherwise \"still there\". It says what changed, not why.\n\nIn a period, a session belongs to the side in which it ended, FROM included and TO not. With builds, it belongs to the wf build that began its step, whenever it ran, and sessions of an unknown build are on neither side and counted.\n\nWith --tool, each side also gives the sessions offered that check, job or tool and those that called it, counted as friction offered counts them, sessions and reviews together. It reads \"used\" when a session after called it, and otherwise \"not used\".\n\ndetour:check-rerun-unchanged and empty-input:NAME count runs and gathers, not sessions, and cannot be compared.\n\nWith --json it prints one object: verdict is too_few_sessions_to_say, gone or still_there, before and after each have sessions_judged, sessions and units, and tool.verdict is used or not_used.")
+        .after_help("Each side gives the sessions judged, how many of them had the friction, and the units of those. One call is enough for a session to have it, also where friction list names a shape only from its second call. A session is judged as friction list judges it for that one friction, and only judged sessions count toward --min-sessions. A session logged twice counts once.\n\nThe verdict is \"too few sessions to say\" when either side has fewer than --min-sessions judged sessions, \"gone\" when no judged session after had the friction, and otherwise \"still there\". It says what changed, not why.\n\nIn a period, a session belongs to the side in which it ended, FROM included and TO not. With builds, it belongs to the wf build that began its step, whenever it ran, and sessions of an unknown build are on neither side and counted.\n\nWith --tool, each side also gives the sessions offered that check, job or tool and those that called it, counted as friction offered counts them, sessions and reviews together. It reads \"used\" when a session after called it, and otherwise \"not used\".\n\ndetour:check-rerun-unchanged, empty-input:NAME and gate-failure:NAME count runs, gathers and failed steps, not sessions, and cannot be compared.\n\nWith --json it prints one object: verdict is too_few_sessions_to_say, gone or still_there, before and after each have sessions_judged, sessions and units, and tool.verdict is used or not_used.")
         .arg(
             Arg::new("name")
                 .value_name("NAME")
@@ -185,7 +198,18 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     match matches.subcommand() {
         Some(("shared", asked)) => return shared(asked, hand),
         Some(("news", asked)) => return news(asked, hand),
+        Some(("sent-back", asked)) => {
+            let found = sent_back_since(hand, since(asked, hand.now())?)?;
+            return hand.show(&found.human(), &serde_json::to_value(&found)?);
+        }
         _ => {}
+    }
+    if let Some(name) = asked_to_show(matches).filter(|name| is_gate_failure(name)) {
+        let found = sent_back_since(hand, None)?;
+        let shown = found.named(name).with_context(|| {
+            format!("no friction is named {name}: friction sent-back shows the name of every gate-failure")
+        })?;
+        return hand.show(&shown.human(), &serde_json::to_value(shown)?);
     }
     let log = StateLog::open(hand.state_dir())?;
     match matches.subcommand() {
@@ -204,10 +228,8 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             let found = log.offered(since_micros, min_sessions.get())?;
             hand.show(&found.human(), &serde_json::to_value(&found)?)
         }
-        Some(("show", asked)) => {
-            let name = asked
-                .get_one::<String>("name")
-                .context("friction show needs a NAME")?;
+        Some(("show", _)) => {
+            let name = asked_to_show(matches).context("friction show needs a NAME")?;
             let found = friction(&log.calls(None, &owner_jobs)?);
             if *name == found.check_reruns.name {
                 let reruns = &found.check_reruns;
@@ -225,7 +247,16 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             let found = log.compare(&asked_to_compare(asked)?, &owner_jobs)?;
             hand.show(&found.human(), &serde_json::to_value(&found)?)
         }
-        _ => anyhow::bail!("friction needs list, shared, news, offered, show or compare"),
+        _ => {
+            anyhow::bail!("friction needs list, shared, news, offered, sent-back, show or compare")
+        }
+    }
+}
+
+fn asked_to_show(matches: &ArgMatches) -> Option<&String> {
+    match matches.subcommand() {
+        Some(("show", asked)) => asked.get_one("name"),
+        _ => None,
     }
 }
 
@@ -237,6 +268,11 @@ fn since(asked: &ArgMatches, now: Timestamp) -> anyhow::Result<Option<Timestamp>
                 .with_context(|| format!("--since {ago} reaches before any time wf can name"))
         })
         .transpose()
+}
+
+fn sent_back_since(hand: &Hand<'_>, since: Option<Timestamp>) -> anyhow::Result<SentBack> {
+    let store = Store::open_to_read(&hand.state_dir().join(wf::DATABASE_FILE))?;
+    sent_back(&lane::failed_check_steps(store.sql()?)?, since)
 }
 
 fn shared(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
@@ -320,7 +356,11 @@ mod tests {
 
     #[test]
     fn a_friction_that_counts_no_sessions_is_sent_to_friction_show() {
-        for name in ["detour:check-rerun-unchanged", "empty-input:issue.json"] {
+        for name in [
+            "detour:check-rerun-unchanged",
+            "empty-input:issue.json",
+            "gate-failure:1a2b3c4d",
+        ] {
             let said = command(&[])
                 .try_get_matches_from(["friction", "compare", name])
                 .unwrap_err()
