@@ -864,6 +864,10 @@ A run can need attention precisely because no lane is making progress. Putting s
 
 Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a model loop the thread only steered. Threads that took over never knew their job or how to wake, and the watch's messages never reached the owner. So the thread the owner talks to is the overseer: it gets `docs/overseer.md` as its job and a wait command that wakes it. The watch's crate is removed, since each behaviour has a home. Lanes idle beside takeable work are a standing fault in `status`, with one wake each. Whether a requeue worked is in `news`. What was tried is shown on the stuck unit, so nothing need be tried twice. The journal is now `report decisions`.
 
+### An owner who is away is reached by another thread's finished turn
+
+T3 Code notifies when a top-level thread finishes, and an overseer's never does: its background wait keeps it running. A dialog there would notify, but it holds back every wake until it is answered. So each decision gets a thread of its own. The daily report is a scheduled task because an overseer that has died cannot report its own death. Its facts come from a command, so they do not rest on what a fresh thread thinks to look up. It leaves out waits that ended as superseded, since a replaced thread's leftover wait would make a dead overseer look alive.
+
 ### The overseer is the last to attend, not the last to wait
 
 A replaced overseer's thread often still has a wait to run. If the latest waiter counted, that wait would take the run back and leave two threads acting on it. So only `attend` names an overseer, and a wait by anyone else ends at once, with its news unread, even when some is pending. A run is called unattended only five minutes after a wait's end, because an overseer that woke needs time to act before it waits again.

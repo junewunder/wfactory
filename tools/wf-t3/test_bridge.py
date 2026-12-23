@@ -1,6 +1,6 @@
 """Test of bridge.py against fake factories, a fake ssh and a fake systemctl. Makes no model calls and
 touches no real factory or service. Run it beside bridge.py and overseer.md, or from tools/wf-t3 in the repo."""
-import datetime, fcntl, json, pathlib, re, shutil, signal, subprocess, sys, tempfile, time
+import datetime, fcntl, json, pathlib, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time
 
 from bridge import wait_minutes
 
@@ -23,8 +23,10 @@ up) if test -f in-flight; then
   echo "$@" >> starts; touch running;;
 status) if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
   if test -f faults; then faults=$(cat faults); else faults='[]'; fi
-  if test -f attended; then attended='{"by":"'$(cat attended)'"}'; else attended=null; fi
-  echo '{"run":'"$run"',"attended":'"$attended"',"faults":'"$faults"',"needs_the_owner":{},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"counts":{"claimed":1}}';;
+  if test -f silent-since; then silent='"'$(cat silent-since)'"'; else silent=null; fi
+  if test -f attended; then attended='{"by":"'$(cat attended)'","unattended_since":'"$silent"'}'; else attended=null; fi
+  if test -f needs; then needs=$(cat needs); else needs='{}'; fi
+  echo '{"run":'"$run"',"attended":'"$attended"',"faults":'"$faults"',"needs_the_owner":'"$needs"',"lanes":[{"lane":"lane-1","unit":5,"running":true}],"counts":{"claimed":1}}';;
 down) echo down >> downs; rm -f running;;
 attend) test -f running || { echo "no run is open" >&2; exit 1; }; echo "$2" > attended;;
 news) echo "$@" >> news-args
@@ -228,6 +230,14 @@ with tempfile.TemporaryDirectory() as tmp:
         assert done.returncode == 0 and not done.stderr, done
         return [json.loads(line) for line in done.stdout.splitlines()]
 
+    def report():
+        done = subprocess.run(shlex.split(scheduled['prompt'].split('\n\n')[1]), cwd='/', capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0 and not done.stderr, done
+        return done.stdout
+
+    def shown(at):
+        return datetime.datetime.fromisoformat(at).astimezone().strftime('%m-%d %H:%M')
+
     def state(name):
         return next(root.glob('wf-oversee-*'))/name
 
@@ -278,6 +288,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert 'retired_watch' not in started
         assert cursors() == {'local': f'{root.name}-0', 'other': 'other-0'}, 'start marks every machine\'s news at the present'
 
+        assert started['daily_report']['tool'] == 'schedule_task' and 'daily_report' in started['next']
+        scheduled = started['daily_report']['arguments']
+        assert scheduled.keys() == {'title', 'prompt', 'schedule', 'bindToCurrentThread'}, 'only fields schedule_task takes'
+        assert scheduled['schedule'] == {'type': 'fixed_time', 'timeOfDay': '09:00'}, 'every day at one local time'
+        assert scheduled['bindToCurrentThread'] is False, 'the report needs a thread of its own: the overseer\'s shows as running and notifies nobody'
+        told = report()
+        assert told.startswith('All is well.\n') and 'No wait of an overseer is on record.' in told, told
+        assert f'local ({socket.gethostname()}): run 7 is open: 1 claimed\n' in told and 'other (fakehost): run 7 is open' in told, told
+
         assert call('start', lanes=5)['run']['id'] == 7
         assert (root/'starts').read_text().splitlines() == ['up --lanes 2 --until 8h --only ready --only small'], 'a second start attaches'
 
@@ -287,6 +306,7 @@ with tempfile.TemporaryDirectory() as tmp:
         unit = next(root.glob('wf-oversee-*')).name + '-7.service'
         assert handed['retired_watch'] == unit and (root/'stopped').read_text().split() == [unit]
         assert handed['guide'] == GUIDE.read_text() and handed['project_notes'] == 'Project notes.\n'
+        assert handed['daily_report'] == started['daily_report'], 'a later overseer finds the scheduled task by its title'
         assert handed['wait_command'].split()[-1] == attends() != first_name, 'each start or take-over attends under a new name'
         assert 'retired_watch' not in call('take_over')
         assert call('status')['machines']['other']['run']['id'] == 7
@@ -405,6 +425,30 @@ with tempfile.TemporaryDirectory() as tmp:
         assert late['ended_by'] == 'superseded' and late['overseer'] is None and late['text'] + '\n' == out, late
         assert {name: m['cursor_after'] for name, m in late['machines'].items()} == before
         assert {m['state'] for m in late['machines'].values()} == {'not_asked'}
+
+        alive = wakes()[-2]
+        told = report()
+        assert f'last wait on record ended {shown(alive["ended"])}, 0h ' in told and '(by failed, as no name)' in told, \
+            'a replaced overseer\'s wait must not pass for the current one\'s: ' + told
+        assert told.startswith('All is well.\n') and cursors() == before and wakes()[-1] == late, 'the report changes nothing'
+
+        long_ago = '2026-12-19T01:00:00Z'
+        (root/'silent-since').write_text(long_ago)
+        (root/'other'/'needs').write_text(json.dumps(dict(
+            questions=[dict(question='q:key', title='Which key signs it?', asked_at=long_ago, waiting=2)],
+            stuck=[dict(unit=32, title='Share a callback', why='cannot: still red\nand a long log', since=long_ago)])))
+        (root/'other'/'faults').write_text(json.dumps([dict(key='low_disk', since=long_ago, reason='Free space is below the floor.')]))
+        told = report()
+        assert told.startswith(f'Not well:\n  - local ({socket.gethostname()}): unattended since {shown(long_ago)}, '), 'a dead overseer shows: ' + told
+        assert f'{attends()} was the last to attend it' in told and f'ended {shown(alive["ended"])}' in told, told
+        asks, faulty, stuck = (told.index(text) for text in ('Which key signs it? (q:key)', 'fault low_disk', 'Share a callback (unit 32): cannot: still red\n'))
+        assert asks < faulty < stuck and 'long log' not in told, 'what needs the owner comes first: ' + told
+        (root/'other'/'disconnected').touch()
+        told = report()
+        assert 'other (fakehost): cannot be reached: ssh: connection lost' in told and 'low_disk' not in told, told
+        for name in ('disconnected', 'needs', 'faults'):
+            (root/'other'/name).unlink()
+        (root/'silent-since').unlink()
 
         low = {'key': 'low_disk', 'since': '2026-12-19T01:00:00Z', 'reason': 'Free space is below the floor.'}
         down = {'key': 'left_down:lane-2', 'since': '2026-12-19T01:10:00Z', 'reason': 'lane-2 was left down.'}
@@ -594,6 +638,7 @@ with tempfile.TemporaryDirectory() as tmp:
             fresh.stdin.close()
             fresh.wait()
         assert (root/'downs').read_text().split() == ['down'] and stopped['run'] is None
+        assert f'local ({socket.gethostname()}): no run is open\n' in report()
     finally:
         p.stdin.close()
         p.wait()
