@@ -15,6 +15,7 @@ fn record(cases: &[Case<'_>], repeats: u32) -> Record {
             name: String::from("Made-up reminder"),
             question: String::from("Does it help?"),
             goal: "#12".parse().unwrap(),
+            parent: None,
         })
         .unwrap();
     record.cases = cases.iter().map(|(case, ..)| (*case).to_owned()).collect();

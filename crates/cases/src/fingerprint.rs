@@ -56,7 +56,8 @@ impl Fingerprint {
         manifest: &Manifest,
     ) -> anyhow::Result<Fingerprint> {
         manifest.refuse_short_revisions()?;
-        Fingerprint::of(root, manifest, &journal::assignment(state_dir, manifest)?)
+        let journaled = journal::assignment(state_dir, manifest)?;
+        Fingerprint::of(root, manifest, &journaled.assignment)
     }
 
     pub(crate) fn of(

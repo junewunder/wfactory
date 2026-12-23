@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use experiments::{New, Records};
+use experiments::{Event, New, Records};
 
 const FINGERPRINT: &str =
     "design_fingerprint = \"42f8cb968e905d80ce258b14867f147f0f8980fc4059b75b5f5995c3cf0aeff9\"\n";
@@ -264,6 +264,7 @@ fn a_new_experiment_under_a_used_name_is_refused_and_writes_nothing() {
             name: String::from("nudge"),
             question: String::from("Does it help?"),
             goal: "#12".parse().unwrap(),
+            parent: None,
         })
         .unwrap_err()
         .to_string();
@@ -412,4 +413,60 @@ fn a_fingerprint_is_one_word_and_no_path_even_where_it_is_not_compared() {
         let more = format!("design_fingerprint = \"{written}\"\n");
         refused(&[("E-001", open("E-001", "One", &more))], "E-001", &[says]);
     }
+}
+
+fn replacing(parent: &str) -> String {
+    child_of(parent).replace("extends", "replaces")
+}
+
+#[test]
+fn a_replaced_record_must_be_closed_and_has_one_replacement() {
+    let closed = || ("E-001", with_status("E-001", "One", "closed", CONCLUSION));
+    let second = || ("E-002", open("E-002", "Two", &replacing("E-001")));
+    assert_eq!(Tree::of(&[closed(), second()]).problems(), [""; 0]);
+    for (status, more) in [("open", ""), ("running", FINGERPRINT)] {
+        refused(
+            &[
+                ("E-001", with_status("E-001", "One", status, more)),
+                second(),
+            ],
+            "E-002",
+            &[
+                &format!("replaces One (E-001), which is {status}"),
+                "another relation",
+            ],
+        );
+    }
+    refused(
+        &[
+            closed(),
+            second(),
+            ("E-003", open("E-003", "Three", &replacing("E-001"))),
+        ],
+        "E-003",
+        &["replaces One (E-001), which Two (E-002) replaces too"],
+    );
+}
+
+#[test]
+fn a_replaced_record_is_not_reopened() {
+    let tree = Tree::of(&[
+        ("E-001", with_status("E-001", "One", "closed", CONCLUSION)),
+        ("E-002", open("E-002", "Two", &replacing("E-001"))),
+    ]);
+    let mut record = tree.records().read("E-001".parse().unwrap()).unwrap();
+    record.outcome = None;
+    record.learned.clear();
+    record.uncertain = None;
+    record.next = None;
+    let refused = tree
+        .records()
+        .transition(record, Event::Reopen)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("replaces One (E-001), which is open"),
+        "{refused}"
+    );
+    assert_eq!(tree.problems(), [""; 0]);
 }

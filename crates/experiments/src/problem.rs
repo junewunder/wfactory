@@ -14,7 +14,7 @@ pub(crate) fn ways_to_change_design(id: Id, status: State) -> String {
         ""
     };
     format!(
-        "Take one of two ways to change the design. Reopen it: {close_first}set its status to open, remove its outcome, learned, uncertain and next, change the design and run experiment start {id}. Or start a new experiment that replaces it: run experiment new, and give the new record a [parent] with id = \"{id}\" and relation = \"replaces\"."
+        "Take one of two ways to change the design. Reopen it: {close_first}set its status to open, remove its outcome, learned, uncertain and next, change the design and run experiment start {id}. Or start a new experiment that replaces it: {close_first}run experiment new with --replaces {id}."
     )
 }
 
@@ -60,6 +60,22 @@ pub enum Problem {
         "{} is its own ancestor, by the parents {}: correct or remove the parent that is wrong", path.display(), chain(through)
     )]
     ParentLoop { path: PathBuf, through: Vec<Id> },
+    #[error(
+        "{} replaces {title}, which is {status}: only a closed experiment can be replaced, so give this record another relation, such as extends, until experiment close has closed {title}", path.display()
+    )]
+    ReplacesUnclosed {
+        path: PathBuf,
+        title: String,
+        status: State,
+    },
+    #[error(
+        "{} replaces {title}, which {first} replaces too: at most one experiment can, so give one of the two another relation or another parent", path.display()
+    )]
+    ReplacedTwice {
+        path: PathBuf,
+        title: String,
+        first: String,
+    },
     #[error(
         "{} is closed without its {}: write what is missing, or correct the status", path.display(), missing.join(", ")
     )]
