@@ -17,6 +17,7 @@ pub struct Detector {
     pub reads_tool: fn(&str) -> bool,
     pub reads_offer: bool,
     pub finds: Finds,
+    pub sessions_do: &'static str,
 }
 
 #[derive(Debug)]
@@ -42,6 +43,7 @@ pub const DETECTORS: &[Detector] = &[
         reads_tool: is_bash,
         reads_offer: false,
         finds: Finds::InEachCall(commands),
+        sessions_do: "run the same shell command by hand",
     },
     Detector {
         kind: Kind::InlineScript,
@@ -50,6 +52,7 @@ pub const DETECTORS: &[Detector] = &[
         reads_tool: is_bash,
         reads_offer: false,
         finds: Finds::InEachCall(inline_scripts),
+        sessions_do: "write the same inline script again",
     },
     Detector {
         kind: Kind::Read,
@@ -58,6 +61,7 @@ pub const DETECTORS: &[Detector] = &[
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
         reads_offer: false,
         finds: Finds::InEachCall(reads),
+        sessions_do: "read the same file",
     },
     Detector {
         kind: Kind::Request,
@@ -70,6 +74,7 @@ pub const DETECTORS: &[Detector] = &[
         },
         reads_offer: false,
         finds: Finds::InEachCall(requests),
+        sessions_do: "ask for the same check or job",
     },
     Detector {
         kind: Kind::Detour,
@@ -81,6 +86,7 @@ pub const DETECTORS: &[Detector] = &[
             detour: ASSIGNMENT_REREAD,
             calls: rereads,
         },
+        sessions_do: "fetch their assignment again before their first edit",
     },
     Detector {
         kind: Kind::Detour,
@@ -89,6 +95,7 @@ pub const DETECTORS: &[Detector] = &[
         reads_tool: is_bash,
         reads_offer: false,
         finds: Finds::InEachCall(jobs_directory_searches),
+        sessions_do: "search the directory that holds the output of every job",
     },
     Detector {
         kind: Kind::Detour,
@@ -100,6 +107,7 @@ pub const DETECTORS: &[Detector] = &[
             detour: sleep_poll::DETOUR,
             is_taken: sleep_poll::is_loop,
         },
+        sessions_do: "sleep in the shell and then look at a job or check",
     },
     Detector {
         kind: Kind::Detour,
@@ -108,6 +116,7 @@ pub const DETECTORS: &[Detector] = &[
         reads_tool: is_bash,
         reads_offer: true,
         finds: Finds::InEachCall(offered_commands::detours),
+        sessions_do: "run a check or job they were offered in the shell instead",
     },
 ];
 

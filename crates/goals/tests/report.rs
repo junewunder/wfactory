@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use goals::{
-    Demonstrated, Fact, Landed, Listed, Listing, Parent, Report, Sources, TOLD_OWNER, report,
+    Demonstrated, Fact, Landed, Listed, Listing, Parent, Places, Report, Sources, TOLD_OWNER,
+    report,
 };
 use lane::OBSERVE_STEP;
 use regex::Regex;
@@ -176,6 +177,7 @@ impl World {
         report(
             self.dir.path(),
             "factory",
+            &Places::of(self.dir.path(), None).unwrap(),
             &self.listing,
             &Sources {
                 demonstrated: &|unit| {
@@ -352,7 +354,7 @@ fn no_id_appears_without_its_title_before_it_even_in_quoted_text() {
     world.asks(announced, Some("release-day"), "Does unit 1 wait for #3?");
     world.sticks(
         announced,
-        "Unit 1 \"Sign the archive\" and\nunit 77 wait on q:release-day, q:gone, #12, #404 and \"Sign the archive\" (unit 1, done)",
+        "Unit 1 \"Sign the archive\" and unit 77 wait on q:release-day, q:gone, #12, #404 and \"Sign the archive\" (unit 1, done)",
     );
     let report = world.reports(&|_| Holds::CannotTell {
         why: String::from("unit 1 moved the copy for #9"),
@@ -493,6 +495,7 @@ fn every_unknown_fact_is_under_what_remains_uncertain_with_its_reason() {
         report(
             world.dir.path(),
             "factory",
+            &Places::of(world.dir.path(), None).unwrap(),
             &world.listing,
             &Sources {
                 demonstrated: &|_| Fact::Unknown {
@@ -584,7 +587,7 @@ fn a_question_or_a_stuck_unit_of_a_filed_child_counts_as_the_goals() {
     );
     world.asks(child, None, "Which tone?");
     world.asks(stray, None, "Which stray?");
-    world.sticks(child, &format!("{} end", "word ".repeat(100)));
+    world.sticks(child, &format!("{} end", "word ".repeat(90)));
     world.sticks(stray, "it strayed");
     let report = world.reports(&holds_the_upload);
     let words = report.human();
@@ -607,7 +610,7 @@ fn a_question_or_a_stuck_unit_of_a_filed_child_counts_as_the_goals() {
         .lines()
         .find(|line| line.starts_with(&stuck))
         .unwrap();
-    assert!(line.len() < 300 && line.ends_with("word"), "{line}");
+    assert!(line.len() < 300 && line.ends_with("word…"), "{line}");
     let whole = &json_of(&report)["goals"][0]["what_remains_uncertain"]["stuck"][0]["why"];
     assert!(whole.as_str().unwrap().ends_with("word end"), "{whole}");
 }
@@ -690,6 +693,41 @@ fn a_landed_issue_shows_what_to_try_and_where_it_departs_from_the_request() {
 }
 
 #[test]
+fn a_recording_shows_one_line_and_no_path_of_the_machine() {
+    let world = World::of_two_goals();
+    let signed = world.works_on(2, "Sign the archive");
+    let tree = world.dir.path().join(format!("work/unit-{signed}-a1"));
+    let line = |what: &str| {
+        format!(
+            "{what}  {}/src/a.rs /home/ada/{what}\nsecond line",
+            tree.display()
+        )
+    };
+    let recorded = json!({
+        "try": line("sign"),
+        "shows": line("signed"),
+        "scope": {"narrower": {"left_out": line("key")}}
+    });
+    world.observes(signed, 1, TOLD_OWNER, &recorded);
+    world.journals_landing(signed, 1, "landed-2");
+    let report = world.reports(&holds_the_upload);
+    assert_eq!(
+        can_do(&report)[0]["recorded"],
+        json!({
+            "try": "sign  src/a.rs [path outside the checkout]",
+            "shows": "signed src/a.rs [path outside the checkout]",
+            "scope": "narrower",
+            "left_out": "key src/a.rs [path outside the checkout]"
+        })
+    );
+    for said in [report.human(), json_of(&report).to_string()] {
+        for hidden in ["/home/", "second line", &tree.display().to_string()] {
+            assert!(!said.contains(hidden), "{hidden:?}: {said}");
+        }
+    }
+}
+
+#[test]
 fn only_the_attempt_that_landed_says_what_to_try() {
     let narrower = json!({"narrower": {"left_out": "the key"}});
     let handed_back = told("sign --draft", &narrower);
@@ -740,7 +778,7 @@ fn an_issue_that_has_not_landed_shows_no_command() {
 fn a_recording_that_cannot_be_read_is_uncertain_and_not_called_missing() {
     let world = World::of_two_goals();
     let signed = world.works_on(2, "Sign the archive");
-    world.observes(signed, 1, TOLD_OWNER, &json!({"try": "sign"}));
+    world.observes(signed, 1, TOLD_OWNER, &json!("quoted transcript"));
     world.journals_landing(signed, 1, "landed-2");
     let report = world.reports(&holds_the_upload);
     let words = report.human();
@@ -751,10 +789,11 @@ fn a_recording_that_cannot_be_read_is_uncertain_and_not_called_missing() {
     );
     assert!(
         parts[3].contains(
-            "- Sign the archive (#2): cannot tell what its session recorded to try. the journal holds a reading this program cannot read: missing field"
+            "- Sign the archive (#2): cannot tell what its session recorded to try. the journal holds a reading of a shape this program does not read"
         ),
         "{words}"
     );
+    assert!(!words.contains("quoted transcript"), "{words}");
     assert_eq!(can_do(&report)[0].get("recorded"), Some(&Value::Null));
 }
 
@@ -773,7 +812,7 @@ fn what_waits_on_the_owner_stands_before_the_first_goal_with_all_it_takes_to_dec
     let signed = world.works_on(2, "Sign the archive");
     let options = [
         option("friday", "On Friday", "It goes out with the release"),
-        option("monday", "On Monday", "It waits for\n#3"),
+        option("monday", "On Monday", "\nIt waits for #3\nand more"),
         option("never", "Not at all", "Nobody is told"),
     ];
     let which_day = NewQuestion {

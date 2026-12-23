@@ -29,7 +29,7 @@ enum ObserveRecord {
 pub enum ObservedUnread {
     #[error("the state database: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    #[error("the journal holds a reading this program cannot read: {0}")]
+    #[error("the journal holds a reading of a shape this program does not read")]
     Shape(#[from] serde_json::Error),
     #[error("the reading failed: {0}")]
     Failed(String),

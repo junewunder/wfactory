@@ -5,6 +5,7 @@ use wf::report::shell::Pipeline;
 
 use crate::calls::{Call, Calls, Session};
 use crate::detectors::requested;
+use crate::offered::OfferKind;
 use crate::offers::Offered;
 
 pub const OFFERED_COMMAND_IN_SHELL: &str = "offered-command-in-shell";
@@ -65,6 +66,28 @@ pub(crate) fn detours(calls: &Calls, call: &Call) -> Vec<String> {
         .then(|| String::from(OFFERED_COMMAND_IN_SHELL))
         .into_iter()
         .collect()
+}
+
+pub(crate) fn offered_and_used(offered: &Offered, call: &Call) -> Vec<(OfferKind, String)> {
+    run_in_shell(offered, call)
+        .into_iter()
+        .chain(asked_for(offered, call))
+        .map(|named| {
+            let kind = if named.asked_with == lane::RUN_CHECK_TOOL {
+                OfferKind::Check
+            } else {
+                OfferKind::Job
+            };
+            (kind, named.name.to_owned())
+        })
+        .collect()
+}
+
+fn asked_for<'a>(offered: &'a Offered, call: &Call) -> Option<OfferedName<'a>> {
+    let asked = requested(call)?;
+    commands_of(offered)
+        .map(|command| command.named)
+        .find(|named| (named.asked_with, named.name) == (asked.tool, asked.name.as_str()))
 }
 
 fn run_in_shell<'a>(offered: &'a Offered, call: &Call) -> BTreeSet<OfferedName<'a>> {
@@ -128,12 +151,7 @@ pub(crate) fn uses(calls: &Calls, judges: impl Fn(Session) -> bool) -> Vec<Offer
                 used.in_shell.insert(session.session);
                 used.shell_calls += 1;
             }
-            let asked = requested(call).and_then(|asked| {
-                commands_of(offered)
-                    .map(|command| command.named)
-                    .find(|named| (named.asked_with, named.name) == (asked.tool, &asked.name))
-            });
-            if let Some(named) = asked {
+            if let Some(named) = asked_for(offered, call) {
                 uses.entry(named).or_default().asked.insert(session.session);
             }
         }

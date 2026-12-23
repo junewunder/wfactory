@@ -60,6 +60,14 @@ impl Fake {
         let writes = |call: &Vec<String>| call.iter().any(|arg| arg == "POST");
         self.calls().into_iter().filter(writes).collect()
     }
+
+    pub fn links_written(&self) -> Vec<(String, String)> {
+        self.writes()
+            .into_iter()
+            .filter(|call| call.iter().any(|arg| arg == "-F"))
+            .map(|call| (call[4].clone(), call[6].clone()))
+            .collect()
+    }
 }
 
 pub fn someones_issue(number: u64, by: &str, body: &str) -> Value {
