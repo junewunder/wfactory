@@ -8,18 +8,29 @@ use super::{OwnerAct, QuestionCommand};
 
 #[derive(Debug, Subcommand)]
 pub enum TrackerCommand {
-    #[command(about = "Queue a new unit at the back of the line")]
+    #[command(
+        about = "Queue a new unit at the back of the line, or with --like do an earlier one again",
+        after_help = "With --like, the title, body, kind, payload, labels and priority come from the earlier unit, and each one given here replaces its own, except that --label adds to them. The new unit starts from the branch as it is now, with no attempts, needs, key or --from commit of the earlier one. Use it for work that repeats, or to bring back a dropped unit."
+    )]
     Add {
-        #[arg(help = "A short title for the unit")]
-        title: String,
-        #[arg(long, default_value = "", help = "What the unit asks for, in full")]
-        body: String,
+        #[arg(
+            required_unless_present = "like",
+            help = "A short title for the unit; with --like, the earlier unit's if left out"
+        )]
+        title: Option<String>,
         #[arg(
             long,
-            default_value = "unit",
-            help = "Which program works the unit, such as unit or review"
+            value_name = "ID",
+            help = "Make the unit like this earlier one, whatever its state, with only the differences given; a unit made from a GitHub issue is refused"
         )]
-        kind: String,
+        like: Option<i64>,
+        #[arg(long, help = "What the unit asks for, in full")]
+        body: Option<String>,
+        #[arg(
+            long,
+            help = "Which program works the unit, such as unit or review; unit if neither this nor --like is given"
+        )]
+        kind: Option<String>,
         #[arg(
             long = "needs",
             value_name = "UNIT|q:QUESTION|probe:NAME:ARG|after:TIME",
@@ -53,11 +64,10 @@ pub enum TrackerCommand {
         labels: Vec<String>,
         #[arg(
             long,
-            default_value_t = 0,
             allow_negative_numbers = true,
-            help = "Claimed before every unit of lower priority, oldest first among equals"
+            help = "Claimed before every unit of lower priority, oldest first among equals; 0 if neither this nor --like is given"
         )]
-        priority: i64,
+        priority: Option<i64>,
     },
     #[command(
         about = "Add labels to a unit and remove them, such as +gpu -small",

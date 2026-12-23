@@ -11,6 +11,7 @@ mod hand;
 mod install;
 mod issue_needs;
 mod job;
+mod like;
 mod logging;
 mod mcp;
 mod move_back;

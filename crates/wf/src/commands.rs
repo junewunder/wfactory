@@ -13,6 +13,7 @@ use tracker::{
 };
 
 use crate::cli::{Command, QuestionCommand, ReportCommand, ToolsAsked, TrackerCommand};
+use crate::like::{Earlier, Given};
 use crate::logging::log_path;
 use crate::output::{Output, Render};
 
@@ -244,6 +245,7 @@ fn execute_tracker(
     match command {
         TrackerCommand::Add {
             title,
+            like,
             body,
             kind,
             needs,
@@ -255,20 +257,35 @@ fn execute_tracker(
         } => {
             refuse_unregistered_probes(needs, probes)?;
             let start = from.as_deref().map(resolve_start).transpose()?;
-            let new = NewUnit {
-                title,
-                body,
-                kind,
-                needs,
-                starts_from: start.as_ref().map(|start| start.commit.as_str()),
+            let earlier = like
+                .map(|id| tracker(state_dir, now, |tracker| Ok(tracker.show(UnitId(id))?.0)))
+                .transpose()?;
+            let given = Given {
+                title: title.as_deref(),
+                body: body.as_deref(),
+                kind: kind.as_deref(),
                 payload: payload.as_ref(),
                 labels,
                 priority: *priority,
             };
+            let filled = given.filled_from(earlier.as_ref())?;
+            let new = NewUnit {
+                title: &filled.title,
+                body: &filled.body,
+                kind: &filled.kind,
+                needs,
+                starts_from: start.as_ref().map(|start| start.commit.as_str()),
+                payload: filled.payload.as_ref(),
+                labels: &filled.labels,
+                priority: filled.priority,
+            };
             let (ensured, needs) = tracker(state_dir, now, |tracker| {
-                let ensured = match key {
-                    Some(key) => tracker.ensure(key, &new, now)?,
-                    None => Ensured::Added(tracker.add_unit(&new, now)?),
+                let ensured = match (&earlier, key) {
+                    (Some(earlier), key) => {
+                        tracker.add_like(earlier.id, key.as_deref(), &new, now)?
+                    }
+                    (None, Some(key)) => tracker.ensure(key, &new, now)?,
+                    (None, None) => Ensured::Added(tracker.add_unit(&new, now)?),
                 };
                 let needs = tracker.needs(ensured.id(), now)?;
                 Ok((ensured, needs))
@@ -285,13 +302,14 @@ fn execute_tracker(
                     out.show(&Added {
                         added: true,
                         id,
-                        title: title.clone(),
-                        kind: kind.clone(),
                         needs,
                         starts_from: start.map(|start| start.commit),
+                        like: earlier.map(|earlier| Earlier::of(earlier, key.as_deref())),
                         key: key.clone(),
-                        labels: labels.clone(),
-                        priority: *priority,
+                        title: filled.title,
+                        kind: filled.kind,
+                        labels: filled.labels,
+                        priority: filled.priority,
                     })
                 }
             }
@@ -343,6 +361,8 @@ fn execute_tracker(
                     waiting: tracker.wait_of(id, now)?,
                     parent: tracker.parent_of(id)?,
                     children: tracker.children(id)?,
+                    made_like: tracker.made_like(id)?,
+                    made_from: tracker.made_from(id)?,
                     transitions,
                     candidates: tracker.candidates(id)?,
                 })
@@ -665,11 +685,14 @@ struct Added {
     key: Option<String>,
     labels: Vec<String>,
     priority: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    like: Option<Earlier>,
 }
 
 impl Render for Added {
     fn human(&self) -> String {
         let mut lines = vec![format!("added unit {}: {}", self.id, self.title)];
+        lines.extend(self.like.iter().flat_map(Earlier::lines));
         lines.extend(self.key.iter().map(|key| format!("key: {key}")));
         if !self.labels.is_empty() {
             lines.push(format!("labels: {}", self.labels.join(" ")));
@@ -1202,6 +1225,10 @@ struct Shown {
     parent: Option<Parent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     children: Vec<Child>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    made_like: Option<Unit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    made_from: Vec<Unit>,
     transitions: Vec<Transition>,
     candidates: Vec<Candidate>,
 }
@@ -1244,6 +1271,8 @@ impl Render for Shown {
                 parent.unit.id, parent.unit.title, parent.unit.state, parent.key
             ));
         }
+        lines.extend(self.made_like.iter().map(crate::like::made_like_line));
+        lines.extend(self.made_from.iter().map(crate::like::made_from_line));
         if !self.unit.payload.is_null() {
             lines.push(format!("payload: {}", self.unit.payload));
         }

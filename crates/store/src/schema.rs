@@ -1241,6 +1241,17 @@ CREATE TABLE flaky_test (
 ",
         then: None,
     },
+    Migration {
+        name: "made_like",
+        sql: "
+CREATE TABLE made_like (
+  unit INTEGER PRIMARY KEY REFERENCES unit(id),
+  earlier INTEGER NOT NULL REFERENCES unit(id) CHECK (earlier != unit)
+) STRICT;
+CREATE INDEX made_like_earlier ON made_like(earlier);
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

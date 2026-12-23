@@ -785,6 +785,13 @@ A program files one with `cx.add_unit` and waits on it as on anything else.
 Dropping work is the owner's call, unit by unit: a parent dropped by mistake must not take children an hour from landing with it.
 `tracker park` and `tracker drop` name the children left open instead.
 
+### Work is done again as a new unit, and an earlier unit is the template
+
+Done and dropped stay final: reopening one would mix a second piece of work into the attempts, candidates and landing of the first.
+Nothing keeps templates, which would be a second description of work to hold in step with the units made from it.
+A key stays behind because it names one piece of work, and the starting commit because the branch has moved since.
+A unit made from a GitHub issue is not copied: its key is what claims the issue across machines, so a copy without it could work an issue another machine holds.
+
 ### A lane stops only by being killed
 
 There is no graceful shutdown to get wrong.
