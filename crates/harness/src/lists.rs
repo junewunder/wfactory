@@ -1,20 +1,23 @@
+mod decisions;
+mod entries;
+mod machines;
+mod manifest;
 mod names;
 
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use wf::{Resolver, Stop};
 
 use names::Rendered;
 
-const LISTS_OF_LINES: [&str; 6] = [
+const LISTS_OF_LINES: [&str; 4] = [
     "crates/store/src/schema.rs",
-    "crates/machines/src/lib.rs",
-    "Cargo.toml",
-    "crates/harness/Cargo.toml",
+    machines::FILE,
     "crates/harness/src/main.rs",
     "xtask/src/main.rs",
 ];
@@ -23,7 +26,9 @@ const LISTS_OF_NAMES: &str = "**/*.rs";
 pub fn resolver() -> Result<Resolver, Stop> {
     Ok(Resolver::new(
         "lists",
-        LISTS_OF_LINES.into_iter().chain([LISTS_OF_NAMES]),
+        manifest::in_workspace()
+            .into_iter()
+            .chain([decisions::FILE, LISTS_OF_NAMES].map(String::from)),
         resolve,
     )?)
 }
@@ -40,6 +45,63 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
     if !path.symlink_metadata().is_ok_and(|found| found.is_file()) {
         return Ok(());
     }
+    let [Some(base), Some(ancestor), Some(pr)] = [
+        staged(tree, 3, file)?,
+        staged(tree, 1, file)?,
+        staged(tree, 2, file)?,
+    ] else {
+        return Ok(());
+    };
+    let sides = [base.as_str(), ancestor.as_str(), pr.as_str()];
+    let settled = if file == decisions::FILE {
+        merged_by_entry(sides, decisions::merged)
+    } else if path.ends_with(manifest::FILE_NAME) {
+        merged_by_entry(sides, manifest::merged)
+    } else {
+        return settle_code(tree, file, sides);
+    };
+    match settled {
+        Some(settled) => {
+            fs::write(&path, settled)?;
+            stage(tree, file)
+        }
+        None => Ok(()),
+    }
+}
+
+fn merged_by_entry(
+    sides: [&str; 3],
+    merged: impl Fn([&str; 3]) -> Option<String>,
+) -> Option<String> {
+    let windows = |text: &str| text.replace('\n', "\r\n");
+    let unix = sides.map(|side| side.replace("\r\n", "\n"));
+    let sides_unix = unix.each_ref().map(String::as_str);
+    if sides == sides_unix {
+        merged(sides_unix)
+    } else if sides == unix.each_ref().map(|side| windows(side)) {
+        merged(sides_unix).map(|text| windows(&text))
+    } else {
+        None
+    }
+}
+
+fn settle_code(tree: &Path, file: &str, sides: [&str; 3]) -> io::Result<()> {
+    if file == machines::FILE && sides.into_iter().any(machines::has_a_list) {
+        let Some(sides) = machines::with_one_list(sides) else {
+            return Ok(());
+        };
+        return settle_lines(tree, file, sides.each_ref().map(String::as_str), 0);
+    }
+    settle_lines(tree, file, sides, 1)
+}
+
+fn settle_lines(
+    tree: &Path,
+    file: &str,
+    sides: [&str; 3],
+    fewest_conflicts: i32,
+) -> io::Result<()> {
+    let [base, ancestor, pr] = sides.map(|side| stored(tree, side));
     let merged = Command::new("git")
         .current_dir(tree)
         .args([
@@ -53,42 +115,42 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
             "ancestor",
             "-L",
             "pr",
-            &format!(":3:{file}"),
-            &format!(":1:{file}"),
-            &format!(":2:{file}"),
+            &base?,
+            &ancestor?,
+            &pr?,
         ])
         .output()?;
-    let Some(count @ 1..=127) = merged.status.code() else {
+    let Some(count) = merged
+        .status
+        .code()
+        .filter(|count| (fewest_conflicts..=127).contains(count))
+    else {
         return Ok(());
     };
     let Ok(content) = String::from_utf8(merged.stdout) else {
         return Ok(());
     };
-    let of_names = file.ends_with(".rs");
-    let Some(joined) = pieces(&content, count)
-        .and_then(|pieces| joined(pieces, LISTS_OF_LINES.contains(&file), of_names))
+    let Some(joined) =
+        pieces(&content, count).and_then(|pieces| joined(pieces, LISTS_OF_LINES.contains(&file)))
     else {
         return Ok(());
     };
-    if of_names {
-        let [base, ancestor, pr] = [3, 1, 2].map(|stage| staged(tree, stage, file));
-        if !names::hold_in_whole_file(&joined.text, [&base?, &ancestor?, &pr?]) {
-            return Ok(());
-        }
+    if !names::hold_in_whole_file(&joined.text, sides) {
+        return Ok(());
     }
     let newline_style = match content.split_inclusive('\n').next() {
         Some(first) if first.ends_with("\r\n") => "Windows",
         _ => "Unix",
     };
+    let path = tree.join(file);
     fs::write(&path, joined.text)?;
-    if of_names
-        && !Command::new("rustfmt")
-            .current_dir(tree)
-            .args(["--edition", "2024", "--config"])
-            .arg(format!("skip_children=true,newline_style={newline_style}"))
-            .arg(file)
-            .status()?
-            .success()
+    if !Command::new("rustfmt")
+        .current_dir(tree)
+        .args(["--edition", "2024", "--config"])
+        .arg(format!("skip_children=true,newline_style={newline_style}"))
+        .arg(file)
+        .status()?
+        .success()
     {
         return Ok(());
     }
@@ -100,6 +162,10 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
     {
         return Ok(());
     }
+    stage(tree, file)
+}
+
+fn stage(tree: &Path, file: &str) -> io::Result<()> {
     if !Command::new("git")
         .current_dir(tree)
         .args(["add", "--", file])
@@ -111,15 +177,32 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn staged(tree: &Path, stage: u8, file: &str) -> io::Result<String> {
+fn stored(tree: &Path, content: &str) -> io::Result<String> {
+    let mut storing = Command::new("git")
+        .current_dir(tree)
+        .args(["hash-object", "-w", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = storing.stdin.take() {
+        stdin.write_all(content.as_bytes())?;
+    }
+    let stored = storing.wait_with_output()?;
+    if !stored.status.success() {
+        return Err(io::Error::other("git hash-object failed"));
+    }
+    Ok(String::from_utf8_lossy(&stored.stdout).trim().to_owned())
+}
+
+fn staged(tree: &Path, stage: u8, file: &str) -> io::Result<Option<String>> {
     let shown = Command::new("git")
         .current_dir(tree)
         .args(["cat-file", "blob", &format!(":{stage}:{file}")])
         .output()?;
     if !shown.status.success() {
-        return Err(io::Error::other("git cat-file failed"));
+        return Ok(None);
     }
-    Ok(String::from_utf8_lossy(&shown.stdout).into_owned())
+    Ok(String::from_utf8(shown.stdout).ok())
 }
 
 fn is_marker(line: &str, marker: &str) -> bool {
@@ -168,7 +251,7 @@ fn pieces(content: &str, mut count: i32) -> Option<Vec<Piece>> {
     (count == 0).then_some(pieces)
 }
 
-fn joined(pieces: Vec<Piece>, of_lines: bool, of_names: bool) -> Option<Rendered> {
+fn joined(pieces: Vec<Piece>, of_lines: bool) -> Option<Rendered> {
     let mut joined = Rendered {
         text: String::new(),
         unformatted: Vec::new(),
@@ -186,8 +269,7 @@ fn joined(pieces: Vec<Piece>, of_lines: bool, of_names: bool) -> Option<Rendered
             }
             Piece::Conflict { base, ancestor, pr } => (base, ancestor, pr),
         };
-        if of_names && let Some(list) = merged_names(&joined.text, [&base, &ancestor, &pr], &pieces)
-        {
+        if let Some(list) = merged_names(&joined.text, [&base, &ancestor, &pr], &pieces) {
             joined.text.truncate(list.start);
             joined.text.push_str(&list.rendered.text);
             joined.unformatted.extend(list.rendered.unformatted);
@@ -616,6 +698,261 @@ mod tests {
             "use a::{B, C, D};\n"
         );
         assert!(!git(tree, &["ls-files", "-u", renamed_away])?.is_empty());
+        Ok(())
+    }
+
+    const CRATE: &str = "crates/any/Cargo.toml";
+
+    fn in_each_line_ending(
+        file: &str,
+        [ancestor, base, pr]: [&str; 3],
+        settled: Option<&str>,
+        what: &str,
+    ) -> io::Result<()> {
+        for ending in ["\n", "\r\n"] {
+            let with_ending = |text: &str| text.replace('\n', ending);
+            assert_eq!(
+                settled_in(
+                    file,
+                    &with_ending(ancestor),
+                    &with_ending(base),
+                    &with_ending(pr)
+                )?,
+                settled.map(with_ending),
+                "{what}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn whole_decisions_from_both_sides_stay_with_one_blank_line_between() -> io::Result<()> {
+        for (what, ancestor, base, pr, merged) in [
+            (
+                "between two entries",
+                "# Why\n\nIntro.\n\n## Jobs\n\n### First\n\nOne.\n\n### Last\n\nEnd.\n",
+                "# Why\n\nIntro.\n\n## Jobs\n\n### First\n\nOne.\n\n### Zebra\n\nZ one.\n\nZ two.\n\n### Last\n\nEnd.\n",
+                "# Why\n\nIntro.\n\n## Jobs\n\n### First\n\nOne.\n\n### Apple\n\nA.\n\n### Last\n\nEnd.\n",
+                "# Why\n\nIntro.\n\n## Jobs\n\n### First\n\nOne.\n\n### Zebra\n\nZ one.\n\nZ two.\n\n### Apple\n\nA.\n\n### Last\n\nEnd.\n",
+            ),
+            (
+                "at the end of the file",
+                "## Jobs\n\n### First\n\nOne.\n",
+                "## Jobs\n\n### First\n\nOne.\n\n### Zebra\n\nZ.\n",
+                "## Jobs\n\n### First\n\nOne.\n\n### Apple\n\nA.\n",
+                "## Jobs\n\n### First\n\nOne.\n\n### Zebra\n\nZ.\n\n### Apple\n\nA.\n",
+            ),
+            (
+                "an entry at the end of a topic, where the base branch opened a new topic",
+                "## Jobs\n\n### First\n\nOne.\n",
+                "## Jobs\n\n### First\n\nOne.\n\n## Cache\n\n### Zebra\n\nZ.\n",
+                "## Jobs\n\n### First\n\nOne.\n\n### Apple\n\nA.\n",
+                "## Jobs\n\n### First\n\nOne.\n\n### Apple\n\nA.\n\n## Cache\n\n### Zebra\n\nZ.\n",
+            ),
+            (
+                "beside an entry the base branch retitled",
+                "## Jobs\n\n### First\n\nOne.\n",
+                "## Jobs\n\n### First, again\n\nOne.\n",
+                "## Jobs\n\n### First\n\nOne.\n\n### Apple\n\nA.\n",
+                "## Jobs\n\n### First, again\n\nOne.\n\n### Apple\n\nA.\n",
+            ),
+            (
+                "a heading inside a code block is no entry",
+                "## Jobs\n\n### First\n\nOne.\n",
+                "## Jobs\n\n### First\n\nOne.\n\n### Zebra\n\n```\n### First\n```\n",
+                "## Jobs\n\n### First\n\nOne.\n\n### Apple\n\nA.\n",
+                "## Jobs\n\n### First\n\nOne.\n\n### Zebra\n\n```\n### First\n```\n\n### Apple\n\nA.\n",
+            ),
+        ] {
+            in_each_line_ending(decisions::FILE, [ancestor, base, pr], Some(merged), what)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_decision_the_two_sides_disagree_on_is_left_to_the_session() -> io::Result<()> {
+        let ancestor = "## Jobs\n\n### First\n\nOne.\n\n### Last\n\nEnd.\n";
+        let deleted = "## Jobs\n\n### Last\n\nEnd.\n";
+        for (what, one, other) in [
+            (
+                "edited and deleted",
+                "## Jobs\n\n### First\n\nOne, edited.\n\n### Last\n\nEnd.\n",
+                deleted,
+            ),
+            (
+                "retitled and deleted",
+                "## Jobs\n\n### First, again\n\nOne.\n\n### Last\n\nEnd.\n",
+                deleted,
+            ),
+            (
+                "edited twice",
+                "## Jobs\n\n### First\n\nOne, edited.\n\n### Last\n\nEnd.\n",
+                "## Jobs\n\n### First\n\nOne, changed.\n\n### Last\n\nEnd.\n",
+            ),
+            (
+                "added twice under one heading",
+                "## Jobs\n\n### First\n\nOne.\n\n### New\n\nA.\n\n### Last\n\nEnd.\n",
+                "## Jobs\n\n### First\n\nOne.\n\n### New\n\nB.\n\n### Last\n\nEnd.\n",
+            ),
+            (
+                "moved to two topics",
+                "## Jobs\n\n### Last\n\nEnd.\n\n## Cache\n\n### First\n\nOne.\n",
+                "## Jobs\n\n### Last\n\nEnd.\n\n## Lanes\n\n### First\n\nOne.\n",
+            ),
+            (
+                "added to a topic the other side deleted",
+                "## Jobs\n\n### First\n\nOne.\n\n### New\n\nA.\n\n### Last\n\nEnd.\n",
+                "## Cache\n\n### Other\n\nO.\n",
+            ),
+            (
+                "reordered beside an addition",
+                "## Jobs\n\n### Last\n\nEnd.\n\n### First\n\nOne.\n",
+                "## Jobs\n\n### First\n\nOne.\n\n### New\n\nA.\n\n### Last\n\nEnd.\n",
+            ),
+        ] {
+            for [base, pr] in [[one, other], [other, one]] {
+                in_each_line_ending(decisions::FILE, [ancestor, base, pr], None, what)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dependencies_from_both_sides_stay_in_every_manifest_of_the_workspace() -> io::Result<()> {
+        for file in [
+            "Cargo.toml",
+            CRATE,
+            "examples/later/Cargo.toml",
+            "xtask/Cargo.toml",
+        ] {
+            in_each_line_ending(
+                file,
+                [
+                    "[package]\nname = \"any\"\n\n[dependencies]\nkept.workspace = true\n",
+                    "[package]\nname = \"any\"\n\n[dependencies]\nkept.workspace = true\nzebra = { workspace = true, features = [\n    \"one\",\n] }\n\n[dev-dependencies]\nyak.workspace = true\n",
+                    "[package]\nname = \"any\"\n\n[dependencies]\nkept.workspace = true\napple.workspace = true\n\n[dev-dependencies]\nbear.workspace = true\n",
+                ],
+                Some(
+                    "[package]\nname = \"any\"\n\n[dependencies]\nkept.workspace = true\nzebra = { workspace = true, features = [\n    \"one\",\n] }\napple.workspace = true\n\n[dev-dependencies]\nyak.workspace = true\nbear.workspace = true\n",
+                ),
+                file,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_manifest_outside_the_workspace_is_not_handed_over() {
+        assert!(resolver().is_ok_and(|resolver| {
+            [
+                "other/Cargo.toml",
+                "crates/any/fixture/Cargo.toml",
+                "docs/harness.md",
+            ]
+            .iter()
+            .all(|file| !resolver.settles(file))
+        }));
+    }
+
+    #[test]
+    fn a_dependency_one_side_moved_to_another_table_moves() -> io::Result<()> {
+        let ancestor =
+            "[dependencies]\nkept.workspace = true\n\n[dev-dependencies]\nmoved.workspace = true\n";
+        let moved = "[dependencies]\nkept.workspace = true\nmoved.workspace = true\n";
+        let added_beside = "[dependencies]\nkept.workspace = true\nadded.workspace = true\n\n[dev-dependencies]\nmoved.workspace = true\ntried.workspace = true\n";
+        let dev = "\n[dev-dependencies]\ntried.workspace = true\n";
+        in_each_line_ending(
+            CRATE,
+            [ancestor, moved, added_beside],
+            Some(&format!("{moved}added.workspace = true\n{dev}")),
+            "moved by the base branch",
+        )?;
+        in_each_line_ending(
+            CRATE,
+            [ancestor, added_beside, moved],
+            Some(&format!(
+                "[dependencies]\nkept.workspace = true\nadded.workspace = true\nmoved.workspace = true\n{dev}"
+            )),
+            "moved by the pull request",
+        )
+    }
+
+    #[test]
+    fn a_dependency_the_two_sides_disagree_on_is_left_to_the_session() -> io::Result<()> {
+        let ancestor = "[dependencies]\nkept.workspace = true\nold = { workspace = true, features = [\"a\"] }\n";
+        let deleted = "[dependencies]\nkept.workspace = true\n";
+        for (what, one, other) in [
+            (
+                "added with different features",
+                format!("{ancestor}new = {{ workspace = true, features = [\"a\"] }}\n"),
+                format!("{ancestor}new = {{ workspace = true, features = [\"b\"] }}\n"),
+            ),
+            (
+                "added with different features in tables of its own",
+                format!("{ancestor}\n[dependencies.new]\nworkspace = true\n"),
+                format!("{ancestor}\n[dependencies.new]\nworkspace = true\nfeatures = [\"b\"]\n"),
+            ),
+            (
+                "added inline and in a table of its own",
+                format!("{ancestor}new.workspace = true\n"),
+                format!("{ancestor}\n[dependencies.new]\nworkspace = true\n"),
+            ),
+            (
+                "added to two tables",
+                format!("{ancestor}new.workspace = true\n"),
+                format!("{ancestor}\n[dev-dependencies]\nnew.workspace = true\n"),
+            ),
+            (
+                "edited and deleted",
+                ancestor.replace("\"a\"", "\"a\", \"b\""),
+                String::from(deleted),
+            ),
+            (
+                "edited and moved",
+                ancestor.replace("\"a\"", "\"a\", \"b\""),
+                format!(
+                    "{deleted}\n[dev-dependencies]\nold = {{ workspace = true, features = [\"a\"] }}\n"
+                ),
+            ),
+        ] {
+            for [base, pr] in [[&one, &other], [&other, &one]] {
+                in_each_line_ending(CRATE, [ancestor, base, pr], None, what)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn modules_from_both_sides_stay_indented_in_the_machines_list() -> io::Result<()> {
+        let list = |import: &str, modules: &[&str]| {
+            let modules: String = modules
+                .iter()
+                .map(|module| format!("    pub mod {module};\n"))
+                .collect();
+            format!(
+                "use a::{import};\n\nmacro_rules! machines {{\n    () => {{}};\n}}\n\nmachines! {{\n{modules}}}\n\nfn stays() {{}}\n"
+            )
+        };
+        for (what, imports, merged) in [
+            ("in the list alone", ["B", "B", "B"], "B"),
+            (
+                "in the list and in an import",
+                ["B", "{B, D}", "{B, C}"],
+                "{B, C, D}",
+            ),
+        ] {
+            let [ancestor, base, pr] = imports;
+            in_each_line_ending(
+                machines::FILE,
+                [
+                    &list(ancestor, &["unit", "gone", "job"]),
+                    &list(base, &["unit", "gone", "job", "zebra"]),
+                    &list(pr, &["unit", "job", "apple"]),
+                ],
+                Some(&list(merged, &["unit", "job", "zebra", "apple"])),
+                what,
+            )?;
+        }
         Ok(())
     }
 }
