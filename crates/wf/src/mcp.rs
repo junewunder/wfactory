@@ -97,6 +97,7 @@ pub struct ToolScope<'a> {
     pub submitter: Submitter,
     pub session: &'a str,
     pub workspace: &'a Path,
+    pub answers: &'a [tracker::Answer],
 }
 
 pub fn check_tools(tools: &[SessionTool]) -> Result<(), String> {
@@ -1320,39 +1321,33 @@ impl Server<'_> {
         answer
     }
 
+    fn answers_to(&self, unit: UnitId) -> Result<Vec<tracker::Answer>, tracker::Error> {
+        tracker::answers(self.store.sql()?, unit)
+    }
+
     fn factory_tool(&mut self, name: &str, arguments: &Value) -> Answer {
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
             return Answer::refused(format!("no tool named {name:?}"));
         };
-        if let (ToolFn::OnUnit(call), Served::Owner(_)) = (tool.call, &self.session) {
-            let scope = match self.unit_scope() {
-                Ok(scope) => scope,
-                Err(text) => return Answer::refused(format!("{name} {text}")),
-            };
-            return match call(
-                &ToolScope {
-                    unit: &scope.unit,
-                    attempt: scope.attempt,
-                    submitter: scope.submitter,
-                    session: &scope.session,
-                    workspace: &scope.workspace,
-                },
-                arguments,
-            ) {
-                Ok(text) => Answer::ok(text),
-                Err(text) => Answer::refused(text),
-            };
-        }
         let answered = match (tool.call, &self.session) {
-            (ToolFn::OnUnit(call), Served::Lane(scope)) => call(
-                &ToolScope {
-                    unit: &scope.unit,
-                    attempt: scope.attempt,
-                    submitter: scope.submitter,
-                    session: &scope.session,
-                    workspace: &scope.workspace,
+            (ToolFn::OnUnit(call), _) => self.unit_scope().map_or_else(
+                |text| Err(format!("{name} {text}")),
+                |scope| {
+                    let answers = self
+                        .answers_to(scope.unit.id)
+                        .map_err(|error| format!("cannot read this unit's answers: {error}"))?;
+                    call(
+                        &ToolScope {
+                            unit: &scope.unit,
+                            attempt: scope.attempt,
+                            submitter: scope.submitter,
+                            session: &scope.session,
+                            workspace: &scope.workspace,
+                            answers: &answers,
+                        },
+                        arguments,
+                    )
                 },
-                arguments,
             ),
             (ToolFn::Anywhere(call), Served::Lane(scope)) => call(
                 &Checkout {
@@ -1366,7 +1361,6 @@ impl Server<'_> {
                 },
                 arguments,
             ),
-            (ToolFn::OnUnit(_), Served::Owner(_)) => Err(format!("{name} {NEEDS_A_UNIT}")),
         };
         match answered {
             Ok(text) => Answer::ok(text),

@@ -37,6 +37,7 @@ impl Tree {
                 submitter,
                 session: SESSION,
                 workspace: self.dir.path(),
+                answers: &[],
             },
             split,
         )

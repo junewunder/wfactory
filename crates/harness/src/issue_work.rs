@@ -3,8 +3,8 @@ pub mod rounds;
 use std::path::Path;
 
 use wf::{
-    Ask, Check, Cx, Gathered, Gh, IssueRef, MergeMethod, Merges, Outcome, PullRequest, Resolver,
-    ReviewAsk, RunCheck, SignedDuration, Stop, Unit, UnitId,
+    Ask, Cause, Check, Cx, Gathered, Gh, IssueRef, MergeMethod, Merges, Outcome, PullRequest,
+    Resolver, ReviewAsk, RunCheck, SignedDuration, Stop, Unit, UnitId, Workspace,
 };
 
 use crate::arm::{self, Arm, Session, Task};
@@ -16,7 +16,9 @@ use crate::observed::Observed;
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
 use crate::splitting::Splitting;
-use crate::{READINESS, check, corrections, lists, lock, settings, unit_usage};
+use crate::{
+    READINESS, READY, check, corrections, experiment, lists, lock, settings, trial, unit_usage,
+};
 
 use rounds::{Rounds, rounds};
 
@@ -67,6 +69,11 @@ pub fn maintain_with(
             });
         }
     };
+    if arm.plan_first.is_some() {
+        return Ok(Outcome::Cant {
+            why: trial::only_a_trial_takes_a_plan(&arm),
+        });
+    }
     maintain_under(cx, unit, &arm, gh, share, red_base)
 }
 
@@ -83,6 +90,12 @@ pub fn maintain_under(
     let issue = cx.gather(&workspace, ASSIGNMENT, |tree| {
         assignment(gh, &tree.path, &at, red_base)
     })?;
+    let labels = gathered_in(&workspace, &issue)?.labels;
+    if experiment::has_both_labels(|name| labels.iter().any(|label| label == name)) {
+        return Ok(Outcome::Cant {
+            why: approved_twice(&at),
+        });
+    }
     let corrections = corrections::gather(cx, &workspace, &issue)?;
     let given = Given {
         issue,
@@ -115,6 +128,24 @@ pub fn maintain_under(
     let usage = unit_usage::observe(cx, &workspace)?;
     let pr = passed.pull_request(cx.unit(), &unit.title, &at.repo, fix, usage)?;
     cx.land_by_pull_request(&workspace, passed.checked().clone(), &pr)
+}
+
+fn approved_twice(at: &IssueRef) -> String {
+    let experiment = experiment::LABEL;
+    format!(
+        "{} has the labels {READY} and {experiment}, and one approves code work, the other spending on an experiment. Remove {experiment} and requeue this unit to have the issue worked as code, or remove {READY} and drop this unit to have the experiment run",
+        at.key()
+    )
+}
+
+pub fn gathered_in(workspace: &Workspace, issue: &Gathered) -> Result<Assignment, Stop> {
+    Assignment::read(&workspace.path.join(issue.relative_path())).map_err(|why| {
+        Stop::GatherFailed {
+            name: issue.name().to_owned(),
+            why,
+            cause: Cause::Unclassified,
+        }
+    })
 }
 
 pub fn assignment(

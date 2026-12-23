@@ -1,11 +1,7 @@
 mod assignment;
 mod decisions;
 pub mod news;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no program asks for a worker's plan yet")
-)]
-mod plan;
+pub mod plan;
 pub mod readiness;
 #[cfg_attr(
     not(test),

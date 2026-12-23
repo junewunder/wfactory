@@ -14,6 +14,8 @@ pub(crate) struct OwnerChoice {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ChoiceKind {
     Unresolved,
+    Answered,
+    Delegated,
 }
 
 impl OwnerChoice {

@@ -194,6 +194,7 @@ pub mod tests {
                 submitter: Submitter::Session,
                 session: "a session",
                 workspace,
+                answers: &[],
             },
             arguments,
         )

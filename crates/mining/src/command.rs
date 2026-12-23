@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use anyhow::Context;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use wf::{Factory, Hand};
 
 use crate::calls::StateLog;
@@ -10,15 +10,23 @@ use crate::comparison::{Asked, Period, Sides, ToolName, parse_friction};
 use crate::count::FrictionName;
 use crate::friction::friction;
 use crate::shared_fixes::shared_fixes;
+use crate::sightings::{News, sight};
+use crate::unit_work::is_in_flight;
 
 const OWNER_JOB: &str = "owner-job";
+const LOOK_FOR_SHARED_FIXES: &str = "shared-fixes";
+const LOOK_EVERY: SignedDuration = SignedDuration::from_mins(15);
 const BEFORE: &str = "before";
 const AFTER: &str = "after";
 const BEFORE_BUILD: &str = "before-build";
 const AFTER_BUILD: &str = "after-build";
 
 pub fn register(factory: Factory, owner_jobs: &[String]) -> Factory {
-    factory.command(command(owner_jobs), run)
+    factory
+        .command(command(owner_jobs), run)
+        .every(LOOK_FOR_SHARED_FIXES, LOOK_EVERY, |hand| {
+            look_for_shared_fixes(hand).map_err(|error| format!("{error:#}"))
+        })
 }
 
 fn command(owner_jobs: &[String]) -> Command {
@@ -53,6 +61,17 @@ fn command(owner_jobs: &[String]) -> Command {
                         .long("since")
                         .value_parser(wf::parse_report_window)
                         .help("Also read the units that finished this recently, such as 2h or 7d (each day is 24 hours)"),
+                ),
+        )
+        .subcommand(
+            Command::new("news")
+                .about("List shared fixes by when they were first seen, with the units that started after that and came to carry them too")
+                .after_help("A lane looks for what friction shared finds every fifteen minutes while it is between units, and keeps each fix the first time it sees its name. Run the scheduled function shared-fixes by hand to look now. Newest first.\n\nA unit seen to carry the lines later is added to the fix, also when it is the only one in flight that carries them. A unit whose first claim came after the fix was first seen is listed as started after it: landing the fix by then would have spared it. A unit that was claimed before that and added the lines later is listed apart.")
+                .arg(
+                    Arg::new("since")
+                        .long("since")
+                        .value_parser(wf::parse_report_window)
+                        .help("Only fixes first seen this recently, such as 2h or 7d (each day is 24 hours)"),
                 ),
         )
         .subcommand(
@@ -163,8 +182,10 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         .unwrap_or_default()
         .cloned()
         .collect();
-    if let Some(("shared", asked)) = matches.subcommand() {
-        return shared(asked, hand);
+    match matches.subcommand() {
+        Some(("shared", asked)) => return shared(asked, hand),
+        Some(("news", asked)) => return news(asked, hand),
+        _ => {}
     }
     let log = StateLog::open(hand.state_dir())?;
     match matches.subcommand() {
@@ -204,22 +225,40 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             let found = log.compare(&asked_to_compare(asked)?, &owner_jobs)?;
             hand.show(&found.human(), &serde_json::to_value(&found)?)
         }
-        _ => anyhow::bail!("friction needs list, shared, offered, show or compare"),
+        _ => anyhow::bail!("friction needs list, shared, news, offered, show or compare"),
     }
 }
 
-fn shared(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
-    let since = asked
+fn since(asked: &ArgMatches, now: Timestamp) -> anyhow::Result<Option<Timestamp>> {
+    asked
         .get_one::<SignedDuration>("since")
         .map(|ago| {
-            hand.now()
-                .checked_sub(*ago)
+            now.checked_sub(*ago)
                 .with_context(|| format!("--since {ago} reaches before any time wf can name"))
         })
-        .transpose()?;
+        .transpose()
+}
+
+fn shared(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let since = since(asked, hand.now())?;
     let units = hand.tracker().list(None)?;
     let found = shared_fixes(hand.root()?, hand.state_dir(), &units, since)?;
     hand.show(&found.human(), &serde_json::to_value(&found)?)
+}
+
+fn news(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let news = News::read(hand.state_dir(), since(asked, hand.now())?)?;
+    hand.show(&news.human(), &serde_json::to_value(&news)?)
+}
+
+fn look_for_shared_fixes(hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let now = hand.now();
+    let mut units = hand.tracker().list(None)?;
+    units.retain(is_in_flight);
+    if units.is_empty() {
+        return Ok(());
+    }
+    sight(hand.root()?, hand.state_dir(), &units, now)
 }
 
 #[cfg(test)]

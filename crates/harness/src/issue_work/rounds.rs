@@ -2,11 +2,13 @@ use std::path::Path;
 
 use cost::Figures;
 use wf::{
-    Ask, Candidate, Cause, Check, Checked, Cx, Gathered, IssueRef, Judged, Outcome, PullRequest,
+    Ask, Candidate, Check, Checked, Cx, Gathered, IssueRef, Judged, Outcome, PullRequest,
     ReviewAsk, Reviewed, Said, Stop, UnitId, Verdict, WorkerChoice, Workspace,
 };
 
-use super::{GATE_PASSED, Given, NO_NEW_FAILURES, Reported, UPDATES, pull_request, review};
+use super::{
+    GATE_PASSED, Given, NO_NEW_FAILURES, Reported, UPDATES, gathered_in, pull_request, review,
+};
 use crate::arm::{Arm, Session, Task};
 use crate::guide::CalledFor;
 use crate::intake::{Assignment, news};
@@ -146,6 +148,9 @@ pub fn rounds(
     let mut ended: fn(String) -> Ended = Ended::Unjudged;
     let gate = given.gate(&began.assignment.red_base);
     let mut observed = Observed::begin(&gate, &workspace.path);
+    if let Some(plan_first) = &arm.plan_first {
+        plan_first.begin(cx, workspace)?;
+    }
     for _ in 0..3 {
         let ask = given.offers(arm.ask(Session {
             unit: cx.unit(),
@@ -181,6 +186,13 @@ pub fn rounds(
         learned.told = cx.observe(workspace, tell_owner::OBSERVED, |tree| {
             tell_owner::told(&tree.path)
         })?;
+        if let Some(plan_first) = &arm.plan_first
+            && let Some(why) = plan_first.why_not_sent(cx, workspace, &candidate)?
+        {
+            ended = Ended::Plan;
+            feedback = why;
+            continue;
+        }
         let verdict = cx.check(workspace, &candidate, &[Check::Run(gate.clone())])?;
         observed.begin_round();
         observed.gate(candidate.commit(), &verdict);
@@ -267,13 +279,7 @@ fn began_with(
 ) -> Result<Began, Stop> {
     Ok(Began {
         guides_called_for: arm.guides.gather_called_for(cx, workspace, issue)?,
-        assignment: Assignment::read(&workspace.path.join(issue.relative_path())).map_err(
-            |why| Stop::GatherFailed {
-                name: issue.name().to_owned(),
-                why,
-                cause: Cause::Unclassified,
-            },
-        )?,
+        assignment: gathered_in(workspace, issue)?,
     })
 }
 
@@ -315,11 +321,13 @@ fn gather_judge_changes(
 pub const GATE_FAILED: &str = "gate failed";
 pub const ACCEPTANCE_FAILED: &str = "acceptance failed";
 pub const NEW_TESTS_FAILED: &str = "no new test fails without the change";
+pub const NO_PLAN: &str = "no accepted plan";
 pub const REVIEW_ROUNDS: &str = "review rounds";
 pub const SESSION_ENDED: &str = "session ended";
 
 enum Ended {
     Unjudged(String),
+    Plan(String),
     Gate(String),
     Acceptance(String),
     NewTests(String),
@@ -330,6 +338,7 @@ enum Ended {
 fn named(ended: Ended) -> (Option<&'static str>, Outcome) {
     match ended {
         Ended::Unjudged(why) => (None, Outcome::Cant { why }),
+        Ended::Plan(why) => (Some(NO_PLAN), Outcome::Cant { why }),
         Ended::Gate(why) => (Some(GATE_FAILED), Outcome::Cant { why }),
         Ended::Acceptance(why) => (Some(ACCEPTANCE_FAILED), Outcome::Cant { why }),
         Ended::NewTests(why) => (Some(NEW_TESTS_FAILED), Outcome::Cant { why }),
@@ -371,6 +380,10 @@ mod tests {
     fn giving_up_names_what_ended_the_work_and_keeps_its_words() {
         let why = || String::from("the last words");
         let cant = || Outcome::Cant { why: why() };
+        assert_eq!(
+            named(Ended::Plan(why())),
+            (Some("no accepted plan"), cant())
+        );
         assert_eq!(named(Ended::Gate(why())), (Some("gate failed"), cant()));
         assert_eq!(
             named(Ended::Acceptance(why())),
