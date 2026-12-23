@@ -956,6 +956,10 @@ The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reas
 
 A unit's newest recording may describe work that was handed back and never merged, so the owner would run a command the landed change does not have. An attempt that landed without a recording reads "nothing recorded", even when an earlier attempt left one.
 
+### A report's cursor carries the time its issue list was read
+
+GitHub's changes reach `goals report` only through the list the last refresh kept, which can be half an hour old. Had the cursor carried the report's own time, an issue closed between that refresh and the report would be before the cursor by the time a newer list showed it, and no report would ever tell it. The transitions and questions are read from the store itself, so their ids need no such care.
+
 ### Text the report quotes keeps one line and no path of the machine
 
 The report is to be posted where others read it, and a stuck unit's reason often ends in a gate's output or a review. No filter can tell which of those lines are safe, and the first usually says what went wrong. Any absolute path goes, since a list of known directories misses the next machine's. The words for a path outside the checkout are in square brackets because GitHub drops what looks like an HTML tag. The bound of 500 characters leaves most goals' first paragraph whole. The owner's corrections follow the same rules where `goals list` prints them, and sessions still read them whole.

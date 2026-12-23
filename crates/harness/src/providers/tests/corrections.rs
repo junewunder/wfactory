@@ -36,6 +36,8 @@ fn listing(goal_of_42: u64) -> Listing {
             url: url(goal),
             title: Some(self::title(goal)),
         }),
+        created_at: Some(at()),
+        closed_at: None,
     };
     Listing {
         read_at: at(),
