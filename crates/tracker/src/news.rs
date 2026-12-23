@@ -14,6 +14,7 @@ use crate::as_of::as_of;
 use crate::blocked::{Blocker, WaitGraph};
 use crate::flaky_tests::told_flaky;
 use crate::incidents::{Incident, IncidentUnit, incidents};
+use crate::landing_watch::stalls_not_over;
 use crate::lane_waits::{
     LaneWait, PROGRAM_MISSING_ENDED, paused_for_the_missing_program, pauses_started,
 };
@@ -37,6 +38,7 @@ pub enum NewsKind {
     BranchBroken,
     LaneLeftDown,
     RunEnded,
+    LandingStalled,
     AllWaitOnTheOwner,
     Landed,
     Finished,
@@ -59,13 +61,14 @@ pub enum Tier {
 }
 
 impl NewsKind {
-    pub const ALL: [NewsKind; 18] = [
+    pub const ALL: [NewsKind; 19] = [
         NewsKind::QuestionAsked,
         NewsKind::UnitStuck,
         NewsKind::StuckAgain,
         NewsKind::BranchBroken,
         NewsKind::LaneLeftDown,
         NewsKind::RunEnded,
+        NewsKind::LandingStalled,
         NewsKind::AllWaitOnTheOwner,
         NewsKind::Landed,
         NewsKind::Finished,
@@ -88,6 +91,7 @@ impl NewsKind {
             | NewsKind::BranchBroken
             | NewsKind::LaneLeftDown
             | NewsKind::RunEnded
+            | NewsKind::LandingStalled
             | NewsKind::AllWaitOnTheOwner => Tier::Wake,
             NewsKind::Landed
             | NewsKind::Finished
@@ -111,6 +115,7 @@ impl NewsKind {
             NewsKind::BranchBroken => "branch_broken",
             NewsKind::LaneLeftDown => "lane_left_down",
             NewsKind::RunEnded => "run_ended",
+            NewsKind::LandingStalled => "landing_stalled",
             NewsKind::AllWaitOnTheOwner => "all_wait_on_the_owner",
             NewsKind::Landed => "landed",
             NewsKind::Finished => "finished",
@@ -988,6 +993,15 @@ fn read(
         item.lane = Some(lane);
         items.push(item);
     }
+    for stall in stalls_not_over(conn, after.transition, cursor.transition)? {
+        let mut item = NewsItem::new(
+            NewsKind::LandingStalled,
+            time("transition", "at", stall.at)?,
+            stall.says,
+        );
+        item.run = Some(stall.run);
+        items.push(item);
+    }
     items.extend(usage_pauses(conn, &unserved, after, cursor)?);
     items.extend(flaky_tests(conn, after, cursor)?);
     let ended: Vec<(i64, i64)> = conn
@@ -1322,12 +1336,13 @@ fn last_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
     Ok(conn
         .query_row(
             "SELECT id FROM transition WHERE id <= ?1 AND NOT (machine = ?2 AND event = 'note')
-               AND machine != ?3
+               AND machine NOT IN (?3, ?4)
              ORDER BY id DESC LIMIT 1",
             params![
                 cursor.transition,
                 State::NAME,
-                machines::attendance::State::NAME
+                machines::attendance::State::NAME,
+                machines::landing_watch::State::NAME
             ],
             |row| row.get(0),
         )

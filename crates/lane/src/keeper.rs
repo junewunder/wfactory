@@ -347,6 +347,9 @@ impl<'a> Keeper<'a> {
             ControlFlow::Continue(wanted) => wanted,
             ControlFlow::Break(ended) => return Ok(ended),
         };
+        if let Err(why) = crate::landing_watch::watch_landings(self.store, &run, now) {
+            tracing::warn!(name: "keeper.landings_unread", run = run.id.0, why = %why, "keeper.landings_unread");
+        }
         let anything_alive = stack_gate_left || seen.values().any(Seen::alive);
         if run.past_until(now) && !anything_alive && !lander_wanted && !scope_lander_wanted {
             if let Err(why) = on_down() {

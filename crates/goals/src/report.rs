@@ -4,7 +4,7 @@ use std::path::Path;
 use machines::owner_view::State;
 use rusqlite::Connection;
 use serde::{Serialize, Serializer};
-use tracker::Question;
+use tracker::{Cursor, Question};
 use wf::{Timestamp, UnitId, anyhow};
 
 use crate::free_text::{FreeText, Places};
@@ -15,7 +15,9 @@ use crate::owner_needs::{Asking, NeedsTheOwner, with_those_that_filed_it};
 use crate::owner_view::OwnerViews;
 use crate::progress::{Fact, Furthest, InTheRun, Landed, Progress, Sources, last_landed};
 use crate::records::Records;
+use crate::since::{Moved, Unchanged};
 use crate::told::{Scope, Told, told_in};
+use crate::work::opened;
 
 const ASKED: &str = "What you asked for";
 const CAN_DO: &str = "What you can do now";
@@ -38,6 +40,8 @@ pub struct Report {
     pub repo: String,
     pub read_at: Timestamp,
     pub goals: Vec<GoalReport>,
+    pub unchanged: Option<Unchanged>,
+    pub cursor: Cursor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -365,12 +369,7 @@ impl Reading<'_> {
     fn report(&self, goal: &Goal) -> Result<GoalReport, tracker::Error> {
         let names = &self.names;
         let name = names.name(goal.title.as_ref().map(FreeText::as_str), goal.reference());
-        let units: BTreeSet<UnitId> = goal
-            .issues
-            .iter()
-            .flat_map(|issue| &issue.units)
-            .map(|work| work.unit)
-            .collect();
+        let units = goal.units();
         let (corrected_at, corrections): (Vec<_>, Vec<_>) = self
             .owner_views
             .open_with_their_transitions(goal)
@@ -483,7 +482,14 @@ pub fn report(
     places: &Places,
     listing: &Listing,
     sources: &Sources<'_>,
+    since: Option<Cursor>,
 ) -> anyhow::Result<Report> {
+    let store = opened(state_dir)?;
+    let cursor = Cursor::now(
+        store.sql()?,
+        since.unwrap_or(Cursor::START),
+        listing.read_at,
+    )?;
     let Records {
         store,
         questions,
@@ -491,7 +497,7 @@ pub fn report(
         goals,
         owner_views,
         ..
-    } = Records::read(state_dir, listing, places)?;
+    } = Records::read(store, listing, places)?;
     let conn = store.sql()?;
     let waiting = Waiting::read(conn, &questions, &names)?;
     let needs_the_owner = Asking {
@@ -511,8 +517,19 @@ pub fn report(
         sources,
         places,
     };
-    let mut goals: Vec<GoalReport> = goals
-        .goals
+    let (shown, unchanged) = match since {
+        None => (goals.goals, None),
+        Some(since) => {
+            let moved = Moved::after(since, conn, listing, &questions)?;
+            let (shown, still): (Vec<Goal>, Vec<Goal>) =
+                goals.goals.into_iter().partition(|goal| {
+                    moved.touched(goal) || owner_views.corrected_after(goal, since.transition)
+                });
+            let goals = still.len();
+            (shown, Some(Unchanged { since, goals }))
+        }
+    };
+    let mut goals: Vec<GoalReport> = shown
         .iter()
         .map(|goal| reading.report(goal))
         .collect::<Result<_, _>>()?;
@@ -522,6 +539,8 @@ pub fn report(
         repo: listing.repo.clone(),
         read_at: listing.read_at,
         goals,
+        unchanged,
+        cursor,
     })
 }
 
@@ -779,6 +798,9 @@ impl Report {
                 lines.extend(goal.lines());
             }
         }
+        lines.extend([String::new(), BETWEEN_GOALS.to_owned(), String::new()]);
+        lines.extend(self.unchanged.iter().flat_map(Unchanged::lines));
+        lines.push(format!("cursor: {}", self.cursor));
         lines.join("\n")
     }
 }

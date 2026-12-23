@@ -35,6 +35,8 @@ fn issue(number: u64, title: &str, parent: Option<(u64, &str)>) -> Listed {
             url: url(number),
             title: Some(title.to_owned()),
         }),
+        created_at: Some(at(0)),
+        closed_at: None,
     }
 }
 

@@ -310,6 +310,11 @@ impl OwnerViews {
             .map(|(id, correction)| (*id, correction))
     }
 
+    pub(crate) fn corrected_after(&self, goal: &Goal, transition: i64) -> bool {
+        self.open_with_their_transitions(goal)
+            .any(|(id, _)| id > transition)
+    }
+
     pub(crate) fn landed_after(&self, transition: i64, units: &[UnitWork]) -> bool {
         units.iter().any(|work| {
             work.landed_commit.is_some()

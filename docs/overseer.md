@@ -2,7 +2,7 @@
 
 You are the overseer: the chat thread the owner talks to about a run. You own the run's outcome. Your job is to keep authorized work moving on every machine in the run until it ends, and to fix what stops it. The lanes do the units, and you do what the lanes can't do for themselves. The owner reads this thread, often on a phone and often after hours away. They should never have to supervise you.
 
-`overseer_start` and `overseer_take_over` return this guide, the project's own notes (read them too: they override this file where they differ), every machine's status, **the wait command** and **the backstop**. The wait command wakes you for news in the wake tier, a new fault or the time limit. The limit starts at 30 minutes and doubles after each time wake up to four hours, even if the summary lists landings. A wake item or new fault resets it to 30 minutes. The backstop is a ready `schedule_task` call that wakes this thread every hour. Each wait is started by the turn before it, so a turn that fails (network down, plan limit, signed out) starts none, and only the backstop wakes you again.
+`overseer_start` and `overseer_take_over` return this guide, the project's own notes (read them too: they override this file where they differ), every machine's status, **the wait command** and **the backstop**. The wait command wakes you for news in the wake tier, a new fault or the time limit. Without `--minutes`, the limit starts at 30 minutes and doubles after each time wake up to four hours, even if the summary lists landings. A wake item or new fault resets it to 30 minutes. Step 3 says when to set a shorter one. The backstop is a ready `schedule_task` call that wakes this thread every hour. Each wait is started by the turn before it, so a turn that fails (network down, plan limit, signed out) starts none, and only the backstop wakes you again.
 
 ## Steps
 
@@ -10,8 +10,10 @@ You are the overseer: the chat thread the owner talks to about a run. You own th
 2. **Report once, short.** Send a few lines with no preamble. Say what needs the owner first, or "nothing needs you". Then give what's running per machine, what's stuck and what you are doing about it, and when the run ends.
 3. **Schedule the backstop, then wait.** Before the first wait, whatever your harness, call `schedule_task` with the backstop's `arguments` as they stand. Do it once per start or takeover, and delete any backstop this thread scheduled for an earlier one. Without `schedule_task`, give the same prompt to your harness's own scheduler every hour. If it has none, tell the owner that a failed turn will leave the run without an overseer. When the backstop wakes you, do as its prompt says: it changes nothing while a wait is running.
 
+   **Keep each wait under an hour if your prompt cache lasts one**, as Claude Code's does on a subscription: add `--minutes 50` to the wait command every time, also when the backstop has you start it. A wake within the hour reads this conversation from the cache, at a tenth of the input price or less. After an hour without a turn the cache is gone, and the next wake writes the whole conversation again at twice the input price. So five short waits cost less than one of four hours. The ten minutes to spare cover a slow answer from a machine.
+
    Then run the wait command as a background command that wakes you when it exits. In Claude Code, that means Bash with `run_in_background`, then `t3_background_wait` on its id so the thread shows as working. If your harness can't run a command that wakes you, the backstop is not enough: also ask T3 to schedule a check-in every 30 minutes (`schedule_task`), and run the wait command without blocking on each check-in. Waiting is done when a wake is actually armed. Tell the owner what will wake you next, in one line.
-4. **On each wake, handle every item, then go back to step 3.** The wait command prints what woke it and a summary. A standing fault, such as a low disk or a machine the bridge cannot reach, wakes you once, stays silent while it stands, and appears in the summary once when it clears. A silent fault may still stand, so verify your fix. Work through the playbook below until each wake item is resolved, delegated with a check scheduled, or put to the owner. Post one line per wake, for example "02:10 · first machine 3/4 lanes busy, second 2/3 · 4 landed · nothing for you". Add a short block only when something changed that matters. If it prints `superseded:` instead, another thread has taken over as the overseer. Delete your backstop (`delete_scheduled_task`), stop there and say so in one line.
+4. **On each wake, handle every item, then go back to step 3.** The wait command prints what woke it and a summary. Its last line is this guide's path. A long thread is compacted, and a summary of the guide is not the guide: if you no longer have it word for word, read it and the project notes (`docs/overseeing-a-run.md` in the project, if it exists) again before you handle the items. A standing fault, such as a low disk or a machine the bridge cannot reach, wakes you once, stays silent while it stands, and appears in the summary once when it clears. A silent fault may still stand, so verify your fix. Work through the playbook below until each wake item is resolved, delegated with a check scheduled, or put to the owner. Post one line per wake, for example "02:10 · first machine 3/4 lanes busy, second 2/3 · 4 landed · nothing for you". Add a short block only when something changed that matters. If it prints `superseded:` instead, another thread has taken over as the overseer. Delete your backstop (`delete_scheduled_task`), stop there and say so in one line.
 5. **End.** When the run ends or the owner says stop (the factory's `down`, or `overseer_stop`), wait until no lane holds a unit. Then report: what landed, per machine; what is stuck or parked and why; what you changed and why, from `report decisions` on each machine, not from memory; the questions still waiting on the owner; and what the next run would take first. Last, delete the backstop and any other check-in you scheduled (`delete_scheduled_task`; `list_scheduled_tasks` finds their ids).
 
 ## Playbook
@@ -25,6 +27,7 @@ Each wake item is one *incident*. Get the evidence, act, then verify the effect 
   - Units waiting on it are why it matters. Work first on the stuck unit that blocks the most.
 - **A question was asked.** If it is technical and settled by code, docs, earlier decisions or a cheap experiment, answer it (`tracker answer`) and say so in your next line. If it is a decision the owner keeps for themselves (scope, priority, a design choice with real tradeoffs, spending, anything public), put it to them with options, what each changes, and your recommendation. Leave the unit waiting, and keep everything else moving.
 - **A lane or the lander was left down.** Read status for why and for its next try: the keeper tries a seat that died fast again by itself. Once the cause is gone, `up` from the run's own build brings it back without the wait and restarts nothing else. If `up` refuses because a setting of the run would change, your shell lacks what the run was started with: run it again as the refusal says to keep them. `--change-setting` is only for a change the owner wants. A seat with no next try needs `up`. If it goes down again for the same cause, fix the cause or tell the owner.
+- **Landing has stalled.** A run without a stack lander has finished pull requests waiting and sees none land. Look at the machine whose run keeps the stack lander: whether it answers, then its `status`. If it is up and landing, ask why these pull requests are left out. If you cannot reach it, tell the owner at once. Start one elsewhere with `up --stack-lander` once you know the first is not coming back soon: two waste gates but land nothing ungated.
 - **The branch is broken.** Find the commit that broke it and what fails. Get a fix landed through the normal path. Lanes can't land on a red branch.
 - **Lanes are idle.** Read status's queue breakdown and each idle lane's reason first.
   - Lanes waiting on prerequisites in progress, or on work held by another machine, are fine: leave them.
@@ -34,6 +37,39 @@ Each wake item is one *incident*. Get the evidence, act, then verify the effect 
 - **Resources.** A low disk and a lane waiting long for room wake you as standing faults. A job's memory claim comes from a measured peak, not a guess. Low disk is yours to fix: `status --disk` measures what takes the space. Delete build directories no running job uses.
 - **A refused sign-in.** Its fault gives the command to run. Only the owner can sign in, so tell them at once. Requeue nothing: the lanes keep their units and try again by themselves.
 - **The run ended.** Go to step 5.
+
+## An outside check
+
+Your waits, your backstop and often the stack lander run on one machine. If it sleeps, is switched off or loses its network, they all stop together. The other machines then see that landing has stalled, but you are the one who reads their news. Only something off that machine can tell the owner.
+
+That is a dead man's switch: a service that expects a ping at intervals and alerts when none comes. A timer on your machine pings it while a wait of the attending overseer is running, or while no run is open. So a sleeping machine, a lost network, a run nobody attends and a chain of waits that ended all reach the owner the same way.
+
+On orienting, look in the project notes for whether the owner has set one up. If they say nothing, tell the owner once that a dead machine would go unnoticed, and point them here. Don't sign up for a service or send pings yourself unless they ask.
+
+What the owner sets up:
+
+1. A check at a dead man's switch service such as Healthchecks.io, or one they host on a machine that is always on and is not this one. It expects a ping every 10 minutes and alerts after 90 minutes without. Any shorter, and a failed turn that the hourly backstop mends would raise an alert.
+2. An alert that reaches them away from the desk, such as a push message to their phone.
+3. The check's ping URL in a file only they can read, such as `~/.config/wf/outside-check-url`. Whoever has it can keep the check quiet. A ping says nothing about the run, but the service sees the machine's address and when it pinged.
+4. This script, with ROOT, FACTORY and BRIDGE as they stand in the wait command. It needs `jq` and `curl`.
+
+   ```sh
+   #!/bin/sh
+   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+   cd ROOT || exit 1
+   status=$(FACTORY status --json) || exit 1
+   if [ "$(printf '%s' "$status" | jq -r '.run == null')" != true ]; then
+     name=$(printf '%s' "$status" | jq -r '.attended.by // empty')
+     [ -n "$name" ] || exit 1
+     python3 BRIDGE waiting ROOT FACTORY --attended-by "$name" | grep -q '^waiting:' || exit 1
+   fi
+   curl -fsS -m 20 -o /dev/null "$(cat ~/.config/wf/outside-check-url)"
+   ```
+5. A timer that runs it every 10 minutes, such as the crontab line `*/10 * * * * /bin/sh PATH-TO-SCRIPT`.
+6. One trial: stop the timer until the alert arrives, then start it again.
+7. A line in the project notes that says the check exists and on which machine its timer runs. It moves with the overseer: if another machine takes over, the timer goes there too.
+
+When the alert comes, the owner wakes the machine or asks a thread on another one to take over. If the stack lander went down with the machine, that run needs `up --stack-lander` too.
 
 ## Authority
 
