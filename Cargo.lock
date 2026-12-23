@@ -412,6 +412,7 @@ dependencies = [
  "lane",
  "machines",
  "os",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
@@ -715,24 +716,6 @@ dependencies = [
  "thiserror",
  "tracing",
  "tracing-subscriber",
- "wait-timeout",
-]
-
-[[package]]
-name = "overseer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "jiff",
- "machines",
- "os",
- "serde",
- "serde_json",
- "tempfile",
- "tracing",
- "tracing-subscriber",
- "uuid",
  "wait-timeout",
 ]
 

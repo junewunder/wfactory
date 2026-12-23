@@ -15,6 +15,9 @@ mod goal;
 mod id;
 mod lineage;
 mod look_backs;
+mod migration;
+mod migrations;
+mod pinned;
 mod plan;
 mod problem;
 mod record;
@@ -22,6 +25,7 @@ mod records;
 mod retirement;
 mod retirements;
 mod rules;
+mod slug;
 mod text;
 mod trial;
 mod trials;
@@ -33,7 +37,7 @@ pub use crate::comparison::{
     Answer, CompareError, ComparedCase, ComparedFriction, Comparison, FEWEST_CLEAN_CASES, Reading,
     Summary,
 };
-pub use crate::counts::{SessionCount, TrialCounts, UsageCount, count_trials};
+pub use crate::counts::{ArmCounts, SessionCount, TrialCounts, UsageCount, count_trials};
 pub use crate::design::{Design, Lack};
 pub use crate::find::{Found, Matched};
 pub use crate::finding::{Finding, Recommendation};
@@ -44,12 +48,16 @@ pub use crate::look_backs::{
     ArmSessions, FEWEST_JUDGED_SESSIONS, LOOK_BACKS_DIRECTORY, LookBack, LookBackError, LookBacks,
     LookedBack,
 };
+pub use crate::migration::{Implementation, Migration, Route, RouteSide};
+pub use crate::migrations::{MIGRATIONS_DIRECTORY, Migrated, Migrations};
+pub use crate::pinned::{BadRewording, Pinned, Rewording};
 pub use crate::plan::{PlanError, PlannedTrial, Side};
 pub use crate::problem::{Problem, Problems};
 pub use crate::record::{Arms, Outcome, Parent, Record, Relation};
 pub use crate::records::{DIRECTORY, Error, New, Records, Targeted};
 pub use crate::retirement::{Retirement, Retires};
 pub use crate::retirements::{NewRetirement, RETIREMENTS_DIRECTORY, Retired, Retirements};
+pub use crate::slug::{BadSlug, Slug};
 pub use crate::text::{FINDING_MAX_WORDS, MAX_FINDINGS};
 pub use crate::trial::{Arm, Ending, FrictionCount, Slot, Trial, Usage, Verdict, Worker};
 pub use crate::trials::{TRIALS_DIRECTORY, TrialError, Trials};

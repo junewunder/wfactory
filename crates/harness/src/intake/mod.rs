@@ -1,20 +1,13 @@
 mod assignment;
 mod decisions;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no program reports a defect yet")
-)]
-mod defect;
+pub mod defect;
+pub mod issues;
 pub mod news;
 pub mod plan;
 pub mod readiness;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no program asks for a reading or grades one yet")
-)]
-mod reading;
+pub mod reading;
 pub mod split;
-mod voice;
+pub mod voice;
 
 pub use assignment::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS,

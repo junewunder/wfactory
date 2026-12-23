@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::decisions::{Decided, Decisions};
-use crate::{Adoption, AdoptionId, DefaultArm, Error, Id, Problems, Record, Retirement, Scope};
+use crate::{
+    Adoption, AdoptionId, DefaultArm, Error, Goal, Id, Problems, Record, Retirement, Rewording,
+    Scope,
+};
 
 pub const ADOPTIONS_DIRECTORY: &str = "experiments/adoptions";
 
@@ -11,7 +14,9 @@ pub struct NewAdoption {
     pub scope: Vec<Scope>,
     pub replaces: String,
     pub evidence: Vec<Id>,
+    pub issue: Option<Goal>,
     pub reopen_when: String,
+    pub rewords: Vec<Rewording>,
     pub default_arm: Option<DefaultArm>,
 }
 
@@ -34,8 +39,10 @@ impl NewAdoption {
             title: self.title.trim().to_owned(),
             replaces: self.replaces.trim().to_owned(),
             evidence: self.evidence.clone(),
+            issue: self.issue.clone(),
             reopen_when: self.reopen_when.trim().to_owned(),
             scope: self.scope.clone(),
+            rewords: self.rewords.clone(),
             default_arm: self.default_arm.as_ref().map(|arm| DefaultArm {
                 fingerprint_before: arm.fingerprint_before.trim().to_owned(),
                 fingerprint_after: arm.fingerprint_after.trim().to_owned(),
@@ -88,7 +95,8 @@ impl Adoptions {
                 .map_err(Error::Unadopted)?;
             if self.decisions.adoptions.add_unless_taken(&adoption)? {
                 let evidence: Vec<String> = adoption.evidence.iter().map(Id::to_string).collect();
-                tracing::info!(name: "experiment.adopted", id = %id, evidence = evidence.join(" "), "experiment.adopted");
+                let issue = adoption.issue.as_ref().map(ToString::to_string);
+                tracing::info!(name: "experiment.adopted", id = %id, evidence = evidence.join(" "), issue, "experiment.adopted");
                 return Ok(Adopted::of(&adoption, &decided));
             }
         }

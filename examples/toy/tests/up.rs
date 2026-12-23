@@ -1171,10 +1171,13 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
         id_of("toy/clamp"),
     );
     let up = kept.json(&["up", "--lanes", "2"]);
+    let seedable: Vec<&str> = toy::every_function()
+        .map(|function| function.name)
+        .collect();
     assert_eq!(
         up["unit_scopes"],
-        serde_json::json!(["slugify", "clamp", "chunks", "is_palindrome", "roman"]),
-        "{up}"
+        serde_json::json!(seedable),
+        "every function toy::seed accepts needs a scope, or its unit goes to the owner: declare them from toy::every_function() in with_scopes: {up}"
     );
     until(&kept, "every function lands", || {
         [chunks, slugify, clamp]
@@ -1237,14 +1240,12 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
         .unwrap();
     assert!(suite.status.success(), "{suite:?}");
 
-    let every_scope = [
-        "chunks tests if written",
-        "clamp tests if written",
-        "compiles",
-        "is_palindrome tests if written",
-        "roman tests if written",
-        "slugify tests if written",
-    ];
+    let mut every_scope: Vec<String> = seedable
+        .iter()
+        .map(|name| format!("{name} tests if written"))
+        .chain([String::from(toy::COMPILES_CHECK)])
+        .collect();
+    every_scope.sort();
     assert_eq!(
         kept.landing_checks(shared),
         every_scope,

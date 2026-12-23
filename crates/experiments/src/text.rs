@@ -1,4 +1,6 @@
-use crate::{Adoption, Arms, DefaultArm, EarlierClosing, Record, Retirement};
+use crate::{
+    Adoption, Arms, DefaultArm, EarlierClosing, Migration, Record, Retirement, Rewording, Route,
+};
 
 pub const FINDING_MAX_WORDS: usize = 120;
 pub const MAX_FINDINGS: usize = 7;
@@ -18,6 +20,7 @@ const REPLACES_MAX_WORDS: usize = 60;
 const REOPEN_WHEN_MAX_WORDS: usize = 80;
 const OBSERVED_MAX_WORDS: usize = 120;
 const RETURN_WHEN_MAX_WORDS: usize = 80;
+const ADVANCE_WHEN_MAX_WORDS: usize = 80;
 pub const SCOPE_TEXT_MAX_WORDS: usize = 120;
 
 pub struct Text<'a> {
@@ -52,12 +55,15 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
         change,
         friction,
         cases,
+        sessions_used: _,
+        usage: _,
         session_budget: _,
         stop_rule,
         outcome: _,
         learned,
         uncertain,
         next,
+        trial_counts,
         design_fingerprint,
         earlier_closings,
         parent: _,
@@ -92,6 +98,11 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
     for (earlier, item) in earlier_closings.iter().zip(1..) {
         texts.extend(of_earlier(earlier, item));
     }
+    texts.extend(trial_counts.iter().zip(1..).map(|(counts, item)| Text {
+        field: format!("trial_counts (item {item}).arm"),
+        max_words: ARM_MAX_WORDS,
+        text: &counts.arm,
+    }));
     if let Some(Arms {
         baseline,
         changed,
@@ -112,8 +123,10 @@ pub fn texts_of_adoption(adoption: &Adoption) -> Vec<Text<'_>> {
         title,
         replaces,
         evidence: _,
+        issue: _,
         reopen_when,
         scope: _,
+        rewords,
         default_arm,
     } = adoption;
     let mut texts = vec![
@@ -133,7 +146,18 @@ pub fn texts_of_adoption(adoption: &Adoption) -> Vec<Text<'_>> {
             texts.push(one(field, FINGERPRINT_MAX_WORDS, text));
         }
     }
+    texts.extend(fingerprints(rewords));
     texts
+}
+
+fn fingerprints(rewords: &[Rewording]) -> impl Iterator<Item = Text<'_>> {
+    rewords.iter().flat_map(|rewording| {
+        [
+            ("rewords.fingerprint_before", &rewording.fingerprint_before),
+            ("rewords.fingerprint_after", &rewording.fingerprint_after),
+        ]
+        .map(|(field, text)| one(field, FINGERPRINT_MAX_WORDS, text))
+    })
 }
 
 pub fn texts_of_retirement(retirement: &Retirement) -> Vec<Text<'_>> {
@@ -144,6 +168,7 @@ pub fn texts_of_retirement(retirement: &Retirement) -> Vec<Text<'_>> {
         observed,
         return_when,
         retires: _,
+        rewords,
     } = retirement;
     let mut texts = vec![
         one("title", NAME_MAX_WORDS, title),
@@ -154,6 +179,31 @@ pub fn texts_of_retirement(retirement: &Retirement) -> Vec<Text<'_>> {
             .iter()
             .map(|text| one("observed", OBSERVED_MAX_WORDS, text)),
     );
+    texts.extend(fingerprints(rewords));
+    texts
+}
+
+pub fn texts_of_migration(migration: &Migration) -> Vec<Text<'_>> {
+    let Migration {
+        slug: _,
+        title,
+        old,
+        new,
+        routes,
+    } = migration;
+    let mut texts = vec![
+        one("title", NAME_MAX_WORDS, title),
+        one("old.name", NAME_MAX_WORDS, &old.name),
+        one("new.name", NAME_MAX_WORDS, &new.name),
+    ];
+    texts.extend(routes.iter().filter_map(|route| match route {
+        Route::Old { name, advance_when } => Some(one(
+            &format!("route ({name}) advance_when"),
+            ADVANCE_WHEN_MAX_WORDS,
+            advance_when,
+        )),
+        Route::New { .. } => None,
+    }));
     texts
 }
 
@@ -172,6 +222,9 @@ fn of_earlier(earlier: &EarlierClosing, item: usize) -> Vec<Text<'_>> {
         uncertain,
         next,
         reopening_evidence,
+        trial_counts,
+        sessions_used: _,
+        usage: _,
     } = earlier;
     let mut texts = each(&in_earlier(item, "learned"), FINDING_MAX_WORDS, learned);
     for (field, max_words, text) in [
@@ -184,6 +237,13 @@ fn of_earlier(earlier: &EarlierClosing, item: usize) -> Vec<Text<'_>> {
         ),
     ] {
         texts.push(one(&in_earlier(item, field), max_words, text));
+    }
+    for (nth, counts) in (1..).zip(trial_counts) {
+        texts.push(one(
+            &in_earlier(item, &format!("trial_counts (item {nth}).arm")),
+            ARM_MAX_WORDS,
+            &counts.arm,
+        ));
     }
     texts
 }

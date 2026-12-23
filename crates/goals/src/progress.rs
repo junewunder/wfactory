@@ -16,6 +16,27 @@ pub enum Fact<T> {
     Unknown { why: String },
 }
 
+impl<T> Fact<T> {
+    pub(crate) fn why_unknown(&self) -> Option<&str> {
+        match self {
+            Fact::Unknown { why } => Some(why),
+            Fact::Known(_) | Fact::None => None,
+        }
+    }
+
+    pub(crate) fn map<U>(
+        self,
+        known: impl FnOnce(T) -> U,
+        spelled: impl FnOnce(String) -> String,
+    ) -> Fact<U> {
+        match self {
+            Fact::Known(fact) => Fact::Known(known(fact)),
+            Fact::None => Fact::None,
+            Fact::Unknown { why } => Fact::Unknown { why: spelled(why) },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Demonstrated {
     pub commit: String,
@@ -101,6 +122,13 @@ fn furthest(
     }
 }
 
+pub(crate) fn last_landed(units: &[UnitWork]) -> Option<(&UnitWork, &str)> {
+    units
+        .iter()
+        .rev()
+        .find_map(|unit| Some((unit, unit.landed_commit.as_deref()?)))
+}
+
 fn latest_demonstrated(units: &[UnitWork], sources: &Sources<'_>) -> Fact<Demonstrated> {
     let mut latest = Fact::None;
     for unit in units.iter().rev() {
@@ -115,13 +143,9 @@ fn latest_demonstrated(units: &[UnitWork], sources: &Sources<'_>) -> Fact<Demons
 
 impl Progress {
     pub(crate) fn of(issue: &str, units: &[UnitWork], sources: &Sources<'_>) -> Progress {
-        let last_landed = units
-            .iter()
-            .rev()
-            .find_map(|unit| Some((unit.unit, unit.landed_commit.as_deref()?)));
-        let (demonstrated, landed, active) = match last_landed {
+        let (demonstrated, landed, active) = match last_landed(units) {
             Some((unit, commit)) => (
-                (sources.demonstrated)(unit),
+                (sources.demonstrated)(unit.unit),
                 (sources.landed)(commit),
                 Some((sources.active)(commit)),
             ),

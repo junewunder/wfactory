@@ -1,4 +1,4 @@
-use experiments::{Adopted, Adoptions, Record, Scope};
+use experiments::{Adopted, Adoptions, Record, Rewording, Scope};
 use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value, json};
@@ -49,6 +49,12 @@ pub fn lines(adopted: &Adopted) -> String {
         .iter()
         .map(|it| format!("  scope: {}", scope(it)));
     let evidence = adopted.evidence.iter().map(evidence);
+    let issue = adopted
+        .adoption
+        .issue
+        .iter()
+        .map(|issue| format!("  issue: {issue}"));
+    let rewords = adopted.adoption.rewords.iter().map(rewording);
     let title = adopted.adoption.titled();
     let title = match &adopted.retired_by {
         None => title,
@@ -57,6 +63,8 @@ pub fn lines(adopted: &Adopted) -> String {
     std::iter::once(title)
         .chain(scope)
         .chain(evidence)
+        .chain(issue)
+        .chain(rewords)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -73,6 +81,10 @@ pub fn scope(scope: &Scope) -> String {
 
 pub fn evidence(record: &Record) -> String {
     format!("  evidence: {}  {}", record.title(), record.standing())
+}
+
+pub fn rewording(rewording: &Rewording) -> String {
+    format!("  rewords: {rewording}")
 }
 
 pub fn as_json(adopted: &Adopted) -> Result<Value> {
