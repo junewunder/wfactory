@@ -1125,6 +1125,15 @@ Replayed, this rule leaves at most 8,259 of them, the log halves, and a night's 
 A stalled service manager still shows a read over a second with how long it took, a read with no answer as a warning with why, `job.unknown`, and each followed job's and wait's read count and slowest read.
 Given up: a stall under a second, and the count of a follower that dies, or reads nothing more, before it sees its job end.
 
+### The harness's tests run their jobs from a stand-in for systemd
+
+A full check started about 1,400 real services, and under several checks the user's service manager answered nobody in time, so healthy changes failed.
+The tests of `crates/harness` ask what a program does, so a python program in the test's folder runs their jobs.
+One table of jobs runs on it and on real systemd, or it could drift into what a test hopes to hear.
+A job waits there until its starter has ended, or a lane killed in between never logs its session.
+A memory cap is taken and not enforced, because every stack gate has one.
+A fence or a user service is refused with the way to the real systemd, where one landing still runs.
+
 ### A launch waits out a stall in one long try, and its unit name is what stops a second job
 
 A try killed at 5 seconds may already have been sent, so asking again at once adds work to a stalled manager.
