@@ -203,6 +203,10 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
             "the guides behind a cue",
             changed(|arm| arm.guides = Guides::all_at(Moment::Cue)),
         ),
+        (
+            "the guides on edit",
+            changed(|arm| arm.guides = Guides::all_at(Moment::Edit)),
+        ),
     ] {
         assert!(seen.insert(fingerprint), "Hash {what} too");
     }
@@ -227,8 +231,13 @@ fn a_guide_no_arm_offers_leaves_the_arm_as_it_was_before_guides() {
     );
 }
 
+fn keep_every_callsite_interesting() {
+    let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+}
+
 #[test]
 fn each_ask_logs_what_the_arm_gave() {
+    keep_every_callsite_interesting();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("log.db");
     let (layer, guard) =
