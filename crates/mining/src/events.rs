@@ -120,6 +120,12 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         reader: LOOKS,
     },
     ReadEvent {
+        name: "tools.offered",
+        fields: &["unit", "attempt", "effect", "kind", "tools"],
+        writer: HARNESS_TOOLS,
+        reader: "StateLog::offered in crates/mining/src/offered.rs",
+    },
+    ReadEvent {
         name: "tool.called",
         fields: &["unit", "attempt", "effect", "tool", "refused"],
         writer: HARNESS_TOOLS,
