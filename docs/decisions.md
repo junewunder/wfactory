@@ -586,6 +586,10 @@ A declared need says little: in one factory's store most jobs declared a copied 
 
 `job start` refused and exited, so one factory wrote a shell loop around it that asked every 15 seconds with a default need of its own. With every refusal logged, each ask of that loop, a lane or a session's tool wrote a row: five commands waiting 33 minutes wrote 621, a third of that store's log meanwhile, where 20 say as much. So every caller steps one wait, which says why when it begins and when what it lacks changes, beats every ten minutes, and says how it ended. Given up: a waiter killed outright writes no ending, so `job room` drops it by its process.
 
+### The lanes' full checks share a slot, and the stack lander's gate stays out of it
+
+A full check needs cores, not memory, so admission by memory let four start together on a 16-thread machine, and an hour of it gave no verdict. The slot has no capacity until a machine's file sets one, since how many fit depends on its cores. The stack lander lands work for every lane, so it must not wait behind one. An arm's fingerprint leaves slots out, because they change nothing a session is given. The harness's own tests read no machine file: inside a gate that holds the only place, their checks would wait for it to end. Given up: waiting checks start in no fixed order.
+
 ### A read of systemd is logged when it fails, is slow or changes, and following counts the rest
 
 In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow. Replayed, this rule leaves at most 8,259 of them, the log halves, and a night's wait for room writes its 49 wait rows, not about 1,900. A stalled service manager still shows a read over a second with how long it took, a read with no answer as a warning with why, `job.unknown`, and each followed job's and wait's read count and slowest read. Given up: a stall under a second, and the count of a follower that dies, or reads nothing more, before it sees its job end.

@@ -34,11 +34,16 @@ const SET_BY_A_SURROUNDING_FACTORY: [&str; 17] = [
     "WFACTORY_TRIAL_WORKER",
 ];
 
+fn config_with_no_machine_limits() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("config-with-no-machine-limits")
+}
+
 fn apart_from_a_surrounding_factory(program: &str) -> Command {
     let mut command = Command::new(program);
     for name in SET_BY_A_SURROUNDING_FACTORY {
         command.env_remove(name);
     }
+    command.env("XDG_CONFIG_HOME", config_with_no_machine_limits());
     command
 }
 
@@ -252,6 +257,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             ("WFACTORY_TRIAL_WORKER", self.at("bin/worker").into()),
             ("WF_USAGE_FILE", self.at("usage.json").into()),
             ("WF_STATE_DIR", state.into()),
+            ("XDG_CONFIG_HOME", config_with_no_machine_limits().into()),
             ("WF_UNIT", "77".into()),
             ("WF_ATTEMPT", "9".into()),
             ("WF_EFFECT", "5".into()),
