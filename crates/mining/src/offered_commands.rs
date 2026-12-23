@@ -81,7 +81,7 @@ fn add_run_by<'a>(
     for command in pipelines.iter().flat_map(|pipeline| &pipeline.commands) {
         found.extend(most_specific(
             offered,
-            &command.program_and_arguments_after_keywords(),
+            &command.program_and_arguments_after_keywords_and_assignments(),
         ));
         add_run_by(&command.substitutions(), offered, found);
     }
