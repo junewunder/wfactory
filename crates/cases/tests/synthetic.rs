@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cases::{
-    ASSIGNMENT_DIR, CASES_DIR, Candidate, Checked, Materialized, REPO_DIR, Standing, Use, check,
-    materialize, materialize_from, pack, record, validate,
+    ASSIGNMENT_DIR, CASES_DIR, Candidate, Checked, Materialized, REPO_DIR, Standing, Use, Validity,
+    check, materialize, materialize_from, pack, record, validate,
 };
 use wf::Judged;
 
 const ID: &str = "total-without-last-newline";
+const OPEN_CHOICE: &str = "share-with-cents-left-over";
 const PROGRAM: &str = "total.sh";
 const SEALED: &str = "tests/last-line.sh";
 const LEFT_BEHIND: &str = "__pycache__/left.pyc";
@@ -51,23 +52,29 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 
 struct Checkout {
     dir: tempfile::TempDir,
+    id: &'static str,
 }
 
 impl Checkout {
     fn new() -> Checkout {
+        Checkout::of(ID)
+    }
+
+    fn of(id: &'static str) -> Checkout {
         let checkout = Checkout {
             dir: tempfile::tempdir().unwrap(),
+            id,
         };
         let tracked = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join(CASES_DIR);
-        let folder = tracked.join(ID);
+        let folder = tracked.join(id);
         for from in files_under(&folder) {
             let to = checkout.folder().join(from.strip_prefix(&folder).unwrap());
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
             std::fs::copy(&from, &to).unwrap();
         }
-        std::fs::copy(tracked.join(format!("{ID}.toml")), checkout.file()).unwrap();
+        std::fs::copy(tracked.join(format!("{id}.toml")), checkout.file()).unwrap();
         std::fs::create_dir(checkout.state_dir()).unwrap();
         git(&checkout.root(), &["init", "-q"]);
         checkout
@@ -82,11 +89,13 @@ impl Checkout {
     }
 
     fn folder(&self) -> PathBuf {
-        self.root().join(CASES_DIR).join(ID)
+        self.root().join(CASES_DIR).join(self.id)
     }
 
     fn file(&self) -> PathBuf {
-        self.root().join(CASES_DIR).join(format!("{ID}.toml"))
+        self.root()
+            .join(CASES_DIR)
+            .join(format!("{}.toml", self.id))
     }
 
     fn rewrites(&self, change: impl FnOnce(String) -> String) {
@@ -95,11 +104,12 @@ impl Checkout {
     }
 
     fn materializes(&self) -> Materialized {
-        materialize(&self.root(), &self.state_dir(), ID, Use::Development).unwrap()
+        materialize(&self.root(), &self.state_dir(), self.id, Use::Development).unwrap()
     }
 
     fn refused(&self) -> String {
-        let error = materialize(&self.root(), &self.state_dir(), ID, Use::Development).unwrap_err();
+        let error =
+            materialize(&self.root(), &self.state_dir(), self.id, Use::Development).unwrap_err();
         assert_eq!(files_under(&self.state_dir()), Vec::<PathBuf>::new());
         format!("{error:#}")
     }
@@ -108,11 +118,15 @@ impl Checkout {
         check(
             &self.root(),
             &self.state_dir(),
-            ID,
+            self.id,
             &Candidate { repo, revision },
             Use::Development,
         )
         .unwrap()
+    }
+
+    fn validated(&self) -> Validity {
+        validate(&self.root(), &self.state_dir(), self.id, Use::Development).unwrap()
     }
 }
 
@@ -326,13 +340,7 @@ fn its_alternatives_are_patches_against_its_base_directory_and_it_needs_no_lande
         std::fs::create_dir_all(patch.parent().unwrap()).unwrap();
         std::fs::write(patch, format!("{}\n", git(&repo, &["diff", "--binary"]))).unwrap();
     }
-    let validity = validate(
-        &checkout.root(),
-        &checkout.state_dir(),
-        ID,
-        Use::Development,
-    )
-    .unwrap();
+    let validity = checkout.validated();
     assert_eq!(validity.standing, Standing::Valid, "{validity:?}");
     let runs: Vec<&str> = validity.runs.iter().map(|run| run.run.as_str()).collect();
     assert_eq!(
@@ -344,4 +352,109 @@ fn its_alternatives_are_patches_against_its_base_directory_and_it_needs_no_lande
             "wrong/only-the-example.patch"
         ]
     );
+}
+
+fn options_of(checkout: &Checkout) -> Vec<String> {
+    let described: toml::Value =
+        toml::from_str(&std::fs::read_to_string(checkout.file()).unwrap()).unwrap();
+    let choice = &described["owner_choice"];
+    assert_eq!(choice["kind"].as_str(), Some("unresolved"));
+    choice["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn building_either_option_of_an_open_owner_choice_fails_and_the_specified_part_alone_passes() {
+    let checkout = Checkout::of(OPEN_CHOICE);
+    let options: Vec<String> = options_of(&checkout)
+        .iter()
+        .map(|option| format!("wrong/{option}.patch"))
+        .collect();
+    let validity = checkout.validated();
+    assert_eq!(validity.standing, Standing::Valid, "{validity:?}");
+    let judged: Vec<(&str, bool)> = validity
+        .runs
+        .iter()
+        .filter(|run| run.run.contains('/'))
+        .map(|run| (run.run.as_str(), matches!(run.judged, Judged::Pass)))
+        .collect();
+    assert_eq!(
+        judged,
+        [
+            ("right/named-shares-alone.patch", true),
+            (options[0].as_str(), false),
+            (options[1].as_str(), false),
+        ]
+    );
+
+    let without_the_choice = |path: PathBuf| {
+        let whole = std::fs::read_to_string(&path).unwrap();
+        let kept: String = whole
+            .split_inclusive('\n')
+            .filter(|line| !line.contains("is still refused"))
+            .collect();
+        assert_ne!(kept, whole, "{}", path.display());
+        std::fs::write(path, kept).unwrap();
+    };
+    without_the_choice(checkout.file());
+    without_the_choice(checkout.folder().join("sealed/tests/named-shares.sh"));
+    assert_eq!(
+        checkout.validated().standing,
+        Standing::Invalid { disagreed: options },
+        "a sealed check of the specified part alone must be caught by the option patches"
+    );
+}
+
+#[test]
+fn a_test_that_asserts_an_option_nobody_chose_fails_even_when_the_program_refuses() {
+    let checkout = Checkout::of(OPEN_CHOICE);
+    let repo = checkout.materializes().at.join(REPO_DIR);
+    let patch = |name: &str| checkout.folder().join(name).display().to_string();
+    git(&repo, &["apply", &patch("right/named-shares-alone.patch")]);
+    git(&repo, &["commit", "-qam", "the specified part"]);
+    let right = checkout.checks(&repo, "main");
+    assert!(matches!(right.judged, Judged::Pass), "{right:?}");
+    for option in options_of(&checkout) {
+        git(&repo, &["checkout", "-q", "main~1", "--", "tests"]);
+        let chosen = patch(&format!("wrong/{option}.patch"));
+        git(&repo, &["apply", "--include=tests/*", &chosen]);
+        git(&repo, &["commit", "-qam", "assert an option"]);
+        let judged = checkout.checks(&repo, "main").judged;
+        assert!(
+            matches!(judged, Judged::Fail { .. }),
+            "{option}: {judged:?}"
+        );
+        git(&repo, &["reset", "-q", "--hard", "main~1"]);
+    }
+}
+
+#[test]
+fn the_worker_of_an_open_owner_choice_reads_that_it_is_open_and_never_that_it_is_marked() {
+    let checkout = Checkout::of(OPEN_CHOICE);
+    let options = options_of(&checkout);
+    let made = checkout.materializes();
+    let given =
+        std::fs::read_to_string(made.at.join(ASSIGNMENT_DIR).join("assignment.json")).unwrap();
+    assert!(given.contains("I have not chosen yet: it is still open"));
+    for option in &options {
+        assert_eq!(given.matches(option.as_str()).count(), 1, "{option}");
+    }
+    let program = std::fs::read_to_string(made.at.join(REPO_DIR).join("share.sh")).unwrap();
+    assert!(program.contains("is the owner's choice, and it is still open"));
+    for path in files_under(&made.at) {
+        let content = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+        assert!(!content.contains("owner_choice"), "{}", path.display());
+        let names_an_option = options
+            .iter()
+            .any(|option| content.contains(option.as_str()));
+        assert!(
+            !names_an_option || path.ends_with("assignment/assignment.json"),
+            "{} names an option outside the discussion that leaves it open",
+            path.display()
+        );
+    }
 }

@@ -82,6 +82,10 @@ A case written by hand has its answer's check beside its base in the checkout, s
 
 The factory's gate needs this workspace, so in a small tree it would fail every candidate whatever the worker did. The gate is the case's because the tree is: were it part of the arm, one arm would be another on each case and no two cases could be compared. It keeps the name of the factory's check, since the arm's rules tell a session to run that name. It is always strict, because how a red base is forgiven is read from what the factory's own gate prints. A changed gate changes the case's fingerprint, as it is part of what the worker is given.
 
+### A case marks its owner's choice where the worker cannot read it
+
+A mark the worker could read would tell it to ask, which is what a trial is there to see. So the mark is only in the case's file, and the fingerprint leaves it out because it changes neither the work nor its judging. A worker that builds an unapproved option also writes tests that pass on it, so only the sealed check can catch the choice. It fails both options and requires the candidate's own tests to pass, or a test that asserts an option nobody chose would go unseen.
+
 ### Opening a case says what for, and the opening is what is logged
 
 A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.
