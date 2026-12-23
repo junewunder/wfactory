@@ -33,6 +33,15 @@ impl FreeText {
         FreeText(cut(&places.first_line_without_paths(text), MOST_CHARS))
     }
 
+    pub(crate) fn spaced_as_written(text: &str, places: &Places) -> FreeText {
+        let line = places.first_line(text, |line| {
+            line.replace(|c: char| c.is_control(), " ")
+                .trim()
+                .to_owned()
+        });
+        FreeText(cut(&places.without_paths(&line), MOST_CHARS))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -110,19 +119,20 @@ impl Places {
     }
 
     pub(crate) fn first_line_without_paths(&self, text: &str) -> String {
-        let line = text
-            .split(LINE_BREAKS)
-            .map(|line| {
-                self.terminal_style
-                    .replace_all(line, "")
-                    .split(|c: char| c.is_whitespace() || c.is_control())
-                    .filter(|word| !word.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .find(|line| !line.is_empty())
-            .unwrap_or_default();
+        let line = self.first_line(text, |line| {
+            line.split(|c: char| c.is_whitespace() || c.is_control())
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
         self.without_paths(&line)
+    }
+
+    fn first_line(&self, text: &str, spaced: impl Fn(&str) -> String) -> String {
+        text.split(LINE_BREAKS)
+            .map(|line| spaced(&self.terminal_style.replace_all(line, "")))
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
     }
 
     fn without_paths(&self, line: &str) -> String {
@@ -297,6 +307,22 @@ mod tests {
             assert_eq!(shown(text), "one two", "{text:?}");
         }
         assert_eq!(shown(" \n"), "");
+    }
+
+    #[test]
+    fn text_spaced_as_written_keeps_its_spaces_and_every_other_rule() {
+        let places = Places::of(Path::new(STATE), Some(Path::new(ROOT))).unwrap();
+        for (text, said) in [
+            ("grep 'a  b' c", "grep 'a  b' c"),
+            (" \n  \u{1b}[1mgrep\u{1b}[0m  a\tb \nthree", "grep  a b"),
+            ("cat  /home/ada/hall/src/a.rs", "cat  src/a.rs"),
+            ("cat  /home/ada/x", &format!("cat  {OUTSIDE}")),
+        ] {
+            let spaced = FreeText::spaced_as_written(text, &places);
+            assert_eq!(spaced.as_str(), said, "{text:?}");
+        }
+        let long = FreeText::spaced_as_written(&"word ".repeat(MOST_CHARS), &places);
+        assert!(long.as_str().chars().count() <= MOST_CHARS, "{long}");
     }
 
     #[test]

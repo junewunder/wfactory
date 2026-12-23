@@ -942,7 +942,11 @@ A merge changes the branch, and the run keeps its own copy, so calling merged wo
 
 ### The report names ids inside the text it quotes
 
-The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end.
+The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end. What to try is the exception: it is mostly a command, and a title put inside a command would stop it from running. A path of the machine still goes: better a command to mend than a path others can read.
+
+### What to try comes from the attempt that landed
+
+A unit's newest recording may describe work that was handed back and never merged, so the owner would run a command the landed change does not have. An attempt that landed without a recording reads "nothing recorded", even when an earlier attempt left one.
 
 ### Text the report quotes keeps one line and no path of the machine
 

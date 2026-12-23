@@ -10,6 +10,7 @@ mod owner_needs;
 mod owner_view;
 mod progress;
 mod report;
+mod told;
 mod work;
 
 pub use crate::free_text::{FreeText, Places};
@@ -27,7 +28,8 @@ pub use crate::progress::{
     Demonstrated, Fact, Furthest, InTheRun, Landed, Progress, Proposed, Sources, landed_on,
 };
 pub use crate::report::{
-    Asked, Evidence, GoalReport, Merged, NotShown, Passed, Report, Stuck, Uncertain, Unsure, Works,
-    report,
+    Asked, Compared, Departure, Evidence, GoalReport, Merged, NotShown, Passed, Recorded, Report,
+    Stuck, Uncertain, Unsure, Works, report,
 };
+pub use crate::told::{Scope, TOLD_OWNER, Told};
 pub use crate::work::{PullRequest, UnitWork, Work};
