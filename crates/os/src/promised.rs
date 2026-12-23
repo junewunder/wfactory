@@ -2,12 +2,15 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
 use serde::Serialize;
 
+use crate::reservation::{
+    Reservation, Reserved, clear_in, reservations_beside, reserve_at, reserve_in,
+};
 use crate::{JobName, JobSpec, Memory, Unreachable};
 
 pub const JOB_PREFIX: &str = "wf-";
@@ -172,27 +175,6 @@ pub fn parse_promised(text: &str) -> Vec<Promised> {
                 return None;
             }
             let env = environment(get("Environment").unwrap_or(""));
-            let entry = |key: &str| {
-                env.iter()
-                    .find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
-            };
-            let memory_needed = entry(MEMORY_NEEDED_ENV).and_then(|text| text.parse().ok());
-            let slots: Vec<String> = entry(SLOTS_ENV)
-                .map(|text| {
-                    text.split(',')
-                        .filter(|slot| !slot.is_empty())
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if memory_needed.is_none() && slots.is_empty() {
-                return None;
-            }
-            let earlier_peak = entry(MEMORY_EARLIER_PEAK_ENV).and_then(|text| text.parse().ok());
-            let earlier_curve = entry(MEMORY_EARLIER_CURVE_ENV).and_then(Curve::parse);
-            let launched_at = entry(LAUNCHED_AT_ENV)
-                .and_then(|text| text.parse().ok())
-                .and_then(|ms| Timestamp::from_millisecond(ms).ok());
             let peak = get("MemoryPeak")
                 .and_then(|text| text.parse::<u64>().ok())
                 .filter(|bytes| *bytes != u64::MAX);
@@ -205,18 +187,47 @@ pub fn parse_promised(text: &str) -> Vec<Promised> {
                     ),
                 },
             };
-            Some(Promised {
-                name,
-                memory_needed,
-                slots,
-                held,
-                peak,
-                earlier_peak,
-                earlier_curve,
-                launched_at,
-            })
+            Promised::from_env(name, &env, held, peak)
         })
         .collect()
+}
+
+impl Promised {
+    pub(crate) fn from_env(
+        name: JobName,
+        env: &[String],
+        held: Memory,
+        peak: Option<u64>,
+    ) -> Option<Promised> {
+        let entry = |key: &str| {
+            env.iter()
+                .find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
+        };
+        let memory_needed = entry(MEMORY_NEEDED_ENV).and_then(|text| text.parse().ok());
+        let slots: Vec<String> = entry(SLOTS_ENV)
+            .map(|text| {
+                text.split(',')
+                    .filter(|slot| !slot.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if memory_needed.is_none() && slots.is_empty() {
+            return None;
+        }
+        Some(Promised {
+            name,
+            memory_needed,
+            slots,
+            held,
+            peak,
+            earlier_peak: entry(MEMORY_EARLIER_PEAK_ENV).and_then(|text| text.parse().ok()),
+            earlier_curve: entry(MEMORY_EARLIER_CURVE_ENV).and_then(Curve::parse),
+            launched_at: entry(LAUNCHED_AT_ENV)
+                .and_then(|text| text.parse().ok())
+                .and_then(|ms| Timestamp::from_millisecond(ms).ok()),
+        })
+    }
 }
 
 fn holds_its_promise(active: &str, sub: &str) -> bool {
@@ -252,19 +263,34 @@ fn environment(text: &str) -> Vec<String> {
 
 #[derive(Debug)]
 pub struct Admission {
-    _held: Held,
+    held: Held,
 }
 
 #[derive(Debug)]
 enum Held {
-    File(#[expect(dead_code, reason = "held only to keep its lock until dropped")] File),
+    File { reservations: PathBuf, _lock: File },
     Gate(Arc<Gate>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotAdmitted {
+    #[error("{why}")]
+    LockBusy { why: String },
+    #[error(transparent)]
+    Unreachable(#[from] Unreachable),
 }
 
 #[derive(Debug, Default)]
 pub struct Gate {
     taken: Mutex<bool>,
     freed: Condvar,
+    reserved: Mutex<BTreeMap<JobName, Reserved>>,
+}
+
+impl Gate {
+    pub(crate) fn reserved(&self) -> MutexGuard<'_, BTreeMap<JobName, Reserved>> {
+        self.reserved.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Drop for Held {
@@ -277,24 +303,41 @@ impl Drop for Held {
 }
 
 impl Admission {
-    pub fn through(gate: &Arc<Gate>, wait: Duration) -> Result<Admission, Unreachable> {
+    pub fn reserve(&self, spec: &JobSpec) -> Result<Reservation, Unreachable> {
+        match &self.held {
+            Held::File { reservations, .. } => reserve_in(reservations, spec),
+            Held::Gate(gate) => reserve_at(gate, spec),
+        }
+    }
+
+    pub fn clear(&self, name: &JobName) -> Result<(), Unreachable> {
+        match &self.held {
+            Held::File { reservations, .. } => clear_in(reservations, name),
+            Held::Gate(gate) => {
+                gate.reserved().remove(name);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn through(gate: &Arc<Gate>, wait: Duration) -> Result<Admission, NotAdmitted> {
         let taken = gate.taken.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut taken, waited) = gate
             .freed
             .wait_timeout_while(taken, wait, |taken| *taken)
             .unwrap_or_else(PoisonError::into_inner);
         if waited.timed_out() && *taken {
-            return Err(Unreachable {
+            return Err(NotAdmitted::LockBusy {
                 why: format!("another admission held the gate for {wait:?}"),
             });
         }
         *taken = true;
         Ok(Admission {
-            _held: Held::Gate(gate.clone()),
+            held: Held::Gate(gate.clone()),
         })
     }
 
-    pub fn take(path: &Path, wait: Duration) -> Result<Admission, Unreachable> {
+    pub fn take(path: &Path, wait: Duration) -> Result<Admission, NotAdmitted> {
         let shown = path.display();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|error| Unreachable {
@@ -314,7 +357,10 @@ impl Admission {
             match file.try_lock() {
                 Ok(()) => {
                     return Ok(Admission {
-                        _held: Held::File(file),
+                        held: Held::File {
+                            reservations: reservations_beside(path),
+                            _lock: file,
+                        },
                     });
                 }
                 Err(TryLockError::WouldBlock) if tries_left > 0 => {
@@ -322,7 +368,7 @@ impl Admission {
                     std::thread::sleep(ADMISSION_POLL);
                 }
                 Err(TryLockError::WouldBlock) => {
-                    return Err(Unreachable {
+                    return Err(NotAdmitted::LockBusy {
                         why: format!(
                             "another admission held {shown} for {wait:?}; the process holding it may be stopped"
                         ),
@@ -331,7 +377,8 @@ impl Admission {
                 Err(TryLockError::Error(error)) => {
                     return Err(Unreachable {
                         why: format!("cannot lock {shown}: {error}"),
-                    });
+                    }
+                    .into());
                 }
             }
         }
@@ -361,7 +408,7 @@ pub fn runtime_dir() -> PathBuf {
 mod tests {
     use std::time::Duration;
 
-    use super::{Admission, Curve, Promised, environment, parse_promised};
+    use super::{Admission, Curve, NotAdmitted, Promised, environment, parse_promised};
     use crate::{JobName, Memory};
 
     const SHOWN: &str = "Id=wf-0a1b2c3d-1.service
@@ -474,9 +521,8 @@ Environment=WF_MEMORY_NEEDED=9
         let first = Admission::take(&path, Duration::from_secs(1)).unwrap();
         let refused = Admission::take(&path, Duration::from_millis(100)).unwrap_err();
         assert!(
-            refused.why.contains("another admission held"),
-            "{}",
-            refused.why
+            matches!(&refused, NotAdmitted::LockBusy { why } if why.contains("another admission held")),
+            "{refused:?}"
         );
         drop(first);
         Admission::take(&path, Duration::from_millis(100)).unwrap();

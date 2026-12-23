@@ -382,6 +382,23 @@ impl Promise {
         }
     }
 
+    pub fn not_started(reserved: &Promised) -> Option<Promise> {
+        let needed = reserved.memory_needed?;
+        let expected = Expected::incoming(needed, reserved.earlier_peak);
+        Some(Promise {
+            name: reserved.name.clone(),
+            ours: None,
+            tag: None,
+            needed,
+            held: reserved.held.clone(),
+            peak: None,
+            held_back: expected.size,
+            expected,
+            settled: false,
+            return_not_held: 0,
+        })
+    }
+
     fn holds_a_return_to_its_own_peak(&self) -> bool {
         self.settled
             && matches!(
@@ -506,6 +523,27 @@ pub struct NoRoom {
     pub expected: Option<Expected>,
     pub slots: Vec<String>,
     pub room: Room,
+    pub lock_busy: Option<String>,
+}
+
+impl NoRoom {
+    pub(crate) fn lacks_memory(&self) -> Option<&Expected> {
+        self.expected
+            .as_ref()
+            .filter(|expected| self.lock_busy.is_none() && !self.room.has_memory_for(expected))
+    }
+
+    fn only_its_turn(&self) -> bool {
+        self.lock_busy.is_some() && !self.room.disk.refuses()
+    }
+
+    pub fn what_it_waits_for(&self) -> String {
+        if self.only_its_turn() {
+            format!("it waits for its turn, as {self}")
+        } else {
+            format!("it waits for memory, {self}")
+        }
+    }
 }
 
 impl Display for NoRoom {
@@ -520,8 +558,11 @@ impl Display for NoRoom {
                 "the jobs running on this machine cannot be read: {unseen}"
             ));
         }
-        if let Some(expected) = &self.expected
-            && (room.unseen.is_none() && !room.has_memory_for(expected))
+        if let Some(busy) = &self.lock_busy {
+            reasons.push(format!("the machine's admission lock was busy: {busy}"));
+        }
+        if room.unseen.is_none()
+            && let Some(expected) = self.lacks_memory()
         {
             let available = match &room.available {
                 Memory::Known { bytes } => bytes_in_words(*bytes),
@@ -562,6 +603,11 @@ impl Display for NoRoom {
                 holders.join(", ")
             ));
         }
-        write!(f, "no room: {}", reasons.join("; "))
+        let reasons = reasons.join("; ");
+        if self.only_its_turn() {
+            write!(f, "{reasons}")
+        } else {
+            write!(f, "no room: {reasons}")
+        }
     }
 }

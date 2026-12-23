@@ -11,14 +11,16 @@ use crate::promised::{
     ADMISSION_LOCK, ADMISSION_WAIT, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
     runtime_dir,
 };
+use crate::reservation::{read_reservations, reservations_beside};
 use crate::run::{Ran, RunError, run};
 use crate::show::{
     HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
     parse_stop_timeout,
 };
 use crate::{
-    Admission, ForgetError, InstallError, Installed, JobName, JobSpec, Lingering, Memory, Observed,
-    Os, Promised, Service, StartError, Unreachable, systemd_unit_env, systemd_unit_text,
+    Admission, ForgetError, InstallError, Installed, JobName, JobSpec, Lingering, Memory,
+    NotAdmitted, Observed, Os, Promised, Reserved, Service, StartError, Unreachable,
+    systemd_unit_env, systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -450,7 +452,11 @@ impl Os for Systemd {
         Ok(parse_promised(&ran.stdout))
     }
 
-    fn admission(&self) -> Result<Admission, Unreachable> {
+    fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
+        read_reservations(&reservations_beside(&self.admission_lock))
+    }
+
+    fn admission(&self) -> Result<Admission, NotAdmitted> {
         Admission::take(&self.admission_lock, ADMISSION_WAIT)
     }
 
