@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
+use tracker::RunId;
 use wf::anyhow::Context;
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, SignedDuration, Timestamp, anyhow, json};
@@ -24,9 +25,21 @@ enum GoalCommand {
     List,
     #[command(
         about = "Report what needs the owner, then each goal as what was asked, what works now, how we know, what remains uncertain and what needs a decision",
-        after_help = "What needs the owner comes first. Each open question has the goal and issue of the unit that asked it, how many units wait on it up to the top, and each option with what choosing it changes, the default marked and the command that answers with it. A question no unit asked, or whose unit works for no goal in the list, belongs to no goal. A question without options has one command, refused until the answer stands between its quotes. Each stuck unit has the first line of its reason and the command that requeues it. When there is neither, the first line says nothing needs the owner.\n\nThe goals follow. Each has five parts, in this order. What you asked for: the goal and the first paragraph of its issue. What you can do now: its issues that are landed or active, as goals list judges them. How we know: for each of those, the gate check that passed, the commit it landed as, its pull request and whether the open run has it. What remains uncertain: its other issues with their state, its stuck units and why, and each fact nothing here can tell, with the reason. Decision needed: the open questions its units asked. A unit filed by one of the goal's units counts as the goal's.\n\nEverything is named by its title with its id after it, also inside text quoted from an issue or a unit. Such text is cut to its first line and to 500 characters, in --json too, and a stuck unit's reason and what remains uncertain are cut at 240 unless --json is given. A path of this machine in it is told from the root of the checkout or the unit's work tree. One outside them reads [path outside the checkout]. The report reads no prompt, worker report or logged tool call. The first line of a stuck unit's reason is shown whoever wrote it.\n\nWith --json it prints one object with the fields needs_the_owner, repo, read_at and goals. needs_the_owner has questions (question, belongs_to with goal and issue or null, asked_by or null, units_waiting, options and command) and stuck (unit, why and command). Each option has key, label, changes, default and command; a question's own command is null when it has options. Each goal has what_you_asked_for (goal, url and reason), what_you_can_do_now (issue and state), how_we_know (issue, check, commit, pull_request and run_has_it), what_remains_uncertain (issues, stuck and unknown) and decision_needed. Each name has title and id. Each of check and commit has fact (known, none or unknown)."
+        after_help = "What needs the owner comes first. Each open question has the goal and issue of the unit that asked it, how many units wait on it up to the top, and each option with what choosing it changes, the default marked and the command that answers with it. A question no unit asked, or whose unit works for no goal in the list, belongs to no goal. A question without options has one command, refused until the answer stands between its quotes. Each stuck unit has the first line of its reason and the command that requeues it. When there is neither, the first line says nothing needs the owner.\n\nThe goals follow. Each has five parts, in this order. What you asked for: the goal and the first paragraph of its issue. What you can do now: its issues that are landed or active, as goals list judges them, each with what the session told the owner to try and what that shows. This is the recording of the attempt that landed, or nothing recorded when that attempt left none. How we know: for each of those, the gate check that passed, the commit it landed as, its pull request and whether the open run has it. What remains uncertain: its other issues with their state, each landed or active issue whose session said it was narrower or wider than asked, with what was left out or added, its stuck units and why, and each fact nothing here can tell, with the reason. Decision needed: the open questions its units asked. A unit filed by one of the goal's units counts as the goal's.\n\nEverything is named by its title with its id after it, also inside text quoted from an issue or a unit. Such text is cut to its first line and to 500 characters, in --json too, and a stuck unit's reason and what remains uncertain are cut at 240 unless --json is given. A path of this machine in it is told from the root of the checkout or the unit's work tree. One outside them reads [path outside the checkout]. What to try keeps its own spacing and bare ids, so that a command can be run, but its paths are told the same way. The report reads no prompt, worker report or logged tool call. The first line of a stuck unit's reason is shown whoever wrote it.\n\nWith --json it prints one object with the fields needs_the_owner, repo, read_at and goals. needs_the_owner has questions (question, belongs_to with goal and issue or null, asked_by or null, units_waiting, options and command) and stuck (unit, why and command). Each option has key, label, changes, default and command; a question's own command is null when it has options. Each goal has what_you_asked_for (goal, url and reason), what_you_can_do_now (issue, state and recorded), how_we_know (issue, check, commit, pull_request and run_has_it), what_remains_uncertain (issues, not_as_asked, stuck and unknown) and decision_needed. recorded has try, shows and scope (as_asked, narrower or wider), with left_out when narrower and added when wider. It is null when nothing was recorded, and also when the recording cannot be read, which unknown then says. Each of not_as_asked has issue, scope and left_out or added. Each name has title and id. Each of check and commit has fact (known, none or unknown)."
     )]
     Report,
+    #[command(
+        about = "Print what a run left when it ended: what waits on the owner, what landed during it, and how many units were still queued or waiting",
+        after_help = "The factory writes the summary once the run's stop time has passed and nothing of it is alive, just before the run closes, to run-summaries in the state directory. It shows things as they stood then: goals report shows them now. Before any run has ended it says so.\n\nWhat waited on the owner comes first, as in goals report: each open question with its options and commands, then each stuck unit with the first line of its reason. What landed between the run's start and its end follows, grouped by goal, by the issue list the last goals refresh kept. Active means the build the run was using held the landed commit, landed that it did not. Where that cannot be told, the reason stands there. A unit that is no issue's own is under the goal of the unit that filed it, or under no goal. Quoted text is cut, and paths of this machine in it are replaced, as in goals report.\n\nWith --json it prints one object with the fields run, started_at, written_at, needs_the_owner (as in goals report), landed, goals_unknown and still_open, or null before any run has ended. landed is a list with goal (title and id, or null for no goal) and issues, each with title, id, state (landed, active or unknown), cannot_tell (what and why when the state is unknown, else null), commit and landed_at. goals_unknown says why nothing is grouped by goal, or is null. still_open has queued and waiting."
+    )]
+    RunSummary {
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "The run to print instead of the last one that ended"
+        )]
+        run: Option<i64>,
+    },
     #[command(
         about = "Record that the owner has seen these goals as they stand, which closes their open corrections"
     )]
@@ -138,6 +151,7 @@ pub fn register(factory: Factory) -> Factory {
         .every("goals", EVERY, |hand| {
             refresh(hand).map(drop).map_err(|error| format!("{error:#}"))
         })
+        .on_down(|hand| summarize_run(hand).map_err(|error| format!("{error:#}")))
 }
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
@@ -157,6 +171,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         }
         GoalCommand::List => list(hand),
         GoalCommand::Report => report(hand),
+        GoalCommand::RunSummary { run } => run_summary(hand, run.map(RunId)),
         GoalCommand::Seen { goals } => seen(hand, &goals),
         GoalCommand::Correct(correct) => correct.run(hand),
         GoalCommand::Measures { since } => measures(hand, since),
@@ -257,6 +272,29 @@ fn report(hand: &mut Hand<'_>) -> anyhow::Result<()> {
         goals::report(&state_dir, crate::BINARY, &places, &listing, sources)
     })?;
     hand.show(&report.human(), &serde_json::to_value(&report)?)
+}
+
+fn summarize_run(hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let listing = kept(hand).map_err(|error| format!("{error:#}"));
+    let state_dir = hand.state_dir().to_path_buf();
+    let places = places(hand)?;
+    let now = hand.now();
+    judged(hand, |sources| {
+        goals::summarize_run(&state_dir, crate::BINARY, &places, listing, sources, now)
+    })?
+    .keep(&state_dir)
+}
+
+fn run_summary(hand: &Hand<'_>, run: Option<RunId>) -> anyhow::Result<()> {
+    let summary = match run {
+        Some(run) => Some(goals::run_summary(hand.state_dir(), run)?),
+        None => goals::last_run_summary(hand.state_dir())?,
+    };
+    let words = summary.as_ref().map_or_else(
+        || String::from("No run has ended yet, so there is no summary"),
+        goals::RunSummary::human,
+    );
+    hand.show(&words, &serde_json::to_value(&summary)?)
 }
 
 fn list(hand: &mut Hand<'_>) -> anyhow::Result<()> {
