@@ -2,6 +2,10 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
+mod public;
+
+pub use public::PublicShell;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     Word(Word),
@@ -142,6 +146,25 @@ impl Lexer {
                     self.at += 1;
                     self.word().text.push(c);
                 }
+            }
+        }
+    }
+
+    fn take_dollar_quoted(&mut self) {
+        self.at += 2;
+        self.word().quoted = true;
+        while let Some(c) = self.peek(0) {
+            self.at += 1;
+            match c {
+                '\'' => break,
+                '\\' => {
+                    self.word().text.push('\\');
+                    if let Some(escaped) = self.peek(0) {
+                        self.at += 1;
+                        self.word().text.push(escaped);
+                    }
+                }
+                c => self.word().text.push(c),
             }
         }
     }
@@ -361,6 +384,7 @@ impl Lexer {
                     word.quoted = true;
                 }
                 '`' => self.take_backticks(),
+                '$' if self.peek(1) == Some('\'') => self.take_dollar_quoted(),
                 '$' => self.take_dollar(),
                 '#' if self.word.is_none() => {
                     while self.peek(0).is_some_and(|c| c != '\n') {

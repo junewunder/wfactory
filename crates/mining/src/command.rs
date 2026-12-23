@@ -1,4 +1,7 @@
+use std::fs::File;
+use std::io::Write;
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 
 use anyhow::Context;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
@@ -7,7 +10,7 @@ use store::Store;
 use wf::{Factory, Hand};
 
 use crate::calls::StateLog;
-use crate::comparison::{Asked, Period, Sides, ToolName, parse_friction};
+use crate::comparison::{Asked, Period, Sides, ToolName, counts_no_sessions, parse_friction};
 use crate::count::FrictionName;
 use crate::friction::friction;
 use crate::sent_back::{SentBack, is_gate_failure, sent_back};
@@ -115,7 +118,86 @@ fn command(owner_jobs: &[String]) -> Command {
                         .help("The name friction list gives, such as command:1a2b3c4d"),
                 ),
         )
+        .subcommand(sample())
         .subcommand(compare())
+}
+
+fn sample() -> Command {
+    Command::new("sample")
+        .about("Write the calls around a friction to a file, with only what may be made public")
+        .after_help("Takes the first three sessions friction show gives examples from and labels them A, B and C. Each line is the call's position in its session, its tool and no more than this:\n  Bash: each command's shape. A program, subcommand or short flag is written only when wf knows it as a common one, and otherwise reads <program>, <arg> or <v>. A path inside the session's work tree is relative to it, any other path is <outside>, quoted text is <str>, and every other argument is a placeholder. An inline script shows only its interpreter.\n  Read, Edit, Write, NotebookEdit, Grep and Glob: the path, relative to the work tree, or <outside>.\n  Any other tool: nothing more.\n\nThe calls of the friction are marked *. A relative path reads <outside> when the log cannot tell that the shell was in the work tree, as in a session the owner opened. A path inside the work tree is written as it is, so read the file before you publish it. wf publishes nothing.")
+        .arg(
+            Arg::new("name")
+                .value_name("NAME")
+                .required(true)
+                .value_parser(parse_sampled)
+                .help("The name friction list gives, such as command:1a2b3c4d"),
+        )
+        .arg(
+            Arg::new("to")
+                .long("to")
+                .value_name("FILE")
+                .required(true)
+                .value_parser(clap::value_parser!(PathBuf))
+                .help("The file to write. One that exists is left alone and refused"),
+        )
+        .arg(
+            Arg::new("around")
+                .long("around")
+                .value_name("N")
+                .value_parser(clap::value_parser!(usize))
+                .default_value("5")
+                .help("How many calls to write before and after each call of the friction"),
+        )
+}
+
+fn parse_sampled(text: &str) -> Result<FrictionName, String> {
+    if counts_no_sessions(text) {
+        return Err(format!(
+            "{text} counts gathers, check runs or failed gate steps, not calls of a session, so there are no calls to sample: read it with friction show {text}"
+        ));
+    }
+    text.parse()
+        .map_err(|error: crate::NoFrictionName| error.to_string())
+}
+
+fn write_sample(asked: &ArgMatches, log: &StateLog, hand: &Hand<'_>) -> anyhow::Result<()> {
+    let name = asked
+        .get_one::<FrictionName>("name")
+        .context("friction sample needs a NAME")?;
+    let file = asked
+        .get_one::<PathBuf>("to")
+        .context("friction sample needs --to FILE")?;
+    let around = asked
+        .get_one::<usize>("around")
+        .context("friction sample needs a number of calls")?;
+    let sample = log.sample(name, *around)?.with_context(|| {
+        format!(
+            "no session has the friction {}: friction list shows every name",
+            name.as_str()
+        )
+    })?;
+    let written =
+        File::create_new(file).and_then(|mut created| created.write_all(sample.text().as_bytes()));
+    written.with_context(|| {
+        format!(
+            "cannot write the sample to {}: give --to a file that does not exist yet",
+            file.display()
+        )
+    })?;
+    let (sessions, calls) = (sample.sessions(), sample.calls());
+    hand.show(
+        &format!(
+            "wrote {calls} calls from {sessions} sessions to {}: read it before you publish it",
+            file.display()
+        ),
+        &serde_json::json!({
+            "name": name.as_str(),
+            "file": file,
+            "sessions": sessions,
+            "calls": calls,
+        }),
+    )
 }
 
 fn compare() -> Command {
@@ -243,12 +325,15 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             })?;
             hand.show(&shown.human(), &serde_json::to_value(shown)?)
         }
+        Some(("sample", asked)) => write_sample(asked, &log, hand),
         Some(("compare", asked)) => {
             let found = log.compare(&asked_to_compare(asked)?, &owner_jobs)?;
             hand.show(&found.human(), &serde_json::to_value(&found)?)
         }
         _ => {
-            anyhow::bail!("friction needs list, shared, news, offered, sent-back, show or compare")
+            anyhow::bail!(
+                "friction needs list, shared, news, offered, sent-back, show, sample or compare"
+            )
         }
     }
 }

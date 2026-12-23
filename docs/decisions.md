@@ -232,6 +232,10 @@ A conclusion that was acted on and later doubted explains what was done in betwe
 
 A count means nothing later without the sessions it was taken from, so the baseline gives their period as `friction compare` takes one, and the count can be taken again. The record is public, and a call can hold a path or a name. So can a title, since a read is titled by the file it read, so the record has only the friction's name. Two experiments on one friction that do not know of each other would each claim the same improvement, so the second must follow from the first. Two branches can still each open one, since neither sees the other's record.
 
+### A friction's sample shows only words known to be public
+
+A list of what secrets look like misses a name, a host or a home directory, and nobody sees what it missed. So `friction sample` starts from nothing and adds what it knows: common programs, subcommands and flags, and paths it can place inside the work tree. The shapes `friction list` counts by are no base for it, since they keep a host after `ssh` or a password glued to `-p`. The cost is that a factory's own program reads `<program>`. A path is placed by following each `cd`, and one that cannot be followed makes later relative paths `<outside>`. A path inside the tree can still name something private, so the owner reads the file first.
+
 ### A replaced experiment's own file does not say so
 
 The replacement is found in the record that says `replaces`. Written in both files, the link could be changed in one and not the other, and a branch that starts a replacement would edit a finished record. Only a closed experiment can be replaced, so that what it taught is written down before readers are sent past it, and by one other at most, so that they are sent to one place. The cost: a replaced file read by itself looks current.
