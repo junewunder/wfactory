@@ -108,13 +108,16 @@ impl Side {
             .then_some(self.object.as_str())
     }
 
+    pub fn content(&self, dir: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+        self.regular_file()
+            .map(|object| bytes(dir, &["cat-file", "blob", object], &[]))
+            .transpose()
+    }
+
     pub fn text(&self, dir: &Path) -> anyhow::Result<Option<String>> {
-        let Some(object) = self.regular_file() else {
-            return Ok(None);
-        };
-        let content = bytes(dir, &["cat-file", "blob", object], &[])?;
-        String::from_utf8(content)
-            .map(Some)
+        self.content(dir)?
+            .map(String::from_utf8)
+            .transpose()
             .context("it is not UTF-8")
     }
 }
@@ -135,8 +138,31 @@ pub fn changes(dir: &Path, base: &str, paths: &[OsString]) -> anyhow::Result<Vec
         ],
         paths,
     )?;
+    read_changes(&answer)
+}
+
+pub fn changes_between(dir: &Path, base: &str, candidate: &str) -> anyhow::Result<Vec<Change>> {
+    let answer = bytes(
+        dir,
+        &[
+            "diff-tree",
+            "-r",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "--no-relative",
+            "-z",
+            base,
+            candidate,
+        ],
+        &[],
+    )?;
+    read_changes(&answer)
+}
+
+fn read_changes(answer: &[u8]) -> anyhow::Result<Vec<Change>> {
     let mut changes = Vec::new();
-    let mut fields = fields(&answer);
+    let mut fields = fields(answer);
     while let (Some(how), Some(path)) = (fields.next(), fields.next()) {
         let how = how.to_string_lossy();
         let parts: Vec<&str> = how.trim_start_matches(':').split(' ').collect();

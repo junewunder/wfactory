@@ -9,9 +9,13 @@ use machines::experiment::{Event, State};
 use crate::closing::refuse_unclosing;
 use crate::design::{lacks, listed};
 use crate::fingerprint;
+use crate::lineage::refuse_link;
 use crate::record::folded;
 use crate::rules::Tree;
-use crate::{Closing, Design, Found, Goal, Id, Lack, Outcome, Problem, Problems, Record};
+use crate::{
+    Closing, Design, Found, Goal, Id, Lack, Lineage, Outcome, Parent, Problem, Problems, Record,
+    Relation,
+};
 
 pub const DIRECTORY: &str = "experiments";
 const EXTENSION: &str = "toml";
@@ -33,7 +37,7 @@ pub enum Error {
     #[error("the name {0:?} spans lines: give it on one line")]
     NameSpansLines(String),
     #[error(
-        "{holder} {} the name {name:?}: choose a name no experiment has used. If this follows from {holder}, relate to it instead: give the record a [parent] with id = \"{id}\" and the relation extends, reproduces, contradicts or replaces",
+        "{holder} {} the name {name:?}: choose a name no experiment has used. If this follows from {holder}, relate to it instead: give experiment new or experiment relate one of --extends {id}, --reproduces {id}, --contradicts {id} and --replaces {id}",
         if *former { "once had" } else { "has" }
     )]
     NameTaken {
@@ -44,6 +48,30 @@ pub enum Error {
     },
     #[error("{0} already has that name: give experiment rename a different one")]
     SameName(String),
+    #[error(
+        "{title} already {relation} {parent}: give experiment relate another experiment or another relation"
+    )]
+    SameLink {
+        title: String,
+        relation: Relation,
+        parent: Id,
+    },
+    #[error(
+        "{title} would be its own ancestor, by the parents {}: choose an experiment that does not follow from it, or first relate one of these to another", through.join(" -> ")
+    )]
+    Loop { title: String, through: Vec<String> },
+    #[error(
+        "{title} is {status}, and only a closed experiment can be replaced: close it first with experiment close {id}"
+    )]
+    ReplacesUnclosed {
+        title: String,
+        id: Id,
+        status: State,
+    },
+    #[error(
+        "{first} already replaces {title}, and at most one experiment can: replace {first} instead once it is closed, or choose --extends, --reproduces or --contradicts"
+    )]
+    AlreadyReplaced { title: String, first: String },
     #[error("there is no experiment {id}: {} does not exist, and experiment list shows the ones there are", path.display())]
     Missing { id: Id, path: PathBuf },
     #[error(transparent)]
@@ -70,6 +98,7 @@ pub struct New {
     pub name: String,
     pub question: String,
     pub goal: Goal,
+    pub parent: Option<Parent>,
 }
 
 impl New {
@@ -97,7 +126,7 @@ impl New {
             uncertain: None,
             next: None,
             design_fingerprint: None,
-            parent: None,
+            parent: self.parent.clone(),
             arms: None,
         }
     }
@@ -121,8 +150,6 @@ impl Records {
 
     pub fn create(&self, new: &New) -> Result<Record, Error> {
         new.check()?;
-        std::fs::create_dir_all(&self.directory)
-            .map_err(|why| io("create", &self.directory, why))?;
         loop {
             let records = self.load()?;
             let id = records
@@ -130,7 +157,12 @@ impl Records {
                 .map_or(Id::FIRST, |(last, _)| last.next());
             let record = new.record(id);
             refuse_taken(&records, &record)?;
+            if let Some(parent) = &record.parent {
+                self.refuse_link(&records, &record, parent)?;
+            }
             self.check_with(records, &record)?;
+            std::fs::create_dir_all(&self.directory)
+                .map_err(|why| io("create", &self.directory, why))?;
             let path = self.path(id);
             match self.written(&record)?.persist_noclobber(&path) {
                 Ok(_) => {
@@ -171,6 +203,41 @@ impl Records {
         self.replace(&record)?;
         tracing::info!(name: "experiment.renamed", id = %id, from, to = record.name, "experiment.renamed");
         Ok(record)
+    }
+
+    pub fn lineage(&self, id: Id) -> Result<Lineage, Error> {
+        Lineage::of(&self.load()?, id).ok_or_else(|| self.missing(id))
+    }
+
+    pub fn relate(&self, id: Id, parent: Parent) -> Result<Record, Error> {
+        let records = self.load()?;
+        let kept = records.get(&id).ok_or_else(|| self.missing(id))?;
+        if kept.parent.as_ref() == Some(&parent) {
+            return Err(Error::SameLink {
+                title: kept.title(),
+                relation: parent.relation,
+                parent: parent.id,
+            });
+        }
+        self.refuse_link(&records, kept, &parent)?;
+        let mut record = kept.clone();
+        record.parent = Some(parent.clone());
+        self.check_with(records, &record)?;
+        self.replace(&record)?;
+        tracing::info!(name: "experiment.related", id = %id, relation = %parent.relation, parent = %parent.id, "experiment.related");
+        Ok(record)
+    }
+
+    fn refuse_link(
+        &self,
+        records: &BTreeMap<Id, Record>,
+        child: &Record,
+        link: &Parent,
+    ) -> Result<(), Error> {
+        if !records.contains_key(&link.id) {
+            return Err(self.missing(link.id));
+        }
+        refuse_link(records, child, link)
     }
 
     pub fn close(&self, id: Id, closing: &Closing) -> Result<Record, Error> {

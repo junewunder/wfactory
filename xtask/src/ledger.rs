@@ -3,6 +3,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use jiff::SignedDuration;
 use serde::Deserialize;
 
 use crate::code_words::code_words;
@@ -92,6 +93,7 @@ struct Record {
     why: String,
     not_shown: Option<String>,
     rig_fault: Option<String>,
+    recovers_within: Option<SignedDuration>,
     #[serde(default)]
     tests: Vec<Test>,
 }
@@ -201,6 +203,18 @@ fn incomplete(record: &Record) -> Vec<String> {
         if value.is_some_and(|value| value.trim().is_empty()) {
             wrong.push(format!(
                 "has an empty `{field}`: write it, or leave out an optional one"
+            ));
+        }
+    }
+    if let Some(bound) = record.recovers_within {
+        if !bound.is_positive() {
+            wrong.push(String::from(
+                "has a `recovers_within` of no time: give a length such as \"5s\"",
+            ));
+        }
+        if record.rig_fault.is_none() {
+            wrong.push(String::from(
+                "has a `recovers_within` and no `rig_fault`, so no soak would measure it: name the rig's fault, or leave the bound out",
             ));
         }
     }
@@ -315,6 +329,9 @@ fn printed(promises: &[Promise], records: &Records) -> anyhow::Result<String> {
             }
             if let Some(rig_fault) = &record.rig_fault {
                 writeln!(out, "    rig fault: {rig_fault}")?;
+            }
+            if let Some(bound) = record.recovers_within {
+                writeln!(out, "    recovers within: {bound:#}")?;
             }
             if let Some(not_shown) = &record.not_shown {
                 writeln!(out, "    not shown: {not_shown}")?;
@@ -473,6 +490,19 @@ bells-ring-once: A bell rings once
             misspelled.contains("unknown field `unshown`"),
             "{misspelled}"
         );
+    }
+
+    #[test]
+    fn a_bound_on_recovery_is_listed_and_refused_when_it_is_no_length_or_nothing_measures_it() {
+        let bounded = |record: &str, bound| {
+            record.replace("why = ", &format!("recovers_within = \"{bound}\"\nwhy = "))
+        };
+        let repo = repo(&[("flood.toml", &bounded(FLOOD, "90s"))]);
+        let listed = text(repo.path(), MADE_UP).unwrap();
+        assert!(listed.contains("    recovers within: 1m 30s\n"), "{listed}");
+        assert!(refused(&bounded(FLOOD, "0s")).contains("give a length such as"));
+        assert!(refused(&bounded(FLOOD, "soon")).contains("is not a fault record"));
+        assert!(refused(&bounded(DRAUGHT, "5s")).contains("no soak would measure it"));
     }
 
     #[test]

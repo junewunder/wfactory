@@ -894,7 +894,8 @@ fn a_session_and_its_review_log_the_model_asked_for_and_the_model_that_answered(
             ..SessionPlan::says(Submitted::Pass, "right")
         });
         let mut store = harness.store();
-        let mut setup = harness.setup(&mut store, &harness.worker);
+        let worker = harness.worker.clone().effort(lane::Effort::High);
+        let mut setup = harness.setup(&mut store, &worker);
         register_codex(&harness, &mut setup);
         let mut cx = Cx::new(&mut setup, &claim);
         let (_, capture) = captured(|| {
@@ -917,6 +918,14 @@ fn a_session_and_its_review_log_the_model_asked_for_and_the_model_that_answered(
                 arg_after(spec, "--model"),
                 "{choice:?}"
             );
+            assert_eq!(
+                event.get("effort").map(String::as_str),
+                arg_after(spec, "--effort"),
+                "{choice:?}"
+            );
+            if choice.name.is_none() {
+                assert_eq!(event["effort"], "high", "{choice:?}");
+            }
             assert_eq!(event["prompt_bytes"], prompt_of(spec).len().to_string());
             if let Some(asked) = &choice.model {
                 assert_eq!(&event["model"], asked);

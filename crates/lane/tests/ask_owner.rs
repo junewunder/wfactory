@@ -166,6 +166,13 @@ fn a_session_asks_its_unit_waits_and_the_answer_reaches_the_next_session_in_the_
     );
 
     answer(&harness, 1, Some("green"), "it should match the door");
+    assert!(
+        Tracker::new(&mut harness.store())
+            .answers(other)
+            .unwrap()
+            .is_empty(),
+        "Only share an answer with units that needed the question or asked it"
+    );
     work(&harness);
     assert_eq!(state(&harness, painter), State::Done);
     let sessions = starts_of(&harness, "claude");
@@ -233,6 +240,14 @@ fn a_question_matching_an_open_one_is_not_asked_again_and_the_unit_waits_on_the_
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].1, 1, "the session's needs is the open question");
     answer(&harness, 1, None, "blue");
+    let answers = Tracker::new(&mut harness.store()).answers(painter).unwrap();
+    assert!(
+        matches!(&answers[..], [answer] if answer.reply == tracker::Reply::Answered {
+            option: None,
+            note: "blue".into()
+        }),
+        "Include an answer to a question the session joined even when another asker opened it: {answers:?}"
+    );
     work(&harness);
     assert_eq!(state(&harness, painter), State::Done);
 }

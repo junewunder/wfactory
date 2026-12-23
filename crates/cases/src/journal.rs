@@ -2,22 +2,66 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 use anyhow::{Context, bail, ensure};
-use rusqlite::{Connection, OpenFlags, params};
+use lane::{Submitted, Submitter};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tracker::{On, PULL_REQUEST_LANDED_STEP, QuestionRef};
 use wf::UnitId;
 
 use crate::given::{Began, Given};
-use crate::manifest::Manifest;
+use crate::manifest::Past;
+use crate::trial::ASSIGNMENT;
 
 pub(crate) const DATABASE: &str = "state.db";
 
 #[derive(Debug)]
 pub(crate) struct Assignment {
-    pub(crate) head: String,
     pub(crate) files: BTreeMap<String, String>,
     pub(crate) given: Given,
+}
+
+pub(crate) struct Journaled {
+    pub(crate) head: String,
+    pub(crate) assignment: Assignment,
+}
+
+#[derive(Debug)]
+pub(crate) struct Worked {
+    pub(crate) unit_title: String,
+    pub(crate) base: String,
+    pub(crate) files: BTreeMap<String, String>,
+    pub(crate) landed: Option<String>,
+}
+
+struct Received {
+    base: String,
+    head: String,
+    files: BTreeMap<String, String>,
+}
+
+struct Attempt {
+    unit: i64,
+    steps: Vec<Step>,
+    received: Received,
+}
+
+pub(crate) struct Evidence {
+    pub(crate) issue: Option<String>,
+    pub(crate) decision: Decision,
+}
+
+pub(crate) enum Decision {
+    Asked,
+    Needs,
+    Neither,
+    Unknown,
+}
+
+#[derive(Deserialize)]
+struct SessionResult {
+    said: String,
 }
 
 struct Step {
@@ -75,32 +119,177 @@ impl Step {
     }
 }
 
-pub(crate) fn assignment(state_dir: &Path, manifest: &Manifest) -> anyhow::Result<Assignment> {
+pub(crate) fn holds_unit(state_dir: &Path, key: &str) -> anyhow::Result<bool> {
+    let path = state_dir.join(DATABASE);
+    let there = path
+        .try_exists()
+        .with_context(|| format!("cannot look for the journal at {}", path.display()))?;
+    if !there {
+        return Ok(false);
+    }
+    open(&path)?
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM unit WHERE key = ?1)",
+            [key],
+            |row| row.get(0),
+        )
+        .with_context(|| {
+            format!(
+                "cannot tell whether the journal at {} holds the unit {key:?}",
+                path.display()
+            )
+        })
+}
+
+pub(crate) fn assignment(state_dir: &Path, past: &Past) -> anyhow::Result<Journaled> {
     let conn = open(&state_dir.join(DATABASE))?;
-    let (key, attempt) = (&manifest.unit, manifest.attempt);
-    let units = units_with_the_attempt(&conn, key, attempt)?;
-    let read = |unit: i64| -> anyhow::Result<Assignment> {
-        let steps = steps(&conn, unit, attempt)?;
-        let (head, files) = as_its_worker_got_it(&steps, manifest)?;
-        let given = given(state_dir, UnitId(unit), attempt, &steps)?;
-        Ok(Assignment { head, files, given })
+    let (key, attempt) = (&past.unit, past.attempt);
+    let Attempt {
+        unit,
+        steps,
+        received: Received { head, files, .. },
+    } = the_attempt(&conn, key, attempt, Some(&past.base))?;
+    let given = given(state_dir, UnitId(unit), attempt, &steps)?;
+    Ok(Journaled {
+        head,
+        assignment: Assignment { files, given },
+    })
+}
+
+pub(crate) fn evidence(conn: &Connection, past: &Past) -> anyhow::Result<Evidence> {
+    let (key, attempt) = (&past.unit, past.attempt);
+    let (steps, mut files) = match units_with_the_attempt(conn, key, attempt)?[..] {
+        [] => bail!("the journal holds no attempt {attempt} of a unit with the key {key:?}"),
+        [unit] => {
+            let steps = steps(conn, unit, attempt)?;
+            if let Some(workspace) = steps.iter().find(|step| step.kind == "workspace") {
+                started_at(workspace, Some(&past.base))?;
+            }
+            let files = gathered_files(&steps).unwrap_or_default();
+            (steps, files)
+        }
+        _ => {
+            let entry = the_attempt(conn, key, attempt, Some(&past.base))?;
+            (entry.steps, entry.received.files)
+        }
+    };
+    Ok(Evidence {
+        issue: files.remove(ASSIGNMENT),
+        decision: decision(conn, &steps),
+    })
+}
+
+fn decision(conn: &Connection, steps: &[Step]) -> Decision {
+    let mut saw_session = false;
+    let mut complete = true;
+    for step in steps
+        .iter()
+        .filter(|step| step.kind == Submitter::Session.kind())
+    {
+        saw_session = true;
+        match tracker::asked_in(conn, step.id) {
+            Ok(asked) if !asked.is_empty() => return Decision::Asked,
+            Ok(_) => (),
+            Err(_) => complete = false,
+        }
+        match step.result::<SessionResult>() {
+            Ok(Some(result)) if result.said == Submitted::Needs.stored() => return Decision::Needs,
+            Ok(Some(_)) => (),
+            Ok(None) | Err(_) => complete = false,
+        }
+    }
+    if saw_session && complete {
+        Decision::Neither
+    } else {
+        Decision::Unknown
+    }
+}
+
+pub(crate) fn worked(
+    state_dir: &Path,
+    key: &str,
+    attempt: u32,
+    base: Option<&str>,
+) -> anyhow::Result<Worked> {
+    let conn = open(&state_dir.join(DATABASE))?;
+    let Attempt {
+        unit,
+        received: Received { base, files, .. },
+        ..
+    } = the_attempt(&conn, key, attempt, base)?;
+    Ok(Worked {
+        unit_title: conn.query_row("SELECT title FROM unit WHERE id = ?1", [unit], |row| {
+            row.get(0)
+        })?,
+        base,
+        files,
+        landed: landed_since(&conn, unit, attempt)
+            .context("cannot read which revision of the unit landed")?,
+    })
+}
+
+fn the_attempt(
+    conn: &Connection,
+    key: &str,
+    attempt: u32,
+    base: Option<&str>,
+) -> anyhow::Result<Attempt> {
+    let units = units_with_the_attempt(conn, key, attempt)?;
+    let read = |unit: i64| -> anyhow::Result<Attempt> {
+        let steps = steps(conn, unit, attempt)?;
+        let received = as_its_worker_got_it(&steps, base)?;
+        Ok(Attempt {
+            unit,
+            steps,
+            received,
+        })
     };
     match units[..] {
         [] => bail!("the journal holds no attempt {attempt} of a unit with the key {key:?}"),
         [unit] => read(unit),
         _ => {
-            let mut fitting: Vec<Assignment> =
+            let mut fitting: Vec<Attempt> =
                 units.iter().filter_map(|unit| read(*unit).ok()).collect();
-            match (fitting.pop(), fitting.is_empty()) {
-                (Some(only), true) => Ok(only),
-                _ => bail!(
-                    "{} units with the key {key:?} have an attempt {attempt}, and not exactly one of them holds a whole assignment at the base {}",
+            let bases: Vec<String> = fitting
+                .iter()
+                .map(|attempt| attempt.received.base.clone())
+                .collect();
+            match (fitting.pop(), fitting.is_empty(), base) {
+                (Some(only), true, _) => Ok(only),
+                (Some(_), false, None) => bail!(
+                    "{} units with the key {key:?} hold a whole assignment at attempt {attempt}: choose one by its base with --base: {}",
+                    bases.len(),
+                    bases.join(", ")
+                ),
+                (_, _, base) => bail!(
+                    "{} units with the key {key:?} have an attempt {attempt}, and not exactly one of them holds a whole assignment{}",
                     units.len(),
-                    manifest.base
+                    base.map(|base| format!(" at the base {base}"))
+                        .unwrap_or_default()
                 ),
             }
         }
     }
+}
+
+fn landed_since(conn: &Connection, unit: i64, attempt: u32) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "WITH landing (attempt, revision) AS (
+           SELECT attempt, CASE json_type(result)
+               WHEN 'object' THEN json_extract(result, '$.commit')
+               ELSE json_extract(result, '$') END
+             FROM effect WHERE unit = ?1 AND kind = ?3 AND result IS NOT NULL
+           UNION ALL
+           SELECT attempt, json_extract(input, '$.commit')
+             FROM effect WHERE unit = ?1 AND kind = 'push' AND json_extract(result, '$.push') = 'landed'
+           UNION ALL
+           SELECT attempt, landed FROM candidate WHERE unit = ?1 AND landed IS NOT NULL
+         )
+         SELECT revision FROM landing WHERE attempt >= ?2 ORDER BY attempt DESC LIMIT 1",
+        params![unit, attempt, PULL_REQUEST_LANDED_STEP],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 fn given(state_dir: &Path, unit: UnitId, attempt: u32, steps: &[Step]) -> anyhow::Result<Given> {
@@ -114,13 +303,40 @@ fn given(state_dir: &Path, unit: UnitId, attempt: u32, steps: &[Step]) -> anyhow
     })
 }
 
-fn open(path: &Path) -> anyhow::Result<Connection> {
+pub(crate) fn open(path: &Path) -> anyhow::Result<Connection> {
     let open = || {
         let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_handler(Some(os::retry_while_busy))?;
         Ok::<_, rusqlite::Error>(conn)
     };
     open().with_context(|| format!("cannot read the journal at {}", path.display()))
+}
+
+pub(crate) fn asked_as_its_last_session_stopped(
+    conn: &Connection,
+    unit: UnitId,
+    attempt: u32,
+) -> anyhow::Result<Vec<On>> {
+    let last: Option<(i64, Option<String>)> = conn
+        .query_row(
+            "SELECT effect.id, submission.outcome FROM effect
+             LEFT JOIN submission ON submission.effect = effect.id
+             WHERE effect.unit = ?1 AND effect.attempt = ?2 AND effect.kind = ?3
+             ORDER BY effect.seq DESC LIMIT 1",
+            params![unit.0, attempt, Submitter::Session.kind()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((session, Some(outcome))) = last else {
+        return Ok(Vec::new());
+    };
+    if Submitted::from_stored(&outcome) != Some(Submitted::Needs) {
+        return Ok(Vec::new());
+    }
+    Ok(tracker::asked_in(conn, session)?
+        .into_iter()
+        .map(|id| On::Question(QuestionRef::Id(id)))
+        .collect())
 }
 
 fn units_with_the_attempt(conn: &Connection, key: &str, attempt: u32) -> anyhow::Result<Vec<i64>> {
@@ -153,14 +369,21 @@ fn steps(conn: &Connection, unit: i64, attempt: u32) -> anyhow::Result<Vec<Step>
         .collect::<Result<_, _>>()?)
 }
 
-fn as_its_worker_got_it(
-    steps: &[Step],
-    manifest: &Manifest,
-) -> anyhow::Result<(String, BTreeMap<String, String>)> {
+fn as_its_worker_got_it(steps: &[Step], asked: Option<&str>) -> anyhow::Result<Received> {
     let workspace = steps
         .iter()
         .find(|step| step.kind == "workspace")
         .context("the journal holds no workspace step of the attempt, so its base is not known")?;
+    let WorkspaceResult { base, head } = started_at(workspace, asked)?;
+    let files = gathered_files(steps)?;
+    ensure!(
+        !files.is_empty(),
+        "the journal holds no finished gather of the attempt, and what its worker was given is read from nowhere else"
+    );
+    Ok(Received { base, head, files })
+}
+
+fn started_at(workspace: &Step, asked: Option<&str>) -> anyhow::Result<WorkspaceResult> {
     let started: WorkspaceInput = workspace.input()?;
     ensure!(
         started.from_candidate.is_none(),
@@ -171,14 +394,19 @@ fn as_its_worker_got_it(
             "the attempt started from {commit}, which its unit was added with, not from its base"
         );
     }
-    let WorkspaceResult { base, head } = workspace
+    let result: WorkspaceResult = workspace
         .result()?
         .context("the attempt's workspace step never finished, so its base is not known")?;
-    ensure!(
-        base == manifest.base,
-        "its base is {}, and the journal has the attempt at {base}: correct the base in its file",
-        manifest.base
-    );
+    if let Some(asked) = asked.filter(|asked| *asked != result.base) {
+        bail!(
+            "its base is given as {asked}, and the journal has the attempt at {}: correct the base",
+            result.base
+        );
+    }
+    Ok(result)
+}
+
+fn gathered_files(steps: &[Step]) -> anyhow::Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
     for step in steps.iter().filter(|step| step.kind == "gather") {
         let GatherInput { name } = step.input()?;
@@ -200,11 +428,7 @@ fn as_its_worker_got_it(
             bail!("the attempt gathered {name} twice with different content");
         }
     }
-    ensure!(
-        !files.is_empty(),
-        "the journal holds no finished gather of the attempt, and what its worker was given is read from nowhere else"
-    );
-    Ok((head, files))
+    Ok(files)
 }
 
 fn is_one_file_name(name: &str) -> bool {

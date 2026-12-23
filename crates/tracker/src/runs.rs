@@ -795,7 +795,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
 
 const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander";
 
-pub(crate) fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
+pub fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
         .query_row("SELECT id FROM run WHERE ended_at IS NULL", [], |row| {
             row.get(0)

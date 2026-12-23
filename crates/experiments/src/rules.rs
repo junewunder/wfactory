@@ -4,7 +4,8 @@ use machines::experiment::State;
 
 use crate::fingerprint;
 use crate::record::folded;
-use crate::{Id, Problem, Record, Records};
+use crate::text::texts;
+use crate::{Id, MAX_FINDINGS, Problem, Record, Records};
 
 pub struct Tree<'a> {
     pub at: &'a Records,
@@ -18,8 +19,11 @@ impl Tree<'_> {
         problems.extend(self.shared_names());
         problems.extend(self.missing_parents());
         problems.extend(self.parent_loops());
+        problems.extend(self.replacements());
         problems.extend(self.conclusions());
         problems.extend(self.changed_designs());
+        problems.extend(self.overlong_texts());
+        problems.extend(self.paths_outside_the_repo());
         problems
     }
 
@@ -103,6 +107,33 @@ impl Tree<'_> {
         loops
     }
 
+    fn replacements(&self) -> Vec<Problem> {
+        let mut first_to_replace: BTreeMap<Id, &Record> = BTreeMap::new();
+        let mut refused = Vec::new();
+        for (&id, record) in self.records {
+            let Some(replaced) = record.replaces().and_then(|id| self.records.get(&id)) else {
+                continue;
+            };
+            if replaced.status != State::Closed {
+                refused.push(Problem::ReplacesUnclosed {
+                    path: self.at.path(id),
+                    title: replaced.title(),
+                    status: replaced.status,
+                });
+            }
+            if let Some(first) = first_to_replace.get(&replaced.id) {
+                refused.push(Problem::ReplacedTwice {
+                    path: self.at.path(id),
+                    title: replaced.title(),
+                    first: first.title(),
+                });
+            } else {
+                first_to_replace.insert(replaced.id, record);
+            }
+        }
+        refused
+    }
+
     fn conclusions(&self) -> Vec<Problem> {
         self.records
             .iter()
@@ -146,6 +177,48 @@ impl Tree<'_> {
                 }
             })
             .collect()
+    }
+
+    fn overlong_texts(&self) -> Vec<Problem> {
+        let mut overlong = Vec::new();
+        for (&id, record) in self.records {
+            let count = record.learned.len();
+            if count > MAX_FINDINGS {
+                overlong.push(Problem::TooManyFindings {
+                    path: self.at.path(id),
+                    count,
+                });
+            }
+            for text in texts(record) {
+                let count = text.words();
+                if count > text.max_words {
+                    overlong.push(Problem::TooLong {
+                        path: self.at.path(id),
+                        field: text.field,
+                        count,
+                        limit: text.max_words,
+                    });
+                }
+            }
+        }
+        overlong
+    }
+
+    fn paths_outside_the_repo(&self) -> Vec<Problem> {
+        let mut outside = Vec::new();
+        for (&id, record) in self.records {
+            for text in texts(record) {
+                let found = text.paths_outside_the_repo();
+                if !found.is_empty() {
+                    outside.push(Problem::PathOutsideRepo {
+                        path: self.at.path(id),
+                        field: text.field,
+                        found,
+                    });
+                }
+            }
+        }
+        outside
     }
 }
 

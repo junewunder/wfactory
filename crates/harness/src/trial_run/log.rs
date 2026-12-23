@@ -42,6 +42,21 @@ impl Told {
         })
     }
 
+    pub fn by_a_candidate(state_dir: &Path, asked: &Arm) -> Told {
+        let told = Told::by(state_dir, asked).unwrap_or_else(|error| {
+            tracing::warn!(
+                name: "trial.candidate_log_unread",
+                why = %format!("{error:#}"),
+                "trial.candidate_log_unread"
+            );
+            Told::by_what_is_left(state_dir, asked)
+        });
+        Told {
+            arm: asked.clone(),
+            ..told
+        }
+    }
+
     pub fn by_what_is_left(state_dir: &Path, asked: &Arm) -> Told {
         Told::by_the_log_alone(state_dir, asked).unwrap_or_else(|error| {
             tracing::warn!(
@@ -122,9 +137,9 @@ fn worker(selected: Option<&Value>, given: &Value) -> Worker {
             .or_else(|| of("provider"))
             .unwrap_or_else(|| DEFAULT_WORKER.to_owned()),
         model: of("model"),
-        settings: of("permission_mode")
-            .map(|mode| (String::from("permission_mode"), json!(mode)))
+        settings: ["effort", "permission_mode"]
             .into_iter()
+            .filter_map(|field| Some((field.to_owned(), json!(of(field)?))))
             .collect(),
     }
 }

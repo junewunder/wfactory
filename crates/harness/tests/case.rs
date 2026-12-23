@@ -28,6 +28,8 @@ fn the_factory_has_the_case_command_and_refuses_a_case_with_no_journal_by_its_ti
         .env_remove("WFACTORY_CODEX_MODEL")
         .env_remove("WFACTORY_CODEX_SHARE")
         .env_remove("WFACTORY_CODEX_REVIEWS")
+        .env_remove("WFACTORY_CLAUDE_EFFORT")
+        .env_remove("WFACTORY_CODEX_EFFORT")
         .env_remove("WFACTORY_RED_BASE")
         .output()
         .unwrap();
@@ -72,8 +74,12 @@ fn case_show_prints_the_record_of_a_materialized_case() {
         provider: unknown(),
         wf_build: unknown(),
     };
-    let record = wf::json!(given);
+    let mut record = wf::json!(given);
     std::fs::write(case.join(cases::GIVEN_FILE), record.to_string()).unwrap();
+    let assignment = case.join(cases::ASSIGNMENT_DIR);
+    std::fs::create_dir(&assignment).unwrap();
+    let gathered = assignment.join("assignment.json");
+    std::fs::write(&gathered, "offline").unwrap();
     let shown = |args: &[&str]| {
         let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
             .args(args)
@@ -82,6 +88,8 @@ fn case_show_prints_the_record_of_a_materialized_case() {
             .env_remove("WFACTORY_CODEX_MODEL")
             .env_remove("WFACTORY_CODEX_SHARE")
             .env_remove("WFACTORY_CODEX_REVIEWS")
+            .env_remove("WFACTORY_CLAUDE_EFFORT")
+            .env_remove("WFACTORY_CODEX_EFFORT")
             .env_remove("WFACTORY_RED_BASE")
             .output()
             .unwrap();
@@ -94,6 +102,26 @@ fn case_show_prints_the_record_of_a_materialized_case() {
         "## prompt\nSay hello.\nLoudly.\n",
         "## checks offered\n[]\n",
         "## jobs offered\nunknown: not in the fixture\n",
+        "## prerequisites\nunavailable: the gathered assignment.json is not a JSON object: ",
+    ] {
+        assert!(words.contains(part), "{part}: {words}");
+    }
+    let issue = wf::json!({
+        "body": "Blocked by issue 12.",
+        "parent": null,
+        "blockedBy": {"nodes": [{
+            "number": 5,
+            "title": "Learn to speak",
+            "state": "CLOSED",
+            "url": "https://example.test/o/r/issues/5",
+        }], "totalCount": 2},
+    });
+    std::fs::write(&gathered, issue.to_string()).unwrap();
+    let words = shown(&["case", "show", "greet", "--use", "evaluation"]);
+    for part in [
+        "## prerequisites\nincomplete, 1 of 2 listed:\n- Learn to speak (#5, closed) https://example.test/o/r/issues/5\n",
+        "## sub-issues\nunavailable: the gathered issue has no subIssues field\n",
+        "## parent\nnone\n",
     ] {
         assert!(words.contains(part), "{part}: {words}");
     }
@@ -106,6 +134,11 @@ fn case_show_prints_the_record_of_a_materialized_case() {
         "evaluation",
     ]))
     .unwrap();
+    record["prerequisites"] =
+        wf::json!({"incomplete": {"seen": issue["blockedBy"]["nodes"], "total": 2}});
+    record["sub_issues"] = wf::json!({"unavailable": "the gathered issue has no subIssues field"});
+    record["parent"] = wf::json!("none");
+    record["linked_issues_left_out"] = wf::Value::Null;
     assert_eq!(json, record);
 }
 
@@ -120,4 +153,71 @@ fn a_case_is_neither_materialized_nor_shown_without_saying_what_for() {
         assert!(!ran.status.success(), "{ran:?}");
         assert!(said.contains("--use <use>"), "{said}");
     }
+}
+
+#[test]
+fn case_cut_names_the_case_and_says_when_its_unit_has_not_landed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let state_dir = root.join("state");
+    std::fs::create_dir(&state_dir).unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let base = "1".repeat(40);
+    let mut store =
+        store::Store::open(&state_dir.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+    let new = tracker::NewUnit {
+        title: "Greet",
+        body: "",
+        kind: "issue",
+        needs: &[],
+        starts_from: None,
+        payload: None,
+        labels: &[],
+        priority: Default::default(),
+    };
+    tracker::Tracker::new(&mut store)
+        .ensure("github:o/r#7", &new, jiff::Timestamp::UNIX_EPOCH)
+        .unwrap();
+    store
+        .sql()
+        .unwrap()
+        .execute_batch(&format!(
+            r#"INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES
+                 (1, 1, 0, 'workspace', '{{}}', 0),
+                 (1, 1, 1, 'gather', '{{"name":"assignment.json"}}', 0);
+               UPDATE effect SET result = '{{"base":"{base}","head":"{base}"}}', ended_at = 1 WHERE seq = 0;
+               UPDATE effect SET result = '{{"gathered":"content","content":"{{\"title\":\"Greet the world\",\"parent\":null}}"}}', ended_at = 1 WHERE seq = 1;"#
+        ))
+        .unwrap();
+    drop(store);
+    let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
+        .args(["case", "cut", "github:o/r#7", "--id", "greet"])
+        .args(["--split", "held-out"])
+        .current_dir(root)
+        .env("WF_STATE_DIR", &state_dir)
+        .env_remove("WFACTORY_CODEX_MODEL")
+        .env_remove("WFACTORY_CODEX_SHARE")
+        .env_remove("WFACTORY_CODEX_REVIEWS")
+        .env_remove("WFACTORY_CLAUDE_EFFORT")
+        .env_remove("WFACTORY_CODEX_EFFORT")
+        .env_remove("WFACTORY_RED_BASE")
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let said = String::from_utf8(ran.stdout).unwrap();
+    assert!(
+        said.starts_with("Greet the world (greet) ") && said.contains("has not landed"),
+        "{said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("cases/greet.toml")).unwrap(),
+        format!(
+            "title = \"Greet the world\"\nunit = \"github:o/r#7\"\ngoal = \"github:o/r#7\"\nattempt = 1\nbase = \"{base}\"\nsplit = \"held-out\"\n"
+        )
+    );
 }

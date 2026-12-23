@@ -5,7 +5,7 @@ mod phrases;
 mod places;
 mod prerequisites;
 mod references;
-mod reserved;
+pub(super) mod reserved;
 #[cfg(test)]
 mod tests;
 

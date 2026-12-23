@@ -1,0 +1,351 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use wf::{PullRequest, Value};
+
+use super::*;
+use crate::guide::tests::{all_called_for, names as guide_names};
+use crate::observed::Observed;
+use crate::red_base::RedBase;
+use crate::rules::HeldBy;
+use crate::{Given, Reported, judge_changes};
+
+const ANOTHER_MODEL: &str = "claude-test-1";
+
+pub fn one_candidate_per_kind_of_change() -> [&'static str; 7] {
+    [
+        "current+no-rule-machine-first",
+        "current+no-job-build",
+        "current+no-first-inputs",
+        "current+up-front-machine-first",
+        "current+cue-machine-first",
+        "current+edit-machine-first",
+        "current+model-claude-test-1",
+    ]
+}
+
+fn arm(name: &str) -> Arm {
+    named(Some(name.to_owned())).unwrap()
+}
+
+fn refusal(name: &str) -> String {
+    named(Some(name.to_owned())).unwrap_err().to_string()
+}
+
+fn asked(arm: &Arm, task: Task<'_>) -> Ask {
+    arm.ask(Session {
+        corrections: Some(gathered(crate::corrections::GATHERED, 7)),
+        guides_called_for: &all_called_for(),
+        ..session(1, task)
+    })
+}
+
+fn both_asks(arm: &Arm) -> [Ask; 2] {
+    [asked(arm, work("Mind the gap.")), asked(arm, Task::Fix)]
+}
+
+fn without_sentence(prompt: &str, sentence: &str) -> String {
+    let [first, last] = [format!("{sentence} "), format!(" {sentence}")];
+    let gone = if prompt.contains(&first) { first } else { last };
+    assert_eq!(prompt.matches(&gone).count(), 1, "{prompt}");
+    prompt.replacen(&gone, "", 1)
+}
+
+fn sentence_of(id: &str) -> &'static str {
+    Rules::all()
+        .iter()
+        .find(|rule| rule.id == id)
+        .unwrap()
+        .sentence
+}
+
+fn declared(from: Ask, written: &str) -> Ask {
+    let guide_text = |name: &str, moment| {
+        let mut guides = Guides::all_at(Moment::Never);
+        guides.place(name, moment).unwrap();
+        guides.offered(&all_called_for()).pop().map(|it| it.text)
+    };
+    match Change::parse(written).unwrap() {
+        Change::WithoutRule(id) => Ask {
+            prompt: without_sentence(&from.prompt, sentence_of(id)),
+            ..from
+        },
+        Change::WithoutJob(name) => {
+            let (gone, kept): (Vec<Run>, Vec<Run>) =
+                from.may_start.into_iter().partition(|job| job.name == name);
+            assert_eq!(gone.len(), 1);
+            Ask {
+                may_start: kept,
+                ..from
+            }
+        }
+        Change::WithoutFirstInputs => Ask {
+            read_first: Vec::new(),
+            ..from
+        },
+        Change::Guide { name, moment } => match guide_text(name, moment) {
+            Some(text) => Ask {
+                prompt: from.prompt.replacen(
+                    rules::text(),
+                    &format!("{}\n\n{text}", rules::text()),
+                    1,
+                ),
+                ..from
+            },
+            None => from,
+        },
+        Change::Model(model) => Ask {
+            worker: Some(WorkerChoice::model(model)),
+            ..from
+        },
+    }
+}
+
+fn differing(one: &Ask, other: &Ask) -> BTreeSet<String> {
+    let [one, other] = [one, other].map(|ask| serde_json::to_value(ask).unwrap());
+    let fields =
+        |ask: &Value| -> BTreeSet<String> { ask.as_object().unwrap().keys().cloned().collect() };
+    fields(&one)
+        .union(&fields(&other))
+        .filter(|field| one.get(field) != other.get(field))
+        .cloned()
+        .collect()
+}
+
+fn undeclared(base: &Arm, changed: &Arm) -> BTreeSet<String> {
+    let changes = changed.name.strip_prefix(&base.name).unwrap();
+    both_asks(base)
+        .into_iter()
+        .zip(both_asks(changed))
+        .flat_map(|(from, given)| {
+            let wanted = changes.split(THEN).skip(1).fold(from, declared);
+            differing(&wanted, &given)
+        })
+        .collect()
+}
+
+fn minimal_from(current: Ask) -> Ask {
+    let held = Rules::all()
+        .iter()
+        .filter(|rule| !matches!(rule.held_by, HeldBy::Nothing { .. }))
+        .fold(current, |ask, rule| {
+            declared(ask, &format!("no-rule-{}", rule.id))
+        });
+    Ask {
+        may_start: Vec::new(),
+        read_first: vec![gathered(ASSIGNMENT, 100)],
+        ..held
+    }
+}
+
+#[test]
+fn each_arm_differs_from_its_base_only_in_the_fields_its_changes_declare() {
+    let base = arm(CURRENT);
+    for (from, given) in both_asks(&base).into_iter().zip(both_asks(&arm(MINIMAL))) {
+        assert_eq!(given, minimal_from(from));
+    }
+    for (name, field) in one_candidate_per_kind_of_change().into_iter().zip([
+        Some("prompt"),
+        Some("may_start"),
+        Some("read_first"),
+        Some("prompt"),
+        Some("prompt"),
+        None,
+        Some("worker"),
+    ]) {
+        let candidate = arm(name);
+        for (from, given) in both_asks(&base).iter().zip(&both_asks(&candidate)) {
+            assert_eq!(
+                differing(from, given),
+                field.into_iter().map(String::from).collect(),
+                "{name}"
+            );
+        }
+        assert_eq!(undeclared(&base, &candidate), BTreeSet::new(), "{name}");
+    }
+}
+
+#[test]
+fn removing_one_job_by_clearing_the_jobs_is_caught() {
+    let cleared = Arm {
+        jobs: Vec::new(),
+        ..arm("current+no-job-build")
+    };
+    assert_eq!(
+        undeclared(&arm(CURRENT), &cleared),
+        BTreeSet::from(["may_start".to_owned()]),
+        "Take away the one job the name declares and no other"
+    );
+}
+
+#[test]
+fn every_arm_keeps_the_limits_permissions_gate_review_and_pull_request_settings() {
+    let at = wf::IssueRef {
+        repo: "o/r".into(),
+        number: 42,
+    };
+    let given = Given {
+        issue: gathered(ASSIGNMENT, 100),
+        corrections: None,
+        case_gate: None,
+    };
+    let opened = |fix: Ask| {
+        crate::pull_request(
+            Reported {
+                unit: UnitId(1),
+                title: "change".into(),
+                report: "report".into(),
+                usage: None,
+            },
+            &Observed::begin(&check(), Path::new("/made/up/tree")),
+            &at.repo,
+            &RedBase::Strict,
+            fix,
+            crate::review(&at, &given, &gathered(judge_changes::GATHERED, 9)),
+        )
+        .unwrap()
+    };
+    let permission_mode = |ask: &Ask| {
+        ask.worker
+            .as_ref()
+            .and_then(|worker| worker.permission_mode)
+    };
+    let [work, fix] = both_asks(&arm(CURRENT));
+    let settled = opened(fix.clone());
+    for name in [MINIMAL]
+        .into_iter()
+        .chain(one_candidate_per_kind_of_change())
+    {
+        for (ask, base) in both_asks(&arm(name)).iter().zip([&work, &fix]) {
+            assert_eq!(ask.time_limit, base.time_limit, "{name}");
+            assert_eq!(ask.silent_after, base.silent_after, "{name}");
+            assert_eq!(ask.may_run, base.may_run, "{name}");
+            assert_eq!(permission_mode(ask), permission_mode(base), "{name}");
+        }
+        let [_, own_fix] = both_asks(&arm(name));
+        assert_eq!(
+            PullRequest {
+                fix: fix.clone(),
+                ..opened(own_fix)
+            },
+            settled,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn minimal_holds_only_the_rules_nothing_else_holds() {
+    let minimal = arm(MINIMAL);
+    assert!(minimal.rules.iter().count() > 0);
+    for rule in minimal.rules.iter() {
+        assert!(
+            matches!(rule.held_by, HeldBy::Nothing { .. }),
+            "{} is held already: leave it out of minimal",
+            rule.id
+        );
+    }
+}
+
+#[test]
+fn every_single_removal_and_guide_has_a_name_that_gives_back_its_fingerprint() {
+    let rules = Rules::all()
+        .iter()
+        .map(|rule| format!("no-rule-{}", rule.id))
+        .collect::<Vec<_>>();
+    let jobs = cargo_jobs()
+        .into_iter()
+        .map(|job| format!("no-job-{}", job.name));
+    let guides = guide_names()
+        .flat_map(|name| ["up-front", "cue", "edit"].map(|moment| format!("{moment}-{name}")));
+    let candidates = rules
+        .into_iter()
+        .chain(jobs)
+        .chain(guides)
+        .chain(["no-first-inputs".into(), format!("model-{ANOTHER_MODEL}")])
+        .map(|change| format!("{CURRENT}{THEN}{change}"));
+    let mut seen = BTreeSet::new();
+    for name in [
+        CURRENT,
+        MINIMAL,
+        "minimal+cue-machine-first+no-first-inputs",
+    ]
+    .map(String::from)
+    .into_iter()
+    .chain(candidates)
+    {
+        let first = arm(&name);
+        assert_eq!(first.name, name);
+        assert!(
+            name.chars()
+                .all(|it| it.is_ascii_alphanumeric() || "+-_".contains(it)),
+            "{name} names a trial's directory: keep it to letters, digits, dashes and underscores"
+        );
+        let fingerprint = first.fingerprint(&worker::claude());
+        assert_eq!(arm(&first.name).fingerprint(&worker::claude()), fingerprint);
+        assert!(seen.insert(fingerprint), "{name} is another arm renamed");
+    }
+}
+
+#[test]
+fn a_name_that_spells_no_arm_is_refused_with_what_it_could_say() {
+    for (name, says) in [
+        ("curent", &["\"curent\"", "Its arms: current, minimal"][..]),
+        ("", &["Its arms: current, minimal"]),
+        ("current+", &["is no change", "no-rule-RULE"]),
+        (
+            "current+never-machine-first",
+            &["is no change", "edit-GUIDE"],
+        ),
+        (
+            "current+no-rule-machine-frist",
+            &["\"machine-frist\"", "read-agents-md, machine-first,"],
+        ),
+        (
+            "current+no-job-biuld",
+            &["\"biuld\"", "test, build, clippy, land_fifty"],
+        ),
+        (
+            "current+cue-machine",
+            &["\"machine\"", "its guides: machine-first"],
+        ),
+        (
+            "minimal+no-rule-machine-first",
+            &["its rules: read-agents-md,"],
+        ),
+        ("minimal+no-job-build", &["its jobs: none"]),
+        (
+            "current+no-job-build+no-job-build",
+            &["its jobs: test, clippy"],
+        ),
+        (
+            "current+no-first-inputs+no-first-inputs",
+            &["no first inputs left"],
+        ),
+        (
+            "current+cue-machine-first+up-front-machine-first",
+            &["already offers the guide"],
+        ),
+        (
+            "current+cue-machine-first+edit-machine-first",
+            &["already offers the guide"],
+        ),
+        ("current+model-opus", &["write a full model id"]),
+        ("current+model-claude-a/../b-1", &["write a full model id"]),
+        (
+            "current+model-claude-test-1+model-claude-test-2",
+            &["name one"],
+        ),
+        (
+            "current+no-job-clippy+no-job-build",
+            &["current+no-job-build+no-job-clippy"],
+        ),
+    ] {
+        let why = refusal(name);
+        for part in says {
+            assert!(why.contains(part), "{name:?} is refused with {why:?}");
+        }
+    }
+    let same = format!("{CURRENT}{THEN}model-{}", crate::CLAUDE_MODEL);
+    assert!(refusal(&same).contains("name another model"));
+}

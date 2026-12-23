@@ -8,8 +8,8 @@ use tracker::Tracker;
 
 use crate::output::{Output, Render};
 
-pub struct Hand<'a> {
-    pub(crate) store: &'a mut Store,
+pub struct Hand<'a, S = &'a mut Store> {
+    pub(crate) store: S,
     pub(crate) state_dir: &'a Path,
     pub(crate) clock: &'a dyn Fn() -> Timestamp,
     pub(crate) root: Option<PathBuf>,
@@ -17,11 +17,7 @@ pub struct Hand<'a> {
     pub(crate) out: Output,
 }
 
-impl Hand<'_> {
-    pub fn tracker(&mut self) -> Tracker<'_> {
-        Tracker::new(self.store)
-    }
-
+impl<S> Hand<'_, S> {
     pub fn state_dir(&self) -> &Path {
         self.state_dir
     }
@@ -38,15 +34,6 @@ impl Hand<'_> {
         })
     }
 
-    pub fn checks_at(&mut self, rev: &str) -> anyhow::Result<crate::ChecksAt> {
-        let root = self.root()?.to_path_buf();
-        crate::checks::checks_at(self.store, &root, rev)
-    }
-
-    pub fn run_copy(&mut self) -> crate::RunCopy {
-        crate::RunCopy::of_open_run(self.store, self.state_dir)
-    }
-
     pub fn run_holds(&self, copy: &crate::RunCopy, rev: &str) -> crate::Holds {
         match self.root() {
             Ok(root) => copy.holds(root, rev),
@@ -54,6 +41,51 @@ impl Hand<'_> {
                 why: error.to_string(),
             },
         }
+    }
+
+    pub fn say(&self, text: &str) -> anyhow::Result<()> {
+        self.out.show(&Said {
+            said: text.to_owned(),
+        })
+    }
+
+    pub fn show_rows<T: Serialize>(
+        &self,
+        rows: &[T],
+        line: fn(&T) -> String,
+    ) -> anyhow::Result<()> {
+        if self.out.json {
+            self.out.show(&Shown {
+                human: String::new(),
+                json: serde_json::to_value(rows)?,
+            })
+        } else if rows.is_empty() {
+            Ok(())
+        } else {
+            self.say(&rows.iter().map(line).collect::<Vec<_>>().join("\n"))
+        }
+    }
+
+    pub fn show(&self, human: &str, json: &Value) -> anyhow::Result<()> {
+        self.out.show(&Shown {
+            human: human.to_owned(),
+            json: json.clone(),
+        })
+    }
+}
+
+impl Hand<'_> {
+    pub fn tracker(&mut self) -> Tracker<'_> {
+        Tracker::new(self.store)
+    }
+
+    pub fn checks_at(&mut self, rev: &str) -> anyhow::Result<crate::ChecksAt> {
+        let root = self.root()?.to_path_buf();
+        crate::checks::checks_at(self.store, &root, rev)
+    }
+
+    pub fn run_copy(&mut self) -> crate::RunCopy {
+        crate::RunCopy::of_open_run(self.store, self.state_dir)
     }
 
     pub fn failed_at(
@@ -64,17 +96,21 @@ impl Hand<'_> {
         let root = self.root()?.to_path_buf();
         Ok(lane::failed_at(self.store.sql()?, &root, rev, check)?)
     }
+}
 
-    pub fn say(&self, text: &str) -> anyhow::Result<()> {
-        self.out.show(&Said {
-            said: text.to_owned(),
-        })
-    }
-
-    pub fn show(&self, human: &str, json: &Value) -> anyhow::Result<()> {
-        self.out.show(&Shown {
-            human: human.to_owned(),
-            json: json.clone(),
+impl Hand<'_, ()> {
+    pub(crate) fn with_store<T>(
+        self,
+        run: impl FnOnce(&mut Hand<'_>) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let mut store = crate::commands::open_store(self.state_dir, self.now())?;
+        run(&mut Hand {
+            store: &mut store,
+            state_dir: self.state_dir,
+            clock: self.clock,
+            root: self.root,
+            gh: self.gh,
+            out: self.out,
         })
     }
 }

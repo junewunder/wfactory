@@ -1,6 +1,10 @@
 use std::fmt;
 use std::process::ExitCode;
 
+use jiff::Timestamp;
+
+use crate::breach::Breach;
+use crate::recovery::Recovery;
 use crate::settled::{Judged, Stands, Verdict};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,14 +19,21 @@ type Wanted = fn(&Stands) -> bool;
 pub struct Report {
     ended: Ended,
     verdict: Verdict,
-    breaches: Vec<String>,
+    recoveries: Vec<Recovery>,
+    breaches: Vec<Breach>,
 }
 
 impl Report {
-    pub fn new(ended: Ended, verdict: Verdict, breaches: Vec<String>) -> Report {
+    pub fn new(
+        ended: Ended,
+        verdict: Verdict,
+        recoveries: Vec<Recovery>,
+        breaches: Vec<Breach>,
+    ) -> Report {
         Report {
             ended,
             verdict,
+            recoveries,
             breaches,
         }
     }
@@ -33,8 +44,38 @@ impl Report {
             + self.verdict.vanished.len()
     }
 
+    pub fn recoveries(&self) -> &[Recovery] {
+        &self.recoveries
+    }
+
+    pub fn broken_promises(&self, judged_at: Timestamp) -> Vec<Breach> {
+        let unexplained = self
+            .of(|stands| matches!(stands, Stands::Unexplained(_)))
+            .map(|unit| Breach {
+                title: "A unit is neither done nor explained once the run has settled",
+                said: unit.to_string(),
+                unit: Some(unit.id.0),
+                at: Some(judged_at),
+            });
+        let vanished = self.verdict.vanished.iter().map(|said| Breach {
+            title: "A unit the run was seeded with is not in the store",
+            said: said.clone(),
+            unit: None,
+            at: None,
+        });
+        self.breaches
+            .iter()
+            .cloned()
+            .chain(unexplained)
+            .chain(vanished)
+            .collect()
+    }
+
     pub fn exit(&self) -> ExitCode {
-        if self.unexplained() == 0 && self.breaches.is_empty() {
+        if self.unexplained() == 0
+            && self.breaches.is_empty()
+            && !self.recoveries.iter().any(Recovery::fails)
+        {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
@@ -106,6 +147,12 @@ impl fmt::Display for Report {
                 writeln!(f, "{title}:\n  {}", lines.join("\n  "))?;
             }
         }
+        if !self.recoveries.is_empty() {
+            writeln!(f, "recovery from each fault:")?;
+            for recovery in &self.recoveries {
+                writeln!(f, "  {recovery}")?;
+            }
+        }
         if self.breaches.is_empty() {
             writeln!(
                 f,
@@ -127,6 +174,7 @@ mod tests {
     use tracker::UnitId;
 
     use super::*;
+    use crate::recovery::{Stood, Strike};
 
     fn unit(id: i64, title: &str, state: State, attempt: u32, stands: Stands) -> Judged {
         Judged {
@@ -169,7 +217,7 @@ mod tests {
             vanished: vec![why("e: no unit carries it")],
             left_down: vec![why("lane-2 was left down: died twice")],
         };
-        let report = Report::new(Ended::TimeUp, verdict, Vec::new());
+        let report = Report::new(Ended::TimeUp, verdict, Vec::new(), Vec::new());
         assert_eq!(
             report.to_string(),
             "1 of 5 units done, 2 neither done nor explained; stopped when --for had passed\n\
@@ -186,6 +234,21 @@ mod tests {
              every unit had one holder at a time, every state change is in the log, and only checked work landed\n"
         );
         assert_eq!(report.exit(), ExitCode::FAILURE);
+        let broken: Vec<(Option<i64>, String)> = report
+            .broken_promises(Timestamp::UNIX_EPOCH)
+            .into_iter()
+            .map(|breach| (breach.unit, breach.said))
+            .collect();
+        assert_eq!(
+            broken,
+            [
+                (
+                    Some(2),
+                    why("Write d (unit 2): queued, attempts 0: lane-1 sat idle")
+                ),
+                (None, why("e: no unit carries it")),
+            ]
+        );
     }
 
     #[test]
@@ -196,10 +259,15 @@ mod tests {
                 vanished: Vec::new(),
                 left_down: Vec::new(),
             };
-            Report::new(Ended::Drained, verdict, breaches)
+            Report::new(Ended::Drained, verdict, Vec::new(), breaches)
         };
         assert_eq!(ended(Vec::new()).exit(), ExitCode::SUCCESS);
-        let broken = ended(vec![String::from("Write a (unit 9) had two holders")]);
+        let broken = ended(vec![Breach {
+            title: "A unit has two holders",
+            said: String::from("Write a (unit 9) had two holders"),
+            unit: Some(9),
+            at: None,
+        }]);
         assert_eq!(broken.exit(), ExitCode::FAILURE);
         assert_eq!(
             broken.to_string(),
@@ -222,7 +290,7 @@ mod tests {
             vanished: Vec::new(),
             left_down: Vec::new(),
         };
-        let report = Report::new(Ended::Drained, verdict, Vec::new());
+        let report = Report::new(Ended::Drained, verdict, Vec::new(), Vec::new());
         assert_eq!(
             report.to_string(),
             "1 of 2 units done, 0 neither done nor explained; the queue drained\n\
@@ -233,5 +301,36 @@ mod tests {
              every unit had one holder at a time, every state change is in the log, and only checked work landed\n"
         );
         assert_eq!(report.exit(), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn a_unit_that_never_moved_after_a_fault_fails_a_run_with_nothing_else_wrong() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let strike = Strike {
+            number: 1,
+            fault: "made-up",
+            unit: 1,
+            bound: None,
+            stood: Some(Stood {
+                injected: Timestamp::UNIX_EPOCH,
+                undone: None,
+            }),
+        };
+        let recovery = Recovery::measure(strike, store.sql().unwrap()).unwrap();
+        let report = Report::new(
+            Ended::Drained,
+            Verdict::default(),
+            vec![recovery],
+            Vec::new(),
+        );
+        assert_eq!(report.exit(), ExitCode::FAILURE);
+        assert!(
+            report.to_string().contains(
+                "recovery from each fault:\n  fault 1, made-up on unit 1: injected at 1970-01-01T00:00:00Z, nothing to undo, not recovered: "
+            ),
+            "{report}"
+        );
     }
 }

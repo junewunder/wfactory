@@ -41,6 +41,7 @@ impl lane::Clock for Stands {
 fn words(action: OwnerAction) -> &'static [&'static str] {
     match action {
         OwnerAction::Requeue => &["tracker", "requeue", "1"],
+        OwnerAction::Note => &["tracker", "note", "1", "restarted the proxy"],
         OwnerAction::Park => &["tracker", "park", "1"],
         OwnerAction::Unpark => &["tracker", "unpark", "1"],
         OwnerAction::Recall => &["tracker", "recall", "1"],
@@ -50,6 +51,7 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::Withdraw => &["tracker", "withdraw", "keep-api"],
         OwnerAction::Resize => &["resize", "1", "2", "3"],
         OwnerAction::Up => &["up", "--lanes", "4", "--until", "2027-02-01T00:00:00Z"],
+        OwnerAction::MoveBack => &["up", "--back"],
         OwnerAction::Down => &["down"],
     }
 }
@@ -74,11 +76,14 @@ fn stood(action: OwnerAction) -> Value {
             "unit": 1, "title": "say hello", "state": "landing",
             "latest_note": "candidate 1 at c0ffee",
         }),
-        OwnerAction::Park | OwnerAction::Drop | OwnerAction::Prioritize => unit("queued"),
+        OwnerAction::Note | OwnerAction::Park | OwnerAction::Drop | OwnerAction::Prioritize => {
+            unit("queued")
+        }
         OwnerAction::Answer | OwnerAction::Withdraw => {
             json!({"question": 1, "title": "Keep the old API?"})
         }
         OwnerAction::Resize => run(3, "none"),
+        OwnerAction::MoveBack => run(2, "none"),
         OwnerAction::Up => run(4, "2027-02-01T00:00:00Z"),
         OwnerAction::Down => run(2, &now().to_string()),
     }
@@ -135,6 +140,10 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
                 .unwrap()
                 .unwrap();
         }
+        OwnerAction::MoveBack => {
+            drop(store);
+            super::move_back_tests::moves_to_this_build(state_dir);
+        }
         _ => {}
     }
 }
@@ -147,6 +156,10 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
     let os = Scripted::new();
     let factory = Factory::new("f");
     let ended = match &cli.command {
+        FactoryCommand::Up(args) if args.back => {
+            factory.back_on(&os, dir.to_owned(), &acting, &state_dir, (&Stands, false))?;
+            ExitCode::SUCCESS
+        }
         FactoryCommand::Up(args) => {
             let exe = Path::new("/bin/f");
             factory.up_on(&os, (dir, exe), args, &acting, &state_dir, &Stands)?;
@@ -294,12 +307,29 @@ fn the_transition_names_who_acted_and_why() {
 }
 
 #[test]
+fn a_note_keeps_what_the_overseer_tried_separate_from_why() {
+    let dir = prepared(OwnerAction::Note);
+    let mut said = words(OwnerAction::Note).to_vec();
+    said.extend(["--by", OVERSEER, "--note", WHY]);
+    let (ran, events) = logged(dir.path(), &said);
+    ran.unwrap();
+    assert_eq!(events[0]["reason"], WHY);
+    let mut store = open_store(&dir.path().join("state"), now()).unwrap();
+    let (_, transitions) = Tracker::new(&mut store).show(UnitId(1)).unwrap();
+    let last = transitions.last().unwrap();
+    assert_eq!(
+        (last.actor.as_str(), last.note.as_str()),
+        (OVERSEER, "restarted the proxy")
+    );
+}
+
+#[test]
 fn a_command_that_records_no_actor_and_a_name_that_is_wfs_own_refuse_by() {
     let dir = prepared(OwnerAction::Park);
     let refused = |words: &[&str]| execute(dir.path(), words).unwrap_err().to_string();
     for words in [
         &["--by", OVERSEER, "tracker", "list"][..],
-        &["--by", OVERSEER, "tracker", "note", "1", "looked"],
+        &["--by", OVERSEER, "tracker", "show", "1"],
         &["--by", OVERSEER, "status"],
     ] {
         let refused = refused(words);

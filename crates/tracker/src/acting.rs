@@ -14,6 +14,7 @@ pub const NO_STOP_TIME: &str = "none";
 #[strum(serialize_all = "snake_case")]
 pub enum OwnerAction {
     Requeue,
+    Note,
     Park,
     Unpark,
     Recall,
@@ -24,6 +25,7 @@ pub enum OwnerAction {
     Resize,
     Up,
     Down,
+    MoveBack,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

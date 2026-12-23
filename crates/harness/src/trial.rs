@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use wf::{Cause, Cx, Factory, Gh, Outcome, Script, Stop, Unit};
+use wf::{Cause, Cx, Factory, Gh, Outcome, RunCheck, Script, Stop, Unit};
 
 use crate::arm;
 use crate::intake::Assignment;
@@ -30,6 +30,7 @@ pub struct Trial {
 struct Frozen {
     assignment: PathBuf,
     arm: Option<String>,
+    gate: Option<Vec<String>>,
 }
 
 impl Trial {
@@ -95,17 +96,25 @@ fn frozen(path: &Path, red_base: &RedBase) -> Result<String, String> {
     assignment.to_json()
 }
 
+fn case_gate(command: Vec<String>) -> RunCheck {
+    RunCheck { command, ..check() }
+}
+
 fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let (share, red_base) = match settings() {
         Ok(settings) => settings,
         Err(why) => return Ok(Outcome::HandedBack { why }),
     };
-    let Frozen { assignment, arm } = unit.payload()?;
+    let Frozen {
+        assignment,
+        arm,
+        gate,
+    } = unit.payload()?;
     let arm = match arm::named(arm) {
         Ok(arm) => arm,
         Err(unknown) => {
             return Ok(Outcome::Cant {
-                why: unknown.to_string(),
+                why: unknown.in_a_payload(),
             });
         }
     };
@@ -121,9 +130,18 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let given = Given {
         issue,
         corrections: None,
+        case_gate: gate.map(case_gate),
     };
     Ok(
-        match rounds(cx, &arm, &workspace, &at, &given, share.as_ref())? {
+        match rounds(
+            cx,
+            &arm,
+            &workspace,
+            &at,
+            &given,
+            share.as_ref(),
+            move |_| Assignment::read(&assignment),
+        )? {
             Rounds::Passed(passed) => Outcome::Finished {
                 note: format!("handed in {}", passed.candidate.commit()),
             },
@@ -145,6 +163,16 @@ mod tests {
             }
             .map(String::from)
         })
+    }
+
+    #[test]
+    fn friction_knows_every_file_name_an_assignment_is_gathered_under() {
+        for name in [crate::ASSIGNMENT, ISSUE] {
+            assert!(
+                mining::ASSIGNMENT_FILES.contains(&name),
+                "Add {name} to mining::ASSIGNMENT_FILES, or a session that rereads it is counted as clean"
+            );
+        }
     }
 
     #[test]

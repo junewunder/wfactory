@@ -95,7 +95,8 @@ impl Run {
     }
 
     fn breaches(&self) -> Vec<String> {
-        breaches(self.dir.path()).unwrap()
+        let found = breaches(self.dir.path()).unwrap();
+        found.iter().map(ToString::to_string).collect()
     }
 }
 

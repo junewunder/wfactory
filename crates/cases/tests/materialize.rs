@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use cases::{
-    ASSIGNMENT_DIR, CASES_DIR, Field, GIVEN_FILE, Given, REPO_DIR, Use, materialize, show,
+    ASSIGNMENT_DIR, CASES_DIR, Candidate, Field, GIVEN_CHECKSUM_FILE, GIVEN_FILE, Given, REPO_DIR,
+    Use, check, materialize, materialize_from, pack, record, show,
 };
 use jiff::{SignedDuration, Timestamp};
 use lane::{Ask, ClaudeCode, Cx, Repo, Run, Settings, Setup, VirtualClock, WorkerChoice};
 use os::{End, How, Observed};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use store::Store;
 use tracing_subscriber::layer::SubscriberExt;
 use tracker::{Claim, NewUnit, Tracker};
@@ -21,6 +23,7 @@ const KEY: &str = "issue:7";
 const BODY: &str = "The unit's body is not what the worker was given.";
 const GREETING: &str = "greeting.txt";
 const ISSUE: &str = "{\"title\":\"Greet\",\r\n\"body\":\"h\u{e9}llo\\u0000\"}\t \n\n";
+const ONE_BYTE_OFF: &str = "{\"title\":\"greet\",\r\n\"body\":\"h\u{e9}llo\\u0000\"}\t \n\n";
 const RULES: &str = "no newline at the end";
 
 const BUILD: &[u8] = b"the build under test";
@@ -285,6 +288,96 @@ impl Fixture {
     }
 }
 
+struct Content {
+    issue: &'static str,
+    prompt: &'static str,
+    base: &'static str,
+    sealed: &'static str,
+}
+
+const CONTENT: Content = Content {
+    issue: ISSUE,
+    prompt: PROMPT,
+    base: "good day",
+    sealed: "good day, world",
+};
+
+impl Fixture {
+    fn sealed(content: &Content) -> Fixture {
+        let mut fixture = Fixture::new();
+        fixture.base = commit(&fixture.root, content.base);
+        git(&fixture.root, &["push", "-q", "origin", "main"]);
+        fixture.works_in_sessions(
+            &fixture.claims(None),
+            &[("issue.json", content.issue), ("rules.md", RULES)],
+            &[ask(content.prompt)],
+        );
+        let landed = commit(&fixture.root, content.sealed);
+        fixture.describes(1, &fixture.base, &landed);
+        let sealed_check = format!(
+            "# kept\n[sealed_check]\ncommand = [\"true\"]\ntime_limit = \"1m\"\nfiles = [\"{GREETING}\"]\n"
+        );
+        fixture.rewrites_manifest(|text| text + &sealed_check);
+        fixture
+    }
+
+    fn manifest(&self) -> String {
+        std::fs::read_to_string(self.root.join(CASES_DIR).join(format!("{ID}.toml"))).unwrap()
+    }
+
+    fn rewrites_manifest(&self, rewrite: impl FnOnce(String) -> String) {
+        let path = self.root.join(CASES_DIR).join(format!("{ID}.toml"));
+        std::fs::write(path, rewrite(self.manifest())).unwrap();
+    }
+
+    fn records(&self) -> String {
+        let made = record(&self.root, &self.state_dir, ID, Use::Development).unwrap();
+        assert!(made.recorded);
+        made.fingerprint
+    }
+
+    fn compares(&self) -> String {
+        materialize(&self.root, &self.state_dir, ID, Use::Development)
+            .unwrap()
+            .fingerprint
+    }
+
+    fn state_on_another_machine(&self) -> PathBuf {
+        let other = self.dir.path().join("elsewhere/state");
+        std::fs::create_dir_all(&other).unwrap();
+        for name in ["state.db", "state.db-wal"] {
+            let from = self.state_dir.join(name);
+            if from.exists() {
+                std::fs::copy(from, other.join(name)).unwrap();
+            }
+        }
+        other
+    }
+}
+
+fn digest(text: &str) -> String {
+    format!("sha256:{:x}", Sha256::digest(text))
+}
+
+fn listing(case: &Path) -> String {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(case.join(ASSIGNMENT_DIR))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.sort();
+    format!("{files:?}")
+}
+
+fn modification_times(case: &Path) -> String {
+    let time = |name| {
+        std::fs::metadata(case.join(ASSIGNMENT_DIR).join(name))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    format!("{:?}", ["issue.json", "rules.md"].map(time))
+}
+
 fn content_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     std::fs::read_dir(dir)
         .unwrap()
@@ -346,18 +439,6 @@ fn a_case_holds_the_files_as_journaled_and_a_repository_at_the_base_without_the_
         .filter(|name| name.starts_with(".case-"))
         .collect();
     assert_eq!(leftovers, Vec::<String>::new());
-}
-
-#[test]
-fn a_case_already_written_is_not_overwritten() {
-    let fixture = Fixture::new();
-    fixture.works(&fixture.claims(None), &[("issue.json", ISSUE)]);
-    fixture.describes(1, &fixture.base, &fixture.lands());
-    materialize(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap();
-    let notes = fixture.case().join("notes");
-    std::fs::write(&notes, "kept").unwrap();
-    assert!(fixture.refused().contains("already exists"));
-    assert_eq!(std::fs::read_to_string(notes).unwrap(), "kept");
 }
 
 #[test]
@@ -681,4 +762,421 @@ fn what_a_held_out_case_was_given_is_refused_to_development_and_shown_to_an_eval
     });
     assert_eq!(opened.len(), 1, "{opened:?}");
     assert_eq!(opened[0]["use"], "evaluation");
+}
+
+#[test]
+fn one_case_under_two_state_directories_has_one_fingerprint_and_no_listing_or_times_pass_for_it() {
+    let fixture = Fixture::sealed(&CONTENT);
+    let elsewhere = fixture.state_on_another_machine();
+    let here = fixture.records();
+    let made = materialize(&fixture.root, &elsewhere, ID, Use::Development).unwrap();
+    assert_eq!(made.fingerprint, here);
+    let given = show(&fixture.root, &elsewhere, ID, Use::Development)
+        .unwrap()
+        .given;
+    assert!(unknown(&given.sent_prompt).contains("no saved file"));
+    known(&fixture.shows(Use::Development).unwrap().sent_prompt);
+
+    std::fs::File::open(made.at.join(ASSIGNMENT_DIR).join("rules.md"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let recorded = fixture.manifest();
+    for read in [listing, modification_times] {
+        let wrong = digest(&read(&fixture.case()));
+        assert_ne!(wrong, digest(&read(&made.at)));
+        fixture.rewrites_manifest(|_| recorded.replace(&here, &wrong));
+        assert!(fixture.refused().contains("fingerprint of the whole"));
+    }
+    fixture.rewrites_manifest(|_| recorded);
+    assert_eq!(fixture.compares(), here);
+}
+
+#[test]
+fn a_changed_byte_in_any_part_changes_the_fingerprint_and_the_part_is_named() {
+    let recorded = Fixture::sealed(&CONTENT);
+    let first = recorded.records();
+    let text = recorded.manifest();
+    let table = &text[text.find("[fingerprint]").unwrap()..];
+    let again = Fixture::sealed(&CONTENT);
+    assert_eq!(again.records(), first, "commit ids and times are left out");
+    for (content, part) in [
+        (
+            Content {
+                issue: ONE_BYTE_OFF,
+                ..CONTENT
+            },
+            "assignment",
+        ),
+        (
+            Content {
+                prompt: "Greet the world!",
+                ..CONTENT
+            },
+            "record of what its session was given",
+        ),
+        (
+            Content {
+                base: "good dax",
+                ..CONTENT
+            },
+            "base tree",
+        ),
+        (
+            Content {
+                sealed: "good day, worle",
+                ..CONTENT
+            },
+            "sealed check",
+        ),
+    ] {
+        let changed = Fixture::sealed(&content);
+        assert_ne!(changed.compares(), first, "{part}");
+        changed.rewrites_manifest(|text| format!("{text}\n{table}"));
+        let said = changed.refused();
+        assert!(
+            said.contains(&format!("differs in its {part}. ")),
+            "{part}: {said}"
+        );
+    }
+}
+
+#[test]
+fn the_sealed_command_and_named_results_are_in_the_fingerprint() {
+    let fixture = Fixture::sealed(&CONTENT);
+    fixture.records();
+    let recorded = fixture.manifest();
+    let results = "\n[sealed_check.results]\nnames = [\"greets\"]\npassed = \"ok (.+)\"\nfailed = \"bad (.+)\"\n";
+    for changed in [
+        recorded.replace("[\"true\"]", "[\"false\"]"),
+        format!("{recorded}{results}"),
+    ] {
+        assert_ne!(changed, recorded);
+        fixture.rewrites_manifest(|_| changed);
+        let said = fixture.refused();
+        assert!(said.contains("differs in its sealed check. "), "{said}");
+    }
+}
+
+#[test]
+fn recording_changes_nothing_else_in_the_manifest() {
+    let fixture = Fixture::sealed(&CONTENT);
+    let before = fixture.manifest();
+    fixture.records();
+    let recorded = fixture.manifest();
+    assert!(recorded.starts_with(&before), "{recorded}");
+    fixture.rewrites_manifest(|text| text.replace("sha256:", "stale:") + "# also kept\n");
+    fixture.records();
+    assert_eq!(fixture.manifest(), format!("{recorded}# also kept\n"));
+}
+
+#[test]
+fn an_edited_case_folder_is_refused_by_the_part_and_left_as_it_was() {
+    let fixture = Fixture::sealed(&CONTENT);
+    fixture.records();
+    let assignment = fixture.case().join(ASSIGNMENT_DIR);
+    let trial = commit(&fixture.case().join(REPO_DIR), "left by a trial");
+    let refused = |part: &str| {
+        let before = (content_of(&assignment), fixture.manifest());
+        let said = fixture.refused();
+        assert!(said.contains(part), "{said}");
+        assert_eq!((content_of(&assignment), fixture.manifest()), before);
+        let head = git(&fixture.case().join(REPO_DIR), &["rev-parse", "HEAD"]);
+        assert_eq!(head, trial);
+    };
+    std::fs::write(assignment.join("issue.json"), "edited").unwrap();
+    refused("its assignment in");
+    std::fs::write(assignment.join("issue.json"), ISSUE).unwrap();
+    std::fs::write(assignment.join("answer.md"), "added").unwrap();
+    refused("answer.md");
+    std::fs::remove_file(assignment.join("answer.md")).unwrap();
+    std::fs::rename(assignment.join("rules.md"), fixture.case().join("moved")).unwrap();
+    refused("rules.md");
+    std::fs::rename(fixture.case().join("moved"), assignment.join("rules.md")).unwrap();
+    let given = fixture.case().join(GIVEN_FILE);
+    let written = std::fs::read_to_string(&given).unwrap();
+    std::fs::write(&given, written.replace(PROMPT, "Say nothing.")).unwrap();
+    refused("its record of what its session was given");
+    std::fs::write(&given, written).unwrap();
+    fixture.compares();
+}
+
+#[test]
+fn materializing_again_rebuilds_the_repository_and_keeps_what_else_is_there() {
+    let fixture = Fixture::sealed(&CONTENT);
+    fixture.records();
+    let repo = fixture.case().join(REPO_DIR);
+    let trial = commit(&repo, "left by a trial");
+    let notes = fixture.case().join("notes");
+    std::fs::write(&notes, "kept").unwrap();
+    std::fs::remove_dir_all(fixture.state_dir.join(lane::PROMPTS_DIR)).unwrap();
+    let before = fixture.written_in_state();
+    fixture.compares();
+    assert_eq!(fixture.written_in_state(), before);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), fixture.base);
+    assert!(!ran(&repo, &["cat-file", "-e", &trial]).status.success());
+    assert_eq!(std::fs::read_to_string(notes).unwrap(), "kept");
+    known(&fixture.shows(Use::Development).unwrap().sent_prompt);
+}
+
+#[test]
+fn a_manifest_pointed_at_another_attempt_is_refused_until_it_is_recorded() {
+    let fixture = Fixture::sealed(&CONTENT);
+    let first = fixture.records();
+    let base = &fixture.base;
+    fixture.sql(&format!(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES
+         (1, 2, 0, 'workspace', '{{\"remote\":\"origin\",\"branch\":\"main\"}}', 0),
+         (1, 2, 1, 'gather', '{{\"name\":\"issue.json\"}}', 0);
+         UPDATE effect SET result = '{{\"base\":\"{base}\",\"head\":\"{base}\"}}', ended_at = 1 WHERE attempt = 2 AND seq = 0;
+         UPDATE effect SET result = '{{\"gathered\":\"content\",\"content\":\"asked again\"}}', ended_at = 1 WHERE attempt = 2 AND seq = 1;"
+    ));
+    fixture.rewrites_manifest(|text| text.replace("attempt = 1", "attempt = 2"));
+    let said = fixture.refused();
+    assert!(
+        said.contains("differs in its assignment, record of what") && said.contains("--record"),
+        "{said}"
+    );
+    let assignment = fixture.case().join(ASSIGNMENT_DIR);
+    assert_eq!(content_of(&assignment)["issue.json"], ISSUE.as_bytes());
+    let second = fixture.records();
+    assert_ne!(second, first);
+    assert_eq!(
+        content_of(&assignment),
+        BTreeMap::from([(String::from("issue.json"), b"asked again".to_vec())])
+    );
+    assert_eq!(fixture.compares(), second);
+}
+
+#[test]
+fn a_check_gives_the_fingerprint_beside_its_verdict_and_says_when_the_file_records_another() {
+    let fixture = Fixture::sealed(&CONTENT);
+    let recorded = fixture.records();
+    let checked = |state_dir: &Path| {
+        let candidate = Candidate {
+            repo: &fixture.root,
+            revision: "main",
+        };
+        check(&fixture.root, state_dir, ID, &candidate, Use::Development).unwrap()
+    };
+    let same = checked(&fixture.state_dir);
+    assert_eq!(same.fingerprint.as_ref(), Ok(&recorded));
+    assert_eq!(same.differs_from_recorded, Vec::<&str>::new());
+    fixture.rewrites_manifest(|text| text.replace("[\"true\"]", "[\"true\", \"again\"]"));
+    let drifted = checked(&fixture.state_dir);
+    assert_ne!(drifted.fingerprint, Ok(recorded));
+    assert_eq!(drifted.differs_from_recorded, ["sealed check"]);
+    let no_journal = checked(&fixture.dir.path().join("nowhere"));
+    assert!(no_journal.fingerprint.unwrap_err().contains("journal"));
+    assert_eq!(no_journal.judged, drifted.judged);
+}
+
+impl Fixture {
+    fn packs(&self) -> PathBuf {
+        let out = self.dir.path().join("carried/case");
+        pack(&self.root, &self.state_dir, ID, &out, Use::Development).unwrap();
+        out
+    }
+
+    fn empty_state(&self) -> PathBuf {
+        let empty = self.dir.path().join("empty/state");
+        std::fs::create_dir_all(&empty).unwrap();
+        empty
+    }
+
+    fn refuses_carried(&self, state_dir: &Path, from: &Path) -> String {
+        let error =
+            materialize_from(&self.root, state_dir, ID, from, Use::Development).unwrap_err();
+        let said = format!("{error:#}");
+        assert!(said.contains(&format!("{TITLE} ({ID})")), "{said}");
+        said
+    }
+}
+
+fn paths_under(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut unread = vec![dir.to_path_buf()];
+    while let Some(next) = unread.pop() {
+        for entry in std::fs::read_dir(next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                unread.push(path);
+            } else {
+                let path = path.strip_prefix(dir).unwrap();
+                found.push(path.to_str().unwrap().to_owned());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_packed_case_materializes_where_no_journal_held_it_with_the_same_fingerprint_and_bytes() {
+    let fixture = Fixture::sealed(&CONTENT);
+    let recorded = fixture.records();
+    let from = fixture.packs();
+    let empty = fixture.empty_state();
+    let refused = materialize(&fixture.root, &empty, ID, Use::Development).unwrap_err();
+    assert!(format!("{refused:#}").contains("cannot read the journal"));
+    let made = materialize_from(&fixture.root, &empty, ID, &from, Use::Development).unwrap();
+    assert_eq!(made.fingerprint, recorded);
+    assert!(made.at.starts_with(&empty));
+    assert_eq!(
+        content_of(&made.at.join(ASSIGNMENT_DIR)),
+        content_of(&fixture.case().join(ASSIGNMENT_DIR))
+    );
+    let given = |case: &Path| std::fs::read(case.join(GIVEN_FILE)).unwrap();
+    assert_eq!(given(&made.at), given(&fixture.case()));
+    assert_eq!(
+        git(&made.at.join(REPO_DIR), &["rev-parse", "HEAD"]),
+        fixture.base
+    );
+    assert!(!empty.join("state.db").exists());
+}
+
+#[test]
+fn a_packed_directory_holds_the_inputs_and_neither_a_sealed_file_nor_the_repository() {
+    let fixture = Fixture::sealed(&CONTENT);
+    fixture.records();
+    let from = fixture.packs();
+    assert_eq!(
+        paths_under(&from),
+        [
+            "assignment/issue.json",
+            "assignment/rules.md",
+            GIVEN_FILE,
+            GIVEN_CHECKSUM_FILE
+        ]
+    );
+    for path in paths_under(&from) {
+        let text = std::fs::read_to_string(from.join(&path)).unwrap();
+        for kept_out in [CONTENT.sealed, CONTENT.base] {
+            assert!(!text.contains(kept_out), "{path} holds {kept_out:?}");
+        }
+    }
+}
+
+#[test]
+fn a_changed_byte_anywhere_in_the_carried_inputs_is_refused_by_the_part() {
+    let fixture = Fixture::sealed(&CONTENT);
+    fixture.records();
+    let from = fixture.packs();
+    let empty = fixture.empty_state();
+    let given = std::fs::read(from.join(GIVEN_FILE)).unwrap();
+    let place = |text: &str| {
+        given
+            .windows(text.len())
+            .position(|window| window == text.as_bytes())
+            .unwrap()
+    };
+    let record = "record of what its session was given";
+    let issue = "assignment/issue.json";
+    let accent = ISSUE.find('\u{e9}').unwrap();
+    for (path, at, byte, part) in [
+        (issue, 10, b'g', "assignment"),
+        (issue, accent, b'x', "assignment"),
+        (GIVEN_FILE, place(PROMPT), b'g', record),
+        (GIVEN_FILE, place("--outcome done"), b'+', record),
+        (GIVEN_FILE, place("ground rules are"), b'G', record),
+        (GIVEN_FILE, given.len() - 1, b' ', record),
+        (GIVEN_CHECKSUM_FILE, 0, b'z', record),
+    ] {
+        let path = from.join(path);
+        let packed = std::fs::read(&path).unwrap();
+        let mut changed = packed.clone();
+        assert_ne!(changed[at], byte);
+        changed[at] = byte;
+        std::fs::write(&path, changed).unwrap();
+        let said = fixture.refuses_carried(&empty, &from);
+        assert!(said.contains(part), "{part}: {said}");
+        assert_eq!(paths_under(&empty), Vec::<String>::new());
+        std::fs::write(&path, packed).unwrap();
+    }
+    std::fs::write(from.join("assignment/answer.md"), "added").unwrap();
+    let said = fixture.refuses_carried(&empty, &from);
+    assert!(said.contains("differs in its assignment. "), "{said}");
+}
+
+#[test]
+fn carried_inputs_are_refused_when_the_manifest_records_no_fingerprint() {
+    let fixture = Fixture::sealed(&CONTENT);
+    let from = fixture.packs();
+    for state_dir in [&fixture.empty_state(), &fixture.state_dir] {
+        let said = fixture.refuses_carried(state_dir, &from);
+        assert!(said.contains("records no fingerprint"), "{said}");
+        assert!(!state_dir.join(CASES_DIR).exists());
+    }
+}
+
+#[test]
+fn a_journal_that_holds_the_unit_must_agree_with_the_carried_inputs() {
+    let fixture = Fixture::sealed(&CONTENT);
+    let recorded = fixture.records();
+    let from = fixture.packs();
+    let takes = |fixture: &Fixture| {
+        materialize_from(
+            &fixture.root,
+            &fixture.state_dir,
+            ID,
+            &from,
+            Use::Development,
+        )
+        .unwrap()
+        .fingerprint
+    };
+    assert_eq!(takes(&fixture), recorded);
+
+    let text = fixture.manifest();
+    let table = &text[text.find("[fingerprint]").unwrap()..];
+    let other = Fixture::sealed(&Content {
+        issue: ONE_BYTE_OFF,
+        ..CONTENT
+    });
+    other.rewrites_manifest(|text| format!("{text}\n{table}"));
+    let said = other.refuses_carried(&other.state_dir, &from);
+    assert!(
+        said.contains("does not agree with it: differs in its assignment. "),
+        "{said}"
+    );
+    other.rewrites_manifest(|text| text.replace("attempt = 1", "attempt = 2"));
+    let said = other.refuses_carried(&other.state_dir, &from);
+    assert!(
+        said.contains("the journal holds its unit") && said.contains("holds no attempt 2"),
+        "{said}"
+    );
+    assert!(!other.case().exists());
+    other
+        .rewrites_manifest(|text| text.replace(&format!("unit = \"{KEY}\""), "unit = \"issue:8\""));
+    assert_eq!(takes(&other), recorded);
+}
+
+#[test]
+fn packing_refuses_a_drifted_or_held_out_case_and_a_directory_with_something_in_it() {
+    let fixture = Fixture::sealed(&CONTENT);
+    fixture.records();
+    let out = fixture.dir.path().join("out");
+    let refused = || {
+        let error = pack(
+            &fixture.root,
+            &fixture.state_dir,
+            ID,
+            &out,
+            Use::Development,
+        );
+        format!("{:#}", error.unwrap_err())
+    };
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(out.join("notes"), "kept").unwrap();
+    let said = refused();
+    assert!(said.contains("empty or not there yet"), "{said}");
+    assert_eq!(paths_under(&out), ["notes"]);
+    std::fs::remove_dir_all(&out).unwrap();
+    let recorded = fixture.manifest();
+    fixture.rewrites_manifest(|text| text.replace("[\"true\"]", "[\"false\"]"));
+    assert!(refused().contains("differs in its sealed check. "));
+    fixture.rewrites_manifest(|_| recorded);
+    fixture.holds_out_the_case();
+    assert!(refused().contains("is held out"));
+    assert!(!out.exists());
 }

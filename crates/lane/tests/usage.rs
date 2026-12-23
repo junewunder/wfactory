@@ -88,7 +88,7 @@ fn a_reading_arrives_while_the_suite_runs(harness: &Harness, usage: &Path, reset
     let (path, clock) = (usage.to_path_buf(), harness.clock.clone());
     harness.check_does("suite", move |_| {
         let now = clock.now();
-        lane::take_reading(&path, &five_hour(95, reset), now, now).unwrap();
+        lane::take_reading(lane::Plan::Claude, &path, &five_hour(95, reset), now, now).unwrap();
         vec![
             Observed::Running {
                 pid: 9,
@@ -155,12 +155,56 @@ fn limit_hit_output(resets_at: Timestamp) -> String {
 }
 
 #[test]
+fn a_reading_reported_a_hundred_times_is_logged_once_until_its_share_or_reset_changes() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let (began, reset) = (harness.clock.now(), reset_of(&harness));
+    let minute = |minutes: i64| began + SignedDuration::from_mins(minutes);
+    let later_reset = reset + SignedDuration::from_hours(5);
+    let ((), logs) = captured(|| {
+        let take = |limits: RateLimits, at: Timestamp| {
+            lane::take_reading(lane::Plan::Claude, &usage, &limits, at, at).unwrap();
+        };
+        for minutes in 0..100 {
+            take(five_hour(40, reset), minute(minutes));
+        }
+        take(five_hour(41, reset), minute(100));
+        take(five_hour(41, later_reset), minute(101));
+    });
+    let logged = logs.named("usage.read");
+    assert_eq!(logged.len(), 3, "{logged:?}");
+    let first = &logged[0];
+    assert_eq!(first["provider"], "claude");
+    assert_eq!(first["window"], "five_hour");
+    assert_eq!(first["used_percent"], "40");
+    assert_eq!(first["resets_at"], reset.to_string());
+    assert_eq!(first["read_at"], began.to_string());
+    assert!(!first.contains_key("replaced_read_at"), "{first:?}");
+    let moved = &logged[1];
+    assert_eq!(moved["used_percent"], "41");
+    assert_eq!(moved["replaced_used_percent"], "40");
+    assert_eq!(
+        moved["replaced_read_at"],
+        minute(99).to_string(),
+        "the change says how long the share it replaced had stood"
+    );
+    assert_eq!(logged[2]["resets_at"], later_reset.to_string());
+}
+
+#[test]
 fn a_reading_under_the_share_left_pauses_the_claim_until_the_reset() {
     let harness = Harness::new();
     let usage = usage_path(&harness);
     let began = harness.clock.now();
     let reset = reset_of(&harness);
-    lane::take_reading(&usage, &five_hour(93, reset), began, began).unwrap();
+    lane::take_reading(
+        lane::Plan::Claude,
+        &usage,
+        &five_hour(93, reset),
+        began,
+        began,
+    )
+    .unwrap();
     let unit = add(&harness, "greet");
     harness.plan(SessionPlan::done("hello, world"));
     let (settled, logs) = captured(|| work(&harness, Some(&usage), 3, session_only));
@@ -265,13 +309,27 @@ fn a_fresher_reading_from_another_process_ends_the_pause_early() {
     let usage = usage_path(&harness);
     let started = harness.clock.now();
     let reset = reset_of(&harness);
-    lane::take_reading(&usage, &five_hour(95, reset), started, started).unwrap();
+    lane::take_reading(
+        lane::Plan::Claude,
+        &usage,
+        &five_hour(95, reset),
+        started,
+        started,
+    )
+    .unwrap();
     let unit = add(&harness, "greet");
     harness.plan(SessionPlan::done("hello, world"));
     let (path, clock) = (usage.clone(), harness.clock.clone());
     harness.clock.on_sleep(move |now| {
         if now >= started + SignedDuration::from_mins(3) {
-            lane::take_reading(&path, &five_hour(30, reset), clock.now(), clock.now()).unwrap();
+            lane::take_reading(
+                lane::Plan::Claude,
+                &path,
+                &five_hour(30, reset),
+                clock.now(),
+                clock.now(),
+            )
+            .unwrap();
         }
     });
     work(&harness, Some(&usage), 3, session_only);
@@ -709,7 +767,14 @@ fn a_paused_lane_with_nothing_queued_comes_back_at_once_so_its_caller_runs_the_r
     let harness = Harness::new();
     let usage = usage_path(&harness);
     let started = harness.clock.now();
-    lane::take_reading(&usage, &five_hour(99, reset_of(&harness)), started, started).unwrap();
+    lane::take_reading(
+        lane::Plan::Claude,
+        &usage,
+        &five_hour(99, reset_of(&harness)),
+        started,
+        started,
+    )
+    .unwrap();
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.usage_file = Some(usage);
@@ -780,7 +845,14 @@ fn paused_while_a_unit_waited(title: &str) -> PausedWhileAUnitWaited {
     );
     let queued = add(&harness, "queued");
     let (now, reset) = (harness.clock.now(), reset_of(&harness));
-    lane::take_reading(&usage_path(&harness), &five_hour(95, reset), now, now).unwrap();
+    lane::take_reading(
+        lane::Plan::Claude,
+        &usage_path(&harness),
+        &five_hour(95, reset),
+        now,
+        now,
+    )
+    .unwrap();
     PausedWhileAUnitWaited {
         harness,
         waited,
@@ -934,7 +1006,14 @@ fn a_pause_that_ends_while_a_resumed_unit_works_is_over_before_its_next_session_
     } = paused_while_a_unit_waited(WAITS_THEN_CHECKS_AND_ASKS);
     let (path, clock) = (usage_path(&harness), harness.clock.clone());
     harness.check_does("suite", move |_| {
-        lane::take_reading(&path, &five_hour(30, reset), clock.now(), clock.now()).unwrap();
+        lane::take_reading(
+            lane::Plan::Claude,
+            &path,
+            &five_hour(30, reset),
+            clock.now(),
+            clock.now(),
+        )
+        .unwrap();
         vec![exited(0)]
     });
     harness.plan(SessionPlan {
@@ -1095,7 +1174,14 @@ fn a_lander_under_the_share_left_takes_nothing_until_the_reset() {
     let usage = usage_path(&harness);
     let unit = handed_off(&harness);
     let now = harness.clock.now();
-    lane::take_reading(&usage, &five_hour(93, reset_of(&harness)), now, now).unwrap();
+    lane::take_reading(
+        lane::Plan::Claude,
+        &usage,
+        &five_hour(93, reset_of(&harness)),
+        now,
+        now,
+    )
+    .unwrap();
     let settled = land(&harness, &usage, Mode::Once);
     assert!(settled.is_empty(), "{settled:?}");
     assert_eq!(
@@ -1155,7 +1241,14 @@ fn a_mixed_lane_launches_the_available_worker_then_waits_with_the_claim_for_the_
         let file = usage_path(&harness);
         let now = harness.clock.now();
         let reset = now + SignedDuration::from_mins(4);
-        lane::take_reading(&limited.file(&file), &five_hour(99, reset), now, now).unwrap();
+        lane::take_reading(
+            limited,
+            &limited.file(&file),
+            &five_hour(99, reset),
+            now,
+            now,
+        )
+        .unwrap();
         let claim = harness.claim("mixed");
         let mut store = harness.store();
         let mut setup = harness.setup(&mut store, &harness.worker);
@@ -1202,7 +1295,14 @@ fn a_mixed_lane_that_loses_its_claim_during_a_pause_launches_nothing() {
     let mut cx = Cx::new(&mut setup, &claim);
     let workspace = cx.workspace().unwrap();
     let now = h.clock.now();
-    lane::take_reading(&path, &five_hour(97, reset_of(&h)), now, now).unwrap();
+    lane::take_reading(
+        lane::Plan::Claude,
+        &path,
+        &five_hour(97, reset_of(&h)),
+        now,
+        now,
+    )
+    .unwrap();
     let db = h.db.clone();
     h.clock.on_sleep(move |now| {
         let mut store = store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap();
@@ -1294,10 +1394,16 @@ fn a_codex_session_leaves_the_reading_its_history_holds_in_the_codex_usage_file(
             ),
             ..SessionPlan::done("hello, world")
         });
-        assert!(matches!(
-            cx.session(&tree, &ask("greet")).unwrap(),
-            Said::Done { .. }
-        ));
+        let (said, logs) = captured(|| cx.session(&tree, &ask("greet")).unwrap());
+        assert!(matches!(said, Said::Done { .. }));
+        let logged = logs.named("usage.read");
+        assert_eq!(logged.len(), usize::from(has_history), "{logged:?}");
+        for fields in logged {
+            assert_eq!(fields["provider"], "codex");
+            assert_eq!(fields["window"], "seven_day");
+            assert_eq!(fields["used_percent"], "93");
+            assert_eq!(fields["resets_at"], reset.to_string());
+        }
         let kept = lane::read_usage(&lane::Plan::Codex.file(&path));
         assert_eq!(kept.five_hour, None);
         assert_eq!(
@@ -1321,6 +1427,7 @@ fn a_program_reads_a_hold_by_the_rule_the_wait_uses_and_a_replay_answers_the_sam
     let now = h.clock.now();
     let reset = now + SignedDuration::from_mins(4);
     lane::take_reading(
+        lane::Plan::Codex,
         &lane::Plan::Codex.file(&path),
         &five_hour(97, reset),
         now,

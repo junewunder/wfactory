@@ -78,6 +78,7 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
             stop @ Stop::Broken(
                 Error::StartMissing { .. }
                 | Error::TreesMixed { .. }
+                | Error::MeasuresAwayFromItsBranch { .. }
                 | Error::UnknownScope { .. }
                 | Error::LandsThroughItsScope { .. }
                 | Error::BringsBack { .. },

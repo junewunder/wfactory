@@ -92,15 +92,7 @@ impl PlannedTrial {
 
 impl Record {
     pub fn plan(&self, seed: u64) -> Result<Vec<PlannedTrial>, PlanError> {
-        let arms = self
-            .comparable_arms()
-            .and_then(|arms| self.check_cases().map(|()| arms))
-            .map_err(|flaw| PlanError {
-                id: self.id,
-                title: self.title(),
-                status: self.status,
-                flaw,
-            })?;
+        let arms = self.comparable()?;
         let mut plan = Vec::new();
         for repeat in (1..=arms.repeats.get()).filter_map(NonZeroU32::new) {
             let mut round: Vec<(Draw, &String)> = self
@@ -119,6 +111,17 @@ impl Record {
             }
         }
         Ok(plan)
+    }
+
+    pub(crate) fn comparable(&self) -> Result<&Arms, PlanError> {
+        self.comparable_arms()
+            .and_then(|arms| self.check_cases().map(|()| arms))
+            .map_err(|flaw| PlanError {
+                id: self.id,
+                title: self.title(),
+                status: self.status,
+                flaw,
+            })
     }
 
     fn comparable_arms(&self) -> Result<&Arms, Flaw> {
@@ -154,7 +157,7 @@ impl Record {
 }
 
 impl Arms {
-    fn on(&self, side: Side) -> &str {
+    pub(crate) fn on(&self, side: Side) -> &str {
         match side {
             Side::Baseline => &self.baseline,
             Side::Changed => &self.changed,

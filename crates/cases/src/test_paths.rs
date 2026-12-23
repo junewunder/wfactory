@@ -1,5 +1,5 @@
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, Serializer};
 
 pub(crate) const DEFAULT_TEST_PATH: &str = "**/tests/**";
 
@@ -22,6 +22,12 @@ impl TryFrom<Vec<String>> for TestPaths {
             set: set.build()?,
             patterns,
         })
+    }
+}
+
+impl Serialize for TestPaths {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.patterns.serialize(serializer)
     }
 }
 
