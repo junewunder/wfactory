@@ -927,3 +927,7 @@ The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reas
 ### The report prints a command for each option, not one for the question
 
 One command for a question has to name some option, and an owner who pastes it takes that option without having chosen it. So each option carries its own, ready to paste. A question without options has nothing to choose, so its command leaves the note empty, which `tracker answer` refuses: a placeholder pasted as it stands would settle the question with the placeholder.
+
+### A filed unit's tokens count for one goal, though its questions may show under two
+
+A question shown under the goal of the unit's own issue and under the goal of the unit that filed it helps whoever reads either. Tokens counted under both would make the goals add up to more than was spent. So a filed unit's sessions go to the goal of its own issue, and to its filer's only when it has none.

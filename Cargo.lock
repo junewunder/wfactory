@@ -409,7 +409,10 @@ dependencies = [
 name = "goals"
 version = "0.1.0"
 dependencies = [
+ "cost",
+ "jobs",
  "lane",
+ "logdb",
  "machines",
  "os",
  "regex",
@@ -421,6 +424,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
  "tracker",
  "uuid",
  "wf",

@@ -9,6 +9,7 @@ mod owner_needs;
 mod owner_view;
 mod progress;
 mod report;
+mod usage;
 mod work;
 
 pub use crate::gate_passes::GatePasses;
