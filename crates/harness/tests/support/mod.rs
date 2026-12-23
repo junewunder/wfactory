@@ -8,8 +8,11 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use serde_json::{Value, json};
+
+pub const COMMAND_TIME_LIMIT: Duration = Duration::from_secs(240);
 
 pub const EDITED: &str = "greeting.txt";
 pub const GATE_FINDING: &str = "the greeting is too short";
@@ -34,11 +37,16 @@ const SET_BY_A_SURROUNDING_FACTORY: [&str; 17] = [
     "WFACTORY_TRIAL_WORKER",
 ];
 
+fn config_with_no_machine_limits() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("config-with-no-machine-limits")
+}
+
 fn apart_from_a_surrounding_factory(program: &str) -> Command {
     let mut command = Command::new(program);
     for name in SET_BY_A_SURROUNDING_FACTORY {
         command.env_remove(name);
     }
+    command.env("XDG_CONFIG_HOME", config_with_no_machine_limits());
     command
 }
 
@@ -252,6 +260,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             ("WFACTORY_TRIAL_WORKER", self.at("bin/worker").into()),
             ("WF_USAGE_FILE", self.at("usage.json").into()),
             ("WF_STATE_DIR", state.into()),
+            ("XDG_CONFIG_HOME", config_with_no_machine_limits().into()),
             ("WF_UNIT", "77".into()),
             ("WF_ATTEMPT", "9".into()),
             ("WF_EFFECT", "5".into()),
@@ -262,8 +271,9 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
         self.installs(
             "factory",
             &format!(
-                "env > '{}'\nexec timeout --kill-after=10 240 '{}' \"$@\"",
+                "env > '{}'\nexec timeout --kill-after=10 {} '{}' \"$@\"",
                 self.at("factory-env").display(),
+                COMMAND_TIME_LIMIT.as_secs(),
                 env!("CARGO_BIN_EXE_wfactory")
             ),
         );
@@ -333,7 +343,9 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
     pub fn usual(&self, args: &[&str]) -> Command {
         let mut command = apart_from_a_surrounding_factory("timeout");
         command
-            .args(["--kill-after=10", "240", env!("CARGO_BIN_EXE_wfactory")])
+            .arg("--kill-after=10")
+            .arg(COMMAND_TIME_LIMIT.as_secs().to_string())
+            .arg(env!("CARGO_BIN_EXE_wfactory"))
             .args(args)
             .current_dir(self.repo())
             .env("PATH", self.path())

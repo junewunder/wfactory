@@ -590,6 +590,10 @@ A declared need says little: in one factory's store most jobs declared a copied 
 
 `job start` refused and exited, so one factory wrote a shell loop around it that asked every 15 seconds with a default need of its own. With every refusal logged, each ask of that loop, a lane or a session's tool wrote a row: five commands waiting 33 minutes wrote 621, a third of that store's log meanwhile, where 20 say as much. So every caller steps one wait, which says why when it begins and when what it lacks changes, beats every ten minutes, and says how it ended. Given up: a waiter killed outright writes no ending, so `job room` drops it by its process.
 
+### The lanes' full checks share a slot, and the stack lander's gate stays out of it
+
+A full check needs cores, not memory, so admission by memory let four start together on a 16-thread machine, and an hour of it gave no verdict. The slot has no capacity until a machine's file sets one, since how many fit depends on its cores. The stack lander lands work for every lane, so it must not wait behind one. An arm's fingerprint leaves slots out, because they change nothing a session is given. The harness's own tests read no machine file: inside a gate that holds the only place, their checks would wait for it to end. Given up: waiting checks start in no fixed order.
+
 ### A read of systemd is logged when it fails, is slow or changes, and following counts the rest
 
 In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow. Replayed, this rule leaves at most 8,259 of them, the log halves, and a night's wait for room writes its 49 wait rows, not about 1,900. A stalled service manager still shows a read over a second with how long it took, a read with no answer as a warning with why, `job.unknown`, and each followed job's and wait's read count and slowest read. Given up: a stall under a second, and the count of a follower that dies, or reads nothing more, before it sees its job end.
@@ -750,7 +754,11 @@ A comment's creation time misses an edit, and GitHub's edited flag stays set fro
 
 ### A proposal is checked against every issue, closed ones too
 
-Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template differ in a word or two and must stay apart. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
+Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template must stay apart. Two frictions of one kind differ in less, so titles that each hold their own source key are told apart by it. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
+
+### The next friction is proposed once the first has been, and a reached cap is no failure
+
+A friction the owner declined can stay the most widespread for good. Were only that one looked at, one closed issue would end every later proposal. So the daily function passes over a friction that an experiment targets or an issue already covers. The cap may be reached by a proposal filed by hand, and with proposing off nothing is wrong either, so each is said and logged, not raised as a fault. The issue is the friction's own draft because that text shows only what may be made public, apart from the titles of units, which nobody reads over before it is filed.
 
 ### The owner's request is filed in their own words, last in the body
 
@@ -864,6 +872,10 @@ A conflict goes to a session only for the files the factory's resolvers did not 
 
 The gates after a night's resolver-settled conflicts all passed and cost hours, and the stack's own gate judges the same merge. A resolver is written for a lane, where the pull request is checked out and the base branch comes in. The lander merges the other way round, so it repeats the merge as a lane does, keeps only the files that gives, and commits them with the stack first. A resolver that fails leaves its pull request to a lane rather than ending the round. One GitHub already calls conflicting stays with its lane, which may be pushing to it.
 
+### An entry in a list is known by its name, not by its place
+
+Git compares lines, so it reads a dependency moved past its neighbours as edits to them, and two entries added at one place as a conflict. A decision is therefore known by its heading, a dependency by its name in its table, a machine by its module, and each is merged whole. What a name cannot tell goes to a session. A decision both sides removed while one added another may be one decision retitled. A dependency that ends up in more tables than either side had may have been meant for one of them. Two edits to one entry may contradict each other where their lines do not.
+
 ### A gh call GitHub refuses for its rate limit waits, and the machine waits with it
 
 GitHub refused calls with most of the hourly budget left. Each refusal ended an attempt, and units went stuck, one with its pull request merged. A refusal says nothing about the work, so every gh call wf makes goes through one function that knows a refusal by its words and records it in a file the machine's factories share. No call is made until the wait ends: a minute, doubling to 8, or a spent hourly limit's reset. A take, a probe and a draft's closing skip theirs. A unit's program waits in place up to 15 minutes, and an attempt the limit still ended is not counted. The cost: a limit that never clears shows only in status.
@@ -960,6 +972,10 @@ The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reas
 
 A unit's newest recording may describe work that was handed back and never merged, so the owner would run a command the landed change does not have. An attempt that landed without a recording reads "nothing recorded", even when an earlier attempt left one.
 
+### A report's cursor carries the time its issue list was read
+
+GitHub's changes reach `goals report` only through the list the last refresh kept, which can be half an hour old. Had the cursor carried the report's own time, an issue closed between that refresh and the report would be before the cursor by the time a newer list showed it, and no report would ever tell it. The transitions and questions are read from the store itself, so their ids need no such care.
+
 ### Text the report quotes keeps one line and no path of the machine
 
 The report is to be posted where others read it, and a stuck unit's reason often ends in a gate's output or a review. No filter can tell which of those lines are safe, and the first usually says what went wrong. Any absolute path goes, since a list of known directories misses the next machine's. The words for a path outside the checkout are in square brackets because GitHub drops what looks like an HTML tag. The bound of 500 characters leaves most goals' first paragraph whole. The owner's corrections follow the same rules where `goals list` prints them, and sessions still read them whole.
@@ -967,6 +983,10 @@ The report is to be posted where others read it, and a stuck unit's reason often
 ### The report prints a command for each option, not one for the question
 
 One command for a question has to name some option, and an owner who pastes it takes that option without having chosen it. So each option carries its own, ready to paste. A question without options has nothing to choose, so its command leaves the note empty, which `tracker answer` refuses: a placeholder pasted as it stands would settle the question with the placeholder.
+
+### A filed unit's tokens count for one goal, though its questions may show under two
+
+A question shown under the goal of the unit's own issue and under the goal of the unit that filed it helps whoever reads either. Tokens counted under both would make the goals add up to more than was spent. So a filed unit's sessions go to the goal of its own issue, and to its filer's only when it has none.
 
 ### A run's summary is written before it closes, and one that is missing is never replaced by an older one
 

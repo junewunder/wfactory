@@ -6,7 +6,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 use support::github::{GitHub, tools_in};
-use support::runner::{Runner, wait_until};
+use support::runner::Runner;
 use support::{EDITED, succeeds};
 
 const SPLITTING: &str = "WFACTORY_REHEARSE_SPLITTING";
@@ -189,8 +189,8 @@ fn a_lane_killed_after_the_pieces_are_filed_and_started_again_files_nothing_twic
     let rehearsal = Rehearsal::of(&split(), true, "");
     let pieces = rehearsal.github.world.at("pieces");
     std::fs::write(pieces.join("holds"), "").unwrap();
-    let lane = Runner::starts(rehearsal.lane());
-    wait_until("the pieces were filed", || pieces.join("filed").exists());
+    let mut lane = Runner::starts(rehearsal.lane());
+    lane.wait_until("the pieces were filed", || pieces.join("filed").exists());
     lane.dies_with_its_lane();
     let (state, note) = rehearsal.ended();
     assert_ne!(state, "done", "{note}");

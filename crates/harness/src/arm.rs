@@ -276,7 +276,14 @@ impl Arm {
         } = default_worker;
         let default_worker =
             runs_the_default.then(|| json!([model, effort, permission_mode, settings, extra_args]));
-        sha256(&json!({ "arm": self, "default_worker": default_worker }).to_string())
+        let mut given = self.clone();
+        for check in &mut given.checks {
+            check.slots.clear();
+        }
+        for job in &mut given.jobs {
+            job.slots.clear();
+        }
+        sha256(&json!({ "arm": given, "default_worker": default_worker }).to_string())
     }
 
     fn build(&self, session: Session<'_>) -> Built {

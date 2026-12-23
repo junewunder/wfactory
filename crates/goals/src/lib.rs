@@ -12,7 +12,9 @@ mod progress;
 mod records;
 mod report;
 mod run_summary;
+mod since;
 mod told;
+mod usage;
 mod work;
 
 pub use crate::free_text::{FreeText, Places};
@@ -37,5 +39,6 @@ pub use crate::run_summary::{
     LandedForGoal, LandedInRun, RUN_SUMMARIES_DIR, RunSummary, StillOpen, last_run_summary,
     run_summary, summarize_run,
 };
+pub use crate::since::Unchanged;
 pub use crate::told::{Scope, TOLD_OWNER, Told};
 pub use crate::work::{PullRequest, UnitWork, Work};
