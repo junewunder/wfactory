@@ -170,6 +170,7 @@ impl Rehearsal {
             .arg(self.state_dir())
             .args(["up", "--lanes", &self.asked.lanes.to_string()])
             .current_dir(&self.repository.clone)
+            .env(os::ADMISSION_DIR_ENV, &self.root)
             .env("WF_SERVICE_DIR", &self.service_dir)
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))

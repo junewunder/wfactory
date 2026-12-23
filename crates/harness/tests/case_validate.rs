@@ -120,7 +120,7 @@ impl Case {
     }
 
     fn asks(&self) -> Command {
-        let mut command = wfactory();
+        let mut command = wfactory(self.dir.path());
         command
             .args(["case", "validate", "greet", "--use", "development"])
             .current_dir(self.root())

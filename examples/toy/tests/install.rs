@@ -4,9 +4,10 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
+use test_services::command_in_world;
 
 fn toy(dir: &Path, home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_toy"))
+    command_in_world(env!("CARGO_BIN_EXE_toy"), home)
         .args(args)
         .current_dir(dir)
         .env("HOME", home)
@@ -128,7 +129,7 @@ fn a_lane_in_the_factorys_repo_says_once_at_its_start_that_mcp_json_lacks_wf() {
     let seeded = toy::seed(&home.path().join("world"), &[]).unwrap();
     std::fs::create_dir_all(seeded.repo.join("examples/toy")).unwrap();
     std::fs::write(seeded.repo.join("examples/toy/Cargo.toml"), "").unwrap();
-    let lane = Command::new("timeout")
+    let lane = command_in_world("timeout", home.path())
         .args(["--kill-after=10", "120", env!("CARGO_BIN_EXE_toy")])
         .args(["lane", "--name", "t", "--until-empty"])
         .current_dir(&seeded.repo)

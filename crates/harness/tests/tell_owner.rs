@@ -10,7 +10,7 @@ use support::git;
 use wf::{Ask, SignedDuration, Value, json};
 
 fn factory(state_dir: &Path, trial: &str) -> Command {
-    let mut command = support::wfactory();
+    let mut command = support::wfactory(state_dir);
     command
         .current_dir(state_dir)
         .env("WF_STATE_DIR", state_dir)

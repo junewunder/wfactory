@@ -16,12 +16,14 @@ pub const SLOTS_ENV: &str = "WF_SLOTS";
 pub const MEMORY_EARLIER_PEAK_ENV: &str = "WF_MEMORY_EARLIER_PEAK";
 pub const MEMORY_EARLIER_CURVE_ENV: &str = "WF_MEMORY_EARLIER_CURVE";
 pub const LAUNCHED_AT_ENV: &str = "WF_LAUNCHED_AT";
-pub const PROMISE_ENV: [&str; 5] = [
+pub const ADMITTED_IN_ENV: &str = "WF_ADMITTED_IN";
+pub const PROMISE_ENV: [&str; 6] = [
     MEMORY_NEEDED_ENV,
     MEMORY_EARLIER_PEAK_ENV,
     MEMORY_EARLIER_CURVE_ENV,
     LAUNCHED_AT_ENV,
     SLOTS_ENV,
+    ADMITTED_IN_ENV,
 ];
 pub const PROMISED_PROPERTIES: &str =
     "Id,ActiveState,SubState,Environment,MemoryCurrent,MemoryPeak";
@@ -131,8 +133,11 @@ impl JobSpec {
         self.memory_needed.is_some() || !self.slots.is_empty()
     }
 
-    pub fn promise_env(&self) -> Vec<(String, String)> {
+    pub fn promise_env(&self, admitted_in: Option<&str>) -> Vec<(String, String)> {
         let mut env = Vec::new();
+        if let Some(dir) = admitted_in.filter(|_| self.promises()) {
+            env.push((ADMITTED_IN_ENV.to_owned(), dir.to_owned()));
+        }
         if let Some(bytes) = self.memory_needed {
             env.push((MEMORY_NEEDED_ENV.to_owned(), bytes.to_string()));
             if let Some(peak) = self.memory_earlier_peak {
@@ -153,7 +158,7 @@ impl JobSpec {
     }
 }
 
-pub fn parse_promised(text: &str) -> Vec<Promised> {
+pub fn parse_promised(text: &str, admitted_in: Option<&str>) -> Vec<Promised> {
     text.split("\n\n")
         .filter_map(|block| {
             let props: Vec<(&str, &str)> = block
@@ -176,6 +181,9 @@ pub fn parse_promised(text: &str) -> Vec<Promised> {
                 env.iter()
                     .find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
             };
+            if entry(ADMITTED_IN_ENV) != admitted_in {
+                return None;
+            }
             let memory_needed = entry(MEMORY_NEEDED_ENV).and_then(|text| text.parse().ok());
             let slots: Vec<String> = entry(SLOTS_ENV)
                 .map(|text| {
@@ -400,7 +408,7 @@ Environment=WF_MEMORY_NEEDED=9
     #[test]
     fn a_live_unit_that_carries_a_need_or_slots_is_a_promise_with_its_peak_earlier_peak_and_launch_time_and_an_ended_one_is_not()
      {
-        let promised = parse_promised(SHOWN);
+        let promised = parse_promised(SHOWN, None);
         assert_eq!(
             promised,
             vec![
@@ -428,7 +436,31 @@ Environment=WF_MEMORY_NEEDED=9
                 },
             ]
         );
-        assert!(parse_promised("").is_empty());
+        assert!(parse_promised("", None).is_empty());
+    }
+
+    #[test]
+    fn a_job_counts_only_where_it_was_admitted_whatever_world_its_own_value_names() {
+        let shown = |id: u8, environment: &str| {
+            format!(
+                "Id=wf-0a1b2c3d-{id}.service\nActiveState=active\nSubState=running\nEnvironment=WF_SLOTS=heavy {environment}\n\n"
+            )
+        };
+        let machine = [
+            shown(1, "WF_ADMISSION_DIR=/tmp/one"),
+            shown(2, "WF_ADMITTED_IN=/tmp/one"),
+            shown(3, "\"WF_ADMITTED_IN=/tmp/the other\""),
+        ]
+        .concat();
+        let counted = |admitted_in: Option<&str>| -> Vec<String> {
+            parse_promised(&machine, admitted_in)
+                .into_iter()
+                .map(|promised| promised.name.to_string())
+                .collect()
+        };
+        assert_eq!(counted(None), ["wf-0a1b2c3d-1"]);
+        assert_eq!(counted(Some("/tmp/one")), ["wf-0a1b2c3d-2"]);
+        assert_eq!(counted(Some("/tmp/the other")), ["wf-0a1b2c3d-3"]);
     }
 
     #[test]
@@ -464,7 +496,7 @@ Environment=WF_MEMORY_NEEDED=9
             ["A=1", "B=x WF_SLOTS=heavy", "C=a b"]
         );
         let shown = "Id=wf-1.service\nActiveState=active\nSubState=running\nEnvironment=\"B=x WF_SLOTS=heavy\"\n";
-        assert!(parse_promised(shown).is_empty());
+        assert!(parse_promised(shown, None).is_empty());
     }
 
     #[test]

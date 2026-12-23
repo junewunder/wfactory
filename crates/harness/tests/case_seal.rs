@@ -68,7 +68,7 @@ impl Fixture {
     }
 
     fn case(&self, args: &[&str]) -> Output {
-        wfactory()
+        wfactory(self.dir.path())
             .args(["--json", "case"])
             .args(args)
             .current_dir(self.factory())

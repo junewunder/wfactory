@@ -5,11 +5,12 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::Value;
+use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_hook-factory");
 
 struct Checkout {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     root: PathBuf,
     state_dir: PathBuf,
     interval_secs: i64,
@@ -28,7 +29,7 @@ impl Checkout {
         assert!(init.status.success(), "{init:?}");
         let state_dir = root.join(".wf");
         Checkout {
-            _dir: dir,
+            dir,
             root,
             state_dir,
             interval_secs: 3600,
@@ -47,7 +48,7 @@ impl Checkout {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(FACTORY);
+        let mut command = command_in_world(FACTORY, self.dir.path());
         command
             .args(args)
             .current_dir(&self.root)

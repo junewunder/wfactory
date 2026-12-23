@@ -4,9 +4,10 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use serde_json::Value;
+use test_services::command_in_world;
 
 fn wf(state_dir: &Path, args: &[&str]) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .output()
@@ -22,7 +23,7 @@ fn wf_json(state_dir: &Path, args: &[&str]) -> Value {
 }
 
 fn failing(state_dir: &Path, args: &[&str]) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .output()
@@ -222,7 +223,7 @@ fn claim_with_nothing_queued_waits_and_exits_zero() {
 fn a_stale_finish_fails_with_the_reason_on_stderr() {
     let temp = tempfile::tempdir().unwrap();
     wf(temp.path(), &["tracker", "add", "one"]);
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), temp.path())
         .args(["tracker", "finish", "1", "--attempt", "1"])
         .env("WF_STATE_DIR", temp.path())
         .output()
@@ -590,7 +591,7 @@ fn a_question_with_options_is_added_shown_and_answered_with_a_key_through_the_bi
 }
 
 fn wf_in(dir: &Path, state_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wf"))
+    command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(args)
         .current_dir(dir)
         .env("WF_STATE_DIR", state_dir)
@@ -925,7 +926,7 @@ fn answering_what_a_stuck_unit_asked_names_the_unit_to_requeue() {
             [],
         )
         .unwrap();
-    let submitted = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let submitted = command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(["submit", "--outcome", "needs", "--report", "Which colour?"])
         .env("WF_STATE_DIR", state_dir)
         .env("WF_UNIT", "1")
@@ -958,7 +959,7 @@ fn answering_what_a_stuck_unit_asked_names_the_unit_to_requeue() {
 }
 
 fn wf_from(dir: &Path, args: &[&str]) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), dir)
         .args(args)
         .current_dir(dir)
         .env_remove("WF_STATE_DIR")

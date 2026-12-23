@@ -13,3 +13,4 @@ wf.workspace = true
 
 [dev-dependencies]
 os.workspace = true
+test-services.workspace = true

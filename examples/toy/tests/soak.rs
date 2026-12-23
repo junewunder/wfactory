@@ -1,12 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
 use jiff::Timestamp;
 use soak::{Clock, Options, Programs};
+use test_services::command_in_world;
 
 const BOUND: Duration = Duration::from_secs(120);
 const STALL_MS: i64 = 1000;
@@ -57,7 +58,7 @@ fn holder_at_the_first_claim(repo: &Path, unit: i64) -> String {
 }
 
 fn stdout_of(program: &str, args: &[&str], dir: &Path) -> String {
-    let output = Command::new(program)
+    let output = command_in_world(program, dir)
         .args(args)
         .current_dir(dir)
         .output()

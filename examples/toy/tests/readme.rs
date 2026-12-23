@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::Value;
+use test_services::command_in_world;
 
 const README: &str = include_str!("../../../README.md");
 const SHELLS: [&str; 4] = ["bash", "sh", "shell", "console"];
@@ -187,7 +188,7 @@ impl Stranger {
     fn run(&self, program: &Path, args: &[&str], dir: &Path) -> Result<String, String> {
         let mut path = vec![self.bin()];
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-        let mut command = Command::new("timeout");
+        let mut command = command_in_world("timeout", &self.root);
         command
             .args(["--kill-after=10", "240"])
             .arg(program)
@@ -199,6 +200,7 @@ impl Stranger {
                     .iter()
                     .filter_map(|name| Some((name, std::env::var_os(name)?))),
             )
+            .env(os::ADMISSION_DIR_ENV, &self.root)
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("HOME", &self.home)
             .env(toy::POLL_MS_ENV, "100")

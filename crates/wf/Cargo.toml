@@ -34,3 +34,4 @@ wait-timeout.workspace = true
 rusqlite.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 syn.workspace = true
+test-services.workspace = true

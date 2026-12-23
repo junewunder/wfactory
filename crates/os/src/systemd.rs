@@ -8,8 +8,7 @@ use crate::fence::{Host, fence_refusal, fenced_command};
 use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits};
 use crate::memory::{MEMINFO, read_meminfo};
 use crate::promised::{
-    ADMISSION_LOCK, ADMISSION_WAIT, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
-    runtime_dir,
+    ADMISSION_WAIT, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
 };
 use crate::run::{Ran, RunError, run};
 use crate::show::{
@@ -17,8 +16,9 @@ use crate::show::{
     parse_stop_timeout,
 };
 use crate::{
-    Admission, ForgetError, InstallError, Installed, JobName, JobSpec, Lingering, Memory, Observed,
-    Os, Promised, Service, StartError, Unreachable, systemd_unit_env, systemd_unit_text,
+    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, InstallError, Installed, JobName, JobSpec,
+    Lingering, Memory, Observed, Os, Promised, Service, StartError, Unreachable, systemd_unit_env,
+    systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -47,8 +47,7 @@ pub struct Systemd {
     meminfo: PathBuf,
     loadavg: PathBuf,
     cores_online: PathBuf,
-    admission_lock: PathBuf,
-    promised_prefix: String,
+    admits: Admits,
     limit: Duration,
     pub(crate) launch_limits: LaunchLimits,
     unit_dir: Option<PathBuf>,
@@ -69,8 +68,7 @@ impl Default for Systemd {
             meminfo: PathBuf::from(MEMINFO),
             loadavg: PathBuf::from(LOADAVG),
             cores_online: PathBuf::from(ONLINE),
-            admission_lock: runtime_dir().join(ADMISSION_LOCK),
-            promised_prefix: JOB_PREFIX.to_owned(),
+            admits: Admits::asked(std::env::var_os(ADMISSION_DIR_ENV)),
             limit: DEFAULT_LIMIT,
             launch_limits: LAUNCH_LIMITS,
             unit_dir: None,
@@ -144,14 +142,13 @@ impl Systemd {
         Ok(config.join("systemd").join("user"))
     }
 
-    pub fn with_admission_lock(mut self, path: impl Into<PathBuf>) -> Systemd {
-        self.admission_lock = path.into();
+    pub fn admitting_apart_in(mut self, dir: impl Into<PathBuf>) -> Systemd {
+        self.admits = Admits::asked(Some(dir.into().into_os_string()));
         self
     }
 
-    pub fn with_promised_prefix(mut self, prefix: impl Into<String>) -> Systemd {
-        self.promised_prefix = prefix.into();
-        self
+    pub fn admits(&self) -> &Admits {
+        &self.admits
     }
 
     pub fn with_limit(mut self, limit: Duration) -> Systemd {
@@ -273,13 +270,13 @@ fn quoted(path: &Path) -> String {
     format!("\"{}\"", path.to_string_lossy())
 }
 
-pub fn start_args(spec: &JobSpec, host: &Host) -> Vec<OsString> {
+pub fn start_args(spec: &JobSpec, host: &Host, admitted_in: Option<&str>) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["--user", "--unit", spec.name.as_str(), "--quiet"]
         .into_iter()
         .map(OsString::from)
         .collect();
     args.push(prefixed("--working-directory=", &spec.dir));
-    let promise_env = spec.promise_env();
+    let promise_env = spec.promise_env(admitted_in);
     let own = spec
         .env
         .iter()
@@ -364,10 +361,11 @@ impl Os for Systemd {
             })?,
             None => Host::unfenced(),
         };
-        let refused = match self.launch(&spec.name, &start_args(spec, &host))? {
-            Launch::Answered | Launch::FoundByName => return Ok(()),
-            Launch::Refused(ran) => refusal("systemd-run", &ran),
-        };
+        let refused =
+            match self.launch(&spec.name, &start_args(spec, &host, self.admits.apart_in()))? {
+                Launch::Answered | Launch::FoundByName => return Ok(()),
+                Launch::Refused(ran) => refusal("systemd-run", &ran),
+            };
         if spec.sandbox.is_some() {
             Err(StartError::SandboxRefused {
                 name: spec.name.clone(),
@@ -440,18 +438,19 @@ impl Os for Systemd {
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
-        let pattern = format!("{}*.service", self.promised_prefix);
+        self.admits.lock()?;
+        let pattern = format!("{JOB_PREFIX}*.service");
         let ran = self.systemctl(&["show", "-p", PROMISED_PROPERTIES], &pattern)?;
         if !ran.succeeded() {
             return Err(Unreachable {
                 why: refusal(&format!("systemctl show {pattern}"), &ran),
             });
         }
-        Ok(parse_promised(&ran.stdout))
+        Ok(parse_promised(&ran.stdout, self.admits.apart_in()))
     }
 
     fn admission(&self) -> Result<Admission, Unreachable> {
-        Admission::take(&self.admission_lock, ADMISSION_WAIT)
+        Admission::take(&self.admits.lock()?, ADMISSION_WAIT)
     }
 
     fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
@@ -611,6 +610,7 @@ mod tests {
                 (String::from("K"), String::from("v w")),
                 (String::from("WF_SLOTS"), String::from("inherited")),
                 (String::from("WF_LAUNCHED_AT"), String::from("inherited")),
+                (String::from("WF_ADMITTED_IN"), String::from("inherited")),
                 (
                     String::from("WF_MEMORY_EARLIER_PEAK"),
                     String::from("inherited"),
@@ -631,7 +631,7 @@ mod tests {
             time_limit: Some(Duration::from_secs(90)),
             sandbox: None,
         };
-        let args: Vec<String> = start_args(&spec, &Host::unfenced())
+        let args: Vec<String> = start_args(&spec, &Host::unfenced(), Some("/tmp/a world"))
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect();
@@ -645,6 +645,8 @@ mod tests {
                 "--working-directory=/work",
                 "-E",
                 "K=v w",
+                "-E",
+                "WF_ADMITTED_IN=/tmp/a world",
                 "-E",
                 "WF_MEMORY_NEEDED=1024",
                 "-E",
@@ -721,7 +723,7 @@ mod tests {
             ..fenced_spec()
         };
         for (spec, host) in [(fenced_spec(), host()), (unfenced, Host::unfenced())] {
-            let args: Vec<String> = start_args(&spec, &host)
+            let args: Vec<String> = start_args(&spec, &host, None)
                 .into_iter()
                 .map(|arg| arg.into_string().unwrap())
                 .collect();
@@ -735,7 +737,7 @@ mod tests {
 
     #[test]
     fn a_sandboxed_start_hides_and_binds_its_paths_quoted_and_has_no_network_ipc_or_shared_tmp() {
-        let args: Vec<String> = start_args(&fenced_spec(), &host())
+        let args: Vec<String> = start_args(&fenced_spec(), &host(), None)
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect();
@@ -762,7 +764,7 @@ mod tests {
 
     #[test]
     fn a_fenced_command_gets_only_the_passed_environment_through_env_i_behind_the_network_guard() {
-        let args: Vec<String> = start_args(&fenced_spec(), &host())
+        let args: Vec<String> = start_args(&fenced_spec(), &host(), None)
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect();
@@ -801,7 +803,7 @@ mod tests {
     fn a_program_named_by_a_relative_path_is_found_in_the_job_directory_fenced_or_not_and_a_bare_or_absolute_one_is_left_as_given()
      {
         let after_dashes = |spec: &JobSpec, host: &Host| -> Vec<String> {
-            let args: Vec<String> = start_args(spec, host)
+            let args: Vec<String> = start_args(spec, host, None)
                 .into_iter()
                 .map(|arg| arg.into_string().unwrap())
                 .collect();

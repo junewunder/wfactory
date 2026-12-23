@@ -122,6 +122,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -463,6 +464,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -796,6 +798,7 @@ version = "0.1.0"
 dependencies = [
  "os",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -806,6 +809,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "test-services",
  "toml",
  "wf",
 ]
@@ -1086,6 +1090,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "test-services",
  "toml",
  "wf",
 ]
@@ -1178,6 +1183,7 @@ dependencies = [
  "store",
  "synthetic",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -1197,6 +1203,9 @@ dependencies = [
 [[package]]
 name = "test-services"
 version = "0.1.0"
+dependencies = [
+ "os",
+]
 
 [[package]]
 name = "thiserror"
@@ -1296,6 +1305,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -1572,6 +1582,7 @@ dependencies = [
  "strum",
  "syn 3.0.10",
  "tempfile",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -1605,6 +1616,7 @@ dependencies = [
  "store",
  "synthetic",
  "tempfile",
+ "test-services",
  "toml",
  "tracing",
  "tracing-subscriber",

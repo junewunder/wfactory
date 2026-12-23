@@ -26,7 +26,7 @@ fn review(reported_model: Option<&str>) {
 }
 
 fn factory(state: &Path, args: &[&str]) -> Command {
-    let mut command = support::wfactory();
+    let mut command = support::wfactory(state);
     command
         .current_dir(state)
         .env("WF_STATE_DIR", state)

@@ -64,7 +64,7 @@ impl Checkout {
     }
 
     fn previews_up(&self, env: &[(&str, &str)]) -> Output {
-        support::wfactory()
+        support::wfactory(self.at())
             .args(["up", "--dry-run"])
             .current_dir(self.at())
             .env("PATH", self.at().join("bin"))

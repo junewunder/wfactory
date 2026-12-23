@@ -1135,6 +1135,14 @@ An arm's fingerprint leaves slots out, because they change nothing a session is 
 The harness's own tests read no machine file: inside a gate that holds the only place, their checks would wait for it to end.
 Given up: waiting checks start in no fixed order.
 
+### A test's jobs are admitted in the test's folder, and `job room` says so
+
+Every test's job took the lock real lanes wait for, and a real job that started changed what a waiting test said.
+`WF_ADMISSION_DIR` moves the lock and the count together, since a moved lock alone still counts every job.
+A job is marked with where it was admitted under a name of its own: a real job may be given the setting for the tests it runs.
+wf cannot tell a test's folder from another, so it shows the setting instead of refusing it, and admits nothing when the folder cannot be used.
+Given up: a real factory does not count what tests promised, only the memory they use.
+
 ### A read of systemd is logged when it fails, is slow or changes, and following counts the rest
 
 In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow.

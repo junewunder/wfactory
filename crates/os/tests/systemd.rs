@@ -31,10 +31,11 @@ impl Unit {
     }
 
     fn named(name: String) -> Unit {
+        let dir = tempfile::tempdir().unwrap();
         Unit {
-            os: Systemd::new(),
+            os: Systemd::new().admitting_apart_in(dir.path()),
             name: JobName::new(name).unwrap(),
-            dir: tempfile::tempdir().unwrap(),
+            dir,
         }
     }
 

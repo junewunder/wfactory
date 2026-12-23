@@ -44,7 +44,7 @@ fn gate_ran(state_dir: &Path, tag: &str, command: &str, code: i32, output: Optio
 }
 
 fn wfactory(state_dir: &Path, args: &[&str]) -> Vec<u8> {
-    let ran = support::wfactory()
+    let ran = support::wfactory(state_dir)
         .args(args)
         .current_dir(state_dir)
         .env("WF_STATE_DIR", state_dir)
