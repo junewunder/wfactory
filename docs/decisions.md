@@ -170,7 +170,7 @@ A trial's sessions are the dear part, and its own factory loses none when the ru
 
 ### A candidate branch works a trial and never judges it
 
-A build that judged its own trial could pass with one edit to a case or to the comparison. So the build the command was started as judges, and it refuses a branch that changes what it reads, though it would not run that code: the branch would land with its evaluator untried. The candidate's log fills in sessions, usage and how the work ended, never the arm or a pass. Its arm is named after its commit, because the same name under another build is another arm, and an experiment compares arms by name. This guards against mistakes, not hostile code: a candidate runs as the owner and could write to the real state directory by its path.
+A build that judged its own trial could pass with one edit to a case or to the comparison. So the build the command was started as judges, and it refuses a branch that changes what it reads, though it would not run that code: the branch would land with its evaluator untried. The candidate's log fills in sessions, usage, friction and how the work ended, never the arm or a pass. Its arm is named after its commit, because the same name under another build is another arm, and an experiment compares arms by name. This guards against mistakes, not hostile code: a candidate runs as the owner and could write to the real state directory by its path.
 
 ### An experiment's trials run in rounds, in an order drawn from its id
 
@@ -179,6 +179,10 @@ Usage windows and the machine's load drift during a run, so the two arms of a ca
 ### Two arms are compared case by case, and a noisy case counts for neither
 
 Two pass rates can agree while cases moved both ways, so the comparison names each case that flipped. A case the baseline both passed and failed would have flipped with no change made; taking the majority of its repeats would report that as an effect. The arm with the change has to pass every repeat, because a case it passes only sometimes is not one it fixed. Below five clean cases one lucky case could decide the direction, so none is given. An arm that changed between trials is two arms, and the comparison is refused, since choosing one would quietly drop trials.
+
+### A trial's friction is counted as it is recorded, and what cannot be told is unknown
+
+An arm aimed at wasted calls can leave every verdict as it was, so the comparison shows the count beside the verdicts and lets it change none of them. Only the worker's calls count: the arm is judged on the work, and a reviewer's calls would hide a small change. A log with calls missing or cut short would read as an arm with less of the friction, so the count is then unknown, even where other calls matched. A session that started and never logged its end leaves its calls missing. A friction no detector could name is refused before the first session for the same reason: it would match nothing in either arm.
 
 ### Logging is `tracing`, stored in SQLite
 
