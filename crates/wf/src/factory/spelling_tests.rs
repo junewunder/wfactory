@@ -7,8 +7,9 @@ use jiff::{SignedDuration, Timestamp};
 use tracing_subscriber::prelude::*;
 use tracker::{NewQuestion, Tracker};
 
-use super::{Factory, open_store};
+use super::Factory;
 use crate::cli::{Cli, FactoryCli, FactoryCommand, TrackerCommand};
+use crate::commands::open_store;
 use crate::meant::MEANT;
 use crate::output::Output;
 
@@ -77,7 +78,7 @@ fn does(state_dir: &Path, words: &[&str]) -> Result<String, String> {
         FactoryCommand::News(args) => {
             let mut store = open_store(state_dir, at(NOW)).map_err(failed)?;
             let news = Factory::new("toy")
-                .news(args, &mut store, at(NOW))
+                .news_asked(args, &mut store, at(NOW))
                 .map_err(failed)?;
             Ok(serde_json::to_string(&news).unwrap())
         }
@@ -312,7 +313,7 @@ fn news_since_a_time_is_news_after_the_cursor_of_that_time() {
         let FactoryCommand::News(args) = cli.command else {
             panic!("news parses as news");
         };
-        Factory::new("toy").news(&args, &mut store, at(NOW))
+        Factory::new("toy").news_asked(&args, &mut store, at(NOW))
     };
     let moment = at(NOW - 7200).to_string();
     let cursor = news(&["--upto", &moment]).unwrap().cursor.to_string();

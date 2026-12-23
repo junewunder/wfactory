@@ -1,0 +1,423 @@
+use std::path::Path;
+
+use anyhow::Context;
+use lane::{Settings, Setup};
+use os::{Os, Systemd};
+
+use super::{Factory, SystemClock};
+
+impl Factory {
+    pub(super) fn settings_that_change(
+        &self,
+        os: &dyn Os,
+        state_dir: &Path,
+        named: &[String],
+    ) -> anyhow::Result<SettingsThatChange> {
+        let Some(keeper) = crate::up::open_runs_keeper(state_dir)? else {
+            return Ok(SettingsThatChange::default());
+        };
+        let changes = crate::up::changes_to_the_keepers(os, &keeper, &self.passed_env())?;
+        let unnamed = crate::up::unnamed_changes(&changes, named);
+        let how_to_settle =
+            (!unnamed.is_empty()).then(|| crate::up::how_to_settle(&self.name, &keeper, &unnamed));
+        Ok(SettingsThatChange {
+            refused: how_to_settle
+                .as_ref()
+                .map(|how| crate::up::settings_refused(&unnamed, how)),
+            changes,
+            how_to_settle,
+        })
+    }
+
+    pub(super) fn in_flight(
+        &self,
+        state_dir: &Path,
+        root: &Path,
+        build: &os::Build,
+        always: bool,
+    ) -> anyhow::Result<crate::up::InFlight> {
+        let live = state_dir.join(crate::commands::DATABASE_FILE);
+        if !live.exists() {
+            return Ok(crate::up::InFlight::default());
+        }
+        let dir = tempfile::Builder::new()
+            .prefix(crate::up::PREVIEW_DIR_PREFIX)
+            .tempdir_in(state_dir)?;
+        let mut store =
+            store::Store::read_a_copy(&live, &dir.path().join(crate::commands::DATABASE_FILE))
+                .with_context(|| {
+                    format!("cannot read a copy of the state at {}", live.display())
+                })?;
+        let runs = tracker::Runs::new(&mut store);
+        let run = runs.open_run()?;
+        let grants = runs.grants()?;
+        if !always && run.as_ref().is_some_and(|run| run.on_build(build)) {
+            return Ok(crate::up::InFlight {
+                run,
+                grants,
+                ..crate::up::InFlight::default()
+            });
+        }
+        let os = Systemd::new();
+        let clock = SystemClock;
+        let mut setup = Setup {
+            store: &mut store,
+            os: &os,
+            clock: &clock,
+            worker: &*self.worker,
+            named_workers: self.named_workers.clone(),
+            repo: self.repo(root.to_path_buf()),
+            state_dir: state_dir.to_path_buf(),
+            settings: Settings {
+                build: build.clone().into(),
+                ..self.settings(crate::up::PREVIEW_HOLDER, Vec::new())
+            },
+            passed_env: self.passed_env(),
+            prepare: self.prepare,
+            watched: lane::Watched::default(),
+            between_polls: None,
+            kind: None,
+            taken_by: None,
+            scopes: self.scoped.clone(),
+        };
+        let units = lane::preview(&mut setup, &self.programs, self.lander)?;
+        Ok(crate::up::InFlight {
+            run,
+            units,
+            grants,
+            ..crate::up::InFlight::default()
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SettingsThatChange {
+    pub(super) changes: Vec<crate::up::SettingChange>,
+    pub(super) how_to_settle: Option<String>,
+    pub(super) refused: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use os::Scripted;
+
+    use crate::factory::up::tests::{
+        Sleeps, asks_no_worker, open_run, up_acting, up_of, up_said, up_sleeping,
+    };
+
+    fn works_in_a_tree(
+        cx: &mut lane::Cx<'_>,
+        _: &tracker::Unit,
+    ) -> Result<lane::Outcome, lane::Stop> {
+        cx.workspace()?;
+        Ok(lane::Outcome::Finished {
+            note: String::new(),
+        })
+    }
+
+    fn holds_up_a_move(dir: &Path) -> tracker::Claim {
+        let at = jiff::Timestamp::UNIX_EPOCH;
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        let mut store = crate::commands::open_store(&dir.join("state"), at).unwrap();
+        let mut tracker = tracker::Tracker::new(&mut store);
+        tracker.add("say hello", "", "unit", at).unwrap();
+        let day = jiff::SignedDuration::from_hours(24);
+        let claim = tracker.claim("lane-1", day, at).unwrap().unwrap();
+        store
+            .sql()
+            .unwrap()
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at, build)
+                 VALUES (?1, ?2, 0, 'session', '{}', 0, ?3)",
+                rusqlite::params![
+                    claim.unit.id.0,
+                    claim.attempt,
+                    os::Build::of(b"earlier").hex()
+                ],
+            )
+            .unwrap();
+        claim
+    }
+
+    #[test]
+    fn up_when_quiet_moves_once_the_unit_in_the_way_is_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let claim = holds_up_a_move(dir.path());
+        let factory = asks_no_worker().program("unit", works_in_a_tree);
+        let os = Scripted::new();
+        let words = ["--lanes", "1"];
+        let held = up_of(&factory, &os, dir.path(), &words).unwrap();
+        assert!(held.contains("is handed back at step 0"), "{held}");
+        assert_eq!(open_run(dir.path()), None);
+        let sleeps = std::cell::Cell::new(0);
+        let said = up_sleeping(
+            &factory,
+            &os,
+            dir.path(),
+            &["--lanes", "1", "--when-quiet", "2h"],
+            &|now| {
+                assert_eq!(open_run(dir.path()), None, "nothing moves while it waits");
+                sleeps.set(sleeps.get() + 1);
+                if sleeps.get() == 3 {
+                    finish(dir.path(), &claim, now);
+                }
+            },
+        )
+        .unwrap();
+        assert!(said.starts_with("opened run 1"), "{said}");
+        assert_eq!(sleeps.get(), 3);
+        assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
+    }
+
+    #[test]
+    fn up_when_quiet_gives_up_at_its_length_or_the_stop_time_and_moves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        holds_up_a_move(dir.path());
+        let factory = asks_no_worker().program("unit", works_in_a_tree);
+        for (words, waits) in [
+            (&["--when-quiet", "100s"][..], 100),
+            (&["--when-quiet", "2h", "--until", "40s"], 40),
+        ] {
+            let last = std::cell::Cell::new(jiff::Timestamp::UNIX_EPOCH);
+            let words = [&["--lanes", "1"], words].concat();
+            let said = up_sleeping(&factory, &Scripted::new(), dir.path(), &words, &|now| {
+                last.set(now);
+            })
+            .unwrap();
+            assert!(said.contains("is handed back at step 0"), "{said}");
+            assert_eq!(last.get().as_second(), waits, "{words:?}");
+            assert_eq!(open_run(dir.path()), None);
+        }
+    }
+
+    fn finish(dir: &Path, claim: &tracker::Claim, now: jiff::Timestamp) {
+        let mut store = crate::commands::open_store(&dir.join("state"), now).unwrap();
+        tracker::Tracker::new(&mut store)
+            .finish(claim.unit.id, claim.attempt, "", now)
+            .unwrap();
+    }
+
+    fn on_the_runs(dir: &Path, act: impl FnOnce(&mut tracker::Runs<'_>)) {
+        let mut store =
+            crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH).unwrap();
+        act(&mut tracker::Runs::new(&mut store));
+    }
+
+    fn opens_a_run_on_an_earlier_build(dir: &Path, until: tracker::StopTime) {
+        let at = jiff::Timestamp::UNIX_EPOCH;
+        on_the_runs(dir, |runs| {
+            let up = tracker::Up {
+                lanes: Some(2),
+                until,
+                ..tracker::Up::default()
+            };
+            let run = runs.up(&up, at).unwrap().run;
+            runs.move_to_build(&run, &os::Build::of(b"earlier"), || at)
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn up_when_quiet_leaves_a_run_stopped_that_stopped_while_it_waited() {
+        let stop = jiff::Timestamp::from_second(60).unwrap();
+        for (by_down, closed, still_in_the_way) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            for more in [&[][..], &["--lanes", "1"], &["--until", "none"]] {
+                let case = format!("{by_down} {closed} {still_in_the_way} {more:?}");
+                let dir = tempfile::tempdir().unwrap();
+                let claim = holds_up_a_move(dir.path());
+                opens_a_run_on_an_earlier_build(
+                    dir.path(),
+                    if by_down {
+                        tracker::StopTime::Clear
+                    } else {
+                        tracker::StopTime::At(stop)
+                    },
+                );
+                let factory = asks_no_worker().program("unit", works_in_a_tree);
+                let os = Scripted::new();
+                let said = up_sleeping(
+                    &factory,
+                    &os,
+                    dir.path(),
+                    &[&["--when-quiet", "8h"], more].concat(),
+                    &|now| {
+                        assert!(now <= stop, "{case}: it waits on for a stopped run");
+                        if now < stop {
+                            return;
+                        }
+                        on_the_runs(dir.path(), |runs| {
+                            if by_down {
+                                runs.down(false, now).unwrap();
+                            }
+                            if closed {
+                                let run = runs.open_run().unwrap().unwrap();
+                                assert!(runs.close(&run, || now).unwrap());
+                            }
+                        });
+                        if !still_in_the_way {
+                            finish(dir.path(), &claim, now);
+                        }
+                    },
+                )
+                .unwrap_err();
+                assert!(
+                    said.contains("run 1 stopped while up waited"),
+                    "{case}: {said}"
+                );
+                on_the_runs(dir.path(), |runs| {
+                    let run = runs.get(tracker::RunId(1)).unwrap();
+                    assert_eq!((run.until, run.lanes), (Some(stop), 2), "{case}");
+                    assert_eq!(runs.open_run().unwrap().is_none(), closed, "{case}");
+                });
+                assert!(
+                    !os.calls()
+                        .iter()
+                        .any(|call| matches!(call, os::Call::StartService { .. })),
+                    "{case}: no keeper starts"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn up_when_quiet_asked_after_down_takes_the_down_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let claim = holds_up_a_move(dir.path());
+        opens_a_run_on_an_earlier_build(dir.path(), tracker::StopTime::Clear);
+        on_the_runs(dir.path(), |runs| {
+            runs.down(false, jiff::Timestamp::UNIX_EPOCH).unwrap();
+        });
+        let factory = asks_no_worker().program("unit", works_in_a_tree);
+        let said = up_sleeping(
+            &factory,
+            &Scripted::new(),
+            dir.path(),
+            &["--when-quiet", "2h"],
+            &|now| finish(dir.path(), &claim, now),
+        )
+        .unwrap();
+        assert!(said.starts_with("changed run 1"), "{said}");
+        assert_eq!(open_run(dir.path()).unwrap().until, None);
+    }
+
+    #[test]
+    fn up_when_quiet_moves_nothing_when_the_way_clears_only_at_the_stop_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let claim = holds_up_a_move(dir.path());
+        let factory = asks_no_worker().program("unit", works_in_a_tree);
+        let said = up_sleeping(
+            &factory,
+            &Scripted::new(),
+            dir.path(),
+            &["--lanes", "1", "--when-quiet", "2h", "--until", "40s"],
+            &|now| {
+                if now.as_second() == 40 {
+                    finish(dir.path(), &claim, now);
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(said.contains("passed before up could move"), "{said}");
+        assert_eq!(open_run(dir.path()), None);
+    }
+
+    #[test]
+    fn up_when_quiet_looks_again_after_a_look_that_failed() {
+        let at = jiff::Timestamp::UNIX_EPOCH;
+        let looks = std::cell::Cell::new(0);
+        let build = os::Build::of(b"next");
+        let clock = Sleeps {
+            now: std::cell::Cell::new(at),
+            on_sleep: &|_| {},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        holds_up_a_move(dir.path());
+        let factory = asks_no_worker().program("unit", works_in_a_tree);
+        let look = || {
+            looks.set(looks.get() + 1);
+            match looks.get() {
+                1 => factory.in_flight(&dir.path().join("state"), dir.path(), &build, false),
+                2 => Err(anyhow::anyhow!("the disk was full")),
+                _ => Ok(crate::up::InFlight::default()),
+            }
+        };
+        let give_up_at = at + jiff::SignedDuration::from_hours(1);
+        let first = (look().unwrap(), at);
+        let (quiet, _) = crate::up::when_quiet(first, &look, give_up_at, &clock).unwrap();
+        assert!(quiet.units.is_empty());
+        assert_eq!(looks.get(), 3);
+    }
+
+    #[test]
+    fn up_when_quiet_refuses_what_it_can_tell_is_wrong_before_it_waits_or_opens_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        holds_up_a_move(dir.path());
+        let factory = asks_no_worker().program("unit", works_in_a_tree);
+        for (words, why) in [
+            (
+                &["--kind", "isues=2"][..],
+                "names no kind of lane \"isues\"",
+            ),
+            (
+                &["--lanes", "1", "--only", "all", "--only", "bug"],
+                "so give it alone",
+            ),
+            (&[], "no run is open, so up needs --lanes"),
+        ] {
+            let words = [&["--when-quiet", "8h"], words].concat();
+            let refused = up_sleeping(&factory, &Scripted::new(), dir.path(), &words, &|_| {
+                panic!("{words:?}: up waited before it refused")
+            })
+            .unwrap_err();
+            assert!(refused.contains(why), "{words:?}: {refused}");
+            let fresh = tempfile::tempdir().unwrap();
+            let refused = up_said(&Scripted::new(), fresh.path(), &words).unwrap_err();
+            assert!(refused.contains(why), "{words:?}: {refused}");
+            let live = fresh
+                .path()
+                .join("state")
+                .join(crate::commands::DATABASE_FILE);
+            assert!(!live.exists(), "{words:?}: a refused up opened the store");
+        }
+        assert_eq!(open_run(dir.path()), None);
+    }
+
+    #[test]
+    fn up_when_quiet_refuses_an_ungranted_change_before_it_waits_and_one_the_wait_made_ungranted() {
+        let at = |minutes: i64| jiff::Timestamp::from_second(minutes * 60).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let claim = holds_up_a_move(dir.path());
+        opens_a_run_on_an_earlier_build(dir.path(), tracker::StopTime::At(at(60)));
+        let factory = asks_no_worker().program("unit", works_in_a_tree);
+        let os = Scripted::new();
+        let overseer = tracker::Acting::new("overseer-1", "a quiet night").unwrap();
+        let up = |until: &str, on_sleep: &dyn Fn(jiff::Timestamp)| {
+            let words = ["--when-quiet", "8h", "--until", until];
+            up_acting(&factory, &os, dir.path(), (&overseer, &words), on_sleep).unwrap_err()
+        };
+        let refused = up("none", &|_| panic!("up waited before it refused"));
+        assert!(refused.contains("`grant 1 later-stop --note"), "{refused}");
+        assert_eq!(open_run(dir.path()).unwrap().until, Some(at(60)));
+
+        let refused = up("30m", &|now| {
+            on_the_runs(dir.path(), |runs| {
+                let earlier = tracker::Up {
+                    until: tracker::StopTime::At(at(10)),
+                    ..tracker::Up::default()
+                };
+                runs.up(&earlier, now).unwrap();
+            });
+            finish(dir.path(), &claim, now);
+        });
+        assert!(refused.contains("`grant 1 later-stop --note"), "{refused}");
+        assert_eq!(open_run(dir.path()).unwrap().until, Some(at(10)));
+        assert!(!dir.path().join("state/run").exists());
+    }
+}

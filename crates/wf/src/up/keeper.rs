@@ -1,0 +1,287 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use jiff::SignedDuration;
+use lane::{Keeper, Kept};
+use os::{Installed, JobName, Os, Service};
+use store::Store;
+use tracker::Run;
+
+pub const KEEPER_OUTPUT: &str = "keeper.out";
+pub const KEEP_EVERY: SignedDuration = SignedDuration::from_secs(2);
+pub const SERVICE_DIR_ENV: &str = "WF_SERVICE_DIR";
+
+pub fn keeper_name(store: &Store) -> Result<JobName, os::BadName> {
+    keeper_of(store.id())
+}
+
+fn keeper_of(store: uuid::Uuid) -> Result<JobName, os::BadName> {
+    let prefix = jobs::name_prefix(&store.to_string());
+    let tail = prefix
+        .strip_prefix("wf-")
+        .unwrap_or(&prefix)
+        .trim_end_matches('-');
+    JobName::new(format!("wf-keeper-{tail}"))
+}
+
+pub struct KeeperService<'a> {
+    pub factory: &'a str,
+    pub exe: &'a str,
+    pub state_dir: &'a Path,
+    pub root: &'a Path,
+    pub env: BTreeMap<String, String>,
+}
+
+impl KeeperService<'_> {
+    pub fn service(&self, name: JobName) -> Service {
+        let mut env = self.env.clone();
+        if let Some(dir) = std::env::var_os(SERVICE_DIR_ENV) {
+            env.insert(
+                SERVICE_DIR_ENV.to_owned(),
+                dir.to_string_lossy().into_owned(),
+            );
+        }
+        Service {
+            name,
+            description: format!(
+                "wfactory keeper of {} in {}",
+                self.factory,
+                self.root.display()
+            ),
+            command: vec![
+                self.exe.to_owned(),
+                String::from("--state-dir"),
+                self.state_dir.to_string_lossy().into_owned(),
+                String::from("keep"),
+            ],
+            dir: self.root.to_path_buf(),
+            env,
+            output: self.state_dir.join(KEEPER_OUTPUT),
+        }
+    }
+}
+
+pub fn open_runs_keeper(state_dir: &Path) -> anyhow::Result<Option<JobName>> {
+    let live = state_dir.join(crate::commands::DATABASE_FILE);
+    if !live.exists() {
+        return Ok(None);
+    }
+    let store = Store::id_while_a_run_is_open(&live).with_context(|| {
+        format!(
+            "up changed nothing: it could not read from {} whether a run is open",
+            live.display()
+        )
+    })?;
+    Ok(store.map(keeper_of).transpose()?)
+}
+
+pub fn systemd() -> os::Systemd {
+    match std::env::var_os(SERVICE_DIR_ENV) {
+        Some(dir) => os::Systemd::new().with_runtime_systemd_unit_dir(PathBuf::from(dir)),
+        None => os::Systemd::new(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeeperStarted {
+    pub installed: Installed,
+    pub restarted: bool,
+}
+
+pub fn start_keeper(
+    os: &dyn Os,
+    service: &Service,
+    run: &Run,
+    build: &os::Build,
+) -> anyhow::Result<KeeperStarted> {
+    let installed = os.install_service(service)?;
+    let restarted = installed == Installed::Changed || !run.on_build(build);
+    os.start_service(&service.name, restarted)?;
+    Ok(KeeperStarted {
+        installed,
+        restarted,
+    })
+}
+
+pub fn keeper_exit(kept: &Kept) -> u8 {
+    match kept {
+        Kept::Closed(_) | Kept::AnotherBuildInstalled { .. } => os::LOOK_AGAIN_EXIT,
+        Kept::NoRun | Kept::Keeping(_) => 0,
+    }
+}
+
+pub fn keeper_cannot_open(error: anyhow::Error) -> anyhow::Result<u8> {
+    match error.downcast_ref::<store::Error>() {
+        Some(store::Error::SchemaTooNew {
+            found, supported, ..
+        }) => {
+            tracing::error!(
+                name: "keeper.outgrown",
+                found,
+                supported,
+                exit = os::WAIT_FOR_OWNER_EXIT,
+                "keeper.outgrown: the state database is at schema version {found}, newer than this wf build understands ({supported}), so this keeper ends and is not started again; up from the newer wf build moves the run onto it"
+            );
+            Ok(os::WAIT_FOR_OWNER_EXIT)
+        }
+        _ => Err(error),
+    }
+}
+
+pub fn keep(
+    keeper: &mut Keeper<'_>,
+    store: &mut Store,
+    on_down: &mut dyn FnMut(&mut Store) -> Result<(), String>,
+    mut tidy: impl FnMut(&Store) -> anyhow::Result<bool>,
+) -> anyhow::Result<Kept> {
+    let mut more = true;
+    loop {
+        let kept = keeper.keep(&mut || on_down(store));
+        if more && kept.is_ok() {
+            more = tidy(store).unwrap_or_else(|error| {
+                tracing::warn!(name: "keeper.tidy_failed", why = %error, "keeper.tidy_failed");
+                false
+            });
+        }
+        match kept {
+            Ok(Kept::Keeping(_)) => {}
+            Ok(ended) => return Ok(ended),
+            Err(error) => {
+                tracing::warn!(name: "keeper.failed", why = %error, "keeper.failed");
+            }
+        }
+        keeper.clock().sleep(KEEP_EVERY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use os::{Call, Installed, Scripted};
+    use tracker::{RunId, Runs, Up};
+
+    use super::{
+        KeeperService, KeeperStarted, Kept, keeper_cannot_open, keeper_exit, keeper_name,
+        start_keeper,
+    };
+
+    fn restarts(os: &Scripted) -> Vec<bool> {
+        os.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::StartService { restart, .. } => Some(restart),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn up_from_another_build_than_the_runs_restarts_the_keeper_and_from_the_runs_build_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let at = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let (first, next) = (os::Build::of(b"first"), os::Build::of(b"next"));
+        let run = Runs::new(&mut store)
+            .up(
+                &Up {
+                    lanes: Some(1),
+                    ..Up::default()
+                },
+                at,
+            )
+            .unwrap()
+            .run;
+        let os = Scripted::new();
+        let service = KeeperService {
+            factory: "toy",
+            exe: "/bin/toy",
+            state_dir: Path::new("/state"),
+            root: Path::new("/repo"),
+            env: Default::default(),
+        }
+        .service(keeper_name(&store).unwrap());
+        assert_eq!(
+            start_keeper(&os, &service, &run, &first).unwrap(),
+            KeeperStarted {
+                installed: Installed::New,
+                restarted: true
+            },
+            "a run no keeper has named a wf build for is moved by the keeper up starts"
+        );
+        let run = Runs::new(&mut store)
+            .move_to_build(&run, &first, || at)
+            .unwrap();
+        assert_eq!(
+            start_keeper(&os, &service, &run, &first).unwrap(),
+            KeeperStarted {
+                installed: Installed::Unchanged,
+                restarted: false
+            },
+            "up from the run's wf build restarts nothing"
+        );
+        assert_eq!(
+            start_keeper(&os, &service, &run, &next).unwrap(),
+            KeeperStarted {
+                installed: Installed::Unchanged,
+                restarted: true
+            },
+            "up from another wf build restarts the keeper though its unit is unchanged"
+        );
+        assert_eq!(restarts(&os), [true, false, true]);
+    }
+
+    #[test]
+    fn a_keeper_that_cannot_open_a_store_a_newer_wf_build_migrated_ends_with_a_status_its_unit_does_not_restart()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let store = store::Store::open(&path, uuid::Uuid::from_u128(1)).unwrap();
+        store
+            .sql()
+            .unwrap()
+            .pragma_update(None, "user_version", store::SCHEMA_VERSION + 1)
+            .unwrap();
+        drop(store);
+        let Err(too_new) = store::Store::open(&path, uuid::Uuid::from_u128(1)) else {
+            panic!("a store at a newer schema opened");
+        };
+        assert_eq!(
+            keeper_cannot_open(too_new.into()).unwrap(),
+            os::WAIT_FOR_OWNER_EXIT
+        );
+        let unit = os::systemd_unit_text(&os::Service {
+            name: os::JobName::new("wf-keeper-1").unwrap(),
+            description: String::from("keeper"),
+            command: vec![String::from("/bin/toy")],
+            dir: std::path::PathBuf::from("/repo"),
+            env: Default::default(),
+            output: std::path::PathBuf::from("/out"),
+        });
+        assert!(
+            unit.contains(&format!(
+                "RestartPreventExitStatus={}\n",
+                os::WAIT_FOR_OWNER_EXIT
+            )),
+            "{unit}"
+        );
+        assert!(
+            keeper_cannot_open(anyhow::anyhow!("the disk is gone")).is_err(),
+            "any other failure is the keeper's ordinary failure, restarted after a pause"
+        );
+    }
+
+    #[test]
+    fn a_keeper_that_finds_another_build_installed_ends_with_75_so_its_unit_starts_it_again() {
+        let installed = Kept::AnotherBuildInstalled {
+            run: RunId(1),
+            file: std::path::PathBuf::from("/bin/toy"),
+            installed: os::Build::of(b"next"),
+        };
+        assert_eq!(keeper_exit(&installed), os::LOOK_AGAIN_EXIT);
+        assert_eq!(keeper_exit(&Kept::Closed(RunId(1))), os::LOOK_AGAIN_EXIT);
+        assert_eq!(keeper_exit(&Kept::NoRun), 0);
+    }
+}

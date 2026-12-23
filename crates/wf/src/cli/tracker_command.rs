@@ -1,0 +1,344 @@
+use clap::Subcommand;
+use jiff::SignedDuration;
+use machines::unit::State;
+use tracker::{LabelChange, On, OwnerAction, QuestionRef};
+
+use super::parsers::{parse_duration, parse_json, parse_label, parse_state};
+use super::{OwnerAct, QuestionCommand};
+
+#[derive(Debug, Subcommand)]
+pub enum TrackerCommand {
+    #[command(about = "Queue a new unit at the back of the line")]
+    Add {
+        #[arg(help = "A short title for the unit")]
+        title: String,
+        #[arg(long, default_value = "", help = "What the unit asks for, in full")]
+        body: String,
+        #[arg(
+            long,
+            default_value = "unit",
+            help = "Which program works the unit, such as unit or review"
+        )]
+        kind: String,
+        #[arg(
+            long = "needs",
+            value_name = "UNIT|q:QUESTION|probe:NAME:ARG|after:TIME",
+            help = "A unit id that must be done, a question (q:<name> or q:<id>) that must be answered or withdrawn, a probe the factory registers (probe:<name>:<argument>) that must say met, or a time (after:2026-12-10T02:00:00Z) that must pass, before this unit can be claimed; repeat for more"
+        )]
+        needs: Vec<On>,
+        #[arg(
+            long,
+            value_name = "REV",
+            help = "Start the unit's first work tree at this commit of the factory's checkout, such as a branch an older harness left, instead of the remote branch's tip"
+        )]
+        from: Option<String>,
+        #[arg(
+            long,
+            value_name = "JSON",
+            value_parser = parse_json,
+            help = "Data the unit's program reads, as one JSON value such as '{\"function\":\"clamp\"}'; fixed once added"
+        )]
+        payload: Option<serde_json::Value>,
+        #[arg(
+            long,
+            help = "What the unit is about in the project's words, such as mage/fireball: added only when no unit with this key is still open, otherwise that unit is shown"
+        )]
+        key: Option<String>,
+        #[arg(
+            long = "label",
+            value_name = "LABEL",
+            value_parser = parse_label,
+            help = "A label for lanes to choose by with --only and --not; repeat for more"
+        )]
+        labels: Vec<String>,
+        #[arg(
+            long,
+            default_value_t = 0,
+            allow_negative_numbers = true,
+            help = "Claimed before every unit of lower priority, oldest first among equals"
+        )]
+        priority: i64,
+    },
+    #[command(
+        about = "Add labels to a unit and remove them, such as +gpu -small",
+        after_help = "Lanes started with --only or --not choose units by their labels. Removing a label the unit does not carry does nothing. To remove a label that reads as one of this command's own flags, such as -v or -h, put -- before the changes: tracker label 3 -- -v"
+    )]
+    Label {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(
+            required = true,
+            allow_hyphen_values = true,
+            value_name = "+LABEL|-LABEL",
+            help = "+name adds a label, -name removes one"
+        )]
+        changes: Vec<LabelChange>,
+    },
+    #[command(
+        about = "Set a unit's priority on this machine: claiming takes the highest first, then the oldest, or the lowest number among the issues a GitHub issue lane lists",
+        after_help = "Every unit starts at 0, and a listed GitHub issue with no unit yet counts as 0. A negative priority waits behind the rest. A priority moves no unit past an unmet need, a hold or a claim on another machine. Each machine keeps its own store, so set the priority on every machine whose lanes should follow it."
+    )]
+    Prioritize {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(allow_negative_numbers = true, help = "The new priority")]
+        priority: i64,
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why it moves in the queue"
+        )]
+        note: String,
+    },
+    #[command(
+        about = "Hold a unit back until another unit is done, a question is resolved, a probe says met or a time passes",
+        after_help = "A queued unit is claimed only once every unit it needs is done, every question it needs is answered or withdrawn, every probe it needs has said met and every time it needs has passed. A need that would close a loop is refused, and so is a probe the factory registers under no such name. The factory's built-in scheduled function probes asks each probe an unmet need names, no more often than the probe's interval; a probe that met stays met, and one that could not tell shows its error in tracker show. A need on a dropped unit is never met: remove it with unneed."
+    )]
+    Need {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(
+            value_name = "UNIT|q:QUESTION|probe:NAME:ARG|after:TIME",
+            help = "The unit id it needs done, q:<name> or q:<id> it needs resolved, probe:<name>:<argument> it needs met, or after:<time> it needs passed"
+        )]
+        on: On,
+    },
+    #[command(about = "Take back a need added with --needs or need")]
+    Unneed {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(
+            value_name = "UNIT|q:QUESTION|probe:NAME:ARG|after:TIME",
+            help = "The unit id, q:<name> or q:<id>, probe:<name>:<argument> or after:<time> it no longer needs"
+        )]
+        on: On,
+    },
+    #[command(
+        about = "Owner: add, list and show questions, which hold back the units that need them until answered or withdrawn",
+        subcommand
+    )]
+    Question(QuestionCommand),
+    #[command(
+        about = "Owner: answer a question, once and for good; prints the units this makes claimable",
+        after_help = "A question with options is answered with one of their keys; one without options with none. The answer reaches every unit that needs the question, in cx.answers()."
+    )]
+    Answer {
+        #[arg(
+            value_name = "QUESTION",
+            help = "The question: its name or id, with or without q:"
+        )]
+        question: QuestionRef,
+        #[arg(help = "The key of the option chosen, when the question offers options")]
+        key: Option<String>,
+        #[arg(long, alias = "why", help = "Why this answer")]
+        note: String,
+    },
+    #[command(
+        about = "Owner: withdraw a question that no longer needs an answer; the units that need it go ahead, told it was withdrawn"
+    )]
+    Withdraw {
+        #[arg(
+            value_name = "QUESTION",
+            help = "The question: its name or id, with or without q:"
+        )]
+        question: QuestionRef,
+        #[arg(long, alias = "why", help = "Why it is withdrawn")]
+        note: String,
+    },
+    #[command(
+        about = "List units in queue order: highest priority first, then oldest, or by issue number among the units of a factory's GitHub issue lanes"
+    )]
+    List {
+        #[arg(long, value_parser = parse_state, help = "Only units in this state, such as queued or stuck")]
+        state: Option<State>,
+        #[arg(
+            long = "label",
+            value_name = "LABEL",
+            value_parser = parse_label,
+            help = "Only units carrying this label; repeat to list units carrying any of them"
+        )]
+        labels: Vec<String>,
+        #[arg(long, hide = true, conflicts_with = "state")]
+        all: bool,
+    },
+    #[command(about = "Show one unit and every transition it went through")]
+    Show {
+        #[arg(help = "The unit's id")]
+        id: i64,
+    },
+    #[command(
+        about = "Claim the oldest queued unit, after returning any claim whose lease ran out and whose lane is gone"
+    )]
+    Claim {
+        #[arg(
+            long,
+            help = "Who is claiming: the name later commands log as the actor"
+        )]
+        holder: String,
+        #[arg(long, default_value = "30m", value_parser = parse_duration, help = "How long the claim holds without a renew, such as 90s, 30m or 2h")]
+        ttl: SignedDuration,
+    },
+    #[command(about = "Extend the lease of a unit you hold")]
+    Renew {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(long, help = "The attempt number your claim returned")]
+        attempt: u32,
+        #[arg(long, default_value = "30m", value_parser = parse_duration, help = "The new lease, counted from now, such as 90s, 30m or 2h")]
+        ttl: SignedDuration,
+    },
+    #[command(about = "Mark a unit you hold as done")]
+    Finish {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(long, help = "The attempt number your claim returned")]
+        attempt: u32,
+        #[arg(long, default_value = "", help = "What was done")]
+        note: String,
+    },
+    #[command(
+        about = "Hand a unit you hold back to the queue; on its last attempt it goes to stuck instead"
+    )]
+    Release {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(long, help = "The attempt number your claim returned")]
+        attempt: u32,
+        #[arg(long, help = "Why the unit goes back")]
+        reason: String,
+    },
+    #[command(about = "Hand a unit you hold to the owner as stuck")]
+    Escalate {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(long, help = "The attempt number your claim returned")]
+        attempt: u32,
+        #[arg(long, help = "What the owner needs to decide")]
+        reason: String,
+    },
+    #[command(about = "Owner: put a stuck unit back in the queue")]
+    Requeue {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why it goes back and what to do differently: Cx::previous_attempt gives it to the next attempt's program"
+        )]
+        note: String,
+    },
+    #[command(
+        about = "Owner: record what was tried on a queued, waiting, stuck or parked unit without moving it",
+        after_help = "While the unit is stuck, status lists its notes and requeues since it first stuck for the same cause with no hand-off, finish or landing between. News tells nothing for a note. Cx::previous_attempt gives it to the next attempt's program with the notes of requeue, park, unpark and recall, as what the owner said."
+    )]
+    Note {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(
+            value_parser = clap::builder::NonEmptyStringValueParser::new(),
+            help = "What was tried, such as \"restarted the proxy\""
+        )]
+        text: String,
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why you recorded what was tried"
+        )]
+        note: String,
+    },
+    #[command(
+        about = "Owner: set a queued, stuck or waiting-to-land unit aside until it is unparked; its candidate is kept for the next attempt"
+    )]
+    Park {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why it waits: Cx::previous_attempt gives it to the next attempt's program"
+        )]
+        note: String,
+    },
+    #[command(
+        about = "Owner: stop the landing of a unit the lander is landing; it ends parked with its candidate kept, or done if the push already landed",
+        after_help = "A unit still waiting to land is parked or dropped instead."
+    )]
+    Recall {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why it is recalled: Cx::previous_attempt gives it to the next attempt's program"
+        )]
+        note: String,
+    },
+    #[command(about = "Owner: put a parked unit back in the queue")]
+    Unpark {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why it goes back and what to do differently: Cx::previous_attempt gives it to the next attempt's program"
+        )]
+        note: String,
+    },
+    #[command(about = "Owner: drop a queued, stuck, parked or waiting-to-land unit for good")]
+    Drop {
+        #[arg(help = "The unit's id")]
+        id: i64,
+        #[arg(long, alias = "why", default_value = "", help = "Why it is dropped")]
+        note: String,
+    },
+}
+
+impl TrackerCommand {
+    pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
+        let (action, note) = match self {
+            TrackerCommand::Requeue { note, .. } => (OwnerAction::Requeue, note),
+            TrackerCommand::Note { note, .. } => (OwnerAction::Note, note),
+            TrackerCommand::Park { note, .. } => (OwnerAction::Park, note),
+            TrackerCommand::Unpark { note, .. } => (OwnerAction::Unpark, note),
+            TrackerCommand::Recall { note, .. } => (OwnerAction::Recall, note),
+            TrackerCommand::Drop { note, .. } => (OwnerAction::Drop, note),
+            TrackerCommand::Prioritize { note, .. } => (OwnerAction::Prioritize, note),
+            TrackerCommand::Answer { note, .. } => (OwnerAction::Answer, note),
+            TrackerCommand::Withdraw { note, .. } => (OwnerAction::Withdraw, note),
+            _ => return None,
+        };
+        Some(OwnerAct { action, note })
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            TrackerCommand::Add { .. } => "tracker add",
+            TrackerCommand::List { .. } => "tracker list",
+            TrackerCommand::Show { .. } => "tracker show",
+            TrackerCommand::Claim { .. } => "tracker claim",
+            TrackerCommand::Renew { .. } => "tracker renew",
+            TrackerCommand::Finish { .. } => "tracker finish",
+            TrackerCommand::Release { .. } => "tracker release",
+            TrackerCommand::Escalate { .. } => "tracker escalate",
+            TrackerCommand::Requeue { .. } => "tracker requeue",
+            TrackerCommand::Note { .. } => "tracker note",
+            TrackerCommand::Park { .. } => "tracker park",
+            TrackerCommand::Recall { .. } => "tracker recall",
+            TrackerCommand::Unpark { .. } => "tracker unpark",
+            TrackerCommand::Drop { .. } => "tracker drop",
+            TrackerCommand::Need { .. } => "tracker need",
+            TrackerCommand::Label { .. } => "tracker label",
+            TrackerCommand::Prioritize { .. } => "tracker prioritize",
+            TrackerCommand::Unneed { .. } => "tracker unneed",
+            TrackerCommand::Question(question) => question.name(),
+            TrackerCommand::Answer { .. } => "tracker answer",
+            TrackerCommand::Withdraw { .. } => "tracker withdraw",
+        }
+    }
+}
