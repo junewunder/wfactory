@@ -11,6 +11,7 @@ fn record(cases: &[&str]) -> Record {
             name: String::from("Made-up reminder"),
             question: String::from("Does it help?"),
             goal: "#12".parse().unwrap(),
+            parent: None,
         })
         .unwrap();
     record.cases = cases.iter().map(|&case| case.to_owned()).collect();
@@ -183,7 +184,7 @@ fn a_started_record_that_cannot_be_compared_is_refused_with_both_ways_to_change_
                 &format!("{says} {status}, so its design cannot be corrected in place"),
                 "Reopen it:",
                 "run experiment start E-001",
-                "relation = \"replaces\"",
+                "experiment new with --replaces E-001",
             ] {
                 assert!(refused.contains(part), "{part}: {refused}");
             }

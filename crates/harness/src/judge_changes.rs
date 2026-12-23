@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use proof::{TestAt, TestChanges, test_changes};
 use serde::{Deserialize, Serialize};
 
 pub const GATHERED: &str = "judge-changes.txt";
@@ -28,6 +29,7 @@ pub struct JudgeChanges {
     commit: String,
     paths: Vec<String>,
     lints_let_pass: Vec<AddedLine>,
+    tests: Option<TestChanges>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +67,7 @@ impl JudgeChanges {
                         .any(|attribute| added.text.contains(attribute))
                 })
                 .collect(),
+            tests: Some(test_changes(tree, since, commit).map_err(|error| format!("{error:#}"))?),
         })
     }
 
@@ -75,13 +78,40 @@ impl JudgeChanges {
             .map(|added| format!("{}:{}: {}", added.path, added.line, added.text.trim()))
             .collect::<Vec<_>>();
         format!(
-            "What commit {} changed in what judges it since {}, where it meets the branch it lands on. It covers no later commit.\n\nFiles that judge it:\n{}\n\nAdded lines that allow or expect a lint:\n{}\n",
+            "What commit {} changed in what judges it since {}, where it meets the branch it lands on. It covers no later commit.\n\nFiles that judge it:\n{}\n\nAdded lines that allow or expect a lint:\n{}\n{}",
             self.commit,
             self.since,
             listed_or_none(&self.paths),
-            listed_or_none(&lints)
+            listed_or_none(&lints),
+            self.tests.as_ref().map(tests_to_text).unwrap_or_default()
         )
     }
+}
+
+fn tests_to_text(tests: &TestChanges) -> String {
+    let named = |test: &TestAt| format!("{}: {}", test.file, test.name);
+    let files = tests.removed_files.iter().map(|removed| {
+        let held = match removed.tests {
+            1 => String::from("1 test"),
+            many => format!("{many} tests"),
+        };
+        format!("{}, which held {held}", removed.file)
+    });
+    let moved = tests
+        .moved
+        .iter()
+        .map(|moved| format!("{}, now {}", named(&moved.from), named(&moved.to)));
+    [
+        ("Test files removed", files.collect::<Vec<_>>()),
+        ("Tests removed", tests.removed.iter().map(named).collect()),
+        (
+            "Tests newly marked #[ignore]",
+            tests.newly_ignored.iter().map(named).collect(),
+        ),
+        ("Tests moved, matched by name", moved.collect()),
+    ]
+    .map(|(what, items)| format!("\n{what}:\n{}\n", listed_or_none(&items)))
+    .concat()
 }
 
 fn listed_or_none(items: &[String]) -> String {
@@ -363,11 +393,151 @@ mod tests {
         let commit = fixture.commits(&[("crates/lane/src/lib.rs", "fn lane() { }\n")])?;
         let text = fixture.changes(&commit)?.to_text();
         assert!(
+            text.ends_with(&format!(
+                "Files that judge it:\nnone\n\nAdded lines that allow or expect a lint:\nnone\n{NO_TEST_LOST}"
+            )),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    const NO_TEST_LOST: &str = "\nTest files removed:\nnone\n\nTests removed:\nnone\n\nTests newly marked #[ignore]:\nnone\n\nTests moved, matched by name:\nnone\n";
+
+    fn tests(names: &[&str]) -> String {
+        names
+            .iter()
+            .map(|name| format!("#[test]\nfn {name}() {{ assert!({name:?}.len() > 1); }}\n"))
+            .collect()
+    }
+
+    #[test]
+    fn a_deleted_an_ignored_and_a_moved_test_are_each_listed_by_name_and_file() -> Result<()> {
+        let mut fixture = Fixture::new()?;
+        fixture.base = fixture.commits(&[
+            (
+                "crates/a/tests/it.rs",
+                &tests(&["deleted", "skipped", "moved", "kept"]),
+            ),
+            ("crates/a/src/lib.rs", "fn a() {}\n"),
+        ])?;
+        let commit = fixture.commits(&[
+            (
+                "crates/a/tests/it.rs",
+                &format!(
+                    "#[ignore = \"slow\"]\n{}{}",
+                    tests(&["skipped"]),
+                    tests(&["kept"])
+                ),
+            ),
+            (
+                "crates/a/src/lib.rs",
+                &format!(
+                    "fn a() {{}}\n#[cfg(test)]\nmod tests {{\n{}}}\n",
+                    tests(&["moved"])
+                ),
+            ),
+        ])?;
+        let text = fixture.changes(&commit)?.to_text();
+        assert!(
             text.ends_with(
-                "Files that judge it:\nnone\n\nAdded lines that allow or expect a lint:\nnone\n"
+                "\nTest files removed:\nnone\n\nTests removed:\n- crates/a/tests/it.rs: deleted\n\nTests newly marked #[ignore]:\n- crates/a/tests/it.rs: skipped\n\nTests moved, matched by name:\n- crates/a/tests/it.rs: moved, now crates/a/src/lib.rs: tests::moved\n"
             ),
             "{text}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_test_is_named_when_another_takes_its_place_in_the_file() -> Result<()> {
+        let mut fixture = Fixture::new()?;
+        let file = "crates/a/tests/it.rs";
+        fixture.base = fixture.commits(&[(file, &tests(&["old", "kept"]))])?;
+        let commit = fixture.commits(&[(file, &tests(&["new", "kept"]))])?;
+        let text = fixture.changes(&commit)?.to_text();
+        assert!(
+            text.contains("\nTests removed:\n- crates/a/tests/it.rs: old\n\n"),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_test_file_is_listed_with_how_many_tests_it_held() -> Result<()> {
+        let mut fixture = Fixture::new()?;
+        fixture.base = fixture.commits(&[
+            ("crates/a/tests/it.rs", &tests(&["one", "two"])),
+            ("crates/a/tests/support.rs", "pub fn helps() {}\n"),
+        ])?;
+        fixture.git(&["rm", "-qr", "crates/a/tests"])?;
+        let commit = fixture.commits(&[])?;
+        let text = fixture.changes(&commit)?.to_text();
+        assert!(
+            text.contains(
+                "\nTest files removed:\n- crates/a/tests/it.rs, which held 2 tests\n\nTests removed:\n- crates/a/tests/it.rs: one\n- crates/a/tests/it.rs: two\n\n"
+            ),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_test_ignored_where_it_moved_to_is_listed_as_both() -> Result<()> {
+        let mut fixture = Fixture::new()?;
+        fixture.base = fixture.commits(&[("tests/a.rs", &tests(&["one", "stays"]))])?;
+        let commit = fixture.commits(&[
+            ("tests/a.rs", &tests(&["stays"])),
+            ("tests/b.rs", &format!("#[ignore]\n{}", tests(&["one"]))),
+        ])?;
+        let text = fixture.changes(&commit)?.to_text();
+        assert!(
+            text.ends_with(
+                "\nTests removed:\nnone\n\nTests newly marked #[ignore]:\n- tests/b.rs: one\n\nTests moved, matched by name:\n- tests/a.rs: one, now tests/b.rs: one\n"
+            ),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_candidate_that_only_adds_tests_reads_none() -> Result<()> {
+        let mut fixture = Fixture::new()?;
+        fixture.base = fixture.commits(&[("tests/a.rs", &tests(&["one"]))])?;
+        let commit = fixture.commits(&[
+            (
+                "tests/a.rs",
+                &format!("{}#[ignore]\n{}", tests(&["zero", "one"]), tests(&["two"])),
+            ),
+            ("tests/b.rs", &tests(&["one"])),
+        ])?;
+        let text = fixture.changes(&commit)?.to_text();
+        assert!(text.ends_with(NO_TEST_LOST), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_source_that_is_not_utf_8_is_read_all_the_same() -> Result<()> {
+        let mut fixture = Fixture::new()?;
+        let path = fixture.dir.path().join("latin.rs");
+        let source = [b"// caf\xe9\n".as_slice(), tests(&["one"]).as_bytes()].concat();
+        std::fs::write(&path, source)?;
+        fixture.base = fixture.commits(&[])?;
+        std::fs::write(&path, b"// caf\xe9\n")?;
+        let commit = fixture.commits(&[])?;
+        let text = fixture.changes(&commit)?.to_text();
+        assert!(
+            text.contains("\nTests removed:\n- latin.rs: one\n"),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_list_journaled_before_tests_were_read_claims_nothing_about_them() -> Result<()> {
+        let journaled: JudgeChanges = serde_json::from_value(wf::json!({
+            "since": "a", "commit": "b", "paths": [], "lints_let_pass": []
+        }))?;
+        let text = journaled.to_text();
+        assert!(text.ends_with("expect a lint:\nnone\n"), "{text}");
         Ok(())
     }
 }

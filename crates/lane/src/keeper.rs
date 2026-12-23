@@ -118,6 +118,16 @@ pub fn stack_gate_tag(run: RunId) -> String {
     format!("{STACK_GATE_TAG}run{run}:")
 }
 
+pub fn stack_gate_job_tag(run: Option<RunId>, commit: &str, began: Timestamp) -> String {
+    let lander = run.map_or_else(|| String::from(STACK_GATE_TAG), stack_gate_tag);
+    format!("{lander}{commit}:{}", began.as_millisecond())
+}
+
+pub(crate) fn commit_a_stack_gate_ran_at(tag: &str) -> Option<&str> {
+    let (lander_and_commit, _began) = tag.strip_prefix(STACK_GATE_TAG)?.rsplit_once(':')?;
+    lander_and_commit.rsplit(':').next()
+}
+
 pub fn unit_scopes_to_land(store: &Store, scopes: Option<&Scopes>) -> Result<Vec<String>, Error> {
     let Some(scopes) = scopes else {
         return Ok(Vec::new());

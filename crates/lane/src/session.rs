@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::check::RunCheck;
 use crate::claude::PermissionMode;
 use crate::command::Run;
+use crate::effort::Effort;
 use crate::gather::{Gathered, read_first_section};
 use crate::missing_program::{self, NamedWorker};
 use crate::start::Started;
@@ -586,6 +587,9 @@ pub trait Worker {
     fn asked_model<'a>(&'a self, _choice: &'a WorkerChoice) -> Option<&'a str> {
         None
     }
+    fn asked_effort(&self) -> Option<Effort> {
+        None
+    }
     fn asked_permission_mode(&self, _choice: &WorkerChoice) -> Option<PermissionMode> {
         None
     }
@@ -784,7 +788,9 @@ impl<'a> Cx<'a> {
         } else {
             self.resolve(&choice)?
         };
-        let mut selected = self.selected(ask.clone(), worker)?;
+        let mut session = ask.clone();
+        self.add_later_input(workspace, &mut session.read_first)?;
+        let mut selected = self.selected(session, worker)?;
         if self.taken_by.is_some() || self.next_session_was_an_owners()? {
             selected.provider = None;
         }
@@ -1017,6 +1023,7 @@ impl<'a> Cx<'a> {
             worker = ask.choice.name.as_deref().unwrap_or("default"),
             provider = worker.provider(),
             model = worker.asked_model(&ask.choice),
+            effort = worker.asked_effort().map(Effort::name),
             permission_mode = worker
                 .asked_permission_mode(&ask.choice)
                 .map(PermissionMode::name),

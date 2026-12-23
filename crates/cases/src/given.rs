@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 pub const GIVEN_FILE: &str = "given.json";
 
 const NO_SESSION: &str = "the journal holds no session step of the attempt";
+const SYNTHETIC: &str = "the case is synthetic, so no session was given it";
 const NO_BUILD: &str = "the journal names no wf build for the session step";
 const NOT_SAVED: &str = "the state directory holds no saved file of the prompt that was sent";
 const NOT_THIS_PROMPT: &str = "the saved file of the sent prompt does not begin with the journaled prompt, so it may belong to another session";
@@ -53,6 +54,13 @@ impl Field {
         }
     }
 
+    pub(crate) fn known(&self) -> Option<&Value> {
+        match self {
+            Field::Known(value) => Some(value),
+            Field::Unknown(_) => None,
+        }
+    }
+
     fn in_words(&self) -> String {
         match self {
             Field::Known(Value::String(text)) => text.clone(),
@@ -64,7 +72,15 @@ impl Field {
 
 impl Given {
     pub(crate) fn by_no_session() -> Given {
-        let unknown = || Field::unknown(NO_SESSION);
+        Given::unknown(NO_SESSION)
+    }
+
+    pub(crate) fn to_a_synthetic_case() -> Given {
+        Given::unknown(SYNTHETIC)
+    }
+
+    fn unknown(why: &str) -> Given {
+        let unknown = || Field::unknown(why);
         Given {
             prompt: unknown(),
             sent_prompt: unknown(),
@@ -97,6 +113,13 @@ impl Given {
                 None => Field::unknown(NO_BUILD),
             },
         })
+    }
+
+    pub(crate) fn read(path: &Path) -> anyhow::Result<Given> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        serde_json::from_str(&text)
+            .with_context(|| format!("{} does not say what a session was given", path.display()))
     }
 
     pub(crate) fn write(&self, path: &Path) -> anyhow::Result<()> {

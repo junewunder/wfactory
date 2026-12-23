@@ -67,6 +67,8 @@ impl Checkout {
             .env_remove("WFACTORY_CODEX_MODEL")
             .env_remove("WFACTORY_CODEX_SHARE")
             .env_remove("WFACTORY_CODEX_REVIEWS")
+            .env_remove("WFACTORY_CLAUDE_EFFORT")
+            .env_remove("WFACTORY_CODEX_EFFORT")
             .env_remove("WFACTORY_RED_BASE");
         command
     }
@@ -363,12 +365,8 @@ fn every_command_refuses_a_checkout_with_a_problem_in_any_record() {
     assert!(!checkout.main.join("experiments/E-004.toml").exists());
 }
 
-#[test]
-fn a_trial_is_kept_beside_the_shared_state_and_leaves_the_checkout_clean() {
-    let checkout = Checkout::new();
-    let at = &checkout.second;
-    checkout.says(at, &NEW);
-    let mut trial = json!({
+fn trial_record() -> Value {
+    json!({
         "experiment": "E-001",
         "case": "made-up-case",
         "arm": {"name": "current", "fingerprint": "arm-print"},
@@ -382,7 +380,15 @@ fn a_trial_is_kept_beside_the_shared_state_and_leaves_the_checkout_clean() {
         "verdict": {"is": "pass"},
         "evidence": "/made-up/evidence",
         "facts": {"reviews": 2},
-    });
+    })
+}
+
+#[test]
+fn a_trial_is_kept_beside_the_shared_state_and_leaves_the_checkout_clean() {
+    let checkout = Checkout::new();
+    let at = &checkout.second;
+    checkout.says(at, &NEW);
+    let mut trial = trial_record();
     let refuses = |trial: &Value, says: &str| {
         let output = checkout.adds_trial(at, trial);
         assert!(!output.status.success(), "{output:?}");
@@ -419,6 +425,146 @@ fn a_trial_is_kept_beside_the_shared_state_and_leaves_the_checkout_clean() {
         status.status.success() && status.stdout.is_empty(),
         "{status:?}"
     );
+}
+
+const TRIALS: [&str; 3] = ["experiment", "trials", "E-001"];
+
+#[test]
+fn trials_distinguishes_an_empty_experiment_from_an_unknown_one() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    let refused = checkout.refuses(&TRIALS);
+    assert!(refused.contains("no experiment E-001"), "{refused}");
+    assert!(refused.contains("experiment list shows"), "{refused}");
+    checkout.says(at, &NEW);
+    assert_eq!(
+        checkout.says(at, &TRIALS),
+        "Made-up reminder (E-001)\nno trials recorded\n"
+    );
+    assert_eq!(
+        checkout.json(at, &TRIALS),
+        json!({"title": "Made-up reminder (E-001)", "summary": [], "trials": []})
+    );
+    assert!(!checkout.state_dir.join("trials").exists());
+}
+
+#[test]
+fn trials_counts_only_judged_runs_in_the_pass_rate_and_lists_every_record() {
+    let checkout = Checkout::new();
+    let at = &checkout.second;
+    checkout.says(at, &NEW);
+    checkout.says(at, &START);
+    let fingerprint = "123456789abcdef";
+    let mut details = Vec::new();
+    for (arm, case, repeat, verdict) in [
+        ("reminded", "first", 1, "fail"),
+        ("plain", "first", 1, "pass"),
+        ("plain", "first", 2, "fail"),
+        ("plain", "second", 1, "no_verdict"),
+        ("reminded", "second", 1, "pass"),
+        ("plain", "second", 2, "no_verdict"),
+        ("plain", "first", 3, "pass"),
+    ] {
+        let mut trial = trial_record();
+        trial["arm"] = json!({"name": arm, "fingerprint": fingerprint});
+        trial["case"] = json!(case);
+        trial["repeat"] = json!(repeat);
+        trial["sessions"] = json!(["one", "two"]);
+        trial["verdict"] = json!({"is": verdict});
+        if verdict == "no_verdict" {
+            trial["verdict"]["reason"] = json!("check\nunavailable");
+            trial["ending"] = json!({"how": "stopped", "why": "broken setup"});
+            trial["sessions"] = json!([]);
+        }
+        let added = checkout.adds_trial(at, &trial);
+        assert!(added.status.success(), "{added:?}");
+        trial["duration_ms"] = json!(1_800_000);
+        details.push(trial);
+    }
+    checkout.says(at, &CLOSE);
+    let said = checkout.says(at, &TRIALS);
+    let lines: Vec<_> = said
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(lines.len(), 10 + details.len(), "{said}");
+    assert_eq!(
+        lines[..10],
+        [
+            "Made-up reminder (E-001)",
+            "ARM CASE TRIALS VERDICTS",
+            "plain [123456789abc] total 5 2 of 3 passed, 1 failed, 2 no verdict",
+            "plain [123456789abc] first 3 2 of 3 passed, 1 failed, 0 no verdict",
+            "plain [123456789abc] second 2 0 passed, 0 failed, 2 no verdict",
+            "reminded [123456789abc] total 2 1 of 2 passed, 1 failed, 0 no verdict",
+            "reminded [123456789abc] first 1 0 of 1 passed, 1 failed, 0 no verdict",
+            "reminded [123456789abc] second 1 1 of 1 passed, 0 failed, 0 no verdict",
+            "",
+            "CASE ARM REPEAT VERDICT SESSIONS DURATION EVIDENCE",
+        ]
+    );
+    assert_eq!(
+        lines[10],
+        "first reminded [123456789abc] 1 fail 2 (one, two) 30m /made-up/evidence"
+    );
+    assert_eq!(
+        lines[15],
+        "second plain [123456789abc] 2 no verdict: check unavailable 0 30m /made-up/evidence"
+    );
+    let shown = checkout.json(at, &TRIALS);
+    assert_eq!(shown["title"], lines[0]);
+    assert_eq!(shown["trials"], json!(details));
+    let summary = shown["summary"].as_array().unwrap();
+    assert_eq!(summary.len(), 6);
+    assert_eq!(
+        summary[0],
+        json!({
+            "arm": {"name": "plain", "fingerprint": fingerprint},
+            "case": null, "trials": 5, "passes": 2, "fails": 1, "no_verdict": 2
+        })
+    );
+    assert_eq!(summary[2]["case"], "second");
+    assert_eq!(summary[2]["no_verdict"], 2);
+}
+
+#[test]
+fn trials_distinguishes_old_arms_even_when_their_short_fingerprints_would_match() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    checkout.says(at, &START);
+    let folder = checkout.state_dir.join("trials/E-001");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut old = trial_record();
+    old["arm"]["fingerprint"] = json!("123456789abc1000");
+    let mut changed = old.clone();
+    changed["arm"]["fingerprint"] = json!("123456789abc2000");
+    changed["verdict"] = json!({"is": "fail"});
+    let records = [
+        (folder.join("old.json"), old),
+        (folder.join("changed.json"), changed),
+    ];
+    for (path, record) in &records {
+        std::fs::write(path, record.to_string()).unwrap();
+    }
+    let said = checkout.says(at, &TRIALS);
+    for prefix in ["123456789abc1", "123456789abc2"] {
+        assert_eq!(
+            said.matches(&format!("current [{prefix}]")).count(),
+            3,
+            "{said}"
+        );
+    }
+    let shown = checkout.json(at, &TRIALS);
+    let summary = shown["summary"].as_array().unwrap();
+    assert_eq!(summary.len(), 4);
+    assert_eq!(summary[0]["passes"], 1);
+    assert_eq!(summary[2]["fails"], 1);
+    for ((path, record), total) in records.iter().zip(summary.iter().step_by(2)) {
+        assert_eq!(total["arm"], record["arm"]);
+        assert_eq!(total["trials"], 1);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), record.to_string());
+    }
 }
 
 #[test]
@@ -492,7 +638,7 @@ fn a_plan_of_an_experiment_started_without_arms_or_cases_does_not_say_to_edit_it
             says,
             "cannot be corrected in place",
             "close it with experiment close",
-            "relation = \"replaces\"",
+            "experiment new with --replaces E-001",
         ] {
             assert!(refused.contains(part), "{part}: {refused}");
         }
@@ -521,26 +667,30 @@ fn a_plan_lists_the_trials_in_one_order_and_marks_those_that_have_a_record() {
     assert!(trials.iter().all(|trial| trial["recorded"] == json!([])));
 
     let next = &trials[0];
-    for (fingerprint, verdict) in [("old-print", "fail"), ("new-print", "pass")] {
-        let added = checkout.adds_trial(
-            at,
-            &json!({
-                "experiment": "E-001",
-                "case": next["case"],
-                "arm": {"name": next["arm"], "fingerprint": fingerprint},
-                "repeat": next["repeat"],
-                "worker": {"name": "made-up-worker"},
-                "factory_build": "made-up-build",
-                "sessions": [],
-                "started": "2026-01-01T10:00:00Z",
-                "ended": "2026-01-01T10:30:00Z",
-                "ending": {"how": "finished"},
-                "verdict": {"is": verdict},
-                "evidence": "/made-up/evidence",
-            }),
-        );
-        assert!(added.status.success(), "{added:?}");
-    }
+    let mut trial = json!({
+        "experiment": "E-001",
+        "case": next["case"],
+        "arm": {"name": next["arm"], "fingerprint": "old-print"},
+        "repeat": next["repeat"],
+        "worker": {"name": "made-up-worker"},
+        "factory_build": "made-up-build",
+        "sessions": [],
+        "started": "2026-01-01T10:00:00Z",
+        "ended": "2026-01-01T10:30:00Z",
+        "ending": {"how": "finished"},
+        "verdict": {"is": "fail"},
+        "evidence": "/made-up/evidence",
+    });
+    let added = checkout.adds_trial(at, &trial);
+    assert!(added.status.success(), "{added:?}");
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    trial["arm"]["fingerprint"] = json!("new-print");
+    trial["verdict"] = json!({"is": "pass"});
+    let refused = checkout.adds_trial(at, &trial);
+    assert!(!refused.status.success(), "{refused:?}");
+    let kept_before_arms_were_fixed =
+        Path::new(added["path"].as_str().unwrap()).with_file_name("ffffffff-older-build.json");
+    std::fs::write(kept_before_arms_were_fixed, trial.to_string()).unwrap();
 
     let mut marked = before.clone();
     marked["trials"][0]["recorded"] = json!([
@@ -798,4 +948,358 @@ fn what_was_believed_before_each_reopen_is_still_shown_after_the_next_close() {
         said.ends_with("earlier closing 2 reopening evidence: it wore off\n"),
         "{said}"
     );
+}
+
+impl Checkout {
+    fn starts_another(&self, name: &str, link: &[&str]) {
+        let mut new = NEW;
+        new[3] = name;
+        self.says(&self.main, &[&new[..], link].concat());
+    }
+
+    fn files(&self) -> Vec<(PathBuf, String)> {
+        let mut files: Vec<(PathBuf, String)> = std::fs::read_dir(self.main.join("experiments"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (path.clone(), std::fs::read_to_string(path).unwrap()))
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn refuses_unwritten(&self, args: &[&str], says: &[&str]) {
+        let before = self.files();
+        let refused = self.refuses(args);
+        for part in says {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+        assert_eq!(self.files(), before);
+    }
+}
+
+#[test]
+fn show_prints_the_chain_from_the_first_ancestor_down_and_then_the_children() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.starts_another("One", &[]);
+    checkout.starts_another("Two", &["--extends", "E-001"]);
+    checkout.starts_another("Three", &["--contradicts", "E-002"]);
+    checkout.starts_another("Four", &["--reproduces", "E-001"]);
+    let question = "question: Does a made-up reminder help?\n";
+    assert_eq!(
+        checkout.says(at, &["experiment", "show", "E-003"]),
+        format!(
+            "Three (E-003)  open  goal #12\n{question}\
+             chain: One (E-001)\n\
+             chain: Two (E-002) extends One (E-001)\n\
+             chain: Three (E-003) contradicts Two (E-002)\n"
+        )
+    );
+    assert_eq!(
+        checkout.says(at, &["experiment", "show", "E-001"]),
+        format!(
+            "One (E-001)  open  goal #12\n{question}\
+             followed by: Two (E-002) extends One (E-001)\n\
+             followed by: Four (E-004) reproduces One (E-001)\n"
+        )
+    );
+    let middle = checkout.json(at, &["experiment", "show", "E-002"]);
+    assert_eq!(
+        middle["chain"],
+        json!([
+            {"id": "E-001", "title": "One (E-001)"},
+            {"id": "E-002", "title": "Two (E-002)", "parent": {"id": "E-001", "relation": "extends"}},
+        ])
+    );
+    assert_eq!(
+        middle["children"],
+        json!([
+            {"id": "E-003", "title": "Three (E-003)", "parent": {"id": "E-002", "relation": "contradicts"}},
+        ])
+    );
+}
+
+#[test]
+fn relate_changes_the_one_link_and_refuses_a_loop_naming_the_records_on_it() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.starts_another("One", &[]);
+    checkout.starts_another("Two", &["--extends", "E-001"]);
+    checkout.starts_another("Three", &[]);
+    assert_eq!(
+        checkout.says(
+            at,
+            &["experiment", "relate", "E-003", "--reproduces", "E-002"]
+        ),
+        "Three (E-003)  open  goal #12\n\
+         chain: One (E-001)\n\
+         chain: Two (E-002) extends One (E-001)\n\
+         chain: Three (E-003) reproduces Two (E-002)\n"
+    );
+    for (args, says) in [
+        (
+            &["E-001", "--extends", "E-003"][..],
+            "One (E-001) -> Three (E-003) -> Two (E-002) -> One (E-001)",
+        ),
+        (
+            &["E-002", "--extends", "E-003"],
+            "Two (E-002) -> Three (E-003) -> Two (E-002)",
+        ),
+        (
+            &["E-001", "--replaces", "E-001"],
+            "One (E-001) -> One (E-001)",
+        ),
+        (
+            &["E-003", "--reproduces", "E-002"],
+            "already reproduces E-002",
+        ),
+        (&["E-003", "--extends", "E-009"], "experiment list shows"),
+        (&["E-009", "--extends", "E-001"], "experiment list shows"),
+        (&["E-003"], "--extends"),
+        (
+            &["E-003", "--extends", "E-001", "--replaces", "E-002"],
+            "cannot be used with",
+        ),
+    ] {
+        checkout.refuses_unwritten(&[&["experiment", "relate"], args].concat(), &[says]);
+    }
+    checkout.says(at, &["experiment", "relate", "E-003", "--extends", "E-001"]);
+    let logged = checkout.json(at, &["log", "--name", "experiment.related"]);
+    assert_eq!(logged.as_array().unwrap().len(), 2, "{logged}");
+}
+
+#[test]
+fn only_a_closed_experiment_is_replaced_and_only_once() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.starts_another("One", &[]);
+    checkout.starts_another("Two", &[]);
+    let new = [
+        &["experiment", "new", "--name", "Three", "--question", "Why?"][..],
+        &["--goal", "#12", "--replaces", "E-001"],
+    ]
+    .concat();
+    let relate = ["experiment", "relate", "E-002", "--replaces", "E-001"];
+    for args in [&new[..], &relate] {
+        checkout.refuses_unwritten(args, &["One (E-001) is open", "experiment close E-001"]);
+    }
+    checkout.says(at, &CLOSE);
+    checkout.says(at, &new);
+    checkout.refuses_unwritten(&relate, &["Three (E-003) already replaces One (E-001)"]);
+    let again = [&new[..3], &["Four"], &new[4..]].concat();
+    checkout.refuses_unwritten(&again, &["Three (E-003) already replaces One (E-001)"]);
+}
+
+#[test]
+fn a_replaced_experiment_names_its_replacement_from_the_new_records_file_alone() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    checkout.says(at, &CLOSE);
+    let before = checkout.files();
+    std::fs::write(
+        at.join("experiments/E-002.toml"),
+        "id = \"E-002\"\nname = \"Made-up nudge\"\nstatus = \"open\"\ngoal = \"#12\"\n\
+         question = \"Does a nudge help?\"\n[parent]\nid = \"E-001\"\nrelation = \"replaces\"\n",
+    )
+    .unwrap();
+    let first_line =
+        "Made-up reminder (E-001)  closed as refuted  goal #12  replaced by Made-up nudge (E-002)";
+    for args in [
+        &["experiment", "show", "E-001"][..],
+        &["experiment", "list"],
+    ] {
+        let said = checkout.says(at, args);
+        assert_eq!(said.lines().next(), Some(first_line), "{said}");
+    }
+    let by = json!({"id": "E-002", "title": "Made-up nudge (E-002)"});
+    let shown = checkout.json(at, &["experiment", "show", "E-001"]);
+    assert_eq!(shown["replaced_by"], by);
+    let listed = checkout.json(at, &["experiment", "list"]);
+    assert_eq!(listed[0]["replaced_by"], by);
+
+    std::fs::remove_file(at.join("experiments/E-002.toml")).unwrap();
+    checkout.starts_another("Made-up nudge", &["--replaces", "E-001"]);
+    assert_eq!(checkout.files()[..1], before);
+    let said = checkout.says(at, &["experiment", "show", "E-001"]);
+    assert_eq!(said.lines().next(), Some(first_line), "{said}");
+}
+
+#[test]
+fn a_comparison_prints_each_case_by_title_and_id_and_says_when_there_are_too_few() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    std::fs::create_dir(at.join("cases")).unwrap();
+    let flips = ["one", "two", "three", "four"];
+    let mut design = vec!["--baseline-arm", "plain", "--changed-arm", "reminded"];
+    design.extend(["--repeats", "2"]);
+    for case in flips.iter().chain(&["noisy"]) {
+        let base = "0".repeat(40);
+        std::fs::write(
+            at.join(format!("cases/{case}.toml")),
+            format!(
+                "title = \"Made-up {case}\"\nunit = \"o/r#1\"\ngoal = \"github:o/r#1\"\nattempt = 1\nbase = \"{base}\"\nsplit = \"development\"\n"
+            ),
+        )
+        .unwrap();
+        design.extend(["--case", case]);
+    }
+    checkout.says(at, &[&START[..], &design].concat());
+    let adds = |case: &str, arm: &str, verdicts: [&str; 2]| {
+        for (verdict, repeat) in verdicts.into_iter().zip(1..) {
+            let added = checkout.adds_trial(
+                at,
+                &json!({
+                    "experiment": "E-001",
+                    "case": case,
+                    "arm": {"name": arm, "fingerprint": "made-up-print"},
+                    "repeat": repeat,
+                    "worker": {"name": "made-up-worker"},
+                    "factory_build": "made-up-build",
+                    "sessions": [],
+                    "started": "2026-01-01T10:00:00Z",
+                    "ended": "2026-01-01T10:30:00Z",
+                    "ending": {"how": "finished"},
+                    "verdict": {"is": verdict},
+                    "evidence": "/made-up/evidence",
+                }),
+            );
+            assert!(added.status.success(), "{added:?}");
+        }
+    };
+    for case in flips {
+        adds(case, "plain", ["fail", "fail"]);
+        adds(case, "reminded", ["pass", "pass"]);
+    }
+    adds("noisy", "plain", ["pass", "fail"]);
+
+    let compare = ["experiment", "compare", "E-001"];
+    let said = checkout.says(at, &compare);
+    assert_eq!(
+        said,
+        "Made-up reminder (E-001)\n\
+         both pass: 0\n\
+         both fail: 0\n\
+         flipped to pass: 4\n\
+         \x20 Made-up one (one)  baseline: fail; fail  changed: pass; pass\n\
+         \x20 Made-up two (two)  baseline: fail; fail  changed: pass; pass\n\
+         \x20 Made-up three (three)  baseline: fail; fail  changed: pass; pass\n\
+         \x20 Made-up four (four)  baseline: fail; fail  changed: pass; pass\n\
+         flipped to fail: 0\n\
+         no verdict: 0\n\
+         noisy, counted nowhere:\n\
+         \x20 Made-up noisy (noisy)  baseline: pass; fail  changed: missing; missing\n\
+         too few cases to say: 4 clean, and it takes at least 5\n"
+    );
+    assert_eq!(checkout.says(at, &compare), said);
+    let shown = checkout.json(at, &compare);
+    assert_eq!(shown["cases"].as_array().unwrap().len(), 4);
+    assert_eq!(shown["cases"][0]["answer"], "flipped_to_pass");
+    assert_eq!(shown["counts"]["flipped_to_pass"], 4);
+    assert_eq!(shown["noisy"][0]["title"], "Made-up noisy (noisy)");
+    assert_eq!(
+        shown["summary"],
+        json!({"is": "too_few_cases", "clean": 4, "fewest": 5})
+    );
+}
+
+#[test]
+fn finding_refreshes_only_the_draft_in_the_shared_state_directory() {
+    let checkout = Checkout::new();
+    let at = &checkout.second;
+    checkout.says(at, &NEW);
+    let finding = ["experiment", "finding", "E-001"];
+    let path = checkout.state_dir.join("findings/E-001.txt");
+    let refused = checkout.runs(at, &finding);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8(refused.stderr)
+            .unwrap()
+            .contains("names no arms")
+    );
+    assert!(!path.exists());
+
+    let design = [
+        "--case",
+        "made-up-case",
+        "--baseline-arm",
+        "current",
+        "--changed-arm",
+        "reminded",
+        "--repeats",
+        "1",
+    ];
+    checkout.says(at, &[&START[..], &design].concat());
+    let record = at.join("experiments/E-001.toml");
+    let before = std::fs::read(&record).unwrap();
+    let mut trial = trial_record();
+    assert!(checkout.adds_trial(at, &trial).status.success());
+    let first = checkout.json(at, &finding);
+    assert_eq!(first["counts"]["no_verdict"], 1);
+    assert_eq!(first["draft"], std::fs::read_to_string(&path).unwrap());
+
+    trial["arm"]["name"] = json!("reminded");
+    trial["verdict"] = json!({"is": "fail"});
+    assert!(checkout.adds_trial(at, &trial).status.success());
+    let shown = checkout.json(at, &finding);
+    let draft = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(shown["path"], json!(path));
+    assert_eq!(shown["draft"], draft);
+    assert_eq!(shown["counts"]["no_verdict"], 0);
+    assert_eq!(shown["counts"]["flipped_to_fail"], 1);
+    assert_eq!(shown["recommendation"], "revise");
+    assert!(draft.contains("The plan covered 1 case. Trials ran on 1."));
+    assert!(draft.contains("Of 1 clean case, 0 improved and 1 worsened."));
+    assert_eq!(
+        checkout.says(at, &finding),
+        format!("{draft}wrote {}\n", path.display())
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), draft);
+    assert_eq!(std::fs::read(&record).unwrap(), before);
+    assert_eq!(
+        checkout.transitions(),
+        ["experiment E-001 open start running"]
+    );
+}
+
+#[test]
+fn a_command_that_would_write_a_long_text_or_a_path_outside_the_repo_writes_nothing() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    let long = |count: usize| vec!["word"; count].join(" ");
+    let refuses = |args: &[&str], says: &str| {
+        let refused = checkout.refuses(args);
+        for part in ["experiments/E-001.toml", says, "under the state directory"] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    };
+    let question = long(61);
+    for (question, says) in [
+        (question.as_str(), "61 words in question, over the 60"),
+        ("What is in ~/up.log?", "outside the repo in question"),
+    ] {
+        let mut new = NEW;
+        new[5] = question;
+        refuses(&new, says);
+        assert!(!at.join("experiments").exists());
+    }
+
+    checkout.says(at, &NEW);
+    let path = at.join("experiments/E-001.toml");
+    let before = std::fs::read(&path).unwrap();
+    let name = long(13);
+    refuses(
+        &["experiment", "rename", "E-001", &name],
+        "13 words in name, over the 12",
+    );
+    let mut start = START;
+    start[4] = "the log at /made/up.log";
+    refuses(&start, "outside the repo in baseline");
+    let finding = long(121);
+    let mut close = closing_as("refuted").to_vec();
+    close.extend(["--learned", &finding]);
+    refuses(&close, "over the 120");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(checkout.transitions(), Vec::<String>::new());
 }

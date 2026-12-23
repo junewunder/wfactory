@@ -88,6 +88,7 @@ impl Checkout {
                 name: name.to_owned(),
                 question: String::from("Does it help?"),
                 goal: "#12".parse().unwrap(),
+                parent: None,
             })
             .unwrap()
     }
@@ -202,6 +203,7 @@ fn a_blank_field_or_a_name_over_two_lines_is_refused_and_writes_nothing() {
                 name: name.to_owned(),
                 question: question.to_owned(),
                 goal: "#12".parse().unwrap(),
+                parent: None,
             })
             .unwrap_err()
             .to_string();
@@ -436,6 +438,7 @@ impl Checkout {
                 name: name.to_owned(),
                 question: question.to_owned(),
                 goal: "#12".parse().unwrap(),
+                parent: None,
             })
             .unwrap()
     }
@@ -488,6 +491,7 @@ fn a_name_another_record_has_or_had_is_refused_to_a_new_and_to_a_renamed_one() {
             name: name.to_owned(),
             question: String::from("Does it help?"),
             goal: "#12".parse().unwrap(),
+            parent: None,
         };
         for refused in [
             checkout.records.create(&new).unwrap_err().to_string(),
@@ -497,7 +501,7 @@ fn a_name_another_record_has_or_had_is_refused_to_a_new_and_to_a_renamed_one() {
                 .unwrap_err()
                 .to_string(),
         ] {
-            for part in [says, "relate to it instead", "id = \"E-001\""] {
+            for part in [says, "relate to it instead", "--extends E-001"] {
                 assert!(refused.contains(part), "{part}: {refused}");
             }
         }
@@ -620,7 +624,7 @@ fn a_hand_edit_to_any_part_of_a_started_design_is_refused_with_both_ways_out() {
                 "experiment reopen E-001",
                 "experiment start E-001",
                 "start a new experiment that replaces it",
-                "relation = \"replaces\"",
+                "experiment new with --replaces E-001",
             ] {
                 assert!(refused.contains(part), "{from}: {part}: {refused}");
             }

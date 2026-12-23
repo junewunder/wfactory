@@ -386,6 +386,10 @@ pub struct UpLine {
     pub in_flight: Vec<Preview>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<SignInLine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub way_back: Option<crate::way_back::WayBack>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_way_back: Option<String>,
     #[serde(skip)]
     pub now: Timestamp,
 }
@@ -637,7 +641,7 @@ impl SignInLine {
     }
 }
 
-fn local_time(at: Timestamp) -> String {
+pub(crate) fn local_time(at: Timestamp) -> String {
     at.to_zoned_datetime(TimeZone::system())
         .strftime("%Y-%m-%d %H:%M %Z")
         .to_string()
@@ -821,6 +825,14 @@ impl Render for UpLine {
                 "\nthe keeper starts again on wf build {} and moves the lanes and lander onto it from {}; sessions keep running",
                 self.build,
                 shown_build(self.run.build.as_ref().map(|run| &run.build))
+            ));
+        }
+        if let Some(way_back) = &self.way_back {
+            text.push_str(&format!("\n{}", way_back.line()));
+        }
+        if let Some(why) = &self.no_way_back {
+            text.push_str(&format!(
+                "\nwarning: this move kept nothing to go back to: {why}"
             ));
         }
         if self.no_stack_lander {

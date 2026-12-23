@@ -9,18 +9,20 @@ use anyhow::{Context, bail, ensure};
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tracker::Waiting;
+use tracker::{Cause, On, QuestionRef, Standing, UnitId, Waiting};
 use wf::{UnitState, json};
 
+use crate::asked::{Answered, Asked, NO_LONGER_WAITING, Question, Recorded, RecordedAnswer, Reply};
 use crate::git;
-use crate::journal::DATABASE;
+use crate::journal::{self, DATABASE};
 use crate::materialize::REPO_DIR;
 
 const ORIGIN_DIR: &str = "origin.git";
-const STATE_DIR: &str = "state";
-const PROGRAMS_DIR: &str = "bin";
-const ASSIGNMENT: &str = "assignment.json";
+pub(crate) const STATE_DIR: &str = "state";
+pub(crate) const PROGRAMS_DIR: &str = "bin";
+pub(crate) const ASSIGNMENT: &str = "assignment.json";
 const BEGUN_FILE: &str = "begun.json";
+const ANSWERED_FILE: &str = "answered.json";
 const GH: &str = "gh";
 
 const TRIAL_FACTORY: (&str, &str) = ("WFACTORY_TRIAL", "on");
@@ -42,7 +44,9 @@ pub struct Trial<'a> {
     pub base: &'a str,
     pub assignment: &'a Path,
     pub arm: Option<&'a str>,
+    pub gate: Option<&'a [String]>,
     pub world: &'a Path,
+    pub recorded_answer: Option<&'a RecordedAnswer>,
     pub caller_env: BTreeMap<OsString, OsString>,
 }
 
@@ -51,6 +55,7 @@ pub struct TrialEnded {
     pub state: UnitState,
     pub note: String,
     pub handed_in: Option<String>,
+    pub asked: Vec<Asked>,
     pub repo: PathBuf,
     pub state_dir: PathBuf,
 }
@@ -93,7 +98,13 @@ struct ShownUnit {
 
 #[derive(Deserialize)]
 struct ShownTransition {
+    cause: Cause,
     note: String,
+}
+
+#[derive(Deserialize)]
+struct ShownQuestion {
+    question: Question,
 }
 
 struct World {
@@ -103,37 +114,88 @@ struct World {
     env: BTreeMap<OsString, OsString>,
 }
 
+impl World {
+    fn changed_on_the_branch_of(&self, unit: UnitId, base: &str) -> anyhow::Result<Vec<String>> {
+        let state = journal::open(&self.state_dir.join(DATABASE))?;
+        let branch = tracker::branch_of(&state, unit)?;
+        git::changed_on_branch(&self.repo, base, &branch)
+    }
+
+    fn asked_as_its_last_session_stopped(
+        &self,
+        unit: UnitId,
+        attempt: u32,
+    ) -> anyhow::Result<Vec<On>> {
+        let state = journal::open(&self.state_dir.join(DATABASE))?;
+        journal::asked_as_its_last_session_stopped(&state, unit, attempt)
+            .context("cannot tell what the unit's last session asked")
+    }
+}
+
 struct Stands {
     state: UnitState,
+    attempt: u32,
+    waiting: Option<Waiting>,
+    cause: Option<Cause>,
     note: String,
-    a_lane_moves_it_on: bool,
+}
+
+impl Stands {
+    fn a_lane_moves_it_on(&self) -> bool {
+        a_lane_moves_it_on(self.state, self.attempt, self.waiting.as_ref())
+    }
+}
+
+struct LeftToTheOwner {
+    questions: Vec<Question>,
+    changed_paths: Vec<String>,
+    still_waits: bool,
 }
 
 pub fn begun(world: &Path) -> anyhow::Result<Option<Begun>> {
-    let path = world.join(BEGUN_FILE);
-    let text = match std::fs::read(&path) {
+    noted(&world.join(BEGUN_FILE), "which unit the trial works")
+}
+
+fn noted<T: DeserializeOwned>(path: &Path, what: &str) -> anyhow::Result<Option<T>> {
+    let text = match std::fs::read(path) {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
     };
     serde_json::from_slice(&text)
         .map(Some)
-        .with_context(|| format!("{} does not say which unit the trial works", path.display()))
+        .with_context(|| format!("{} does not say {what}", path.display()))
 }
 
-impl Begun {
-    fn write(&self, world: &Path) -> anyhow::Result<()> {
-        let mut file = tempfile::NamedTempFile::new_in(world)?;
-        file.write_all(&serde_json::to_vec(self)?)?;
-        file.as_file().sync_all()?;
-        file.persist_noclobber(world.join(BEGUN_FILE))?;
-        Ok(())
+fn note_once(world: &Path, name: &str, noted: &impl Serialize) -> anyhow::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(world)?;
+    file.write_all(&serde_json::to_vec(noted)?)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(world.join(name))?;
+    Ok(())
+}
+
+impl LeftToTheOwner {
+    fn replied(self, reply: &Reply) -> Vec<Asked> {
+        for question in &self.questions {
+            tracing::info!(
+                name: "trial.asked",
+                question = question.title,
+                changed_paths = self.changed_paths.len(),
+                answered = matches!(reply, Reply::Answer(_)),
+                "trial.asked"
+            );
+        }
+        self.questions
+            .into_iter()
+            .map(|question| question.replied(&self.changed_paths, reply))
+            .collect()
     }
 }
 
 impl Trial<'_> {
     pub fn run(&self, started: Timestamp) -> anyhow::Result<TrialEnded> {
-        let base = git::commit_named(self.repository, self.base)?;
+        let base = self.base()?;
         let span = tracing::info_span!("trial", base, world = %self.world.display());
         let _entered = span.enter();
         let (world, begun) = self
@@ -180,6 +242,8 @@ impl Trial<'_> {
             ensure!(path.exists(), "its {what} {} is missing", path.display());
         }
         git::commit_named(&world.repo, "HEAD")?;
+        self.base()?;
+        self.answered()?;
         self.stands(world, unit).map(drop)
     }
 
@@ -205,7 +269,11 @@ impl Trial<'_> {
         let assignment = at.join(ASSIGNMENT);
         std::fs::write(&assignment, given)?;
         os::write_program(world.programs.join(GH), REFUSING_GH)?;
-        let payload = json!({"assignment": assignment, "arm": self.arm}).to_string();
+        let mut payload = json!({"assignment": assignment, "arm": self.arm});
+        if let Some(gate) = self.gate {
+            payload["gate"] = json!(gate);
+        }
+        let payload = payload.to_string();
         let Added { id } = self.answer(
             &world,
             &[
@@ -220,7 +288,7 @@ impl Trial<'_> {
             ],
         )?;
         let begun = Begun { unit: id, started };
-        begun.write(&at)?;
+        note_once(&at, BEGUN_FILE, &begun)?;
         Ok((world, begun))
     }
 
@@ -231,33 +299,68 @@ impl Trial<'_> {
             .state
             .parse()
             .with_context(|| format!("no unit state is called {:?}", shown.unit.state))?;
+        let (cause, note) = shown
+            .transitions
+            .into_iter()
+            .next_back()
+            .map(|last| (last.cause, last.note))
+            .unzip();
         Ok(Stands {
             state,
-            note: shown
-                .transitions
-                .last()
-                .map(|last| last.note.clone())
-                .unwrap_or_default(),
-            a_lane_moves_it_on: a_lane_moves_it_on(
-                state,
-                shown.unit.attempt,
-                shown.waiting.as_ref(),
-            ),
+            attempt: shown.unit.attempt,
+            waiting: shown.waiting,
+            cause,
+            note: note.unwrap_or_default(),
         })
     }
 
     fn work(&self, world: &World, unit: i64) -> anyhow::Result<TrialEnded> {
-        let mut stands = self.stands(world, unit)?;
-        while stands.a_lane_moves_it_on {
-            tracing::info!(name: "trial.lane", state = %stands.state, "trial.lane");
-            self.said(world, &["lane", "--name", LANE, "--once"])?;
-            stands = self.stands(world, unit)?;
-        }
+        let mut answered = self.answered()?;
+        let (stands, unanswered) = loop {
+            let stands = self.stands(world, unit)?;
+            if stands.a_lane_moves_it_on() {
+                tracing::info!(name: "trial.lane", state = %stands.state, "trial.lane");
+                self.said(world, &["lane", "--name", LANE, "--once"])?;
+                continue;
+            }
+            let Some(left) = self.left_to_the_owner(world, UnitId(unit), &stands)? else {
+                break (stands, Vec::new());
+            };
+            if let (Some(answered), [question]) = (&answered, &left.questions[..])
+                && answered.question == question.id
+            {
+                self.give(world, answered)?;
+                continue;
+            }
+            let reply = if left.still_waits {
+                Recorded::of(self.recorded_answer, answered.as_ref()).reply_to(&left.questions)
+            } else {
+                Reply::Unanswered(NO_LONGER_WAITING.to_owned())
+            };
+            let question = left.questions.first().map(|question| question.id);
+            let mut asked = left.replied(&reply);
+            let (Reply::Answer(answer), Some(question)) = (reply, question) else {
+                break (stands, asked);
+            };
+            let given = Answered {
+                question,
+                answer,
+                asked: asked.remove(0),
+            };
+            note_once(self.world, ANSWERED_FILE, &given)
+                .context("cannot note the answer before it is given")?;
+            answered = Some(given);
+        };
         let Stands { state, note, .. } = stands;
         let ended = TrialEnded {
             handed_in: handed_in(state, &note, &world.repo)?,
             state,
             note,
+            asked: answered
+                .map(|answered| answered.asked)
+                .into_iter()
+                .chain(unanswered)
+                .collect(),
             repo: world.repo.clone(),
             state_dir: world.state_dir.clone(),
         };
@@ -269,6 +372,72 @@ impl Trial<'_> {
             "trial.ended"
         );
         Ok(ended)
+    }
+
+    fn base(&self) -> anyhow::Result<String> {
+        git::commit_named(self.repository, self.base)
+    }
+
+    fn answered(&self) -> anyhow::Result<Option<Answered>> {
+        noted(
+            &self.world.join(ANSWERED_FILE),
+            "what the trial's worker was answered",
+        )
+    }
+
+    fn left_to_the_owner(
+        &self,
+        world: &World,
+        unit: UnitId,
+        stands: &Stands,
+    ) -> anyhow::Result<Option<LeftToTheOwner>> {
+        let (asked, still_waits) = match (stands.state, &stands.waiting, &stands.cause) {
+            (UnitState::Waiting, Some(waiting), _) => {
+                (questions_the_owner_left_open(waiting), true)
+            }
+            (UnitState::Stuck, _, Some(Cause::NeedsOwner)) => (
+                world.asked_as_its_last_session_stopped(unit, stands.attempt)?,
+                false,
+            ),
+            _ => return Ok(None),
+        };
+        let questions = self.questions(world, &asked)?;
+        if questions.is_empty() {
+            return Ok(None);
+        }
+        let base = self.base()?;
+        let changed_paths = if still_waits {
+            let tree = lane::work_tree(&world.state_dir, unit, stands.attempt);
+            git::changed_paths(&tree, &base)
+        } else {
+            world.changed_on_the_branch_of(unit, &base)
+        }
+        .context("cannot tell what the worker had changed when it asked")?;
+        Ok(Some(LeftToTheOwner {
+            questions,
+            changed_paths,
+            still_waits,
+        }))
+    }
+
+    fn questions(&self, world: &World, asked: &[On]) -> anyhow::Result<Vec<Question>> {
+        asked
+            .iter()
+            .map(|on| {
+                let shown: ShownQuestion =
+                    self.answer(world, &["tracker", "question", "show", &on.to_string()])?;
+                Ok(shown.question)
+            })
+            .collect()
+    }
+
+    fn give(&self, world: &World, answered: &Answered) -> anyhow::Result<()> {
+        let reference = On::Question(QuestionRef::Id(answered.question)).to_string();
+        let note = format!("--note={}", answered.answer.note);
+        let mut args = vec!["tracker", "answer", &reference];
+        args.extend(answered.answer.option.as_deref());
+        args.push(&note);
+        self.said(world, &args).map(drop)
     }
 
     fn answer<T: DeserializeOwned>(&self, world: &World, args: &[&str]) -> anyhow::Result<T> {
@@ -331,6 +500,14 @@ fn a_lane_moves_it_on(state: UnitState, attempt: u32, waiting: Option<&Waiting>)
         | UnitState::Parked
         | UnitState::Dropped => false,
     }
+}
+
+fn questions_the_owner_left_open(waiting: &Waiting) -> Vec<On> {
+    let left: Vec<&Standing> = waiting.only_the_owner_moves().unwrap_or_default();
+    left.into_iter()
+        .map(|standing| standing.on.clone())
+        .filter(|on| matches!(on, On::Question(_)))
+        .collect()
 }
 
 fn handed_in(state: UnitState, note: &str, repo: &Path) -> anyhow::Result<Option<String>> {

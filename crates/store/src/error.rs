@@ -31,8 +31,28 @@ pub enum Error {
         found: i64,
         supported: i64,
     },
-    #[error("the state database is at schema version {found}, which no wf ever wrote")]
-    SchemaUnknown { found: i64 },
+    #[error(
+        "the run is being moved back to the wf build and store it had before, and nothing opens the state database until that is done. If no up --back is running, the last one was cut off: run up --back again to finish it"
+    )]
+    MovingBack,
+    #[error(
+        "what was done since the move cannot be carried into the kept store: table {table}: {why}"
+    )]
+    CannotCarry { table: String, why: String },
+    #[error(
+        "the state database is still open to its lanes: shut it before another takes its place"
+    )]
+    SwapOfAnOpenStore,
+    #[error(
+        "another process is still reading the state database, so the kept one cannot take its place yet"
+    )]
+    StillRead,
+    #[error("cannot {what} {}: {source}", path.display())]
+    Io {
+        what: &'static str,
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error("the state database has no store id in its meta table: it was not made by wf")]
     NoStoreId,
     #[error(transparent)]
@@ -44,6 +64,8 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
+    #[error(transparent)]
+    BeforeTheMove(Box<dyn std::error::Error + Send + Sync>),
     #[error("the state database: {0}")]
     Sqlite(#[from] rusqlite::Error),
 }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use machines::experiment::State;
 
-use crate::{Id, Record, Records, Slot, Trial, Verdict};
+use crate::{Arm, Id, Record, Records, Slot, Trial, Verdict};
 
 pub const TRIALS_DIRECTORY: &str = "trials";
 const OUTSIDE_ANY_EXPERIMENT: &str = "no-experiment";
@@ -46,6 +46,16 @@ pub enum TrialError {
         title: String,
         slot: Box<Slot>,
         free: u32,
+    },
+    #[error(
+        "the first trial {title} recorded under arm {arm} fixed that arm's fingerprint at {fixed}, and the arm asked for has {asked}, so it was changed since: put the arm back as it was, or run experiment new with --extends {id} and try the changed arm there, on held-out cases {title} did not use"
+    )]
+    ArmChanged {
+        id: Id,
+        title: String,
+        arm: String,
+        fixed: String,
+        asked: String,
     },
     #[error(transparent)]
     Experiment(#[from] crate::Error),
@@ -88,7 +98,7 @@ impl Trials {
             .and_then(|opened| opened.lock().map(|()| opened))
             .map_err(|why| io("lock", &folder, why))?;
         if let Some(experiment) = experiment {
-            self.refuse_a_second(&trial.slot(), &experiment)?;
+            self.refuse_a_misfit(&trial.slot(), &experiment)?;
         }
         let path = folder.join(format!("{}.{EXTENSION}", uuid::Uuid::now_v7()));
         write(trial, &folder, &path)?;
@@ -108,7 +118,7 @@ impl Trials {
 
     pub fn takes(&self, id: Id, slot: &Slot, records: &Records) -> Result<Record, TrialError> {
         let experiment = running(records, id)?;
-        self.refuse_a_second(slot, &experiment)?;
+        self.refuse_a_misfit(slot, &experiment)?;
         Ok(experiment)
     }
 
@@ -130,32 +140,67 @@ impl Trials {
         read_all(&self.folder(None))
     }
 
+    pub fn all(&self) -> Result<Vec<Trial>, TrialError> {
+        let mut all = Vec::new();
+        for folder in listed(&self.directory)? {
+            if folder.is_dir() {
+                all.extend(read_all(&folder)?);
+            }
+        }
+        Ok(all)
+    }
+
     fn folder(&self, experiment: Option<Id>) -> PathBuf {
         self.directory
             .join(experiment.map_or_else(|| OUTSIDE_ANY_EXPERIMENT.to_owned(), |id| id.to_string()))
     }
 
-    fn refuse_a_second(&self, slot: &Slot, experiment: &Record) -> Result<(), TrialError> {
-        let taken: BTreeSet<u32> = self
-            .of_experiment(experiment.id())?
-            .into_iter()
-            .filter(|other| other.case == slot.case && other.arm == slot.arm)
-            .map(|other| other.repeat.get())
-            .collect();
-        let asked = slot.repeat.get();
-        if !taken.contains(&asked) {
-            return Ok(());
-        }
-        let free = (asked..=u32::MAX)
-            .chain(1..asked)
-            .find(|repeat| !taken.contains(repeat))
-            .unwrap_or(asked);
-        Err(TrialError::AlreadyRecorded {
-            title: experiment.title(),
-            slot: Box::new(slot.clone()),
-            free,
-        })
+    fn refuse_a_misfit(&self, slot: &Slot, experiment: &Record) -> Result<(), TrialError> {
+        let oldest_first = self.of_experiment(experiment.id())?;
+        refuse_a_changed_arm(&oldest_first, &slot.arm, experiment)?;
+        refuse_a_second(&oldest_first, slot, experiment)
     }
+}
+
+fn refuse_a_changed_arm(
+    oldest_first: &[Trial],
+    asked: &Arm,
+    experiment: &Record,
+) -> Result<(), TrialError> {
+    match oldest_first
+        .iter()
+        .find(|trial| trial.arm.name == asked.name)
+    {
+        Some(first) if first.arm.fingerprint != asked.fingerprint => Err(TrialError::ArmChanged {
+            id: experiment.id(),
+            title: experiment.title(),
+            arm: asked.name.clone(),
+            fixed: first.arm.fingerprint.clone(),
+            asked: asked.fingerprint.clone(),
+        }),
+        Some(_) | None => Ok(()),
+    }
+}
+
+fn refuse_a_second(recorded: &[Trial], slot: &Slot, experiment: &Record) -> Result<(), TrialError> {
+    let taken: BTreeSet<u32> = recorded
+        .iter()
+        .filter(|other| other.case == slot.case && other.arm == slot.arm)
+        .map(|other| other.repeat.get())
+        .collect();
+    let asked = slot.repeat.get();
+    if !taken.contains(&asked) {
+        return Ok(());
+    }
+    let free = (asked..=u32::MAX)
+        .chain(1..asked)
+        .find(|repeat| !taken.contains(repeat))
+        .unwrap_or(asked);
+    Err(TrialError::AlreadyRecorded {
+        title: experiment.title(),
+        slot: Box::new(slot.clone()),
+        free,
+    })
 }
 
 fn check(trial: &Trial) -> Result<(), TrialError> {
@@ -211,6 +256,14 @@ fn read_all(folder: &Path) -> Result<Vec<Trial>, TrialError> {
 }
 
 fn kept_in(folder: &Path) -> Result<Vec<(PathBuf, Trial)>, TrialError> {
+    listed(folder)?
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|found| found == EXTENSION))
+        .map(read)
+        .collect()
+}
+
+fn listed(folder: &Path) -> Result<Vec<PathBuf>, TrialError> {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(why) if why.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -218,13 +271,10 @@ fn kept_in(folder: &Path) -> Result<Vec<(PathBuf, Trial)>, TrialError> {
     };
     let mut paths = Vec::new();
     for entry in entries {
-        let path = entry.map_err(|why| io("list", folder, why))?.path();
-        if path.extension().is_some_and(|found| found == EXTENSION) {
-            paths.push(path);
-        }
+        paths.push(entry.map_err(|why| io("list", folder, why))?.path());
     }
     paths.sort();
-    paths.into_iter().map(read).collect()
+    Ok(paths)
 }
 
 fn read(path: PathBuf) -> Result<(PathBuf, Trial), TrialError> {

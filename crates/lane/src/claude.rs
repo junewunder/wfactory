@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::effort::Effort;
 use crate::git::ran_with_limit;
 use crate::session::{
     SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice, shell_join,
@@ -110,6 +111,7 @@ pub fn default_projects_dir() -> Option<PathBuf> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaudeCode {
     pub model: String,
+    pub effort: Option<Effort>,
     pub permission_mode: PermissionMode,
     pub settings: Option<String>,
     pub extra_args: Vec<String>,
@@ -120,11 +122,17 @@ impl ClaudeCode {
     pub fn new(model: &str) -> ClaudeCode {
         ClaudeCode {
             model: model.to_owned(),
+            effort: None,
             permission_mode: PermissionMode::default(),
             settings: None,
             extra_args: Vec::new(),
             projects_dir: default_projects_dir(),
         }
+    }
+
+    pub fn effort(mut self, effort: Effort) -> ClaudeCode {
+        self.effort = Some(effort);
+        self
     }
 
     pub fn permission_mode(mut self, mode: PermissionMode) -> ClaudeCode {
@@ -212,6 +220,9 @@ impl Worker for ClaudeCode {
     fn asked_model<'a>(&'a self, choice: &'a WorkerChoice) -> Option<&'a str> {
         Some(self.model_for(choice))
     }
+    fn asked_effort(&self) -> Option<Effort> {
+        self.effort
+    }
     fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
         Some(self.mode_for(choice))
     }
@@ -233,6 +244,9 @@ impl Worker for ClaudeCode {
         .into_iter()
         .map(String::from)
         .collect();
+        if let Some(effort) = self.effort {
+            argv.extend(["--effort", effort.name()].map(String::from));
+        }
         match &env.session {
             SessionStart::Fresh { id } => argv.extend([String::from("--session-id"), id.clone()]),
             SessionStart::Continues { id } => argv.extend([String::from("--resume"), id.clone()]),
@@ -1028,6 +1042,35 @@ mod tests {
             argv[allowed_at + 1..],
             ["Read", "Glob", "Grep", "mcp__wf", "--", "Review it."]
         );
+    }
+
+    #[test]
+    fn every_session_is_told_the_workers_effort_and_none_is_told_one_it_was_not_given() {
+        let worker = ClaudeCode::new("haiku");
+        let set = worker.clone().effort(crate::Effort::High);
+        for choice in [WorkerChoice::default(), WorkerChoice::default().read_only()] {
+            for session in [
+                SessionStart::Fresh { id: "s1".into() },
+                SessionStart::Continues { id: "s1".into() },
+            ] {
+                let env = SessionEnv {
+                    submit_command: vec![String::from("wf"), String::from("submit")],
+                    may_run: Vec::new(),
+                    workspace: PathBuf::from("/work"),
+                    tools_command: None,
+                    choice: choice.clone(),
+                    session,
+                };
+                let argv = set.command("Fix it.", &env);
+                assert!(
+                    argv.windows(2).any(|pair| pair == ["--effort", "high"]),
+                    "{argv:?}"
+                );
+                assert!(super::legacy_claude_command(&argv), "{argv:?}");
+                let unset = worker.command("Fix it.", &env);
+                assert!(!unset.iter().any(|arg| arg == "--effort"), "{unset:?}");
+            }
+        }
     }
 
     #[test]

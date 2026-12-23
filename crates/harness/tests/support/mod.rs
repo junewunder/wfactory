@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 pub const EDITED: &str = "greeting.txt";
 pub const GATE_FINDING: &str = "the greeting is too short";
 
-const SET_BY_A_SURROUNDING_FACTORY: [&str; 12] = [
+const SET_BY_A_SURROUNDING_FACTORY: [&str; 14] = [
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
@@ -22,6 +22,8 @@ const SET_BY_A_SURROUNDING_FACTORY: [&str; 12] = [
     "WFACTORY_CODEX_MODEL",
     "WFACTORY_CODEX_SHARE",
     "WFACTORY_CODEX_REVIEWS",
+    "WFACTORY_CLAUDE_EFFORT",
+    "WFACTORY_CODEX_EFFORT",
     "WFACTORY_RED_BASE",
     "WFACTORY_TRIAL",
     "WFACTORY_TRIAL_WORKER",
@@ -57,7 +59,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-fn issue() -> Value {
+pub fn issue() -> Value {
     let none = json!({"nodes": [], "totalCount": 0});
     json!({
         "number": 42,
@@ -173,6 +175,10 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
         std::fs::write(self.at("gate-needs"), lines.to_string()).unwrap();
     }
 
+    pub fn gate_first(&self, script: &str) {
+        self.installs("cargo", &format!("{script}\n{}", self.gate()));
+    }
+
     pub fn workers_edit_by(&self, script: &str) {
         std::fs::write(self.at("edit"), format!("{script}\n")).unwrap();
     }
@@ -256,7 +262,9 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             base,
             assignment,
             arm: None,
+            gate: None,
             world,
+            recorded_answer: None,
             caller_env,
         }
         .run(jiff::Timestamp::UNIX_EPOCH)
@@ -329,6 +337,43 @@ pub fn succeeds(mut command: Command) -> Output {
 
 pub fn answers(command: Command) -> Value {
     serde_json::from_slice(&succeeds(command).stdout).unwrap()
+}
+
+pub fn session_began(state: &Path, effect: i64, unit: i64, ask: &Value) {
+    rusqlite::Connection::open(state.join(wf::DATABASE_FILE))
+        .unwrap()
+        .execute(
+            "INSERT INTO effect (id, unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, 2, ?1, 'session', ?3, 0)",
+            rusqlite::params![effect, unit, ask.to_string()],
+        )
+        .unwrap();
+}
+
+pub fn hooked(state: &Path, effect: Option<&str>, input: &Value) -> Output {
+    let mut command = wfactory();
+    command
+        .args(["refuse-offered", "--quiet"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("WF_STATE_DIR", state)
+        .env("WF_GITHUB_FILE", state.join("github.json"));
+    if let Some(effect) = effect {
+        command.env("WF_EFFECT", effect);
+    }
+    told(command, input)
+}
+
+pub fn logged(state: &Path, name: &str) -> Vec<Value> {
+    logdb::Reader::open(&wf::log_path(state), None)
+        .unwrap()
+        .events(&logdb::Filter {
+            name: Some(name.to_owned()),
+            limit: 10,
+            ..logdb::Filter::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|event| event.fields)
+        .collect()
 }
 
 pub fn told(command: Command, line: &Value) -> Output {

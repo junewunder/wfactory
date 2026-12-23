@@ -4,8 +4,8 @@ use serde::Serialize;
 use wf::report::Step;
 
 use crate::calls::{Call, Calls, Session, SessionCalls};
-use crate::detectors::Detector;
-use crate::friction::Kind;
+use crate::detectors::{Detector, Finds};
+use crate::friction::{Detour, Kind};
 
 const MAX_NAMED: usize = 5;
 
@@ -14,6 +14,7 @@ const MAX_NAMED: usize = 5;
 pub enum Reason {
     CallsMissing,
     InputCut,
+    OfferUnknown,
     EventNotYetWritten { event: String },
 }
 
@@ -22,6 +23,7 @@ impl Reason {
         match self {
             Reason::CallsMissing => String::from("calls missing"),
             Reason::InputCut => String::from("input cut at the limit, with no match"),
+            Reason::OfferUnknown => String::from("what it was offered is unknown"),
             Reason::EventNotYetWritten { event } => {
                 format!("{event} not yet written when the session ran")
             }
@@ -60,8 +62,9 @@ pub struct UnjudgedSession {
 pub(crate) struct Findings<'a> {
     pub kind: Kind,
     pub by_shape: BTreeMap<String, Vec<&'a Call>>,
+    pub detour: Option<Detour>,
     unreadable: BTreeMap<Session, Reason>,
-    cut: BTreeSet<Session>,
+    cut: BTreeMap<Session, Vec<&'a Call>>,
     matched: BTreeSet<Session>,
 }
 
@@ -79,10 +82,14 @@ fn unreadable(detector: &Detector, session: &SessionCalls, calls: &Calls) -> Opt
             event: event.to_owned(),
         });
     }
-    session
+    if session
         .calls_ran
         .is_none_or(|ran| session.calls.len() < ran)
-        .then_some(Reason::CallsMissing)
+    {
+        return Some(Reason::CallsMissing);
+    }
+    (detector.reads_offer && !calls.offers.contains_key(&session.session))
+        .then_some(Reason::OfferUnknown)
 }
 
 impl<'a> Findings<'a> {
@@ -90,36 +97,85 @@ impl<'a> Findings<'a> {
         let mut found = Findings {
             kind: detector.kind,
             by_shape: BTreeMap::new(),
+            detour: None,
             unreadable: BTreeMap::new(),
-            cut: BTreeSet::new(),
+            cut: BTreeMap::new(),
             matched: BTreeSet::new(),
         };
+        let mut taken = Vec::new();
         for session in &calls.sessions {
             if let Some(reason) = unreadable(detector, session, calls) {
                 found.unreadable.insert(session.session, reason);
                 continue;
             }
-            for call in &session.calls {
-                if (detector.reads_tool)(&call.logged.tool) && call.logged.input_reached_limit() {
-                    found.cut.insert(session.session);
+            let looked_at: Vec<&Call> = match detector.finds {
+                Finds::InEachCall(_) => session.calls.iter().collect(),
+                Finds::BeforeFirstEdit { .. } => calls.before_first_edit(session),
+            };
+            let cut: Vec<&Call> = looked_at
+                .iter()
+                .copied()
+                .filter(|call| {
+                    (detector.reads_tool)(&call.logged.tool) && call.logged.input_reached_limit()
+                })
+                .collect();
+            if !cut.is_empty() {
+                found.cut.insert(session.session, cut);
+            }
+            match detector.finds {
+                Finds::InEachCall(shapes_of) => {
+                    for call in looked_at {
+                        let shapes: BTreeSet<String> = shapes_of(calls, call).into_iter().collect();
+                        for shape in shapes {
+                            found.matched.insert(session.session);
+                            found.by_shape.entry(shape).or_default().push(call);
+                        }
+                    }
                 }
-                let shapes: BTreeSet<String> =
-                    (detector.shapes_of)(calls, call).into_iter().collect();
-                for shape in shapes {
-                    found.matched.insert(session.session);
-                    found.by_shape.entry(shape).or_default().push(call);
+                Finds::BeforeFirstEdit {
+                    detour,
+                    calls: calls_of,
+                } => {
+                    let behind = calls_of(calls, &looked_at);
+                    if !behind.is_empty() {
+                        taken.push((behind.len(), looked_at.len()));
+                        found.matched.insert(session.session);
+                        found
+                            .by_shape
+                            .entry(detour.to_owned())
+                            .or_default()
+                            .extend(behind);
+                    }
                 }
             }
         }
+        found.detour = Detour::of(&taken);
         found
+    }
+
+    pub fn judges(&self, session: Session) -> bool {
+        !self.unreadable.contains_key(&session)
+            && (!self.cut.contains_key(&session) || self.matched.contains(&session))
     }
 
     fn not_judged(&self, matched: &BTreeSet<Session>) -> BTreeMap<Session, Reason> {
         let cut = self
             .cut
-            .difference(matched)
+            .keys()
+            .filter(|session| !matched.contains(session))
             .map(|session| (*session, Reason::InputCut));
         self.unreadable.clone().into_iter().chain(cut).collect()
+    }
+
+    pub fn has_every_call(&self) -> bool {
+        self.unreadable
+            .values()
+            .all(|reason| *reason == Reason::OfferUnknown)
+    }
+
+    pub fn judges_every_call(&self, behind: &[&Call]) -> bool {
+        let matched = |cut: &Call| behind.iter().any(|call| std::ptr::eq(*call, cut));
+        self.unreadable.is_empty() && self.cut.values().flatten().all(|cut| matched(cut))
     }
 
     pub fn coverage(&self, behind: &[&Call], examined: usize) -> Coverage {
@@ -172,10 +228,10 @@ pub(crate) fn of_the_list(
     calls: &Calls,
     findings: &[Findings<'_>],
 ) -> (Coverage, Vec<UnjudgedSession>) {
-    let mut by_session: BTreeMap<(Session, Reason), Vec<Kind>> = BTreeMap::new();
+    let mut by_session: BTreeMap<(Session, Reason), BTreeSet<Kind>> = BTreeMap::new();
     for found in findings {
         for not in found.not_judged(&found.matched) {
-            by_session.entry(not).or_default().push(found.kind);
+            by_session.entry(not).or_default().insert(found.kind);
         }
     }
     let sessions: BTreeSet<Session> = by_session.keys().map(|(session, _)| *session).collect();
@@ -205,7 +261,7 @@ pub(crate) fn of_the_list(
                 reason,
                 calls_logged: of_session.map_or(0, |session| session.calls.len()),
                 calls_ran: of_session.and_then(|session| session.calls_ran),
-                not_judged_by,
+                not_judged_by: not_judged_by.into_iter().collect(),
             }
         })
         .collect();

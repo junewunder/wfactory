@@ -130,6 +130,7 @@ pub struct LoggedEnd {
     pub at_micros: i64,
     pub session: SessionKey,
     pub step: Step,
+    pub effect: Option<i64>,
     pub tool_calls: Option<usize>,
 }
 
@@ -160,6 +161,22 @@ impl Sources {
 }
 
 impl LoggedCall {
+    pub fn submits(&self, submit: Option<&shell::SubmitCommand>) -> bool {
+        self.tool == lane::served_name(lane::SUBMIT_TOOL)
+            || (self.tool == BASH_TOOL
+                && submit.is_some_and(|submit| {
+                    shell::pipelines(&self.input)
+                        .iter()
+                        .any(|pipeline| submit.runs(pipeline))
+                }))
+    }
+
+    pub fn edits(&self, workspaces: &HashMap<SessionKey, PathBuf>) -> bool {
+        EDIT_TOOLS.contains(&self.tool.as_str())
+            || (self.tool == BASH_TOOL
+                && shell::writes_file(&self.input, self.directory(workspaces)))
+    }
+
     pub fn directory<'a>(
         &'a self,
         workspaces: &'a HashMap<SessionKey, PathBuf>,
@@ -376,31 +393,17 @@ fn kind_report(
     let mut commands = Tallies::default();
     let mut scripts = Tallies::default();
     let mut reads = Tallies::default();
-    let submit_tool = lane::served_name(lane::SUBMIT_TOOL);
     for (session, session_calls) in sessions {
         let submit = sources
             .submit_commands
             .get(&session.key)
             .and_then(|logged| shell::SubmitCommand::as_logged(logged));
-        let submits = |call: &LoggedCall| {
-            call.tool == submit_tool
-                || (call.tool == BASH_TOOL
-                    && submit.as_ref().is_some_and(|submit| {
-                        shell::pipelines(&call.input)
-                            .iter()
-                            .any(|pipeline| submit.runs(pipeline))
-                    }))
-        };
         let work: Vec<&LoggedCall> = session_calls
             .iter()
             .copied()
-            .filter(|call| !submits(call))
+            .filter(|call| !call.submits(submit.as_ref()))
             .collect();
-        let first_edit = work.iter().position(|call| {
-            EDIT_TOOLS.contains(&call.tool.as_str())
-                || (call.tool == BASH_TOOL
-                    && shell::writes_file(&call.input, call.directory(&sources.workspaces)))
-        });
+        let first_edit = work.iter().position(|call| call.edits(&sources.workspaces));
         if first_edit.is_none() {
             without_edit += 1;
         }
@@ -594,6 +597,7 @@ pub fn load(
                     at_micros: row.at_micros,
                     session,
                     step,
+                    effect: integer(&row.fields, "effect"),
                     tool_calls: integer(&row.fields, "tool_calls")
                         .and_then(|calls| usize::try_from(calls).ok()),
                 });

@@ -110,7 +110,7 @@ fn still_runs(session: &Session, unit: &Row, state: UnitState) -> bool {
 
 pub fn summary(state_dir: &Path, since: Option<Timestamp>) -> anyhow::Result<Summary> {
     let (conn, reader) = open(state_dir)?;
-    let sessions = sessions::all(&reader)?;
+    let sessions = sessions::read(&reader, None)?;
     let units: HashMap<UnitId, Row> = attempted(&conn)?
         .into_iter()
         .map(|row| (row.unit, row))
@@ -135,10 +135,7 @@ pub fn summary(state_dir: &Path, since: Option<Timestamp>) -> anyhow::Result<Sum
         {
             continue;
         }
-        let mut usage = session.usage;
-        if session.marked_partial {
-            usage.usage_unknown = usage.sessions;
-        }
+        let usage = session.usage;
         spent += usage;
         *match Place::of(state, ever_landed.contains(&id)) {
             Place::Landed => &mut by_place.landed,

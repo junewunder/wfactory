@@ -1,8 +1,8 @@
 use std::ops::AddAssign;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub sessions: u64,
     pub usage_unknown: u64,
@@ -30,7 +30,7 @@ impl AddAssign for Usage {
 }
 
 impl Usage {
-    pub(crate) fn in_words(&self, tokens: Option<u64>) -> String {
+    pub fn in_words(&self, tokens: Option<u64>) -> String {
         match tokens {
             None if self.sessions == 0 => String::from("0"),
             tokens => tokens_in_words(tokens, self.usage_unknown),
@@ -58,7 +58,7 @@ fn grouped(number: u64) -> String {
     shown
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Figures {
     pub attempts_counted: u32,
     pub attempts_not_counted: u32,
