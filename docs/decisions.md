@@ -828,6 +828,13 @@ The owner turns it on once the `overlap` list shows it is worth that.
 The switch is a file in the state directory, because an environment variable reaches running lanes only when they start again.
 A conflict round costs less than an idle lane, so when only overlapping issues are left the one with the smallest share goes ahead.
 
+### Another machine's work is known by its open pull request
+
+Machines share no state, so the hold sees a unit of another machine only once GitHub does.
+The open pull requests come with the queue's own listing query, and their files from the branch as last fetched.
+This asks GitHub nothing more, at the cost of a view as old as the last fetch.
+Work the other machine has not pushed yet holds nothing back, so two units started together can still meet.
+
 ### The harness never deletes work it has not committed
 
 In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees.
@@ -1286,6 +1293,14 @@ Since steps named the binary that began them and lanes began keeping builds, "bu
 Chosen by the owner: the kept build keeps the plain word, because a factory's author declares and names it, and the binary is always "wf build" in status, `up`, the keeper's reasons, tool answers, hand-backs and errors.
 A message about a kept build names it, "the build out", so neither reading is left to guess.
 Identifiers, columns and log event names keep `build` for both.
+
+### A running executable's digest is kept for the user, and never for one changed that second
+
+Reading a debug build whole took most of what a short command cost.
+The digest is kept in the user's cache folder and not in a state directory, because the checks start one executable on many new states.
+The change time is what tells apart two contents of one file, as a program can put a modification time back but not a change time.
+Some filesystems count it in whole seconds, so an executable changed in the second it is read is read again at the next start.
+A copy that is verified is always read whole: its content is what is in question.
 
 ### A session begun by another build keeps the input it began with
 
@@ -1751,6 +1766,15 @@ Whether a requeue worked is in `news`.
 What was tried is shown on the stuck unit, so nothing need be tried twice.
 The journal is now `report decisions`.
 
+### What an owner who is away must see gets a thread of its own
+
+An overseer's own thread never finishes, so T3 Code never announces it, and a dialog there holds back every wake.
+So each decision gets a thread the owner can find by its title.
+Whether a phone hears of it is not wf's to promise: in the trial on 2026-12-23 both threads finished and the owner did not see both, and T3 Code turned out to have no link to its relay.
+So the overseer checks, and says when nothing can arrive.
+The daily report is a scheduled task because a dead overseer cannot report its own death.
+It leaves out superseded waits, since a replaced thread's leftover wait would make a dead overseer look alive.
+
 ### The overseer is the last to attend, not the last to wait
 
 A replaced overseer's thread often still has a wait to run.
@@ -1821,6 +1845,12 @@ With no run open, or a copy that is gone, `goals list` could still say landed.
 A reader would take that for not active, which nobody checked, so the issue is unknown and the landing stays in its evidence.
 An issue that landed twice is judged by its last landing, since a run that holds only the first lacks what the second one put right.
 
+### An open correction, not the view, puts a goal first in the report
+
+A landing after a correction moves the owner's view back to not seen, since there is something new to look at.
+Grouped by the view alone, a corrected goal would leave the first group at the moment it could show an answer.
+So a goal stays there until the owner has seen it, which closes its corrections.
+
 ### The report names ids inside the text it quotes
 
 The owner reads no tracker, so a bare id tells them nothing.
@@ -1848,7 +1878,7 @@ No filter can tell which of those lines are safe, and the first usually says wha
 Any absolute path goes, since a list of known directories misses the next machine's.
 The words for a path outside the checkout are in square brackets because GitHub drops what looks like an HTML tag.
 The bound of 500 characters leaves most goals' first paragraph whole.
-The owner's corrections follow the same rules where `goals list` prints them, and sessions still read them whole.
+The owner's corrections follow the same rules where `goals list` and `goals report` print them, and sessions still read them whole.
 
 ### The report prints a command for each option, not one for the question
 

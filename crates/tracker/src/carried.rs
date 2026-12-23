@@ -30,7 +30,7 @@ pub struct CarriedUnit {
     pub owner_sent_back_at: Option<Timestamp>,
 }
 
-fn recorded_pull_requests(conn: &Connection, id: UnitId) -> Result<Vec<u64>, Error> {
+pub fn recorded_pull_requests(conn: &Connection, id: UnitId) -> Result<Vec<u64>, Error> {
     let opened: Vec<Option<u32>> = conn
         .prepare(
             "SELECT json_extract(result, '$.number') FROM effect
