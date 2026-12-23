@@ -279,6 +279,16 @@ pub struct Findings {
     pub output_tail: String,
 }
 
+impl std::fmt::Display for Findings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the check {} failed ({})", self.check, self.why)?;
+        match self.output_tail.trim_end() {
+            "" => write!(f, "."),
+            printed => write!(f, ":\n{printed}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Pass(Checked),
@@ -1005,7 +1015,27 @@ mod tests {
     use jiff::SignedDuration;
     use jobs::Ended;
 
-    use super::{CheckInput, Judged, MayChange, RunCheck, verdict_of};
+    use super::{CheckInput, Findings, Judged, MayChange, RunCheck, verdict_of};
+
+    #[test]
+    fn findings_read_as_the_check_why_it_failed_and_the_end_of_its_output_if_it_printed_any() {
+        let findings = |output_tail: &str| Findings {
+            check: String::from("suite"),
+            exit: Some(1),
+            why: String::from("exit 1"),
+            output_tail: output_tail.to_owned(),
+        };
+        for (output_tail, said) in [
+            (
+                "  a.txt: no title\nb.txt: no title\n\n",
+                "the check suite failed (exit 1):\n  a.txt: no title\nb.txt: no title",
+            ),
+            ("", "the check suite failed (exit 1)."),
+            ("\n \n", "the check suite failed (exit 1)."),
+        ] {
+            assert_eq!(findings(output_tail).to_string(), said, "{output_tail:?}");
+        }
+    }
 
     #[test]
     fn a_single_star_stays_in_its_directory_and_a_double_star_goes_deeper() {
