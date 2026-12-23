@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::decisions::{Decided, Decisions};
-use crate::{Adoption, AdoptionId, DefaultArm, Error, Id, Problems, Record, Retirement, Scope};
+use crate::{
+    Adoption, AdoptionId, DefaultArm, Due, Error, Id, Problems, Record, Retirement, Scope,
+};
 
 pub const ADOPTIONS_DIRECTORY: &str = "experiments/adoptions";
 
@@ -20,6 +22,7 @@ pub struct Adopted {
     pub adoption: Adoption,
     pub evidence: Vec<Record>,
     pub retired_by: Option<Retirement>,
+    pub due: Vec<Due>,
 }
 
 #[derive(Debug, Clone)]
@@ -46,11 +49,26 @@ impl NewAdoption {
 
 impl Adopted {
     fn of(adoption: &Adoption, decided: &Decided) -> Adopted {
+        let evidence = decided.cited(&adoption.evidence);
+        let retired_by = decided.retirement_of(adoption.id()).cloned();
+        let due = if retired_by.is_some() {
+            Vec::new()
+        } else {
+            evidence
+                .iter()
+                .flat_map(|record| Due::from_evidence(record, &decided.experiments.records))
+                .collect()
+        };
         Adopted {
             adoption: adoption.clone(),
-            evidence: decided.cited(&adoption.evidence),
-            retired_by: decided.retirement_of(adoption.id()).cloned(),
+            evidence,
+            retired_by,
+            due,
         }
+    }
+
+    pub fn is_due(&self) -> bool {
+        !self.due.is_empty()
     }
 }
 
@@ -71,6 +89,18 @@ impl Adoptions {
             .adoptions
             .records
             .values()
+            .map(|adoption| Adopted::of(adoption, &decided))
+            .collect())
+    }
+
+    pub fn resting_on(&self, experiment: Id) -> Result<Vec<Adopted>, Problems> {
+        let mut decided = self.decisions.read();
+        Problems::none_in(decided.take_problems_of_files())?;
+        Ok(decided
+            .adoptions
+            .records
+            .values()
+            .filter(|adoption| adoption.evidence.contains(&experiment))
             .map(|adoption| Adopted::of(adoption, &decided))
             .collect())
     }

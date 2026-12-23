@@ -1419,6 +1419,78 @@ fn an_adoption_of_a_closed_supported_experiment_is_written_listed_and_logged() {
 }
 
 #[test]
+fn an_adoption_is_due_once_its_evidence_is_contradicted_and_show_lists_what_rests_on_it() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    let list = ["experiment", "adoptions"];
+    let due = ["experiment", "adoptions", "--due"];
+    let show = ["experiment", "show", "E-001"];
+    std::fs::write(at.join("made-up.md"), "- Ask first = always.\n").unwrap();
+    checkout.starts_another("Made-up reminder", &[]);
+    checkout.says(at, &closing_as("supported"));
+    checkout.says(at, &ADOPT);
+    checkout.starts_another("Made-up answer", &["--contradicts", "E-001"]);
+    let mut other = ADOPT;
+    other[3] = "Made-up second line";
+    other[9] = "E-003";
+    checkout.starts_another("Made-up aside", &[]);
+    let mut close = closing_as("supported");
+    close[2] = "E-003";
+    checkout.says(at, &close);
+    checkout.says(at, &other);
+
+    let unmarked = checkout.says(at, &list);
+    assert!(!unmarked.contains("due"), "{unmarked}");
+    assert_eq!(
+        checkout.says(at, &due),
+        "no adoption in this checkout is due for review\n"
+    );
+    assert_eq!(checkout.json(at, &due), json!([]));
+    let shown = checkout.says(at, &show);
+    assert!(
+        shown.ends_with("\nadoption: Made-up reminder in the guidance (A-001)\n"),
+        "{shown}"
+    );
+
+    close[2] = "E-002";
+    checkout.says(at, &close);
+    let marked = "Made-up reminder in the guidance (A-001)  due for review
+  scope: made-up.md  text: - Ask first = always.
+  evidence: Made-up reminder (E-001)  closed as supported
+  due: Made-up reminder (E-001) is contradicted by Made-up answer (E-002), which is closed as supported
+  reopen when: a made-up model asks unprompted\n";
+    let unmarked = "Made-up second line (A-002)
+  scope: made-up.md  text: - Ask first = always.
+  evidence: Made-up aside (E-003)  closed as supported\n";
+    assert_eq!(checkout.says(at, &due), marked);
+    assert_eq!(checkout.says(at, &list), format!("{marked}{unmarked}"));
+    let reasons = json!([{
+        "reason": "Made-up reminder (E-001) is contradicted by Made-up answer (E-002), which is closed as supported",
+        "evidence": { "id": "E-001", "title": "Made-up reminder (E-001)" },
+        "by": { "id": "E-002", "title": "Made-up answer (E-002)" },
+    }]);
+    let listed = checkout.json(at, &due);
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["due"], reasons);
+    assert!(checkout.json(at, &list)[1].get("due").is_none());
+    let shown = checkout.says(at, &show);
+    assert!(
+        shown.ends_with("\nadoption: Made-up reminder in the guidance (A-001)  due for review\n"),
+        "{shown}"
+    );
+    assert_eq!(
+        checkout.json(at, &show)["adoptions"],
+        json!([{
+            "id": "A-001",
+            "title": "Made-up reminder in the guidance (A-001)",
+            "due": reasons,
+        }])
+    );
+    let contradicting = checkout.says(at, &["experiment", "show", "E-002"]);
+    assert!(!contradicting.contains("adoption"), "{contradicting}");
+}
+
+#[test]
 fn an_adoption_with_a_flag_missing_or_on_unsettled_evidence_is_refused_and_writes_nothing() {
     let checkout = Checkout::new();
     let at = &checkout.main;

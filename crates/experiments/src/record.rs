@@ -151,9 +151,19 @@ impl Record {
     }
 
     pub(crate) fn replaces(&self) -> Option<Id> {
+        self.parent_by(Relation::Replaces)
+    }
+
+    pub(crate) fn has_contradicted(&self) -> Option<Id> {
+        let is_supported = self.status == State::Closed && self.outcome == Some(Outcome::Supported);
+        self.parent_by(Relation::Contradicts)
+            .filter(|_| is_supported)
+    }
+
+    fn parent_by(&self, relation: Relation) -> Option<Id> {
         self.parent
             .as_ref()
-            .filter(|parent| parent.relation == Relation::Replaces)
+            .filter(|parent| parent.relation == relation)
             .map(|parent| parent.id)
     }
 
