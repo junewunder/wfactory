@@ -9,7 +9,8 @@ use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, SignedDuration, Timestamp, anyhow, json};
 
 use goals::{
-    Fact, GatePasses, Goals, Listing, MistakeName, OnRecord, Places, Remark, Seen, Sources, Work,
+    Fact, GatePasses, Goals, Listing, MistakeName, OnRecord, Places, Remark, Report, Seen, Sources,
+    Work,
 };
 
 const EVERY: SignedDuration = SignedDuration::from_mins(30);
@@ -38,6 +39,11 @@ enum GoalCommand {
         )]
         since: Option<Cursor>,
     },
+    #[command(
+        about = "Print the report as a digest of at most 4,000 characters: what needs the owner, then one line for each goal",
+        after_help = "Each open question has its title, the key and label of each option, and the command that answers it. Put the key you choose where the command says OPTION, or your answer between its quotes when the question has no options: it is refused until you do. Each stuck unit has its reason and the command that requeues it.\n\nThe goals stand in the order of the report: those the owner corrected, those not seen since they last changed, then those seen. Each has one line: how many of its issues landed, how many of those are active, how many of those may be active because nothing here can tell, and the first uncertain point the report has for it. A point about the goal's own issue comes last, and is given without its name.\n\nWhen the text would pass 4,000 characters, whole goals are left out from the end, then stuck units, then the options of every question, and the last line says what was left out and which command shows it. Experiments that name no goal in the list are only in the report. No question is ever left out: only when the titles and commands of the questions pass 4,000 characters by themselves is the digest longer. A long reason is cut at 240 characters, as in the report. Quoted text keeps one line and no path of this machine, as there.\n\nWith --json it prints one object with the fields text, options_left_out, stuck_left_out and goals_left_out."
+    )]
+    Digest,
     #[command(
         about = "Print what a run left when it ended: what waits on the owner, what landed during it, and how many units were still queued or waiting",
         after_help = "The factory writes the summary once the run's stop time has passed and nothing of it is alive, just before the run closes, to run-summaries in the state directory. It shows things as they stood then: goals report shows them now. Before any run has ended it says so.\n\nWhat waited on the owner comes first, as in goals report: each open question with its options and commands, then each stuck unit with the first line of its reason. What landed between the run's start and its end follows, grouped by goal, by the issue list the last goals refresh kept. Active means the build the run was using held the landed commit, landed that it did not. Where that cannot be told, the reason stands there. A unit that is no issue's own is under the goal of the unit that filed it, or under no goal. Quoted text is cut, and paths of this machine in it are replaced, as in goals report.\n\nWith --json it prints one object with the fields run, started_at, written_at, needs_the_owner (as in goals report), landed, goals_unknown and still_open, or null before any run has ended. landed is a list with goal (title and id, or null for no goal) and issues, each with title, id, state (landed, active or unknown), cannot_tell (what and why when the state is unknown, else null), commit and landed_at. goals_unknown says why nothing is grouped by goal, or is null. still_open has queued and waiting."
@@ -188,7 +194,14 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             )
         }
         GoalCommand::List => list(hand),
-        GoalCommand::Report { since } => report(hand, since),
+        GoalCommand::Report { since } => {
+            let report = report(hand, since)?;
+            hand.show(&report.human(), &serde_json::to_value(&report)?)
+        }
+        GoalCommand::Digest => {
+            let digest = report(hand, None)?.digest(crate::BINARY);
+            hand.show(&digest.text, &serde_json::to_value(&digest)?)
+        }
         GoalCommand::RunSummary { run } => run_summary(hand, run.map(RunId)),
         GoalCommand::Seen { goals } => seen(hand, &goals),
         GoalCommand::Correct(correct) => correct.run(hand),
@@ -287,13 +300,13 @@ fn experiments_of(hand: &Hand<'_>) -> Result<OnRecord, String> {
     OnRecord::in_checkout(root).map_err(|error| error.to_string())
 }
 
-fn report(hand: &mut Hand<'_>, since: Option<Cursor>) -> anyhow::Result<()> {
+fn report(hand: &mut Hand<'_>, since: Option<Cursor>) -> anyhow::Result<Report> {
     let listing = kept(hand)?;
     let state_dir = hand.state_dir().to_path_buf();
     let places = places(hand)?;
     let experiments = experiments_of(hand);
     let experiments = experiments.as_ref().map_err(String::as_str);
-    let report = judged(hand, |sources| {
+    judged(hand, |sources| {
         goals::report(
             &state_dir,
             crate::BINARY,
@@ -303,8 +316,7 @@ fn report(hand: &mut Hand<'_>, since: Option<Cursor>) -> anyhow::Result<()> {
             experiments,
             since,
         )
-    })?;
-    hand.show(&report.human(), &serde_json::to_value(&report)?)
+    })
 }
 
 fn summarize_run(hand: &mut Hand<'_>) -> anyhow::Result<()> {

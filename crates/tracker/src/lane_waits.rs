@@ -185,6 +185,23 @@ pub fn lane_waits_during(
     .collect()
 }
 
+pub fn waits_of_every_lane_during(
+    conn: &Connection,
+    from: Timestamp,
+    until: Timestamp,
+) -> Result<Vec<LaneWait>, Error> {
+    conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM lane_wait
+         WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at > ?1)
+         ORDER BY started_at, id"
+    ))?
+    .query_map(params![from.as_millisecond(), until.as_millisecond()], raw)?
+    .collect::<Result<Vec<_>, _>>()?
+    .into_iter()
+    .map(cooked)
+    .collect()
+}
+
 pub fn pauses_started(conn: &Connection, after: i64, upto: i64) -> Result<Vec<LaneWait>, Error> {
     conn.prepare(&format!(
         "SELECT {COLUMNS} FROM lane_wait WHERE waits_on = 'usage' AND started_at > ?1 AND started_at <= ?2

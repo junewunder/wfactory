@@ -709,6 +709,17 @@ So the parts always add up, and unexplained time shows.
 A pause for usage names a lane and no unit, so it counts only where it kept that lane from a session: a lane may finish other steps while it is paused.
 The log names every lander the same, so a landing's comes from its candidate's scope and today's scopes.
 
+### A lane runs while its process does, and silence is a fault only beside work
+
+A lane sleeps outside the span of each poll, so `spent lanes` takes the span around those as the time it ran.
+A killed process closes nothing.
+Counting its open run to now would give a dead lane hours, so only a live lane's newest process counts to now.
+A restarted lane may run overdue functions before it polls, so their spans show it too.
+An idle poll may log no event, so its span can be the last thing logged.
+Reasons such as a full landing queue are the harness at work.
+Silence, a unit that does not fit and other labels are what an owner can mend, but only when work was there.
+Ten minutes is many polls.
+
 ### A job's memory is the sum of its kept minutes, inside the period asked about
 
 Peak times run time would charge a check that links for one minute and then waits on tests as if it linked throughout, and send the owner to the wrong check.
@@ -1998,6 +2009,14 @@ A question without options has nothing to choose, so its command leaves the note
 A question shown under the goal of the unit's own issue and under the goal of the unit that filed it helps whoever reads either.
 Tokens counted under both would make the goals add up to more than was spent.
 So a filed unit's sessions go to the goal of its own issue, and to its filer's only when it has none.
+
+### The digest prints one command for a question, and passes its bound before it drops one
+
+A command for each option would fill the digest with commands.
+One command has to leave the choice open, so it says OPTION, which `tracker answer` refuses because an option's key is lowercase.
+A question left out of the digest might wait for days unseen, while a digest that is too long is only slower to read, so the bound gives way.
+A goal's own tracking issue is open until all of the goal is done.
+As the first uncertain point it would say nothing about most goals, so the digest names it only when the report has no other.
 
 ### A run's summary is written before it closes, and one that is missing is never replaced by an older one
 
