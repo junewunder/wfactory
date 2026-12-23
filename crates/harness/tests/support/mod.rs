@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 pub mod github;
+pub mod runner;
+pub mod synthetic_case;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

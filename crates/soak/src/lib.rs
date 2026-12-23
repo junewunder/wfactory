@@ -5,6 +5,7 @@ mod fault;
 mod injector;
 mod kill;
 mod landed;
+mod leftovers;
 mod plan;
 mod promises;
 mod random;
@@ -35,6 +36,7 @@ pub use rig::scripted_worker;
 pub use solutions::functions;
 
 use injector::Injector;
+use leftovers::Leftovers;
 use reproduction::Reproductions;
 use rig::Rig;
 
@@ -42,7 +44,7 @@ use rig::Rig;
 #[command(
     bin_name = "cargo xtask soak",
     about = "Run the toy factory with scripted workers for a bounded time and report what became of every unit",
-    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes any reversible fault and, unless the queue drained, waits for the run to settle. Then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. A kill sends SIGKILL to the selected service or pair of services and has no undo. Lane kills require a claim held by that lane. The toy normally rebases in the lander. With --faults, prints the fault plan first and each fault as it is injected and undone, and reports for each when it was injected and undone and how long after that the store has its unit taken up, handed off, finished or landed. A recovery longer than the recovers_within of the fault's record in soak/faults is slow, and a unit that did not move again before the run stopped is not recovered. After the run has stopped, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Exits non-zero on any of those, or when a unit is neither done nor explained, or when a recovery is slow or never came. With --reproductions, writes a file for each promise the run broke and each unit neither done nor explained, which reads as an issue: the plan, what broke, what the log said about the unit from the fault to the breach, and the command that reruns it. It prints where each file is and files nothing. The last line printed is the command that runs the same plan again."
+    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes any reversible fault and, unless the queue drained, waits for the run to settle. Then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. A kill sends SIGKILL to the selected service or pair of services and has no undo. Lane kills require a claim held by that lane. The toy normally rebases in the lander. With --faults, prints the fault plan first and each fault as it is injected and undone, and reports for each when it was injected and undone and how long after that the store has its unit taken up, handed off, finished or landed. A recovery longer than the recovers_within of the fault's record in soak/faults is slow, and a unit that did not move again before the run stopped is not recovered. After the run has stopped, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Then lists the processes, services, unit files, git locks and work trees of done units the run left behind, and removes only the services, their files and its own temporary directory. Exits non-zero on any of those, or when a unit is neither done nor explained, or when a recovery is slow or never came. With --reproductions, writes a file for each promise the run broke and each unit neither done nor explained and each thing it left behind, which reads as an issue: the plan, what broke, what the log said about its unit, if it has one, from the fault to the breach, and the command that reruns it. It prints where each file is and files nothing. The last line printed is the command that runs the same plan again."
 )]
 pub struct Options {
     #[arg(
@@ -91,7 +93,7 @@ pub struct Options {
     #[arg(
         long,
         value_name = "DIR",
-        help = "Write a file into this directory for each promise the run broke, to start a fix from; a run that broke none writes no file"
+        help = "Write a file into this directory for each promise the run broke and each thing it left behind, to start a fix from; a run with neither writes no file"
     )]
     pub reproductions: Option<PathBuf>,
 }
@@ -209,7 +211,7 @@ pub fn run(
             .with_context(|| format!("cannot make --reproductions {}", into.display()))?;
     }
     write!(out, "{plan}")?;
-    let (report, reproductions) = match &options.dir {
+    let finished = match &options.dir {
         Some(dir) => {
             std::fs::create_dir_all(dir)?;
             soak(
@@ -224,10 +226,23 @@ pub fn run(
         }
         None => {
             let dir = tempfile::tempdir()?;
-            soak(programs, options, &chosen, &plan, dir.path(), clock, out)?
+            soak(
+                programs,
+                options,
+                &chosen,
+                &plan,
+                &dir.path().canonicalize()?,
+                clock,
+                out,
+            )?
         }
     };
-    write!(out, "{report}")?;
+    let Finished {
+        report,
+        leftovers,
+        reproductions,
+    } = finished;
+    write!(out, "{report}{leftovers}")?;
     for written in reproductions {
         match written {
             Ok(path) => writeln!(out, "to start a fix from: {}", path.display())?,
@@ -235,7 +250,17 @@ pub fn run(
         }
     }
     writeln!(out, "run this plan again: {rerun}")?;
-    Ok(report.exit())
+    Ok(if leftovers.is_empty() {
+        report.exit()
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+struct Finished {
+    report: Report,
+    leftovers: Leftovers,
+    reproductions: Vec<anyhow::Result<PathBuf>>,
 }
 
 fn soak(
@@ -246,7 +271,7 @@ fn soak(
     dir: &Path,
     clock: Clock<'_>,
     out: &mut dyn Write,
-) -> anyhow::Result<(Report, Vec<anyhow::Result<PathBuf>>)> {
+) -> anyhow::Result<Finished> {
     let rig = Rig::seed(programs, dir, chosen, &options.held, clock)?;
     let function_of = |unit| {
         (1..)
@@ -276,7 +301,10 @@ fn soak(
     let recoveries = injector.recoveries();
     rig.down()?;
     let report = Report::new(ended, verdict?, recoveries?, rig.breaches()?);
-    let written = match &options.reproductions {
+    let leftovers = rig.leftovers()?;
+    let mut broken = report.broken_promises(judged_at);
+    broken.extend(leftovers.breaches());
+    let reproductions = match &options.reproductions {
         Some(into) => Reproductions {
             options,
             plan,
@@ -284,10 +312,14 @@ fn soak(
             root: dir,
             log: &rig.log(),
         }
-        .write_each(&report.broken_promises(judged_at), into),
+        .write_each(&broken, into),
         None => Vec::new(),
     };
-    Ok((report, written))
+    Ok(Finished {
+        report,
+        leftovers,
+        reproductions,
+    })
 }
 
 #[cfg(test)]

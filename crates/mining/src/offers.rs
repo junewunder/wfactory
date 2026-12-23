@@ -66,6 +66,18 @@ struct Steps {
     effect_by_job: HashMap<i64, i64>,
 }
 
+pub(crate) fn session_id(
+    step: Step,
+    key: SessionKey,
+    effect: Option<i64>,
+) -> Option<(Step, SessionKey, Option<i64>)> {
+    (key.job().is_some() || effect.is_some()).then_some((
+        step,
+        key,
+        effect.filter(|_| key.job().is_none()),
+    ))
+}
+
 impl StateLog {
     pub fn logged_sessions(&self, since_micros: Option<i64>) -> anyhow::Result<Vec<LoggedSession>> {
         let steps = self.steps()?;
@@ -91,9 +103,7 @@ impl StateLog {
                 continue;
             }
             let effect = fields["effect"].as_i64();
-            let names_its_session = key.job().is_some() || effect.is_some();
-            let told_apart_by = (step, key, effect.filter(|_| key.job().is_none()));
-            if names_its_session && !seen.insert(told_apart_by) {
+            if session_id(step, key, effect).is_some_and(|id| !seen.insert(id)) {
                 continue;
             }
             let ran = steps.that_ran(key, step, effect);

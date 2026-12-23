@@ -387,6 +387,11 @@ impl Factory {
         self
     }
 
+    pub fn queued_lane(mut self, name: &str, kind: &str) -> Factory {
+        self.kinds.push(lane::LaneKind::queued(name, kind));
+        self
+    }
+
     pub fn builds_kept_unused(mut self, unused_for: SignedDuration) -> Factory {
         self.builds_kept_unused = unused_for;
         self
@@ -2462,6 +2467,8 @@ mod tests {
         };
         assert!(knows(&Factory::new("f")));
         let issues = Factory::new("f").issue_lane("issues", queue);
+        assert!(knows(&issues));
+        let issues = issues.queued_lane("measurements", "measuring");
         assert!(knows(&issues));
         assert!(!knows(&issues.lane("board", |_| {
             Ok(lane::Took::Nothing(tracker::Wait::Empty))

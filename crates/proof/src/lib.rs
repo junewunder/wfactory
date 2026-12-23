@@ -1,17 +1,22 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod base_tests;
 mod borrowed;
 mod command;
 mod git;
 mod goal_check;
 mod new_tests;
+mod old_tests;
 mod result_lines;
+mod results;
 mod rust_source;
+mod rust_tests;
 mod test_changes;
 mod with_base;
 
 use clap::{ArgMatches, Command};
 
+pub use base_tests::{BaseTests, Report, base_tests};
 pub use command::{HeldSignals, Ran, Show, run_to_its_end};
 pub use git::POINTS_GIT_ELSEWHERE;
 pub use goal_check::{Goal, GoalCheck, Side, goal_check};
@@ -32,6 +37,10 @@ const VERBS: &[Verb] = &[
     Verb {
         command: new_tests::command,
         run: new_tests::run,
+    },
+    Verb {
+        command: base_tests::command,
+        run: base_tests::run,
     },
     Verb {
         command: goal_check::command,

@@ -62,7 +62,7 @@ impl Edit {
         }
     }
 
-    fn apply(&self, tree: &Path) -> Result<(), Error> {
+    pub(crate) fn apply(&self, tree: &Path) -> Result<(), Error> {
         let at = tree.join(self.path());
         let text = match self {
             Edit::Write { text, .. } => text.clone(),

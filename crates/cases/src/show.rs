@@ -10,7 +10,7 @@ use wf::clap::{ArgMatches, Command};
 use crate::manifest::Manifest;
 use crate::materialize::{ID, id};
 use crate::split::Use;
-use crate::{CASES_DIR, GIVEN_FILE, Given, Linked};
+use crate::{CASES_DIR, GIVEN_FILE, Given, Linked, validate};
 
 #[derive(Debug)]
 pub struct Shown {
@@ -71,12 +71,15 @@ fn read(state_dir: &Path, id: &str, purpose: Use) -> anyhow::Result<Given> {
     let case = state_dir.join(CASES_DIR).join(id);
     let path = case.join(GIVEN_FILE);
     let command = format!("case materialize {id} --use {}", purpose.name());
+    let only_validated = validate::is_all_there_is_in(&case)?;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound && case.exists() => bail!(
-            "{} has no {GIVEN_FILE}: remove it and run {command} again",
-            case.display()
-        ),
+        Err(error) if error.kind() == ErrorKind::NotFound && case.exists() && !only_validated => {
+            bail!(
+                "{} has no {GIVEN_FILE}: remove it and run {command} again",
+                case.display()
+            )
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => {
             bail!("it is not materialized: run {command} first")
         }

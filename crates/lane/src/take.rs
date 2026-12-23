@@ -59,7 +59,7 @@ pub struct LaneKind {
     name: String,
     take: TakeFn,
     issues: Option<crate::IssueQueue>,
-    takes_any_queued_unit: bool,
+    takes_only_queued_units: bool,
 }
 
 impl LaneKind {
@@ -71,7 +71,7 @@ impl LaneKind {
             name: name.to_owned(),
             take: Arc::new(take),
             issues: None,
-            takes_any_queued_unit: false,
+            takes_only_queued_units: false,
         }
     }
 
@@ -119,13 +119,21 @@ impl LaneKind {
 
     pub fn queue() -> LaneKind {
         LaneKind {
-            takes_any_queued_unit: true,
+            takes_only_queued_units: true,
             ..LaneKind::new(QUEUE_KIND, |take| take.queued(&LabelFilter::default()))
         }
     }
 
+    pub fn queued(name: &str, kind: &str) -> LaneKind {
+        let kind = kind.to_owned();
+        LaneKind {
+            takes_only_queued_units: true,
+            ..LaneKind::new(name, move |take| take.queued_of_kind(&kind))
+        }
+    }
+
     pub fn work_is_listed(&self) -> bool {
-        self.takes_any_queued_unit || self.issues.is_some()
+        self.takes_only_queued_units || self.issues.is_some()
     }
 
     pub fn name(&self) -> &str {
@@ -187,10 +195,22 @@ impl<'a> Take<'a> {
     }
 
     pub fn queued(&mut self, kind: &LabelFilter) -> Result<Took, TakeFailed> {
+        self.queued_under(kind, None)
+    }
+
+    pub fn queued_of_kind(&mut self, kind: &str) -> Result<Took, TakeFailed> {
+        self.queued_under(&LabelFilter::default(), Some(kind))
+    }
+
+    fn queued_under(
+        &mut self,
+        labels: &LabelFilter,
+        kind: Option<&str>,
+    ) -> Result<Took, TakeFailed> {
         if self.only_key.is_some() {
             return Ok(Took::Nothing(Wait::Empty));
         }
-        let Some(labels) = self.labels.narrowed_by(kind) else {
+        let Some(labels) = self.labels.narrowed_by(labels) else {
             return Ok(Took::Nothing(Wait::OnlyOtherLabels {
                 queued: queued_count(self.store)?,
             }));
@@ -198,6 +218,7 @@ impl<'a> Take<'a> {
         let unfenced = Tracker::new(self.store)
             .with_labels(labels.clone())
             .with_too_long(self.too_long.clone())
+            .with_only_kind(kind)
             .queued_unfenced(GITHUB_KEY_PREFIX, self.now)?;
         for unit in &unfenced {
             match take_queued_issue(self, unit) {
@@ -230,6 +251,7 @@ impl<'a> Take<'a> {
             .with_labels(labels)
             .with_too_long(self.too_long.clone())
             .with_fenced_keys(GITHUB_KEY_PREFIX)
+            .with_only_kind(kind)
             .claim(self.holder, self.ttl, self.now)
             .map(Took::from)
             .map_err(TakeFailed::from)

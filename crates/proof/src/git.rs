@@ -102,11 +102,16 @@ pub struct Change {
 }
 
 impl Side {
+    pub fn regular_file(&self) -> Option<&str> {
+        self.mode
+            .starts_with(REGULAR_FILE)
+            .then_some(self.object.as_str())
+    }
+
     pub fn content(&self, dir: &Path) -> anyhow::Result<Option<Vec<u8>>> {
-        if !self.mode.starts_with(REGULAR_FILE) {
-            return Ok(None);
-        }
-        bytes(dir, &["cat-file", "blob", &self.object], &[]).map(Some)
+        self.regular_file()
+            .map(|object| bytes(dir, &["cat-file", "blob", object], &[]))
+            .transpose()
     }
 
     pub fn text(&self, dir: &Path) -> anyhow::Result<Option<String>> {

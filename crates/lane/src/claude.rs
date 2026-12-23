@@ -101,11 +101,13 @@ pub fn project_dir_name(workspace: &Path) -> String {
 }
 
 pub fn default_projects_dir() -> Option<PathBuf> {
-    match std::env::var_os(CONFIG_DIR_VAR) {
-        Some(dir) => Some(PathBuf::from(dir)),
-        None => std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")),
-    }
-    .map(|dir| dir.join(PROJECTS_DIR))
+    projects_dir(|name| std::env::var_os(name).map(PathBuf::from))
+}
+
+pub(crate) fn projects_dir(vars: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    vars(CONFIG_DIR_VAR)
+        .or_else(|| vars("HOME").map(|home| home.join(".claude")))
+        .map(|dir| dir.join(PROJECTS_DIR))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
