@@ -29,7 +29,7 @@ fn assignment() -> Assignment {
     .unwrap()
 }
 
-fn two_pieces() -> Value {
+pub fn two_pieces() -> Value {
     json!({
         "issue": {"repo": "o/r", "number": 42},
         "pieces": [
@@ -53,7 +53,7 @@ fn two_pieces() -> Value {
     })
 }
 
-fn check(split: Value) -> Result<CheckedSplit, String> {
+pub fn check(split: Value) -> Result<CheckedSplit, String> {
     serde_json::from_value::<Split>(split)
         .unwrap()
         .check(&assignment())

@@ -6,6 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::claude::{TRANSCRIPT_EXTENSION, parse_kept_transcript};
 use crate::clock::Clock;
+use crate::owner_calls::CallsWanted;
 use crate::t3::Copied;
 use crate::tools::SUBMIT_TOOL;
 
@@ -88,12 +89,26 @@ pub fn newest_transcript_of(
         })
 }
 
-fn calls_between(transcript: &Path, from: Timestamp, to: Timestamp) -> std::io::Result<Copied> {
-    let bytes = std::fs::read(transcript)?;
+pub(crate) fn calls_in_transcript(
+    projects: Option<&Path>,
+    session: &str,
+    wanted: &CallsWanted,
+) -> Result<(PathBuf, Copied), TranscriptNotCopied> {
+    let projects = projects.ok_or(TranscriptNotCopied::NoProjectsDir)?;
+    let transcript = newest_transcript_of(projects, session)?;
+    let copied = calls_of(&transcript, wanted)?;
+    Ok((transcript, copied))
+}
+
+fn calls_of(transcript: &Path, wanted: &CallsWanted) -> Result<Copied, TranscriptNotCopied> {
+    let bytes = std::fs::read(transcript).map_err(|error| TranscriptNotCopied::Unreadable {
+        path: transcript.to_path_buf(),
+        why: error.to_string(),
+    })?;
     let mut copied = Copied::default();
     for kept in parse_kept_transcript(&String::from_utf8_lossy(&bytes)).calls {
         match kept.at {
-            Some(at) if from <= at && at <= to => copied.calls.push(kept.call),
+            Some(at) if wanted.include(at) => copied.calls.push(kept.call),
             Some(_) => {}
             None => copied
                 .not_understood
@@ -117,21 +132,14 @@ pub fn session_calls(
     from: Timestamp,
     to: Timestamp,
 ) -> Result<Copied, TranscriptNotCopied> {
-    let projects = projects.ok_or(TranscriptNotCopied::NoProjectsDir)?;
-    let transcript = newest_transcript_of(projects, session)?;
-    let read = || {
-        calls_between(&transcript, from, to).map_err(|error| TranscriptNotCopied::Unreadable {
-            path: transcript.clone(),
-            why: error.to_string(),
-        })
-    };
-    let mut copied = read()?;
+    let wanted = CallsWanted::between(from, to);
+    let (transcript, mut copied) = calls_in_transcript(projects, session, &wanted)?;
     for _ in 0..MOST_WAITS_FOR_ITS_SUBMIT {
         if ends_with_its_submit(&copied) {
             break;
         }
         clock.sleep(WAIT_FOR_ITS_SUBMIT_TO_BE_WRITTEN);
-        copied = read()?;
+        copied = calls_of(&transcript, &wanted)?;
     }
     if copied.calls.is_empty() {
         return Err(TranscriptNotCopied::NoCalls {

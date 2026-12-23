@@ -329,3 +329,34 @@ fn a_goal_check_says_what_the_command_tells_and_the_verdict_is_the_status() {
         candidate.assert_put_back();
     }
 }
+
+#[test]
+fn a_kept_table_is_what_the_proof_printed_and_is_gone_when_there_is_no_answer() {
+    let candidate = Candidate::new();
+    let repo = candidate.repo();
+    std::fs::create_dir(repo.join("tests")).unwrap();
+    std::fs::write(repo.join("tests/it.rs"), "#[test]\nfn holds() {}\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "a test"]);
+    let commit = git(&repo, &["rev-parse", "HEAD"]);
+    let tables = candidate.dir.path().join("tables");
+    std::fs::create_dir(&tables).unwrap();
+    for proof in ["new-tests", "base-tests"] {
+        let kept = tables.join(format!("{proof}-{commit}.txt"));
+        let runs = |base: &str| {
+            wfactory()
+                .args(["proof", proof, "--base", base, "--table-in", "../tables"])
+                .args(["--", "sh", "-c", "echo 'test holds ... ok'"])
+                .current_dir(&repo)
+                .env("WF_STATE_DIR", candidate.dir.path().join("state"))
+                .output()
+                .unwrap()
+        };
+        let ran = runs("base");
+        assert!(!ran.stdout.is_empty(), "{ran:?}");
+        assert_eq!(read(&kept), String::from_utf8(ran.stdout).unwrap());
+        let ran = runs("no-such-revision");
+        assert_eq!(ran.status.code(), Some(NO_VERDICT), "{ran:?}");
+        assert!(!kept.exists(), "Remove the table of an earlier run first");
+    }
+}

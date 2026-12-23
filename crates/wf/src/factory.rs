@@ -1272,6 +1272,7 @@ impl Factory {
                 effect.is_some()
             )),
         };
+        let serves_from = clock.now();
         let os = Systemd::new();
         let holder = match &session {
             Served::Lane(scope) => format!("mcp of unit {}", scope.unit.id),
@@ -1347,6 +1348,28 @@ impl Factory {
         let Served::Owner(owner) = &server.session else {
             return Ok(ExitCode::SUCCESS);
         };
+        let session_lock = match &owner.session_lock {
+            Some(Err(why)) => Err(why.clone()),
+            Some(Ok(_)) | None => Ok(()),
+        };
+        let checkout = owner.scope.checkout.clone();
+        let handover = owner.taking.as_ref().map(|taking| taking.handover.clone());
+        let log_its_end = |to: Timestamp| {
+            lane::OwnersServer {
+                owner_session: &owner_session,
+                ids: &lane::SessionIds::of(|name| std::env::var(name).ok()),
+                session_lock: session_lock.as_ref().copied().map_err(String::as_str),
+                checkout: &checkout,
+                ran: lane::CallsWanted {
+                    left_to_units: handover
+                        .as_ref()
+                        .map(|handover| handover.units_spans.so_far())
+                        .unwrap_or_default(),
+                    ..lane::CallsWanted::between(serves_from, to)
+                },
+            }
+            .log_its_end();
+        };
         tracing::info!(
             name: "mcp.owner_session_started",
             owner_session = owner.scope.server,
@@ -1366,6 +1389,8 @@ impl Factory {
             }
         });
         let served = server.serve(lines, std::io::stdout().lock());
+        let ended_at = clock.now();
+        log_its_end(ended_at);
         if let Ok(crate::mcp::Ended::StoreMoved(moved)) = served {
             return Ok(ended_for_a_moved_store(moved));
         }
