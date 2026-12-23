@@ -51,7 +51,6 @@ struct Status {
 pub struct Rig<'a> {
     _services: OwnedServices,
     toy: Toy,
-    remote: Remote,
     clock: Clock<'a>,
 }
 
@@ -73,7 +72,6 @@ impl<'a> Rig<'a> {
     ) -> anyhow::Result<Rig<'a>> {
         let world = root.join("world");
         said_by(Command::new(&programs.toy_seed).arg(&world).args(functions))?;
-        let remote = Remote::just_seeded(&world.join("origin.git"))?;
         scripted_worker(root, held)?;
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .context("XDG_RUNTIME_DIR is not set: run this in a systemd user session")?;
@@ -88,9 +86,12 @@ impl<'a> Rig<'a> {
         Ok(Rig {
             _services: toy.own_its_services()?,
             toy,
-            remote,
             clock,
         })
+    }
+
+    pub fn remote(&self) -> anyhow::Result<Remote> {
+        Remote::just_seeded(&self.toy.origin)
     }
 
     pub fn up(&self, lanes: u32) -> anyhow::Result<()> {
@@ -131,7 +132,7 @@ impl<'a> Rig<'a> {
         Ok(())
     }
 
-    pub fn judged_once_settled(&self, seeded: &[&str]) -> anyhow::Result<Verdict> {
+    pub fn judged_once_settled(&self, seeded: &[&str], remote: &Remote) -> anyhow::Result<Verdict> {
         let on_default_branch = |function: &str| self.toy.is_on_the_default_branch(function);
         let os = Systemd::new();
         let mut world = World {
@@ -139,6 +140,7 @@ impl<'a> Rig<'a> {
             os: &os,
             repo: &self.toy.repo,
             on_default_branch: &on_default_branch,
+            removed: &|commit| remote.was_removed(commit),
             seeded,
         };
         let mut watch = Watch::default();
@@ -153,9 +155,9 @@ impl<'a> Rig<'a> {
         self.toy.state_dir().join(promises::LOG)
     }
 
-    pub fn breaches(&self) -> anyhow::Result<Vec<Breach>> {
+    pub fn breaches(&self, remote: &Remote) -> anyhow::Result<Vec<Breach>> {
         let mut breaches = promises::breaches(&self.toy.state_dir())?;
-        breaches.extend(unchecked_landings(&self.remote, &self.read_store()?)?);
+        breaches.extend(unchecked_landings(remote, &self.read_store()?)?);
         Ok(breaches)
     }
 }

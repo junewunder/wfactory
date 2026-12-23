@@ -5,14 +5,17 @@ use anyhow::Context;
 use jiff::SignedDuration;
 use serde::Deserialize;
 
+use crate::Remote;
 use crate::rig::held;
 
 pub struct Struck<'a> {
+    pub number: usize,
     pub root: &'a Path,
     pub function: &'a str,
+    pub remote: &'a mut Remote,
 }
 
-pub type Does = fn(&Struck<'_>) -> std::io::Result<()>;
+pub type Does = fn(Struck<'_>) -> anyhow::Result<()>;
 
 #[derive(Debug)]
 pub struct Fault {
@@ -42,16 +45,37 @@ impl Fault {
     }
 }
 
-pub static FAULTS: [Fault; 1] = [Fault {
-    name: "stalled-worker",
-    while_open: &["session"],
-    record: include_str!("../../../soak/faults/stalled-worker.toml"),
-    inject: |struck| std::fs::write(held(struck.root, struck.function), ""),
-    undo: Some(Undo {
-        after: Duration::from_secs(1),
-        does: |struck| std::fs::remove_file(held(struck.root, struck.function)),
-    }),
-}];
+pub const REMOTE_AWAY: &str = "remote-away";
+
+pub static FAULTS: [Fault; 3] = [
+    Fault {
+        name: "stalled-worker",
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/stalled-worker.toml"),
+        inject: |struck| Ok(std::fs::write(held(struck.root, struck.function), "")?),
+        undo: Some(Undo {
+            after: Duration::from_secs(1),
+            does: |struck| Ok(std::fs::remove_file(held(struck.root, struck.function))?),
+        }),
+    },
+    Fault {
+        name: REMOTE_AWAY,
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/remote-away.toml"),
+        inject: |struck| struck.remote.take_away(),
+        undo: Some(Undo {
+            after: Duration::from_secs(1),
+            does: |struck| struck.remote.put_back(),
+        }),
+    },
+    Fault {
+        name: "remote-rewound",
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/remote-rewound.toml"),
+        inject: |struck| struck.remote.rewind(struck.number),
+        undo: None,
+    },
+];
 
 pub fn names() -> [&'static str; FAULTS.len()] {
     FAULTS.each_ref().map(|fault| fault.name)

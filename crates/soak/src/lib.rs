@@ -80,7 +80,7 @@ pub struct Options {
         value_name = "NAME,NAME",
         value_delimiter = ',',
         value_parser = PossibleValuesParser::new(fault::names()),
-        help = "Inject these faults, one at a time, each once a unit the seed picks has a step open; name one twice to inject it twice"
+        help = "Inject these faults, one at a time, each once a unit the seed picks has a step open; name one twice to inject it twice. remote-away takes the bare remote away for a second. remote-rewound needs a landing by then. It records the commit it removes and fails the run if it comes back. A unit stopped for carrying that commit is expected to be stuck and name it"
     )]
     pub faults: Vec<String>,
     #[arg(
@@ -236,7 +236,14 @@ fn soak(
             .zip(chosen)
             .find_map(|(id, function)| (id == unit).then_some(*function))
     };
-    let mut injector = Injector::new(plan, dir, function_of, rig.read_store()?, clock.wall)?;
+    let mut injector = Injector::new(
+        plan,
+        dir,
+        rig.remote()?,
+        function_of,
+        rig.read_store()?,
+        clock.wall,
+    )?;
     rig.up(options.lanes)?;
     let ended = rig.until_drained(options.bound, |now| injector.look(now, out));
     let undone = injector
@@ -244,11 +251,16 @@ fn soak(
         .context("the last faults could not be ended");
     let ended = ended?;
     undone?;
-    let verdict = rig.judged_once_settled(chosen);
+    let verdict = rig.judged_once_settled(chosen, &injector.remote);
     let judged_at = (clock.wall)();
     let recoveries = injector.recoveries();
     rig.down()?;
-    let report = Report::new(ended, verdict?, recoveries?, rig.breaches()?);
+    let report = Report::new(
+        ended,
+        verdict?,
+        recoveries?,
+        rig.breaches(&injector.remote)?,
+    );
     let written = match &options.reproductions {
         Some(into) => Reproductions {
             options,

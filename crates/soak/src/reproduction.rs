@@ -342,6 +342,7 @@ mod tests {
         Strike {
             number,
             fault: "stalled-worker",
+            removed: None,
             unit,
             bound: None,
             stood: Some(Stood {
