@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use test_services::{OwnedServices, own_services};
 
+use crate::breach::Breach;
 use crate::landed::{Remote, unchecked_landings};
 use crate::promises;
 use crate::report::Ended;
@@ -148,7 +149,11 @@ impl<'a> Rig<'a> {
         watch.judge(&mut world, (self.clock.wall)())
     }
 
-    pub fn breaches(&self) -> anyhow::Result<Vec<String>> {
+    pub fn log(&self) -> PathBuf {
+        self.toy.state_dir().join(promises::LOG)
+    }
+
+    pub fn breaches(&self) -> anyhow::Result<Vec<Breach>> {
         let mut breaches = promises::breaches(&self.toy.state_dir())?;
         breaches.extend(unchecked_landings(&self.remote, &self.read_store()?)?);
         Ok(breaches)

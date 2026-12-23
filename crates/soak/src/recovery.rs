@@ -100,6 +100,10 @@ impl Recovery {
         self.strike.bound.filter(|bound| took > *bound)
     }
 
+    pub fn strike(&self) -> &Strike {
+        &self.strike
+    }
+
     pub fn fails(&self) -> bool {
         match self.measured {
             Some((_, Moved::After(took))) => self.past_its_bound(took).is_some(),

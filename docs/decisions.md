@@ -48,6 +48,10 @@ A restarted lane has recovered nothing until it takes work, so a job running aga
 
 The branch can move until the last rebase, so an earlier pass may be on a commit that never landed. For a lander's candidate, each landing check it was handed off with must have passed there; with none, each gate check. A lane landing its own work leaves no list, so its checks after the rebase count, or the gate's when it ran none. The push step says where a landing begins, so a stray commit beneath it is not taken for the unit's. A push cut off before it was recorded is no breach while its attempt can still record it. A scope's checks are not in the store, so a soak refuses to judge its landings.
 
+### A reproduction file gives the last 80 log lines about its unit, from the fault to the breach
+
+What the unit did between the two explains the breach. The slice begins at the last fault that struck the unit, or else the last one of any unit, as a fault can harm a unit it did not strike. It ends a second after the breach, because a change is logged just after the time it carries. Past 80 lines the oldest go. Every absolute path becomes a placeholder, since the log holds paths outside the run's directory too. A unit neither done nor explained gets a file as well, as lost work is a broken promise. A slow recovery gets none: its bound is no promise.
+
 ### A case's repository is fetched, never linked
 
 A case replays a past assignment, and the commit that landed is its answer. A work tree of the factory's repository, or a clone that borrows its objects, can read that commit by its id, so a case gets a repository holding only the base and its history. A case the journal cannot give whole is refused, never filled from the unit's body or GitHub: today's discussion may tell how the work went.
