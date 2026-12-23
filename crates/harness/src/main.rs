@@ -215,7 +215,7 @@ fn cargo_jobs() -> Vec<Run> {
         ),
         (
             "rehearse_discard",
-            "test -p wfactory --test rehearsal -- --ignored a_change_that_leaves_the_friction_as_it_was",
+            "test -p wfactory --test rehearsal -- --ignored a_change_that_leaves_the_friction_as_it_was a_change_that_ends_the_friction",
         ),
     ]
     .into_iter()
@@ -350,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn each_job_that_runs_an_ignored_test_names_a_real_target_and_the_one_test_that_names_the_job()
+    fn each_job_that_runs_ignored_tests_names_a_real_target_and_every_test_that_names_the_job()
     -> Result<(), String> {
         let files = [
             (
@@ -379,14 +379,38 @@ mod tests {
                 .iter()
                 .find(|(file, _)| *file == target)
                 .ok_or_else(|| format!("Add the file of {target} to this test's files"))?;
-            let filter = job.command.last().map(String::as_str).unwrap_or_default();
-            let named: Vec<&str> = tests
-                .split("#[test]")
-                .filter(|test| test.contains(&format!("fn {filter}")))
+            let says_to_start_it = format!("start the job {}\"]", job.name);
+            let filters: Vec<&String> = job
+                .command
+                .iter()
+                .skip_while(|word| *word != "--ignored")
+                .filter(|word| !word.starts_with("--"))
                 .collect();
             assert!(
-                matches!(named[..], [test] if test.contains(&format!("start the job {}\"]", job.name))),
-                "End the command of {} with the start of the name of the one ignored test that says to start it, or the job passes having run nothing: {filter}",
+                !filters.is_empty(),
+                "Name in the command of {} each ignored test it runs",
+                job.name
+            );
+            let tests: Vec<&str> = tests.split("#[test]").collect();
+            for filter in &filters {
+                let named: Vec<&&str> = tests
+                    .iter()
+                    .filter(|test| test.contains(&format!("fn {filter}")))
+                    .collect();
+                assert!(
+                    matches!(named[..], [test] if test.contains(&says_to_start_it)),
+                    "End the command of {} with the start of the name of each ignored test that says to start it, or the job passes having run nothing: {filter}",
+                    job.name
+                );
+            }
+            let waiting = tests
+                .iter()
+                .filter(|test| test.contains(&says_to_start_it))
+                .count();
+            assert_eq!(
+                waiting,
+                filters.len(),
+                "Name in the command of {} each ignored test that says to start it, or that test never runs",
                 job.name
             );
         }
