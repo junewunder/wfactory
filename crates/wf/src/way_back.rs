@@ -47,7 +47,7 @@ impl WayBack {
 
     pub fn line(&self) -> String {
         format!(
-            "kept to go back to: wf build {} and the store as it stood at {}, in {}",
+            "kept to go back to: wf build {} and the store as it stood at {}, in {}. up --back moves the run there",
             self.build,
             crate::up::local_time(self.kept_at),
             self.dir.display()
@@ -177,6 +177,32 @@ fn intact(state_dir: &Path, build: &Build) -> anyhow::Result<PathBuf> {
         exe.display()
     );
     Ok(exe)
+}
+
+pub fn intact_exe(kept: &WayBack) -> anyhow::Result<PathBuf> {
+    for entry in fs::read_dir(&kept.dir)? {
+        let path = entry?.path();
+        let is_store = path.file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .starts_with(crate::commands::DATABASE_FILE)
+        });
+        if !is_store && Build::of_file(&path)? == kept.build {
+            return Ok(path);
+        }
+    }
+    anyhow::bail!(
+        "up --back changed nothing: {} no longer holds wf build {}",
+        kept.dir.display(),
+        kept.build
+    )
+}
+
+pub fn use_up(state_dir: &Path) -> anyhow::Result<()> {
+    let root = state_dir.join(WAY_BACK_DIR);
+    for kept in all_in(&root)? {
+        remove_whole(&root, &kept)?;
+    }
+    Ok(())
 }
 
 pub struct Leaving<'a> {

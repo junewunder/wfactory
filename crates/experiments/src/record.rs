@@ -117,6 +117,20 @@ impl Record {
         ways_to_change_design(self.id, self.status)
     }
 
+    pub fn evaluates(&self, case: &str, arm: &str) -> bool {
+        self.names_case(case) && self.names_arm(arm)
+    }
+
+    pub fn names_case(&self, case: &str) -> bool {
+        self.cases.iter().any(|named| named == case)
+    }
+
+    fn names_arm(&self, arm: &str) -> bool {
+        self.arms
+            .as_ref()
+            .is_some_and(|arms| arms.baseline == arm || arms.changed == arm)
+    }
+
     pub(crate) fn replaces(&self) -> Option<Id> {
         self.parent
             .as_ref()

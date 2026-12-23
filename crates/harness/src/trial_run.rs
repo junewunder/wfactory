@@ -45,7 +45,7 @@ enum Trial {
 #[derive(Args)]
 #[command(
     about = "Run one arm on one case in a repository of its own and record what the case's sealed check says",
-    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nWith --candidate the trial's sessions run under the factory a branch builds, and --arm is looked up in that factory. This build still writes the case, runs the sealed check and writes the record. A branch that changes what a trial is judged by is refused, naming the paths: the experiment records, the cases, the case's sealed files, and the sources of trial run, of the friction count and of the comparison. The branch's commit is built once, as a job, and kept in trial-candidates/ under the state directory. The record names the arm ARM@COMMIT, with the commit's first 12 digits, so it is never taken for this build's arm of that name, and a new commit on the branch is another arm. An arm the branch's factory does not have gives no verdict.\n\nWhen the experiment's record names a friction, as friction list gives it, the facts say how many of the worker sessions' tool calls in the trial's own log matched it (friction_calls) and how many calls they made (worker_calls). A reviewer's calls are not counted. Each is null, for unknown, when the log cannot tell: the sessions logged no calls, or some are missing or cut short. An experiment whose friction is no such name is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
+    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nWith --candidate the trial's sessions run under the factory a branch builds, and --arm is looked up in that factory. This build still writes the case, runs the sealed check and writes the record. A branch that changes what a trial is judged by is refused, naming the paths: the experiment records, the cases, the case's sealed files, and the sources of trial run, of the friction count and of the comparison. The branch's commit is built once, as a job, and kept in trial-candidates/ under the state directory. The record names the arm ARM@COMMIT, with the commit's first 12 digits, so it is never taken for this build's arm of that name, and a new commit on the branch is another arm. An experiment opens a held-out case to it only when its record names it in full, commit included. An arm the branch's factory does not have gives no verdict.\n\nWhen the experiment's record names a friction, as friction list gives it, the facts say how many of the worker sessions' tool calls in the trial's own log matched it (friction_calls) and how many calls they made (worker_calls). A reviewer's calls are not counted. Each is null, for unknown, when the log cannot tell: the sessions logged no calls, or some are missing or cut short. An experiment whose friction is no such name is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
 )]
 struct Run {
     #[arg(
@@ -57,7 +57,7 @@ struct Run {
     arm: String,
     #[arg(
         long,
-        help = "The running experiment the trial belongs to, such as E-001. A case its record names is opened for evaluation, any other for development, which refuses a held-out one"
+        help = "The running experiment the trial belongs to, such as E-001. A case its record names, under an arm its record names, is opened for evaluation, any other for development, which refuses a held-out one. The first trial it records under an arm fixes that arm: once changed, the arm needs a new experiment"
     )]
     experiment: Option<Id>,
     #[arg(
@@ -135,13 +135,12 @@ impl Run {
             .experiment
             .map(|id| trials.takes(id, &slot, &records))
             .transpose()?;
-        let purpose = self.purpose(experiment.as_ref());
+        let purpose = self.purpose(root, &slot, experiment.as_ref())?;
         let targeted = experiment
             .as_ref()
             .map(friction::targeted_by)
             .transpose()?
             .flatten();
-        cases::refuse_held_out(root, &self.case, purpose)?;
         if let Some(candidate) = &candidate {
             let sealed = cases::sealed_paths(root, &self.case, purpose)?;
             candidate.refuse_what_the_evaluator_reads(root, &sealed)?;
@@ -381,11 +380,14 @@ impl Run {
         })
     }
 
-    fn purpose(&self, experiment: Option<&Record>) -> Use {
-        match experiment.is_some_and(|experiment| experiment.cases.contains(&self.case)) {
-            true => Use::Evaluation,
-            false => Use::Development,
-        }
+    fn purpose(&self, root: &Path, slot: &Slot, experiment: Option<&Record>) -> Result<Use> {
+        let purpose = match experiment {
+            Some(experiment) if experiment.evaluates(&slot.case, &slot.arm.name) => Use::Evaluation,
+            Some(_) | None => Use::Development,
+        };
+        cases::refuse_held_out(root, &self.case, purpose)
+            .with_context(|| how_a_held_out_case_opens(slot, experiment))?;
+        Ok(purpose)
     }
 
     fn sealed_check(
@@ -407,6 +409,27 @@ impl Run {
             |checked| checked.judged,
         )
     }
+}
+
+fn how_a_held_out_case_opens(slot: &Slot, experiment: Option<&Record>) -> String {
+    let Some(experiment) = experiment else {
+        return "a trial outside any experiment runs on development cases only: for a held-out one, give --experiment with a running experiment whose record names the case and the arm".to_owned();
+    };
+    let title = experiment.title();
+    if !experiment.names_case(&slot.case) {
+        return format!(
+            "{title} does not name the case {}: give an experiment that does",
+            slot.case
+        );
+    }
+    let its_arms = experiment.arms.as_ref().map_or_else(
+        || "it names no arms".to_owned(),
+        |arms| format!("its arms are {} and {}", arms.baseline, arms.changed),
+    );
+    format!(
+        "{title} does not name the arm {}, and {its_arms}: give one it names, or an experiment started with this one as --baseline-arm or --changed-arm",
+        slot.arm.name
+    )
 }
 
 fn worlds_in(state_dir: &Path) -> Result<PathBuf> {

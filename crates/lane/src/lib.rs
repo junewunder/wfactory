@@ -34,6 +34,7 @@ mod keyed;
 mod land;
 mod lander;
 mod lander_of;
+mod look_outside;
 mod measure;
 mod missing_program;
 mod name_pattern;
@@ -158,6 +159,7 @@ pub use crate::lander::{
     nothing_to_land, serial,
 };
 pub use crate::lander_of::LanderOf;
+pub use crate::look_outside::{FoundOutside, LookOutside};
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::name_pattern::{BadNamePattern, NamePattern};
