@@ -7,6 +7,7 @@ mod culprit;
 mod effort;
 mod experiment;
 mod flaky_tests;
+mod gate_time;
 mod goal_commands;
 mod guide;
 mod intake;
@@ -63,6 +64,7 @@ const READINESS: &[&[readiness::Question]] = &[readiness::GENERAL, readiness::HO
 const WORDS_FROM: WordsFrom = WordsFrom::SignedInAccount;
 const KIND: &str = "issue";
 const PREVIOUS: &str = "previous.json";
+const GATE_TIME_LIMIT: SignedDuration = SignedDuration::from_mins(30);
 const GATE_STATUS: &str = "wfactory/xtask";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
@@ -156,6 +158,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = readiness_command::register(factory);
     factory = culprit::register(factory);
     factory = landings::register(factory);
+    factory = gate_time::register(factory);
     factory
 }
 
@@ -258,7 +261,7 @@ fn check() -> RunCheck {
     RunCheck {
         name: String::from("xtask_check"),
         command: ["cargo", "xtask", "check"].map(String::from).into(),
-        time_limit: SignedDuration::from_mins(30),
+        time_limit: GATE_TIME_LIMIT,
         memory_max: None,
         memory_needed: None,
         slots: Vec::new(),
