@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod digest;
 mod gate_passes;
 mod grouped;
 mod listing;
@@ -11,6 +12,7 @@ mod progress;
 mod report;
 mod work;
 
+pub use crate::digest::Digest;
 pub use crate::gate_passes::GatePasses;
 pub use crate::grouped::{Goal, GoalIssue, Goals, goal_in_the_same_repo};
 pub use crate::listing::{LISTING_FILE, Listed, Listing, Parent};

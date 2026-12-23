@@ -7,7 +7,7 @@ use wf::anyhow::Context;
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, SignedDuration, Timestamp, anyhow, json};
 
-use goals::{Fact, GatePasses, Goals, Listing, MistakeName, Remark, Seen, Sources, Work};
+use goals::{Fact, GatePasses, Goals, Listing, MistakeName, Remark, Report, Seen, Sources, Work};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(30);
 const MOST_ISSUES: usize = 5000;
@@ -27,6 +27,11 @@ enum GoalCommand {
         after_help = "What needs the owner comes first. Each open question has the goal and issue of the unit that asked it, how many units wait on it up to the top, and each option with what choosing it changes, the default marked and the command that answers with it. A question no unit asked, or whose unit works for no goal in the list, belongs to no goal. A question without options has one command, refused until the answer stands between its quotes. Each stuck unit has the first line of its reason and the command that requeues it. When there is neither, the first line says nothing needs the owner.\n\nThe goals follow. Each has five parts, in this order. What you asked for: the goal and the first paragraph of its issue. What you can do now: its issues that are landed or active, as goals list judges them. How we know: for each of those, the gate check that passed, the commit it landed as, its pull request and whether the open run has it. What remains uncertain: its other issues with their state, its stuck units and why, and each fact nothing here can tell, with the reason. Decision needed: the open questions its units asked. A unit filed by one of the goal's units counts as the goal's.\n\nEverything is named by its title with its id after it, also inside text quoted from an issue or a unit. A long reason is cut at 240 characters; --json has all of it.\n\nWith --json it prints one object with the fields needs_the_owner, repo, read_at and goals. needs_the_owner has questions (question, belongs_to with goal and issue or null, asked_by or null, units_waiting, options and command) and stuck (unit, why and command). Each option has key, label, changes, default and command; a question's own command is null when it has options. Each goal has what_you_asked_for (goal, url and reason), what_you_can_do_now (issue and state), how_we_know (issue, check, commit, pull_request and run_has_it), what_remains_uncertain (issues, stuck and unknown) and decision_needed. Each name has title and id. Each of check and commit has fact (known, none or unknown)."
     )]
     Report,
+    #[command(
+        about = "Print the report as a digest of at most 4,000 characters: what needs the owner, then one line for each goal",
+        after_help = "Each open question has its title, the key and label of each option, and the command that answers it. Put the key you choose where the command says OPTION, or your answer between its quotes when the question has no options: it is refused until you do. Each stuck unit has its reason and the command that requeues it.\n\nEach goal has one line: how many of its issues landed, how many of those are active, how many of those may be active because nothing here can tell, and the first uncertain point the report has for it. A point about the goal's own issue comes last, and is given without its name.\n\nWhen the text would pass 4,000 characters, whole goals are left out from the end, then stuck units, then the options of every question, and the last line says what was left out and which command shows it. No question is ever left out: only when the titles and commands of the questions pass 4,000 characters by themselves is the digest longer. A long reason is cut at 240 characters, as in the report.\n\nWith --json it prints one object with the fields text, options_left_out, stuck_left_out and goals_left_out."
+    )]
+    Digest,
     #[command(
         about = "Record that the owner has seen these goals as they stand, which closes their open corrections"
     )]
@@ -156,7 +161,14 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             )
         }
         GoalCommand::List => list(hand),
-        GoalCommand::Report => report(hand),
+        GoalCommand::Report => {
+            let report = report(hand)?;
+            hand.show(&report.human(), &serde_json::to_value(&report)?)
+        }
+        GoalCommand::Digest => {
+            let digest = report(hand)?.digest(crate::BINARY);
+            hand.show(&digest.text, &serde_json::to_value(&digest)?)
+        }
         GoalCommand::Seen { goals } => seen(hand, &goals),
         GoalCommand::Correct(correct) => correct.run(hand),
         GoalCommand::Measures { since } => measures(hand, since),
@@ -245,13 +257,12 @@ fn judged<T>(hand: &mut Hand<'_>, judge: impl FnOnce(&Sources<'_>) -> T) -> T {
     })
 }
 
-fn report(hand: &mut Hand<'_>) -> anyhow::Result<()> {
+fn report(hand: &mut Hand<'_>) -> anyhow::Result<Report> {
     let listing = kept(hand)?;
     let state_dir = hand.state_dir().to_path_buf();
-    let report = judged(hand, |sources| {
+    judged(hand, |sources| {
         goals::report(&state_dir, crate::BINARY, &listing, sources)
-    })?;
-    hand.show(&report.human(), &serde_json::to_value(&report)?)
+    })
 }
 
 fn list(hand: &mut Hand<'_>) -> anyhow::Result<()> {

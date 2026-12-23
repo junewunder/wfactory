@@ -31,6 +31,10 @@ impl Name {
             id,
         }
     }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 impl Display for Name {

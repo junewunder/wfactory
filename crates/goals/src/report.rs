@@ -388,7 +388,7 @@ impl Evidence {
 }
 
 impl NotShown {
-    fn words(&self) -> String {
+    fn said(&self) -> String {
         let state = match (self.state, &self.landed) {
             (Furthest::Proposed, _) => String::from("proposed"),
             (Furthest::Demonstrated, _) => String::from("demonstrated, not landed"),
@@ -404,26 +404,28 @@ impl NotShown {
         } else {
             ""
         };
-        format!("- {}: {state}{closed}", self.issue)
+        format!("{state}{closed}")
     }
 }
 
 impl Uncertain {
-    fn lines(&self) -> Vec<String> {
-        let issues = self.issues.iter().map(NotShown::words);
+    pub(crate) fn points(&self) -> impl Iterator<Item = (&Name, String)> {
+        let issues = self.issues.iter().map(|issue| (&issue.issue, issue.said()));
         let stuck = self
             .stuck
             .iter()
-            .map(|stuck| format!("- {}: stuck. {}", stuck.unit, stuck.why.brief()));
+            .map(|stuck| (&stuck.unit, format!("stuck. {}", stuck.why.brief())));
         let unknown = self.unknown.iter().map(|unsure| {
-            format!(
-                "- {}: cannot tell {}. {}",
-                unsure.about,
-                unsure.what,
-                unsure.why.brief()
-            )
+            let said = format!("cannot tell {}. {}", unsure.what, unsure.why.brief());
+            (&unsure.about, said)
         });
-        issues.chain(stuck).chain(unknown).collect()
+        issues.chain(stuck).chain(unknown)
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.points()
+            .map(|(about, said)| format!("- {about}: {said}"))
+            .collect()
     }
 }
 
@@ -462,13 +464,17 @@ impl GoalReport {
 }
 
 impl Report {
+    pub(crate) fn goals_heading(&self) -> String {
+        format!(
+            "Goals of {}, by the issue list read at {}",
+            self.repo, self.read_at
+        )
+    }
+
     pub fn human(&self) -> String {
         let mut lines = self.needs_the_owner.lines();
         lines.push(String::new());
-        lines.push(format!(
-            "Goals of {}, by the issue list read at {}",
-            self.repo, self.read_at
-        ));
+        lines.push(self.goals_heading());
         for goal in &self.goals {
             lines.push(String::new());
             lines.push(BETWEEN_GOALS.to_owned());

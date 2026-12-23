@@ -923,3 +923,7 @@ The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reas
 ### The report prints a command for each option, not one for the question
 
 One command for a question has to name some option, and an owner who pastes it takes that option without having chosen it. So each option carries its own, ready to paste. A question without options has nothing to choose, so its command leaves the note empty, which `tracker answer` refuses: a placeholder pasted as it stands would settle the question with the placeholder.
+
+### The digest prints one command for a question, and passes its bound before it drops one
+
+A command for each option would fill the digest with commands. One command has to leave the choice open, so it says OPTION, which `tracker answer` refuses because an option's key is lowercase. A question left out of the digest might wait for days unseen, while a digest that is too long is only slower to read, so the bound gives way. A goal's own tracking issue is open until all of the goal is done. As the first uncertain point it would say nothing about most goals, so the digest names it only when the report has no other.
