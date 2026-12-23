@@ -96,6 +96,7 @@ machines! {
     pub mod experiment;
     pub mod owner_view;
     pub mod fault;
+    pub mod move_back;
 }
 
 #[cfg(test)]

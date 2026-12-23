@@ -191,8 +191,15 @@ pub fn log_question_added(question: &Question, blocks: &[UnitId]) {
 pub fn answers(conn: &Connection, unit: UnitId) -> Result<Vec<Answer>, Error> {
     let rows: Vec<QuestionRow> = conn
         .prepare(&format!(
-            "SELECT {QUESTION_COLUMNS} FROM need JOIN question ON question.id = need.on_question
-             WHERE need.unit = ?1 AND question.resolved_at IS NOT NULL ORDER BY need.id"
+            "SELECT {QUESTION_COLUMNS} FROM question
+             LEFT JOIN need ON need.on_question = question.id AND need.unit = ?1
+             WHERE question.resolved_at IS NOT NULL AND (
+                 need.id IS NOT NULL OR question.id IN (
+                     SELECT asked.question FROM effect JOIN asked ON asked.effect = effect.id
+                     WHERE effect.unit = ?1
+                 )
+             )
+             ORDER BY need.id NULLS LAST, question.id"
         ))?
         .query_map(params![unit.0], QuestionRow::read)?
         .collect::<Result<_, _>>()?;

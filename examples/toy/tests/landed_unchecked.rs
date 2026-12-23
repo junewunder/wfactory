@@ -185,7 +185,7 @@ impl World {
         let before = refs();
         let breaches = unchecked_landings(&self.remote, &store).unwrap();
         assert_eq!(refs(), before, "the check moved a ref on the remote");
-        breaches
+        breaches.iter().map(ToString::to_string).collect()
     }
 }
 

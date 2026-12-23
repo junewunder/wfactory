@@ -1,87 +1,11 @@
-use std::collections::BTreeMap;
 use std::fmt;
+use std::process::ExitCode;
 
-use serde::Deserialize;
+use jiff::Timestamp;
 
-const DONE: &str = "done";
-const LEFT_TO_THE_OWNER: [&str; 3] = ["dropped", "parked", "stuck"];
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Unit {
-    pub id: i64,
-    pub title: String,
-    pub state: String,
-    pub attempt: u32,
-}
-
-impl Unit {
-    pub fn is_done(&self) -> bool {
-        self.state == DONE
-    }
-
-    pub fn runs_no_further(&self) -> bool {
-        self.is_done() || LEFT_TO_THE_OWNER.contains(&self.state.as_str())
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct Because {
-    unit: i64,
-    why: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct WaitsOn {
-    unit: i64,
-    on: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct NeedsTheOwner {
-    stuck: Vec<Because>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Waits {
-    needs: Vec<WaitsOn>,
-    waiting: Vec<WaitsOn>,
-    room: Vec<Because>,
-    #[serde(default)]
-    builds: Vec<Because>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Status {
-    pub run: Option<serde::de::IgnoredAny>,
-    needs_the_owner: NeedsTheOwner,
-    waits: Waits,
-}
-
-impl Status {
-    fn reasons(self) -> BTreeMap<i64, Vec<String>> {
-        let because = self
-            .needs_the_owner
-            .stuck
-            .into_iter()
-            .chain(self.waits.room)
-            .chain(self.waits.builds)
-            .map(|line| (line.unit, line.why));
-        let waits = self
-            .waits
-            .needs
-            .into_iter()
-            .chain(self.waits.waiting)
-            .filter(|line| !line.on.is_empty())
-            .map(|line| (line.unit, format!("waits on {}", line.on.join(", "))));
-        let mut reasons: BTreeMap<i64, Vec<String>> = BTreeMap::new();
-        for (unit, why) in because.chain(waits) {
-            if !why.trim().is_empty() {
-                reasons.entry(unit).or_default().push(why);
-            }
-        }
-        reasons
-    }
-}
+use crate::breach::Breach;
+use crate::recovery::Recovery;
+use crate::settled::{Judged, Stands, Verdict};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
@@ -89,75 +13,144 @@ pub enum Ended {
     TimeUp,
 }
 
-#[derive(Debug)]
-struct Line {
-    unit: Unit,
-    reason: Option<String>,
-}
+type Wanted = fn(&Stands) -> bool;
 
 #[derive(Debug)]
 pub struct Report {
     ended: Ended,
-    lines: Vec<Line>,
-    breaches: Vec<String>,
+    verdict: Verdict,
+    recoveries: Vec<Recovery>,
+    breaches: Vec<Breach>,
 }
 
 impl Report {
-    pub fn new(ended: Ended, units: Vec<Unit>, status: Status, breaches: Vec<String>) -> Report {
-        let mut reasons = status.reasons();
-        let mut lines: Vec<Line> = units
-            .into_iter()
-            .map(|unit| Line {
-                reason: reasons
-                    .remove(&unit.id)
-                    .filter(|_| !unit.is_done())
-                    .map(|reasons| reasons.join("; ")),
-                unit,
-            })
-            .collect();
-        lines.sort_by(|a, b| (&a.unit.title, a.unit.id).cmp(&(&b.unit.title, b.unit.id)));
+    pub fn new(
+        ended: Ended,
+        verdict: Verdict,
+        recoveries: Vec<Recovery>,
+        breaches: Vec<Breach>,
+    ) -> Report {
         Report {
             ended,
-            lines,
+            verdict,
+            recoveries,
             breaches,
         }
     }
 
-    pub fn passes(&self) -> bool {
-        self.unexplained() == 0 && self.breaches.is_empty()
+    pub fn unexplained(&self) -> usize {
+        self.of(|stands| matches!(stands, Stands::Unexplained(_)))
+            .count()
+            + self.verdict.vanished.len()
     }
 
-    pub fn unexplained(&self) -> usize {
-        self.lines
+    pub fn recoveries(&self) -> &[Recovery] {
+        &self.recoveries
+    }
+
+    pub fn broken_promises(&self, judged_at: Timestamp) -> Vec<Breach> {
+        let unexplained = self
+            .of(|stands| matches!(stands, Stands::Unexplained(_)))
+            .map(|unit| Breach {
+                title: "A unit is neither done nor explained once the run has settled",
+                said: unit.to_string(),
+                unit: Some(unit.id.0),
+                at: Some(judged_at),
+            });
+        let vanished = self.verdict.vanished.iter().map(|said| Breach {
+            title: "A unit the run was seeded with is not in the store",
+            said: said.clone(),
+            unit: None,
+            at: None,
+        });
+        self.breaches
             .iter()
-            .filter(|line| !line.unit.is_done() && line.reason.is_none())
-            .count()
+            .cloned()
+            .chain(unexplained)
+            .chain(vanished)
+            .collect()
+    }
+
+    pub fn exit(&self) -> ExitCode {
+        if self.unexplained() == 0
+            && self.breaches.is_empty()
+            && !self.recoveries.iter().any(Recovery::fails)
+        {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
+    }
+
+    fn of(&self, wanted: Wanted) -> impl Iterator<Item = &Judged> {
+        self.verdict
+            .units
+            .iter()
+            .filter(move |unit| wanted(&unit.stands))
+    }
+}
+
+impl fmt::Display for Judged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} (unit {}): {}, attempts {}",
+            self.title, self.id, self.state, self.attempt
+        )?;
+        match &self.stands {
+            Stands::Done => Ok(()),
+            Stands::StillMoving(why) | Stands::NeedsAPerson(why) | Stands::Unexplained(why) => {
+                write!(f, ": {why}")
+            }
+        }
     }
 }
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let done = self.lines.iter().filter(|line| line.unit.is_done()).count();
         writeln!(
             f,
-            "{done} of {} units done, {} neither done nor explained; {}",
-            self.lines.len(),
+            "{} of {} units done, {} neither done nor explained; {}",
+            self.of(|stands| *stands == Stands::Done).count(),
+            self.verdict.units.len() + self.verdict.vanished.len(),
             self.unexplained(),
             match self.ended {
                 Ended::Drained => "the queue drained",
                 Ended::TimeUp => "stopped when --for had passed",
             }
         )?;
-        for Line { unit, reason } in &self.lines {
-            write!(
-                f,
-                "  {} (unit {}): {}, attempts {}",
-                unit.title, unit.id, unit.state, unit.attempt
-            )?;
-            match reason {
-                Some(reason) => writeln!(f, ": {reason}")?,
-                None if unit.is_done() => writeln!(f)?,
-                None => writeln!(f, ": status gives no reason")?,
+        let lists: [(&str, Wanted, &[String]); 4] = [
+            ("done", |stands| *stands == Stands::Done, &[]),
+            (
+                "still moving",
+                |stands| matches!(stands, Stands::StillMoving(_)),
+                &[],
+            ),
+            (
+                "needs a person",
+                |stands| matches!(stands, Stands::NeedsAPerson(_)),
+                &self.verdict.left_down,
+            ),
+            (
+                "neither done nor explained",
+                |stands| matches!(stands, Stands::Unexplained(_)),
+                &self.verdict.vanished,
+            ),
+        ];
+        for (title, wanted, others) in lists {
+            let lines: Vec<String> = self
+                .of(wanted)
+                .map(ToString::to_string)
+                .chain(others.iter().cloned())
+                .collect();
+            if !lines.is_empty() {
+                writeln!(f, "{title}:\n  {}", lines.join("\n  "))?;
+            }
+        }
+        if !self.recoveries.is_empty() {
+            writeln!(f, "recovery from each fault:")?;
+            for recovery in &self.recoveries {
+                writeln!(f, "  {recovery}")?;
             }
         }
         if self.breaches.is_empty() {
@@ -177,66 +170,109 @@ impl fmt::Display for Report {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use machines::unit::State;
+    use tracker::UnitId;
 
     use super::*;
+    use crate::recovery::{Stood, Strike};
 
-    fn unit(id: i64, title: &str, state: &str, attempt: u32) -> Unit {
-        Unit {
-            id,
+    fn unit(id: i64, title: &str, state: State, attempt: u32, stands: Stands) -> Judged {
+        Judged {
+            id: UnitId(id),
             title: title.to_owned(),
-            state: state.to_owned(),
+            state,
             attempt,
+            stands,
         }
     }
 
-    fn status() -> Status {
-        serde_json::from_value(json!({
-            "run": null,
-            "needs_the_owner": {"stuck": [{"unit": 4, "why": "no route to host"}]},
-            "waits": {
-                "needs": [{"unit": 2, "on": ["unit 4 (stuck)", "q:key (open)"]}],
-                "waiting": [{"unit": 5, "on": []}],
-                "room": [],
-            },
-        }))
-        .unwrap()
-    }
-
     #[test]
-    fn units_are_listed_by_title_then_id_with_the_reason_status_gives() {
-        let units = vec![
-            unit(5, "Write b", "waiting", 1),
-            unit(4, "Write b", "stuck", 3),
-            unit(2, "Write c", "queued", 0),
-            unit(9, "Write a", "done", 2),
-        ];
-        let report = Report::new(Ended::TimeUp, units, status(), Vec::new());
+    fn the_explained_are_listed_by_whether_they_need_a_person_and_the_unexplained_apart() {
+        let why = String::from;
+        let verdict = Verdict {
+            units: vec![
+                unit(9, "Write a", State::Done, 2, Stands::Done),
+                unit(
+                    4,
+                    "Write b",
+                    State::Stuck,
+                    3,
+                    Stands::NeedsAPerson(why("no route to host")),
+                ),
+                unit(
+                    5,
+                    "Write c",
+                    State::Waiting,
+                    1,
+                    Stands::StillMoving(why("waits on job 7")),
+                ),
+                unit(
+                    2,
+                    "Write d",
+                    State::Queued,
+                    0,
+                    Stands::Unexplained(why("lane-1 sat idle")),
+                ),
+            ],
+            vanished: vec![why("e: no unit carries it")],
+            left_down: vec![why("lane-2 was left down: died twice")],
+        };
+        let report = Report::new(Ended::TimeUp, verdict, Vec::new(), Vec::new());
         assert_eq!(
             report.to_string(),
-            "1 of 4 units done, 1 neither done nor explained; stopped when --for had passed\n  \
-             Write a (unit 9): done, attempts 2\n  \
+            "1 of 5 units done, 2 neither done nor explained; stopped when --for had passed\n\
+             done:\n  \
+             Write a (unit 9): done, attempts 2\n\
+             still moving:\n  \
+             Write c (unit 5): waiting, attempts 1: waits on job 7\n\
+             needs a person:\n  \
              Write b (unit 4): stuck, attempts 3: no route to host\n  \
-             Write b (unit 5): waiting, attempts 1: status gives no reason\n  \
-             Write c (unit 2): queued, attempts 0: waits on unit 4 (stuck), q:key (open)\n\
+             lane-2 was left down: died twice\n\
+             neither done nor explained:\n  \
+             Write d (unit 2): queued, attempts 0: lane-1 sat idle\n  \
+             e: no unit carries it\n\
              every unit had one holder at a time, every state change is in the log, and only checked work landed\n"
         );
-        assert_eq!(report.unexplained(), 1);
-        assert!(!report.passes());
+        assert_eq!(report.exit(), ExitCode::FAILURE);
+        let broken: Vec<(Option<i64>, String)> = report
+            .broken_promises(Timestamp::UNIX_EPOCH)
+            .into_iter()
+            .map(|breach| (breach.unit, breach.said))
+            .collect();
+        assert_eq!(
+            broken,
+            [
+                (
+                    Some(2),
+                    why("Write d (unit 2): queued, attempts 0: lane-1 sat idle")
+                ),
+                (None, why("e: no unit carries it")),
+            ]
+        );
     }
 
     #[test]
     fn a_breach_fails_a_run_whose_units_are_all_done_and_is_printed() {
         let ended = |breaches| {
-            let units = vec![unit(9, "Write a", "done", 2)];
-            Report::new(Ended::Drained, units, status(), breaches)
+            let verdict = Verdict {
+                units: vec![unit(9, "Write a", State::Done, 2, Stands::Done)],
+                vanished: Vec::new(),
+                left_down: Vec::new(),
+            };
+            Report::new(Ended::Drained, verdict, Vec::new(), breaches)
         };
-        assert!(ended(Vec::new()).passes());
-        let broken = ended(vec![String::from("Write a (unit 9) had two holders")]);
-        assert!(!broken.passes());
+        assert_eq!(ended(Vec::new()).exit(), ExitCode::SUCCESS);
+        let broken = ended(vec![Breach {
+            title: "A unit has two holders",
+            said: String::from("Write a (unit 9) had two holders"),
+            unit: Some(9),
+            at: None,
+        }]);
+        assert_eq!(broken.exit(), ExitCode::FAILURE);
         assert_eq!(
             broken.to_string(),
-            "1 of 1 units done, 0 neither done nor explained; the queue drained\n  \
+            "1 of 1 units done, 0 neither done nor explained; the queue drained\n\
+             done:\n  \
              Write a (unit 9): done, attempts 2\n\
              1 breaches of what wf promises\n  \
              Write a (unit 9) had two holders\n"
@@ -244,8 +280,57 @@ mod tests {
     }
 
     #[test]
-    fn a_status_that_no_longer_says_what_units_wait_on_is_refused() {
-        let renamed = json!({"run": null, "needs_the_owner": {"stuck": []}, "waits": {}});
-        assert!(serde_json::from_value::<Status>(renamed).is_err());
+    fn a_run_whose_only_unfinished_units_need_a_person_lists_why_and_exits_zero() {
+        let stuck = Stands::NeedsAPerson(String::from("no route to host"));
+        let verdict = Verdict {
+            units: vec![
+                unit(1, "Write a", State::Done, 1, Stands::Done),
+                unit(2, "Write b", State::Stuck, 3, stuck),
+            ],
+            vanished: Vec::new(),
+            left_down: Vec::new(),
+        };
+        let report = Report::new(Ended::Drained, verdict, Vec::new(), Vec::new());
+        assert_eq!(
+            report.to_string(),
+            "1 of 2 units done, 0 neither done nor explained; the queue drained\n\
+             done:\n  \
+             Write a (unit 1): done, attempts 1\n\
+             needs a person:\n  \
+             Write b (unit 2): stuck, attempts 3: no route to host\n\
+             every unit had one holder at a time, every state change is in the log, and only checked work landed\n"
+        );
+        assert_eq!(report.exit(), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn a_unit_that_never_moved_after_a_fault_fails_a_run_with_nothing_else_wrong() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let strike = Strike {
+            number: 1,
+            fault: "made-up",
+            unit: 1,
+            bound: None,
+            stood: Some(Stood {
+                injected: Timestamp::UNIX_EPOCH,
+                undone: None,
+            }),
+        };
+        let recovery = Recovery::measure(strike, store.sql().unwrap()).unwrap();
+        let report = Report::new(
+            Ended::Drained,
+            Verdict::default(),
+            vec![recovery],
+            Vec::new(),
+        );
+        assert_eq!(report.exit(), ExitCode::FAILURE);
+        assert!(
+            report.to_string().contains(
+                "recovery from each fault:\n  fault 1, made-up on unit 1: injected at 1970-01-01T00:00:00Z, nothing to undo, not recovered: "
+            ),
+            "{report}"
+        );
     }
 }

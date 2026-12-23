@@ -1,9 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod arms;
+mod corrections;
+mod guides;
 #[path = "../../../lane/tests/support/mod.rs"]
 pub(crate) mod support;
 mod told;
+mod usage;
 mod words;
 
 use std::cell::{Cell, RefCell};
@@ -17,6 +20,7 @@ use tracker::{NewUnit, Tracker, Unit};
 use wf::{Cx, Gh, IssueRef, Outcome, Stop, json};
 
 use super::{CodexShare, DEFAULT_SHARE, MODEL, Provider, SHARE};
+use crate::arm::Arm;
 use crate::intake::tests::{WHY_IT_WAS_ASKED, parent_answer, raw_answer};
 use crate::red_base::RedBase;
 use support::{Harness, Reading, Readings, SessionPlan, exited};
@@ -32,12 +36,16 @@ const PASSED: &str =
 thread_local! {
     static GIVEN: RefCell<Option<(Gh, Option<CodexShare>)>> = const { RefCell::new(None) };
     static RED_BASE: RefCell<RedBase> = const { RefCell::new(RedBase::Strict) };
+    static ARM: RefCell<Option<Arm>> = const { RefCell::new(None) };
 }
 
 fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let (gh, share) = GIVEN.with_borrow(|given| given.clone().unwrap());
     let red_base = RED_BASE.with_borrow(RedBase::clone);
-    crate::maintain_with(cx, unit, &gh, share.as_ref(), &red_base)
+    match ARM.with_borrow(Clone::clone) {
+        Some(arm) => crate::maintain_under(cx, unit, &arm, &gh, share.as_ref(), &red_base),
+        None => crate::maintain_with(cx, unit, &gh, share.as_ref(), &red_base),
+    }
 }
 
 const STATUSES: [&str; 2] = [crate::GATE_PASSED, crate::NO_NEW_FAILURES];
@@ -169,6 +177,10 @@ impl Factory {
     }
 
     fn work(&self) -> Vec<Settled> {
+        self.work_in(Mode::UntilEmpty)
+    }
+
+    fn work_in(&self, mode: Mode) -> Vec<Settled> {
         let harness = &self.harness;
         let probes = lane::pull_request_probes(&self.gh, &lane::Repo::new(&harness.root), EVERY);
         let clock = harness.clock.clone();
@@ -194,7 +206,7 @@ impl Factory {
         lane::work(
             &mut setup,
             &Programs::new().with(crate::KIND, maintain),
-            Mode::UntilEmpty,
+            mode,
         )
         .unwrap()
     }
@@ -235,7 +247,7 @@ fn hold(usage: &std::path::Path, plan: Plan, now: Timestamp) -> Timestamp {
         }),
         seven_day: None,
     };
-    lane::take_reading(&plan.file(usage), &full, now, now).unwrap();
+    lane::take_reading(plan, &plan.file(usage), &full, now, now).unwrap();
     reset
 }
 
@@ -370,12 +382,19 @@ fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_re
         vec![exited(1)]
     });
     factory
-        .session(SessionPlan::done("hello"))
+        .session(SessionPlan::done("hi"))
         .session(SessionPlan::done("hello, world"))
         .session(finds())
         .session(SessionPlan::done("hello, world!"))
         .session(passes());
-    let settled = factory.work();
+    let (settled, logged) = support::captured(|| factory.work());
+    assert!(
+        logged
+            .named("observe.failed")
+            .iter()
+            .any(|event| event["observed"] == crate::unit_usage::OBSERVED),
+        "Log the missing usage log and open with the original report and observations"
+    );
     let heads = heads.lock().unwrap();
     let [first, second, third] = &heads[..] else {
         panic!("three rounds each run the gate once: {heads:?}");
@@ -411,7 +430,7 @@ fn judge_changes_reading(factory: &Factory, commit: &str, files: &str, lints: &s
     let first = support::git(&factory.harness.root, &["rev-list", "--reverse", commit]);
     let base = first.lines().next().unwrap();
     format!(
-        "What commit {commit} changed in what judges it since {base}, where it meets the branch it lands on. It covers no later commit.\n\nFiles that judge it:\n{files}\n\nAdded lines that allow or expect a lint:\n{lints}"
+        "What commit {commit} changed in what judges it since {base}, where it meets the branch it lands on. It covers no later commit.\n\nFiles that judge it:\n{files}\n\nAdded lines that allow or expect a lint:\n{lints}\n\nTest files removed:\nnone\n\nTests removed:\nnone\n\nTests newly marked #[ignore]:\nnone\n\nTests moved, matched by name:\nnone"
     )
 }
 
@@ -631,10 +650,12 @@ fn with_no_codex_model_claude_does_every_step_and_no_plan_is_read() {
         .harness
         .sql()
         .query_row(
-            "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') NOT IN (?1, ?2)",
+            "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') NOT IN (?1, ?2, ?3, ?4)",
             [
                 crate::tell_owner::OBSERVED,
                 crate::judge_changes::OBSERVED,
+                crate::no_change::OBSERVED,
+                crate::unit_usage::OBSERVED,
             ],
             |row| row.get(0),
         )

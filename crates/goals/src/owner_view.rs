@@ -6,7 +6,7 @@ use machines::owner_view::{Event, State};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use store::{Change, Transition};
-use tracker::{FACTORY_ACTOR, OWNER_ACTOR};
+use tracker::{FACTORY_ACTOR, OWNER_ACTOR, is_label_name};
 use wf::{Timestamp, UnitId, UnitState, anyhow, json};
 
 use crate::grouped::{Goal, Goals};
@@ -27,6 +27,32 @@ pub enum ViewError {
         "#{number} is a goal in another repo, {url}: the owner's view is kept only for goals in this one"
     )]
     Elsewhere { number: u64, url: String },
+    #[error(
+        "--also names #{0}, the goal being corrected: give another goal's number, or leave it out"
+    )]
+    AlsoItself(u64),
+    #[error(
+        "{0:?} is not a mistake's name: use lowercase letters, digits and dashes, starting with a letter or digit, such as scope-narrowed, and not the word all"
+    )]
+    BadMistakeName(String),
+    #[error(
+        "no correction names the mistake {name} yet: give {}, or add --new-mistake to start a new name", in_use(.used)
+    )]
+    UnusedMistake { name: String, used: Vec<String> },
+}
+
+fn in_use(used: &[String]) -> String {
+    if used.is_empty() {
+        String::from("no --mistake, since no name is in use")
+    } else {
+        format!("one of the names in use ({})", used.join(", "))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MistakeName {
+    InUse,
+    MayBeNew,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,13 +60,21 @@ pub struct Remark {
     pub misunderstood: String,
     pub wanted: Option<String>,
     pub issue: Option<u64>,
+    pub mistake: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Correction {
     pub at: Timestamp,
     #[serde(flatten)]
+    pub recorded: OnGoal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnGoal {
+    #[serde(flatten)]
     pub remark: Remark,
+    pub extended_from: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -55,6 +89,25 @@ struct Recorded {
     state: Option<State>,
     last: i64,
     open: Vec<Correction>,
+    sees: Vec<i64>,
+    corrections: Vec<(i64, Correction)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Judged {
+    NotSince,
+    Corrected { by: i64 },
+    Seen { corrected_first: Option<i64> },
+}
+
+impl Judged {
+    pub(crate) fn corrected_by(self) -> Option<i64> {
+        match self {
+            Judged::NotSince => None,
+            Judged::Corrected { by } => Some(by),
+            Judged::Seen { corrected_first } => corrected_first,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -77,18 +130,31 @@ impl Remark {
                 return Err(ViewError::Blank(flag));
             }
         }
+        if let Some(name) = self.mistake.as_ref().filter(|name| !is_label_name(name)) {
+            return Err(ViewError::BadMistakeName(name.clone()));
+        }
         Ok(self)
     }
 }
 
 impl Correction {
     pub fn words(&self) -> String {
-        let mut words = format!("misunderstood: {}", one_line(&self.remark.misunderstood));
-        if let Some(wanted) = &self.remark.wanted {
+        let OnGoal {
+            remark,
+            extended_from,
+        } = &self.recorded;
+        let mut words = format!("misunderstood: {}", one_line(&remark.misunderstood));
+        if let Some(wanted) = &remark.wanted {
             words.push_str(&format!("; wanted: {}", one_line(wanted)));
         }
-        if let Some(issue) = self.remark.issue {
+        if let Some(issue) = remark.issue {
             words.push_str(&format!("; issue #{issue}"));
+        }
+        if let Some(mistake) = &remark.mistake {
+            words.push_str(&format!("; mistake: {mistake}"));
+        }
+        if let Some(goal) = extended_from {
+            words.push_str(&format!("; extended from goal #{goal}"));
         }
         format!("{words} (recorded {})", self.at)
     }
@@ -125,12 +191,19 @@ impl Recorded {
                 .parse()
                 .map_err(|_| corrupt("to_state", moved.to.clone()))?;
             match event {
-                Event::See => recorded.open.clear(),
-                Event::Correct => recorded.open.push(Correction {
-                    at: moved.at,
-                    remark: serde_json::from_value(moved.detail.clone())
-                        .map_err(|_| corrupt("detail", moved.detail.to_string()))?,
-                }),
+                Event::See => {
+                    recorded.open.clear();
+                    recorded.sees.push(moved.id);
+                }
+                Event::Correct => {
+                    let correction = Correction {
+                        at: moved.at,
+                        recorded: serde_json::from_value(moved.detail.clone())
+                            .map_err(|_| corrupt("detail", moved.detail.to_string()))?,
+                    };
+                    recorded.open.push(correction.clone());
+                    recorded.corrections.push((moved.id, correction));
+                }
                 Event::Change => {}
             }
             recorded.state = Some(to);
@@ -193,6 +266,62 @@ impl OwnerViews {
         self.by_goal
             .get(&goal)
             .map_or(&[], |recorded| recorded.open.as_slice())
+    }
+
+    pub(crate) fn corrections(&self, goal: u64) -> impl Iterator<Item = &Correction> {
+        self.by_goal
+            .get(&goal)
+            .into_iter()
+            .flat_map(|recorded| &recorded.corrections)
+            .map(|(_, correction)| correction)
+    }
+
+    pub(crate) fn all_corrections(&self) -> impl Iterator<Item = (u64, &Correction)> {
+        self.by_goal.keys().flat_map(|goal| {
+            self.corrections(*goal)
+                .map(|correction| (*goal, correction))
+        })
+    }
+
+    pub(crate) fn goals_by_mistake(&self) -> BTreeMap<&str, BTreeSet<u64>> {
+        let mut goals: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
+        for (goal, correction) in self.all_corrections() {
+            if let Some(mistake) = &correction.recorded.remark.mistake {
+                goals.entry(mistake).or_default().insert(goal);
+            }
+        }
+        goals
+    }
+
+    fn refuse_unused(&self, mistake: &str) -> Result<(), ViewError> {
+        let used = self.goals_by_mistake();
+        if used.contains_key(mistake) {
+            return Ok(());
+        }
+        Err(ViewError::UnusedMistake {
+            name: mistake.to_owned(),
+            used: used.into_keys().map(str::to_owned).collect(),
+        })
+    }
+
+    pub(crate) fn judged_since_done(&self, goal: u64, unit: UnitId) -> Judged {
+        let (Some(recorded), Some(done)) = (self.by_goal.get(&goal), self.done_by.get(&unit))
+        else {
+            return Judged::NotSince;
+        };
+        let seen = recorded.sees.iter().find(|see| *see > done);
+        let corrected = recorded
+            .corrections
+            .iter()
+            .map(|(id, _)| id)
+            .find(|id| *id > done);
+        match (seen, corrected) {
+            (None, None) => Judged::NotSince,
+            (None, Some(id)) => Judged::Corrected { by: *id },
+            (Some(see), corrected) => Judged::Seen {
+                corrected_first: corrected.filter(|id| *id < see).copied(),
+            },
+        }
     }
 }
 
@@ -288,22 +417,49 @@ pub fn see(
     Ok(seen)
 }
 
+pub fn open_corrections(state_dir: &Path, goal: u64) -> anyhow::Result<Vec<Correction>> {
+    let history = opened(state_dir)?.transitions(State::NAME, i64::try_from(goal)?)?;
+    Ok(Recorded::of(history)?.open)
+}
+
 pub fn correct(
     state_dir: &Path,
     listing: &Listing,
     number: u64,
+    also: &BTreeSet<u64>,
     remark: Remark,
+    named: MistakeName,
     now: Timestamp,
 ) -> anyhow::Result<Correction> {
     let remark = remark.checked()?;
+    if also.contains(&number) {
+        return Err(ViewError::AlsoItself(number).into());
+    }
     let mut store = opened(state_dir)?;
     let goals = Goals::of(listing, &Work::of(&mut store)?);
-    goals.kept_here(number)?;
+    for goal in std::iter::once(&number).chain(also) {
+        goals.kept_here(*goal)?;
+    }
     let mut change = store.change()?;
     let views = settle(&mut change, &goals, now)?;
-    let detail = serde_json::to_value(&remark)?;
-    let from = views.recorded(number);
-    moves(&mut change, number, from, Event::Correct, detail, now)?;
+    if let (Some(mistake), MistakeName::InUse) = (&remark.mistake, named) {
+        views.refuse_unused(mistake)?;
+    }
+    let extended = also.iter().map(|goal| (*goal, Some(number)));
+    for (goal, extended_from) in std::iter::once((number, None)).chain(extended) {
+        let detail = serde_json::to_value(OnGoal {
+            remark: remark.clone(),
+            extended_from,
+        })?;
+        let from = views.recorded(goal);
+        moves(&mut change, goal, from, Event::Correct, detail, now)?;
+    }
     change.commit()?;
-    Ok(Correction { at: now, remark })
+    Ok(Correction {
+        at: now,
+        recorded: OnGoal {
+            remark,
+            extended_from: None,
+        },
+    })
 }

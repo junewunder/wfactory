@@ -1,19 +1,27 @@
+mod acceptance;
 mod active;
 mod arm;
+mod corrections;
+mod culprit;
+mod effort;
 mod experiment;
 mod flaky_tests;
 mod goal_commands;
+mod guide;
 mod intake;
 mod issue_work;
 mod judge_changes;
 mod lists;
 mod lock;
+mod no_change;
 mod observed;
 mod offered;
+mod on_edit;
 mod overlap;
 mod passing_faults;
 mod propose;
 mod providers;
+mod readiness_command;
 mod red_base;
 mod red_tip;
 mod rules;
@@ -21,22 +29,31 @@ mod tell_owner;
 mod test_target;
 mod trial;
 mod trial_run;
+mod unit_usage;
 mod worker;
 
 use std::process::{Command, ExitCode};
 
 use wf::{Factory, Gh, IssueQueue, Run, RunCheck, SignedDuration, WordsFrom};
 
+use crate::effort::Efforts;
+#[cfg(test)]
+use crate::intake::RAW_FIELDS;
 use crate::intake::readiness;
 #[cfg(test)]
 use crate::issue_work::rounds::work_of;
 #[cfg(test)]
-use crate::issue_work::{ASSIGNMENT, GATE_PASSED, assignment, gate, maintain_with, post_status};
-use crate::issue_work::{NO_NEW_FAILURES, resolvers};
+use crate::issue_work::{
+    ASSIGNMENT, GATE_PASSED, Given, Reported, UPDATES, assignment, gate, maintain_under,
+    maintain_with, post_status, pull_request, review,
+};
+use crate::issue_work::{NO_NEW_FAILURES, read_issue, resolvers};
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
 use crate::trial::Trial;
 
+const MANIFEST: &str = "crates/harness/Cargo.toml";
+const BINARY: &str = env!("CARGO_BIN_NAME");
 const READY: &str = "wf-ready";
 const READINESS: &[&[readiness::Question]] = &[readiness::GENERAL, readiness::HOUSE];
 const WORDS_FROM: WordsFrom = WordsFrom::SignedInAccount;
@@ -64,21 +81,25 @@ fn main() -> ExitCode {
 
 fn factory_asked_for() -> Result<Factory, String> {
     let (share, red_base) = settings()?;
+    let efforts = Efforts::from_env()?;
     let factory = match Trial::from_env()? {
         Some(trial) => trial.factory(),
         None => usual_factory()?,
     };
+    let factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
     let factory = match share {
-        Some(share) => share.register(factory),
+        Some(share) => share.register(factory, efforts.codex),
         None => factory,
     };
-    Ok(offered::register(red_base.register(factory)))
+    Ok(offered::register(
+        red_base.register(efforts.register(factory)),
+    ))
 }
 
 fn usual_factory() -> Result<Factory, String> {
     let factory = Factory::new("wfactory")
         .gh(github())
-        .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .built_from(MANIFEST, BINARY)
         .requires("claude")
         .worker(worker::claude())
         .max_sessions(MAX_SESSIONS)
@@ -114,14 +135,16 @@ fn parts(mut factory: Factory) -> Factory {
     factory = cases::register(factory);
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
+    factory = guide::used::register(factory);
     factory = mining::register(factory, &owner_job_names());
     factory = experiment::register(factory);
     factory = trial_run::register(factory);
     factory = cost::register(factory);
-    factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
     factory = flaky_tests::register(factory);
     factory = overlap::register(factory);
     factory = propose::register(factory);
+    factory = readiness_command::register(factory);
+    factory = culprit::register(factory);
     factory
 }
 
@@ -148,7 +171,15 @@ fn cargo_jobs() -> Vec<Run> {
         ("clippy", "clippy --workspace --all-targets -- -D warnings"),
         (
             "land_fifty",
-            "test -p lane --test script_landing -- --ignored",
+            "test -p lane --test script_landing -- --ignored fifty_independent_changes",
+        ),
+        (
+            "land_ten",
+            "test -p lane --test script_landing -- --ignored a_chain_of_ten_changes",
+        ),
+        (
+            "land_thirty",
+            "test -p lane --test script_landing -- --ignored --nocapture thirty_changes_to_the_same_three_files",
         ),
     ]
     .into_iter()
@@ -274,6 +305,26 @@ mod tests {
     }
 
     #[test]
+    fn each_job_that_lands_a_script_runs_one_ignored_test_that_names_the_job() {
+        let tests = include_str!("../../lane/tests/script_landing.rs");
+        for job in cargo_jobs() {
+            if !job.command.iter().any(|word| word == "--ignored") {
+                continue;
+            }
+            let filter = job.command.last().map(String::as_str).unwrap_or_default();
+            let named: Vec<&str> = tests
+                .split("#[test]")
+                .filter(|test| test.contains(&format!("fn {filter}")))
+                .collect();
+            assert!(
+                matches!(named[..], [test] if test.contains(&format!("start the job {}\"]", job.name))),
+                "End the command of {} with the start of the name of the one ignored test that says to start it, or the job passes having run nothing: {filter}",
+                job.name
+            );
+        }
+    }
+
+    #[test]
     fn focused_jobs_have_names_of_their_own_and_the_test_job_takes_a_target() {
         let mut names = std::collections::BTreeSet::from([check().name]);
         for job in cargo_jobs() {
@@ -289,18 +340,10 @@ mod tests {
         );
     }
 
-    fn names_one_model(id: &str) -> bool {
-        let parts: Vec<&str> = id.split('-').collect();
-        matches!(parts[..], ["claude", family, .., version]
-            if family.starts_with(|first: char| first.is_ascii_lowercase())
-                && !version.is_empty()
-                && version.chars().all(|digit| digit.is_ascii_digit()))
-    }
-
     #[test]
     fn the_worker_is_pinned_to_one_model() {
         assert!(
-            names_one_model(CLAUDE_MODEL),
+            arm::names_one_model(CLAUDE_MODEL),
             "CLAUDE_MODEL is {CLAUDE_MODEL:?}, an alias the provider can point at another model between two sessions of one unit: write a full model id, such as claude-opus-5-6"
         );
         for alias in [
@@ -309,9 +352,10 @@ mod tests {
             "default",
             "claude-opus",
             "claude-opus-latest",
+            "claude-opus/../../elsewhere-5",
         ] {
-            assert!(!names_one_model(alias), "{alias} pins nothing");
+            assert!(!arm::names_one_model(alias), "{alias} pins nothing");
         }
-        assert!(names_one_model("claude-haiku-5-5-20260901"));
+        assert!(arm::names_one_model("claude-haiku-5-5-20260901"));
     }
 }

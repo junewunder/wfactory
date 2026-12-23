@@ -15,6 +15,7 @@ mod codex;
 mod command;
 mod divergence;
 mod draft_close;
+mod effort;
 mod entries;
 mod error;
 mod failed_at;
@@ -33,11 +34,13 @@ mod keyed;
 mod land;
 mod lander;
 mod lander_of;
+mod look_outside;
 mod measure;
 mod missing_program;
 mod name_pattern;
 mod observe;
 mod old_spelling;
+mod on_no_branch;
 mod outage;
 mod owner;
 mod owner_check;
@@ -55,6 +58,7 @@ mod session_build;
 mod session_jobs;
 mod settle;
 mod sign_in;
+mod since_pass;
 mod stack_lander;
 mod stale_lock;
 mod start;
@@ -107,6 +111,7 @@ pub use crate::claude::{
 pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};
+pub use crate::effort::{Effort, UnknownEffort};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
@@ -143,7 +148,7 @@ pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
     LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member, MemberTag,
-    STACK_GATE_TAG, STOPPED_AT_STOP_TIME, stack_gate_tag, unit_scopes_to_land,
+    STACK_GATE_TAG, STOPPED_AT_STOP_TIME, stack_gate_job_tag, stack_gate_tag, unit_scopes_to_land,
 };
 pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
@@ -155,10 +160,12 @@ pub use crate::lander::{
     nothing_to_land, serial,
 };
 pub use crate::lander_of::LanderOf;
+pub use crate::look_outside::{FoundOutside, LookOutside};
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::name_pattern::{BadNamePattern, NamePattern};
 pub use crate::observe::OBSERVE_STEP;
+pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
@@ -178,9 +185,9 @@ pub use crate::pull_request::{
 };
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
-    DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_TOOLS_FOOTER,
-    REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section, log_review_ended,
-    review_prompt,
+    DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_STEP,
+    REVIEW_TOOLS_FOOTER, REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section,
+    log_review_ended, review_prompt,
 };
 pub use crate::reviewed_before::SINCE_REVIEW_DIFF;
 pub use crate::run::{
@@ -199,6 +206,7 @@ pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
+pub use crate::since_pass::SincePass;
 pub use crate::stack_lander::{
     DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, Gated, STACK_LANDER_DIR, STACK_LANDER_STATUS,
     STACK_LANDER_TREE, StackLanded, StackLander, StackRound, ToGate, fence_around,
@@ -241,7 +249,7 @@ pub use crate::work::{
     hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone, stops_claiming, tidy,
     usage_pause, work, work_one, work_tree_of,
 };
-pub use crate::workspace::{PreviousRefusal, Rebase, Workspace};
+pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};
 pub use tracker::{Standing, Stands, Woke};
 
@@ -542,6 +550,7 @@ pub struct Cx<'a> {
     unit: Unit,
     attempt: u32,
     next_seq: u32,
+    later_input: Option<gather::LaterInput>,
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
@@ -574,6 +583,7 @@ impl<'a> Cx<'a> {
             unit: claim.unit.clone(),
             attempt: claim.attempt,
             next_seq: 0,
+            later_input: None,
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
@@ -614,6 +624,7 @@ impl<'a> Cx<'a> {
             unit: entry.unit.clone(),
             attempt: entry.attempt,
             next_seq: entry.steps_from,
+            later_input: None,
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,
@@ -683,6 +694,10 @@ impl<'a> Cx<'a> {
         self.repo
     }
 
+    pub fn state_dir(&self) -> &'a std::path::Path {
+        self.state_dir
+    }
+
     fn git(&self) -> git::Git<'_> {
         git::Git::limited_to(self.settings.git_limit).in_trees_of(
             self.store,
@@ -704,6 +719,12 @@ pub fn work_tree(state_dir: &std::path::Path, unit: UnitId, attempt: u32) -> Pat
     state_dir
         .join(WORK_DIR)
         .join(format!("unit-{unit}-a{attempt}"))
+}
+
+pub fn state_dir_of(tree: &std::path::Path) -> Option<&std::path::Path> {
+    let (unit, attempt) = work_tree_of(tree.file_name()?.to_str()?)?;
+    let state_dir = tree.parent()?.parent()?;
+    (work_tree(state_dir, unit, attempt) == tree).then_some(state_dir)
 }
 
 fn fenced(

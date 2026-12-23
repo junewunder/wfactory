@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use wf::{Reviewed, RunCheck, Verdict, fence_around};
+use wf::{Judged, Reviewed, RunCheck, Verdict, fence_around};
 
 use crate::judge_changes::JudgeChanges;
 
@@ -141,6 +141,23 @@ impl Observed {
             commit: commit.to_owned(),
             judgement,
             detail,
+        });
+    }
+
+    pub fn acceptance(&mut self, commit: &str, command: &str, answer: &Judged) {
+        let (judgement, detail) = match answer {
+            Judged::Pass => (
+                Judgement::Pass,
+                "the command passes on the candidate and fails without the change",
+            ),
+            Judged::Fail { why, .. } => (Judgement::Fail, why.as_str()),
+            Judged::NoVerdict { why } => (Judgement::NoVerdict, why.as_str()),
+        };
+        self.note(Observation {
+            name: String::from("Acceptance"),
+            commit: commit.to_owned(),
+            judgement,
+            detail: format!("{command}\n{detail}"),
         });
     }
 

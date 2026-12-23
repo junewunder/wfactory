@@ -4,30 +4,66 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
+use machines::unit::State;
+use os::Systemd;
 use rusqlite::Connection;
+use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use test_services::{OwnedServices, own_services};
 
-use crate::Programs;
+use crate::breach::Breach;
+use crate::kill::{Kills, keeper};
 use crate::landed::{Remote, unchecked_landings};
-use crate::promises::breaches;
-use crate::report::{Ended, Report, Status, Unit};
+use crate::promises;
+use crate::report::Ended;
+use crate::settled::{SETTLE, Verdict, Watch, World};
 use crate::solutions::SOLUTIONS;
+use crate::{Clock, Programs};
 
 const POLL: Duration = Duration::from_millis(250);
+const STEP_POLL: Duration = Duration::from_millis(10);
 const CLOSES_WITHIN: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Deserialize)]
+struct Unit {
+    #[serde(deserialize_with = "state_named")]
+    state: State,
+}
+
+impl Unit {
+    fn runs_no_further(&self) -> bool {
+        matches!(
+            self.state,
+            State::Done | State::Dropped | State::Parked | State::Stuck
+        )
+    }
+}
+
+fn state_named<'de, D: serde::Deserializer<'de>>(from: D) -> Result<State, D::Error> {
+    String::deserialize(from)?
+        .parse()
+        .map_err(serde::de::Error::custom)
+}
+
+#[derive(Debug, Deserialize)]
+struct Status {
+    run: Option<IgnoredAny>,
+}
 
 pub struct Rig<'a> {
     _services: OwnedServices,
+    jobs: String,
+    os: Systemd,
     toy: Toy,
     remote: Remote,
-    clock: &'a dyn Fn() -> Instant,
+    clock: Clock<'a>,
 }
 
 struct Toy {
     exe: PathBuf,
     root: PathBuf,
     repo: PathBuf,
+    origin: PathBuf,
     service_dir: PathBuf,
 }
 
@@ -37,7 +73,7 @@ impl<'a> Rig<'a> {
         root: &Path,
         functions: &[&str],
         held: &[String],
-        clock: &'a dyn Fn() -> Instant,
+        clock: Clock<'a>,
     ) -> anyhow::Result<Rig<'a>> {
         let world = root.join("world");
         said_by(Command::new(&programs.toy_seed).arg(&world).args(functions))?;
@@ -49,15 +85,27 @@ impl<'a> Rig<'a> {
             exe: programs.toy.clone(),
             root: root.to_path_buf(),
             repo: world.join("repo"),
+            origin: world.join("origin.git"),
             service_dir: PathBuf::from(runtime).join("systemd").join("user"),
         };
         toy.json::<IgnoredAny>(&["schedule", "run", "file-unwritten"])?;
+        let jobs = jobs::name_prefix(&toy.store()?.id().to_string());
         Ok(Rig {
-            _services: toy.own_its_services()?,
+            _services: toy.own_its_services(&jobs)?,
+            jobs,
+            os: Systemd::new(),
             toy,
             remote,
             clock,
         })
+    }
+
+    pub fn kills(&self) -> Kills<'_> {
+        Kills {
+            jobs: &self.jobs,
+            os: &self.os,
+            run: &|command| said_by(command).map(drop),
+        }
     }
 
     pub fn up(&self, lanes: u32) -> anyhow::Result<()> {
@@ -73,11 +121,19 @@ impl<'a> Rig<'a> {
     pub fn until_drained(
         &self,
         bound: Duration,
-        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<()>,
+        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<bool>,
     ) -> anyhow::Result<Ended> {
-        let drained = until(self.clock, bound, || {
-            at_each_look((self.clock)())?;
-            Ok(self.toy.units()?.iter().all(Unit::runs_no_further))
+        let mut list_at = (self.clock.elapsing)();
+        let drained = until(self.clock.elapsing, bound, || {
+            let now = (self.clock.elapsing)();
+            let watching_for_kill = at_each_look(now)?;
+            if now >= list_at {
+                if self.toy.units()?.iter().all(Unit::runs_no_further) {
+                    return Ok(None);
+                }
+                list_at = now + POLL;
+            }
+            Ok(Some(if watching_for_kill { STEP_POLL } else { POLL }))
         })?;
         Ok(if drained {
             Ended::Drained
@@ -88,8 +144,8 @@ impl<'a> Rig<'a> {
 
     pub fn down(&self) -> anyhow::Result<()> {
         self.toy.json::<IgnoredAny>(&["down", "--now"])?;
-        let closed = until(self.clock, CLOSES_WITHIN, || {
-            Ok(self.toy.status()?.run.is_none())
+        let closed = until(self.clock.elapsing, CLOSES_WITHIN, || {
+            Ok(self.toy.status()?.run.map(|_| POLL))
         })?;
         ensure!(
             closed,
@@ -98,14 +154,36 @@ impl<'a> Rig<'a> {
         Ok(())
     }
 
-    pub fn report(&self, ended: Ended) -> anyhow::Result<Report> {
-        let (units, status) = (self.toy.units()?, self.toy.status()?);
-        let mut breaches = breaches(&self.toy.state_dir())?;
-        breaches.extend(unchecked_landings(
-            &self.remote,
-            &self.toy.store()?.read_only()?,
-        )?);
-        Ok(Report::new(ended, units, status, breaches))
+    pub fn judged_once_settled(&self, seeded: &[&str]) -> anyhow::Result<Verdict> {
+        let on_default_branch = |function: &str| self.toy.is_on_the_default_branch(function);
+        let mut world = World {
+            store: self.toy.store_to_read()?,
+            os: &self.os,
+            repo: &self.toy.repo,
+            on_default_branch: &on_default_branch,
+            seeded,
+        };
+        let mut watch = Watch::default();
+        until(self.clock.elapsing, SETTLE, || {
+            watch.look(&mut world, (self.clock.wall)())?;
+            Ok(self
+                .toy
+                .units()?
+                .iter()
+                .any(|unit| !unit.runs_no_further())
+                .then_some(POLL))
+        })?;
+        watch.judge(&mut world, (self.clock.wall)())
+    }
+
+    pub fn log(&self) -> PathBuf {
+        self.toy.state_dir().join(promises::LOG)
+    }
+
+    pub fn breaches(&self) -> anyhow::Result<Vec<Breach>> {
+        let mut breaches = promises::breaches(&self.toy.state_dir())?;
+        breaches.extend(unchecked_landings(&self.remote, &self.read_store()?)?);
+        Ok(breaches)
     }
 }
 
@@ -148,19 +226,41 @@ impl Toy {
         self.repo.join(".wf")
     }
 
+    fn database(&self) -> PathBuf {
+        self.state_dir().join("state.db")
+    }
+
     fn store(&self) -> anyhow::Result<store::Store> {
-        let db = self.state_dir().join("state.db");
+        let db = self.database();
         ensure!(db.is_file(), "the toy made no store at {}", db.display());
         Ok(store::Store::open(&db, uuid::Uuid::nil())?)
     }
 
-    fn own_its_services(&self) -> anyhow::Result<OwnedServices> {
-        let id = self.store()?.id();
-        let jobs = jobs::name_prefix(&id.to_string());
-        let keeper = format!(
-            "{}.service",
-            jobs.replacen("wf-", "wf-keeper-", 1).trim_end_matches('-')
-        );
+    fn store_to_read(&self) -> anyhow::Result<store::Store> {
+        Ok(store::Store::open_to_read(&self.database())?)
+    }
+
+    fn is_on_the_default_branch(&self, function: &str) -> anyhow::Result<bool> {
+        let Some((_, code)) = SOLUTIONS.iter().find(|(name, _)| *name == function) else {
+            bail!("no scripted worker writes {function}");
+        };
+        let path = format!("src/toy/{function}.py");
+        let origin = |args: &[&str]| {
+            said_by(
+                Command::new("git")
+                    .arg("--git-dir")
+                    .arg(&self.origin)
+                    .args(args),
+            )
+        };
+        if origin(&["ls-tree", "--name-only", "HEAD", &path])?.is_empty() {
+            return Ok(false);
+        }
+        Ok(origin(&["show", &format!("HEAD:{path}")])? == code.as_bytes())
+    }
+
+    fn own_its_services(&self, jobs: &str) -> anyhow::Result<OwnedServices> {
+        let keeper = keeper(jobs)?.systemd_unit();
         Ok(own_services(
             &[keeper.clone(), format!("{jobs}*")],
             &[
@@ -267,17 +367,15 @@ pub(crate) fn said_by(command: &mut Command) -> anyhow::Result<Vec<u8>> {
 fn until(
     clock: &dyn Fn() -> Instant,
     bound: Duration,
-    mut done: impl FnMut() -> anyhow::Result<bool>,
+    mut next_look: impl FnMut() -> anyhow::Result<Option<Duration>>,
 ) -> anyhow::Result<bool> {
     let started = clock();
-    loop {
-        if done()? {
-            return Ok(true);
-        }
+    while let Some(delay) = next_look()? {
         let left = bound.saturating_sub(clock().saturating_duration_since(started));
         if left.is_zero() {
             return Ok(false);
         }
-        std::thread::sleep(POLL.min(left));
+        std::thread::sleep(delay.min(left));
     }
+    Ok(true)
 }

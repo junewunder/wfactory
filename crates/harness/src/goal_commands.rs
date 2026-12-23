@@ -1,9 +1,13 @@
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
+use wf::anyhow::Context;
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
-use wf::{Factory, Hand, SignedDuration, anyhow, json};
+use wf::{Factory, Hand, SignedDuration, Timestamp, anyhow, json};
 
-use goals::{Goals, Listing, Remark, Seen, Work};
+use goals::{Goals, Listing, MistakeName, Remark, Seen, Work};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(30);
 const MOST_ISSUES: usize = 5000;
@@ -29,9 +33,56 @@ enum GoalCommand {
         goals: Vec<NonZeroU64>,
     },
     #[command(
-        about = "Record what the owner says was misunderstood about a goal, open until the goal is next seen"
+        about = "Record what the owner says was misunderstood about a goal. Until the goal is next seen, each new attempt at an issue of it reads the correction first"
     )]
     Correct(Correct),
+    #[command(
+        about = "Show how much of what landed the owner accepted without correction, how much of the owner's attention each accepted issue took, how often a reviewer or the owner found work that passed the gate short of the goal, and which mistakes the owner corrected on more than one goal",
+        after_help = "Each measure is a count over a count, then its parts, then the most recent cases where it names them, then what is unknown and why. What is unknown is in neither count, except in the last measure. With nothing to count over, the measure is unknown, never zero.\n\nOutcomes verified without correction: an issue counts once, however many of its units landed. It is verified when each of those landings was followed by goals seen with no goals correct in between, and judged but not verified when any was corrected first. Until then it is unknown.\n\nOwner attention per accepted result: an issue is accepted once its goal was seen after each of its landings, corrected first or not. Counted are the questions the units of those issues asked, their pull requests that only the owner could merge, and the corrections of their goals. A correction extended to more goals counts once. With --since, only corrections made since then count.\n\nGate passes a reviewer found short of the goal: each pass of the gate counts by itself, so a unit sent back once and then passed counts 1 of 2. A pass belongs to the review of the same commit that follows it in the same attempt. It is unknown when that review gave no verdict or none has ended, such as when a pushed pull request is gated again. A gate that fails as the merge base does counts as a pass once a review follows. With --since, only passes since then count, landed or not.\n\nLanded issues the owner found short of the goal: the issues the first measure judged, counting those corrected first. This measure and the one before it name the three most recent they count, each by the title of its unit.\n\nMistakes repeated across goals: the names given with goals correct --mistake that are recorded on two or more goals, each with its goals, over all corrections ever recorded, whatever --since says. A name given twice on one goal is not repeated. A correction extended to more goals counts once, and its name is recorded on each of them. A correction without a name is unknown, and is still one of the corrections counted over.\n\nThe issues and their goals are those of the list the last refresh kept. With --json it prints one object with the fields repo, read_at, since and measures. Each measure has name, counted, over (a number), over_what, relation (of or over), parts, unknown and recent. counted is the sum of the parts, or null when nothing is judged. Each of parts and unknown has count and what or why. Each of recent, empty where the measure names none, has title and unit. The last measure also has repeated, a list with the mistake and the goals of each repeated name."
+    )]
+    Measures {
+        #[arg(
+            long,
+            value_name = "TIME",
+            value_parser = parse_since,
+            help = "Only issues landed and gate passes since this time: a date and time such as 2026-12-10T07:30, or a length such as 8h or 7d for that long ago (each day is 24 hours)"
+        )]
+        since: Option<Since>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Since {
+    At(Timestamp),
+    Ago(SignedDuration),
+}
+
+fn parse_since(text: &str) -> Result<Since, String> {
+    if let Ok(instant) = text.parse::<Timestamp>() {
+        return Ok(Since::At(instant));
+    }
+    if let Ok(on) = text.parse::<DateTime>() {
+        return on
+            .to_zoned_datetime(TimeZone::system())
+            .map(|zoned| Since::At(zoned.timestamp()))
+            .map_err(|error| format!("cannot place the time given: {error}"));
+    }
+    wf::parse_report_window(text).map(Since::Ago).map_err(|_| {
+        format!(
+            "{text:?} is not a time: give a date and time such as 2026-12-10T07:30, or a length such as 8h or 7d"
+        )
+    })
+}
+
+impl Since {
+    fn before(self, now: Timestamp) -> anyhow::Result<Timestamp> {
+        match self {
+            Since::At(instant) => Ok(instant),
+            Since::Ago(ago) => now
+                .checked_sub(ago)
+                .with_context(|| format!("--since {ago} reaches before any time wf can name")),
+        }
+    }
 }
 
 #[derive(Args)]
@@ -48,6 +99,24 @@ struct Correct {
         help = "The number of an issue to name with the correction"
     )]
     issue: Option<NonZeroU64>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "A short plain name for the kind of mistake, such as scope-narrowed, so that goals measures can tell when it is repeated on another goal. A name no correction has used is refused with the names in use"
+    )]
+    mistake: Option<String>,
+    #[arg(
+        long,
+        requires = "mistake",
+        help = "Accept a --mistake name that no correction has used"
+    )]
+    new_mistake: bool,
+    #[arg(
+        long,
+        value_name = "GOAL",
+        help = "Another goal the correction is about too, by its issue number. Give it again for each further goal. The correction closes on each goal when that goal is seen"
+    )]
+    also: Vec<NonZeroU64>,
 }
 
 pub fn register(factory: Factory) -> Factory {
@@ -55,7 +124,7 @@ pub fn register(factory: Factory) -> Factory {
         .command(
             GoalCommand::augment_subcommands(
                 Command::new("goals")
-                    .about("Show which request each issue belongs to, with its units, pull requests and landed commits, and record what the owner makes of it"),
+                    .about("Show which request each issue belongs to, with its units, pull requests and landed commits, record what the owner makes of it, and measure that"),
             )
             .subcommand_required(true),
             run,
@@ -83,6 +152,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         GoalCommand::List => list(hand),
         GoalCommand::Seen { goals } => seen(hand, &goals),
         GoalCommand::Correct(correct) => correct.run(hand),
+        GoalCommand::Measures { since } => measures(hand, since),
     }
 }
 
@@ -104,14 +174,33 @@ impl Correct {
             misunderstood: self.misunderstood,
             wanted: self.wanted,
             issue: self.issue.map(NonZeroU64::get),
+            mistake: self.mistake,
         };
-        let correction = goals::correct(hand.state_dir(), &kept(hand)?, goal, remark, hand.now())?;
+        let named = if self.new_mistake {
+            MistakeName::MayBeNew
+        } else {
+            MistakeName::InUse
+        };
+        let also: BTreeSet<u64> = self.also.into_iter().map(NonZeroU64::get).collect();
+        let correction = goals::correct(
+            hand.state_dir(),
+            &kept(hand)?,
+            goal,
+            &also,
+            remark,
+            named,
+            hand.now(),
+        )?;
+        let mut lines = vec![
+            format!("Goal #{goal} is corrected: {}", correction.words()),
+            format!("The correction is open until goals seen {goal}"),
+        ];
+        lines.extend(also.iter().map(|other| {
+            format!("It is extended to goal #{other}, and open there until goals seen {other}")
+        }));
         hand.show(
-            &format!(
-                "Goal #{goal} is corrected: {}\nThe correction is open until goals seen {goal}",
-                correction.words()
-            ),
-            &json!({"goal": goal, "correction": correction}),
+            &lines.join("\n"),
+            &json!({"goal": goal, "also": also, "correction": correction}),
         )
     }
 }
@@ -136,4 +225,10 @@ fn refresh(hand: &Hand<'_>) -> anyhow::Result<Listing> {
 fn list(hand: &Hand<'_>) -> anyhow::Result<()> {
     let goals = Goals::of(&kept(hand)?, &Work::read(hand.state_dir())?);
     hand.show(&goals.human(), &serde_json::to_value(&goals)?)
+}
+
+fn measures(hand: &Hand<'_>, since: Option<Since>) -> anyhow::Result<()> {
+    let since = since.map(|since| since.before(hand.now())).transpose()?;
+    let measures = goals::measures(hand.state_dir(), &kept(hand)?, &crate::check().name, since)?;
+    hand.show(&measures.human(), &serde_json::to_value(&measures)?)
 }

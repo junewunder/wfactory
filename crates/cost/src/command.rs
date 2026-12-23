@@ -3,11 +3,13 @@ use wf::clap::{Arg, ArgMatches, Command};
 use wf::{Factory, Hand, SignedDuration};
 
 use crate::figures::Figures;
+use crate::forecast::forecast;
 use crate::summary::summary;
 use crate::units::{Group, Units, units};
 
 const UNITS: &str = "units";
 const SUMMARY: &str = "summary";
+const FORECAST: &str = "forecast";
 const SINCE: &str = "since";
 
 pub fn register(factory: Factory) -> Factory {
@@ -16,7 +18,7 @@ pub fn register(factory: Factory) -> Factory {
 
 fn command() -> Command {
     Command::new("cost")
-        .about("Show what the factory's sessions used")
+        .about("Show what the factory's sessions used, and when each plan's windows run out")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
@@ -35,6 +37,11 @@ fn command() -> Command {
                     "Only what landed and what was spent this recently, such as 8h or 7d (each day is 24 hours)",
                 )),
         )
+        .subcommand(
+            Command::new(FORECAST)
+                .about("Show for each plan's 5-hour window and week whether it lasts to its reset at the recent rate, or when it runs out")
+                .after_help("The rate is the points of the window's share used per hour over the 24 hours up to its newest reading, from readings since the window's last reset only. READ is when that newest reading was taken, and the forecast counts on from there.\n\nA reading is a whole percentage. The earliest and latest times are what the first and last reading of those 24 hours allow when each is one point off, in the direction that brings the end closer or puts it further away.\n\nThe forecast is \"too little data\" when the readings span less than an hour or the share moved less than two points, and when the window has reset since its newest reading.\n\nThe readings are those this factory logged as they changed, and the newest one in the usage file that the factories on this machine share.\n\nWith --json it prints one object with the field windows. Each has provider, window, used_percent, read_at, resets_at, points_per_hour (null with too little data) and outlook. outlook is lasts, runs_out, used_up or too_little_data. runs_out comes with runs_out_at, earliest and latest, where latest is null if the window may last to its reset. lasts comes with earliest, null unless the window may run out before its reset."),
+        )
 }
 
 fn since_arg(help: &'static str) -> Arg {
@@ -48,6 +55,11 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let Some((report, matches)) = matches.subcommand() else {
         anyhow::bail!("cost needs a subcommand: see cost --help");
     };
+    if report == FORECAST {
+        let usage_file = lane::usage_file();
+        let forecast = forecast(hand.state_dir(), usage_file.as_deref(), hand.now())?;
+        return hand.show(&forecast.human(), &serde_json::to_value(&forecast)?);
+    }
     let since = matches
         .get_one::<SignedDuration>(SINCE)
         .map(|ago| {

@@ -1,17 +1,26 @@
+use std::path::Path;
+
+use cost::Figures;
 use wf::{
-    Ask, Candidate, Cause, Check, Checked, Cx, Gathered, IssueRef, Outcome, PullRequest, ReviewAsk,
-    Reviewed, Said, Stop, UnitId, Verdict, WorkerChoice, Workspace,
+    Ask, Candidate, Cause, Check, Checked, Cx, Gathered, IssueRef, Judged, Outcome, PullRequest,
+    ReviewAsk, Reviewed, Said, Stop, UnitId, Verdict, WorkerChoice, Workspace,
 };
 
-use super::{GATE_PASSED, NO_NEW_FAILURES, Reported, gate, pull_request, review};
-use crate::PREVIOUS;
+use super::{GATE_PASSED, Given, NO_NEW_FAILURES, Reported, UPDATES, pull_request, review};
 use crate::arm::{Arm, Session, Task};
-use crate::intake::Assignment;
+use crate::guide::CalledFor;
+use crate::intake::{Assignment, news};
 use crate::judge_changes::{self, JudgeChanges};
+use crate::no_change::{self, Trees};
 use crate::observed::Observed;
 use crate::providers::{Attempt, CodexShare};
-use crate::red_base::RedBase;
 use crate::tell_owner::{self, Told};
+use crate::{PREVIOUS, acceptance};
+
+struct Began {
+    guides_called_for: Vec<CalledFor>,
+    assignment: Assignment,
+}
 
 #[derive(Default)]
 struct Learned {
@@ -26,7 +35,7 @@ pub struct Passed {
     observed: Observed,
     reviewer: ReviewAsk,
     attempt: Attempt,
-    red_base: RedBase,
+    began: Began,
 }
 
 impl Passed {
@@ -50,6 +59,10 @@ impl Passed {
         }
     }
 
+    pub fn guides_called_for(&self) -> &[CalledFor] {
+        &self.began.guides_called_for
+    }
+
     fn report(&self) -> String {
         self.attempt.body(tell_owner::below(
             &self.learned.report,
@@ -63,16 +76,18 @@ impl Passed {
         title: &str,
         repo: &str,
         fix: Ask,
+        usage: Option<Figures>,
     ) -> Result<PullRequest, Stop> {
         pull_request(
             Reported {
                 unit,
                 title: title.to_owned(),
                 report: self.report(),
+                usage,
             },
             &self.observed,
             repo,
-            &self.red_base,
+            &self.began.assignment.red_base,
             fix,
             self.reviewer.clone(),
         )
@@ -89,10 +104,24 @@ pub fn rounds(
     arm: &Arm,
     workspace: &Workspace,
     at: &IssueRef,
-    issue: &Gathered,
+    given: &Given,
     share: Option<&CodexShare>,
+    latest: impl Fn(&Path) -> Result<Assignment, String> + Send + Sync + 'static,
 ) -> Result<Rounds, Stop> {
-    let red_base = began_with(workspace, issue)?;
+    let Given {
+        issue, corrections, ..
+    } = given;
+    let began = began_with(cx, arm, workspace, issue)?;
+    let acceptance = match acceptance::command(&began.assignment.body) {
+        Ok(command) => command,
+        Err(why) => return Ok(Rounds::Ended(Outcome::HandedBack { why })),
+    };
+    let first = began.assignment.clone();
+    cx.gather_after_first_session(UPDATES, move |cx, tree| {
+        let later = latest(&tree.path)?;
+        let answers = cx.answers().map_err(|error| error.to_string())?;
+        Ok(news::render(&news::changes(&first, &later)?, &answers)?.unwrap_or_default())
+    });
     let mut previous = match cx.previous_attempt()? {
         Some(previous) => Some(cx.gather(workspace, PREVIOUS, |_| {
             serde_json::to_string_pretty(&previous)
@@ -105,9 +134,10 @@ pub fn rounds(
         None => String::new(),
     };
     let mut ended: fn(String) -> Ended = Ended::Unjudged;
-    let mut observed = Observed::begin(&gate(&red_base), &workspace.path);
+    let gate = given.gate(&began.assignment.red_base);
+    let mut observed = Observed::begin(&gate, &workspace.path);
     for _ in 0..3 {
-        let ask = arm.ask(Session {
+        let ask = given.offers(arm.ask(Session {
             unit: cx.unit(),
             attempt: cx.attempt(),
             task: Task::Work {
@@ -116,18 +146,26 @@ pub fn rounds(
             },
             picked_worker: attempt.writer(),
             issue: issue.clone(),
+            corrections: corrections.clone(),
             previous: previous.take(),
-        });
+            guides_called_for: &began.guides_called_for,
+        }));
         let mut learned = Learned::default();
         let (candidate, report) = match work_of(cx.session_until_settled(workspace, &ask, 2)?) {
             Ok(work) => work,
             Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
         };
+        let trees = observe_trees(cx, workspace, &candidate)?;
+        if trees.are_the_same() {
+            return Ok(Rounds::Ended(Outcome::Needs {
+                question: no_change::question(&report),
+            }));
+        }
         learned.report = report;
         learned.told = cx.observe(workspace, tell_owner::OBSERVED, |tree| {
             tell_owner::told(&tree.path)
         })?;
-        let verdict = cx.check(workspace, &candidate, &[Check::Run(gate(&red_base))])?;
+        let verdict = cx.check(workspace, &candidate, &[Check::Run(gate.clone())])?;
         observed.begin_round();
         observed.gate(candidate.commit(), &verdict);
         let checked = match verdict {
@@ -143,10 +181,31 @@ pub fn rounds(
                 return Ok(Rounds::Ended(Outcome::HandedBack { why }));
             }
         };
+        if let Some(command) = &acceptance {
+            let answer = acceptance::measure(cx, workspace, &candidate, command)?;
+            observed.acceptance(candidate.commit(), command, &answer);
+            match answer {
+                Judged::Pass => {}
+                Judged::Fail { why, .. } => {
+                    ended = Ended::Acceptance;
+                    feedback = format!(
+                        "Fix the change so the issue's acceptance command passes on the candidate and fails without the change. Rerun the gate.\n{command}\n{why}"
+                    );
+                    continue;
+                }
+                Judged::NoVerdict { why } => {
+                    let why = format!(
+                        "Acceptance could not tell on {} ({why})\n{command}",
+                        candidate.commit()
+                    );
+                    return Ok(Rounds::Ended(Outcome::HandedBack { why }));
+                }
+            }
+        }
         let judge_changes = gather_judge_changes(cx, workspace, &candidate, &mut observed)?;
         let reviewer = ReviewAsk {
             worker: attempt.next_reviewer(cx, workspace)?,
-            ..review(at, issue, &judge_changes)
+            ..review(at, given, &judge_changes)
         };
         let reviewed = cx.review(workspace, &candidate, &reviewer)?;
         observed.review(candidate.commit(), &reviewed);
@@ -166,20 +225,43 @@ pub fn rounds(
             observed,
             reviewer,
             attempt,
-            red_base,
+            began,
         })));
     }
     Ok(Rounds::Ended(gives_up(cx, ended(feedback))))
 }
 
-fn began_with(workspace: &Workspace, issue: &Gathered) -> Result<RedBase, Stop> {
-    Assignment::read(&workspace.path.join(issue.relative_path()))
-        .map(|gathered| gathered.red_base)
-        .map_err(|why| Stop::GatherFailed {
-            name: issue.name().to_owned(),
-            why,
-            cause: Cause::Unclassified,
-        })
+fn began_with(
+    cx: &mut Cx<'_>,
+    arm: &Arm,
+    workspace: &Workspace,
+    issue: &Gathered,
+) -> Result<Began, Stop> {
+    Ok(Began {
+        guides_called_for: arm.guides.gather_called_for(cx, workspace, issue)?,
+        assignment: Assignment::read(&workspace.path.join(issue.relative_path())).map_err(
+            |why| Stop::GatherFailed {
+                name: issue.name().to_owned(),
+                why,
+                cause: Cause::Unclassified,
+            },
+        )?,
+    })
+}
+
+fn observe_trees(
+    cx: &mut Cx<'_>,
+    workspace: &Workspace,
+    candidate: &Candidate,
+) -> Result<Trees, Stop> {
+    let repo = cx.repo().clone();
+    let commit = candidate.commit();
+    cx.observe(workspace, no_change::OBSERVED, |tree| {
+        let since = repo
+            .own_changes_start(&tree.base, commit)
+            .map_err(|error| error.to_string())?;
+        Trees::of(&tree.path, &since, commit)
+    })
 }
 
 fn gather_judge_changes(
@@ -203,12 +285,14 @@ fn gather_judge_changes(
 }
 
 pub const GATE_FAILED: &str = "gate failed";
+pub const ACCEPTANCE_FAILED: &str = "acceptance failed";
 pub const REVIEW_ROUNDS: &str = "review rounds";
 pub const SESSION_ENDED: &str = "session ended";
 
 enum Ended {
     Unjudged(String),
     Gate(String),
+    Acceptance(String),
     Review(String),
     Session(Outcome),
 }
@@ -217,6 +301,7 @@ fn named(ended: Ended) -> (Option<&'static str>, Outcome) {
     match ended {
         Ended::Unjudged(why) => (None, Outcome::Cant { why }),
         Ended::Gate(why) => (Some(GATE_FAILED), Outcome::Cant { why }),
+        Ended::Acceptance(why) => (Some(ACCEPTANCE_FAILED), Outcome::Cant { why }),
         Ended::Review(why) => (Some(REVIEW_ROUNDS), Outcome::Cant { why }),
         Ended::Session(outcome) => (Some(SESSION_ENDED), outcome),
     }
@@ -256,6 +341,10 @@ mod tests {
         let why = || String::from("the last words");
         let cant = || Outcome::Cant { why: why() };
         assert_eq!(named(Ended::Gate(why())), (Some("gate failed"), cant()));
+        assert_eq!(
+            named(Ended::Acceptance(why())),
+            (Some("acceptance failed"), cant())
+        );
         assert_eq!(named(Ended::Review(why())), (Some("review rounds"), cant()));
         assert_eq!(named(Ended::Unjudged(why())), (None, cant()));
         for (said, words) in [

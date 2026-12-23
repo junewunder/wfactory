@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -5,23 +6,23 @@ use std::process::{ExitCode, ExitStatus};
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
-use jobs::Ended;
 use proof::HeldSignals;
 use wf::clap::{Arg, ArgMatches, Command, value_parser};
 use wf::{Hand, Judged, json};
 
+use crate::fingerprint::Fingerprint;
 use crate::git::{self, FileAt};
-use crate::manifest::{Manifest, SealedCheck};
+use crate::manifest::{Manifest, Origin, SealedCheck};
 use crate::materialize::{ID, id};
 use crate::relay;
+use crate::removal::remove;
 use crate::split::Use;
 
 pub(crate) const NO_VERDICT: u8 = 75;
 const FAIL: u8 = 1;
 const REPO: &str = "repo";
 const CANDIDATE: &str = "candidate";
-const OWNER_MAY_CHANGE: u32 = 0o700;
-const OWNER_MAY_RUN: u32 = 0o100;
+pub(crate) const OWNER_MAY_RUN: u32 = 0o100;
 
 pub struct Candidate<'a> {
     pub repo: &'a Path,
@@ -32,17 +33,24 @@ pub struct Candidate<'a> {
 pub struct Checked {
     pub title: String,
     pub judged: Judged,
+    pub fingerprint: Result<String, String>,
+    pub differs_from_recorded: Vec<&'static str>,
 }
 
-struct Sealed<'a> {
-    path: &'a str,
-    file: FileAt,
+pub(crate) struct Ended {
+    pub(crate) judged: Judged,
+    pub(crate) output: Option<File>,
+}
+
+pub(crate) struct Sealed<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) file: FileAt,
 }
 
 pub(crate) fn command() -> Command {
     Command::new("check")
         .about("Run a case's sealed check on a candidate revision: exits 0 on a pass, 1 on a fail, 75 on no verdict")
-        .long_about("Check a candidate revision out into a fresh repository in the temporary directory, write the case's sealed files over it, run the sealed command there and remove it all. The command's output goes to stderr.\n\nExits 0 when the command exits 0, 1 when it exits otherwise or runs past its time limit, and 75 for no verdict: the candidate, a sealed file or the program is missing, the command was killed, it exited 75, 126 or 127, which say it could not run, a sealed file was no longer as written when the command ended, or a result the check names was never reported.\n\nThe case's file holds the check as a table sealed_check with command (a list of words, run at the top of the candidate), time_limit (such as \"5m\"), files (paths from the top of the factory's repository) and, to read them from another commit than the landed one, revision (a full commit id). Exit 0 alone cannot tell that the sealed tests ran, so name the results a pass must show in a table sealed_check.results: names (a list), and passed and failed, each a regular expression matched against every line of the command's output, whose first group, or else whole match, is the name of a result that passed or failed. For cargo test, passed is '^test (\\S+) \\.\\.\\. ok$' and failed is '^test (\\S+) \\.\\.\\. FAILED$'. When the command exits 0, a named result reported as failed is a fail, and one never reported is no verdict. TMPDIR chooses the temporary directory, which must be outside both repositories.")
+        .long_about("Check a candidate revision out into a fresh repository in the temporary directory, write the case's sealed files over it, run the sealed command there and remove it all. The command's output goes to stderr.\n\nExits 0 when the command exits 0, 1 when it exits otherwise or runs past its time limit, and 75 for no verdict: the candidate, a sealed file or the program is missing, the command was killed, it exited 75, 126 or 127, which say it could not run, a sealed file was no longer as written when the command ended, or a result the check names was never reported.\n\nThe case's fingerprint is printed beside the verdict, as the journal, git and the case's file give it now, with the parts that differ from the one recorded in the file. It is unknown, with the reason, when the journal does not hold the attempt; the verdict does not depend on it.\n\nThe case's file holds the check as a table sealed_check with command (a list of words, run at the top of the candidate), time_limit (such as \"5m\"), files (paths from the top of the factory's repository) and, to read them from another commit than the landed one, revision (a full commit id). The files of a synthetic case are read from cases/<id>/sealed/ in the checkout, so their paths start there and it has no revision. Exit 0 alone cannot tell that the sealed tests ran, so name the results a pass must show in a table sealed_check.results: names (a list), and passed and failed, each a regular expression matched against every line of the command's output, whose first group, or else whole match, is the name of a result that passed or failed. For cargo test, passed is '^test (\\S+) \\.\\.\\. ok$' and failed is '^test (\\S+) \\.\\.\\. FAILED$'. When the command exits 0, a named result reported as failed is a fail, and one never reported is no verdict. TMPDIR chooses the temporary directory, which must be outside both repositories.")
         .arg(id())
         .arg(Use::arg())
         .arg(
@@ -72,7 +80,18 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
             .get_one::<String>(CANDIDATE)
             .context("check needs --candidate")?,
     };
-    let Checked { title, judged } = check(hand.root()?, id, &candidate, Use::asked(matches)?)?;
+    let Checked {
+        title,
+        judged,
+        fingerprint,
+        differs_from_recorded,
+    } = check(
+        hand.root()?,
+        hand.state_dir(),
+        id,
+        &candidate,
+        Use::asked(matches)?,
+    )?;
     let (code, verdict, why) = match &judged {
         Judged::Pass => (0, "pass", None),
         Judged::Fail { why, .. } => (FAIL, "fail", Some(why)),
@@ -83,25 +102,52 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
         "id": id,
         "title": title,
         "candidate": candidate.revision,
+        "fingerprint": fingerprint.as_ref().ok(),
+        "fingerprint_unknown": fingerprint.as_ref().err(),
+        "differs_from_recorded": differs_from_recorded,
     });
     if let (Some(fields), wf::Value::Object(judged)) =
         (answer.as_object_mut(), serde_json::to_value(&judged)?)
     {
         fields.extend(judged);
     }
-    hand.show(&format!("{title} ({id}): {verdict}{because}"), &answer)?;
+    let fingerprint = match (fingerprint, &differs_from_recorded[..]) {
+        (Err(why), _) => format!("unknown: {why}"),
+        (Ok(fingerprint), []) => fingerprint,
+        (Ok(fingerprint), parts) => format!(
+            "{fingerprint}, not the one its file records: differs in its {}",
+            parts.join(", ")
+        ),
+    };
+    hand.show(
+        &format!("{title} ({id}): {verdict}{because}\nfingerprint {fingerprint}"),
+        &answer,
+    )?;
     Ok(ExitCode::from(code))
 }
 
 pub fn check(
     root: &Path,
+    state_dir: &Path,
     id: &str,
     candidate: &Candidate<'_>,
     purpose: Use,
 ) -> anyhow::Result<Checked> {
     let manifest = Manifest::open(root, id, purpose)?;
-    let span = tracing::info_span!("case", case = id, key = manifest.unit);
+    let span = tracing::info_span!("case", case = id, key = manifest.unit());
     let _entered = span.enter();
+    let (fingerprint, differs_from_recorded) =
+        match Fingerprint::of_case(root, state_dir, &manifest) {
+            Ok(now) => {
+                let differs = manifest
+                    .fingerprint
+                    .as_ref()
+                    .map(|recorded| now.parts_that_differ(recorded))
+                    .unwrap_or_default();
+                (Ok(now.whole), differs)
+            }
+            Err(error) => (Err(format!("{error:#}")), Vec::new()),
+        };
     let judged = judge(root, &manifest, candidate).unwrap_or_else(|error| Judged::NoVerdict {
         why: format!("{error:#}"),
     });
@@ -111,11 +157,15 @@ pub fn check(
         repo = %candidate.repo.display(),
         candidate = candidate.revision,
         judged = ?judged,
+        fingerprint = ?fingerprint,
+        differs_from_recorded = ?differs_from_recorded,
         "case.checked"
     );
     Ok(Checked {
         title: manifest.title,
         judged,
+        fingerprint,
+        differs_from_recorded,
     })
 }
 
@@ -124,7 +174,21 @@ fn judge(root: &Path, manifest: &Manifest, candidate: &Candidate<'_>) -> anyhow:
     let check = manifest
         .sealed_check
         .as_ref()
-        .context("the case has no sealed check: add a table sealed_check to its file")?;
+        .context("the case has no sealed check: derive one with case seal, or add a table sealed_check to its file")?;
+    if let Some(results) = &check.results {
+        results.refuse_no_names()?;
+    }
+    let mut signals = HeldSignals::hold()?;
+    carry_out(root, manifest, check, candidate, &mut signals).map(|ended| ended.judged)
+}
+
+pub(crate) fn carry_out(
+    root: &Path,
+    manifest: &Manifest,
+    check: &SealedCheck,
+    candidate: &Candidate<'_>,
+    signals: &mut HeldSignals,
+) -> anyhow::Result<Ended> {
     ensure!(
         !check.files.is_empty(),
         "its sealed_check names no files, so the candidate would be judged by its own: name the files it is judged by"
@@ -133,9 +197,6 @@ fn judge(root: &Path, manifest: &Manifest, candidate: &Candidate<'_>) -> anyhow:
         .ok()
         .filter(|limit| !limit.is_zero())
         .context("its sealed_check has a time_limit that is not above zero")?;
-    if let Some(results) = &check.results {
-        results.refuse_no_names()?;
-    }
     let sealed = sealed_files(root, manifest, check)?;
     let repo = candidate
         .repo
@@ -143,35 +204,49 @@ fn judge(root: &Path, manifest: &Manifest, candidate: &Candidate<'_>) -> anyhow:
         .with_context(|| format!("cannot find the repository {}", candidate.repo.display()))?;
     let commit = git::commit_named(&repo, candidate.revision)?;
     let outside = temporary_directory_outside([root, &repo])?;
-    let mut signals = HeldSignals::hold()?;
     let scratch = tempfile::Builder::new()
         .prefix("case-check-")
         .tempdir_in(&outside)
         .with_context(|| format!("cannot write in {}", outside.display()))?;
     let tree = scratch.path().join(REPO);
-    let judged = git::make_repository_of_its_own(&repo, &tree, &commit)
+    let ended = git::make_repository_of_its_own(&repo, &tree, &commit)
         .and_then(|()| {
             sealed.iter().try_for_each(|sealed| {
                 write_over(&tree, sealed)
                     .with_context(|| format!("cannot write the sealed {}", sealed.path))
             })
         })
-        .and_then(|()| ran_in(&tree, check, limit, &mut signals))
-        .and_then(|judged| {
+        .and_then(|()| ran_in(&tree, check, limit, signals))
+        .and_then(|ended| {
             refuse_changed(&tree, &sealed)?;
-            Ok(judged)
+            Ok(ended)
         });
     remove(scratch.path())
         .with_context(|| format!("cannot remove {}: remove it", scratch.path().display()))?;
-    judged
+    ended
 }
 
-fn sealed_files<'a>(
+pub(crate) fn sealed_files<'a>(
     root: &Path,
     manifest: &Manifest,
     check: &'a SealedCheck,
 ) -> anyhow::Result<Vec<Sealed<'a>>> {
-    let revision = check.revision.as_ref().unwrap_or(&manifest.landed);
+    let past = match &manifest.origin {
+        Origin::Past(past) => past,
+        Origin::Synthetic(synthetic) => {
+            let files = synthetic.sealed_files(root, &check.files)?;
+            return Ok(check
+                .files
+                .iter()
+                .zip(files)
+                .map(|(path, file)| Sealed { path, file })
+                .collect());
+        }
+    };
+    let revision = match &check.revision {
+        Some(revision) => revision,
+        None => past.landed()?,
+    };
     git::refuse_missing(root, "sealed files' revision", revision)?;
     check
         .files
@@ -291,7 +366,7 @@ fn ran_in(
     check: &SealedCheck,
     limit: Duration,
     signals: &mut HeldSignals,
-) -> anyhow::Result<Judged> {
+) -> anyhow::Result<Ended> {
     let Some((program, args)) = check.command.split_first() else {
         bail!("its sealed_check has an empty command");
     };
@@ -301,57 +376,39 @@ fn ran_in(
     };
     let mut asked = std::process::Command::new(program);
     asked.args(args).current_dir(tree);
-    let (ran, output) = match &check.results {
+    let (ran, mut output) = match &check.results {
         None => {
             asked.stdout(std::io::stderr());
             (proof::run_to_its_end(asked, Some(limit), signals)?, None)
         }
-        Some(results) => {
+        Some(_) => {
             let (ran, output) = relay::keeping_output(asked, |asked| {
                 proof::run_to_its_end(asked, Some(limit), signals)
             })?;
-            (ran, Some((results, output)))
+            (ran, Some(output))
         }
     };
     let ended = match ran.timed_out {
-        true => Ended::Stopped,
+        true => jobs::Ended::Stopped,
         false => ended_with(ran.status)?,
     };
-    match (
+    let judged = match (
         lane::verdict_of(&ended, ran.timed_out, check.time_limit),
-        output,
+        &check.results,
+        &mut output,
     ) {
-        (Judged::Pass, Some((results, mut output))) => results.judge_exit_0(&mut output),
-        (judged, _) => Ok(judged),
-    }
+        (Judged::Pass, Some(results), Some(output)) => results.judge_exit_0(output)?,
+        (judged, _, _) => judged,
+    };
+    Ok(Ended { judged, output })
 }
 
-fn ended_with(status: ExitStatus) -> anyhow::Result<Ended> {
+fn ended_with(status: ExitStatus) -> anyhow::Result<jobs::Ended> {
     use std::os::unix::process::ExitStatusExt;
 
     match (status.code(), status.signal()) {
-        (Some(code), _) => Ok(Ended::Exited { code }),
-        (None, Some(signal)) => Ok(Ended::Signaled { signal }),
+        (Some(code), _) => Ok(jobs::Ended::Exited { code }),
+        (None, Some(signal)) => Ok(jobs::Ended::Signaled { signal }),
         (None, None) => bail!("the command ended with {status}, which says nothing"),
     }
-}
-
-fn remove(scratch: &Path) -> std::io::Result<()> {
-    if std::fs::remove_dir_all(scratch).is_ok() {
-        return Ok(());
-    }
-    let mut closed = vec![scratch.to_path_buf()];
-    while let Some(directory) = closed.pop() {
-        std::fs::set_permissions(
-            &directory,
-            std::fs::Permissions::from_mode(OWNER_MAY_CHANGE),
-        )?;
-        for entry in std::fs::read_dir(&directory)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                closed.push(entry.path());
-            }
-        }
-    }
-    std::fs::remove_dir_all(scratch)
 }

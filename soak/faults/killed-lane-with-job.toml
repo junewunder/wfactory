@@ -1,0 +1,5 @@
+fault = "A lane and its session or check job are killed together"
+promises = ["one-holder-at-a-time", "a-crash-loses-nothing", "only-checked-work-lands"]
+recovers = "alone"
+rig_fault = "kill-lane-with-job"
+why = "The keeper restarts the lane. On replay it finds the job by the open step's tag. A session killed before submitting yields Said::Lost and a killed check gives no verdict. The toy hands the unit back for another attempt."

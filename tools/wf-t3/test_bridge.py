@@ -1,6 +1,6 @@
 """Test of bridge.py against fake factories, a fake ssh and a fake systemctl. Makes no model calls and
 touches no real factory or service. Run it beside bridge.py and overseer.md, or from tools/wf-t3 in the repo."""
-import datetime, fcntl, json, pathlib, shutil, signal, subprocess, sys, tempfile, time
+import datetime, fcntl, json, pathlib, re, shutil, signal, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 GUIDE = HERE/'overseer.md' if (HERE/'overseer.md').exists() else HERE.parent.parent/'docs'/'overseer.md'
@@ -11,9 +11,14 @@ case "$1" in
 up) echo "$@" >> starts; touch running;;
 status) if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
   if test -f faults; then faults=$(cat faults); else faults='[]'; fi
-  echo '{"run":'"$run"',"faults":'"$faults"',"needs_the_owner":{},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"counts":{"claimed":1}}';;
+  if test -f attended; then attended='{"by":"'$(cat attended)'"}'; else attended=null; fi
+  echo '{"run":'"$run"',"attended":'"$attended"',"faults":'"$faults"',"needs_the_owner":{},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"counts":{"claimed":1}}';;
 down) echo down >> downs; rm -f running;;
+attend) test -f running || { echo "no run is open" >&2; exit 1; }; echo "$2" > attended;;
 news) echo "$@" >> news-args
+  name=; for word; do test "$last" = --attended-by && name=$word; last=$word; done
+  superseded() { test -n "$name" && test "$(cat attended)" != "$name"; }
+  if superseded; then echo '{"after":"x","cursor":"'$me'-superseded","woke":false,"items":[],"superseded_by":"'$(cat attended)'"}'; exit 0; fi
   case "$*" in *--wait*) ;; *) echo '{"after":null,"cursor":"'$me'-0","woke":false,"items":[]}'; exit 0;; esac
   case "$(cat mode)" in
   wake) echo '{"after":"x","cursor":"'$me'-woke","woke":true,"items":[
@@ -21,7 +26,8 @@ news) echo "$@" >> news-args
     {"tier":"wake","kind":"unit_stuck","at":"2026-12-19T01:58:30.493Z","unit":32,"title":"Share a callback","says":"cannot: still needs fixing after 3 rounds"},
     {"tier":"wake","kind":"unit_stuck","at":"2026-12-19T02:01:00Z","incident":41,"cause":"network","held_before":1,"says":"2 units are stuck","units":[
       {"unit":33,"title":"Rename the cache","why":"no route to host"},{"unit":34,"title":"Split the lexer","why":"timed out","stuck_again":{"actor":"factory","at":"2026-12-19T01:50:00Z","note":"passed"}}]}]}';;
-  sleep) exec sleep 60;;
+  sleep) i=0; while [ $i -lt 300 ]; do sleep .2; i=$((i+1))
+    if superseded; then echo '{"after":"x","cursor":"'$me'-superseded","woke":false,"items":[],"superseded_by":"'$(cat attended)'"}'; exit 0; fi; done;;
   big) printf '{"after":"x","cursor":"'$me'-big","woke":true,"items":['
     i=0; while [ $i -lt 1500 ]; do printf '{"tier":"summary","kind":"landed","at":"2026-12-19T00:45:57.487Z","unit":%d,"title":"A unit with a fairly long title for padding","says":"landed"},' $i; i=$((i+1)); done
     printf '{"tier":"wake","kind":"unit_stuck","at":"2026-12-19T01:58:30.493Z","unit":1,"says":"stuck"}]}';;
@@ -72,9 +78,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     p = subprocess.Popen(bridge + [str(root), str(root/'factory')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
-    def call(name, error=False, **args):
-        print(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'overseer_'+name, 'arguments': args}}), file=p.stdin, flush=True)
-        r = json.loads(p.stdout.readline())['result']
+    def call(name, error=False, server=p, **args):
+        print(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'overseer_'+name, 'arguments': args}}), file=server.stdin, flush=True)
+        r = json.loads(server.stdout.readline())['result']
         assert bool(r.get('isError')) == error, r
         return r['content'][0]['text'] if error else json.loads(r['content'][0]['text'])
 
@@ -94,11 +100,13 @@ with tempfile.TemporaryDirectory() as tmp:
         (folder/'mode').write_text(mode)
         return json.loads(subprocess.run([str(folder/'factory'), 'news', '--json', '--wait'], cwd=folder, check=True, capture_output=True, text=True).stdout)
 
-    def wait(local, other, minutes=1, generation=None):
+    def attends(folder=root):
+        return (folder/'attended').read_text().strip()
+
+    def wait(local, other, *extra, minutes=1):
         (root/'mode').write_text(local)
         (root/'other'/'mode').write_text(other)
         began = time.monotonic()
-        extra = ['--generation', str(generation)] if generation is not None else []
         done = subprocess.run(bridge + ['wait', str(root), str(root/'factory'), '--minutes', str(minutes), *extra], capture_output=True, text=True, timeout=200)
         assert done.returncode == 0, done
         return done.stdout, time.monotonic() - began
@@ -111,7 +119,9 @@ with tempfile.TemporaryDirectory() as tmp:
         started = call('start', lanes=2, only=['ready', 'small'])
         assert (root/'starts').read_text().splitlines() == ['up --lanes 2 --until 8h --only ready --only small']
         assert started['guide'] == GUIDE.read_text() and started['project_notes'] == 'Project notes.\n'
-        assert started['wait_command'].split()[-5:] == ['wait', str(root), str(root/'factory'), '--generation', '1'] and str(root/'bridge.py') in started['wait_command']
+        assert started['wait_command'].split()[-5:] == ['wait', str(root), str(root/'factory'), '--attended-by', attends()] and str(root/'bridge.py') in started['wait_command']
+        assert re.fullmatch('overseer-[0-9a-f]{8}', attends()) and attends(root/'other') == attends(), 'every machine records the one name'
+        assert 'not_attended' not in started
         assert 'wait_command' in started['next'] and 'guide' in started['next']
         assert set(started['machines']) == {'local', 'other'} and started['machines']['other']['machine'] == 'fakehost'
         assert started['machines']['other']['lanes'][0]['unit'] == 5
@@ -121,12 +131,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert call('start', lanes=5)['run']['id'] == 7
         assert (root/'starts').read_text().splitlines() == ['up --lanes 2 --until 8h --only ready --only small'], 'a second start attaches'
 
+        first_name = attends()
         (root/'watch-active').touch()
         handed = call('take_over')
         unit = next(root.glob('wf-oversee-*')).name + '-7.service'
         assert handed['retired_watch'] == unit and (root/'stopped').read_text().split() == [unit]
         assert handed['guide'] == GUIDE.read_text() and handed['project_notes'] == 'Project notes.\n'
-        assert handed['wait_command'].split()[-1] == '3', 'each start or take-over is a new overseer generation'
+        assert handed['wait_command'].split()[-1] == attends() != first_name, 'each start or take-over attends under a new name'
         assert 'retired_watch' not in call('take_over')
         assert call('status')['machines']['other']['run']['id'] == 7
 
@@ -162,7 +173,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (stuck['kind'], stuck['unit'], stuck['at']) == ('unit_stuck', 32, '2026-12-19T01:58:30.493Z')
         assert first['other'] == dict(host='fakehost', state='stopped', cursor_before='other-0', cursor_after='other-0', items=[], new_faults=[], cleared_faults=[])
         assert second['other']['state'] == 'news' and second['other']['items'] == []
-        assert record[2]['text'] + '\n' == out and record[2]['generation'] is None
+        assert record[2]['text'] + '\n' == out and record[2]['overseer'] is None
         assert wakes('--since', record[1]['ended']) == record[1:] and wakes('--since', '2999-01-01') == []
         local = datetime.datetime.fromisoformat(record[2]['ended']).astimezone().replace(tzinfo=None).isoformat()
         assert wakes('--since', local) == record[2:], 'a time without an offset is local'
@@ -206,11 +217,11 @@ with tempfile.TemporaryDirectory() as tmp:
         state('cursors.json').write_text(good)
 
         before = cursors()
-        out, took = wait('wake', 'wake', generation=1)
-        assert out.startswith('superseded:') and took < 30, out
+        out, took = wait('wake', 'wake', '--generation', '1')
+        assert out.startswith('superseded:') and attends() in out and took < 30, 'a wait command from before names is superseded: ' + out
         assert cursors() == before, 'a superseded wait moves no cursor'
         late = wakes()[-1]
-        assert late['ended_by'] == 'superseded' and late['generation'] == 1 and late['text'] + '\n' == out, late
+        assert late['ended_by'] == 'superseded' and late['overseer'] is None and late['text'] + '\n' == out, late
         assert {name: m['cursor_after'] for name, m in late['machines'].items()} == before
         assert {m['state'] for m in late['machines'].values()} == {'not_asked'}
 
@@ -236,16 +247,18 @@ with tempfile.TemporaryDirectory() as tmp:
         out, _ = wait('quiet', 'quiet')
         assert out.splitlines()[-1] == 'woke: news' and 'left_down:lane-2' in out and 'low_disk' not in out, out
 
-        generation = int(call('take_over')['wait_command'].split()[-1])
+        old = attends()
+        call('take_over')
         assert told() == {}, 'a take-over forgets the faults told'
         module = 'import sys, bridge; bridge.setup(*sys.argv[1:3]); '
 
         def inside(code):
             return subprocess.run([sys.executable, '-c', module + code, str(root), str(root/'factory')], cwd=root, check=True, capture_output=True, text=True, timeout=100).stdout
 
-        inside(f'bridge.keep(dict(generation={generation - 1}, ended=bridge.now(), machines={{}}), {{}}, {{"other": ["low_disk"]}})')
-        assert told() == {}, 'a wait that outlives a take-over cannot mark faults told for the new overseer'
-        out, _ = wait('quiet', 'quiet', generation=generation)
+        inside(f'bridge.keep(dict(overseer="{old}", ended=bridge.now(), machines=dict(other={{}})), {{"other": "late"}}, {{"other": ["low_disk"]}})')
+        assert told() == {} and cursors()['other'] != 'late', 'a wait that outlives a take-over moves nothing for the new overseer'
+        out, _ = wait('quiet', 'quiet', '--attended-by', attends())
+        assert wakes()[-1]['overseer'] == attends() and f'--attended-by {attends()}' in (root/'other'/'news-args').read_text().splitlines()[-1]
         assert out.splitlines()[-1] == 'woke: news' and 'low_disk' in out and 'left_down:lane-2' in out, out
 
         (root/'other'/'faults').write_text('not json')
@@ -274,7 +287,56 @@ with tempfile.TemporaryDirectory() as tmp:
         far = wakes()[-1]['machines']['far']
         assert far['state'] == 'unreachable' and 'No route to host' in far['error'] and far['cursor_before'] is far['cursor_after'] is None, far
 
-        stopped = call('stop')
+        taken = call('take_over')
+        assert set(taken['not_attended']) == {'far'} and 'No route to host' in taken['not_attended']['far'], taken
+        del settings['roots'][str(root)]['factories']['far']
+        (root/'config.json').write_text(json.dumps(settings))
+        faults()
+
+        name, before = attends(), cursors()
+        (root/'other'/'attended').write_text('overseer-elsewhere')
+        out, _ = wait('quiet', 'quiet', '--attended-by', name)
+        assert out.splitlines()[-1] == 'woke: time' and 'overseer-elsewhere attends its run' in out and f'./factory attend {name}' in out, out
+        assert cursors() == before | {'local': f'{root.name}-quiet'} and wakes()[-1]['machines']['other']['state'] == 'superseded', 'only the local factory says who is current'
+        (root/'other'/'attended').write_text(name)
+
+        copy = root/'copy'
+        copy.mkdir()
+        for file in ('bridge.py', 'overseer.md', 'config.json'):
+            shutil.copy(root/file, copy)
+        second = subprocess.Popen([sys.executable, str(copy/'bridge.py'), str(root), str(root/'factory')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        blocked = None
+        try:
+            before = cursors()
+            for folder in (root, root/'other'):
+                (folder/'mode').write_text('sleep')
+            asked = (root/'news-args').read_text().count('--wait')
+            blocked = subprocess.Popen(taken['wait_command'].split(), stdout=subprocess.PIPE, text=True)
+            while (root/'news-args').read_text().count('--wait') == asked:
+                time.sleep(.05)
+            call('take_over', server=second)
+            assert attends() != name
+            out = blocked.communicate(timeout=30)[0]
+            assert out.startswith(f'superseded: another thread, {attends()}, has taken over') and blocked.returncode == 0, 'a take-over through another copy of the bridge ends a wait in progress: ' + out
+            out, took = wait('wake', 'wake', '--attended-by', name)
+            assert out.startswith('superseded:') and attends() in out and took < 30, out
+            assert cursors() == before, 'a wait superseded through another copy moves no cursor'
+            assert [w['ended_by'] for w in wakes()[-2:]] == ['superseded'] * 2
+            refused = call('stop', error=True)
+            assert refused + '\n' == out and not (root/'downs').exists() and (root/'running').exists(), 'a superseded server stops nothing: ' + refused
+        finally:
+            if blocked and blocked.poll() is None:
+                blocked.terminate()
+                blocked.wait(timeout=30)
+            second.stdin.close()
+            second.wait()
+
+        fresh = subprocess.Popen(bridge + [str(root), str(root/'factory')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            stopped = call('stop', server=fresh)
+        finally:
+            fresh.stdin.close()
+            fresh.wait()
         assert (root/'downs').read_text().split() == ['down'] and stopped['run'] is None
     finally:
         p.stdin.close()
