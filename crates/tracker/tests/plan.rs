@@ -194,6 +194,10 @@ fn a_bad_entry_refuses_the_whole_plan_by_its_line_and_leaves_the_queue_as_it_was
             r#"{"title":"b","needs":["q:unasked"]}"#,
             "line 2: no question q:unasked",
         ),
+        (
+            r#"{"title":"b","needs":["job:4"]}"#,
+            "line 2: it needs job:4, and no unit can need a job",
+        ),
         (r#"{"title":""}"#, "line 2: a unit needs a title"),
         (
             r#"{"title":"b","labels":["Big"]}"#,
@@ -214,6 +218,79 @@ fn a_bad_entry_refuses_the_whole_plan_by_its_line_and_leaves_the_queue_as_it_was
             assert!(refused.contains(says), "{refused}, not {says}");
         }
         assert_eq!(queued(&tracker), 1, "{bad}");
+    }
+}
+
+fn assert_refused(tracker: &mut Tracker<'_>, lines: &[&str], says: &str) {
+    let entries = plan(lines);
+    let before = (tracker.list(None).unwrap(), tracker.all_needs(at(1)));
+    for refused in [
+        tracker.preview_plan(&entries, at(1)),
+        tracker.add_plan(&entries, at(1)),
+    ] {
+        let refused = refused.expect_err(says).to_string();
+        assert!(refused.contains(says), "{refused}, not {says}");
+    }
+    let after = (tracker.list(None).unwrap(), tracker.all_needs(at(1)));
+    assert_eq!(format!("{before:?}"), format!("{after:?}"));
+}
+
+#[test]
+fn a_need_on_an_id_the_plan_itself_would_be_given_is_refused_as_no_such_unit() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    for next in 1..=3 {
+        let first = format!(r#"{{"title":"b","needs":[{next}]}}"#);
+        let own = format!(r#"{{"title":"b","needs":[{}]}}"#, next + 1);
+        let (first_says, own_says) = (
+            format!("unit {next}: no such unit"),
+            format!("unit {}: no such unit", next + 1),
+        );
+        let good = r#"{"name":"a","title":"a"}"#;
+        let urgent = r#"{"name":"a","title":"a","priority":5}"#;
+        for (lines, says) in [
+            ([good, &first], format!("line 2: {first_says}")),
+            ([good, &own], format!("line 2: {own_says}")),
+            ([&first, good], format!("line 1: {first_says}")),
+            ([&first, urgent], format!("line 1: {first_says}")),
+            ([&own, urgent], format!("line 1: {own_says}")),
+        ] {
+            assert_refused(&mut tracker, &lines, &says);
+        }
+        tracker.add("queued", "", "unit", at(0)).unwrap();
+    }
+}
+
+#[test]
+fn an_entry_whose_key_is_open_is_refused_for_a_need_that_could_not_be_added_to_its_unit() {
+    let db = Db::new();
+    let mut store = db.store();
+    let mut tracker = Tracker::new(&mut store);
+    tracker
+        .add_plan(
+            &plan(&[
+                r#"{"name":"api","title":"api","key":"k/api"}"#,
+                r#"{"title":"docs","key":"k/docs","needs":["api"]}"#,
+            ]),
+            at(0),
+        )
+        .unwrap();
+    let new = r#"{"name":"new","title":"new","needs":[2]}"#;
+    for (needs, says) in [
+        ("[99]", "line 2: unit 99: no such unit"),
+        ("[3]", "line 2: unit 3: no such unit"),
+        (r#"["q:unasked"]"#, "line 2: no question q:unasked"),
+        (r#"["job:4"]"#, "line 2: it needs job:4"),
+        ("[1]", "line 2: unit 1 \"api\" cannot need itself"),
+        ("[2]", "line 2: unit 1 \"api\" cannot need unit 2 \"docs\""),
+        (
+            r#"["new"]"#,
+            "line 2: unit 1 \"api\" cannot need unit 3 \"new\"",
+        ),
+    ] {
+        let open = format!(r#"{{"title":"api","key":"k/api","needs":{needs}}}"#);
+        assert_refused(&mut tracker, &[new, &open], says);
     }
 }
 

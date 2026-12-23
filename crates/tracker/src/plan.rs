@@ -10,7 +10,8 @@ use serde_json::Value;
 
 use crate::added::{insert_unit, log_added, log_ensured, open_under_key, refuse_unfit};
 use crate::branches::NamedBy;
-use crate::needs::needs_of;
+use crate::needs::{insert_need, needs_of};
+use crate::questions::question_id;
 use crate::{Error, NewUnit, On, Tracker, Unit, UnitId, load};
 
 pub const DEFAULT_KIND: &str = "unit";
@@ -118,6 +119,10 @@ pub enum PlanFault {
     NoSuchName { name: String, names: String },
     #[error("it needs {0} twice: name it once")]
     NeedTwice(PlanNeed),
+    #[error(
+        "it needs {0}, and no unit can need a job: a job is waited on mid-run by the unit that started it, with cx.wait_on"
+    )]
+    NeedsJob(On),
     #[error("the needs close a circle, so none of these could ever start: {0}")]
     Circle(String),
 }
@@ -258,6 +263,9 @@ fn write_plan(
     order: &[usize],
     now: Timestamp,
 ) -> Result<Vec<Written>, Error> {
+    for entry in plan {
+        refuse_absent_needs(conn, entry).map_err(|fault| at_line(entry, fault))?;
+    }
     let mut ids: BTreeMap<&str, UnitId> = BTreeMap::new();
     let mut written = Vec::new();
     for &at in order {
@@ -300,7 +308,47 @@ fn write_plan(
             on,
         });
     }
+    refuse_lacks_no_need_could_add(conn, plan, &written)?;
     Ok(written)
+}
+
+fn refuse_absent_needs(conn: &Connection, entry: &PlanEntry) -> Result<(), PlanFault> {
+    for need in &entry.needs {
+        let PlanNeed::Thing(on) = need else {
+            continue;
+        };
+        match on {
+            On::Unit(id) => {
+                load(conn, *id).map_err(PlanFault::Refused)?;
+            }
+            On::Question(question) => {
+                question_id(conn, question)
+                    .and_then(|found| found.ok_or_else(|| Error::NoSuchQuestion(question.clone())))
+                    .map_err(PlanFault::Refused)?;
+            }
+            On::Job(_) => return Err(PlanFault::NeedsJob(on.clone())),
+            On::Probe { .. } | On::Time(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn refuse_lacks_no_need_could_add(
+    conn: &Connection,
+    plan: &[PlanEntry],
+    written: &[Written],
+) -> Result<(), Error> {
+    conn.execute_batch("SAVEPOINT lacks")?;
+    for Written { unit, entry, .. } in written {
+        for lack in &unit.lacks {
+            if let (Some(id), Some(on)) = (unit.id, &lack.on) {
+                insert_need(conn, id, on)
+                    .map_err(|error| at_line(&plan[*entry], PlanFault::Refused(error)))?;
+            }
+        }
+    }
+    conn.execute_batch("ROLLBACK TO lacks; RELEASE lacks")?;
+    Ok(())
 }
 
 fn write_entry(
