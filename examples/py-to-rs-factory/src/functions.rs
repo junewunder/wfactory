@@ -13,23 +13,60 @@ const READ_THE_SOURCE: &str = include_str!("functions.py");
 #[serde(tag = "why", rename_all = "snake_case")]
 pub enum Reason {
     Class,
-    Decorated { with: String, line: usize },
-    Generator { line: usize },
+    Decorated {
+        with: String,
+        line: usize,
+    },
+    Generator {
+        line: usize,
+    },
     Coroutine,
-    Partial { written: String },
+    Partial {
+        written: String,
+    },
     Value,
-    OtherNameFor { name: String },
-    BoundOnlySometimes { line: usize },
-    BoundMoreThanOnce { lines: Vec<usize> },
-    NotBound { line: usize },
-    BindsUnreadNames { line: usize, written: String },
-    NoSource { file: String },
-    ChangedWhileRunning { by: String, line: usize },
-    ChangesItsDefault { parameter: String, line: usize },
-    SetsAnAttribute { written: String, line: usize },
-    NotUnderstood { written: String, line: usize },
-    CallsUnportable { name: String },
-    ReadsUnsettled { name: String },
+    OtherNameFor {
+        name: String,
+    },
+    BoundOnlySometimes {
+        line: usize,
+    },
+    BoundMoreThanOnce {
+        lines: Vec<usize>,
+    },
+    NotBound {
+        line: usize,
+    },
+    BindsUnreadNames {
+        by: String,
+        line: usize,
+        written: String,
+    },
+    NoSource {
+        file: String,
+    },
+    ChangedWhileRunning {
+        by: String,
+        line: usize,
+    },
+    ChangesItsDefault {
+        parameter: String,
+        line: usize,
+    },
+    SetsAnAttribute {
+        written: String,
+        line: usize,
+    },
+    NotUnderstood {
+        written: String,
+        line: usize,
+    },
+    CallsUnportable {
+        name: String,
+    },
+    ReadsUnsettled {
+        name: String,
+    },
 }
 
 impl fmt::Display for Reason {
@@ -70,9 +107,9 @@ impl fmt::Display for Reason {
                     "line {line} names it, and no source read here defines it"
                 )
             }
-            Reason::BindsUnreadNames { line, written } => write!(
+            Reason::BindsUnreadNames { by, line, written } => write!(
                 f,
-                "line {line} can bind or export names that only running it shows: {}",
+                "line {line} of {by} can bind or export names that only running it shows: {}",
                 on_one_line(written)
             ),
             Reason::NoSource { file } => write!(f, "{file} is compiled and has no source to read"),

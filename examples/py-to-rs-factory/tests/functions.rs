@@ -414,6 +414,157 @@ fn names_that_only_running_a_module_shows_are_listed_as_a_reason() {
 }
 
 #[test]
+fn a_change_to_all_that_is_not_read_is_listed_and_so_are_the_names_the_module_binds() {
+    let price = "def price(x): return x\n";
+    for change in [
+        "def export(f):\n    __all__.append(f.__name__)\n    return f\n@export\n",
+        "for n in ['price']: __all__.append(n)\n",
+        "for n in ['price']: __all__ += [n]\n",
+        "if len('a'): __all__.append('price')\n",
+        "with open('a'): __all__.extend(['price'])\n",
+        "def fill():\n    global __all__\n    __all__ = ['price']\nfill()\n",
+        "def fill(names): names.append('price')\nfill(__all__)\n",
+        "def fill():\n    names = __all__\n    names.append('price')\nfill()\n",
+        "names = __all__\nnames.append('price')\n",
+        "__all__ = names = []\nnames.append('price')\n",
+        "__all__[:] = ['price']\n",
+        "import sys\nsys.modules[__name__].__all__.append('price')\n",
+        "def fill(module): module.__all__.append('price')\nimport named\nfill(named)\n",
+        "def export(f):\n    f.__globals__['__all__'].append(f.__name__)\n    return f\n@export\n",
+    ] {
+        let source = Source::of(&[("named.py", &format!("__all__ = []\n{change}{price}"))]);
+        let listed = source.listed();
+        assert_eq!(listed.whys("named.*")[0], "binds_unread_names", "{change}");
+        assert_eq!(listed.get("named.price")["public"], true, "{change}");
+    }
+    for change in [
+        "import named\nnamed.__all__.append('price')\n",
+        "import named\nnamed.__all__ = ['price']\n",
+        "import named\nnamed.__all__ += ['price']\n",
+        "from named import __all__ as names\ndef fill(): names.append('price')\n",
+        "def fill():\n    from named import __all__ as names\n    names.append('price')\n",
+        "import sys\ndef fill(f): sys.modules[f.__module__].__all__.append(f.__name__)\n",
+    ] {
+        let source = Source::of(&[
+            (
+                "named.py",
+                &format!("__all__ = ['_kept']\ndef _kept(): return 1\n{price}"),
+            ),
+            ("other.py", change),
+        ]);
+        let listed = source.listed();
+        assert_eq!(listed.whys("named.*"), ["binds_unread_names"], "{change}");
+        assert_eq!(listed.get("named.*")["reasons"][0]["by"], "other.py");
+        for name in ["named.price", "named._kept"] {
+            assert_eq!(listed.get(name)["public"], true, "{change}");
+        }
+    }
+    let through_a_star = Source::of(&[
+        (
+            "_named.py",
+            "__all__ = []\ndef export(f):\n    __all__.append(f.__name__)\n    return f\n\
+             @export\ndef _price(x): return x\n",
+        ),
+        ("shown.py", "from _named import *\n"),
+    ])
+    .listed();
+    assert_eq!(through_a_star.whys("shown.*"), ["binds_unread_names"]);
+    let read = Source::of(&[
+        ("a.py", "__all__ = ['f']\n__all__ += ['g']\ndef f(): return 1\ndef g(): return 1\ndef h(): return 1\n"),
+        (
+            "b.py",
+            "import a\nNAMES = a.__all__ + ['x']\nALL = [*a.__all__]\nfor n in a.__all__: pass\n\
+             def has(n): return n in a.__all__\ndef names(): return sorted(a.__all__)\n",
+        ),
+    ])
+    .listed();
+    for name in ["a.*", "a.h", "b.*"] {
+        assert!(!read.by_name.contains_key(name), "{name}");
+    }
+}
+
+#[test]
+fn an_exception_is_plain_only_when_every_constructor_it_can_run_is_listed() {
+    let source = |classes: &str| {
+        format!(
+            "import time, urllib.error\ndef other(self, text): self.at = time.time()\n\
+             class Base(Exception):\n    def __init__(self, text): super().__init__(time.time())\n\
+             {classes}\ndef f(x): raise Late(x)\n"
+        )
+    };
+    for classes in [
+        "class Late(Base): pass",
+        "class Middle(Base): pass\nclass Late(Middle): pass",
+        "class Late(ValueError, Base): pass",
+        "class Late(urllib.error.HTTPError): pass",
+        "class Late(OSError): pass",
+        "class Late(Exception): __init__ = other",
+        "class Late(Exception): __new__: object = other",
+        "class Late(Exception):\n    if len('a'):\n        def __init__(self, text): other(self, text)",
+        "class Late(Exception):\n    for __init__ in [other]: pass",
+        "class Late(Exception): locals()['__init__'] = other",
+        "class Late(Exception): pass\nLate.__init__ = other",
+        "class Meta(type): pass\nclass Late(Exception, metaclass=Meta): pass",
+    ] {
+        let listed = Source::of(&[("late.py", &source(classes))]).listed();
+        assert_eq!(listed.whys("late.f"), ["calls_unportable"], "{classes}");
+        assert_eq!(listed.get("late.f")["calls"], json!(["late.Late"]));
+    }
+    let outside = Source::of(&[(
+        "late.py",
+        &source("class Late(urllib.error.HTTPError): pass"),
+    )])
+    .listed();
+    assert_eq!(
+        outside.get("late.Late")["reasons"][1]["written"],
+        "urllib.error.HTTPError"
+    );
+    for classes in [
+        "class Late(Exception): pass",
+        "class Middle(ValueError):\n    'Why.'\n    code = 3\nclass Late(Middle): ...",
+    ] {
+        let listed = Source::of(&[("late.py", &source(classes))]).listed();
+        assert!(listed.whys("late.f").is_empty(), "{classes}");
+        assert_eq!(listed.get("late.f")["raises"][0]["exception"], "late.Late");
+    }
+}
+
+#[test]
+fn an_import_inside_a_function_is_understood_only_when_its_full_path_is_listed() {
+    for (body, named) in [
+        (
+            "try:\n        import numpy\n    except Exception:\n        return False\n    return True",
+            "numpy",
+        ),
+        ("import antigravity\n    return x", "antigravity"),
+        ("import os.path as p\n    return x", "os.path"),
+        ("from numpy import array\n    return x", "numpy.array"),
+        ("from math import floor, sin\n    return x", "math.sin"),
+        ("def inner():\n        import numpy\n    return x", "numpy"),
+        (
+            "from lazy import gone\n    return x",
+            "from lazy import gone",
+        ),
+    ] {
+        let listed = Source::of(&[("lazy.py", &format!("def f(x):\n    {body}\n"))]).listed();
+        assert_eq!(listed.whys("lazy.f"), ["not_understood"], "{body}");
+        assert_eq!(listed.get("lazy.f")["reasons"][0]["written"], named);
+    }
+    let listed = Source::of(&[
+        (
+            "lazy.py",
+            "def f(x):\n    from math import floor\n    return floor(x)\n\
+             def g(x):\n    from other import h\n    import other\n    return h(x)\n",
+        ),
+        ("other.py", "def h(x): return x\n"),
+    ])
+    .listed();
+    assert!(listed.whys("lazy.f").is_empty());
+    assert!(listed.whys("lazy.g").is_empty());
+    assert_eq!(listed.get("lazy.g")["calls"], json!(["other.h"]));
+}
+
+#[test]
 fn a_function_handed_on_to_be_called_is_understood_only_when_its_body_is_read() {
     let listed = Source::of(&[(
         "handed.py",
@@ -689,6 +840,9 @@ fn a_library_value_changed_or_used_up_by_a_call_is_not_settled() {
         ("[]", "return list(map(x, [VALUE]))"),
         ("[]", "return functools.partial(x, VALUE)"),
         ("[]", "VALUE.change_somehow(x)"),
+        ("[0]", "return [0 for VALUE[0] in x]"),
+        ("[0]", "return {0: 0 for _ in x for VALUE[0] in x}"),
+        ("[0]", "return list(0 for VALUE[0] in x)"),
         ("[[]]", "VALUE[0].change_somehow(x)"),
         ("bytearray(4)", "struct.Struct('b').pack_into(VALUE, 0, x)"),
         (
@@ -752,6 +906,7 @@ fn a_name_outside_the_library_is_understood_only_when_its_full_path_is_listed() 
             "decimal.getcontext",
         ),
         ("def f(): return context().prec", "decimal.getcontext"),
+        ("def f(): context().prec: int", "decimal.getcontext"),
         (
             "def f(x):\n    with decimal.localcontext(): return x / 3",
             "decimal.localcontext",
@@ -861,6 +1016,18 @@ fn an_attribute_set_on_anything_not_bound_inside_the_function_is_a_reason() {
         (
             "def f(shelves): shelves[0].size, x = 1, 2",
             "shelves[0].size",
+        ),
+        (
+            "def f(shelf, xs): return [0 for shelf.size in xs]",
+            "shelf.size",
+        ),
+        (
+            "def f(shelf, xs): return {x: 0 for x in xs for shelf.size in xs}",
+            "shelf.size",
+        ),
+        (
+            "def f(xs): return [0 for decimal.getcontext().prec in xs]",
+            "decimal.getcontext().prec",
         ),
         (
             "def f(x):\n    made = x\n    made.top.size = 1",
