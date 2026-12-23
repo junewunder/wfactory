@@ -8,7 +8,7 @@ use crate::intake::Assignment;
 const URL: &str = "https://github.test/o/r/issues/42";
 const BODY: &str = "Readers leave before the page greets them.\r\nThe greeting is\r\nalso hard to change.\n\nGreet sooner, from a file.";
 
-fn assignment() -> Assignment {
+pub fn assignment() -> Assignment {
     Assignment::from_gathered(
         &json!({
             "number": 42,

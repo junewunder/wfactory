@@ -71,7 +71,7 @@ impl Checkout {
             uncertain: String::from("nothing"),
             next: String::from("nothing"),
         };
-        self.records().close(id, &closing).unwrap();
+        self.records().close(id, &closing, &[]).unwrap();
         id
     }
 

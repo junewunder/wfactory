@@ -1221,7 +1221,16 @@ fn status_names_a_long_command_run_again_and_again_with_one_command_line_as_wort
             run * 1000 + 300,
         );
     }
-    ran_for(&mut store, &os, "make analysis", "/work", 3000, 3500);
+    let unit = (String::from(lane::WF_UNIT), String::from("4"));
+    ran_as(
+        &mut store,
+        &os,
+        "make analysis",
+        "/work",
+        (3000, 3500),
+        0,
+        BTreeMap::from([unit.clone()]),
+    );
     for run in 0..3 {
         let from = run * 1000;
         ran_as(
@@ -1233,7 +1242,8 @@ fn status_names_a_long_command_run_again_and_again_with_one_command_line_as_wort
             2,
             BTreeMap::new(),
         );
-        let lane = BTreeMap::from([(String::from(lane::WF_UNIT), String::from("4"))]);
+        let attempt = (String::from(lane::WF_ATTEMPT), String::from("1"));
+        let lane = BTreeMap::from([unit.clone(), attempt]);
         ran_as(
             &mut store,
             &os,
