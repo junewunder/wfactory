@@ -100,7 +100,7 @@ pub fn programs_written_by_hand(source: &str, whole_file_is_tests: bool) -> Vec<
     found
 }
 
-fn is_test_file(relative: &Path) -> bool {
+pub fn is_test_file(relative: &Path) -> bool {
     relative
         .components()
         .any(|part| part.as_os_str() == "tests")

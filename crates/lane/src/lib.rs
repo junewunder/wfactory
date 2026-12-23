@@ -20,6 +20,7 @@ mod effort;
 mod entries;
 mod error;
 mod failed_at;
+mod failed_check_steps;
 mod fence;
 mod gather;
 mod git;
@@ -120,6 +121,7 @@ pub use crate::entries::{
 };
 pub use crate::error::Error;
 pub use crate::failed_at::{FailedAt, failed_at};
+pub use crate::failed_check_steps::{FailedCheckStep, failed_check_steps};
 pub use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Held, Looked,
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
@@ -128,7 +130,7 @@ pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
 };
-pub use crate::git::{GIT_PROTOCOLS_ENV, ToolError};
+pub use crate::git::{GIT_PROTOCOLS_ENV, ToolError, held_by_another_git};
 pub use crate::github::{
     Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
     REFUSALS_FORGOTTEN_AFTER, Refused, github_file, read_github, refused_for_rate_limit,

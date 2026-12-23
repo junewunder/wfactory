@@ -247,12 +247,14 @@ mod tests {
         };
         let run = Run {
             root: fixture.dir.path(),
+            repo: fixture.dir.path().join("repo"),
             database: fixture.dir.path().join("state.db"),
             up: &|| panic!("a kill runs no up"),
         };
         let mut injector = Injector::new(
             &plan,
             &run,
+            crate::injector::tests::remote(fixture.dir.path()),
             |_| Some("two"),
             fixture.store.read_only().unwrap(),
             &|| Timestamp::UNIX_EPOCH,

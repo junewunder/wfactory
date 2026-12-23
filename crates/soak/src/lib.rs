@@ -6,6 +6,7 @@ mod injector;
 mod kill;
 mod landed;
 mod leftovers;
+mod on_disk;
 mod plan;
 mod promises;
 mod random;
@@ -84,7 +85,7 @@ pub struct Options {
         value_name = "NAME,NAME",
         value_delimiter = ',',
         value_parser = fault_name,
-        help = "Inject stalled-worker, store-locked, store-moved, worker-fails, starts-refused, starts-slow or kill-TARGET@STEP when the selected unit has the step open. store-locked holds a write transaction on the state database, by default for longer than a writer waits for it. store-moved sets the version of the state database one past what the toy understands, then restores it and runs up. worker-fails makes every worker exit non-zero at once. starts-refused makes the service manager refuse every start, and starts-slow makes it take longer over each. Say how long a fault other than a kill stands with NAME:LENGTH, such as store-locked:90s. Name a fault twice to inject it twice, one at a time. Use --faults kill alone to list the kills without starting a run"
+        help = "Inject stalled-worker, remote-away, remote-rewound, store-locked, store-moved, tree-deleted, lock-left, worker-fails, starts-refused, starts-slow or kill-TARGET@STEP when the selected unit has the step open. remote-away takes the bare remote away for a second by default. remote-rewound needs a prior landing. It records the commit it removes and fails the run if it comes back. A unit stopped for carrying that commit is expected to be stuck and name it. store-locked holds a write transaction on the state database, by default for longer than a writer waits for it. store-moved sets the version of the state database one past what the toy understands, then restores it and runs up. tree-deleted deletes the directory of the unit's work tree during its session. lock-left leaves an empty lock file as a killed git would: beside the index of the unit's work tree when the plan strikes its session, beside the unit's branch when it strikes a check. The factory removes the branch's lock only when it is in the way and two minutes old, so a run that ends sooner lists it as left behind. worker-fails makes every worker exit non-zero at once. starts-refused makes the service manager refuse every start, and starts-slow makes it take longer over each. Say how long a fault stands with NAME:LENGTH, such as store-locked:90s, except remote-rewound, tree-deleted, lock-left and the kills, which nothing undoes. Name a fault twice to inject it twice, one at a time. A tree already gone or a lock already there cannot be struck again, so tree-deleted and lock-left then wait, for the unit's next attempt or for the lock to go. Use --faults kill alone to list the kills without starting a run"
     )]
     pub faults: Vec<String>,
     #[arg(
@@ -293,12 +294,14 @@ fn soak(
     };
     let faulted = Run {
         root: dir,
+        repo: rig.repo(),
         database: rig.database(),
         up: &|| rig.up_again(),
     };
     let mut injector = Injector::new(
         plan,
         &faulted,
+        rig.remote()?,
         function_of,
         rig.read_store()?,
         clock.wall,
@@ -314,11 +317,16 @@ fn soak(
         .context("the last faults could not be ended");
     let ended = ended?;
     undone?;
-    let verdict = rig.judged_once_settled(chosen);
+    let verdict = rig.judged_once_settled(chosen, &injector.remote);
     let judged_at = (clock.wall)();
     let recoveries = injector.recoveries();
     rig.down()?;
-    let report = Report::new(ended, verdict?, recoveries?, rig.breaches()?);
+    let report = Report::new(
+        ended,
+        verdict?,
+        recoveries?,
+        rig.breaches(&injector.remote)?,
+    );
     let leftovers = rig.leftovers()?;
     let mut broken = report.broken_promises(judged_at);
     broken.extend(leftovers.breaches());
@@ -368,7 +376,7 @@ mod tests {
             vec![],
             vec![
                 "--faults",
-                "kill-lane@rebase,stalled-worker,starts-slow,store-locked:90s,worker-fails:5s,store-moved,starts-refused,kill-lane-with-job@session",
+                "kill-lane@rebase,remote-away:2s,remote-rewound,stalled-worker,starts-slow,store-locked:90s,worker-fails:5s,store-moved,starts-refused,kill-lane-with-job@session",
             ],
             vec![
                 "--faults",
@@ -398,7 +406,7 @@ mod tests {
                 "--seed",
                 "9",
                 "--faults",
-                "stalled-worker,stalled-worker",
+                "stalled-worker,stalled-worker,tree-deleted,lock-left",
                 "--dir",
                 "/tmp/left-out",
                 "--reproductions",
@@ -433,6 +441,7 @@ mod tests {
         for (fault, why) in [
             ("store-moved:0s", "is not a length"),
             ("kill-lane@session:5s", "without a length"),
+            ("lock-left:5s", "without a length"),
             ("made-up", "stalled-worker, store-locked, store-moved"),
         ] {
             let refused = parsed(&["--faults", fault]).unwrap_err().to_string();

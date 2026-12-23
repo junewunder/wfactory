@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use wf::{Answer, QuestionId, Reply, Tracker, Unit, UnitId};
+use wf::{Answer, QuestionId, Reply, Submitter, Tracker, Unit, UnitId};
 
 use super::*;
 use crate::intake::tests::{from_raw, raw_answer};
@@ -72,6 +72,8 @@ impl Attempt {
             &ToolScope {
                 unit: &self.unit,
                 attempt: 1,
+                submitter: Submitter::Session,
+                session: "a session",
                 workspace: self.tree.path(),
                 answers,
             },

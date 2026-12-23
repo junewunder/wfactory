@@ -16,6 +16,7 @@ use crate::judge_changes::{self, JudgeChanges};
 use crate::no_change::{self, Trees};
 use crate::observed::Observed;
 use crate::providers::{Attempt, CodexShare};
+use crate::splitting::finish_as_split;
 use crate::tell_owner::{self, Told};
 use crate::{PREVIOUS, acceptance, test_proofs};
 
@@ -147,6 +148,7 @@ pub fn rounds(
     let mut ended: fn(String) -> Ended = Ended::Unjudged;
     let gate = given.gate(&began.assignment.red_base);
     let mut observed = Observed::begin(&gate, &workspace.path);
+    let mut fix_asked_on: Option<String> = None;
     if let Some(plan_first) = &arm.plan_first {
         plan_first.begin(cx, workspace)?;
     }
@@ -165,7 +167,13 @@ pub fn rounds(
             guides_called_for: &began.guides_called_for,
         }));
         let mut learned = Learned::default();
-        let (candidate, report) = match work_of(cx.session_until_settled(workspace, &ask, 2)?) {
+        let said = cx.session_until_settled(workspace, &ask, 2)?;
+        if let Some(gh) = &given.files_pieces_with
+            && let Some(split) = finish_as_split(cx, workspace, gh, &began.assignment, &said)?
+        {
+            return Ok(Rounds::Ended(split));
+        }
+        let (candidate, report) = match work_of(said) {
             Ok(work) => work,
             Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
         };
@@ -224,6 +232,7 @@ pub fn rounds(
             }
         }
         let mut base_tests = None;
+        let mut since_review = None;
         if began.wants_test_proofs() {
             let proofs = test_proofs::measure(cx, workspace, &candidate)?;
             observed.proof(candidate.commit(), &proofs.new_tests);
@@ -234,18 +243,25 @@ pub fn rounds(
                 continue;
             }
             base_tests = proofs.gather_base_tests(cx, workspace)?;
+            if let Some(reviewed) = &fix_asked_on {
+                let since = test_proofs::measure_since_review(cx, workspace, &candidate, reviewed)?;
+                observed.since_review(&since);
+                since_review = Some(since.gather(cx, workspace)?);
+            }
         }
         let judge_changes = gather_judge_changes(cx, workspace, &candidate, &mut observed)?;
-        let reviewer = ReviewAsk {
+        let mut reviewer = ReviewAsk {
             worker: attempt.next_reviewer(cx, workspace)?,
             ..test_proofs::shown_to_the_reviewer(review(at, given, &judge_changes), base_tests)
         };
+        reviewer.read_first.extend(since_review);
         let reviewed = cx.review(workspace, &candidate, &reviewer)?;
         observed.review(candidate.commit(), &reviewed);
         match reviewed {
             Reviewed::Pass { .. } => {}
             Reviewed::Fix { findings } => {
                 ended = Ended::Review;
+                fix_asked_on = Some(candidate.commit().to_owned());
                 feedback = arm.wording.review_found(&findings);
                 continue;
             }

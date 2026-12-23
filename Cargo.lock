@@ -666,6 +666,7 @@ dependencies = [
  "machines",
  "os",
  "proc-macro2",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1155,6 +1156,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "synthetic-factory"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jobs",
+ "os",
+ "rusqlite",
+ "serde",
+ "store",
+ "synthetic",
+ "tempfile",
+ "wf",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1261,6 +1278,7 @@ dependencies = [
 name = "toy"
 version = "0.1.0"
 dependencies = [
+ "cases",
  "clap",
  "jiff",
  "os",

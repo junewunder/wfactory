@@ -182,6 +182,14 @@ impl std::fmt::Display for Ends {
     }
 }
 
+pub fn worked_by(unit: &Unit) -> Result<Option<Id>> {
+    if unit.kind != KIND {
+        return Ok(None);
+    }
+    let Asked { experiment, .. } = unit.payload()?;
+    Ok(Some(experiment))
+}
+
 fn cases(count: usize) -> &'static str {
     if count == 1 { "case" } else { "cases" }
 }

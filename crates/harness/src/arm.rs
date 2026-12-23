@@ -43,6 +43,12 @@ pub struct FirstInputs {
     pub fix: Vec<Input>,
 }
 
+impl FirstInputs {
+    fn are_none(&self) -> bool {
+        self.work.is_empty() && self.fix.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Input {
@@ -203,8 +209,14 @@ fn spelled(name: &str) -> Result<Arm, String> {
 }
 
 impl Arm {
+    pub fn hidden_tool(&self) -> Option<&'static str> {
+        let worker = self.worker.as_ref()?.name.as_deref()?;
+        worker::hideable_tools().find(|tool| worker::name_without(tool) == worker)
+    }
+
     pub fn fingerprint(&self, default_worker: &ClaudeCode) -> String {
-        let runs_the_default = self.worker.as_ref().is_none_or(|it| it.name.is_none());
+        let runs_the_default =
+            self.hidden_tool().is_some() || self.worker.as_ref().is_none_or(|it| it.name.is_none());
         let ClaudeCode {
             model,
             effort,
@@ -278,6 +290,7 @@ impl Arm {
                 .as_ref()
                 .and_then(|choice| choice.name.as_deref())
                 .unwrap_or("default"),
+            hidden_tool = self.hidden_tool(),
             checks = names(ask.may_run.iter().map(|check| check.name.as_str())),
             jobs = names(ask.may_start.iter().map(|job| job.name.as_str())),
             first_inputs = names(ask.read_first.iter().map(Gathered::name)),

@@ -2,19 +2,19 @@ mod filing;
 
 use std::collections::BTreeSet;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wf::IssueRef;
 
 use super::Assignment;
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Split {
     pub issue: IssueRef,
     pub pieces: Vec<Piece>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Piece {
     pub key: String,
@@ -28,7 +28,7 @@ pub struct Piece {
     pub question: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckedSplit {
     split: Split,
     url: String,
@@ -313,4 +313,4 @@ fn inside_a_word(text: &str, at: usize) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
