@@ -7,6 +7,7 @@ mod comparison;
 mod counts;
 mod decisions;
 mod design;
+mod due;
 mod files;
 mod find;
 mod finding;
@@ -40,6 +41,7 @@ pub use crate::comparison::{
 };
 pub use crate::counts::{ArmCounts, SessionCount, TrialCounts, UsageCount, count_trials};
 pub use crate::design::{Design, Lack};
+pub use crate::due::Due;
 pub use crate::find::{Found, Matched};
 pub use crate::finding::{Finding, Recommendation};
 pub use crate::goal::{BadGoal, Goal};

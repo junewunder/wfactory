@@ -1,7 +1,9 @@
-use experiments::{ArmCounts, Id, Lineage, Record, State, Trials, UsageCount};
+use experiments::{Adoptions, ArmCounts, Id, Lineage, Record, State, Trials, UsageCount};
 use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value, json};
+
+use super::adoptions::{headline, named};
 
 const EARLIER: &str = "earlier_closings";
 const SHOWN_OTHERWISE: [&str; 13] = [
@@ -22,8 +24,8 @@ const SHOWN_OTHERWISE: [&str; 13] = [
 
 #[derive(Args)]
 #[command(
-    about = "Show everything the record of one experiment holds, the chain it follows from and what follows from it",
-    long_about = "Show everything the record of one experiment holds, then what it was closed with before each reopen, oldest first, then the chain it follows from, first ancestor first, then the experiments that follow directly from it. One that another replaces says so in its first line. Each distinct session id counts once toward the budget. Token totals include what trials reported, with the number of trials that reported no usage. Closed experiments show the counts saved at close. Other experiments use trials in this state directory."
+    about = "Show everything the record of one experiment holds, the chain it follows from, what follows from it and the adoptions that rest on it",
+    long_about = "Show everything the record of one experiment holds, then what it was closed with before each reopen, oldest first, then the chain it follows from, first ancestor first, then the experiments that follow directly from it, then the adoptions that rest on it, marked when retired or due for review. One that another replaces says so in its first line. Each distinct session id counts once toward the budget. Token totals include what trials reported, with the number of trials that reported no usage. Closed experiments show the counts saved at close. Other experiments use trials in this state directory."
 )]
 pub struct Show {
     #[arg(help = "The experiment's id, such as E-001")]
@@ -62,6 +64,15 @@ impl Show {
         }
         lines.extend(chain(&lineage));
         lines.extend(children(&lineage));
+        let adoptions = Adoptions::of_checkout(hand.root()?).resting_on(self.id)?;
+        if !adoptions.is_empty() {
+            json["adoptions"] = adoptions.iter().map(named).collect();
+        }
+        lines.extend(
+            adoptions
+                .iter()
+                .map(|adopted| format!("adoption: {}", headline(adopted))),
+        );
         hand.show(&lines.join("\n"), &json)
     }
 }

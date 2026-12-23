@@ -248,6 +248,10 @@ The replacement is found in the record that says `replaces`. Written in both fil
 
 One decision may rest on two experiments, and be made long after both closed. Stored in the experiment, it would edit a finished record and exist twice. What would reopen it is required because a line of guidance outlives the memory of why it is there. The adopted text is held to its file, so changing it there fails the gate until someone looks at the record again. Reopening an experiment it cites does not, since that would punish writing down a doubt. The adopted text alone may name a path outside the repo, since the tracked file already does. No check can tell that an adoption changed the default arm without giving its fingerprints; whoever reads the diff must.
 
+### An adoption due for review is found on reading and fails nothing
+
+Nobody rereads what would reopen an adoption when a later experiment overturns the one behind it. So the experiments' own records say when it is due. A mark stored in the adoption would need someone to remember it. Only a contradicting experiment closed as supported counts, since an open or inconclusive one has shown nothing yet. Failing the gate would punish whoever closed the later experiment honestly, and stop unrelated work until the adoption was settled. The cost: it surfaces only to someone who lists adoptions or shows the experiment.
+
 ### An adoption is looked back at by the sessions given its arm, not by a date
 
 A merge changes nothing until `up` moves the run onto a build that has it, so counting from its date would take in sessions that never had the change. A session belongs to the arm last given to its attempt before it started: a restart gives the arm again to an attempt already at work, and the session keeps what it began with. The first comparison with enough sessions stands, since a later one would answer for whatever changed since. Both sides need enough, because a rate from a few sessions says nothing. Sessions that made no call are left out: a usage limit can end dozens at once, and they would read as a fall.
