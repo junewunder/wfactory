@@ -8,7 +8,7 @@ mod owner_view;
 mod work;
 
 pub use crate::grouped::{Goal, GoalIssue, Goals, goal_in_the_same_repo};
-pub use crate::listing::{LISTING_FILE, Listed, Listing, Parent};
+pub use crate::listing::{LISTING_FILE, Listed, Listing, Parent, reason_in};
 pub use crate::measures::{Counted, Measure, Measures, Named, Repeated, Unknown, measures};
 pub use crate::owner_view::{
     Correction, MistakeName, OnGoal, Remark, Seen, ViewError, correct, open_corrections,

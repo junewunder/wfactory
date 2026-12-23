@@ -662,6 +662,10 @@ A comment's creation time misses an edit, and GitHub's edited flag stays set fro
 
 Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template differ in a word or two and must stay apart. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
 
+### The owner's request is filed in their own words, last in the body
+
+Issues drafted in a session hold the session's reading of what the owner said, and once a request is cut into issues nothing else holds the original. So the command changes nothing in it and refuses only an empty one. The title and the reason are given apart, because a command that worked them out would paraphrase. The reason comes first, where a goal's reason is read, and the command reads it back before it files anything. The words come last, so a code fence left open in them swallows nothing. The issue gets no label: writing down what was asked for does not admit work.
+
 ### A piece of a split is found again by its mark, in a full listing
 
 A run can stop after GitHub made an issue and before the answer arrived, so what a run remembers cannot say what is filed. The mark on the issue can: it names the piece's key and the split issue's number. It leaves out the repository's name, which a rename changes. A title is the owner's to edit, a piece may not be a sub-issue yet when a run stops, and GitHub's search index lags, so none of these decides it. Anyone can copy a mark, so only an issue whose words the factory reads counts as a piece. A closed piece is reused too, since closing it is the owner's no.

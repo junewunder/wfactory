@@ -29,6 +29,8 @@ mod providers;
 mod readiness_command;
 mod red_base;
 mod red_tip;
+mod repo_issues;
+mod request;
 mod rules;
 mod splitting;
 mod tell_owner;
@@ -149,6 +151,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = cases::register(factory);
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
+    factory = request::register(factory);
     factory = guide::used::register(factory);
     factory = mining::register(factory, &owner_job_names());
     factory = experiment::register(factory);

@@ -43,6 +43,24 @@ if args[:2] == ["api", "graphql"]:
         if any(arg == f"ids[]={i['node_id']}" for arg in args)
     ]
     print(json.dumps({"data": {"viewer": account("keeper"), "nodes": nodes}}))
+elif args[:2] == ["issue", "list"]:
+    url = "https://github.test/o/r/issues/"
+    shown = [
+        {
+            "id": i["node_id"],
+            "number": i["number"],
+            "title": i["title"],
+            "body": i["body"],
+            "state": "OPEN",
+            "url": f"{url}{i['number']}",
+            "parent": None,
+        }
+        for i in issues
+    ]
+    print(json.dumps(shown))
+elif "POST" not in args and path.removeprefix("issues/").isdigit():
+    asked = [i for i in issues if i["number"] == int(path.removeprefix("issues/"))]
+    print(json.dumps(asked[0])) if asked else refuse("HTTP 404: Not Found")
 elif "POST" not in args:
     if "--paginate" not in args:
         refuse("a list was read without all its pages")
@@ -63,7 +81,7 @@ else:
             "number": number,
             "title": sent["title"],
             "body": sent["body"],
-            "labels": [{"name": sent["labels[]"]}],
+            "labels": [{"name": sent["labels[]"]}] if "labels[]" in sent else [],
             "by": "keeper",
         }
         save("issues", issues + [made])
