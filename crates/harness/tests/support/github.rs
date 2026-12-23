@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -86,8 +87,7 @@ exit $status"#
     fn remembers_small_test_proofs(&self) {
         let world = &self.world;
         let base = git(&world.repo(), &["rev-parse", "main"]);
-        let tree = lane::work_tree(&world.at("state"), wf::UnitId(1), 1);
-        let tables_in = lane::gathered_dir(&tree).display().to_string();
+        let tables_in = lane::gathered_dir(&self.work_tree()).display().to_string();
         for (job, proof) in [("2", "new-tests"), ("3", "base-tests")] {
             let mut start = world.usual(&["job", "start", "--"]);
             start
@@ -97,6 +97,21 @@ exit $status"#
             succeeds(start);
             world.usual(&["job", "wait", job]).output().unwrap();
         }
+        world.once_a_review_finds_something(&format!(
+            r#"reviewed=$(git rev-parse HEAD)
+(
+  unset WF_UNIT WF_ATTEMPT WF_EFFECT WF_PROMPT_FILE WF_SUBMIT
+  cd '{repo}'
+  started=$('{factory}' --json job start -- '{factory}' proof new-tests --base "$reviewed" --table-in '{tables_in}' -- cargo test --workspace --no-fail-fast)
+  '{factory}' job wait "$(printf '%s' "$started" | tr -d ' \n' | sed 's/.*"id":\([0-9]*\).*/\1/')" || true
+) >&2"#,
+            repo = world.repo().display(),
+            factory = env!("CARGO_BIN_EXE_wfactory"),
+        ));
+    }
+
+    pub fn work_tree(&self) -> PathBuf {
+        lane::work_tree(&self.world.at("state"), wf::UnitId(1), 1)
     }
 
     pub fn proofs_waited_for_the_little_they_use(&self) {
@@ -170,7 +185,7 @@ exit 1"#,
         .unwrap();
     }
 
-    fn answers_gh(&self, mut asked: Value) {
+    fn answers_gh(&self, asked: Value) {
         let world = &self.world;
         let state = world.at("gh");
         std::fs::create_dir_all(state.join("pr")).unwrap();
@@ -183,12 +198,18 @@ exit 1"#,
                 world.at("origin.git").display(),
             ),
         );
+        std::fs::write(state.join("viewer"), OWNER).unwrap();
+        self.last_edited_by("keeper");
+        std::fs::write(state.join("notices-pushed-merges"), "").unwrap();
+        self.shows_the_issue(asked, &[READY]);
+    }
+
+    pub fn shows_the_issue(&self, mut asked: Value, labels: &[&str]) {
+        let state = self.world.at("gh");
         let owner: Value = serde_json::from_str(OWNER).unwrap();
+        let labels = labels.iter().map(|name| json!({ "name": name }));
         asked["id"] = json!("I_wf_42");
-        asked["labels"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"name": READY}));
+        asked["labels"].as_array_mut().unwrap().extend(labels);
         let mut record = asked.clone();
         record["labels"] = json!({"nodes": asked["labels"]});
         record["author"] = owner.clone();
@@ -196,12 +217,10 @@ exit 1"#,
         record["lastEditedAt"] = Value::Null;
         let graph = json!({"data": {"viewer": owner, "repository": {"i42": record}}}).to_string();
         for (file, text) in [
-            ("viewer", OWNER),
             ("issues", &json!([asked]).to_string()),
             ("issue_text", &asked.to_string()),
             ("listing", &graph),
             ("fresh", &graph),
-            ("notices-pushed-merges", ""),
         ] {
             std::fs::write(state.join(file), text).unwrap();
         }
@@ -214,6 +233,41 @@ exit 1"#,
             .env_remove("GIT_SSH_COMMAND")
             .env_remove("GIT_SSH");
         command
+    }
+
+    pub fn last_edited_by(&self, login: &str) {
+        let written = self.world.at("gh/written");
+        std::fs::create_dir_all(&written).unwrap();
+        let editor = json!({"login": login, "__typename": "User"});
+        std::fs::write(
+            written.join("I_42"),
+            format!(r#""author":{OWNER},"editor":{editor},"lastEditedAt":"2026-02-03T04:05:06Z""#),
+        )
+        .unwrap();
+    }
+
+    pub fn shows_an_experiment_issue(&self, labels: &[&str]) {
+        self.shows_the_issue(experiment_issue(), labels);
+    }
+
+    pub fn admits_experiments(&self) -> std::process::Output {
+        self.runs(&["schedule", "run", "admit-experiments"])
+            .env("WF_FRESH_ISSUES", "1")
+            .output()
+            .unwrap()
+    }
+
+    pub fn units(&self) -> Vec<Value> {
+        let listed = answers(self.runs(&["--json", "tracker", "list"]));
+        listed.as_array().unwrap().clone()
+    }
+
+    pub fn comments_on_the_issue(&self) -> Vec<String> {
+        std::fs::read_to_string(self.world.at("gh/issue_comments-42"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 
     pub fn works_the_issue(&self) {
@@ -257,6 +311,12 @@ exit 1"#,
             .filter_map(|call| step_of(call))
             .collect()
     }
+}
+
+pub fn experiment_issue() -> Value {
+    let mut asked = issue();
+    asked["body"] = json!("Does the reminder help?\n\nExperiment: E-001");
+    asked
 }
 
 pub fn greeting_test(name: &str, wants: &str) -> String {

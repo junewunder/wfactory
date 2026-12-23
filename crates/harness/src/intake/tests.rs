@@ -698,10 +698,19 @@ fn the_mark_is_found_on_a_line_of_its_own_and_nowhere_else() {
 
 #[test]
 fn a_synthetic_case_gives_its_assignment_as_the_factory_gathers_one() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../cases/total-without-last-newline/assignment/assignment.json");
-    let gathered = Assignment::read(&path).unwrap();
-    let kept: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let written: Value = serde_json::from_str(&gathered.to_json().unwrap()).unwrap();
-    assert_eq!(kept, written);
+    for id in [
+        "total-without-last-newline",
+        "share-with-cents-left-over",
+        "share-with-cents-left-over-2",
+        "share-with-cents-left-over-3",
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../cases")
+            .join(id)
+            .join("assignment/assignment.json");
+        let gathered = Assignment::read(&path).unwrap();
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let written: Value = serde_json::from_str(&gathered.to_json().unwrap()).unwrap();
+        assert_eq!(kept, written, "{id}");
+    }
 }

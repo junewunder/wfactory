@@ -1,4 +1,4 @@
-use crate::{Adoption, Arms, DefaultArm, EarlierClosing, Record};
+use crate::{Adoption, Arms, DefaultArm, EarlierClosing, Record, Retirement};
 
 pub const FINDING_MAX_WORDS: usize = 120;
 pub const MAX_FINDINGS: usize = 7;
@@ -16,6 +16,8 @@ const ARM_MAX_WORDS: usize = 10;
 const FINGERPRINT_MAX_WORDS: usize = 1;
 const REPLACES_MAX_WORDS: usize = 60;
 const REOPEN_WHEN_MAX_WORDS: usize = 80;
+const OBSERVED_MAX_WORDS: usize = 120;
+const RETURN_WHEN_MAX_WORDS: usize = 80;
 pub const SCOPE_TEXT_MAX_WORDS: usize = 120;
 
 pub struct Text<'a> {
@@ -131,6 +133,27 @@ pub fn texts_of_adoption(adoption: &Adoption) -> Vec<Text<'_>> {
             texts.push(one(field, FINGERPRINT_MAX_WORDS, text));
         }
     }
+    texts
+}
+
+pub fn texts_of_retirement(retirement: &Retirement) -> Vec<Text<'_>> {
+    let Retirement {
+        id: _,
+        title,
+        evidence: _,
+        observed,
+        return_when,
+        retires: _,
+    } = retirement;
+    let mut texts = vec![
+        one("title", NAME_MAX_WORDS, title),
+        one("return_when", RETURN_WHEN_MAX_WORDS, return_when),
+    ];
+    texts.extend(
+        observed
+            .iter()
+            .map(|text| one("observed", OBSERVED_MAX_WORDS, text)),
+    );
     texts
 }
 

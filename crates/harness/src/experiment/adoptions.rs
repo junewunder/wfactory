@@ -1,11 +1,11 @@
 use experiments::{Adopted, Adoptions, Record, Scope};
 use wf::anyhow::Result;
 use wf::clap::{self, Args};
-use wf::{Hand, Value};
+use wf::{Hand, Value, json};
 
 #[derive(Args)]
 #[command(
-    about = "List what was adopted from experiments, each with where it was adopted and the experiments it rests on"
+    about = "List what was adopted from experiments, each with where it was adopted, the experiments it rests on and what retired it, if anything did"
 )]
 pub struct List {}
 
@@ -23,26 +23,35 @@ impl List {
 }
 
 pub fn lines(adopted: &Adopted) -> String {
-    let scope = adopted.adoption.scope.iter().map(scope);
+    let scope = adopted
+        .adoption
+        .scope
+        .iter()
+        .map(|it| format!("  scope: {}", scope(it)));
     let evidence = adopted.evidence.iter().map(evidence);
-    std::iter::once(adopted.adoption.titled())
+    let title = adopted.adoption.titled();
+    let title = match &adopted.retired_by {
+        None => title,
+        Some(by) => format!("{title}  retired by {}", by.titled()),
+    };
+    std::iter::once(title)
         .chain(scope)
         .chain(evidence)
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn scope(scope: &Scope) -> String {
+pub fn scope(scope: &Scope) -> String {
     match &scope.text {
-        None => format!("  scope: {}", scope.path),
+        None => scope.path.clone(),
         Some(text) => {
             let words: Vec<&str> = text.split_whitespace().collect();
-            format!("  scope: {}  text: {}", scope.path, words.join(" "))
+            format!("{}  text: {}", scope.path, words.join(" "))
         }
     }
 }
 
-fn evidence(record: &Record) -> String {
+pub fn evidence(record: &Record) -> String {
     format!("  evidence: {}  {}", record.title(), record.standing())
 }
 
@@ -50,5 +59,8 @@ pub fn as_json(adopted: &Adopted) -> Result<Value> {
     let mut shown = serde_json::to_value(&adopted.adoption)?;
     shown["title"] = Value::String(adopted.adoption.titled());
     shown["evidence"] = adopted.evidence.iter().map(super::named).collect();
+    if let Some(by) = &adopted.retired_by {
+        shown["retired_by"] = json!({ "id": by.id(), "title": by.titled() });
+    }
     Ok(shown)
 }

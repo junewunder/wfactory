@@ -8,7 +8,7 @@ use machines::{Machine, step};
 use rusqlite::Connection;
 
 use crate::Remote;
-use crate::fault::{Inject, Run, Struck, Undo};
+use crate::fault::{Inject, Injection, Run, Struck, Undo};
 use crate::kill::Kills;
 use crate::plan::{Plan, Planned};
 use crate::recovery::{Recovery, Stood, Strike};
@@ -19,9 +19,11 @@ struct Turn<'a> {
     planned: &'a Planned,
     run: &'a Run<'a>,
     lock: Option<Connection>,
+    attempt: Option<u32>,
     function: &'a str,
     state: State,
     injected_at: Option<Instant>,
+    found_instead: Option<&'static str>,
     stood: Option<Stood>,
     bound: Option<SignedDuration>,
     wall: &'a dyn Fn() -> Timestamp,
@@ -66,8 +68,10 @@ impl<'a> Injector<'a> {
                     run,
                     function,
                     lock: None,
+                    attempt: None,
                     state: State::INITIAL,
                     injected_at: None,
+                    found_instead: None,
                     stood: None,
                     bound: planned.fault.bound()?,
                     wall,
@@ -108,12 +112,13 @@ impl<'a> Injector<'a> {
             };
         }
         let trigger = turn.planned.trigger;
-        match turn.planned.fault.inject {
-            Inject::Do(does) => {
-                if !trigger.is_met(&self.store)? {
+        let injection = match turn.planned.fault.inject {
+            Inject::Do(injects) => {
+                let Some(step) = trigger.find(&self.store)? else {
                     return self.looks.one_more();
-                }
-                turn.injects(does, &mut self.remote, out)?;
+                };
+                turn.attempt = Some(step.tag.attempt);
+                turn.injects(injects, &mut self.remote, out)?
             }
             Inject::Kill(target) => {
                 let Some(mut command) = self.kills.ready(&mut self.store, trigger, target)? else {
@@ -128,8 +133,15 @@ impl<'a> Injector<'a> {
                     ?command
                 )
                 .entered();
-                turn.injects(|_| (self.kills.run)(&mut command), &mut self.remote, out)?;
+                turn.injects(
+                    |_| (self.kills.run)(&mut command).map(|()| Injection::Done),
+                    &mut self.remote,
+                    out,
+                )?
             }
+        };
+        if injection != Injection::Done {
+            return self.looks.one_more();
         }
         turn.injected_at = Some(now);
         if self.turns.iter().all(|turn| turn.state != State::Planned) {
@@ -183,16 +195,24 @@ impl Turn<'_> {
 
     fn injects(
         &mut self,
-        inject: impl FnOnce(&mut Struck<'_>) -> anyhow::Result<()>,
+        inject: impl FnOnce(&mut Struck<'_>) -> anyhow::Result<Injection>,
         remote: &mut Remote,
         out: &mut dyn Write,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Injection> {
         let fault = self.planned.fault;
         let (event, said) = match fault.undo {
             Some(_) => (Event::Inject, "injected"),
             None => (Event::Strike, "injected, with nothing to undo"),
         };
-        let injected = self.does(event, inject, remote)?;
+        let to = step(self.state, event)?;
+        let injected = (self.wall)();
+        let injection = inject(&mut self.struck(remote))
+            .with_context(|| format!("cannot {event} {}", fault.name))?;
+        if let Injection::NotYet { found } = injection {
+            self.found_instead = Some(found);
+            return Ok(injection);
+        }
+        self.state = to;
         self.stood = Some(Stood {
             injected,
             undone: None,
@@ -200,7 +220,8 @@ impl Turn<'_> {
         match remote.removed_by(self.number) {
             Some(commit) => self.says(&format!("{said}, removed {commit}"), out),
             None => self.says(said, out),
-        }
+        }?;
+        Ok(injection)
     }
 
     fn undoes(
@@ -209,7 +230,11 @@ impl Turn<'_> {
         remote: &mut Remote,
         out: &mut dyn Write,
     ) -> anyhow::Result<()> {
-        let undone = self.does(Event::Undo, undo.does, remote)?;
+        let to = step(self.state, Event::Undo)?;
+        let undone = (self.wall)();
+        (undo.does)(&mut self.struck(remote))
+            .with_context(|| format!("cannot {} {}", Event::Undo, self.planned.fault.name))?;
+        self.state = to;
         if let Some(stood) = &mut self.stood {
             stood.undone = Some(undone);
         }
@@ -219,33 +244,28 @@ impl Turn<'_> {
     fn gives_up(&mut self, out: &mut dyn Write) -> anyhow::Result<()> {
         self.state = step(self.state, Event::GiveUp)?;
         let trigger = self.planned.trigger;
-        let why = match self.planned.fault.inject {
-            Inject::Do(_) => format!("never injected, as the run never saw that {trigger}"),
-            Inject::Kill(_) => {
+        let why = match (self.planned.fault.inject, self.found_instead) {
+            (Inject::Do(_), None) => format!("never injected, as the run never saw that {trigger}"),
+            (Inject::Do(_), Some(found)) => {
+                format!("never injected, as the run found {found} while {trigger}")
+            }
+            (Inject::Kill(_), _) => {
                 format!("never injected, as the run never saw the target live while {trigger}")
             }
         };
         self.says(&why, out)
     }
 
-    fn does(
-        &mut self,
-        event: Event,
-        does: impl FnOnce(&mut Struck<'_>) -> anyhow::Result<()>,
-        remote: &mut Remote,
-    ) -> anyhow::Result<Timestamp> {
-        let to = step(self.state, event)?;
-        let began = (self.wall)();
-        does(&mut Struck {
+    fn struck<'a>(&'a mut self, remote: &'a mut Remote) -> Struck<'a> {
+        Struck {
             number: self.number,
             run: self.run,
             lock: &mut self.lock,
             function: self.function,
             remote,
-        })
-        .with_context(|| format!("cannot {event} {}", self.planned.fault.name))?;
-        self.state = to;
-        Ok(began)
+            trigger: self.planned.trigger,
+            attempt: self.attempt,
+        }
     }
 
     fn says(&self, said: &str, out: &mut dyn Write) -> anyhow::Result<()> {
@@ -269,11 +289,16 @@ pub(crate) mod tests {
     use crate::Options;
     use crate::fault::Fault;
 
+    fn leaves_a_mark(struck: &mut Struck<'_>) -> anyhow::Result<Injection> {
+        std::fs::write(struck.run.root.join(struck.function), "")?;
+        Ok(Injection::Done)
+    }
+
     static LEAVES_A_MARK: Fault = Fault {
         name: "mark",
         while_open: &["session"],
         record: "",
-        inject: Inject::Do(|struck| Ok(std::fs::write(struck.run.root.join(struck.function), "")?)),
+        inject: Inject::Do(leaves_a_mark),
         undo: Some(Undo {
             after: Duration::from_secs(2),
             does: |struck| Ok(std::fs::remove_file(struck.run.root.join(struck.function))?),
@@ -284,7 +309,7 @@ pub(crate) mod tests {
         name: "kill",
         while_open: &["session"],
         record: "recovers_within = \"5s\"",
-        inject: Inject::Do(|struck| Ok(std::fs::write(struck.run.root.join(struck.function), "")?)),
+        inject: Inject::Do(leaves_a_mark),
         undo: None,
     };
 
@@ -299,6 +324,7 @@ pub(crate) mod tests {
     fn run_in(root: &Path) -> Run<'_> {
         Run {
             root,
+            repo: root.join("repo"),
             database: root.join("state.db"),
             up: &|| panic!("these faults run no up"),
         }

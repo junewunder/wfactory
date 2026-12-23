@@ -247,6 +247,7 @@ mod tests {
         };
         let run = Run {
             root: fixture.dir.path(),
+            repo: fixture.dir.path().join("repo"),
             database: fixture.dir.path().join("state.db"),
             up: &|| panic!("a kill runs no up"),
         };
