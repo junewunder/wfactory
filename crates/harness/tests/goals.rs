@@ -6,8 +6,8 @@ use std::process::{Command, Output};
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
 use tracker::{
-    AskedBy, FencePullRequest, NewFence, NewQuestion, Outside, PULL_REQUEST_LANDED_STEP, Runs,
-    Tracker, Up,
+    AskedBy, FencePullRequest, NewFence, NewQuestion, Outside, PULL_REQUEST_LANDED_STEP,
+    QuestionOption, Runs, Tracker, Up,
 };
 use wf::{Value, json};
 
@@ -83,9 +83,20 @@ impl Checkout {
     }
 
     fn runs(&self, args: &[&str]) -> Output {
+        self.runs_program(env!("CARGO_BIN_EXE_wfactory"), args)
+    }
+
+    fn pastes(&self, line: &str) -> Output {
+        self.runs_program("sh", &["-c", line])
+    }
+
+    fn runs_program(&self, program: &str, args: &[&str]) -> Output {
         let path = std::env::var_os("PATH").unwrap();
-        let path = std::iter::once(self.at().join("bin")).chain(std::env::split_paths(&path));
-        Command::new(env!("CARGO_BIN_EXE_wfactory"))
+        let built = Path::new(env!("CARGO_BIN_EXE_wfactory")).parent().unwrap();
+        let path = [self.at().join("bin"), built.to_path_buf()]
+            .into_iter()
+            .chain(std::env::split_paths(&path));
+        Command::new(program)
             .args(args)
             .current_dir(self.at())
             .env("PATH", std::env::join_paths(path).unwrap())
@@ -933,9 +944,15 @@ impl Checkout {
             .unwrap();
     }
 
-    fn asks(&self, unit: i64, title: &str) {
+    fn asks(&self, unit: i64, title: &str, changes: &str) {
+        let options = ["keep", "drop"].map(|key| QuestionOption {
+            key: key.to_owned(),
+            label: format!("The {key} one\nsecond line"),
+            changes: changes.to_owned(),
+        });
         let question = NewQuestion {
             title,
+            options: &options,
             detail: SEEDED,
             asked_by: Some(AskedBy {
                 unit: wf::UnitId(unit),
@@ -972,7 +989,11 @@ fn neither_the_report_nor_the_list_shows_a_transcript_or_a_path_of_the_machine()
              third line in {state}/jobs/8.out"
         ),
     );
-    checkout.asks(landed, "Keep /home/ada/hall/c.log?\nsecond line");
+    checkout.asks(
+        landed,
+        "Keep /home/ada/hall/c.log?\nsecond line",
+        "It moves to /home/ada/hall/e.log\nsecond line",
+    );
     checkout.says(&[
         "goals",
         "correct",
@@ -1008,10 +1029,87 @@ fn neither_the_report_nor_the_list_shows_a_transcript_or_a_path_of_the_machine()
     let asked = format!("Keep {outside}?");
     let unfetched = "origin/main in the checkout does not hold";
     let corrected = format!("Read {outside}");
-    let reported = [why.as_str(), &asked, unfetched, "is gone from"];
+    let changes = format!("It moves to {outside}");
+    let reported = [why.as_str(), &asked, &changes, unfetched, "is gone from"];
     says(&["goals", "report"], &reported);
     says(&["goals", "report", "--json"], &reported);
     let listed = [corrected.as_str(), unfetched, "is gone from"];
     says(&["goals", "list"], &listed);
     says(&["goals", "list", "--json"], &listed);
+}
+
+#[test]
+fn the_commands_the_report_prints_settle_what_waits_on_the_owner_as_they_stand() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let mut store = checkout.store();
+    let now = Timestamp::from_second(1_800_000_000).unwrap();
+    let candidate = Outside::new(&wf::issue_key("o/r", 2), "Sign the archive", "issue");
+    let mut tracker = Tracker::new(&mut store);
+    let claim = tracker
+        .claim_outside("lane", SignedDuration::from_mins(5), now, &[candidate])
+        .unwrap()
+        .unwrap();
+    let options = ["old", "new", "none"].map(|key| QuestionOption {
+        key: key.to_owned(),
+        label: format!("The {key} one"),
+        changes: format!("It is signed with the {key} one"),
+    });
+    let which_key = NewQuestion {
+        title: "Which key?",
+        options: &options,
+        default: Some("new"),
+        asked_by: Some(AskedBy {
+            unit: claim.unit.id,
+            attempt: claim.attempt,
+        }),
+        ..NewQuestion::default()
+    };
+    let in_words = NewQuestion {
+        title: "Who holds it?",
+        ..NewQuestion::default()
+    };
+    let which_key = tracker.add_question(&which_key, now).unwrap();
+    let in_words = tracker.add_question(&in_words, now).unwrap();
+    tracker
+        .escalate(claim.unit.id, claim.attempt, "no key", now)
+        .unwrap();
+    drop(store);
+
+    let needs = || {
+        let report: Value =
+            serde_json::from_str(&checkout.says(&["goals", "report", "--json"])).unwrap();
+        report["needs_the_owner"].clone()
+    };
+    let command = |of: &Value| of["command"].as_str().unwrap().to_owned();
+    let open = needs();
+    let words = checkout.says(&["goals", "report"]);
+    let default = &open["questions"][0]["options"][1];
+    let unanswered = command(&open["questions"][1]);
+    let requeue = command(&open["stuck"][0]);
+    for line in [&command(default), &unanswered, &requeue] {
+        assert!(words.contains(line.as_str()), "{line}: {words}");
+    }
+
+    let blank = checkout.pastes(&unanswered);
+    assert!(!blank.status.success(), "{blank:?}");
+    assert_eq!(needs()["questions"].as_array().unwrap().len(), 2);
+
+    let answered = unanswered.replace("\"\"", "\"The keeper\"");
+    for line in [&command(default), &answered, &requeue] {
+        let ran = checkout.pastes(line);
+        assert!(ran.status.success(), "{line}: {ran:?}");
+    }
+    let mut store = checkout.store();
+    let tracker = Tracker::new(&mut store);
+    for (question, says) in [(which_key.id, "answered new"), (in_words.id, "The keeper")] {
+        let (question, _) = tracker
+            .question(&tracker::QuestionRef::Id(question))
+            .unwrap();
+        let settled = question.resolution_text().unwrap();
+        assert!(settled.contains(says), "{settled}");
+    }
+    assert_eq!(needs(), json!({"questions": [], "stuck": []}));
+    let words = checkout.says(&["goals", "report"]);
+    assert!(words.starts_with("Nothing needs the owner"), "{words}");
 }
