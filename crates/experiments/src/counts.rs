@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Arm, Record, Trial, TrialError, Trials, Usage, Verdict};
+use crate::{Arm, Record, State, Trial, TrialError, Trials, Usage, Verdict};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionCount {
@@ -12,12 +12,11 @@ pub struct SessionCount {
 
 impl Trials {
     pub fn session_count(&self, record: &Record) -> Result<SessionCount, TrialError> {
-        let used = self
-            .of_experiment(record.id())?
-            .iter()
-            .flat_map(|trial| &trial.sessions)
-            .collect::<BTreeSet<_>>()
-            .len();
+        let used = if record.status() == State::Closed {
+            record.sessions_used.unwrap_or_default()
+        } else {
+            distinct_sessions(&self.of_experiment(record.id())?)
+        };
         Ok(SessionCount {
             used,
             budget: record.session_budget.map(|budget| budget.get() as usize),
@@ -37,7 +36,8 @@ impl Trials {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UsageCount {
     pub trials: usize,
     pub trials_without_usage: usize,
@@ -60,6 +60,14 @@ impl UsageCount {
             reported,
         }
     }
+}
+
+pub(crate) fn distinct_sessions(trials: &[Trial]) -> usize {
+    trials
+        .iter()
+        .flat_map(|trial| &trial.sessions)
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 impl SessionCount {
@@ -93,6 +101,8 @@ pub struct TrialCounts<'a> {
     pub passes: usize,
     pub fails: usize,
     pub no_verdict: usize,
+    #[serde(skip)]
+    pub sessions: usize,
 }
 
 impl TrialCounts<'_> {
@@ -106,15 +116,20 @@ pub fn count_trials(trials: &[Trial]) -> Vec<TrialCounts<'_>> {
     for trial in trials {
         let arm = &trial.arm;
         for case in [None, Some(trial.case.as_str())] {
-            let row = rows.entry((arm, case)).or_insert(TrialCounts {
-                arm,
-                case,
-                trials: 0,
-                passes: 0,
-                fails: 0,
-                no_verdict: 0,
-            });
+            let (row, sessions) = rows.entry((arm, case)).or_insert((
+                TrialCounts {
+                    arm,
+                    case,
+                    trials: 0,
+                    passes: 0,
+                    fails: 0,
+                    no_verdict: 0,
+                    sessions: 0,
+                },
+                BTreeSet::<&String>::new(),
+            ));
             row.trials += 1;
+            sessions.extend(&trial.sessions);
             match trial.verdict {
                 Verdict::Pass => row.passes += 1,
                 Verdict::Fail => row.fails += 1,
@@ -122,5 +137,45 @@ pub fn count_trials(trials: &[Trial]) -> Vec<TrialCounts<'_>> {
             }
         }
     }
-    rows.into_values().collect()
+    rows.into_values()
+        .map(|(row, sessions)| TrialCounts {
+            sessions: sessions.len(),
+            ..row
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArmCounts {
+    pub arm: String,
+    pub trials: usize,
+    pub passes: usize,
+    pub fails: usize,
+    pub no_verdict: usize,
+    pub sessions: usize,
+}
+
+impl ArmCounts {
+    pub(crate) fn adds_up(&self) -> bool {
+        self.passes
+            .checked_add(self.fails)
+            .and_then(|judged| judged.checked_add(self.no_verdict))
+            == Some(self.trials)
+    }
+}
+
+pub(crate) fn arm_totals(trials: &[Trial]) -> Vec<ArmCounts> {
+    count_trials(trials)
+        .into_iter()
+        .filter(|row| row.case.is_none())
+        .map(|row| ArmCounts {
+            arm: row.arm.name.clone(),
+            trials: row.trials,
+            passes: row.passes,
+            fails: row.fails,
+            no_verdict: row.no_verdict,
+            sessions: row.sessions,
+        })
+        .collect()
 }

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use machines::experiment::State;
 
 use crate::text::SCOPE_TEXT_MAX_WORDS;
-use crate::{AdoptionId, BadId, Id, MAX_FINDINGS, Pinned};
+use crate::{AdoptionId, ArmCounts, BadId, Id, MAX_FINDINGS, Pinned};
 
 const KEEP_LONG_MATERIAL: &str =
     "keep long material with the trial evidence under the state directory";
@@ -105,6 +105,19 @@ pub enum Problem {
         path: PathBuf,
         status: State,
         found: Vec<&'static str>,
+    },
+    #[error(
+        "The verdict counts for arm {:?} in {} do not add up to {} trials. Correct trials or the counts for passes ({}), fails ({}) and no_verdict ({}).",
+        counts.arm, path.display(), counts.trials, counts.passes, counts.fails, counts.no_verdict
+    )]
+    WrongTrialCount { path: PathBuf, counts: ArmCounts },
+    #[error(
+        "{} has usage.trials = {trials}, but the trial total across arms is {total}. Correct usage.trials or the trial_counts for this closing.", path.display()
+    )]
+    WrongUsageTotal {
+        path: PathBuf,
+        trials: usize,
+        total: u128,
     },
     #[error(
         "{title} is {status}, but its design is not the one it started with: its question, baseline, change, friction, cases, session_budget, stop_rule or arms in {} no longer match its design_fingerprint. Put the design back. {}", path.display(), ways_to_change_design(*id, *status)

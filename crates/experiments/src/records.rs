@@ -5,6 +5,7 @@ use machines::Machine;
 use machines::experiment::{Event, State};
 
 use crate::closing::{refuse_forgetting, refuse_unclosing, set_aside};
+use crate::counts::{arm_totals, distinct_sessions};
 use crate::design::{lacks, listed};
 use crate::files::{Files, Loaded};
 use crate::fingerprint;
@@ -13,6 +14,7 @@ use crate::record::folded;
 use crate::rules::Tree;
 use crate::{
     Closing, Design, Found, Goal, Id, Lack, Lineage, Outcome, Parent, Problems, Record, Relation,
+    Trial,
 };
 
 pub const DIRECTORY: &str = "experiments";
@@ -151,6 +153,9 @@ impl New {
             learned: Vec::new(),
             uncertain: None,
             next: None,
+            trial_counts: Vec::new(),
+            sessions_used: None,
+            usage: None,
             design_fingerprint: None,
             earlier_closings: Vec::new(),
             parent: self.parent.clone(),
@@ -261,10 +266,13 @@ impl Records {
         refuse_link(records, child, link)
     }
 
-    pub fn close(&self, id: Id, closing: &Closing) -> Result<Record, Error> {
+    pub fn close(&self, id: Id, closing: &Closing, trials: &[Trial]) -> Result<Record, Error> {
         let mut record = self.read(id)?;
         after(&record, Event::Close)?;
         closing.fill(&mut record)?;
+        record.trial_counts = arm_totals(trials);
+        record.usage = (!trials.is_empty()).then(|| crate::UsageCount::of(trials));
+        record.sessions_used = (!trials.is_empty()).then(|| distinct_sessions(trials));
         self.transition(record, Event::Close)
     }
 
