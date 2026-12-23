@@ -7,6 +7,7 @@ use wf::report::{nearest_rank, one_line};
 use crate::calls::{Call, Calls, Session};
 use crate::check_reruns::CheckReruns;
 use crate::detectors::DETECTORS;
+use crate::empty_inputs::EmptyInput;
 use crate::judged::{
     Coverage, Findings, UnjudgedSession, of_the_list, session_in_words, unjudged_in_words,
 };
@@ -25,6 +26,7 @@ pub enum Kind {
     Read,
     Request,
     Detour,
+    EmptyInput,
 }
 
 impl Kind {
@@ -35,6 +37,7 @@ impl Kind {
             Kind::Read => "read",
             Kind::Request => "request",
             Kind::Detour => "detour",
+            Kind::EmptyInput => "empty-input",
         }
     }
 }
@@ -104,6 +107,7 @@ pub struct FrictionList {
     pub unjudged: Vec<UnjudgedSession>,
     pub owner_sessions: OwnerSessions,
     pub check_reruns: CheckReruns,
+    pub empty_inputs: Vec<EmptyInput>,
 }
 
 pub fn friction(calls: &Calls) -> FrictionList {
@@ -152,11 +156,12 @@ pub fn friction(calls: &Calls) -> FrictionList {
         unjudged,
         owner_sessions: calls.owner_sessions.clone(),
         check_reruns: calls.check_reruns.clone(),
+        empty_inputs: calls.empty_inputs.clone(),
     }
 }
 
 pub(crate) fn name_of(kind: Kind, shape: &str) -> String {
-    if kind == Kind::Detour {
+    if matches!(kind, Kind::Detour | Kind::EmptyInput) {
         return format!("{}:{shape}", kind.as_str());
     }
     let hash: String = Sha256::digest(shape.as_bytes())
@@ -283,6 +288,7 @@ impl FrictionList {
         };
         std::iter::once(recurring)
             .chain(self.check_reruns.in_the_list())
+            .chain(self.empty_inputs.iter().map(EmptyInput::in_the_list))
             .chain(owners)
             .collect::<Vec<_>>()
             .join("\n\n")

@@ -6,6 +6,7 @@ mod check_reruns;
 mod command;
 mod count;
 mod detectors;
+mod empty_inputs;
 mod events;
 mod friction;
 mod jobs_directory;
@@ -22,6 +23,7 @@ pub use crate::check_reruns::{
 pub use crate::command::register;
 pub use crate::count::{Counted, FrictionName, NoFrictionName};
 pub use crate::detectors::{ASSIGNMENT_REREAD, DETECTORS, Detector, Finds};
+pub use crate::empty_inputs::{EmptyInput, GatherProblem, GatherUnit};
 pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
 pub use crate::friction::{Detour, Example, Friction, FrictionList, Kind, MAX_EXAMPLES, friction};
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};

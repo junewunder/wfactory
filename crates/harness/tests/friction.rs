@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use rusqlite::{Connection, params};
 use tracing_subscriber::layer::SubscriberExt;
 use wf::{Value, json};
 
@@ -126,4 +127,114 @@ fn the_factory_shows_the_checks_run_again_by_the_name_the_list_gives() {
     let shown = said(friction(state.path(), &["show", name, "--json"]));
     let shown: Value = serde_json::from_str(&shown).unwrap();
     assert_eq!(shown, listed["check_reruns"]);
+}
+
+fn state_with_gathers() -> tempfile::TempDir {
+    let state = tempfile::tempdir().unwrap();
+    for title in ["Add a search", "Fix the login", "Trim the log"] {
+        wf::add_unit(state.path(), title, "", "issue").unwrap();
+    }
+    drop(
+        logdb::open(
+            &wf::log_path(state.path()),
+            String::from("fixture"),
+            |error| panic!("{error}"),
+        )
+        .unwrap(),
+    );
+    let store = Connection::open(state.path().join(wf::DATABASE_FILE)).unwrap();
+    let content = |text: &str| json!({"gathered": "content", "content": text});
+    let failed = json!({"gathered": "failed", "why": "privatefailure"});
+    for ((unit, name, result), seq) in [
+        (1, "issue.json", content(r#"{"title":"privatebrief"}"#)),
+        (2, "issue.json", content("")),
+        (3, "issue.json", content("{}")),
+        (1, "other.json", content(r#"{"key":1}"#)),
+        (2, "other.json", failed),
+        (3, "other.json", content("\u{2003}")),
+    ]
+    .into_iter()
+    .zip(0..)
+    {
+        store
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                 VALUES (?1, 1, ?2, 'gather', ?3, 0)",
+                params![unit, seq, json!({"name": name}).to_string()],
+            )
+            .unwrap();
+        store
+            .execute(
+                "UPDATE effect SET result = ?1, ended_at = 1 WHERE id = ?2",
+                params![result.to_string(), store.last_insert_rowid()],
+            )
+            .unwrap();
+    }
+    state
+}
+
+#[test]
+fn empty_inputs_name_the_affected_units_and_keep_content_and_failures_private() {
+    let state = state_with_gathers();
+    let read = |args: &[&str]| {
+        let output = said(friction(state.path(), args));
+        for marker in ["privatebrief", "privatefailure"] {
+            assert!(
+                !output.contains(marker),
+                "keep gather results out of {args:?}"
+            );
+        }
+        output
+    };
+    let list = read(&["list"]);
+    let listed: Value = serde_json::from_str(&read(&["list", "--json"])).unwrap();
+    let inputs = listed["empty_inputs"]
+        .as_array()
+        .expect("list each gathered input even when no session ran");
+    assert_eq!(inputs.len(), 2);
+    let issue = &inputs[0];
+    assert_eq!(issue["kind"], "empty-input");
+    assert_eq!(issue["name"], "empty-input:issue.json");
+    assert_eq!(issue["gathers_examined"], 3);
+    assert_eq!(issue["empty"], 2);
+    assert_eq!(issue["failed"], 0);
+    assert_eq!(
+        issue["units"],
+        json!([
+            {"unit": 2, "unit_title": "Fix the login", "result": "empty", "bytes": 0},
+            {"unit": 3, "unit_title": "Trim the log", "result": "empty", "bytes": 2}
+        ])
+    );
+    let other = &inputs[1];
+    assert_eq!(other["gathers_examined"], 2);
+    assert_eq!(
+        other["empty"], 1,
+        "a nine-byte object with a field has content"
+    );
+    assert_eq!(other["failed"], 1);
+    assert_eq!(
+        other["units"],
+        json!([
+            {"unit": 2, "unit_title": "Fix the login", "result": "failed"},
+            {"unit": 3, "unit_title": "Trim the log", "result": "empty", "bytes": 3}
+        ])
+    );
+    for input in inputs {
+        let name = input["name"].as_str().unwrap();
+        let shown = read(&["show", name]);
+        assert!(list.contains(shown.trim_end()), "{list}");
+        let json: Value = serde_json::from_str(&read(&["show", name, "--json"])).unwrap();
+        assert_eq!(&json, input);
+    }
+    assert!(list.contains("empty-input:issue.json, 2 of 3 empty, 0 failed"));
+    assert!(list.contains("Fix the login (unit 2), 0 bytes"));
+    assert!(list.contains("Trim the log (unit 3), 2 bytes"));
+    assert!(list.contains("empty-input:other.json, 1 of 2 empty, 1 failed"));
+    assert!(list.contains("Fix the login (unit 2), failed"));
+    let recent: Value = serde_json::from_str(&read(&["list", "--since", "2h", "--json"])).unwrap();
+    assert_eq!(
+        recent["empty_inputs"],
+        json!([]),
+        "skip gathers that ended before the period"
+    );
 }
