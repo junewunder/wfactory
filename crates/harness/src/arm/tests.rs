@@ -213,6 +213,51 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
 }
 
 #[test]
+fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
+    type Edit = fn(&mut Arm);
+    let edits: [(Edit, &[&str]); 11] = [
+        (|arm| arm.name = "renamed".to_owned(), &[]),
+        (|arm| drop(arm.jobs.remove(1)), &["job build"]),
+        (
+            |arm| arm.jobs[1].command.push("--release".into()),
+            &["job build"],
+        ),
+        (
+            |arm| arm.jobs.truncate(4),
+            &["job land_ten", "job land_thirty"],
+        ),
+        (
+            |arm| arm.checks[0].command.push("--fast".into()),
+            &["check xtask_check"],
+        ),
+        (
+            |arm| arm.guides = Guides::all_at(Moment::Cue),
+            &["guide machine-first"],
+        ),
+        (|arm| arm.first_inputs.work.clear(), &["first inputs"]),
+        (
+            |arm| arm.rules = Rules::no_check_can_hold(),
+            &["ground rules"],
+        ),
+        (|arm| arm.wording.fix = "Fix.", &["prompt"]),
+        (
+            |arm| arm.worker = Some(WorkerChoice::model("claude-test-1")),
+            &["worker"],
+        ),
+        (
+            |arm| arm.time_limit = SignedDuration::from_mins(1),
+            &["time limit"],
+        ),
+    ];
+    for (edit, parts) in edits {
+        let mut edited = current();
+        edit(&mut edited);
+        assert_eq!(current().parts_that_differ(&edited), parts);
+        assert_eq!(edited.parts_that_differ(&current()), parts);
+    }
+}
+
+#[test]
 fn the_rules_are_hashed_as_the_text_sessions_are_given() {
     let arm = serde_json::to_value(current()).unwrap();
     assert_eq!(

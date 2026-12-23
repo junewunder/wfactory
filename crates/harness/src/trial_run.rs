@@ -1,6 +1,7 @@
 mod candidate;
 mod friction;
 mod log;
+mod one_change;
 mod place;
 mod tidy;
 
@@ -17,6 +18,7 @@ use crate::issue_work::ASSIGNMENT;
 use crate::issue_work::rounds::{ACCEPTANCE_FAILED, GATE_FAILED, REVIEW_ROUNDS, SESSION_ENDED};
 use crate::trial_run::candidate::{Built, CandidateBranch};
 use crate::trial_run::log::Told;
+use crate::trial_run::one_change::ARMS_DIFFER_IN;
 use crate::trial_run::place::Place;
 use crate::trial_run::tidy::Tidy;
 use crate::{arm, worker};
@@ -47,7 +49,7 @@ enum Trial {
 #[derive(Args)]
 #[command(
     about = "Run one arm on one case in a repository of its own and record what the case's sealed check says",
-    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. A synthetic case's work is gated by the command its file names as gate, any other's by the factory's own gate. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nWith --candidate the trial's sessions run under the factory a branch builds, and --arm is looked up in that factory. This build still writes the case, runs the sealed check and writes the record. A branch that changes what a trial is judged by is refused, naming the paths: the experiment records, the cases, the case's sealed files, and the sources of trial run, of the friction count and of the comparison. The branch's commit is built once, as a job, and kept in trial-candidates/ under the state directory. The record names the arm ARM@COMMIT, with the commit's first 12 digits, so it is never taken for this build's arm of that name, and a new commit on the branch is another arm. An experiment opens a held-out case to it only when its record names it in full, commit included. An arm the branch's factory does not have gives no verdict.\n\nWhen the experiment's record names a friction, as friction list gives it, the facts say how many of the worker sessions' tool calls in the trial's own log matched it (friction_calls) and how many calls they made (worker_calls). A reviewer's calls are not counted. Each is null, for unknown, when the log cannot tell: the sessions logged no calls, or some are missing or cut short. An experiment whose friction is no such name is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
+    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. A synthetic case's work is gated by the command its file names as gate, any other's by the factory's own gate. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nWith --candidate the trial's sessions run under the factory a branch builds, and --arm is looked up in that factory. This build still writes the case, runs the sealed check and writes the record. A branch that changes what a trial is judged by is refused, naming the paths: the experiment records, the cases, the case's sealed files, and the sources of trial run, of the friction count and of the comparison. The branch's commit is built once, as a job, and kept in trial-candidates/ under the state directory. The record names the arm ARM@COMMIT, with the commit's first 12 digits, so it is never taken for this build's arm of that name, and a new commit on the branch is another arm. An experiment opens a held-out case to it only when its record names it in full, commit included. An arm the branch's factory does not have gives no verdict.\n\nWhen the experiment's record names a friction, as friction list gives it, the facts say how many of the worker sessions' tool calls in the trial's own log matched it (friction_calls) and how many calls they made (worker_calls). A reviewer's calls are not counted. Each is null, for unknown, when the log cannot tell: the sessions logged no calls, or some are missing or cut short. An experiment whose friction is no such name is refused.\n\nThe two arms an experiment's record names may differ in one part of what they give a session, whatever they are called: one job, one check, one guide, the first inputs, the ground rules, the prompt, the worker, the time limit, or the factory build when one is a candidate's. More parts, or none, are refused before any repository is made. What a candidate's branch changes counts as that one part, and its arm is otherwise compared as this build has it. With compare_whole_arms = true under [arms] in the record, any two arms run. The facts list the parts that differ (arms_differ_in), or null when this build has no such arm. A record that names no arms, and a trial outside any experiment, are not checked.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
 )]
 struct Run {
     #[arg(
@@ -138,6 +140,11 @@ impl Run {
             .map(|id| trials.takes(id, &slot, &records))
             .transpose()?;
         let purpose = self.purpose(root, &slot, experiment.as_ref())?;
+        let arms_differ_in = experiment
+            .as_ref()
+            .map(one_change::hold_to_one_change)
+            .transpose()?
+            .flatten();
         let targeted = experiment
             .as_ref()
             .map(friction::targeted_by)
@@ -184,6 +191,9 @@ impl Run {
         if let Some(targeted) = &targeted {
             let count = friction::count(&trials_own_state_dir, targeted);
             told.facts.extend(count.facts()?);
+        }
+        if let Some(parts) = arms_differ_in {
+            told.facts.insert(ARMS_DIFFER_IN.into(), parts);
         }
         if let (Some(candidate), Some(built)) = (&candidate, &built) {
             told.facts
