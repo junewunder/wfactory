@@ -753,10 +753,13 @@ impl Factory {
                 .iter()
                 .find(|own| own.command.get_name() == name)
         {
-            let global = match Global::from_arg_matches(sub) {
+            let mut global = match Global::from_arg_matches(sub) {
                 Ok(global) => global,
                 Err(error) => error.exit(),
             };
+            if crate::schedule::declares_its_own_by(&own.command, sub) {
+                global.by = None;
+            }
             let ran = global.acting(None).and_then(|_| {
                 crate::run(&global, "factory", |state_dir, clock, out| {
                     self.own_command(own, sub, state_dir, clock, out)
@@ -3226,6 +3229,26 @@ mod tests {
             crate::output::Output { json: false },
         );
         assert!(ran.is_ok(), "{ran:?}");
+    }
+
+    #[test]
+    fn only_the_command_that_declares_by_keeps_it_from_naming_who_acts() {
+        let own = clap::Command::new("spent")
+            .subcommand(clap::Command::new("unit"))
+            .subcommand(clap::Command::new("jobs").arg(clap::Arg::new("by").long("by")));
+        for (said, declared) in [
+            (&["spent", "jobs", "--by", "memory"][..], true),
+            (&["spent", "jobs"][..], true),
+            (&["spent", "unit"][..], false),
+            (&["spent"][..], false),
+        ] {
+            let asked = own.clone().try_get_matches_from(said).unwrap();
+            assert_eq!(
+                crate::schedule::declares_its_own_by(&own, &asked),
+                declared,
+                "{said:?}"
+            );
+        }
     }
 
     #[test]

@@ -1,9 +1,10 @@
 use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use lane::{BASE_DIR, LANDING_DIR, WORK_DIR};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wf::anyhow;
 
 const MOST_CHARS: usize = 500;
@@ -24,13 +25,34 @@ const MAY_START_A_PATH: &str =
 const TO_THE_END_OF_A_PATH: &str =
     r#"^(?:\\.|\{[^}\s]*\}|\([^)\s]*\)|\[[^\]\s]*\]|'\w|[^\s"'`<>()\[\]{}|;,:\\])+"#;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
+static NO_PLACES: LazyLock<Result<Places, String>> =
+    LazyLock::new(|| Places::of(Path::new(""), None).map_err(|error| error.to_string()));
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct FreeText(String);
+
+impl TryFrom<String> for FreeText {
+    type Error = &'static str;
+
+    fn try_from(kept: String) -> Result<FreeText, &'static str> {
+        let places = NO_PLACES.as_ref().map_err(String::as_str)?;
+        Ok(FreeText::of(&kept, places))
+    }
+}
 
 impl FreeText {
     pub(crate) fn of(text: &str, places: &Places) -> FreeText {
         FreeText(cut(&places.first_line_without_paths(text), MOST_CHARS))
+    }
+
+    pub(crate) fn spaced_as_written(text: &str, places: &Places) -> FreeText {
+        let line = places.first_line(text, |line| {
+            line.replace(|c: char| c.is_control(), " ")
+                .trim()
+                .to_owned()
+        });
+        FreeText(cut(&places.without_paths(&line), MOST_CHARS))
     }
 
     pub fn as_str(&self) -> &str {
@@ -110,19 +132,20 @@ impl Places {
     }
 
     pub(crate) fn first_line_without_paths(&self, text: &str) -> String {
-        let line = text
-            .split(LINE_BREAKS)
-            .map(|line| {
-                self.terminal_style
-                    .replace_all(line, "")
-                    .split(|c: char| c.is_whitespace() || c.is_control())
-                    .filter(|word| !word.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .find(|line| !line.is_empty())
-            .unwrap_or_default();
+        let line = self.first_line(text, |line| {
+            line.split(|c: char| c.is_whitespace() || c.is_control())
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
         self.without_paths(&line)
+    }
+
+    fn first_line(&self, text: &str, spaced: impl Fn(&str) -> String) -> String {
+        text.split(LINE_BREAKS)
+            .map(|line| spaced(&self.terminal_style.replace_all(line, "")))
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
     }
 
     fn without_paths(&self, line: &str) -> String {
@@ -287,6 +310,24 @@ mod tests {
     }
 
     #[test]
+    fn kept_text_reads_back_as_it_was_and_a_path_put_in_it_since_is_replaced() {
+        let read = |kept: &FreeText| -> FreeText {
+            serde_json::from_str(&serde_json::to_string(kept).unwrap()).unwrap()
+        };
+        let places = Places::of(Path::new(STATE), Some(Path::new(ROOT))).unwrap();
+        for text in [
+            "at /home/ada/hall/src/a.rs:12:5, see /etc/x",
+            "https://github.test/o/r/pull/12 and/or `/home/ada/hall`",
+            &"word ".repeat(MOST_CHARS),
+        ] {
+            let told = FreeText::of(text, &places);
+            assert_eq!(read(&told), told);
+        }
+        let altered = FreeText(String::from("see /home/ada/x\nthen"));
+        assert_eq!(read(&altered).as_str(), format!("see {OUTSIDE}"));
+    }
+
+    #[test]
     fn only_the_first_line_that_says_something_is_kept() {
         for text in [
             "\n \n one  two\nthree",
@@ -297,6 +338,22 @@ mod tests {
             assert_eq!(shown(text), "one two", "{text:?}");
         }
         assert_eq!(shown(" \n"), "");
+    }
+
+    #[test]
+    fn text_spaced_as_written_keeps_its_spaces_and_every_other_rule() {
+        let places = Places::of(Path::new(STATE), Some(Path::new(ROOT))).unwrap();
+        for (text, said) in [
+            ("grep 'a  b' c", "grep 'a  b' c"),
+            (" \n  \u{1b}[1mgrep\u{1b}[0m  a\tb \nthree", "grep  a b"),
+            ("cat  /home/ada/hall/src/a.rs", "cat  src/a.rs"),
+            ("cat  /home/ada/x", &format!("cat  {OUTSIDE}")),
+        ] {
+            let spaced = FreeText::spaced_as_written(text, &places);
+            assert_eq!(spaced.as_str(), said, "{text:?}");
+        }
+        let long = FreeText::spaced_as_written(&"word ".repeat(MOST_CHARS), &places);
+        assert!(long.as_str().chars().count() <= MOST_CHARS, "{long}");
     }
 
     #[test]
