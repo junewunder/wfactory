@@ -250,6 +250,10 @@ impl Manifest {
         })
     }
 
+    pub(crate) fn title_on_one_line(&self) -> String {
+        self.title.replace(['\r', '\n'], " ")
+    }
+
     pub(crate) fn past(&self) -> Option<&Past> {
         match &self.origin {
             Origin::Past(past) => Some(past),

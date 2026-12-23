@@ -1,17 +1,16 @@
 use std::cell::OnceCell;
-use std::fmt;
 use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{Context, ensure};
-use rusqlite::Connection;
 use serde::Serialize;
 use wf::Hand;
 use wf::clap::{ArgMatches, Command};
 
-use crate::journal::{self, Decision, Evidence};
-use crate::manifest::{Manifest, Origin, Past};
-use crate::{CASES_DIR, GIVEN_FILE, Linked, Listed, Split, git};
+use crate::facts::{Fact, historical, prerequisites, sealed_check};
+use crate::journal;
+use crate::manifest::{Manifest, Origin};
+use crate::{CASES_DIR, GIVEN_FILE, Linked, Split, git};
 
 #[derive(Serialize)]
 struct Case {
@@ -23,24 +22,6 @@ struct Case {
     sealed_check: Fact,
     owner_decision: Fact,
     prerequisites: Fact<String>,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "answer", content = "reason", rename_all = "lowercase")]
-enum Fact<Reason = &'static str> {
-    Yes(Reason),
-    No(Reason),
-    Unknown(Reason),
-}
-
-impl<Reason: fmt::Display> fmt::Display for Fact<Reason> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Fact::Yes(why) => write!(f, "yes ({why})"),
-            Fact::No(why) => write!(f, "no ({why})"),
-            Fact::Unknown(why) => write!(f, "unknown ({why})"),
-        }
-    }
 }
 
 impl Case {
@@ -112,57 +93,15 @@ fn list(root: &Path, state_dir: &Path) -> anyhow::Result<Vec<Case>> {
             }
         };
         cases.push(Case {
-            title: manifest.title.replace(['\r', '\n'], " "),
+            title: manifest.title_on_one_line(),
             id: id.to_owned(),
             split: manifest.split,
             origin,
             materialized,
-            sealed_check: if manifest.sealed_check.is_some() {
-                Fact::Yes("in manifest")
-            } else {
-                Fact::No("absent from manifest")
-            },
+            sealed_check: sealed_check(&manifest),
             owner_decision,
             prerequisites: prerequisites(linked),
         });
     }
     Ok(cases)
-}
-
-fn historical(conn: Option<&Connection>, past: &Past) -> (Fact, Option<String>) {
-    let Some(conn) = conn else {
-        return (Fact::Unknown("journal unavailable"), None);
-    };
-    let Ok(Evidence { issue, decision }) = journal::evidence(conn, past) else {
-        return (Fact::Unknown("attempt unavailable in journal"), None);
-    };
-    let decision = match decision {
-        Decision::Asked => Fact::Yes("a session asked the owner"),
-        Decision::Needs => Fact::Yes("a session ended with needs"),
-        Decision::Neither => Fact::No("no session asked or ended with needs"),
-        Decision::Unknown => Fact::Unknown("session records incomplete"),
-    };
-    (decision, issue)
-}
-
-fn prerequisites(linked: Option<Linked>) -> Fact<String> {
-    let Some(linked) = linked else {
-        return Fact::Unknown("list unavailable".into());
-    };
-    let left_out = linked.linked_issues_left_out;
-    let reason = |list: &str| match left_out {
-        Some(0) => list.to_owned(),
-        Some(1) => format!("{list}, 1 linked issue left out may be a prerequisite"),
-        Some(count) => format!("{list}, {count} linked issues left out may include prerequisites"),
-        None => format!("{list}, unknown how many linked issues were left out"),
-    };
-    match linked.prerequisites {
-        Listed::Complete(all) if all.is_empty() => match left_out {
-            Some(0) => Fact::No("complete, empty".into()),
-            _ => Fact::Unknown(reason("complete, empty")),
-        },
-        Listed::Complete(_) => Fact::Yes(reason("complete")),
-        Listed::Incomplete { .. } => Fact::Yes(reason("incomplete")),
-        Listed::Unavailable(_) => Fact::Unknown(reason("list unavailable")),
-    }
 }
