@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+from urllib.parse import parse_qsl
 
 here = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
@@ -20,9 +21,12 @@ def save(name, value):
         json.dump(value, file)
 
 
+def pairs(flag):
+    return [args[n + 1].split("=", 1) for n, arg in enumerate(args) if arg == flag]
+
+
 def fields(flag):
-    pairs = [args[n + 1] for n, arg in enumerate(args) if arg == flag]
-    return dict(pair.split("=", 1) for pair in pairs)
+    return dict(pairs(flag))
 
 
 def refuse(why):
@@ -34,7 +38,8 @@ save("calls", load("calls", []) + [args])
 issues = load("issues", [])
 links = load("links", {})
 path = next((arg for arg in args if arg.startswith("repos/o/r/")), "").removeprefix("repos/o/r/")
-path = path.split("?")[0]
+path, _, query = path.partition("?")
+asked_state = dict(parse_qsl(query)).get("state", "open")
 if args[:2] == ["api", "graphql"]:
     account = lambda login: {"login": login, "__typename": "User"}
     nodes = [
@@ -46,7 +51,10 @@ if args[:2] == ["api", "graphql"]:
 elif "POST" not in args:
     if "--paginate" not in args:
         refuse("a list was read without all its pages")
-    listed = issues if path == "issues" else [i for i in issues if i["id"] in links.get(path, [])]
+    if path == "issues":
+        listed = [i for i in issues if asked_state in ("all", i.get("state", "open"))]
+    else:
+        listed = [i for i in issues if i["id"] in links.get(path, [])]
     print("".join(json.dumps([i]) for i in listed) or "[]")
 else:
     fault = load("fault", {})
@@ -63,11 +71,13 @@ else:
             "number": number,
             "title": sent["title"],
             "body": sent["body"],
-            "labels": [{"name": sent["labels[]"]}],
+            "labels": [{"name": label} for name, label in pairs("-f") if name == "labels[]"],
             "by": "keeper",
         }
         save("issues", issues + [made])
         print(json.dumps(made))
+    elif path.endswith("/comments"):
+        save("comments", load("comments", []) + [[path, fields("-f")["body"]]])
     else:
         (added,) = fields("-F").values()
         there = links.setdefault(path, [])

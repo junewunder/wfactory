@@ -8,7 +8,7 @@ use regex::Regex;
 use store::Store;
 use tracker::{
     ADD_UNIT_STEP, AskedBy, FencePullRequest, NewFence, NewQuestion, Outside,
-    PULL_REQUEST_LANDED_STEP,
+    PULL_REQUEST_LANDED_STEP, QuestionOption,
 };
 use wf::{Holds, SignedDuration, Timestamp, Tracker, UnitId, Value, issue_key, json};
 
@@ -175,6 +175,7 @@ impl World {
     fn reports(&self, active: &dyn Fn(&str) -> Holds) -> Report {
         report(
             self.dir.path(),
+            "factory",
             &self.listing,
             &Sources {
                 demonstrated: &|unit| {
@@ -337,7 +338,7 @@ fn texts<'v>(value: &'v Value, found: &mut Vec<&'v str>) {
         Value::Array(entries) => entries.iter().for_each(|entry| texts(entry, found)),
         Value::Object(fields) => fields
             .iter()
-            .filter(|(key, _)| !["id", "url"].contains(&key.as_str()))
+            .filter(|(key, _)| !["id", "url", "command"].contains(&key.as_str()))
             .for_each(|(_, field)| texts(field, found)),
         _ => {}
     }
@@ -393,9 +394,14 @@ fn no_id_appears_without_its_title_before_it_even_in_quoted_text() {
             seen.insert(id.as_str().to_owned());
         }
     };
-    scan(&report.human());
+    let words = report.human();
+    words
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("factory tracker "))
+        .for_each(&mut scan);
     let shown = json_of(&report);
     let mut found = Vec::new();
+    texts(&shown["needs_the_owner"], &mut found);
     texts(&shown["goals"], &mut found);
     found.into_iter().for_each(&mut scan);
     for (id, _) in titles {
@@ -486,6 +492,7 @@ fn every_unknown_fact_is_under_what_remains_uncertain_with_its_reason() {
     let report = |world: &World| {
         report(
             world.dir.path(),
+            "factory",
             &world.listing,
             &Sources {
                 demonstrated: &|_| Fact::Unknown {
@@ -581,7 +588,18 @@ fn a_question_or_a_stuck_unit_of_a_filed_child_counts_as_the_goals() {
     world.sticks(stray, "it strayed");
     let report = world.reports(&holds_the_upload);
     let words = report.human();
-    assert!(!words.contains("stray"), "{words}");
+    let goals = goals_in(&words);
+    assert!(goals.iter().all(|goal| !goal.contains("stray")), "{words}");
+    let first = words.split("\n--------\n").next().unwrap();
+    for said in [
+        String::from(
+            "- Which tone? (q:1)\n  Goal: Release on Fridays (#1)\n  Issue: Announce what Sign the archive (#2) signed (#4)\n",
+        ),
+        format!("- Which stray? (q:2)\n  Belongs to no goal: Stray (unit {stray}) asked it\n"),
+        format!("- Stray (unit {stray}): stuck. it strayed\n    factory tracker requeue {stray}\n"),
+    ] {
+        assert!(first.contains(&said), "{said:?}: {first}");
+    }
     let parts = parts_of(goals_in(&words)[0]);
     assert!(parts[4].contains("- Which tone? (q:1)"), "{words}");
     let stuck = format!("- Draft the text (unit {child}): stuck. word");
@@ -738,4 +756,146 @@ fn a_recording_that_cannot_be_read_is_uncertain_and_not_called_missing() {
         "{words}"
     );
     assert_eq!(can_do(&report)[0].get("recorded"), Some(&Value::Null));
+}
+
+fn option(key: &str, label: &str, changes: &str) -> QuestionOption {
+    QuestionOption {
+        key: key.to_owned(),
+        label: label.to_owned(),
+        changes: changes.to_owned(),
+    }
+}
+
+#[test]
+fn what_waits_on_the_owner_stands_before_the_first_goal_with_all_it_takes_to_decide() {
+    let world = World::of_two_goals();
+    let announced = world.works_on(4, "Announce it");
+    let signed = world.works_on(2, "Sign the archive");
+    let options = [
+        option("friday", "On Friday", "It goes out with the release"),
+        option("monday", "On Monday", "It waits for\n#3"),
+        option("never", "Not at all", "Nobody is told"),
+    ];
+    let which_day = NewQuestion {
+        title: "Which day?",
+        name: Some("release-day"),
+        options: &options,
+        default: Some("monday"),
+        asked_by: Some(AskedBy {
+            unit: announced,
+            attempt: 1,
+        }),
+        blocks: &[announced, signed],
+        ..NewQuestion::default()
+    };
+    let budget = NewQuestion {
+        title: "What may it cost?",
+        ..NewQuestion::default()
+    };
+    let mut store = world.store();
+    let mut tracker = Tracker::new(&mut store);
+    tracker.add_question(&which_day, now()).unwrap();
+    tracker.add_question(&budget, now()).unwrap();
+    drop(store);
+    world.sticks(signed, "\nthe key is gone\nthe whole log follows");
+
+    let report = world.reports(&holds_the_upload);
+    let words = report.human();
+    let first = words.split("\n--------\n").next().unwrap();
+    let expected = format!(
+        r#"Needs the owner: 2 open questions and 1 stuck unit
+
+- Which day? (q:release-day)
+  Goal: Release on Fridays (#1)
+  Issue: Announce what Sign the archive (#2) signed (#4)
+  2 units wait on it
+  - On Friday: It goes out with the release
+    factory tracker answer q:release-day friday --note "Chosen from goals report"
+  - On Monday (the default): It waits for Upload the archive (#3)
+    factory tracker answer q:release-day monday --note "Chosen from goals report"
+  - Not at all: Nobody is told
+    factory tracker answer q:release-day never --note "Chosen from goals report"
+
+- What may it cost? (q:2)
+  Belongs to no goal: no unit asked it
+  No unit waits on it
+  Write your answer between the quotes:
+    factory tracker answer q:2 --note ""
+
+- Sign the archive (unit {signed}): stuck. the key is gone
+    factory tracker requeue {signed}
+
+Goals of o/r, by the issue list read at {}
+"#,
+        now()
+    );
+    assert_eq!(first, expected);
+
+    let shown = json_of(&report);
+    let keys: Vec<&String> = shown.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["needs_the_owner", "repo", "read_at", "goals"]);
+    let needs = &shown["needs_the_owner"];
+    let day = &needs["questions"][0];
+    assert_eq!(
+        day["belongs_to"],
+        json!({
+            "goal": {"title": "Release on Fridays", "id": "#1"},
+            "issue": {"title": "Announce what Sign the archive (#2) signed", "id": "#4"}
+        })
+    );
+    assert_eq!(
+        (&day["units_waiting"], &day["command"]),
+        (&json!(2), &Value::Null)
+    );
+    assert_eq!(
+        day["options"][1],
+        json!({
+            "key": "monday",
+            "label": "On Monday",
+            "changes": "It waits for Upload the archive (#3)",
+            "default": true,
+            "command": "factory tracker answer q:release-day monday --note \"Chosen from goals report\""
+        })
+    );
+    assert_eq!(day["options"][0]["default"], json!(false));
+    assert_eq!(
+        needs["questions"][1],
+        json!({
+            "question": {"title": "What may it cost?", "id": "q:2"},
+            "belongs_to": null,
+            "asked_by": null,
+            "units_waiting": 0,
+            "options": [],
+            "command": "factory tracker answer q:2 --note \"\""
+        })
+    );
+    assert_eq!(
+        needs["stuck"],
+        json!([{
+            "unit": {"title": "Sign the archive", "id": format!("unit {signed}")},
+            "why": "the key is gone",
+            "command": format!("factory tracker requeue {signed}")
+        }])
+    );
+}
+
+#[test]
+fn with_nothing_open_the_first_line_says_nothing_needs_the_owner_and_the_goals_follow() {
+    let world = World::of_two_goals();
+    let announced = world.works_on(4, "Announce it");
+    world.asks(announced, Some("settled"), "Which key?");
+    Tracker::new(&mut world.store())
+        .answer(&"q:settled".parse().unwrap(), None, "The old one", now())
+        .unwrap();
+    let report = world.reports(&holds_the_upload);
+    let words = report.human();
+    let expected = format!(
+        "Nothing needs the owner: no question is open and no unit is stuck\n\nGoals of o/r, by the issue list read at {}\n\n--------\n",
+        now()
+    );
+    assert!(words.starts_with(&expected), "{words}");
+    assert_eq!(
+        json_of(&report)["needs_the_owner"],
+        json!({"questions": [], "stuck": []})
+    );
 }

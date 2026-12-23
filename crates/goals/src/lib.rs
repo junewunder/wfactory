@@ -5,6 +5,7 @@ mod grouped;
 mod listing;
 mod measures;
 mod names;
+mod owner_needs;
 mod owner_view;
 mod progress;
 mod report;
@@ -16,6 +17,7 @@ pub use crate::grouped::{Goal, GoalIssue, Goals, goal_in_the_same_repo};
 pub use crate::listing::{LISTING_FILE, Listed, Listing, Parent};
 pub use crate::measures::{Counted, Measure, Measures, Named, Repeated, Unknown, measures};
 pub use crate::names::{Name, Prose};
+pub use crate::owner_needs::{BelongsTo, Choice, NeedsTheOwner, OpenQuestion, ToRequeue};
 pub use crate::owner_view::{
     Correction, MistakeName, OnGoal, Remark, Seen, ViewError, correct, open_corrections,
     record_changes, see,
