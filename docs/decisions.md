@@ -746,7 +746,11 @@ A comment's creation time misses an edit, and GitHub's edited flag stays set fro
 
 ### A proposal is checked against every issue, closed ones too
 
-Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template differ in a word or two and must stay apart. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
+Closing a proposal is the owner's no, so a search of open issues alone would ask again every day. The source key settles whether two proposals are the same one; the title only catches what someone else already filed. Titles count as close at four fifths of their distinct words shared, because titles written from one template must stay apart. Two frictions of one kind differ in less, so titles that each hold their own source key are told apart by it. The checks read one full listing: GitHub's search index lags behind a new issue. The line with the source key also marks the text as the factory's, since it is posted under the owner's login.
+
+### The next friction is proposed once the first has been, and a reached cap is no failure
+
+A friction the owner declined can stay the most widespread for good. Were only that one looked at, one closed issue would end every later proposal. So the daily function passes over a friction that an experiment targets or an issue already covers. The cap may be reached by a proposal filed by hand, and with proposing off nothing is wrong either, so each is said and logged, not raised as a fault. The issue is the friction's own draft because that text shows only what may be made public, apart from the titles of units, which nobody reads over before it is filed.
 
 ### The owner's request is filed in their own words, last in the body
 
