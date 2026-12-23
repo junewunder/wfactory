@@ -325,7 +325,7 @@ mod tests {
                 undone: None,
             }),
         };
-        let recovery = Recovery::measure(strike, store.sql().unwrap(), |_| false).unwrap();
+        let recovery = Recovery::measure(strike, store.sql().unwrap(), None, |_| false).unwrap();
         let report = Report::new(
             Ended::Drained,
             Verdict::default(),

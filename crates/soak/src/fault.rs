@@ -172,10 +172,20 @@ pub static FAULTS: &[Fault] = &[
         name: REMOTE_AWAY,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/remote-away.toml"),
-        inject: Inject::Do(|struck| struck.remote.take_away()),
+        inject: Inject::Do(|struck| {
+            struck.remote.take_away()?;
+            if let Err(error) = struck.raises(REMOTE_AWAY) {
+                struck.remote.put_back()?;
+                return Err(error);
+            }
+            Ok(())
+        }),
         undo: Some(Undo {
             after: Duration::from_secs(1),
-            does: |struck| struck.remote.put_back(),
+            does: |struck| {
+                struck.remote.put_back()?;
+                struck.lowers(REMOTE_AWAY)
+            },
         }),
     },
     Fault {

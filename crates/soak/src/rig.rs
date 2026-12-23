@@ -13,6 +13,7 @@ use test_services::{OwnedServices, own_services};
 use tracker::UnitId;
 
 use crate::breach::Breach;
+use crate::fault::REMOTE_AWAY;
 use crate::injector::Awaits;
 use crate::kill::{Kills, keeper};
 use crate::landed::{Remote, unchecked_landings};
@@ -383,11 +384,11 @@ root=$(dirname "$0")
 name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
 looks() {{ cat "$root/looks" 2>/dev/null || echo 0; }}
 is_served() {{ [ ! -e "$root/{WORKER_FAILS}" ] || exit 1; }}
-meets_the_starts_fault() {{ grep -qsxF "$name" "$root/{STARTS_REFUSED}" "$root/{STARTS_SLOW}"; }}
+meets_the_fault() {{ grep -qsxF "$name" "$root/{STARTS_REFUSED}" "$root/{STARTS_SLOW}" "$root/{REMOTE_AWAY}"; }}
 until_seen_at_work() {{
   local first
   first=$(looks)
-  while [ -e "$root/looks" ] && [ "$(looks)" -lt $((first + 2)) ] && ! meets_the_starts_fault; do
+  while [ -e "$root/looks" ] && [ "$(looks)" -lt $((first + 2)) ] && ! meets_the_fault; do
     is_served
     sleep 0.05
   done
@@ -478,8 +479,8 @@ mod tests {
     }
 
     #[test]
-    fn the_struck_worker_goes_on_to_the_next_start_while_a_starts_fault_stands() {
-        for flag in [STARTS_REFUSED, STARTS_SLOW] {
+    fn the_struck_worker_goes_on_while_starts_or_the_remote_are_disrupted() {
+        for flag in [STARTS_REFUSED, STARTS_SLOW, REMOTE_AWAY] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             let worker = scripted_worker(root, &[]).unwrap();

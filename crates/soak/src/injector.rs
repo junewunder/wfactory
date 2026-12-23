@@ -141,8 +141,14 @@ impl<'a> Injector<'a> {
     pub fn recoveries(&self) -> anyhow::Result<Vec<Recovery>> {
         self.turns
             .iter()
-            .map(|turn| {
-                Recovery::measure(turn.strike(&self.remote), &self.store, |commit| {
+            .enumerate()
+            .map(|(index, turn)| {
+                let next = self
+                    .turns
+                    .get(index + 1)
+                    .and_then(|turn| turn.stood)
+                    .map(|stood| stood.injected);
+                Recovery::measure(turn.strike(&self.remote), &self.store, next, |commit| {
                     self.remote.was_removed(commit)
                 })
             })
@@ -394,6 +400,10 @@ pub(crate) mod tests {
             } else {
                 injector.look(start + after, &mut out).unwrap();
             }
+            assert!(
+                !root.join("remote-away").exists(),
+                "clear the worker flag on undo"
+            );
             assert!(origin.exists(), "put the remote back when the fault ends");
         }
     }

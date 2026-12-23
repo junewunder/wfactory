@@ -268,7 +268,9 @@ mod tests {
                 options,
                 recoveries: struck
                     .iter()
-                    .map(|strike| Recovery::measure(strike.clone(), &store, |_| false).unwrap())
+                    .map(|strike| {
+                        Recovery::measure(strike.clone(), &store, None, |_| false).unwrap()
+                    })
                     .collect(),
                 run,
             };

@@ -97,20 +97,27 @@ impl Strike {
         &self,
         store: &Connection,
         stood: Stood,
+        next_injection: Option<Timestamp>,
         was_removed: impl Fn(&str) -> bool,
     ) -> anyhow::Result<Moved> {
+        let before_next_fault = |at: Timestamp| {
+            next_injection.is_none_or(|next| at.as_millisecond() < next.as_millisecond())
+        };
         if self.fault == REMOTE_AWAY
             && let Some(stuck) = tracker::stuck_units(store)?.into_iter().find(|stuck| {
                 stuck.since.as_millisecond() >= stood.injected.as_millisecond()
+                    && before_next_fault(stuck.since)
                     && stuck.cause != tracker::Cause::brings_back()
             })
         {
             return Ok(Moved::UnexpectedlyStuck(stuck.unit.0));
         }
         if self.removed.is_some()
-            && let Some(stuck) = tracker::stuck_units(store)?
-                .into_iter()
-                .find(|stuck| stuck.unit.0 == self.unit)
+            && let Some(stuck) = tracker::stuck_units(store)?.into_iter().find(|stuck| {
+                stuck.unit.0 == self.unit
+                    && (before_next_fault(stuck.since)
+                        || stuck.cause == tracker::Cause::brings_back())
+            })
         {
             let elapsed = stuck.since.as_millisecond() - stood.over().as_millisecond();
             return Ok(
@@ -132,10 +139,14 @@ impl Recovery {
     pub fn measure(
         strike: Strike,
         store: &Connection,
+        next_injection: Option<Timestamp>,
         was_removed: impl Fn(&str) -> bool,
     ) -> anyhow::Result<Recovery> {
         let measured = match strike.stood {
-            Some(stood) => Some((stood, strike.recovered(store, stood, was_removed)?)),
+            Some(stood) => Some((
+                stood,
+                strike.recovered(store, stood, next_injection, was_removed)?,
+            )),
             None => None,
         };
         Ok(Recovery { strike, measured })
@@ -269,7 +280,7 @@ mod tests {
                     undone: undone.map(at),
                 }),
             };
-            Recovery::measure(strike, self.store().sql().unwrap(), |_| false).unwrap()
+            Recovery::measure(strike, self.store().sql().unwrap(), None, |_| false).unwrap()
         }
     }
 
@@ -358,7 +369,7 @@ mod tests {
         let mut strike = fixture.recovery(10, Some(13), None).strike;
         strike.fault = REMOTE_AWAY;
         let recovery =
-            Recovery::measure(strike, fixture.store().sql().unwrap(), |_| false).unwrap();
+            Recovery::measure(strike, fixture.store().sql().unwrap(), None, |_| false).unwrap();
         assert!(recovery.fails(), "{recovery}");
         assert!(
             recovery
@@ -366,6 +377,36 @@ mod tests {
                 .contains("unit 2 is unexpectedly stuck"),
             "{recovery}"
         );
+    }
+
+    #[test]
+    fn a_later_worker_failure_does_not_undo_a_remote_recovery() {
+        let fixture = Fixture::of(|tracker, unit| {
+            tracker
+                .claim("lane-1", LONG_LEASE, at(13))
+                .unwrap()
+                .unwrap();
+            tracker.escalate(unit, 1, "worker failed", at(15)).unwrap();
+        });
+        for (fault, removed) in [
+            (REMOTE_AWAY, None),
+            ("remote-rewound", Some(String::from("abc"))),
+        ] {
+            let mut strike = fixture
+                .recovery(10, removed.is_none().then_some(12), None)
+                .strike;
+            strike.fault = fault;
+            strike.removed = removed;
+            let recovery =
+                Recovery::measure(strike, fixture.store().sql().unwrap(), Some(at(14)), |_| {
+                    false
+                })
+                .unwrap();
+            assert!(
+                !recovery.fails(),
+                "count the claim before the later worker failure: {recovery}"
+            );
+        }
     }
 
     #[test]
@@ -396,10 +437,11 @@ mod tests {
             let mut strike = fixture.recovery(10, None, None).strike;
             strike.fault = "remote-rewound";
             strike.removed = Some(String::from("abc"));
-            let recovery = Recovery::measure(strike, fixture.store().sql().unwrap(), |commit| {
-                commit == "abc"
-            })
-            .unwrap();
+            let recovery =
+                Recovery::measure(strike, fixture.store().sql().unwrap(), None, |commit| {
+                    commit == "abc"
+                })
+                .unwrap();
             assert_eq!(!recovery.fails(), expected, "{recovery}");
             assert_eq!(
                 recovery.to_string().contains("stuck as expected"),
