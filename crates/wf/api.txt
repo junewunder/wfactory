@@ -125,6 +125,7 @@ enum tracker::types::Resolution, unnamed
 enum tracker::types::Resolved, unnamed
 enum tracker::waits::Resume, unnamed
 enum tracker::waits::StalledIn, unnamed
+enum tracker::when::Foreseen, unnamed
 enum wf::install::Found, unnamed
 enum wf::install::Written, unnamed
 field Answer::question: QuestionId
@@ -1416,6 +1417,28 @@ field tracker::waits::Waiting::things: Vec<Standing>
 field tracker::waits::Waiting::unit: UnitId
 field tracker::waits::Waiting::unread_from_another_build: bool
 field tracker::waits::Waiting::wake_on_stalled: bool
+field tracker::when::ClaimRules::expected: std::collections::BTreeMap<String, jiff::SignedDuration>
+field tracker::when::ClaimRules::held_back: std::collections::BTreeMap<String, String>
+field tracker::when::ClaimRules::in_order: Vec<Unit>
+field tracker::when::ClaimRules::kinds_by_lane: std::collections::BTreeMap<u32, Vec<String>>
+field tracker::when::Foreseen::AtRest::state: UnitState
+field tracker::when::Foreseen::By::half: jiff::Timestamp
+field tracker::when::Foreseen::By::nine_in_ten: Option<jiff::Timestamp>
+field tracker::when::Foreseen::NotBeforeTheRunStops::until: Option<jiff::Timestamp>
+field tracker::when::Foreseen::TooLittleToGoBy::needed: usize
+field tracker::when::Foreseen::WaitsOn::on: Vec<String>
+field tracker::when::Together::foreseen: tracker::when::Foreseen
+field tracker::when::Together::units: usize
+field tracker::when::UnitForeseen::finished: usize
+field tracker::when::UnitForeseen::foreseen: tracker::when::Foreseen
+field tracker::when::UnitForeseen::kind: String
+field tracker::when::UnitForeseen::title: String
+field tracker::when::UnitForeseen::unit: UnitId
+field tracker::when::When::lanes: usize
+field tracker::when::When::played_at_every_kinds_length: Vec<String>
+field tracker::when::When::together: Option<tracker::when::Together>
+field tracker::when::When::units: Vec<tracker::when::UnitForeseen>
+field tracker::when::When::until: Option<jiff::Timestamp>
 field wf::cli::report_command::DecisionsAsked::all: bool
 field wf::cli::report_command::DecisionsAsked::by: Option<String>
 field wf::cli::report_command::DecisionsAsked::run: Option<i64>
@@ -1652,6 +1675,7 @@ fn LaneKind::new(&str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'sta
 fn LaneKind::queue() -> LaneKind, in impl LaneKind
 fn LaneKind::queued(&str, &[&str]) -> LaneKind, in impl LaneKind
 fn LaneKind::take(&self, &mut Take<'_>) -> Result<Took, TakeFailed>, in impl LaneKind
+fn LaneKind::unit_kinds(&self) -> Option<&[String]>, in impl LaneKind
 fn LaneKind::work_is_listed(&self) -> bool, in impl LaneKind
 fn ListedIssues::failed_at(&self, &str, &RunCheck) -> Result<Option<FailedAt>, lane::error::Error>, in impl ListedIssues<'_>
 fn MayChange::allows(&self, &str) -> bool, in impl MayChange
@@ -1727,6 +1751,7 @@ fn ToolError::unanswered(&self) -> Option<String>, in impl ToolError
 fn ToolFn::needs_a_unit(self) -> bool, in impl ToolFn
 fn Tracker::acting(self, &tracker::acting::Acting) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::add(&mut self, &str, &str, &str, jiff::Timestamp) -> Result<UnitId, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::add_like(&mut self, UnitId, Option<&str>, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::add_plan(&mut self, &[tracker::plan::PlanEntry], jiff::Timestamp) -> Result<Vec<tracker::plan::PlannedUnit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::add_question(&mut self, &tracker::types::NewQuestion<'_>, jiff::Timestamp) -> Result<tracker::types::Question, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::add_unit(&mut self, &NewUnit<'_>, jiff::Timestamp) -> Result<UnitId, tracker::error::Error>, in impl Tracker<'_>
@@ -1764,6 +1789,8 @@ fn Tracker::let_go(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit
 fn Tracker::list(&self, Option<UnitState>) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::list_labelled(&self, Option<UnitState>, &[String]) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::lose(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::made_from(&self, UnitId) -> Result<Vec<Unit>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::made_like(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::max_attempts(&self) -> u32, in impl<'store> Tracker<'store>
 fn Tracker::moving(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::name_by_key(&mut self, UnitId) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
@@ -1811,6 +1838,7 @@ fn Tracker::verdict_step_at(&self, &str, &[String], CommitTree<'_>, Option<UnitI
 fn Tracker::verdict_under(&self, &str) -> Result<Option<CheckVerdict>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::wait_of(&self, UnitId, jiff::Timestamp) -> Result<Option<tracker::waits::Waiting>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::waits(&self, jiff::Timestamp) -> Result<Vec<tracker::waits::Waiting>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::when(&self, &[UnitId], &tracker::when::ClaimRules, jiff::Timestamp) -> Result<tracker::when::When, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::with_fenced_keys(self, &str) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_labels(self, LabelFilter) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_max_attempts(self, u32) -> Tracker<'store>, in impl<'store> Tracker<'store>
@@ -2262,6 +2290,11 @@ impl Clone for tracker::types::Taken
 impl Clone for tracker::waits::Resume
 impl Clone for tracker::waits::StalledIn
 impl Clone for tracker::waits::Waiting
+impl Clone for tracker::when::ClaimRules
+impl Clone for tracker::when::Foreseen
+impl Clone for tracker::when::Together
+impl Clone for tracker::when::UnitForeseen
+impl Clone for tracker::when::When
 impl Clone for wf::install::Found
 impl Clone for wf::install::McpJsonDrift
 impl Clone for wf::install::Written
@@ -2348,6 +2381,7 @@ impl Default for report::checkout::CheckoutFolders
 impl Default for report::shell::Simple
 impl Default for tracker::acting::Acting
 impl Default for tracker::types::NewQuestion
+impl Default for tracker::when::ClaimRules
 impl Drop for Writer
 impl Eq for Answer
 impl Eq for Ask
@@ -2561,6 +2595,10 @@ impl Eq for tracker::types::Settled
 impl Eq for tracker::waits::Resume
 impl Eq for tracker::waits::StalledIn
 impl Eq for tracker::waits::Waiting
+impl Eq for tracker::when::Foreseen
+impl Eq for tracker::when::Together
+impl Eq for tracker::when::UnitForeseen
+impl Eq for tracker::when::When
 impl Eq for wf::install::Found
 impl Eq for wf::install::McpJsonDrift
 impl Eq for wf::install::Written
@@ -2858,6 +2896,10 @@ impl PartialEq for tracker::types::Taken
 impl PartialEq for tracker::waits::Resume
 impl PartialEq for tracker::waits::StalledIn
 impl PartialEq for tracker::waits::Waiting
+impl PartialEq for tracker::when::Foreseen
+impl PartialEq for tracker::when::Together
+impl PartialEq for tracker::when::UnitForeseen
+impl PartialEq for tracker::when::When
 impl PartialEq for wf::install::Found
 impl PartialEq for wf::install::McpJsonDrift
 impl PartialEq for wf::install::Written
@@ -3086,6 +3128,10 @@ impl serde::Serialize for tracker::types::Taken
 impl serde::Serialize for tracker::waits::Resume
 impl serde::Serialize for tracker::waits::StalledIn
 impl serde::Serialize for tracker::waits::Waiting
+impl serde::Serialize for tracker::when::Foreseen
+impl serde::Serialize for tracker::when::Together
+impl serde::Serialize for tracker::when::UnitForeseen
+impl serde::Serialize for tracker::when::When
 impl serde::Serialize for wf::install::Found
 impl serde::Serialize for wf::install::McpInstalled
 impl serde::Serialize for wf::install::McpJsonDrift
@@ -3373,6 +3419,11 @@ impl std::fmt::Debug for tracker::types::Taken
 impl std::fmt::Debug for tracker::waits::Resume
 impl std::fmt::Debug for tracker::waits::StalledIn
 impl std::fmt::Debug for tracker::waits::Waiting
+impl std::fmt::Debug for tracker::when::ClaimRules
+impl std::fmt::Debug for tracker::when::Foreseen
+impl std::fmt::Debug for tracker::when::Together
+impl std::fmt::Debug for tracker::when::UnitForeseen
+impl std::fmt::Debug for tracker::when::When
 impl std::fmt::Debug for wf::cli::report_command::DecisionsAsked
 impl std::fmt::Debug for wf::install::Found
 impl std::fmt::Debug for wf::install::McpInstalled
@@ -3673,6 +3724,10 @@ struct tracker::types::Question, unnamed
 struct tracker::types::Settled, unnamed
 struct tracker::types::Taken, unnamed
 struct tracker::waits::Waiting, unnamed
+struct tracker::when::ClaimRules, unnamed
+struct tracker::when::Together, unnamed
+struct tracker::when::UnitForeseen, unnamed
+struct tracker::when::When, unnamed
 struct wf::cli::report_command::DecisionsAsked, unnamed
 struct wf::install::McpInstalled, unnamed
 struct wf::install::McpJsonDrift, unnamed
@@ -4242,6 +4297,12 @@ variant tracker::waits::Resume::ReadyUnderOtherLabels {}
 variant tracker::waits::Resume::Resumed()
 variant tracker::waits::StalledIn::Parked
 variant tracker::waits::StalledIn::Stuck
+variant tracker::when::Foreseen::AtRest {}
+variant tracker::when::Foreseen::By {}
+variant tracker::when::Foreseen::NoLaneTakesIt
+variant tracker::when::Foreseen::NotBeforeTheRunStops {}
+variant tracker::when::Foreseen::TooLittleToGoBy {}
+variant tracker::when::Foreseen::WaitsOn {}
 variant wf::install::Found::Differs
 variant wf::install::Found::NoEntry
 variant wf::install::Found::NoFile
