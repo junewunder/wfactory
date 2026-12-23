@@ -2633,18 +2633,19 @@ fn a_session_that_changes_nothing_while_the_gate_still_fails_leaves_the_unit_stu
     tells_apart(&capture, &[], &[]);
 }
 
+fn asks_for_changes(gh: &FakeGh) {
+    let head = gh.head_of(1);
+    std::fs::write(
+        gh.pr(1).join("reviews"),
+        format!(
+            r#"[{{"author":{{"login":"owner"}},"body":"add notes","state":"CHANGES_REQUESTED","commit":{{"oid":"{head}"}}}}]"#
+        ),
+    )
+    .unwrap();
+}
+
 #[test]
 fn a_gate_that_failed_by_chance_does_not_lift_what_the_host_says_against_the_head() {
-    let asks_for_changes = |gh: &FakeGh| {
-        let head = gh.head_of(1);
-        std::fs::write(
-            gh.pr(1).join("reviews"),
-            format!(
-                r#"[{{"author":{{"login":"owner"}},"body":"add notes","state":"CHANGES_REQUESTED","commit":{{"oid":"{head}"}}}}]"#
-            ),
-        )
-        .unwrap();
-    };
     let fails_its_check = |gh: &FakeGh| gh.checks_on_head(1, FAILED_TEST);
     let stands: [&dyn Fn(&FakeGh); 2] = [&asks_for_changes, &fails_its_check];
     for stands_against in stands {
@@ -2670,6 +2671,124 @@ fn a_gate_that_failed_by_chance_does_not_lift_what_the_host_says_against_the_hea
         assert_eq!(gh.head_of(1), opened);
         tells_apart(&capture, &[], &[&opened]);
     }
+}
+
+const NOTES: &str = "notes.txt";
+
+fn the_owner_commits_other_notes(harness: &Harness, gh: &FakeGh) -> PathBuf {
+    let owners = the_owner_commits_on_the_branch(harness, gh);
+    std::fs::write(owners.join(NOTES), "the owner's notes").unwrap();
+    support::git(&owners, &["add", "-A"]);
+    support::git(&owners, &["commit", "-q", "-m", "the owner's notes"]);
+    owners
+}
+
+fn stays_stuck_on_the_pushed_head(
+    harness: &Harness,
+    gh: &FakeGh,
+    id: UnitId,
+    lane: &Lane<'_>,
+    pushed: &str,
+) {
+    harness.plan(leaves_it_be());
+    harness.plan(leaves_it_be());
+    harness.clock.advance(EVERY);
+    let (settled, capture) = support::captured(|| lane.work(Mode::Once));
+    assert!(
+        why_it_cannot(&settled).contains("changed nothing, so GitHub would say the same again"),
+        "{settled:?}"
+    );
+    let starts = starts_of(harness, "claude");
+    let [.., told_to_make_it_again, told_of_the_gate] = &starts[..] else {
+        panic!("{starts:?}");
+    };
+    assert!(prompt_of(told_to_make_it_again).contains(lane::PUSH_CONFLICT_FINDINGS));
+    assert!(prompt_of(told_of_the_gate).contains("systemd-run did not answer"));
+    let gated = gated(harness, NO_BREAKS);
+    assert!(gated.ends_with(&[pushed.to_owned(), pushed.to_owned()]));
+    assert_eq!(unit(harness, id).state, State::Stuck);
+    assert_eq!(gh.head_of(1), pushed);
+    tells_apart(&capture, &[], &[pushed]);
+}
+
+#[test]
+fn a_gate_that_failed_by_chance_does_not_lift_a_fix_to_make_again_after_a_push_conflicted_with_it()
+{
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-gated");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    asks_for_changes(&gh);
+    let owners = the_owner_commits_other_notes(&harness, &gh);
+    let pushed = support::git(&owners, &["rev-parse", "HEAD"]);
+    let branch = gh.branch_of(1);
+    let runs = AtomicU32::new(0);
+    harness.check_does(NO_BREAKS, move |spec| {
+        let run = runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if run == 0 {
+            support::git(&owners, &["push", "-q", "origin", &branch]);
+        }
+        std::fs::write(&spec.output, "systemd-run did not answer in 5 seconds\n").unwrap();
+        vec![support::exited(i32::from(run == 1))]
+    });
+    harness.plan(SessionPlan::writes(NOTES, "the unit's notes"));
+    stays_stuck_on_the_pushed_head(&harness, &gh, id, &lane, &pushed);
+}
+
+#[test]
+fn a_gate_that_failed_by_chance_does_not_lift_a_change_to_make_again_when_the_next_attempt_opens() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-gated");
+    fails_first_beside(&harness, &gh, NO_BREAKS, NOTES, 1);
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.plan(leaves_it_be());
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+    let owners = the_owner_commits_other_notes(&harness, &gh);
+    support::git(&owners, &["push", "-q", "origin", &gh.branch_of(1)]);
+    let pushed = gh.head_of(1);
+    Tracker::new(&mut harness.store())
+        .requeue(id, "try again", harness.clock.now())
+        .unwrap();
+    harness.plan(SessionPlan {
+        writes: vec![(String::from(NOTES), String::from("the unit's notes"))],
+        ..SessionPlan::done("hello, world")
+    });
+    stays_stuck_on_the_pushed_head(&harness, &gh, id, &lane, &pushed);
+}
+
+#[test]
+fn a_gate_that_failed_by_chance_does_not_lift_a_finding_when_the_branch_moved_before_the_fix() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-gated");
+    fails_first_beside(&harness, &gh, NO_BREAKS, NOTES, 1);
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    asks_for_changes(&gh);
+    lane.ask_github();
+    let owners = the_owner_commits_other_notes(&harness, &gh);
+    support::git(&owners, &["push", "-q", "origin", &gh.branch_of(1)]);
+    let pushed = gh.head_of(1);
+    harness.plan(leaves_it_be());
+    harness.plan(leaves_it_be());
+    harness.clock.advance(EVERY);
+    let (settled, capture) = support::captured(|| lane.work(Mode::Once));
+    assert!(
+        why_it_cannot(&settled).contains("changed nothing, so GitHub would say the same again"),
+        "{settled:?}"
+    );
+    assert_eq!(gated(&harness, NO_BREAKS), [pushed.clone(), pushed.clone()]);
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+    tells_apart(&capture, &[], &[&pushed]);
 }
 
 #[test]

@@ -63,7 +63,7 @@ Everything it promises nothing about is the factory's own Rust.
   A factory that sets `PullRequest::review` has what a fix session changed reviewed after the gate and before the push, a conflict's resolution included.
   The next fix session corrects a refused fix in the same tree from the review's findings, which uses one of `rounds`, never of `conflict_rounds`.
   A fix that failed the gate stays in the tree for the next session in the same way.
-  If that session changes nothing and the gate now passes, the unit goes on to landing, unless a review or a check on the host still stands against that head.
+  If that session changes nothing and the gate now passes, the unit goes on to landing, unless something besides the gate is still asked of that head: a review or a check on the host, also one that spoke before someone else pushed that head, or a fix to make again because that push conflicted with it.
   The log counts each such gate as `pull_request.gate_failed_without_fault`, and a session that left the unit stuck as `pull_request.fix_changed_nothing`.
   A review that gives no verdict hands the unit back.
   A merge of the base to which no session added anything is gated but not reviewed.
