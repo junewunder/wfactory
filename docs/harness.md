@@ -62,6 +62,9 @@ Everything it promises nothing about is the factory's own Rust.
   A stack lander's gate on the stack does not count there, so a pull request it landed beside others reads as different.
   A factory that sets `PullRequest::review` has what a fix session changed reviewed after the gate and before the push, a conflict's resolution included.
   The next fix session corrects a refused fix in the same tree from the review's findings, which uses one of `rounds`, never of `conflict_rounds`.
+  A fix that failed the gate stays in the tree for the next session in the same way.
+  If that session changes nothing and the gate now passes, the unit goes on to landing, unless a review or a check on the host still stands against that head.
+  The log counts each such gate as `pull_request.gate_failed_without_fault`, and a session that left the unit stuck as `pull_request.fix_changed_nothing`.
   A review that gives no verdict hands the unit back.
   A merge of the base to which no session added anything is gated but not reviewed.
   With a review named, a check that tells others the commit passed, such as one that posts a commit status, belongs in `after_review`: that runs on a fix once the review passed it, and on every other head wf pushes right after the gate.
