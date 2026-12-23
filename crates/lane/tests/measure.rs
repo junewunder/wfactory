@@ -279,6 +279,29 @@ fn a_measurement_judges_the_commit_the_work_tree_is_at_now() {
 }
 
 #[test]
+fn replay_measures_each_round_at_its_own_commit_even_after_the_next_edit() {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let claim = harness.claim("measure two rounds");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let checks = [run_check("suite", "suite")];
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let first = cx.measure(&workspace, &checks).unwrap();
+    support::git(&workspace.path, &["commit", "--allow-empty", "-m", "next"]);
+    let second = cx.measure(&workspace, &checks).unwrap();
+    assert_ne!(first[0].commit, second[0].commit);
+    drop(cx);
+
+    let mut replay = Cx::new(&mut setup, &claim);
+    let workspace = replay.workspace().unwrap();
+    assert_eq!(replay.measure(&workspace, &checks).unwrap(), first);
+    assert_eq!(replay.measure(&workspace, &checks).unwrap(), second);
+    assert_eq!(check_runs(&harness).len(), 2);
+}
+
+#[test]
 fn a_measuring_units_second_attempt_measures_the_tip_as_it_is_then() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0), exited(0)]);

@@ -5,6 +5,7 @@ mod comparison;
 mod counts;
 mod design;
 mod find;
+mod finding;
 mod fingerprint;
 mod goal;
 mod id;
@@ -26,6 +27,7 @@ pub use crate::comparison::{
 pub use crate::counts::{TrialCounts, count_trials};
 pub use crate::design::{Design, Lack};
 pub use crate::find::{Found, Matched};
+pub use crate::finding::{Finding, Recommendation};
 pub use crate::goal::{BadGoal, Goal};
 pub use crate::id::{BadId, Id};
 pub use crate::lineage::{Lineage, replacement};

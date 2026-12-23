@@ -7,6 +7,7 @@ use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
 use crate::check_reruns::CheckReruns;
+use crate::empty_inputs::EmptyInput;
 use crate::offers::Offered;
 use crate::owners::OwnerSessions;
 
@@ -52,6 +53,7 @@ pub struct Calls {
     pub home: Option<PathBuf>,
     pub owner_sessions: OwnerSessions,
     pub check_reruns: CheckReruns,
+    pub empty_inputs: Vec<EmptyInput>,
 }
 
 impl StateLog {
@@ -78,6 +80,7 @@ impl StateLog {
         let unit_titles = self.unit_titles()?;
         Ok(Calls {
             check_reruns: self.check_reruns(since_micros, &unit_titles)?,
+            empty_inputs: self.empty_inputs(since_micros, &unit_titles)?,
             offers: self.known_offers(&sessions)?,
             sessions,
             first_logged_micros: self.first_logged_micros()?,
