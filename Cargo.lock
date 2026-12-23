@@ -1278,6 +1278,7 @@ dependencies = [
 name = "toy"
 version = "0.1.0"
 dependencies = [
+ "cases",
  "clap",
  "jiff",
  "os",
