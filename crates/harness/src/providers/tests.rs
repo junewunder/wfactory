@@ -242,7 +242,7 @@ fn hold(usage: &std::path::Path, plan: Plan, now: Timestamp) -> Timestamp {
         }),
         seven_day: None,
     };
-    lane::take_reading(&plan.file(usage), &full, now, now).unwrap();
+    lane::take_reading(plan, &plan.file(usage), &full, now, now).unwrap();
     reset
 }
 
