@@ -12,7 +12,8 @@ use crate::lineage::refuse_link;
 use crate::record::folded;
 use crate::rules::Tree;
 use crate::{
-    Closing, Design, Found, Goal, Id, Lack, Lineage, Outcome, Parent, Problems, Record, Relation,
+    Closing, Design, Found, Goal, Id, Lack, Lineage, MIGRATIONS_DIRECTORY, Outcome, Parent,
+    Problems, Record, Relation, Slug,
 };
 
 pub const DIRECTORY: &str = "experiments";
@@ -85,6 +86,23 @@ pub enum Error {
     Unadopted(Problems),
     #[error("wrote no retirement, because the gate would refuse it:\n{0}")]
     Unretired(Problems),
+    #[error(
+        "there is no migration {slug}: {} does not exist. {}", path.display(),
+        if titles.is_empty() { String::from("This checkout has none") } else { format!("There are: {}", titles.join(", ")) }
+    )]
+    NoMigration {
+        slug: Slug,
+        path: PathBuf,
+        titles: Vec<String>,
+    },
+    #[error(
+        "{title} does not list the route {route}, and what was proved for another route says nothing about it: add it on the old side in {MIGRATIONS_DIRECTORY}/{slug}.toml, as a [[route]] with name = \"{route}\", authoritative = \"old\" and what would advance it in advance_when"
+    )]
+    UnlistedRoute {
+        title: String,
+        slug: Slug,
+        route: Slug,
+    },
     #[error("cannot write {id} as TOML: {why}")]
     Unwritten { id: String, why: toml::ser::Error },
     #[error("{id}: {why}")]

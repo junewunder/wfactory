@@ -228,6 +228,10 @@ A pilot's note in a rule or a prompt reads like a decision, and every session pa
 
 A removal keeps no trace of its reason, so a later session adds the thing back. The record holds the reason, and while what it retires is there the gate refuses it with the condition for its return, so whoever brings it back reads that first. A retired adoption keeps its file, or the next adoption would take its number and every mention of the old one would point at the new. A retirement's own number may be missing, because dropping the record is how a thing returns. What it retires is gone by then, so no check can tell a misspelled path or text from a removed one; whoever reads the diff must.
 
+### A migration's route is proved by itself, and an unlisted one is an error
+
+One success with a new implementation reads as leave to use it everywhere. So each situation is a route of its own, on the new side only by an experiment closed as supported, and a lookup never fills a gap: any default would answer for a situation nobody tried. A refuted experiment may carry an adoption but moves no route. An adoption stands when its evidence is reopened, but a route does not: the gate fails until it is back on the old side, since trusting what was trusted before is the safe answer while the doubt lasts. No check can tell that an experiment tried the route that cites it; whoever reads the diff must.
+
 ### A trial record stays in the state directory
 
 A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.

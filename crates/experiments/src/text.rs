@@ -1,4 +1,4 @@
-use crate::{Adoption, Arms, DefaultArm, EarlierClosing, Record, Retirement};
+use crate::{Adoption, Arms, DefaultArm, EarlierClosing, Migration, Record, Retirement, Route};
 
 pub const FINDING_MAX_WORDS: usize = 120;
 pub const MAX_FINDINGS: usize = 7;
@@ -18,6 +18,7 @@ const REPLACES_MAX_WORDS: usize = 60;
 const REOPEN_WHEN_MAX_WORDS: usize = 80;
 const OBSERVED_MAX_WORDS: usize = 120;
 const RETURN_WHEN_MAX_WORDS: usize = 80;
+const ADVANCE_WHEN_MAX_WORDS: usize = 80;
 pub const SCOPE_TEXT_MAX_WORDS: usize = 120;
 
 pub struct Text<'a> {
@@ -154,6 +155,30 @@ pub fn texts_of_retirement(retirement: &Retirement) -> Vec<Text<'_>> {
             .iter()
             .map(|text| one("observed", OBSERVED_MAX_WORDS, text)),
     );
+    texts
+}
+
+pub fn texts_of_migration(migration: &Migration) -> Vec<Text<'_>> {
+    let Migration {
+        slug: _,
+        title,
+        old,
+        new,
+        routes,
+    } = migration;
+    let mut texts = vec![
+        one("title", NAME_MAX_WORDS, title),
+        one("old.name", NAME_MAX_WORDS, &old.name),
+        one("new.name", NAME_MAX_WORDS, &new.name),
+    ];
+    texts.extend(routes.iter().filter_map(|route| match route {
+        Route::Old { name, advance_when } => Some(one(
+            &format!("route ({name}) advance_when"),
+            ADVANCE_WHEN_MAX_WORDS,
+            advance_when,
+        )),
+        Route::New { .. } => None,
+    }));
     texts
 }
 
