@@ -202,6 +202,7 @@ fn a_unit_made_from_an_issue_is_refused_with_a_command_that_queues_the_issue_aga
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path();
     let title = "Don't greet $USER twice";
+    let body = "Fix the parser.\n\n- It doesn't read `$HOME`\n- To see it, run: wf \"now\"\n";
     let payload = r#"{"number":7,"repo":"o/r"}"#;
     wf(
         state,
@@ -209,6 +210,8 @@ fn a_unit_made_from_an_issue_is_refused_with_a_command_that_queues_the_issue_aga
             "tracker",
             "add",
             title,
+            "--body",
+            body,
             "--kind",
             "issue",
             "--key",
@@ -239,7 +242,10 @@ fn a_unit_made_from_an_issue_is_refused_with_a_command_that_queues_the_issue_aga
     assert!(ran.status.success(), "{command}: {ran:?}");
     let (earlier, again) = (shown(state, "1"), shown(state, "2"));
     assert_eq!(again["unit"]["state"], "queued");
-    for same in ["title", "kind", "key", "payload", "labels", "priority"] {
+    assert_eq!(again["unit"]["body"], body);
+    for same in [
+        "title", "body", "kind", "key", "payload", "labels", "priority",
+    ] {
         assert_eq!(again["unit"][same], earlier["unit"][same], "{same}");
     }
 }

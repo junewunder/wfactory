@@ -82,6 +82,9 @@ fn refuse_an_issue(earlier: &Unit) -> Result<(), MadeFromAnIssue> {
         format!("--kind={}", earlier.kind),
         format!("--payload={}", earlier.payload),
     ];
+    if !earlier.body.is_empty() {
+        words.push(format!("--body={}", earlier.body));
+    }
     words.extend(earlier.labels.iter().map(|name| format!("--label={name}")));
     if earlier.priority != 0 {
         words.push(format!("--priority={}", earlier.priority));
