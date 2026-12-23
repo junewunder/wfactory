@@ -162,7 +162,7 @@ impl World {
         let gh = self.fake.gh();
         let issues = Issues::new(&gh, &self.harness.root, REPO);
         QUEUE
-            .listing(&issues, &self.harness.store())
+            .listing(&issues, &self.harness.store(), self.harness.clock.now())
             .unwrap()
             .factory_holds
     }
@@ -299,6 +299,23 @@ fn an_issue_no_lane_can_take_does_not_count_as_one_left_to_take() {
         .unwrap();
     assert!(world.held().is_empty(), "{:?}", world.held());
     assert_eq!(world.takes(), Some(61));
+}
+
+#[test]
+fn an_issue_waiting_for_a_time_is_left_to_take_once_the_clock_passed_in_reaches_it() {
+    let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/9.rs"])]);
+    world.in_flight(50, &["src/0.rs"]);
+    let waits = world.queued(62, &[crate::READY], 0);
+    let now = world.harness.clock.now();
+    let an_hour = SignedDuration::from_hours(1);
+    world
+        .tracked(|tracker| tracker.need(waits, &On::Time(now + an_hour), now))
+        .unwrap();
+    assert!(world.held().is_empty(), "{:?}", world.held());
+    world.harness.clock.advance(an_hour);
+    let held = world.held();
+    assert!(held.keys().eq(&[61]), "{held:?}");
+    assert_eq!(world.takes(), Some(62));
 }
 
 #[test]

@@ -218,15 +218,14 @@ impl IssueQueue {
         format!("label:{} sort:created-asc", self.label)
     }
 
-    pub fn listing(&self, issues: &Issues, store: &Store) -> Result<IssueListing, TakeFailed> {
+    pub fn listing(
+        &self,
+        issues: &Issues,
+        store: &Store,
+        now: Timestamp,
+    ) -> Result<IssueListing, TakeFailed> {
         let mut listing = self.read(issues, &self.numbers(issues)?, false)?;
-        let takeable = self.takeable(
-            issues,
-            store,
-            &listing,
-            &LabelFilter::default(),
-            crate::github::now(),
-        )?;
+        let takeable = self.takeable(issues, store, &listing, &LabelFilter::default(), now)?;
         for (number, why) in self.held_by_factory(issues, store, &listing.open, &takeable)? {
             listing.factory_holds.entry(number).or_insert(why);
         }

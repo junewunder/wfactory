@@ -46,7 +46,11 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let root = hand.root()?.to_path_buf();
     let repo = (crate::QUEUE.repository)(&root).map_err(anyhow::Error::msg)?;
     let store = Store::open(&hand.state_dir().join(DATABASE_FILE), uuid::Uuid::nil())?;
-    let listing = crate::QUEUE.listing(&Issues::new(&crate::github(), &root, &repo), &store)?;
+    let listing = crate::QUEUE.listing(
+        &Issues::new(&crate::github(), &root, &repo),
+        &store,
+        hand.now(),
+    )?;
     let units = hand.tracker().list(None)?;
 
     let listing_cut = listing.open.len() >= lane::ISSUE_LIST_LIMIT as usize;
