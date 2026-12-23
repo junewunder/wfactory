@@ -1,6 +1,7 @@
 fault = "A lane is killed while it works a unit"
 promises = ["one-holder-at-a-time", "only-checked-work-lands", "a-check-runs-once", "a-crash-loses-nothing"]
 recovers = "alone"
+rig_fault = "kill-lane"
 why = "The keeper starts the lane again and it resumes its claim from the journal. A lane that dies twice quickly is left down and tried again after a growing pause."
 
 [[tests]]
