@@ -3,7 +3,7 @@
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use store::Store;
-use tracker::{Error, Only, Runs, StopTime, StopsClaiming, Tracker, Up, Wait, Waited};
+use tracker::{Error, LabelFilter, Only, Runs, StopTime, StopsClaiming, Tracker, Up, Wait, Waited};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_mins(30);
@@ -647,4 +647,40 @@ fn up_after_a_wait_leaves_alone_a_run_that_stopped_since_the_last_look() {
             .new,
         "with no run open when it was asked, up opens one"
     );
+}
+
+#[test]
+fn a_claim_of_one_kind_waits_for_that_kind_and_not_for_other_queued_work() {
+    let (_dir, mut store) = store();
+    let quick_claimed = |store: &mut Store, too_long: &[&str], labels: LabelFilter| {
+        Tracker::new(store)
+            .with_only_kind(Some("quick"))
+            .with_too_long(too_long.iter().map(|&kind| kind.to_owned()).collect())
+            .with_labels(labels)
+            .claim("lane-1", TTL, at(1))
+            .unwrap()
+            .map(|claim| claim.unit.id)
+    };
+    let every = LabelFilter::default;
+    Tracker::new(&mut store)
+        .add("long", "", "long", at(0))
+        .unwrap();
+    for too_long in [&[][..], &["long"]] {
+        assert_eq!(
+            quick_claimed(&mut store, too_long, every()),
+            Err(Wait::Empty)
+        );
+    }
+    let quick = Tracker::new(&mut store)
+        .add("quick", "", "quick", at(0))
+        .unwrap();
+    assert_eq!(
+        quick_claimed(&mut store, &["long", "quick"], every()),
+        Err(Wait::NothingFits { queued: 1 })
+    );
+    assert_eq!(
+        quick_claimed(&mut store, &[], LabelFilter::only(["mine"])),
+        Err(Wait::OnlyOtherLabels { queued: 1 })
+    );
+    assert_eq!(quick_claimed(&mut store, &[], every()), Ok(quick));
 }

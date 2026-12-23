@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod added_lines;
 mod assignment;
 mod calls;
 mod check_reruns;
@@ -17,8 +18,11 @@ mod offered;
 mod offered_commands;
 mod offers;
 mod owners;
+mod shared_fixes;
 mod sleep_poll;
+mod unit_work;
 
+pub use crate::added_lines::{ADDED_LINES_FORMAT, AddedLine, added_lines};
 pub use crate::assignment::ASSIGNMENT_FILES;
 pub use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
 pub use crate::check_reruns::{
@@ -42,3 +46,7 @@ pub use crate::offered::{OfferKind, OfferUse, OfferedReport};
 pub use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, OfferedCommandUse};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
 pub use crate::owners::{OwnerJobUse, OwnerSessions, OwnerToolUse};
+pub use crate::shared_fixes::{
+    Carried, LINES_IN_WORDS, MIN_SHARED_LINES, SharedFix, SharedFixes, shared_by, shared_fixes,
+};
+pub use crate::unit_work::{Checkout, NamedUnit, Unread, is_in_flight};

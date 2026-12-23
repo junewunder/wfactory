@@ -2,13 +2,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::OptionalExtension;
 use store::Store;
 use tracker::{Unit, UnitId};
 
 use crate::gather::read_first_section;
-use crate::session::{Ask, Conversation, SaidRecord, SessionRecord};
+use crate::owner_calls::UnitsSpans;
+use crate::session::{Ask, Conversation, SaidRecord, SessionRecord, Submission};
 use crate::submit::Submitted;
 use crate::tools::{JOB_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, START_JOB_TOOL};
 use crate::workspace::{REBASE_STEP, Rebase, Workspace};
@@ -92,6 +93,7 @@ pub enum Handing {
 pub struct Handover {
     now: Mutex<Handing>,
     changed: Condvar,
+    pub units_spans: UnitsSpans,
 }
 
 impl Handover {
@@ -230,6 +232,8 @@ impl Cx<'_> {
     ) -> Result<SessionRecord, Stop> {
         let asked = format!("{}{}", ask.prompt, read_first_section(&ask.read_first));
         let prompt = prompt_for_owners_session(&asked, ask, &workspace.path, &taken.checkout);
+        let spans = &taken.handover.units_spans;
+        spans.prompted(self.step_started_at(in_flight.effect)?);
         taken.handover.set(Handing::Prompt(Box::new(Prompted {
             unit: self.unit.clone(),
             attempt: self.attempt,
@@ -247,13 +251,9 @@ impl Cx<'_> {
             resuming = in_flight.resuming,
             "session.handed"
         );
-        let submission = loop {
-            self.fenced(self.store.sql()?)?;
-            if let Some(submission) = self.take_submission(in_flight.effect)? {
-                break submission;
-            }
-            self.clock.sleep(self.settings.poll);
-        };
+        let submission = self
+            .owners_submission(in_flight.effect)
+            .inspect_err(|_| spans.never_copied())?;
         taken.handover.set(Handing::Running {
             unit: self.unit.id,
             attempt: self.attempt,
@@ -310,6 +310,29 @@ impl Cx<'_> {
         })
     }
 
+    fn owners_submission(&self, effect: i64) -> Result<Submission, Stop> {
+        loop {
+            self.fenced(self.store.sql()?)?;
+            if let Some(submission) = self.take_submission(effect)? {
+                return Ok(submission);
+            }
+            self.clock.sleep(self.settings.poll);
+        }
+    }
+
+    fn step_started_at(&self, effect: i64) -> Result<Timestamp, Error> {
+        let started: i64 = self.store.sql()?.query_row(
+            "SELECT started_at FROM effect WHERE id = ?1",
+            [effect],
+            |row| row.get(0),
+        )?;
+        Timestamp::from_millisecond(started).map_err(|_| Error::Corrupt {
+            effect,
+            column: "effect.started_at",
+            value: started.to_string(),
+        })
+    }
+
     fn copy_owners_calls(&self, taken: &TakenBy, effect: i64) -> Result<Option<usize>, Error> {
         let ids = &taken.ids;
         let thread = ids.thread.as_deref();
@@ -317,20 +340,10 @@ impl Cx<'_> {
             Some(_) => None,
             None => ids.session.as_deref(),
         };
-        let (started, submitted): (i64, i64) = self.store.sql()?.query_row(
-            "SELECT effect.started_at, submission.at FROM effect JOIN submission ON submission.effect = effect.id WHERE effect.id = ?1",
-            [effect],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let at = |millis: i64, column: &'static str| {
-            jiff::Timestamp::from_millisecond(millis).map_err(|_| Error::Corrupt {
-                effect,
-                column,
-                value: millis.to_string(),
-            })
-        };
-        let from = at(started, "effect.started_at")?;
-        let to = at(submitted, "submission.at")?;
+        let from = self.step_started_at(effect)?;
+        let to = self
+            .submitted_at(effect)?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         let copied = match (thread, session) {
             (Some(thread), _) => crate::t3::thread_calls(ids.t3_home.as_deref(), thread, from, to)
                 .map_err(|not_copied| not_copied.to_string()),
@@ -371,9 +384,11 @@ impl Cx<'_> {
                         "session.tool"
                     );
                 }
+                taken.handover.units_spans.copied_until(to);
                 Ok(Some(calls.len()))
             }
             Err(not_copied) => {
+                taken.handover.units_spans.never_copied();
                 tracing::warn!(
                     name: "session.calls_not_copied",
                     unit = self.unit.id.0,

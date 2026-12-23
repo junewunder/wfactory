@@ -1348,3 +1348,105 @@ fn a_command_that_would_write_a_long_text_or_a_path_outside_the_repo_writes_noth
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(checkout.transitions(), Vec::<String>::new());
 }
+
+const ADOPT: [&str; 12] = [
+    "experiment",
+    "adopt",
+    "--title",
+    "Made-up reminder in the guidance",
+    "--scope",
+    "made-up.md=- Ask first = always.",
+    "--replaces",
+    "nothing: no line said it",
+    "--evidence",
+    "E-001",
+    "--reopen-when",
+    "a made-up model asks unprompted",
+];
+
+#[test]
+fn an_adoption_of_a_closed_supported_experiment_is_written_listed_and_logged() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    let list = ["experiment", "adoptions"];
+    assert_eq!(checkout.json(at, &list), json!([]));
+    assert!(checkout.says(at, &list).contains("experiment adopt"));
+    std::fs::write(at.join("made-up.md"), "- Ask first = always.\n").unwrap();
+    checkout.says(at, &NEW);
+    checkout.says(at, &closing_as("supported"));
+    let experiment = std::fs::read(at.join("experiments/E-001.toml")).unwrap();
+
+    let arms = ["--arm-before", "made-up-old", "--arm-after", "made-up-new"];
+    let whole_file = ["--scope", "experiments/E-001.toml"];
+    let written = checkout.says(at, &[&ADOPT[..], &whole_file, &arms].concat());
+    assert!(
+        written.contains("experiments/adoptions/A-001.toml"),
+        "{written}"
+    );
+    assert_eq!(
+        checkout.says(at, &list),
+        "Made-up reminder in the guidance (A-001)
+  scope: made-up.md  text: - Ask first = always.
+  scope: experiments/E-001.toml
+  evidence: Made-up reminder (E-001)  closed as supported\n"
+    );
+    assert_eq!(
+        checkout.json(at, &list),
+        json!([{
+            "id": "A-001",
+            "title": "Made-up reminder in the guidance (A-001)",
+            "replaces": "nothing: no line said it",
+            "evidence": [{ "id": "E-001", "title": "Made-up reminder (E-001)" }],
+            "reopen_when": "a made-up model asks unprompted",
+            "scope": [
+                { "path": "made-up.md", "text": "- Ask first = always." },
+                { "path": "experiments/E-001.toml" },
+            ],
+            "default_arm": {
+                "fingerprint_before": "made-up-old",
+                "fingerprint_after": "made-up-new",
+            },
+        }])
+    );
+    assert_eq!(
+        std::fs::read(at.join("experiments/E-001.toml")).unwrap(),
+        experiment
+    );
+    let logged = checkout.json(at, &["log", "--name", "experiment.adopted"]);
+    assert_eq!(logged.as_array().unwrap().len(), 1, "{logged}");
+    assert_eq!(logged[0]["fields"]["id"], "A-001");
+    assert_eq!(logged[0]["fields"]["evidence"], "E-001");
+}
+
+#[test]
+fn an_adoption_with_a_flag_missing_or_on_unsettled_evidence_is_refused_and_writes_nothing() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    std::fs::write(at.join("made-up.md"), "- Ask first = always.\n").unwrap();
+    checkout.says(at, &NEW);
+    let refuses = |args: &[&str], says: &str| {
+        let refused = checkout.refuses(args);
+        assert!(refused.contains(says), "{says}: {refused}");
+        assert!(!at.join("experiments/adoptions").exists());
+    };
+    checkout.says(at, &START);
+    refuses(&ADOPT, "Made-up reminder (E-001), which is running");
+    checkout.says(at, &closing_as("inconclusive"));
+    refuses(
+        &ADOPT,
+        "Made-up reminder (E-001), which is closed as inconclusive",
+    );
+    for flag in [
+        "--title",
+        "--scope",
+        "--replaces",
+        "--evidence",
+        "--reopen-when",
+    ] {
+        let at = ADOPT.iter().position(|arg| *arg == flag).unwrap();
+        let without = [&ADOPT[..at], &ADOPT[at + 2..]].concat();
+        refuses(&without, &format!("{flag} <"));
+    }
+    let one_arm = [&ADOPT[..], &["--arm-before", "made-up-old"]].concat();
+    refuses(&one_arm, "--arm-after <");
+}

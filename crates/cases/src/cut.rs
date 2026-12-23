@@ -185,6 +185,7 @@ fn write(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<CutCa
         split: asked.split.unwrap_or_else(|| assigned_split(&goal)),
         goal,
         gate: None,
+        owner_choice: None,
         test_paths: None,
         fingerprint: None,
         sealed_check: None,

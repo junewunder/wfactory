@@ -663,6 +663,7 @@ dependencies = [
  "jobs",
  "lane",
  "logdb",
+ "machines",
  "os",
  "proc-macro2",
  "rusqlite",
@@ -1074,6 +1075,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "toml",
  "wf",
 ]
 

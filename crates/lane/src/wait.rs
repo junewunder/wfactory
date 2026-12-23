@@ -594,7 +594,7 @@ impl Cx<'_> {
         Ok(())
     }
 
-    fn submitted_at(&self, effect: i64) -> Result<Option<jiff::Timestamp>, Error> {
+    pub(crate) fn submitted_at(&self, effect: i64) -> Result<Option<jiff::Timestamp>, Error> {
         let at: Option<i64> = self
             .store
             .sql()?
