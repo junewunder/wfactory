@@ -4,6 +4,7 @@
 # const: a factory can call it in a constant.
 # required: a factory's own implementation of the trait has to have it.
 # unnamed: wf does not export it but hands it out, so a factory can use its members. It is listed by where it is declared.
+# same: a further name wf exports a type by. What mentions the type is written with the name after "as".
 # in impl: the line that opens the block a method or constant stands in, which says for which forms of the type it exists.
 # This listing does not see a new rule behind the same signature, the value of a constant, the bounds of a trait's implementation, whether a type is still Send or Sync, what a macro writes, and what changed in a crate from outside this workspace.
 const ANSWER_LIMIT_BYTES: usize

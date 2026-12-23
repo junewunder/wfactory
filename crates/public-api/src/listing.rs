@@ -37,6 +37,7 @@ const HEADER: &str = "\
 # const: a factory can call it in a constant.
 # required: a factory's own implementation of the trait has to have it.
 # unnamed: wf does not export it but hands it out, so a factory can use its members. It is listed by where it is declared.
+# same: a further name wf exports a type by. What mentions the type is written with the name after \"as\".
 # in impl: the line that opens the block a method or constant stands in, which says for which forms of the type it exists.
 ";
 
@@ -77,6 +78,7 @@ impl Shape {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listing {
     items: BTreeMap<Name, Shape>,
+    mentioned_as: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +130,7 @@ impl Listing {
         reading.implementations_for_types_from_outside();
         reading.exported_items()?;
         reading.handed_out_items()?;
+        reading.further_names();
         Ok(reading.listing)
     }
 
@@ -140,6 +143,9 @@ impl Listing {
             }
             text.push('\n');
         }
+        for (further, mentioned) in &self.mentioned_as {
+            text.push_str(&format!("{SAME} {further}{AS}{mentioned}\n"));
+        }
         text
     }
 
@@ -149,6 +155,15 @@ impl Listing {
             let Some((kind, mut item)) = line.split_once(' ') else {
                 bail!("{line:?} lists no item");
             };
+            if kind == SAME {
+                let Some((further, mentioned)) = item.split_once(AS) else {
+                    bail!("{line:?} does not say which type it names");
+                };
+                listing
+                    .mentioned_as
+                    .insert(further.to_owned(), mentioned.to_owned());
+                continue;
+            }
             let mut marks = BTreeSet::new();
             for mark in Mark::ALL.into_iter().rev() {
                 if let Some(unmarked) = item.strip_suffix(mark.text()) {
@@ -226,7 +241,7 @@ impl Listing {
     }
 
     fn with_moves_to(&self, after: &Listing) -> Listing {
-        let mut moved = self.clone();
+        let mut moved = self.with_mentions_as_in(after);
         let is_new = |name: &&Name| name.is_a_type() && !self.has_a_type_at(&name.path);
         for (name, shape) in &self.items {
             if !name.is_a_type() || after.has_a_type_at(&name.path) {
@@ -255,6 +270,31 @@ impl Listing {
         moved
     }
 
+    fn with_mentions_as_in(&self, after: &Listing) -> Listing {
+        let mut written = self.clone();
+        for name in self.items.keys().filter(|name| name.is_a_type()) {
+            let was = &name.path;
+            if let Some(is) = self.mention_in(after, was)
+                && is != was
+            {
+                written = written.moved(was, is, Moves::Mentions);
+            }
+        }
+        written
+    }
+
+    fn mention_in<'l>(&'l self, after: &'l Listing, was: &'l str) -> Option<&'l str> {
+        let further = self
+            .mentioned_as
+            .iter()
+            .filter(|(_, mentioned)| *mentioned == was)
+            .map(|(further, _)| further.as_str());
+        let kept = std::iter::once(was)
+            .chain(further)
+            .find(|name| after.has_a_type_at(name))?;
+        Some(after.mentioned_as.get(kept).map_or(kept, String::as_str))
+    }
+
     fn moved(&self, was: &str, is: &str, moves: Moves) -> Listing {
         let items = self.items.iter();
         Listing {
@@ -264,7 +304,7 @@ impl Listing {
                     let name = Name {
                         kind: name.kind.clone(),
                         path: if stays {
-                            name.path.clone()
+                            name.with_its_owner_kept(was, is)
                         } else {
                             with_the_type_moved(&name.path, was, is)
                         },
@@ -276,6 +316,7 @@ impl Listing {
                     (name, shape)
                 })
                 .collect(),
+            mentioned_as: self.mentioned_as.clone(),
         }
     }
 
@@ -369,6 +410,8 @@ impl Listing {
 }
 
 const IMPLEMENTATION: &str = "impl";
+const SAME: &str = "same";
+const AS: &str = " as ";
 const TYPES: [&str; 4] = ["struct", "enum", "trait", "type"];
 
 impl Name {
@@ -391,12 +434,23 @@ impl Name {
                     .is_some_and(|after| after.is_empty() || after.starts_with("::"))
     }
 
+    fn with_its_owner_kept(&self, was: &str, is: &str) -> String {
+        if self.kind == IMPLEMENTATION {
+            if let Some((implemented, owner)) = self.path.split_once(" for ") {
+                return format!("{} for {owner}", with_the_type_moved(implemented, was, is));
+            }
+        } else if let Some((owner, implemented)) = self.path.split_once(AS) {
+            return format!("{owner}{AS}{}", with_the_type_moved(implemented, was, is));
+        }
+        self.path.clone()
+    }
+
     fn owner_path(&self) -> Option<&str> {
         if self.kind == IMPLEMENTATION {
             return self.path.split_once(" for ").map(|(_, owner)| owner);
         }
         if let Some(implementor) = self.path.strip_prefix('<') {
-            return implementor.split_once(" as ").map(|(owner, _)| owner);
+            return implementor.split_once(AS).map(|(owner, _)| owner);
         }
         let (owner, _) = self.path.rsplit_once("::")?;
         owner
@@ -537,6 +591,19 @@ impl<'a> Reading<'a> {
         });
         for (place, called) in exported {
             self.called.entry(place).or_insert(called);
+        }
+    }
+
+    fn further_names(&mut self) {
+        for (place, called) in &self.exported {
+            if let Some(mentioned) = self.called.get(place)
+                && mentioned != called
+                && self.listing.has_a_type_at(called)
+            {
+                self.listing
+                    .mentioned_as
+                    .insert(called.clone(), mentioned.clone());
+            }
         }
     }
 
@@ -1627,6 +1694,97 @@ mod tests {
             broken_stops(&[("Error as SafeError", "Error as BoxError")]),
             ["SafeError"]
         );
+    }
+
+    const REPORT: &str = "
+        mod hidden;
+        pub use hidden::State as UnitState;
+        pub fn list(only: Option<UnitState>) -> Vec<report::Key> { todo!() }
+        pub mod report {
+            #[derive(Clone)] pub struct Key { pub unit: u8, pub before: Option<Box<Key>> }
+            impl Key { pub fn next(self) -> Key { todo!() } }
+            impl PartialEq<Key> for Key {}
+            impl std::ops::Add<Key> for Key { type Output = Key; }
+            impl From<Key> for String { fn from(_: Key) -> String { todo!() } }
+            pub struct Sources { pub providers: std::collections::HashMap<Key, String> }
+            pub trait Finds { fn find(&self, key: &Key) -> bool; }
+            pub fn key_of() -> Option<Key> { todo!() }
+        }
+    ";
+    const STATE: &str = "
+        pub enum State { Queued, After(Box<State>) }
+        pub struct Other;
+        impl From<crate::report::Key> for State { fn from(_: crate::report::Key) -> State { todo!() } }
+    ";
+    const FURTHER_NAMES: [&str; 5] = [
+        "pub use report::Key;",
+        "pub use report::Key as ReportKey;",
+        "pub use hidden::State;",
+        "pub mod states { pub use crate::hidden::State; }",
+        "pub use report::Key; pub use hidden::State;",
+    ];
+
+    #[test]
+    fn a_further_name_for_an_exported_type_breaks_nothing() {
+        for further in FURTHER_NAMES {
+            let to = format!("mod hidden; {further}");
+            let found = broken_in(REPORT, STATE, "mod hidden;", &to);
+            assert_eq!(found, Vec::<String>::new(), "{further}");
+        }
+    }
+
+    #[test]
+    fn a_further_name_is_listed_with_the_name_that_mentions_are_written_with() {
+        let both = format!("{REPORT} pub use report::Key; pub use hidden::State;");
+        let listing = listing(&both, STATE);
+        let text = listing.text();
+        let same: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("same "))
+            .collect();
+        assert_eq!(same, ["same UnitState as State", "same report::Key as Key"]);
+        assert!(
+            text.contains("fn list(Option<State>) -> Vec<Key>\n"),
+            "{text}"
+        );
+        assert_eq!(Listing::parse(&text).unwrap(), listing);
+    }
+
+    #[test]
+    fn one_of_two_names_that_is_gone_is_one_break_and_not_one_for_each_mention() {
+        let both = format!("{REPORT} pub use report::Key; pub use hidden::State;");
+        for (from, to, broken) in [
+            ("pub use report::Key;", "", "Key"),
+            ("pub use hidden::State;", "", "State"),
+            (
+                "pub use hidden::State as UnitState;",
+                "use hidden::State as UnitState;",
+                "UnitState",
+            ),
+        ] {
+            assert_eq!(broken_in(&both, STATE, from, to), [broken], "{from}");
+        }
+    }
+
+    #[test]
+    fn a_mention_that_switches_to_another_type_is_named_though_its_type_gains_a_name() {
+        for further in FURTHER_NAMES {
+            let further = format!("mod hidden; pub use hidden::Other; {further}");
+            for (from, to, broken) in [
+                ("-> Vec<report::Key>", "-> Vec<UnitState>", "list"),
+                ("Option<UnitState>", "Option<hidden::Other>", "list"),
+                (
+                    "HashMap<Key,",
+                    "HashMap<crate::Other,",
+                    "report::Sources::providers",
+                ),
+            ] {
+                let after = REPORT.replace("mod hidden;", &further).replace(from, to);
+                let breaks = listing(&after, STATE).breaks_since(&listing(REPORT, STATE));
+                let found: Vec<String> = breaks.into_iter().map(|broken| broken.path).collect();
+                assert_eq!(found, [broken], "{further} {from} -> {to}");
+            }
+        }
     }
 
     #[test]
