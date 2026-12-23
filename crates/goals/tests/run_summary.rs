@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use goals::{
-    Fact, Landed, Listed, Listing, Parent, RUN_SUMMARIES_DIR, RunSummary, Sources,
+    Fact, Landed, Listed, Listing, Parent, Places, RUN_SUMMARIES_DIR, RunSummary, Sources,
     last_run_summary, run_summary, summarize_run,
 };
 use store::Store;
@@ -54,7 +54,7 @@ fn listing() -> Listing {
     }
 }
 
-fn on_main(commit: &str) -> Fact<Landed> {
+fn on_main(commit: &str) -> Fact<Landed, String> {
     Fact::Known(Landed {
         commit: commit.to_owned(),
         branch: String::from("origin/main"),
@@ -175,7 +175,7 @@ impl World {
     fn sums_up_with(
         &self,
         listing: Result<Listing, String>,
-        landed: &dyn Fn(&str) -> Fact<Landed>,
+        landed: &dyn Fn(&str) -> Fact<Landed, String>,
         active: &dyn Fn(&str) -> Holds,
     ) -> RunSummary {
         let sources = Sources {
@@ -183,7 +183,16 @@ impl World {
             landed,
             active,
         };
-        summarize_run(self.state_dir(), "factory", listing, &sources, at(200)).unwrap()
+        let places = Places::of(self.state_dir(), None).unwrap();
+        summarize_run(
+            self.state_dir(),
+            "factory",
+            &places,
+            listing,
+            &sources,
+            at(200),
+        )
+        .unwrap()
     }
 
     fn sums_up(&self) -> RunSummary {
@@ -298,7 +307,7 @@ fn what_cannot_be_told_about_a_landing_stands_with_its_reason() {
     let unfetched = |_: &str| Fact::Unknown {
         why: String::from("run git fetch"),
     };
-    let line = |landed: &dyn Fn(&str) -> Fact<Landed>, active: &dyn Fn(&str) -> Holds| {
+    let line = |landed: &dyn Fn(&str) -> Fact<Landed, String>, active: &dyn Fn(&str) -> Holds| {
         let summary = world.sums_up_with(Ok(listing()), landed, active);
         let state = serde_json::to_value(&summary).unwrap()["landed"][0]["issues"][0]["state"]
             .as_str()
@@ -314,6 +323,38 @@ fn what_cannot_be_told_about_a_landing_stands_with_its_reason() {
     let words = line(&unfetched, &holds_the_upload);
     let said = "- Sign the archive (#2): landed, cannot tell whether it is on the default branch: run git fetch";
     assert!(words.contains(said), "{words}");
+}
+
+#[test]
+fn no_path_of_the_machine_and_no_second_line_reaches_the_summary_or_its_file() {
+    let world = World::new();
+    world.opens_a_run(100);
+    let stuck = world.works_on("stuck", "Read /home/ada/title", 110);
+    world.asks(stuck, "Keep /home/ada/question?");
+    world.sticks(stuck, "cannot read /home/ada/reason\nsaid the session");
+    let landed = world.works_on("a", "Sign the archive", 110);
+    world.lands(landed, "landed-2", 120);
+    let no_copy = |_: &str| Holds::CannotTell {
+        why: String::from("/home/ada/copy is gone"),
+    };
+    let broken = Err(String::from("cannot parse /home/ada/goals.json"));
+    let summary = world.sums_up_with(broken, &on_main, &no_copy);
+    summary.keep(world.state_dir()).unwrap();
+    world.closes_the_run(200);
+    let file = world
+        .state_dir()
+        .join(RUN_SUMMARIES_DIR)
+        .join(format!("{}.json", summary.run));
+    let read = last_run_summary(world.state_dir()).unwrap().unwrap();
+    assert_eq!(read, summary);
+    for shown in [read.human(), std::fs::read_to_string(file).unwrap()] {
+        assert!(!shown.contains("/home/ada"), "{shown}");
+        assert!(!shown.contains("said the session"), "{shown}");
+        for said in ["Read", "Keep", "cannot read", "cannot parse", "had it:"] {
+            let said = format!("{said} [path outside the checkout]");
+            assert!(shown.contains(&said), "{said:?}: {shown}");
+        }
+    }
 }
 
 #[test]

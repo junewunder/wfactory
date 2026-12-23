@@ -182,7 +182,9 @@ impl<'a> Jobs<'a> {
         now: Timestamp,
     ) -> Result<Job, Error> {
         self.room_read.set(None);
+        let asked = os::call_began();
         let admitted = self.admit(request, now);
+        let launched_at = later_by_whole_seconds(now, asked.elapsed());
         if let Some(wait) = wait.as_deref_mut() {
             wait.read(self.room_read.take());
         }
@@ -196,7 +198,7 @@ impl<'a> Jobs<'a> {
             wait.leave(&why, now);
             return Err(Error::Withdrawn(why));
         }
-        let (job, spec) = match self.record(request, &admitted, actor, now) {
+        let (job, spec) = match self.record(request, &admitted, actor, launched_at) {
             Ok(recorded) => recorded,
             Err(error) => return Err(turned_away(request, wait, error, now)),
         };
@@ -204,7 +206,7 @@ impl<'a> Jobs<'a> {
             wait.admitted(&job, now)?;
         }
         match self.os.start(&spec) {
-            Ok(()) => Ok(job),
+            Ok(()) => self.launched_unless_it_ended_meanwhile(job.id),
             Err(error) => {
                 let why = format!("launch_failed: {error}");
                 let outcome = Outcome {
@@ -213,7 +215,7 @@ impl<'a> Jobs<'a> {
                         memory_peak: None,
                         cpu_ns: None,
                     },
-                    ended_at: now,
+                    ended_at: launched_at,
                     program_missing: os::missing_program(&spec, &error),
                 };
                 self.apply(
@@ -222,9 +224,31 @@ impl<'a> Jobs<'a> {
                     actor,
                     &error.to_string(),
                     Some(outcome),
-                    now,
+                    launched_at,
                 )
             }
+        }
+    }
+
+    fn launched_unless_it_ended_meanwhile(&self, id: JobId) -> Result<Job, Error> {
+        let job = load_job(self.store.sql()?, id)?;
+        if job.state.is_final() {
+            self.forget(&job);
+        }
+        Ok(job)
+    }
+
+    fn forget(&self, job: &Job) {
+        let stop_timeout = std::time::Duration::try_from(job.spec.stop_timeout).ok();
+        if let Err(error) = self.os.forget(&job.name, stop_timeout) {
+            tracing::warn!(
+                name: "job.forget_failed",
+                machine = State::NAME,
+                id = job.id.0,
+                name = job.name.as_str(),
+                why = %error,
+                "job.forget_failed"
+            );
         }
     }
 
@@ -772,20 +796,15 @@ impl<'a> Jobs<'a> {
         change.commit()?;
         if let Some(outcome) = &outcome {
             log_ended(&after, outcome);
-            let stop_timeout = std::time::Duration::try_from(after.spec.stop_timeout).ok();
-            if let Err(error) = self.os.forget(&after.name, stop_timeout) {
-                tracing::warn!(
-                    name: "job.forget_failed",
-                    machine = State::NAME,
-                    id = after.id.0,
-                    name = after.name.as_str(),
-                    why = %error,
-                    "job.forget_failed"
-                );
-            }
+            self.forget(&after);
         }
         Ok(after)
     }
+}
+
+fn later_by_whole_seconds(now: Timestamp, waited: std::time::Duration) -> Timestamp {
+    now.checked_add(std::time::Duration::from_secs(waited.as_secs()))
+        .unwrap_or(now)
 }
 
 fn turned_away(

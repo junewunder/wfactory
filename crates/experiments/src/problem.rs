@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use machines::experiment::State;
 
 use crate::text::SCOPE_TEXT_MAX_WORDS;
-use crate::{AdoptionId, ArmCounts, BadId, BadSlug, Id, MAX_FINDINGS, Pinned, Slug};
+use crate::{AdoptionId, ArmCounts, BadId, BadSlug, Id, MAX_FINDINGS, Migration, Pinned, Slug};
 
 const KEEP_LONG_MATERIAL: &str =
     "keep long material with the trial evidence under the state directory";
@@ -265,6 +265,24 @@ pub enum Problem {
         adoption: String,
         first: String,
     },
+    #[error(
+        "{} says the route {route} was moved back, number {nth} from the top of its returned, without the {} of that: write in reason why it was moved back, and in evidence the experiments it had been on the new side by", path.display(), missing.join(" and the ")
+    )]
+    ReturnedWithout {
+        path: PathBuf,
+        route: Slug,
+        nth: usize,
+        missing: Vec<&'static str>,
+    },
+    #[error(
+        "{title} retires {scope}, but {} still trusts its old implementation, {old}, for {}: advance each of these with migration advance {} <ROUTE> --evidence <ID> before the retirement, or put {old} back if it is gone and drop the retirement by deleting {}", migration.titled(), routes_named(&migration.on_the_old_side()), migration.slug(), path.display(), old = migration.old.path
+    )]
+    StillTrusted {
+        path: PathBuf,
+        title: String,
+        scope: String,
+        migration: Box<Migration>,
+    },
     #[error("{} is named for no migration: rename it to a slug: {why}", path.display())]
     BadMigrationName { path: PathBuf, why: BadSlug },
     #[error(
@@ -287,10 +305,11 @@ pub enum Problem {
     )]
     OldWithoutAdvance { path: PathBuf, route: Slug },
     #[error(
-        "{} has the route {route} on the new side by {title}, which is {standing}: only an experiment closed as supported moves a route, so cite one that proved this route, or put it on the old side with authoritative = \"old\" and what would advance it in advance_when", path.display()
+        "{} has the route {route} on the new side by {title}, which is {standing}: only an experiment closed as supported moves a route, so move it back with migration return {migration} {route} --reason <TEXT>, or cite one that proved this route", path.display()
     )]
     UnsupportedRoute {
         path: PathBuf,
+        migration: Slug,
         route: Slug,
         title: String,
         standing: String,
@@ -322,6 +341,16 @@ fn with_article(noun: &str) -> String {
 
 fn paths(count: usize) -> String {
     format!("{count} path{}", if count == 1 { "" } else { "s" })
+}
+
+fn routes_named(routes: &[Slug]) -> String {
+    let names: Vec<String> = routes.iter().map(Slug::to_string).collect();
+    let noun = if names.len() == 1 {
+        "the route"
+    } else {
+        "the routes"
+    };
+    format!("{noun} {}", names.join(", "))
 }
 
 fn through(first: &str, last: &str) -> String {

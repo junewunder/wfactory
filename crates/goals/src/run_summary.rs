@@ -7,11 +7,12 @@ use tracker::{LandedUnit, RunId, Runs};
 use wf::anyhow::{self, Context};
 use wf::{Holds, Timestamp};
 
+use crate::free_text::{FreeText, Places};
 use crate::grouped::{Goal, Goals};
 use crate::listing::{Listing, read_if_kept, write_whole};
-use crate::names::{Name, Names, Prose, issue_id};
+use crate::names::{Name, Names, issue_id};
 use crate::owner_needs::{Asking, NeedsTheOwner, with_those_that_filed_it, worked_by};
-use crate::progress::{Fact, Furthest, Sources, furthest};
+use crate::progress::{Fact, Furthest, InTheRun, Sources, furthest};
 use crate::records::Records;
 use crate::work::opened;
 
@@ -25,7 +26,7 @@ pub struct RunSummary {
     pub written_at: Timestamp,
     pub needs_the_owner: NeedsTheOwner,
     pub landed: Vec<LandedForGoal>,
-    pub goals_unknown: Option<String>,
+    pub goals_unknown: Option<FreeText>,
     pub still_open: StillOpen,
 }
 
@@ -40,7 +41,7 @@ pub struct LandedInRun {
     #[serde(flatten)]
     pub name: Name,
     pub state: Furthest,
-    pub cannot_tell: Option<Prose>,
+    pub cannot_tell: Option<FreeText>,
     pub commit: Option<String>,
     pub landed_at: Timestamp,
 }
@@ -54,16 +55,18 @@ pub struct StillOpen {
 struct Landings<'a> {
     conn: &'a Connection,
     goals: &'a Goals,
-    names: &'a Names,
+    names: &'a Names<'a>,
     sources: &'a Sources<'a>,
+    places: &'a Places,
 }
 
 impl<'a> Landings<'a> {
     fn place(&self, unit: &LandedUnit) -> Result<(Option<&'a Goal>, Name), tracker::Error> {
         if let Some((goal, issue)) = worked_by(self.goals, unit.unit) {
-            let name = self
-                .names
-                .name(issue.title.as_deref(), issue_id(issue.number));
+            let name = self.names.name(
+                issue.title.as_ref().map(FreeText::as_str),
+                issue_id(issue.number),
+            );
             return Ok((Some(goal), name));
         }
         let filed_for = with_those_that_filed_it(self.conn, unit.unit)?
@@ -83,11 +86,13 @@ impl<'a> Landings<'a> {
                 },
             ),
         };
+        let landed = landed.map(|landed| landed, |why| FreeText::of(&why, self.places));
+        let active = InTheRun::told(active, self.places);
         let state = furthest(&Fact::None, &landed, Some(&active));
         let cannot_tell = match (&active, landed.why_unknown()) {
-            (Holds::Held, _) | (Holds::NotHeld, None) => None,
-            (Holds::CannotTell { why }, _) => Some(format!("whether the run had it: {why}")),
-            (Holds::NotHeld, Some(why)) => {
+            (InTheRun::Held, _) | (InTheRun::NotHeld, None) => None,
+            (InTheRun::CannotTell { why }, _) => Some(format!("whether the run had it: {why}")),
+            (InTheRun::NotHeld, Some(why)) => {
                 Some(format!("whether it is on the default branch: {why}"))
             }
         };
@@ -116,7 +121,10 @@ impl<'a> Landings<'a> {
         let goals = self.goals.goals.iter().map(Some).chain([None]);
         Ok(goals
             .map(|goal| LandedForGoal {
-                goal: goal.map(|goal| self.names.name(goal.title.as_deref(), goal.reference())),
+                goal: goal.map(|goal| {
+                    self.names
+                        .name(goal.title.as_ref().map(FreeText::as_str), goal.reference())
+                }),
                 issues: placed
                     .iter()
                     .filter(|(of, _)| of.map(|of| &of.url) == goal.map(|goal| &goal.url))
@@ -131,6 +139,7 @@ impl<'a> Landings<'a> {
 pub fn summarize_run(
     state_dir: &Path,
     factory: &str,
+    places: &Places,
     listing: Result<Listing, String>,
     sources: &Sources<'_>,
     now: Timestamp,
@@ -144,7 +153,7 @@ pub fn summarize_run(
                 limit: 0,
                 issues: Vec::new(),
             },
-            Some(why),
+            Some(FreeText::of(&why, places)),
         ),
     };
     let Records {
@@ -153,7 +162,7 @@ pub fn summarize_run(
         questions,
         names,
         goals,
-    } = Records::read(state_dir, &listing)?;
+    } = Records::read(state_dir, &listing, places)?;
     let conn = store.sql()?;
     let run = tracker::open_run_in(conn)?.context("no run is open to write a summary of")?;
     let landings = Landings {
@@ -161,6 +170,7 @@ pub fn summarize_run(
         goals: &goals,
         names: &names,
         sources,
+        places,
     };
     let asking = Asking {
         conn,
