@@ -81,6 +81,9 @@ Everything it promises nothing about is the factory's own Rust.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
   A stack is split at once when the branch by itself already got a verdict in that round.
   If the branch gets none, the check cannot run on this machine: each try then waits longer than the one before, up to an hour, and `status` shows a standing fault with the reason.
+  While the stack lander checks a stack, a unit on any machine whose pull request is in it at its present head does not resume for a conflict GitHub reports.
+  It resumes once that check ends without landing it, or at most 15 minutes after the stack lander died.
+  This adds no call to GitHub's API: the stack lander pushes refs before a check, every 5 minutes during it and after it, and a lane lists them only when GitHub reports a conflict.
   Run one stack lander for all machines, once every lane is on a build that has it.
   A gate check that opts in with `red_at_base` passes when it fails at the merge base too and the change adds no failure: by the names its pattern finds, or by exit code when it has no pattern.
   When its pattern finds no name in the change's failure, the check fails and wf runs nothing at the base; the findings say the base fails too only when a run there is on record.
@@ -303,6 +306,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    `friction sent-back` ranks the lints, tests and gate messages that failed unit after unit: make the session meet the top ones before the gate does.
    It then ranks what reviewers asked unit after unit to fix: each of those is a check to add.
    `spent unit` says where one unit's wall time went: look there before making a step faster, since the time may be in a queue.
+   `spent lanes` says the same of each lane over a period, and lists where one sat idle beside a queued unit: look there before adding a lane.
    `spent jobs --since 7d` ranks the checks, jobs and sessions of a period by machine time, or by memory with `--by memory`: start with the top one when lanes wait for room.
    Check the next batch for both use of the new job and disappearance of the detour: `friction compare NAME --tool JOB` counts both on each side of a date or a wf build, and says when too few sessions were judged to tell.
    To put the calls around a friction in an issue or an experiment, write them with `friction sample NAME --to FILE` and read the file before you publish it: logged calls and `friction show` hold paths, prompts and tokens.

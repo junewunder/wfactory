@@ -709,6 +709,17 @@ So the parts always add up, and unexplained time shows.
 A pause for usage names a lane and no unit, so it counts only where it kept that lane from a session: a lane may finish other steps while it is paused.
 The log names every lander the same, so a landing's comes from its candidate's scope and today's scopes.
 
+### A lane runs while its process does, and silence is a fault only beside work
+
+A lane sleeps outside the span of each poll, so `spent lanes` takes the span around those as the time it ran.
+A killed process closes nothing.
+Counting its open run to now would give a dead lane hours, so only a live lane's newest process counts to now.
+A restarted lane may run overdue functions before it polls, so their spans show it too.
+An idle poll may log no event, so its span can be the last thing logged.
+Reasons such as a full landing queue are the harness at work.
+Silence, a unit that does not fit and other labels are what an owner can mend, but only when work was there.
+Ten minutes is many polls.
+
 ### A job's memory is the sum of its kept minutes, inside the period asked about
 
 Peak times run time would charge a check that links for one minute and then waits on tests as if it linked throughout, and send the owner to the wrong check.
@@ -790,6 +801,14 @@ One factory's model of its work is a table of characters and moves, another's a 
 `Factory::command` adds the factory's own subcommands beside the built-in ones, and `Factory::every` runs its code on a schedule, which reads the project's state and files units by key.
 A `Planner` trait waits until two planners show what they share.
 
+### An estimate plays the queue many times, and a unit's lane is free before the unit is done
+
+Adding up the middle lengths of what stands before a unit gives no spread, and adding up the long ones gives a time almost nothing would reach.
+The draws come from each unit's id, so asking twice about the same state gives one answer.
+No lane is held through a unit's waits and landing, which were half the length of this factory's own units.
+Counted as lane time, they would put the end of a long queue about twice as far away.
+A unit of a kind too rare to judge still takes a lane, so leaving it out would promise those behind it a lane they will not get.
+
 ### Work nests by child unit, never by helpers inside a session
 
 Chosen by the owner.
@@ -809,6 +828,13 @@ Ids are checked before the first write, or a mistyped one could mean one of the 
 
 Dropping work is the owner's call, unit by unit: a parent dropped by mistake must not take children an hour from landing with it.
 `tracker park` and `tracker drop` name the children left open instead.
+
+### Work is done again as a new unit, and an earlier unit is the template
+
+Done and dropped stay final: reopening one would mix a second piece of work into the attempts, candidates and landing of the first.
+Nothing keeps templates, which would be a second description of work to hold in step with the units made from it.
+A key stays behind because it names one piece of work, and the starting commit because the branch has moved since.
+A unit made from a GitHub issue is not copied: its key is what claims the issue across machines, so a copy without it could work an issue another machine holds.
 
 ### A lane stops only by being killed
 
@@ -1740,6 +1766,16 @@ The lander merges the other way round, so it repeats the merge as a lane does, k
 A resolver that fails leaves its pull request to a lane rather than ending the round.
 One GitHub already calls conflicting stays with its lane, which may be pushing to it.
 
+### A stack says which heads it checks in refs that run out
+
+GitHub can start to call a pull request conflicting after the stack lander settled it, and a lane that then pushed a merge threw a passed check away.
+A commit status costs an API call for each pull request, and one a dead lander left pending would hide a failed check.
+One push names every head of the stack.
+The refs run out because nobody can take back what a dead machine said.
+A wrong clock costs only a check or a delay.
+A unit looks again as it resumes, since a lane may take it long after it was told.
+Given up: a repair already under way when a check begins still pushes.
+
 ### An entry in a list is known by its name, not by its place
 
 Git compares lines, so it reads a dependency moved past its neighbours as edits to them, and two entries added at one place as a conflict.
@@ -1999,6 +2035,14 @@ A question without options has nothing to choose, so its command leaves the note
 A question shown under the goal of the unit's own issue and under the goal of the unit that filed it helps whoever reads either.
 Tokens counted under both would make the goals add up to more than was spent.
 So a filed unit's sessions go to the goal of its own issue, and to its filer's only when it has none.
+
+### The digest prints one command for a question, and passes its bound before it drops one
+
+A command for each option would fill the digest with commands.
+One command has to leave the choice open, so it says OPTION, which `tracker answer` refuses because an option's key is lowercase.
+A question left out of the digest might wait for days unseen, while a digest that is too long is only slower to read, so the bound gives way.
+A goal's own tracking issue is open until all of the goal is done.
+As the first uncertain point it would say nothing about most goals, so the digest names it only when the report has no other.
 
 ### A run's summary is written before it closes, and one that is missing is never replaced by an older one
 

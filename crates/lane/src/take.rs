@@ -60,6 +60,7 @@ pub struct LaneKind {
     take: TakeFn,
     issues: Option<crate::IssueQueue>,
     takes_only_queued_units: bool,
+    unit_kinds: Option<Vec<String>>,
 }
 
 impl LaneKind {
@@ -72,12 +73,14 @@ impl LaneKind {
             take: Arc::new(take),
             issues: None,
             takes_only_queued_units: false,
+            unit_kinds: None,
         }
     }
 
     pub fn issues(name: &str, queue: crate::IssueQueue) -> LaneKind {
         let mut lane = Self::new(name, move |take| queue.take(take));
         lane.issues = Some(queue);
+        lane.unit_kinds = Some(vec![queue.kind.to_owned()]);
         lane
     }
 
@@ -128,6 +131,7 @@ impl LaneKind {
         let kinds: Vec<String> = kinds.iter().map(|&kind| kind.to_owned()).collect();
         LaneKind {
             takes_only_queued_units: true,
+            unit_kinds: Some(kinds.clone()),
             ..LaneKind::new(name, move |take| take.queued_of_kinds(&kinds))
         }
     }
@@ -138,6 +142,10 @@ impl LaneKind {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn unit_kinds(&self) -> Option<&[String]> {
+        self.unit_kinds.as_deref()
     }
 
     pub fn issue_queue(&self) -> Option<crate::IssueQueue> {
