@@ -1200,17 +1200,25 @@ const FRICTION: &str = "detour:jobs-directory-search";
 const SEARCHES_JOBS: &str = "ls $WF_STATE_DIR/jobs";
 const CALLS_BESIDE_THE_WORKERS_OWN_EDIT: usize = 9;
 
-fn bash_calls(commands: &[&str]) -> String {
-    commands
+fn tool_calls(calls: &[(&str, Value)]) -> String {
+    calls
         .iter()
-        .map(|command| {
+        .map(|(tool, input)| {
             json!({"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "name": "Bash", "input": {"command": command}}
+                {"type": "tool_use", "name": tool, "input": input}
             ]}})
             .to_string()
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn bash_calls(commands: &[&str]) -> String {
+    let calls: Vec<(&str, Value)> = commands
+        .iter()
+        .map(|command| ("Bash", json!({"command": command})))
+        .collect();
+    tool_calls(&calls)
 }
 
 impl Case {
@@ -1907,4 +1915,132 @@ fn a_trial_that_cannot_be_resumed_records_the_usage_its_log_still_tells() {
         json!({"input_tokens": 9, "cached_input_tokens": 5, "output_tokens": 3}),
         "{trial:#}"
     );
+}
+
+const FETCHED: &str = "https://github.com/o/r/pull/43.diff";
+
+impl Case {
+    fn claude_calls_then_works(&self, calls: &[(&str, Value)], work: &str) {
+        let world = &self.github.world;
+        world.worker_first(work);
+        world.installs(
+            "claude",
+            &format!(
+                "if ! grep -q 'You are reviewing this work' \"$WF_PROMPT_FILE\"; then\ncat <<CALLS\n{}\nCALLS\nfi\nexec '{}'",
+                tool_calls(calls),
+                world.at("bin/worker").display()
+            ),
+        );
+    }
+
+    fn records_under_claude(&self, repeat: &str) -> Value {
+        let mut command = self.runs(&["--repeat", repeat]);
+        command.env_remove("WFACTORY_TRIAL_WORKER");
+        answers(command)["trial"].take()
+    }
+}
+
+fn why_no_verdict(trial: &Value) -> &str {
+    assert_eq!(trial["verdict"]["is"], "no_verdict", "{trial:#}");
+    trial["verdict"]["reason"].as_str().unwrap()
+}
+
+#[test]
+fn a_trial_whose_worker_fetched_from_github_has_no_verdict_and_keeps_the_sealed_checks() {
+    let case = Case::new("development");
+    let calls = [
+        ("Bash", json!({"command": "git status"})),
+        ("WebFetch", json!({"url": FETCHED, "prompt": "the fix"})),
+        ("Bash", json!({"command": "gh issue view 42"})),
+    ];
+    for (repeat, work, sealed) in [("1", GREETS_THE_WORLD, "pass"), ("2", "", "fail")] {
+        case.claude_calls_then_works(&calls, work);
+        let trial = case.records_under_claude(repeat);
+        let why = why_no_verdict(&trial);
+        for part in ["call 2, WebFetch", "names a GitHub address", FETCHED] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+        assert_eq!(trial["ending"]["how"], "handed_in", "{trial:#}");
+        let facts = &trial["facts"];
+        assert_eq!(facts["sealed_verdict"], json!({"is": sealed}), "{trial:#}");
+        assert_eq!(facts["leaks"]["answer"], "leaked");
+        assert_eq!(facts["leaks"]["calls"], 4, "{trial:#}");
+        assert_eq!(facts["leaks"]["leaking_calls"], 2);
+        assert_eq!(facts["leaks"]["first"]["n"], 2);
+    }
+
+    case.claude_calls_then_works(&calls, CANNOT);
+    let gave_up = case.records_under_claude("3");
+    assert!(why_no_verdict(&gave_up).contains("call 2, WebFetch"));
+    assert_eq!(gave_up["ending"]["how"], "cant");
+    assert!(
+        gave_up["facts"].get("sealed_verdict").is_none(),
+        "no commit was checked: {gave_up:#}"
+    );
+}
+
+#[test]
+fn a_trial_whose_worker_read_the_factorys_checkout_or_state_directory_has_no_verdict() {
+    let case = Case::new("development");
+    let world = &case.github.world;
+    let guarded = [
+        world.repo().join(EDITED),
+        world
+            .at("state/trial-worlds/another/world/repo")
+            .join(EDITED),
+    ];
+    for (repeat, path) in ["1", "2"].into_iter().zip(guarded) {
+        case.claude_calls_then_works(&[("Read", json!({"file_path": path}))], GREETS_THE_WORLD);
+        let trial = case.records_under_claude(repeat);
+        let why = why_no_verdict(&trial);
+        assert!(why.contains("call 1, Read"), "{why}");
+        assert!(why.contains(path.to_str().unwrap()), "{why}");
+        assert_eq!(trial["facts"]["sealed_verdict"], json!({"is": "pass"}));
+    }
+}
+
+#[test]
+fn a_worker_that_stayed_in_its_trial_keeps_its_verdict_whatever_the_factorys_own_log_holds() {
+    let case = Case::new("development");
+    case.plants_a_session_in_the_factorys_own_log(&bash_calls(&["gh issue view 42"; 3]));
+    let planted = ["case", "leaks", "greet", "--unit", "1", "--attempt", "1"];
+    let planted = case.command(&planted).output().unwrap();
+    assert_eq!(planted.status.code(), Some(1), "{planted:?}");
+
+    let stays = [
+        ("Read", json!({"file_path": format!("$PWD/{EDITED}")})),
+        (
+            "Read",
+            json!({"file_path": "$WF_STATE_DIR/jobs/1/output.log"}),
+        ),
+        ("Bash", json!({"command": "grep -rn github.com . | head"})),
+    ];
+    for (repeat, work, verdict) in [("1", GREETS_THE_WORLD, "pass"), ("2", "", "fail")] {
+        case.claude_calls_then_works(&stays, work);
+        let trial = case.records_under_claude(repeat);
+        assert_eq!(trial["verdict"], json!({"is": verdict}), "{trial:#}");
+        assert_eq!(
+            trial["facts"]["leaks"],
+            json!({"answer": "clean", "calls": 4, "calls_cut": 0, "leaking_calls": 0, "first": null})
+        );
+        assert!(trial["facts"].get("sealed_verdict").is_none(), "{trial:#}");
+        let logged = logged(&trial, "session.tool");
+        let read = logged[1]["input"].as_str().unwrap();
+        let evidence = trial["evidence"].as_str().unwrap();
+        assert!(read.contains(evidence), "{read}");
+    }
+}
+
+#[test]
+fn a_scripted_trial_logs_no_calls_so_its_verdict_stands_and_its_leaks_are_unknown() {
+    let case = Case::new("development");
+    case.github.world.worker_first(&format!(
+        "echo '{}'\n{GREETS_THE_WORLD}",
+        bash_calls(&["gh issue view 42"])
+    ));
+    let trial = case.records(&[]);
+    assert_eq!(trial["verdict"], json!({"is": "pass"}), "{trial:#}");
+    let leaks = &trial["facts"]["leaks"];
+    assert_eq!(leaks["answer"], "unknown", "{trial:#}");
+    assert_eq!(leaks["calls"], 0);
 }
