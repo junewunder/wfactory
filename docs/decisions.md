@@ -288,6 +288,10 @@ An experiment spends sessions and opens no pull request, so the label that queue
 
 An arm aimed at wasted calls can leave every verdict as it was, so the comparison shows the count beside the verdicts and lets it change none of them. Only the worker's calls count: the arm is judged on the work, and a reviewer's calls would hide a small change. A log with calls missing or cut short would read as an arm with less of the friction, so the count is then unknown, even where other calls matched. A session that started and never logged its end leaves its calls missing. A friction no detector could name is refused before the first session for the same reason: it would match nothing in either arm.
 
+### A trial whose worker reached past the take proves nothing about its arm
+
+The merged fix is one fetch away, so a pass may be a copy of the answer. It counts neither for the arm nor against it. The rules of `case leaks` are not softened: a `gh` the trial refused counts too, since the worker was looking for the answer. What the sealed check said stays in the facts, so a rule that proves too strict can be seen from the records. The trial's own world is left open, because its history ends at the base and a worker is told to read its jobs' output there. A log with no calls leaves the verdict standing, or no scripted trial could have one.
+
 ### A shared fix is looked for as it stood before each merge
 
 Once one unit lands a fix, every other unit that made it merges the default branch, and its own diff no longer shows the fix. The units that met the conflict would be left out, so `friction shared` also reads each unit's work as it stood before each such merge. Three shared lines are not always a fix: two migrations that take one version number also share the line beside it and the end of the entry. Asking that three lines hold a letter or a digit drops those, but also a one-line helper that ends in a brace. The helper opens its block and closes it, so two such lines are enough around a whole block.
