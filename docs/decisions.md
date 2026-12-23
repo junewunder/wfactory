@@ -56,6 +56,8 @@ A case replays a past assignment, and the commit that landed is its answer. A wo
 
 Read through today's types and defaults, a job list nobody journaled looks like an empty one, and a statement drawn from rules the record left out looks invented. So the record of what a session was given copies the journaled fields as they are and gives a reason for each one that is missing.
 
+The issue's prerequisites are read the same way, or a judge would blame a worker for an order it was never shown. The gathering drops issues by accounts the factory does not read and does not say from which list. A complete list can thus lack a blocker, so the number dropped is printed beside it.
+
 ### A synthetic case's repository is built from its base alone
 
 A case written by hand has its answer's check beside its base in the checkout, so committing the case's directory, or fetching from the factory's repository, would hand the worker the sealed files. The repository is therefore made from the files under `base/` and nothing else. Its one commit has a fixed author and date and ignores the machine's git settings, so every machine starts from the same commit. Files git ignores are left out: a cache left by running the base by hand would change the case. Naming a unit or a landed revision too is refused, because nobody could tell which of the two answers the case is judged by.

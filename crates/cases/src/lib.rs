@@ -7,6 +7,7 @@ mod git;
 mod given;
 mod journal;
 mod known;
+mod linked;
 mod manifest;
 mod materialize;
 mod named_results;
@@ -31,6 +32,7 @@ pub use cut::{Cut, CutCase, cut};
 pub use evidence::keep_only_evidence;
 pub use given::{Field, GIVEN_FILE, Given};
 pub use known::{known_title, recorded_answer, refuse_held_out, sealed_paths};
+pub use linked::{Linked, LinkedIssue, Listed, Parent};
 pub use materialize::{
     ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize, materialize_at,
     materialize_from, record,
