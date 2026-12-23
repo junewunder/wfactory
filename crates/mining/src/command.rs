@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::Write;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
@@ -121,6 +121,7 @@ fn command(owner_jobs: &[String]) -> Command {
                 ),
         )
         .subcommand(sample())
+        .subcommand(draft())
         .subcommand(compare())
 }
 
@@ -132,7 +133,7 @@ fn sample() -> Command {
             Arg::new("name")
                 .value_name("NAME")
                 .required(true)
-                .value_parser(parse_sampled)
+                .value_parser(parse_with_calls)
                 .help("The name friction list gives, such as command:1a2b3c4d"),
         )
         .arg(
@@ -153,10 +154,10 @@ fn sample() -> Command {
         )
 }
 
-fn parse_sampled(text: &str) -> Result<FrictionName, String> {
+fn parse_with_calls(text: &str) -> Result<FrictionName, String> {
     if counts_no_sessions(text) {
         return Err(format!(
-            "{text} counts gathers, check runs, failed gate steps or review findings, not calls of a session, so there are no calls to sample: read it with friction show {text}"
+            "{text} counts gathers, check runs, failed gate steps or review findings, not calls of a session, so it has no calls to write out: read it with friction show {text}"
         ));
     }
     text.parse()
@@ -179,14 +180,7 @@ fn write_sample(asked: &ArgMatches, log: &StateLog, hand: &Hand<'_>) -> anyhow::
             name.as_str()
         )
     })?;
-    let written =
-        File::create_new(file).and_then(|mut created| created.write_all(sample.text().as_bytes()));
-    written.with_context(|| {
-        format!(
-            "cannot write the sample to {}: give --to a file that does not exist yet",
-            file.display()
-        )
-    })?;
+    write_new("sample", file, &sample.text())?;
     let (sessions, calls) = (sample.sessions(), sample.calls());
     hand.show(
         &format!(
@@ -198,6 +192,72 @@ fn write_sample(asked: &ArgMatches, log: &StateLog, hand: &Hand<'_>) -> anyhow::
             "file": file,
             "sessions": sessions,
             "calls": calls,
+        }),
+    )
+}
+
+fn write_new(what: &str, file: &Path, text: &str) -> anyhow::Result<()> {
+    File::create_new(file)
+        .and_then(|mut created| created.write_all(text.as_bytes()))
+        .with_context(|| {
+            format!(
+                "cannot write the {what} to {}: give --to a file that does not exist yet",
+                file.display()
+            )
+        })
+}
+
+fn draft() -> Command {
+    Command::new("draft")
+        .about("Write a draft issue about one friction to a file, for a person to finish")
+        .after_help("Reads the whole log. The file holds Markdown: a title, how many judged sessions had the friction, its calls and units, the period those sessions ended in, up to three example calls, the checks, jobs and tools involved, the paths that more than one example shows, and a **Done when**. Its first bullet is the friction compare that must find the friction gone over at least as many judged sessions. Its second is marked REPLACE THIS LINE: write there what the work itself must do.\n\nA check or job is named when a call asked for it or ran its command in the shell, and only when wf knows the session was offered it. The example calls show no more than friction sample does. A session logged twice counts once, as in friction compare.\n\nUnit titles are written as they are, except that an absolute path reads [path], so read the file before you publish it. wf publishes nothing, calls no tracker and adds no unit.")
+        .arg(
+            Arg::new("name")
+                .value_name("NAME")
+                .required(true)
+                .value_parser(parse_with_calls)
+                .help("The name friction list gives, such as command:1a2b3c4d"),
+        )
+        .arg(
+            Arg::new("to")
+                .long("to")
+                .value_name("FILE")
+                .required(true)
+                .value_parser(clap::value_parser!(PathBuf))
+                .help("The file to write. One that exists is left alone and refused"),
+        )
+        .arg(
+            Arg::new("min-sessions")
+                .long("min-sessions")
+                .value_name("N")
+                .value_parser(clap::value_parser!(NonZeroUsize))
+                .default_value("5")
+                .help("Refuse a friction seen in fewer sessions than this"),
+        )
+}
+
+fn write_draft(asked: &ArgMatches, log: &StateLog, hand: &Hand<'_>) -> anyhow::Result<()> {
+    let name = asked
+        .get_one::<FrictionName>("name")
+        .context("friction draft needs a NAME")?;
+    let file = asked
+        .get_one::<PathBuf>("to")
+        .context("friction draft needs --to FILE")?;
+    let min_sessions = asked
+        .get_one::<NonZeroUsize>("min-sessions")
+        .context("friction draft needs a minimum session count")?;
+    let draft = log.draft(name, min_sessions.get())?;
+    write_new("draft", file, &draft.text())?;
+    hand.show(
+        &format!(
+            "wrote a draft issue to {}: replace its marked line and read it before you publish it",
+            file.display()
+        ),
+        &serde_json::json!({
+            "name": name.as_str(),
+            "file": file,
+            "sessions": draft.sessions(),
+            "units": draft.units(),
         }),
     )
 }
@@ -339,13 +399,14 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             hand.show(&shown.human(), &serde_json::to_value(shown)?)
         }
         Some(("sample", asked)) => write_sample(asked, &log, hand),
+        Some(("draft", asked)) => write_draft(asked, &log, hand),
         Some(("compare", asked)) => {
             let found = log.compare(&asked_to_compare(asked)?, &owner_jobs)?;
             hand.show(&found.human(), &serde_json::to_value(&found)?)
         }
         _ => {
             anyhow::bail!(
-                "friction needs list, shared, news, offered, sent-back, show, sample or compare"
+                "friction needs list, shared, news, offered, sent-back, show, sample, draft or compare"
             )
         }
     }
@@ -485,7 +546,7 @@ mod tests {
             "gate-failure:1a2b3c4d",
             "review-finding:1a2b3c4d",
         ] {
-            for asked in ["compare", "sample"] {
+            for asked in ["compare", "sample", "draft"] {
                 let said = command(&[])
                     .try_get_matches_from(["friction", asked, name])
                     .unwrap_err()

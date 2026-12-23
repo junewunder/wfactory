@@ -3,8 +3,9 @@ use serde::Serialize;
 use tracker::{Blocker, Question, QuestionOption, StuckUnit, WaitGraph};
 use wf::UnitId;
 
+use crate::free_text::FreeText;
 use crate::grouped::{Goal, GoalIssue, Goals};
-use crate::names::{Name, Names, Prose, issue_id};
+use crate::names::{Name, Names, issue_id};
 
 const NOTHING: &str = "Nothing needs the owner: no question is open and no unit is stuck";
 const CHOSEN_HERE: &str = "Chosen from goals report";
@@ -34,8 +35,8 @@ pub struct BelongsTo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Choice {
     pub key: String,
-    pub label: Prose,
-    pub changes: Prose,
+    pub label: FreeText,
+    pub changes: FreeText,
     pub default: bool,
     pub command: String,
 }
@@ -43,7 +44,7 @@ pub struct Choice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToRequeue {
     pub unit: Name,
-    pub why: Prose,
+    pub why: FreeText,
     pub command: String,
 }
 
@@ -68,17 +69,11 @@ fn worked_by(goals: &Goals, unit: UnitId) -> Option<(&Goal, &GoalIssue)> {
         .find(|(_, issue)| issue.units.iter().any(|work| work.unit == unit))
 }
 
-fn first_line(text: &str) -> &str {
-    text.lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or_default()
-}
-
 pub(crate) struct Asking<'a> {
     pub conn: &'a Connection,
     pub factory: &'a str,
     pub goals: &'a Goals,
-    pub names: &'a Names,
+    pub names: &'a Names<'a>,
 }
 
 impl Asking<'_> {
@@ -125,10 +120,13 @@ impl Asking<'_> {
             .into_iter()
             .find_map(|unit| worked_by(self.goals, unit));
         Ok(found.map(|(goal, issue)| BelongsTo {
-            goal: self.names.name(goal.title.as_deref(), goal.reference()),
-            issue: self
+            goal: self
                 .names
-                .name(issue.title.as_deref(), issue_id(issue.number)),
+                .name(goal.title.as_ref().map(FreeText::as_str), goal.reference()),
+            issue: self.names.name(
+                issue.title.as_ref().map(FreeText::as_str),
+                issue_id(issue.number),
+            ),
         }))
     }
 
@@ -145,7 +143,7 @@ impl Asking<'_> {
     fn to_requeue(&self, stuck: &StuckUnit) -> ToRequeue {
         ToRequeue {
             unit: self.names.unit(stuck.unit, &stuck.title),
-            why: self.names.prose(first_line(&stuck.why)),
+            why: self.names.prose(&stuck.why),
             command: format!("{} tracker requeue {}", self.factory, stuck.unit),
         }
     }

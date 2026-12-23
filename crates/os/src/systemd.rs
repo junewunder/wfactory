@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::cores::{Cores, LOADAVG, ONLINE, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
+use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits};
 use crate::memory::{MEMINFO, read_meminfo};
 use crate::promised::{
     ADMISSION_LOCK, ADMISSION_WAIT, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
@@ -42,13 +43,14 @@ pub const SETUP_EXIT_CODES: std::ops::RangeInclusive<i32> = 200..=245;
 #[derive(Debug, Clone)]
 pub struct Systemd {
     systemctl: PathBuf,
-    systemd_run: PathBuf,
+    pub(crate) systemd_run: PathBuf,
     meminfo: PathBuf,
     loadavg: PathBuf,
     cores_online: PathBuf,
     admission_lock: PathBuf,
     promised_prefix: String,
     limit: Duration,
+    pub(crate) launch_limits: LaunchLimits,
     unit_dir: Option<PathBuf>,
     linger_dir: PathBuf,
 }
@@ -70,6 +72,7 @@ impl Default for Systemd {
             admission_lock: runtime_dir().join(ADMISSION_LOCK),
             promised_prefix: JOB_PREFIX.to_owned(),
             limit: DEFAULT_LIMIT,
+            launch_limits: LAUNCH_LIMITS,
             unit_dir: None,
             linger_dir: PathBuf::from(LINGER_DIR),
         }
@@ -153,7 +156,24 @@ impl Systemd {
 
     pub fn with_limit(mut self, limit: Duration) -> Systemd {
         self.limit = limit;
+        self.with_launch_limits(LaunchLimits::each(limit))
+    }
+
+    pub fn with_launch_limits(mut self, limits: LaunchLimits) -> Systemd {
+        self.launch_limits = limits;
         self
+    }
+
+    pub(crate) fn observe_within(&self, name: &JobName, limit: Duration) -> Observed {
+        let unit = name.systemd_unit();
+        let args = ["show", "--timestamp=us+utc", "-p", SHOWN_PROPERTIES];
+        match self.systemctl_within(&args, &unit, limit) {
+            Err(error) => Observed::Unknown { why: error.why() },
+            Ok(ran) if !ran.succeeded() => Observed::Unknown {
+                why: refusal(&format!("systemctl show {unit}"), &ran),
+            },
+            Ok(ran) => parse_show(&ran.stdout),
+        }
     }
 
     fn systemctl(&self, args: &[&str], unit: &str) -> Result<Ran, Unreachable> {
@@ -344,37 +364,25 @@ impl Os for Systemd {
             })?,
             None => Host::unfenced(),
         };
-        let ran = run(&self.systemd_run, &start_args(spec, &host), self.limit)
-            .map_err(|error| Unreachable { why: error.why() })?;
-        if ran.succeeded() {
-            Ok(())
-        } else if spec.sandbox.is_some() {
+        let refused = match self.launch(&spec.name, &start_args(spec, &host))? {
+            Launch::Answered | Launch::FoundByName => return Ok(()),
+            Launch::Refused(ran) => refusal("systemd-run", &ran),
+        };
+        if spec.sandbox.is_some() {
             Err(StartError::SandboxRefused {
                 name: spec.name.clone(),
-                message: refusal("systemd-run", &ran),
+                message: refused,
             })
         } else {
             Err(StartError::Refused {
                 name: spec.name.clone(),
-                message: refusal("systemd-run", &ran),
+                message: refused,
             })
         }
     }
 
     fn observe(&self, name: &JobName) -> Observed {
-        let ran = match self.systemctl(
-            &["show", "--timestamp=us+utc", "-p", SHOWN_PROPERTIES],
-            &name.systemd_unit(),
-        ) {
-            Ok(ran) => ran,
-            Err(Unreachable { why }) => return Observed::Unknown { why },
-        };
-        if !ran.succeeded() {
-            return Observed::Unknown {
-                why: refusal(&format!("systemctl show {}", name.systemd_unit()), &ran),
-            };
-        }
-        parse_show(&ran.stdout)
+        self.observe_within(name, self.limit)
     }
 
     fn stop(&self, name: &JobName) -> Result<(), Unreachable> {

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 use std::path::Path;
 
 use machines::Machine;
@@ -9,6 +10,7 @@ use store::{Change, Transition};
 use tracker::{FACTORY_ACTOR, OWNER_ACTOR, is_label_name};
 use wf::{Timestamp, UnitId, UnitState, anyhow, json};
 
+use crate::free_text::{FreeText, Places};
 use crate::grouped::{Goal, Goals};
 use crate::listing::Listing;
 use crate::work::{UnitWork, Work, opened};
@@ -56,24 +58,24 @@ pub enum MistakeName {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Remark {
-    pub misunderstood: String,
-    pub wanted: Option<String>,
+pub struct Remark<Text = String> {
+    pub misunderstood: Text,
+    pub wanted: Option<Text>,
     pub issue: Option<u64>,
     pub mistake: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Correction {
+pub struct Correction<Text = String> {
     pub at: Timestamp,
     #[serde(flatten)]
-    pub recorded: OnGoal,
+    pub recorded: OnGoal<Text>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OnGoal {
+pub struct OnGoal<Text = String> {
     #[serde(flatten)]
-    pub remark: Remark,
+    pub remark: Remark<Text>,
     pub extended_from: Option<u64>,
 }
 
@@ -116,8 +118,11 @@ pub(crate) struct OwnerViews {
     done_by: BTreeMap<UnitId, i64>,
 }
 
-pub(crate) fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+fn one_line(text: impl Display) -> String {
+    text.to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl Remark {
@@ -138,6 +143,25 @@ impl Remark {
 }
 
 impl Correction {
+    pub(crate) fn told(&self, places: &Places) -> Correction<FreeText> {
+        let told = |text: &String| FreeText::of(text, places);
+        let remark = &self.recorded.remark;
+        Correction {
+            at: self.at,
+            recorded: OnGoal {
+                remark: Remark {
+                    misunderstood: told(&remark.misunderstood),
+                    wanted: remark.wanted.as_ref().map(told),
+                    issue: remark.issue,
+                    mistake: remark.mistake.clone(),
+                },
+                extended_from: self.recorded.extended_from,
+            },
+        }
+    }
+}
+
+impl<Text: Display> Correction<Text> {
     pub fn words(&self) -> String {
         let OnGoal {
             remark,
@@ -408,7 +432,11 @@ fn settle(change: &mut Change<'_>, goals: &Goals, now: Timestamp) -> anyhow::Res
 
 pub fn record_changes(state_dir: &Path, listing: &Listing, now: Timestamp) -> anyhow::Result<()> {
     let mut store = opened(state_dir)?;
-    let goals = Goals::of(listing, &Work::of(&mut store)?);
+    let goals = Goals::of(
+        listing,
+        &Work::of(&mut store)?,
+        &Places::of(state_dir, None)?,
+    );
     let mut change = store.change()?;
     settle(&mut change, &goals, now)?;
     change.commit()?;
@@ -422,7 +450,11 @@ pub fn see(
     now: Timestamp,
 ) -> anyhow::Result<Vec<Seen>> {
     let mut store = opened(state_dir)?;
-    let goals = Goals::of(listing, &Work::of(&mut store)?);
+    let goals = Goals::of(
+        listing,
+        &Work::of(&mut store)?,
+        &Places::of(state_dir, None)?,
+    );
     for number in numbers {
         goals.kept_here(*number)?;
     }
@@ -464,7 +496,11 @@ pub fn correct(
         return Err(ViewError::AlsoItself(number).into());
     }
     let mut store = opened(state_dir)?;
-    let goals = Goals::of(listing, &Work::of(&mut store)?);
+    let goals = Goals::of(
+        listing,
+        &Work::of(&mut store)?,
+        &Places::of(state_dir, None)?,
+    );
     for goal in std::iter::once(&number).chain(also) {
         goals.kept_here(*goal)?;
     }
