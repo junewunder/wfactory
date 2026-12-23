@@ -335,6 +335,9 @@ case "$command" in
     if [ -f "$S/run" ]; then cat "$S/run"; exit 0; fi
     echo "{\"actor\":$(viewer),\"triggering_actor\":$(viewer),\"repository\":{\"full_name\":\"o/r\"},\"head_repository\":{\"full_name\":\"o/r\"}}"
     ;;
+"auth token")
+    echo fake-token
+    ;;
 "api rate_limit")
     echo '{}'
     ;;

@@ -82,6 +82,14 @@ Comments are matched by url, because by position one deletion makes every later 
 
 The comparison does not ask what the case is opened for. It judges no harness and prints none of the texts, and logging it as an evaluation would mark a held-out case as used.
 
+### A rehearsal is cleaned up by a process that waits for it to end
+
+A rehearsal's lanes are services, so they outlive the command that started them, and code in the command cannot run once it is killed. A second process therefore holds a pipe from it and cleans up when the pipe closes, which happens however the command ends. The normal end goes the same way, so there is one cleanup and every run exercises it. The keeper is stopped first, as it would start a stopped lane again. The reaper the tests use lives on for a second or more after its owner, so it would itself be a process left running.
+
+### A rehearsal's mix of changes follows from their number
+
+Lanes that share a machine cost each other gate runs and conflicts only when changes meet, so a long rehearsal needs some that do. Asking for each kind would let two runs of the same size measure different work. The shares are those of the planned measurement of lane counts, 28 independent, 8 on shared files and 4 that break each other in 40, and a script too short for a pair is all independent.
+
 ### A synthetic case's repository is built from its base alone
 
 A case written by hand has its answer's check beside its base in the checkout, so committing the case's directory, or fetching from the factory's repository, would hand the worker the sealed files. The repository is therefore made from the files under `base/` and nothing else. Its one commit has a fixed author and date and ignores the machine's git settings, so every machine starts from the same commit. Files git ignores are left out: a cache left by running the base by hand would change the case. Naming a unit or a landed revision too is refused, because nobody could tell which of the two answers the case is judged by.
