@@ -155,10 +155,13 @@ impl World {
     }
 
     fn overlap(&self, args: &[&str]) -> String {
+        self.says(&[&["overlap"], args].concat())
+    }
+
+    fn says(&self, args: &[&str]) -> String {
         let path = std::env::var_os("PATH").unwrap();
         let path = std::iter::once(self.at("bin")).chain(std::env::split_paths(&path));
         let ran = wfactory()
-            .arg("overlap")
             .args(args)
             .current_dir(self.repo())
             .env("PATH", std::env::join_paths(path).unwrap())
@@ -235,6 +238,7 @@ fn waiting_issues_are_listed_with_the_files_units_in_flight_changed() {
                 {"path": "src/a.rs", "issues": 2, "units": 2},
                 {"path": "src/b.rs", "issues": 1, "units": 1},
             ],
+            "holding": false,
         })
     );
     assert_eq!(
@@ -298,4 +302,37 @@ fn nothing_shared_is_said_in_words() {
     let world = World::new(&[listed(1, "Rename the part", "Change `src/a.rs`.")]);
     let said = world.overlap(&[]);
     assert!(said.contains("No waiting issue names a file"), "{said}");
+}
+
+#[test]
+fn status_says_which_unit_and_files_a_held_issue_waits_on_only_while_holding_is_on() {
+    let world = World::new(&[
+        listed(1, "Rename the part", "Change `src/a.rs`."),
+        listed(2, "Mend the guide", "Change `docs/guide.md`."),
+    ]);
+    let claim = world.claims(5, "Already taken");
+    let tree = world.work_tree(&claim, "main");
+    edit(&tree, "src/a.rs");
+    let why = format!(
+        "o/r#1 waits on Already taken (unit {}), which is changing src/a.rs",
+        claim.unit.id
+    );
+    let status = || {
+        world.says(&["schedule", "run", "issue-needs"]);
+        world.says(&["status"])
+    };
+    let off = status();
+    assert!(!off.contains("o/r#1 waits on"), "{off}");
+
+    let said = world.overlap(&["--hold", "on"]);
+    assert!(said.contains("Holding is on"), "{said}");
+    assert_eq!(world.report()["holding"], true);
+    let on = status();
+    assert!(on.contains(&why), "{on}");
+    assert!(!on.contains("o/r#2 waits on"), "{on}");
+
+    let said = world.overlap(&["--hold", "off"]);
+    assert!(said.contains("Holding is off"), "{said}");
+    let off = status();
+    assert!(!off.contains("o/r#1 waits on"), "{off}");
 }

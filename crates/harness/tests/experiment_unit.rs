@@ -113,6 +113,12 @@ impl Checkout {
         ]));
     }
 
+    fn is_asked_for_by_an_issue(&self) {
+        self.github.shows_an_experiment_issue(&["wf-experiment"]);
+        let ran = self.github.admits_experiments();
+        assert!(ran.status.success(), "{ran:?}");
+    }
+
     fn lane(&self) -> Command {
         self.github.runs(&LANE)
     }
@@ -331,4 +337,58 @@ fn a_lane_started_with_no_kind_named_never_takes_an_experiment() {
         "{units:#}"
     );
     assert!(checkout.trials().is_empty());
+}
+
+#[test]
+fn the_issue_that_asked_hears_once_how_the_experiment_ended_though_its_lane_died_telling_it() {
+    let checkout = Checkout::with_an_experiment("3", "");
+    checkout.workers_give_up_at_once();
+    checkout.is_asked_for_by_an_issue();
+    std::fs::write(checkout.github.world.at("gh/comment_waits"), "").unwrap();
+    let runner = Runner::starts(checkout.lane());
+    wait_until("the comment was posted", || {
+        !checkout.github.comments_on_the_issue().is_empty()
+    });
+    runner.dies_with_its_lane();
+    std::fs::write(checkout.github.world.at("gh/comment_goes"), "").unwrap();
+    succeeds(checkout.lane());
+    let worked = checkout.worked();
+    worked.ends_finished_saying(&["3 of its 4 planned trials recorded"]);
+    assert_eq!(worked.attempt, 1);
+    let comments = checkout.github.comments_on_the_issue();
+    let [comment] = &comments[..] else {
+        panic!("{comments:#?}");
+    };
+    for part in [
+        "Made-up reminder (E-001) has 3 of its 4 planned trials recorded",
+        "it stopped because its session budget has none left",
+        "It used 3 of 3 sessions, and 0 cases flipped to fail.",
+    ] {
+        assert!(comment.contains(part), "{part}: {comment}");
+    }
+    assert_eq!(checkout.sessions_started(), 3);
+    let ran = checkout.github.admits_experiments();
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        checkout.github.units().len(),
+        1,
+        "an issue left open after its experiment ran asks for it no second time"
+    );
+}
+
+#[test]
+fn approval_withdrawn_since_the_function_last_ran_starts_no_session() {
+    let checkout = Checkout::with_an_experiment("9", "");
+    checkout.workers_give_up_at_once();
+    checkout.is_asked_for_by_an_issue();
+    checkout.github.shows_an_experiment_issue(&[]);
+    succeeds(checkout.lane());
+    let worked = checkout.worked();
+    assert_eq!(worked.state, "parked", "{worked:#?}");
+    assert!(
+        worked.note.contains("it lost the label wf-experiment"),
+        "{worked:#?}"
+    );
+    assert_eq!(checkout.sessions_started(), 0);
+    assert!(checkout.github.comments_on_the_issue().is_empty());
 }

@@ -56,6 +56,28 @@ news) echo "$@" >> news-args
 esac
 """
 
+RECORDED = """#!/usr/bin/env python3
+import datetime, json, pathlib, sys
+here = pathlib.Path(__file__).parent
+args = sys.argv[1:]
+with (here/'asked').open('a') as asked:
+    print(json.dumps(args), file=asked)
+options = dict(zip(args[2::2], args[3::2]))
+if args[:2] != ['news', '--json'] or not options.keys() <= {'--state-dir', '--after', '--upto'}:
+    sys.exit('only news of the copy may be read')
+ms = lambda at: round(datetime.datetime.fromisoformat(at).timestamp() * 1000)
+upto = ms(options['--upto'])
+after = int(options.get('--after', 0))
+items = [e['item'] for e in json.loads(pathlib.Path(options['--state-dir'], 'state.db').read_text())
+         if after < ms(e['item']['at']) < upto and ('answered' not in e or upto <= ms(e['answered']))]
+print(json.dumps(dict(after=str(after), cursor=str(max(after, upto - 1)), woke=any(i['tier'] == 'wake' for i in items), items=items,
+                      not_as_of=[dict(what='units_waiting')])))
+"""
+
+TOLD = """#!/bin/sh
+case "$1" in news) cat told;; status) echo '{"faults":[]}';; esac
+"""
+
 SSH = """#!/bin/sh
 for last; do :; done
 for host; do test "$host" = "$last" && break; prev=$host; done
@@ -100,6 +122,76 @@ def quiet_week(hourly_landings):
 
 quiet_week(hourly_landings=False)
 quiet_week(hourly_landings=True)
+
+
+def at(clock):
+    return f'2026-12-19T{clock}:00.000Z'
+
+
+def happened(clock, tier, kind, answered=None, **fields):
+    return dict(item=dict(tier=tier, kind=kind, at=at(clock), says=kind, **fields)) | ({'answered': at(answered)} if answered else {})
+
+
+def replays():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp).resolve()
+        shutil.copy(HERE/'bridge.py', root)
+        program(root/'recorded', RECORDED)
+        program(root/'told-factory', TOLD)
+        state = root/'state-copy'
+
+        def replay(start, to):
+            return subprocess.run([sys.executable, str(root/'bridge.py'), 'replay', str(root/'recorded'), str(state), '--from', at(start), '--to', at(to)],
+                                  capture_output=True, text=True, timeout=60)
+
+        def replayed(events, start, to):
+            state.mkdir(exist_ok=True)
+            (state/'state.db').write_text(json.dumps(events))
+            done = replay(start, to)
+            assert done.returncode == 0 and not done.stderr, done
+            first, *lines = done.stdout.splitlines()
+            assert 'Faults from status are not replayed, since status is not recorded' in first, first
+            wakes = [json.loads(line) for line in lines]
+            assert [w['began'] for w in wakes] == [at(start), *(w['ended'] for w in wakes[:-1])], 'each wait begins as the one before ends'
+            local = [w['machines']['local'] for w in wakes]
+            assert [m['cursor_before'] for m in local[1:]] == [m['cursor_after'] for m in local[:-1]], 'each cursor continues the one before'
+            return wakes
+
+        def ends(wakes):
+            return [(w['ended'], w['ended_by'], w['minutes']) for w in wakes]
+
+        refused = replay('00:00', '02:00')
+        assert refused.returncode == 1 and 'holds no state.db' in refused.stderr and not state.exists() and not (root/'asked').exists(), refused
+
+        landed, earlier, later = (happened(clock, 'summary', 'landed', unit=unit, title='Tidy the parser')
+                                  for clock, unit in (('00:10', 36), ('00:35', 37), ('00:50', 38)))
+        question = happened('00:40', 'wake', 'question_asked', answered='01:45', question='q:key', title='Which key?', waiting=2)
+        before = happened('00:00', 'wake', 'unit_stuck', unit=1)
+        before['item']['at'] = '2026-12-18T23:50:00.000Z'
+        wakes = replayed([before, landed, earlier, question, later], '00:00', '02:00')
+        assert ends(wakes) == [(at('00:30'), 'time', 30), (at('00:40'), 'news', 60), (at('01:10'), 'time', 30)], ends(wakes)
+        told = [w['machines']['local']['items'] for w in wakes]
+        assert told == [[landed['item']], [earlier['item'], question['item']], [later['item']]], told
+        asked = [json.loads(line) for line in (root/'asked').read_text().splitlines()]
+        assert asked and all(args[:4] == ['news', '--json', '--state-dir', str(state)] for args in asked), asked
+
+        for wake in wakes + replayed([], '00:00', '00:30'):
+            (root/'told').write_text(json.dumps(dict(cursor='x', woke=wake['ended_by'] == 'news', items=wake['machines']['local']['items'])))
+            waited = subprocess.run([sys.executable, str(root/'bridge.py'), 'wait', str(root), str(root/'told-factory')], capture_output=True, text=True, timeout=60)
+            assert waited.stdout == wake['text'] + '\n', f'a replay tells what wait prints: {waited.stdout!r} is not {wake["text"]!r}'
+            recorded = json.loads(next(root.glob('wf-oversee-*/wakes.jsonl')).read_text().splitlines()[-1])
+            assert recorded.keys() == wake.keys() and recorded['machines']['local'].keys() == wake['machines']['local'].keys(), 'a replay keeps the format of the record'
+
+        brief = happened('00:35', 'wake', 'question_asked', answered='00:50', question='q:brief')
+        stuck = happened('00:40', 'wake', 'unit_stuck', unit=5)
+        wakes = replayed([brief, stuck], '00:30', '01:00')
+        assert ends(wakes) == [(at('00:35'), 'news', 30), (at('00:40'), 'news', 30)], 'a question answered since wakes first when an earlier reading holds it'
+        assert [w['machines']['local']['items'] for w in wakes] == [[brief['item']], [stuck['item']]]
+
+        assert [w[0] for w in ends(replayed([], '00:00', '08:00'))] == [at(clock) for clock in ('00:30', '01:30', '03:30', '07:30')], 'a quiet replay backs off as wait does'
+
+
+replays()
 
 
 with tempfile.TemporaryDirectory() as tmp:

@@ -454,6 +454,20 @@ fn a_trial_is_recorded_under_the_arm_whose_name_spells_a_change() {
 }
 
 #[test]
+fn a_trial_tells_its_factory_the_arm_so_that_work_with_no_plan_fails_it() {
+    let case = Case::new("development");
+    case.github.world.worker_first(GREETS_THE_WORLD);
+    let arm = "current+plan-first";
+    let shown = answers(case.command(&["--json", "trial", "run", "--case", "greet", "--arm", arm]));
+    let trial = &shown["trial"];
+    assert_eq!(trial["verdict"], json!({"is": "fail"}), "{trial:#}");
+    assert_eq!(trial["ending"]["how"], "no accepted plan");
+    assert_eq!(trial["arm"]["name"], arm);
+    let offered = logged(trial, "arm.given");
+    assert_eq!(offered[0]["fingerprint"], trial["arm"]["fingerprint"]);
+}
+
+#[test]
 fn a_trial_that_hands_nothing_in_fails_only_if_the_worker_or_its_rounds_gave_up() {
     let case = Case::new("development");
     let world = &case.github.world;

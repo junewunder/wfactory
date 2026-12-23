@@ -200,6 +200,15 @@ case "$command" in
 "issue list")
     or_empty "$S/issues"
     ;;
+"issue comment")
+    n="$1"
+    shift
+    printf '%s\n' "$(json_string "$(flag --body "$@")")" >> "$S/issue_comments-$n"
+    exec 9>&-
+    if [ -f "$S/comment_waits" ]; then
+        while [ -d "$S" ] && [ ! -f "$S/comment_goes" ]; do sleep 0.05; done
+    fi
+    ;;
 "issue view")
     if [[ "$*" == *"--jq .id"* ]]; then echo "I_$1"; exit 0; fi
     if [[ "$*" == *body* ]] && [ -f "$S/issue_text-${1##*/}" ]; then cat "$S/issue_text-${1##*/}"; exit 0; fi

@@ -172,10 +172,7 @@ pub(crate) fn carried(
             from.display()
         )
     })?;
-    let mut assignment = Assignment {
-        files: carried_files(&from.join(ASSIGNMENT_DIR))?,
-        given: Given::read(&from.join(GIVEN_FILE))?,
-    };
+    let mut assignment = inputs_in(from)?;
     let fingerprint = Fingerprint::of(root, manifest, &assignment)?;
     let differs = fingerprint.parts_that_differ(recorded);
     ensure!(
@@ -213,6 +210,13 @@ pub(crate) fn carried(
         }
     }
     Ok((assignment, fingerprint))
+}
+
+pub(crate) fn inputs_in(case: &Path) -> anyhow::Result<Assignment> {
+    Ok(Assignment {
+        files: carried_files(&case.join(ASSIGNMENT_DIR))?,
+        given: Given::read(&case.join(GIVEN_FILE))?,
+    })
 }
 
 fn carried_files(dir: &Path) -> anyhow::Result<BTreeMap<String, String>> {

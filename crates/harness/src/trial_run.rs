@@ -16,7 +16,7 @@ use wf::{Factory, Hand, Judged, Timestamp, UnitState, json};
 
 use crate::issue_work::ASSIGNMENT;
 use crate::issue_work::rounds::{
-    ACCEPTANCE_FAILED, GATE_FAILED, NEW_TESTS_FAILED, REVIEW_ROUNDS, SESSION_ENDED,
+    ACCEPTANCE_FAILED, GATE_FAILED, NEW_TESTS_FAILED, NO_PLAN, REVIEW_ROUNDS, SESSION_ENDED,
 };
 use crate::trial_run::candidate::{Built, CandidateBranch};
 use crate::trial_run::log::Told;
@@ -498,7 +498,10 @@ fn how_it_ended(ended: &TrialEnded, told: &Told) -> String {
     match (outcome, told.cause.as_deref()) {
         (
             CANT,
-            Some(rounds @ (GATE_FAILED | ACCEPTANCE_FAILED | NEW_TESTS_FAILED | REVIEW_ROUNDS)),
+            Some(
+                rounds @ (NO_PLAN | GATE_FAILED | ACCEPTANCE_FAILED | NEW_TESTS_FAILED
+                | REVIEW_ROUNDS),
+            ),
         ) => rounds,
         (HANDED_BACK, Some(SESSION_ENDED)) => told.last_said.as_deref().unwrap_or(HANDED_BACK),
         (outcome, _) => outcome,
@@ -517,7 +520,12 @@ fn without_a_commit(ended: &TrialEnded, told: &Told, how: &str) -> Verdict {
         && matches!(
             told.cause.as_deref(),
             Some(
-                GATE_FAILED | ACCEPTANCE_FAILED | NEW_TESTS_FAILED | REVIEW_ROUNDS | SESSION_ENDED
+                NO_PLAN
+                    | GATE_FAILED
+                    | ACCEPTANCE_FAILED
+                    | NEW_TESTS_FAILED
+                    | REVIEW_ROUNDS
+                    | SESSION_ENDED
             )
         );
     if gave_up {
@@ -571,6 +579,7 @@ mod tests {
         use UnitState::{Queued, Stuck, Waiting};
         for (state, outcome, cause, how, fails) in [
             (Stuck, Some("cant"), Some(SESSION_ENDED), "cant", true),
+            (Stuck, Some("cant"), Some(NO_PLAN), NO_PLAN, true),
             (Stuck, Some("cant"), Some(GATE_FAILED), GATE_FAILED, true),
             (
                 Stuck,
