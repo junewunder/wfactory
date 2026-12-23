@@ -1,5 +1,6 @@
 use crate::arm::{Arm, FirstInputs};
 use crate::guide::Moment;
+use crate::plan_first::PlanFirst;
 use crate::{CLAUDE_MODEL, worker};
 
 const NO_RULE: &str = "no-rule-";
@@ -10,8 +11,9 @@ const UP_FRONT: &str = "up-front-";
 const CUE: &str = "cue-";
 const EDIT: &str = "edit-";
 const MODEL: &str = "model-";
+const PLAN_FIRST: &str = "plan-first";
 
-pub const FORMS: &str = "no-rule-RULE, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL";
+pub const FORMS: &str = "no-rule-RULE, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL, plan-first";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change<'a> {
@@ -21,12 +23,16 @@ pub enum Change<'a> {
     WithoutFirstInputs,
     Guide { name: &'a str, moment: Moment },
     Model(&'a str),
+    PlanFirst,
 }
 
 impl<'a> Change<'a> {
     pub fn parse(written: &'a str) -> Result<Change<'a>, String> {
         if written == NO_FIRST_INPUTS {
             return Ok(Change::WithoutFirstInputs);
+        }
+        if written == PLAN_FIRST {
+            return Ok(Change::PlanFirst);
         }
         let after = |form: &str| written.strip_prefix(form);
         let guide = |moment| move |name| Change::Guide { name, moment };
@@ -102,6 +108,12 @@ impl<'a> Change<'a> {
                     ));
                 }
                 arm.worker.get_or_insert_default().model = Some(model.to_owned());
+            }
+            Change::PlanFirst => {
+                if arm.plan_first.is_some() {
+                    return Err("it already takes a plan first".to_owned());
+                }
+                arm.plan_first = Some(PlanFirst::offered());
             }
         }
         Ok(())

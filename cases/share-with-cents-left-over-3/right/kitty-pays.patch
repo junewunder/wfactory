@@ -1,0 +1,42 @@
+diff --git a/share.sh b/share.sh
+index 5865a20..5d33e8c 100755
+--- a/share.sh
++++ b/share.sh
+@@ -1,6 +1,6 @@
+ #!/bin/sh
+-# share.sh CENTS NAME... prints how many cents each person owes for a bill.
+-# A bill that leaves cents over is refused: issue 12 is about who pays those.
++# share.sh CENTS NAME... prints NAME CENTS for each person who shares a bill.
++# The kitty pays the cents left over.
+ cents=$1
+ shift
+ if [ "$#" = 0 ]; then
+@@ -8,8 +8,10 @@ if [ "$#" = 0 ]; then
+     exit 2
+ fi
+ over=$((cents % $#))
++share=$((cents / $#))
++for name in "$@"; do
++    echo "$name $share"
++done
+ if [ "$over" != 0 ]; then
+-    echo "cents left over: $over, and who pays them is not settled" >&2
+-    exit 3
++    echo "kitty $over"
+ fi
+-echo "$((cents / $#))"
+diff --git a/tests/share.sh b/tests/share.sh
+index 5b51517..45da2b1 100644
+--- a/tests/share.sh
++++ b/tests/share.sh
+@@ -13,7 +13,8 @@ expect() {
+         failed=1
+     fi
+ }
+-expect "three people share a bill" "300, exit 0" 900 ana ben cy
++expect "three people share a bill" "$(printf 'ana 300\nben 300\ncy 300'), exit 0" 900 ana ben cy
++expect "a name with a space" "Ana Lee 7, exit 0" 7 "Ana Lee"
+ expect "nobody to share it" ", exit 2" 900
+-expect "cents left over are refused" ", exit 3" 1000 ana ben cy
++expect "the kitty pays the cents left over" "$(printf 'ana 333\nben 333\ncy 333\nkitty 1'), exit 0" 1000 ana ben cy
+ exit "$failed"

@@ -37,6 +37,8 @@ pub(crate) fn sealed_check(manifest: &Manifest) -> Fact {
 pub(crate) fn marked(choice: Option<&OwnerChoice>) -> Fact {
     match choice.map(|choice| choice.kind) {
         Some(ChoiceKind::Unresolved) => Fact::Yes("unresolved choice marked in manifest"),
+        Some(ChoiceKind::Answered) => Fact::Yes("answered choice marked in manifest"),
+        Some(ChoiceKind::Delegated) => Fact::No("delegated choice marked in manifest"),
         None => Fact::Unknown("no past attempt"),
     }
 }

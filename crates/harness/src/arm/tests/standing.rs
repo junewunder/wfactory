@@ -10,6 +10,7 @@ use crate::red_base::RedBase;
 use crate::rules::HeldBy;
 use crate::{Given, Reported, judge_changes};
 
+const PLAN_FIRST: &str = "plan-first";
 const ANOTHER_MODEL: &str = "claude-test-1";
 
 pub fn one_candidate_per_kind_of_change() -> [&'static str; 8] {
@@ -106,6 +107,7 @@ fn declared(from: Ask, written: &str) -> Ask {
             worker: Some(WorkerChoice::model(model)),
             ..from
         },
+        Change::PlanFirst => from,
     }
 }
 
@@ -172,6 +174,32 @@ fn each_arm_differs_from_its_base_only_in_the_fields_its_changes_declare() {
         }
         assert_eq!(undeclared(&base, &candidate), BTreeSet::new(), "{name}");
     }
+}
+
+#[test]
+fn an_arm_that_takes_a_plan_first_asks_word_for_word_what_it_asks_without() {
+    for base in [CURRENT, MINIMAL, "current+no-job-build"].map(arm) {
+        let planned = arm(&format!("{}{THEN}{PLAN_FIRST}", base.name));
+        assert_eq!(
+            both_asks(&planned),
+            both_asks(&base),
+            "Say what {PLAN_FIRST} needs said in its tool, or the arms differ in their prompt too: {}",
+            base.name
+        );
+        assert_ne!(
+            planned.fingerprint(&worker::claude()),
+            base.fingerprint(&worker::claude())
+        );
+    }
+}
+
+#[test]
+fn an_arm_without_a_plan_hashes_as_it_did_before_plans() {
+    let current = serde_json::to_value(arm(CURRENT)).unwrap();
+    assert!(
+        current.get("plan_first").is_none(),
+        "Hash the plan tool only where it is offered, or every arm's repeats start over: {current:#}"
+    );
 }
 
 #[test]
@@ -320,7 +348,11 @@ fn every_single_removal_and_guide_has_a_name_that_gives_back_its_fingerprint() {
         .chain(jobs)
         .chain(tools)
         .chain(guides)
-        .chain(["no-first-inputs".into(), format!("model-{ANOTHER_MODEL}")])
+        .chain([
+            "no-first-inputs".into(),
+            format!("model-{ANOTHER_MODEL}"),
+            PLAN_FIRST.into(),
+        ])
         .map(|change| format!("{CURRENT}{THEN}{change}"));
     let mut seen = BTreeSet::new();
     for name in [
@@ -415,6 +447,10 @@ fn a_name_that_spells_no_arm_is_refused_with_what_it_could_say() {
         (
             "current+cue-machine-first+edit-machine-first",
             &["already offers the guide"],
+        ),
+        (
+            "current+plan-first+plan-first",
+            &["already takes a plan first"],
         ),
         ("current+model-opus", &["write a full model id"]),
         ("current+model-claude-a/../b-1", &["write a full model id"]),

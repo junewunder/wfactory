@@ -9,6 +9,7 @@ use wf::{
 
 use crate::arm::change::{Change, FORMS};
 use crate::guide::{CalledFor, Guides, Moment};
+use crate::plan_first::PlanFirst;
 use crate::rules::Rules;
 use crate::{PREVIOUS, cargo_jobs, check, worker};
 
@@ -32,6 +33,8 @@ pub struct Arm {
     pub wording: Wording,
     #[serde(skip_serializing_if = "Guides::offer_nothing")]
     pub guides: Guides,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_first: Option<PlanFirst>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -116,6 +119,7 @@ fn current() -> Arm {
             review_found: "Address these review findings and rerun the gate:\n{findings}",
         },
         guides: Guides::all_at(Moment::Never),
+        plan_first: None,
     }
 }
 
