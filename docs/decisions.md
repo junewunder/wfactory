@@ -1905,6 +1905,15 @@ GitHub's changes reach `goals report` only through the list the last refresh kep
 Had the cursor carried the report's own time, an issue closed between that refresh and the report would be before the cursor by the time a newer list showed it, and no report would ever tell it.
 The transitions and questions are read from the store itself, so their ids need no such care.
 
+### An experiment changed when its record was written in this checkout
+
+A goal can stand still while an experiment refutes the idea behind it, and `--since` would then count that goal as unchanged and hide the result.
+A record holds no time of its own, and the time of its commit can lie before the cursor when the branch lands after it.
+The file's own time says when this checkout got it.
+A fresh checkout tells every experiment again, which is better than one never told.
+A result does not move the owner's view of its goal, so the one line of a goal already seen names each experiment with its outcome.
+Without that, `--since` would show the goal and not say why.
+
 ### Text the report quotes keeps one line and no path of the machine
 
 The report is to be posted where others read it, and a stuck unit's reason often ends in a gate's output or a review.

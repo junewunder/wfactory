@@ -1,3 +1,4 @@
+use experiments::Record;
 use store::Store;
 use tracker::Question;
 use wf::{Tracker, Unit, anyhow};
@@ -22,13 +23,14 @@ impl<'a> Records<'a> {
     pub(crate) fn read(
         mut store: Store,
         listing: &Listing,
+        experiments: &[Record],
         places: &'a Places,
     ) -> anyhow::Result<Records<'a>> {
         let work = Work::of(&mut store)?;
         let units = Tracker::new(&mut store).list(None)?;
         let questions = Tracker::new(&mut store).questions()?;
         Ok(Records {
-            names: Names::read(listing, &work, &units, &questions, places)?,
+            names: Names::read(listing, &work, &units, &questions, experiments, places)?,
             goals: Goals::of(listing, &work, places),
             owner_views: work.owner_views,
             store,
