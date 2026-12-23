@@ -8,11 +8,14 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use store::Store;
 use tracker::{
-    Acting, Candidate, Child, Claim, Ensured, Need, Needed, NewQuestion, NewUnit, On, Parent,
-    Question, Settled, Standing, Tracker, Transition, Unit, UnitId, Wait, Waiting as UnitWait,
+    Acting, Candidate, Child, Claim, Ensured, LabelChange, Need, Needed, NewQuestion, NewUnit, On,
+    Parent, Question, QuestionRef, Settled, Standing, Tracker, Transition, Unit, UnitId, Wait,
+    Waiting as UnitWait,
 };
 
-use crate::cli::{Command, QuestionCommand, ReportCommand, ToolsAsked, TrackerCommand};
+use crate::cli::{
+    Command, DecisionsAsked, QuestionCommand, ReportCommand, ToolsAsked, TrackerCommand,
+};
 use crate::logging::log_path;
 use crate::output::{Output, Render};
 
@@ -70,32 +73,16 @@ pub fn execute(
             limit,
             sql,
         } => {
-            let state = state_dir.join(DATABASE_FILE);
-            let log = log_path(state_dir);
-            let reader = logdb::Reader::open(&log, state.exists().then_some(state.as_path()))
-                .with_context(|| format!("cannot read the log at {}", log.display()))?;
-            match sql {
-                Some(sql) => out.show(&QueryRows(reader.query(sql)?)),
-                None => {
-                    let since_micros = since_micros(now, *since)?;
-                    let filter = logdb::Filter {
-                        name: name.clone(),
-                        unit: *unit,
-                        job: *job,
-                        since_micros,
-                        until_micros: None,
-                        level: *level,
-                        limit: *limit,
-                    };
-                    out.show(&EventTable(
-                        reader
-                            .events(&filter)?
-                            .into_iter()
-                            .map(LoggedEvent::from)
-                            .collect(),
-                    ))
-                }
-            }
+            let filter = logdb::Filter {
+                name: name.clone(),
+                unit: *unit,
+                job: *job,
+                since_micros: None,
+                until_micros: None,
+                level: *level,
+                limit: *limit,
+            };
+            show_log(filter, *since, sql.as_deref(), state_dir, now, out)
         }
         Command::Report(ReportCommand::Tools(asked)) => out.show(&if asked.of_transcripts() {
             tools_in_transcripts(Some(state_dir), asked, now)?
@@ -103,18 +90,21 @@ pub fn execute(
             tools_in_log(state_dir, asked, now)?
         }),
         Command::Report(ReportCommand::Decisions(asked)) => {
-            let mut store = open_store(state_dir, now)?;
-            let log = log_path(state_dir);
-            let reader = logdb::Reader::open(&log, None)
-                .with_context(|| format!("cannot read the log at {}", log.display()))?;
-            out.show(&crate::report::decisions::decisions(
-                &mut store, &reader, asked,
-            )?)
+            show_decisions(asked, state_dir, now, out)
         }
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),
-        Command::Tracker(command) => execute_tracker(command, state_dir, now, factory, acting, out),
+        Command::Tracker(command) => execute_tracker(
+            command,
+            Call {
+                state_dir,
+                now,
+                factory,
+                acting,
+                out,
+            },
+        ),
         Command::Submit {
             outcome,
             report,
@@ -127,25 +117,93 @@ pub fn execute(
                     "submit is run by a session the harness started: WF_UNIT, WF_ATTEMPT and WF_EFFECT are not all set"
                 );
             };
-            let mut store = open_store(state_dir, now)?;
-            let waits_on = lane::submit(
-                &mut store,
-                UnitId(*unit),
-                *attempt,
-                *effect,
-                outcome.submitted(),
-                report,
-                now,
-            )?;
-            out.show(&Submitted {
+            let submission = Submission {
                 unit: UnitId(*unit),
                 attempt: *attempt,
-                outcome: outcome.submitted().stored(),
-                waits_on: waits_on.iter().map(SubmittedQuestion::of).collect(),
-            })
+                effect: *effect,
+                outcome: outcome.submitted(),
+                report,
+            };
+            submit(submission, state_dir, now, out)
         }
     };
     shown.map(|()| ExitCode::SUCCESS)
+}
+
+fn show_log(
+    filter: logdb::Filter,
+    since: Option<SignedDuration>,
+    sql: Option<&str>,
+    state_dir: &Path,
+    now: Timestamp,
+    out: Output,
+) -> anyhow::Result<()> {
+    let state = state_dir.join(DATABASE_FILE);
+    let log = log_path(state_dir);
+    let reader = logdb::Reader::open(&log, state.exists().then_some(state.as_path()))
+        .with_context(|| format!("cannot read the log at {}", log.display()))?;
+    match sql {
+        Some(sql) => out.show(&QueryRows(reader.query(sql)?)),
+        None => {
+            let filter = logdb::Filter {
+                since_micros: since_micros(now, since)?,
+                ..filter
+            };
+            out.show(&EventTable(
+                reader
+                    .events(&filter)?
+                    .into_iter()
+                    .map(LoggedEvent::from)
+                    .collect(),
+            ))
+        }
+    }
+}
+
+struct Submission<'a> {
+    unit: UnitId,
+    attempt: u32,
+    effect: i64,
+    outcome: lane::Submitted,
+    report: &'a str,
+}
+
+fn submit(
+    submission: Submission<'_>,
+    state_dir: &Path,
+    now: Timestamp,
+    out: Output,
+) -> anyhow::Result<()> {
+    let Submission {
+        unit,
+        attempt,
+        effect,
+        outcome,
+        report,
+    } = submission;
+    let mut store = open_store(state_dir, now)?;
+    let waits_on = lane::submit(&mut store, unit, attempt, effect, outcome, report, now)?;
+    out.show(&Submitted {
+        unit,
+        attempt,
+        outcome: outcome.stored(),
+        waits_on: waits_on.iter().map(SubmittedQuestion::of).collect(),
+    })
+}
+
+fn show_decisions(
+    asked: &DecisionsAsked,
+    state_dir: &Path,
+    now: Timestamp,
+    out: Output,
+) -> anyhow::Result<()> {
+    let mut store = open_store(state_dir, now)?;
+    let log = log_path(state_dir);
+    let reader = logdb::Reader::open(&log, None)
+        .with_context(|| format!("cannot read the log at {}", log.display()))?;
+    out.show(&crate::report::decisions::decisions(
+        &mut store, &reader, asked,
+    )?)
 }
 
 pub fn tools_in_transcripts(
@@ -227,20 +285,41 @@ fn refuse_unregistered_probes(on: &[On], probes: Option<&[String]>) -> anyhow::R
     }
 }
 
-fn execute_tracker(
-    command: &TrackerCommand,
-    state_dir: &Path,
+#[derive(Clone, Copy)]
+struct Call<'a> {
+    state_dir: &'a Path,
     now: Timestamp,
-    factory: &FactoryKnows<'_>,
-    acting: &Acting,
+    factory: &'a FactoryKnows<'a>,
+    acting: &'a Acting,
     out: Output,
-) -> anyhow::Result<()> {
-    let FactoryKnows {
-        probes,
-        drafts,
-        issue_kinds,
-        ..
-    } = *factory;
+}
+
+impl Call<'_> {
+    fn tracker<T>(
+        self,
+        work: impl FnOnce(&mut Tracker<'_>) -> Result<T, tracker::Error>,
+    ) -> anyhow::Result<T> {
+        self.tracker_as(&Acting::default(), work)
+    }
+
+    fn acting_tracker<T>(
+        self,
+        work: impl FnOnce(&mut Tracker<'_>) -> Result<T, tracker::Error>,
+    ) -> anyhow::Result<T> {
+        self.tracker_as(self.acting, work)
+    }
+
+    fn tracker_as<T>(
+        self,
+        acting: &Acting,
+        work: impl FnOnce(&mut Tracker<'_>) -> Result<T, tracker::Error>,
+    ) -> anyhow::Result<T> {
+        let mut store = open_store(self.state_dir, self.now)?;
+        Ok(work(&mut Tracker::new(&mut store).acting(acting))?)
+    }
+}
+
+fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyhow::Result<()> {
     match command {
         TrackerCommand::Add {
             title,
@@ -253,123 +332,178 @@ fn execute_tracker(
             labels,
             priority,
         } => {
-            refuse_unregistered_probes(needs, probes)?;
-            let start = from.as_deref().map(resolve_start).transpose()?;
             let new = NewUnit {
                 title,
                 body,
                 kind,
                 needs,
-                starts_from: start.as_ref().map(|start| start.commit.as_str()),
+                starts_from: None,
                 payload: payload.as_ref(),
                 labels,
                 priority: *priority,
             };
-            let (ensured, needs) = tracker(state_dir, now, |tracker| {
-                let ensured = match key {
-                    Some(key) => tracker.ensure(key, &new, now)?,
-                    None => Ensured::Added(tracker.add_unit(&new, now)?),
-                };
-                let needs = tracker.needs(ensured.id(), now)?;
-                Ok((ensured, needs))
-            })?;
-            match ensured {
-                Ensured::Exists(unit) => out.show(&AlreadyOpen {
-                    added: false,
-                    unit: *unit,
-                }),
-                Ensured::Added(id) => {
-                    if let Some(start) = &start {
-                        pin_start(start, id)?;
-                    }
-                    out.show(&Added {
-                        added: true,
-                        id,
-                        title: title.clone(),
-                        kind: kind.clone(),
-                        needs,
-                        starts_from: start.map(|start| start.commit),
-                        key: key.clone(),
-                        labels: labels.clone(),
-                        priority: *priority,
-                    })
-                }
+            add(new, from.as_deref(), key.as_deref(), call)
+        }
+        TrackerCommand::Label { id, changes } => label(UnitId(*id), changes, call),
+        TrackerCommand::Prioritize { id, priority, .. } => prioritize(UnitId(*id), *priority, call),
+        TrackerCommand::List { state, labels } => list(*state, labels, call),
+        TrackerCommand::Show { id } => show(UnitId(*id), call),
+        TrackerCommand::Need { id, on } => need(UnitId(*id), on, call),
+        TrackerCommand::Unneed { id, on } => unneed(UnitId(*id), on, call),
+        TrackerCommand::Question(command) => question(command, call),
+        TrackerCommand::Answer {
+            question,
+            key,
+            note,
+        } => answer(question, key.as_deref(), note, call),
+        TrackerCommand::Withdraw { question, note } => withdraw(question, note, call),
+        TrackerCommand::Claim { holder, ttl } => claim(holder, *ttl, call),
+        TrackerCommand::Renew { id, attempt, ttl } => renew(UnitId(*id), *attempt, *ttl, call),
+        TrackerCommand::Finish { id, attempt, note } => finish(UnitId(*id), *attempt, note, call),
+        TrackerCommand::Release {
+            id,
+            attempt,
+            reason,
+        } => release(UnitId(*id), *attempt, reason, call),
+        TrackerCommand::Escalate {
+            id,
+            attempt,
+            reason,
+        } => escalate(UnitId(*id), *attempt, reason, call),
+        TrackerCommand::Requeue { id, note } => requeue(UnitId(*id), note, call),
+        TrackerCommand::Note { id, text, .. } => note(UnitId(*id), text, call),
+        TrackerCommand::Recall { id, note } => recall(UnitId(*id), note, call),
+        TrackerCommand::Park { id, note } => park(UnitId(*id), note, call),
+        TrackerCommand::Unpark { id, note } => unpark(UnitId(*id), note, call),
+        TrackerCommand::Drop { id, note } => drop_unit(UnitId(*id), note, call),
+    }
+}
+
+fn add(
+    new: NewUnit<'_>,
+    from: Option<&str>,
+    key: Option<&str>,
+    call: Call<'_>,
+) -> anyhow::Result<()> {
+    let now = call.now;
+    refuse_unregistered_probes(new.needs, call.factory.probes)?;
+    let start = from.map(resolve_start).transpose()?;
+    let new = NewUnit {
+        starts_from: start.as_ref().map(|start| start.commit.as_str()),
+        ..new
+    };
+    let (ensured, needs) = call.tracker(|tracker| {
+        let ensured = match key {
+            Some(key) => tracker.ensure(key, &new, now)?,
+            None => Ensured::Added(tracker.add_unit(&new, now)?),
+        };
+        let needs = tracker.needs(ensured.id(), now)?;
+        Ok((ensured, needs))
+    })?;
+    match ensured {
+        Ensured::Exists(unit) => call.out.show(&AlreadyOpen {
+            added: false,
+            unit: *unit,
+        }),
+        Ensured::Added(id) => {
+            if let Some(start) = &start {
+                pin_start(start, id)?;
             }
-        }
-        TrackerCommand::Label { id, changes } => {
-            out.show(&Relabelled(tracker(state_dir, now, |tracker| {
-                tracker.label(UnitId(*id), changes)
-            })?))
-        }
-        TrackerCommand::Prioritize { id, priority, .. } => out.show(&Reprioritized(
-            acting_tracker(state_dir, now, acting, |tracker| {
-                tracker.prioritize(UnitId(*id), *priority)
-            })?,
-        )),
-        TrackerCommand::List { state, labels } => {
-            let (units, needs, waits, left_running) = tracker(state_dir, now, |tracker| {
-                Ok((
-                    lane::in_lane_order(tracker.list_labelled(*state, labels)?, issue_kinds),
-                    tracker.all_needs(now)?,
-                    tracker.waits(now)?,
-                    tracker.left_running()?,
-                ))
-            })?;
-            out.show(&UnitTable(
-                units
-                    .into_iter()
-                    .map(|unit| Listed {
-                        waits_on: waits_on(&unit, &needs),
-                        waiting: waits
-                            .iter()
-                            .find(|waiting| waiting.unit == unit.id)
-                            .map(ListedWait::of),
-                        left_running: left_running
-                            .iter()
-                            .find(|left| left.unit == unit.id)
-                            .cloned(),
-                        unit,
-                    })
-                    .collect(),
-            ))
-        }
-        TrackerCommand::Show { id } => {
-            let shown = tracker(state_dir, now, |tracker| {
-                let id = UnitId(*id);
-                let (unit, transitions) = tracker.show(id)?;
-                Ok(Shown {
-                    unit,
-                    needs: tracker.needs(id, now)?,
-                    waiting: tracker.wait_of(id, now)?,
-                    parent: tracker.parent_of(id)?,
-                    children: tracker.children(id)?,
-                    transitions,
-                    candidates: tracker.candidates(id)?,
-                })
-            })?;
-            out.show(&shown)
-        }
-        TrackerCommand::Need { id, on } => {
-            refuse_unregistered_probes(std::slice::from_ref(on), probes)?;
-            out.show(&NeedsOf {
-                unit: UnitId(*id),
-                needs: tracker(state_dir, now, |tracker| tracker.need(UnitId(*id), on, now))?,
+            call.out.show(&Added {
+                added: true,
+                id,
+                title: new.title.to_owned(),
+                kind: new.kind.to_owned(),
+                needs,
+                starts_from: new.starts_from.map(str::to_owned),
+                key: key.map(str::to_owned),
+                labels: new.labels.to_vec(),
+                priority: new.priority,
             })
         }
-        TrackerCommand::Unneed { id, on } => out.show(&NeedsOf {
-            unit: UnitId(*id),
-            needs: tracker(state_dir, now, |tracker| {
-                tracker.unneed(UnitId(*id), on, now)
-            })?,
-        }),
-        TrackerCommand::Question(QuestionCommand::Add {
+    }
+}
+
+fn label(id: UnitId, changes: &[LabelChange], call: Call<'_>) -> anyhow::Result<()> {
+    let unit = call.tracker(|tracker| tracker.label(id, changes))?;
+    call.out.show(&Relabelled(unit))
+}
+
+fn prioritize(id: UnitId, priority: i64, call: Call<'_>) -> anyhow::Result<()> {
+    let unit = call.acting_tracker(|tracker| tracker.prioritize(id, priority))?;
+    call.out.show(&Reprioritized(unit))
+}
+
+fn list(state: Option<State>, labels: &[String], call: Call<'_>) -> anyhow::Result<()> {
+    let now = call.now;
+    let (units, needs, waits, left_running) = call.tracker(|tracker| {
+        Ok((
+            lane::in_lane_order(
+                tracker.list_labelled(state, labels)?,
+                call.factory.issue_kinds,
+            ),
+            tracker.all_needs(now)?,
+            tracker.waits(now)?,
+            tracker.left_running()?,
+        ))
+    })?;
+    call.out.show(&UnitTable(
+        units
+            .into_iter()
+            .map(|unit| Listed {
+                waits_on: waits_on(&unit, &needs),
+                waiting: waits
+                    .iter()
+                    .find(|waiting| waiting.unit == unit.id)
+                    .map(ListedWait::of),
+                left_running: left_running
+                    .iter()
+                    .find(|left| left.unit == unit.id)
+                    .cloned(),
+                unit,
+            })
+            .collect(),
+    ))
+}
+
+fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
+    let now = call.now;
+    let shown = call.tracker(|tracker| {
+        let (unit, transitions) = tracker.show(id)?;
+        Ok(Shown {
+            unit,
+            needs: tracker.needs(id, now)?,
+            waiting: tracker.wait_of(id, now)?,
+            parent: tracker.parent_of(id)?,
+            children: tracker.children(id)?,
+            transitions,
+            candidates: tracker.candidates(id)?,
+        })
+    })?;
+    call.out.show(&shown)
+}
+
+fn need(id: UnitId, on: &On, call: Call<'_>) -> anyhow::Result<()> {
+    refuse_unregistered_probes(std::slice::from_ref(on), call.factory.probes)?;
+    let needs = call.tracker(|tracker| tracker.need(id, on, call.now))?;
+    call.out.show(&NeedsOf { unit: id, needs })
+}
+
+fn unneed(id: UnitId, on: &On, call: Call<'_>) -> anyhow::Result<()> {
+    let needs = call.tracker(|tracker| tracker.unneed(id, on, call.now))?;
+    call.out.show(&NeedsOf { unit: id, needs })
+}
+
+fn question(command: &QuestionCommand, call: Call<'_>) -> anyhow::Result<()> {
+    match command {
+        QuestionCommand::Add {
             title,
             name,
             detail,
             options,
             default,
             blocks,
-        }) => {
+        } => {
             let blocks: Vec<UnitId> = blocks.iter().copied().map(UnitId).collect();
             let new = NewQuestion {
                 title,
@@ -380,110 +514,108 @@ fn execute_tracker(
                 asked_by: None,
                 blocks: &blocks,
             };
-            out.show(&QuestionAdded {
-                question: tracker(state_dir, now, |tracker| tracker.add_question(&new, now))?,
-                blocks,
-            })
+            let question = call.tracker(|tracker| tracker.add_question(&new, call.now))?;
+            call.out.show(&QuestionAdded { question, blocks })
         }
-        TrackerCommand::Question(QuestionCommand::List) => {
-            out.show(&QuestionTable(tracker(state_dir, now, |tracker| {
-                tracker.questions()
-            })?))
+        QuestionCommand::List => {
+            let questions = call.tracker(|tracker| tracker.questions())?;
+            call.out.show(&QuestionTable(questions))
         }
-        TrackerCommand::Question(QuestionCommand::Show { question }) => {
-            let (question, units) = tracker(state_dir, now, |tracker| tracker.question(question))?;
-            out.show(&QuestionShown { question, units })
-        }
-        TrackerCommand::Answer {
-            question,
-            key,
-            note,
-        } => out.show(&Resolved(acting_tracker(
-            state_dir,
-            now,
-            acting,
-            |tracker| tracker.answer(question, key.as_deref(), note, now),
-        )?)),
-        TrackerCommand::Withdraw { question, note } => out.show(&Resolved(acting_tracker(
-            state_dir,
-            now,
-            acting,
-            |tracker| tracker.withdraw(question, note, now),
-        )?)),
-        TrackerCommand::Claim { holder, ttl } => {
-            let mut store = open_store(state_dir, now)?;
-            lane::expire_claims_of_gone_holders(
-                &mut store,
-                state_dir,
-                tracker::DEFAULT_MAX_ATTEMPTS,
-                now,
-            )?;
-            match Tracker::new(&mut store).claim(holder, *ttl, now)? {
-                Ok(claim) => out.show(&Claimed(claim)),
-                Err(wait) => out.show(&Waiting { wait }),
-            }
-        }
-        TrackerCommand::Renew { id, attempt, ttl } => {
-            out.show(&Moved(tracker(state_dir, now, |tracker| {
-                tracker.renew(UnitId(*id), *attempt, *ttl, now)
-            })?))
-        }
-        TrackerCommand::Finish { id, attempt, note } => {
-            out.show(&Moved(tracker(state_dir, now, |tracker| {
-                tracker.finish(UnitId(*id), *attempt, note, now)
-            })?))
-        }
-        TrackerCommand::Release {
-            id,
-            attempt,
-            reason,
-        } => out.show(&Moved(tracker(state_dir, now, |tracker| {
-            tracker.release(UnitId(*id), *attempt, reason, now)
-        })?)),
-        TrackerCommand::Escalate {
-            id,
-            attempt,
-            reason,
-        } => out.show(&Moved(tracker(state_dir, now, |tracker| {
-            tracker.escalate(UnitId(*id), *attempt, reason, now)
-        })?)),
-        TrackerCommand::Requeue { id, note } => {
-            out.show(&Moved(acting_tracker(state_dir, now, acting, |tracker| {
-                tracker.requeue(UnitId(*id), note, now)
-            })?))
-        }
-        TrackerCommand::Note { id, text, .. } => {
-            out.show(&Moved(acting_tracker(state_dir, now, acting, |tracker| {
-                tracker.note(UnitId(*id), text, now)
-            })?))
-        }
-        TrackerCommand::Recall { id, note } => {
-            out.show(&Moved(acting_tracker(state_dir, now, acting, |tracker| {
-                tracker.recall(UnitId(*id), note, now)
-            })?))
-        }
-        TrackerCommand::Park { id, note } => {
-            out.show(&acting_tracker(state_dir, now, acting, |tracker| {
-                let unit = tracker.park(UnitId(*id), note, now)?;
-                LeftOpen::of(tracker, unit)
-            })?)
-        }
-        TrackerCommand::Unpark { id, note } => {
-            out.show(&Moved(acting_tracker(state_dir, now, acting, |tracker| {
-                tracker.unpark(UnitId(*id), note, now)
-            })?))
-        }
-        TrackerCommand::Drop { id, note } => {
-            let mut store = open_store(state_dir, now)?;
-            let mut left = {
-                let mut tracker = Tracker::new(&mut store).acting(acting);
-                let unit = tracker.drop_unit(UnitId(*id), note, now)?;
-                LeftOpen::of(&tracker, unit)?
-            };
-            left.draft = draft_after_drop(&store, drafts, UnitId(*id), note, now)?;
-            out.show(&left)
+        QuestionCommand::Show { question } => {
+            let (question, units) = call.tracker(|tracker| tracker.question(question))?;
+            call.out.show(&QuestionShown { question, units })
         }
     }
+}
+
+fn answer(
+    question: &QuestionRef,
+    key: Option<&str>,
+    note: &str,
+    call: Call<'_>,
+) -> anyhow::Result<()> {
+    let settled = call.acting_tracker(|tracker| tracker.answer(question, key, note, call.now))?;
+    call.out.show(&Resolved(settled))
+}
+
+fn withdraw(question: &QuestionRef, note: &str, call: Call<'_>) -> anyhow::Result<()> {
+    let settled = call.acting_tracker(|tracker| tracker.withdraw(question, note, call.now))?;
+    call.out.show(&Resolved(settled))
+}
+
+fn claim(holder: &str, ttl: SignedDuration, call: Call<'_>) -> anyhow::Result<()> {
+    let now = call.now;
+    let mut store = open_store(call.state_dir, now)?;
+    lane::expire_claims_of_gone_holders(
+        &mut store,
+        call.state_dir,
+        tracker::DEFAULT_MAX_ATTEMPTS,
+        now,
+    )?;
+    match Tracker::new(&mut store).claim(holder, ttl, now)? {
+        Ok(claim) => call.out.show(&Claimed(claim)),
+        Err(wait) => call.out.show(&Waiting { wait }),
+    }
+}
+
+fn renew(id: UnitId, attempt: u32, ttl: SignedDuration, call: Call<'_>) -> anyhow::Result<()> {
+    let unit = call.tracker(|tracker| tracker.renew(id, attempt, ttl, call.now))?;
+    call.out.show(&Moved(unit))
+}
+
+fn finish(id: UnitId, attempt: u32, note: &str, call: Call<'_>) -> anyhow::Result<()> {
+    let unit = call.tracker(|tracker| tracker.finish(id, attempt, note, call.now))?;
+    call.out.show(&Moved(unit))
+}
+
+fn release(id: UnitId, attempt: u32, reason: &str, call: Call<'_>) -> anyhow::Result<()> {
+    let unit = call.tracker(|tracker| tracker.release(id, attempt, reason, call.now))?;
+    call.out.show(&Moved(unit))
+}
+
+fn escalate(id: UnitId, attempt: u32, reason: &str, call: Call<'_>) -> anyhow::Result<()> {
+    let unit = call.tracker(|tracker| tracker.escalate(id, attempt, reason, call.now))?;
+    call.out.show(&Moved(unit))
+}
+
+fn requeue(id: UnitId, note: &str, call: Call<'_>) -> anyhow::Result<()> {
+    let unit = call.acting_tracker(|tracker| tracker.requeue(id, note, call.now))?;
+    call.out.show(&Moved(unit))
+}
+
+fn note(id: UnitId, text: &str, call: Call<'_>) -> anyhow::Result<()> {
+    let unit = call.acting_tracker(|tracker| tracker.note(id, text, call.now))?;
+    call.out.show(&Moved(unit))
+}
+
+fn recall(id: UnitId, note: &str, call: Call<'_>) -> anyhow::Result<()> {
+    let unit = call.acting_tracker(|tracker| tracker.recall(id, note, call.now))?;
+    call.out.show(&Moved(unit))
+}
+
+fn park(id: UnitId, note: &str, call: Call<'_>) -> anyhow::Result<()> {
+    let left = call.acting_tracker(|tracker| {
+        let unit = tracker.park(id, note, call.now)?;
+        LeftOpen::of(tracker, unit)
+    })?;
+    call.out.show(&left)
+}
+
+fn unpark(id: UnitId, note: &str, call: Call<'_>) -> anyhow::Result<()> {
+    let unit = call.acting_tracker(|tracker| tracker.unpark(id, note, call.now))?;
+    call.out.show(&Moved(unit))
+}
+
+fn drop_unit(id: UnitId, note: &str, call: Call<'_>) -> anyhow::Result<()> {
+    let now = call.now;
+    let mut store = open_store(call.state_dir, now)?;
+    let mut left = {
+        let mut tracker = Tracker::new(&mut store).acting(call.acting);
+        let unit = tracker.drop_unit(id, note, now)?;
+        LeftOpen::of(&tracker, unit)?
+    };
+    left.draft = draft_after_drop(&store, call.factory.drafts, id, note, now)?;
+    call.out.show(&left)
 }
 
 struct Start {
@@ -560,24 +692,6 @@ fn open_store_with(
         store.tell_build(&build)?;
     }
     Ok(store)
-}
-
-fn tracker<T>(
-    state_dir: &Path,
-    now: Timestamp,
-    work: impl FnOnce(&mut Tracker<'_>) -> Result<T, tracker::Error>,
-) -> anyhow::Result<T> {
-    acting_tracker(state_dir, now, &Acting::default(), work)
-}
-
-fn acting_tracker<T>(
-    state_dir: &Path,
-    now: Timestamp,
-    acting: &Acting,
-    work: impl FnOnce(&mut Tracker<'_>) -> Result<T, tracker::Error>,
-) -> anyhow::Result<T> {
-    let mut store = open_store(state_dir, now)?;
-    Ok(work(&mut Tracker::new(&mut store).acting(acting))?)
 }
 
 #[derive(Debug, Serialize)]
