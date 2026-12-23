@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use cost::Figures;
+use goals::Told;
 use wf::{
     Ask, Candidate, Check, Checked, Cx, Gathered, IssueRef, Judged, Outcome, PullRequest,
     ReviewAsk, Reviewed, Said, Stop, UnitId, Verdict, WorkerChoice, Workspace,
@@ -17,7 +18,7 @@ use crate::no_change::{self, Trees};
 use crate::observed::Observed;
 use crate::providers::{Attempt, CodexShare};
 use crate::splitting::finish_as_split;
-use crate::tell_owner::{self, Told};
+use crate::tell_owner;
 use crate::{PREVIOUS, acceptance, test_proofs};
 
 struct Began {
@@ -184,7 +185,7 @@ pub fn rounds(
             }));
         }
         learned.report = report;
-        learned.told = cx.observe(workspace, tell_owner::OBSERVED, |tree| {
+        learned.told = cx.observe(workspace, goals::TOLD_OWNER, |tree| {
             tell_owner::told(&tree.path)
         })?;
         if let Some(plan_first) = &arm.plan_first

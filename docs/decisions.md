@@ -370,6 +370,10 @@ A review is split by one plain rule, though it splits some layouts wrongly. Rule
 
 A wait for room lies inside the step that needed it, and a lane's pause can lie across several steps, so adding up rows gives more than the wall time. `spent unit` asks of each moment what held the unit: its state, then a wait of its lane, then the step. So the parts always add up, and unexplained time shows. A pause for usage names a lane and no unit, so it counts only where it kept that lane from a session: a lane may finish other steps while it is paused. The log names every lander the same, so a landing's comes from its candidate's scope and today's scopes.
 
+### A job's memory is the sum of its kept minutes, inside the period asked about
+
+Peak times run time would charge a check that links for one minute and then waits on tests as if it linked throughout, and send the owner to the wrong check. The minutes wf keeps say what the job used. A job nobody followed has none, and zero would rank it as the cheapest, so `spent jobs` says its memory was not kept. A lane runs for days, so a job counts only for its time and minutes within the period: counted whole, one lane would top every short report.
+
 ### Logging is `tracing`, stored in SQLite
 
 `tracing` over `log`, `slog` and `fastrace`: spans nest (lane, run, effect, tool call), so every line carries the ids of the work it belongs to without each call site passing them. The sink is our own layer writing to `log.db`. The one published SQLite sink is abandoned, and SQL can answer "what happened to unit 12" and join the log to the state. The log is a separate file from the state, so a log write never waits on a state transaction and the log can be deleted. The log is for reading. Nothing reads state back from it.
@@ -946,7 +950,11 @@ A landing after a correction moves the owner's view back to not seen, since ther
 
 ### The report names ids inside the text it quotes
 
-The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end.
+The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end. What to try is the exception: it is mostly a command, and a title put inside a command would stop it from running. A path of the machine still goes: better a command to mend than a path others can read.
+
+### What to try comes from the attempt that landed
+
+A unit's newest recording may describe work that was handed back and never merged, so the owner would run a command the landed change does not have. An attempt that landed without a recording reads "nothing recorded", even when an earlier attempt left one.
 
 ### Text the report quotes keeps one line and no path of the machine
 
@@ -955,3 +963,7 @@ The report is to be posted where others read it, and a stuck unit's reason often
 ### The report prints a command for each option, not one for the question
 
 One command for a question has to name some option, and an owner who pastes it takes that option without having chosen it. So each option carries its own, ready to paste. A question without options has nothing to choose, so its command leaves the note empty, which `tracker answer` refuses: a placeholder pasted as it stands would settle the question with the placeholder.
+
+### A run's summary is written before it closes, and one that is missing is never replaced by an older one
+
+Whether a landing is active is asked of the open run's copy, and once the run has closed nothing can say. The questions and stuck units also change as the owner acts on them. So the summary is a file written at the end, and never worked out later from the store. When the last run left none, showing the one before it would tell the owner about the wrong night, so the command names the run that has none. An `up` that takes the run back at the last moment leaves a file for a run that goes on: the command passes over it, and the run's real end writes it again.

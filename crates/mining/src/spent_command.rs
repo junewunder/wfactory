@@ -1,13 +1,52 @@
 use anyhow::Context;
-use clap::{Arg, ArgMatches, Command};
+use clap::builder::PossibleValuesParser;
+use clap::{Arg, ArgAction, ArgMatches, Command};
 use store::Store;
+use strum::{EnumString, VariantNames};
 use tracker::Tracker;
 use wf::{Factory, Hand};
 
+use crate::command::since;
 use crate::spent::unit_spent;
+use crate::spent_jobs::{RankedBy, jobs_spent, units_spent};
 
 const UNIT: &str = "unit";
 const ID_OR_KEY: &str = "id-or-key";
+const JOBS: &str = "jobs";
+const BY: &str = "by";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, VariantNames)]
+#[strum(serialize_all = "snake_case")]
+enum By {
+    Time,
+    Memory,
+    Unit,
+}
+
+fn asked_by(asked: &ArgMatches) -> anyhow::Result<Vec<By>> {
+    asked
+        .get_many::<String>(BY)
+        .unwrap_or_default()
+        .map(|by| {
+            by.parse().ok().with_context(|| {
+                format!(
+                    "spent jobs records nobody who runs it, so its --by takes {}, not {by}",
+                    By::VARIANTS.join(", ")
+                )
+            })
+        })
+        .collect()
+}
+
+fn ranked_by(by: &[By]) -> anyhow::Result<RankedBy> {
+    match (by.contains(&By::Time), by.contains(&By::Memory)) {
+        (true, true) => {
+            anyhow::bail!("spent jobs ranks by one figure: give --by time or --by memory, not both")
+        }
+        (_, true) => Ok(RankedBy::Memory),
+        (_, false) => Ok(RankedBy::Time),
+    }
+}
 
 pub fn register(factory: Factory) -> Factory {
     factory.command(command(), run)
@@ -15,7 +54,7 @@ pub fn register(factory: Factory) -> Factory {
 
 fn command() -> Command {
     Command::new("spent")
-        .about("Show where wall time went")
+        .about("Show where a unit's wall time went, and what jobs took in time and memory")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
@@ -29,12 +68,50 @@ fn command() -> Command {
                         .help("The unit's id, or its key, such as github:OWNER/REPO#12. Of several units with one key, the newest that was not dropped"),
                 ),
         )
+        .subcommand(
+            Command::new(JOBS)
+                .about("Rank checks, jobs and sessions, or units, by the time and memory their jobs took")
+                .after_help("Jobs count together under session, review, or the name of a gate check, of a check a session ran itself or of a job a session started. A check's gate runs and a session's own runs of it are two rows. A session's job goes by the name it was offered under, whatever target it was given. Every other job counts under its command, as does one whose step the store no longer names.\n\nMEMORY is in GiB-hours: a job's most memory in each minute it was followed, added up. It is not peak times run time, so a short peak costs little. A minute nobody followed is not in it. A job with no minute kept in the period reads memory not kept, is left out of the figure and ranks last by memory.\n\nTIME adds up jobs that ran side by side, so it can pass the length of the period. A lane or a lander is a job too, listed by its command, and runs for as long as the sessions and checks it starts. A session with no job of its own, such as one in an app the owner has open, is not here.\n\nWith --since, a job counts when it ran in the period, and only for the time and minutes that lie in it. A job still running counts to now.\n\nWith --by unit, a unit has the figures over all its attempts, and jobs whose tag names no unit are apart.\n\nWith --json it prints one object with the fields since, ranked_by and jobs. Each job has kind (session, review, gate_check, session_check, session_job or command), name unless it is a session or a review, runs, still_running, time_ms, memory_byte_minutes (null when no memory was kept; divide by 60 * 2^30 for GiB-hours) and runs_memory_not_kept. With --by unit it has units, each with title, unit and the same figures, and no_unit in place of jobs.")
+                .arg(
+                    Arg::new("since")
+                        .long("since")
+                        .value_parser(wf::parse_report_window)
+                        .help("Only what jobs took this recently, such as 2h or 7d (each day is 24 hours)"),
+                )
+                .arg(
+                    Arg::new(BY)
+                        .long(BY)
+                        .value_parser(PossibleValuesParser::new(By::VARIANTS))
+                        .action(ArgAction::Append)
+                        .help("Rank by time, which is the default, or by memory; unit gives each unit in place of each job. Give it twice to rank units by memory: --by unit --by memory"),
+                ),
+        )
 }
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
-    let Some((UNIT, asked)) = matches.subcommand() else {
-        anyhow::bail!("spent needs a subcommand: see spent --help");
-    };
+    match matches.subcommand() {
+        Some((UNIT, asked)) => unit(asked, hand),
+        Some((JOBS, asked)) => jobs(asked, hand),
+        _ => anyhow::bail!("spent needs unit or jobs: see spent --help"),
+    }
+}
+
+fn jobs(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let by = asked_by(asked)?;
+    let ranked_by = ranked_by(&by)?;
+    let now = hand.now();
+    let since = since(asked, now)?;
+    let store = Store::open_to_read(&hand.state_dir().join(wf::DATABASE_FILE))?;
+    let snapshot = store.sql()?.unchecked_transaction()?;
+    if by.contains(&By::Unit) {
+        let spent = units_spent(&snapshot, since, now, ranked_by)?;
+        return hand.show(&spent.human(), &serde_json::to_value(&spent)?);
+    }
+    let spent = jobs_spent(&snapshot, since, now, ranked_by)?;
+    hand.show(&spent.human(), &serde_json::to_value(&spent)?)
+}
+
+fn unit(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let named = asked
         .get_one::<String>(ID_OR_KEY)
         .context("spent unit needs a unit's id or key")?;
