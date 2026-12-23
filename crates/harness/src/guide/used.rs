@@ -13,7 +13,7 @@ use crate::on_edit;
 enum GuideCommand {
     #[command(
         about = "Show which attempts were offered each guide, which opened it and how often a hook delivered it",
-        after_help = "An attempt counts once per guide, across all its sessions. An open is a Read or a shell read of the gathered guide file, as in report tools. Each delivery by an edit hook counts separately, even when the attempt had no offer."
+        after_help = "An attempt counts once per guide, across all its sessions. A Read or a shell command that reads the gathered guide file counts as an open. This includes commands passed to sh, bash or zsh with -c or -lc. Each delivery by an edit hook counts separately, even when the attempt had no offer."
     )]
     Used {
         #[arg(
@@ -140,13 +140,23 @@ fn reads(call: &LoggedCall, workspace: Option<&Path>, guide: &Path) -> bool {
     let matches = |path: String| Path::new(&report::relative(&path, workspace)) == guide;
     match call.tool.as_str() {
         report::READ_TOOL => report::read_path(&call.input).is_some_and(matches),
-        report::BASH_TOOL => shell::pipelines(&call.input)
-            .iter()
-            .flat_map(|pipeline| &pipeline.commands)
-            .flat_map(shell::Simple::reads)
-            .any(matches),
+        report::BASH_TOOL => shell_reads(&call.input, &matches),
         _ => false,
     }
+}
+
+fn shell_reads(command: &str, matches: &impl Fn(String) -> bool) -> bool {
+    shell::pipelines(command)
+        .iter()
+        .flat_map(|pipeline| &pipeline.commands)
+        .any(|simple| {
+            if let [program, "-c" | "-lc", script, ..] = simple.program_and_arguments().as_slice()
+                && matches!(program.rsplit('/').next(), Some("sh" | "bash" | "zsh"))
+            {
+                return shell_reads(script, matches);
+            }
+            simple.reads().into_iter().any(matches)
+        })
 }
 
 impl Usage {

@@ -154,6 +154,39 @@ fn each_attempt_counts_once_and_only_a_read_of_the_gathered_guide_opens_it() {
 }
 
 #[test]
+fn a_shell_script_opens_a_guide_only_when_a_command_reads_it() {
+    let cases = [
+        ("/usr/bin/zsh -lc 'cat .wf-gathered/machine-first.md'", true),
+        (
+            r#"bash -c "cat AGENTS.md && cat /work/.wf-gathered/machine-first.md | head""#,
+            true,
+        ),
+        ("sh -c 'cat .wf-gathered/machine-first.md'", true),
+        ("/usr/bin/zsh -lc 'rg machine-first crates'", false),
+        (
+            "sh -c 'echo done' 'cat .wf-gathered/machine-first.md'",
+            false,
+        ),
+        ("other -c 'cat .wf-gathered/machine-first.md'", false),
+    ];
+    let state = log(|| {
+        for (unit, (command, _)) in (1..).zip(cases) {
+            offer(unit, 1, NAME);
+            session(unit, 1, unit, &[("Bash", command)]);
+        }
+    });
+    let report = answers(used(state.path(), &["--json"]));
+    let row = guide(&report);
+    for (index, (command, opened)) in cases.into_iter().enumerate() {
+        assert_eq!(
+            row["attempts"][index]["opened"], opened,
+            "check the shell's script argument for a read of the gathered guide in {command}"
+        );
+    }
+    assert_eq!(row["opened"], 3);
+}
+
+#[test]
 fn the_hook_can_deliver_a_guide_without_an_offer() {
     let state = log(|| {
         offer(3, 1, "");
