@@ -62,6 +62,14 @@ Read through today's types and defaults, a job list nobody journaled looks like 
 
 The issue's prerequisites are read the same way, or a judge would blame a worker for an order it was never shown. The gathering drops issues by accounts the factory does not read and does not say from which list. A complete list can thus lack a blocker, so the number dropped is printed beside it.
 
+### A later reading of a case's issue is compared, never trusted alone
+
+A landed change may answer wording that came after the take, and a check derived from it would then ask for what the worker never read. Only the gathered bytes show the earlier wording, so without them the comparison is refused.
+
+Comments are matched by url, because by position one deletion makes every later comment look edited. A comment also vanishes from a reading when another account edits it, so it counts as deleted only when the later reading left none out.
+
+The comparison does not ask what the case is opened for. It judges no harness and prints none of the texts, and logging it as an evaluation would mark a held-out case as used.
+
 ### A synthetic case's repository is built from its base alone
 
 A case written by hand has its answer's check beside its base in the checkout, so committing the case's directory, or fetching from the factory's repository, would hand the worker the sealed files. The repository is therefore made from the files under `base/` and nothing else. Its one commit has a fixed author and date and ignores the machine's git settings, so every machine starts from the same commit. Files git ignores are left out: a cache left by running the base by hand would change the case. Naming a unit or a landed revision too is refused, because nobody could tell which of the two answers the case is judged by.

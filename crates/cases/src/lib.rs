@@ -17,6 +17,7 @@ mod relay;
 mod removal;
 mod seal;
 mod show;
+mod source;
 mod split;
 mod synthetic;
 mod test_paths;
@@ -53,6 +54,7 @@ pub fn register(factory: Factory) -> Factory {
             (materialize::command(), WithStore(materialize::run)),
             (pack::command(), WithStore(pack::run)),
             (show::command(), WithStore(show::run)),
+            (source::command(), WithoutStore(source::run)),
             (check::command(), WithStore(check::run)),
             (seal::command(), WithStore(seal::run)),
         ],
