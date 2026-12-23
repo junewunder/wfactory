@@ -296,6 +296,10 @@ Once one unit lands a fix, every other unit that made it merges the default bran
 
 Grouping by the check alone would put every failure of a gate in one row, and by the whole output would give each failure its own. So a step counts under each lint, test or message it names. A lint goes by its own name, since its message changes with the code it is about. A test keeps its full name, file and digits included: two tests that differ only there are two tests. Cargo's closing lines, such as `could not compile`, never name a group, because they would join unrelated failures. A failure nothing was read from is still counted, so a rule that misses shows.
 
+### Review findings match by the sentence that states them, and join the first one like them
+
+Two long findings share the words of any review, so comparing them whole matched unrelated work. The first sentence that says something is the claim. In a factory's own reviews, unrelated claims shared at most two fifths of their words, so half is the line. Paths and quoted names are not compared: two findings about one file are not one finding. Each finding is held against the first of a group and not against every member, so a chain of near matches cannot tie unlike findings together, and a later finding never renames a group.
+
 ### A unit started after a fix was seen only if its first claim came later
 
 `friction news` answers whether landing a fix once would have spared later units. A unit already at work when the fix was first seen says nothing about that, even if it added the lines afterwards or was claimed again, so it is listed apart. Each unit is held against the fixes kept so far as well as against the other units in flight: by the time a later unit makes the fix, the first ones have often finished, and no two units in flight share it any more.
