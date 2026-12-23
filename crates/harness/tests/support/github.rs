@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -86,8 +87,7 @@ exit $status"#
     fn remembers_small_test_proofs(&self) {
         let world = &self.world;
         let base = git(&world.repo(), &["rev-parse", "main"]);
-        let tree = lane::work_tree(&world.at("state"), wf::UnitId(1), 1);
-        let tables_in = lane::gathered_dir(&tree).display().to_string();
+        let tables_in = lane::gathered_dir(&self.work_tree()).display().to_string();
         for (job, proof) in [("2", "new-tests"), ("3", "base-tests")] {
             let mut start = world.usual(&["job", "start", "--"]);
             start
@@ -97,6 +97,21 @@ exit $status"#
             succeeds(start);
             world.usual(&["job", "wait", job]).output().unwrap();
         }
+        world.once_a_review_finds_something(&format!(
+            r#"reviewed=$(git rev-parse HEAD)
+(
+  unset WF_UNIT WF_ATTEMPT WF_EFFECT WF_PROMPT_FILE WF_SUBMIT
+  cd '{repo}'
+  started=$('{factory}' --json job start -- '{factory}' proof new-tests --base "$reviewed" --table-in '{tables_in}' -- cargo test --workspace --no-fail-fast)
+  '{factory}' job wait "$(printf '%s' "$started" | tr -d ' \n' | sed 's/.*"id":\([0-9]*\).*/\1/')" || true
+) >&2"#,
+            repo = world.repo().display(),
+            factory = env!("CARGO_BIN_EXE_wfactory"),
+        ));
+    }
+
+    pub fn work_tree(&self) -> PathBuf {
+        lane::work_tree(&self.world.at("state"), wf::UnitId(1), 1)
     }
 
     pub fn proofs_waited_for_the_little_they_use(&self) {

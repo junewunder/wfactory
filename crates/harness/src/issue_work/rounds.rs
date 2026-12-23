@@ -145,6 +145,7 @@ pub fn rounds(
     let mut ended: fn(String) -> Ended = Ended::Unjudged;
     let gate = given.gate(&began.assignment.red_base);
     let mut observed = Observed::begin(&gate, &workspace.path);
+    let mut fix_asked_on: Option<String> = None;
     for _ in 0..3 {
         let ask = given.offers(arm.ask(Session {
             unit: cx.unit(),
@@ -212,6 +213,7 @@ pub fn rounds(
             }
         }
         let mut base_tests = None;
+        let mut since_review = None;
         if began.wants_test_proofs() {
             let proofs = test_proofs::measure(cx, workspace, &candidate)?;
             observed.proof(candidate.commit(), &proofs.new_tests);
@@ -222,18 +224,25 @@ pub fn rounds(
                 continue;
             }
             base_tests = proofs.gather_base_tests(cx, workspace)?;
+            if let Some(reviewed) = &fix_asked_on {
+                let since = test_proofs::measure_since_review(cx, workspace, &candidate, reviewed)?;
+                observed.since_review(&since);
+                since_review = Some(since.gather(cx, workspace)?);
+            }
         }
         let judge_changes = gather_judge_changes(cx, workspace, &candidate, &mut observed)?;
-        let reviewer = ReviewAsk {
+        let mut reviewer = ReviewAsk {
             worker: attempt.next_reviewer(cx, workspace)?,
             ..test_proofs::shown_to_the_reviewer(review(at, given, &judge_changes), base_tests)
         };
+        reviewer.read_first.extend(since_review);
         let reviewed = cx.review(workspace, &candidate, &reviewer)?;
         observed.review(candidate.commit(), &reviewed);
         match reviewed {
             Reviewed::Pass { .. } => {}
             Reviewed::Fix { findings } => {
                 ended = Ended::Review;
+                fix_asked_on = Some(candidate.commit().to_owned());
                 feedback = arm.wording.review_found(&findings);
                 continue;
             }
