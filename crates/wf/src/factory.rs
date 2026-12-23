@@ -21,7 +21,7 @@ use crate::hand::Hand;
 use crate::mcp::{JobTarget, OwnerSession, Served, Server, SessionTool, check_tools};
 use crate::output::{self, Output, Render};
 use crate::schedule::{
-    CommandFn, EveryFn, ExitCodeFn, LaneRun, OwnCommand, OwnRun, RunLine, Runs, Scheduled,
+    CommandFn, EveryFn, ExitCodeFn, Handler, LaneRun, OwnCommand, OwnRun, RunLine, Runs, Scheduled,
 };
 use crate::up::Upped;
 use tracker::{Acting, Tracker};
@@ -445,6 +445,26 @@ impl Factory {
         self.commands.push(OwnCommand {
             command,
             run: OwnRun::Exits { run, on_error },
+        });
+        self
+    }
+
+    pub fn subcommands(
+        mut self,
+        mut command: clap::Command,
+        on_error: u8,
+        subcommands: impl IntoIterator<Item = (clap::Command, Handler)>,
+    ) -> Factory {
+        let mut runs = BTreeMap::new();
+        for (sub, run) in subcommands {
+            runs.insert(sub.get_name().to_owned(), run);
+            command = command.subcommand(sub);
+        }
+        self.commands.push(OwnCommand {
+            command: command
+                .subcommand_required(true)
+                .arg_required_else_help(true),
+            run: OwnRun::Subcommands { runs, on_error },
         });
         self
     }
@@ -1134,16 +1154,15 @@ impl Factory {
         let span = tracing::info_span!("factory_command", name = own.command.get_name());
         let _entered = span.enter();
         std::fs::create_dir_all(state_dir)?;
-        let mut store = open_store(state_dir, clock())?;
-        let mut hand = Hand {
-            store: &mut store,
+        let hand = Hand {
+            store: (),
             state_dir,
             clock,
             root: crate::logging::git_toplevel(),
             gh: self.gh.clone(),
             out,
         };
-        own.run.call(matches, &mut hand)
+        own.run.call(matches, hand)
     }
 
     fn schedule(

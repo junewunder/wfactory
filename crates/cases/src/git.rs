@@ -355,6 +355,11 @@ pub(crate) fn commit_all_in_a_new_repository(root: &Path, repo: &Path) -> anyhow
     Ok(())
 }
 
+pub(crate) fn tracked_manifests(root: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let pattern = format!(":(top,glob){}/*.toml", crate::CASES_DIR);
+    listed(root, &["ls-files", "-z", "--", &pattern])
+}
+
 pub(crate) fn tracked_or_new(root: &Path, dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let dir = dir.to_string_lossy();
     let listed = bytes(

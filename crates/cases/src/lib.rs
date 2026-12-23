@@ -8,6 +8,7 @@ mod given;
 mod journal;
 mod known;
 mod linked;
+mod list;
 mod manifest;
 mod materialize;
 mod named_results;
@@ -21,10 +22,9 @@ mod synthetic;
 mod test_paths;
 mod trial;
 
-use std::process::ExitCode;
-
-use wf::clap::{ArgMatches, Command};
-use wf::{ExitCodeFn, Factory, Hand};
+use wf::Factory;
+use wf::Handler::{WithStore, WithoutStore};
+use wf::clap::Command;
 
 pub use asked::{Asked, RecordedAnswer, Reply};
 pub use check::{Candidate, Checked, check};
@@ -42,59 +42,19 @@ pub use show::{Shown, show};
 pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
 pub use trial::{Begun, Resumed, Trial, TrialEnded, begun};
 
-struct Verb {
-    command: fn() -> Command,
-    run: ExitCodeFn,
-}
-
-const VERBS: &[Verb] = &[
-    Verb {
-        command: cut::command,
-        run: cut::run,
-    },
-    Verb {
-        command: materialize::command,
-        run: materialize::run,
-    },
-    Verb {
-        command: pack::command,
-        run: pack::run,
-    },
-    Verb {
-        command: show::command,
-        run: show::run,
-    },
-    Verb {
-        command: check::command,
-        run: check::run,
-    },
-    Verb {
-        command: seal::command,
-        run: seal::run,
-    },
-];
-
 pub fn register(factory: Factory) -> Factory {
-    factory.command_with_exit_code(command(), check::NO_VERDICT, run)
-}
-
-fn command() -> Command {
-    Command::new("case")
-        .about("Work with cases, each a past assignment frozen or a synthetic one, named by a file cases/<id>.toml")
-        .subcommand_required(true)
-        .arg_required_else_help(true)
-        .subcommands(VERBS.iter().map(|verb| (verb.command)()))
-}
-
-fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
-    let asked = matches.subcommand().and_then(|(name, matches)| {
-        let verb = VERBS
-            .iter()
-            .find(|verb| (verb.command)().get_name() == name)?;
-        Some((verb, matches))
-    });
-    match asked {
-        Some((verb, matches)) => (verb.run)(matches, hand),
-        None => anyhow::bail!("case needs a subcommand: see case --help"),
-    }
+    factory.subcommands(
+        Command::new("case")
+            .about("Work with cases, each a past assignment frozen or a synthetic one, named by a file cases/<id>.toml"),
+        check::NO_VERDICT,
+        [
+            (list::command(), WithoutStore(list::run)),
+            (cut::command(), WithStore(cut::run)),
+            (materialize::command(), WithStore(materialize::run)),
+            (pack::command(), WithStore(pack::run)),
+            (show::command(), WithStore(show::run)),
+            (check::command(), WithStore(check::run)),
+            (seal::command(), WithStore(seal::run)),
+        ],
+    )
 }

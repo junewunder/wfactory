@@ -12,6 +12,7 @@ use wf::UnitId;
 
 use crate::given::{Began, Given};
 use crate::manifest::Past;
+use crate::trial::ASSIGNMENT;
 
 pub(crate) const DATABASE: &str = "state.db";
 
@@ -44,6 +45,23 @@ struct Attempt {
     unit: i64,
     steps: Vec<Step>,
     received: Received,
+}
+
+pub(crate) struct Evidence {
+    pub(crate) issue: Option<String>,
+    pub(crate) decision: Decision,
+}
+
+pub(crate) enum Decision {
+    Asked,
+    Needs,
+    Neither,
+    Unknown,
+}
+
+#[derive(Deserialize)]
+struct SessionResult {
+    said: String,
 }
 
 struct Step {
@@ -136,6 +154,55 @@ pub(crate) fn assignment(state_dir: &Path, past: &Past) -> anyhow::Result<Journa
         head,
         assignment: Assignment { files, given },
     })
+}
+
+pub(crate) fn evidence(conn: &Connection, past: &Past) -> anyhow::Result<Evidence> {
+    let (key, attempt) = (&past.unit, past.attempt);
+    let (steps, mut files) = match units_with_the_attempt(conn, key, attempt)?[..] {
+        [] => bail!("the journal holds no attempt {attempt} of a unit with the key {key:?}"),
+        [unit] => {
+            let steps = steps(conn, unit, attempt)?;
+            if let Some(workspace) = steps.iter().find(|step| step.kind == "workspace") {
+                started_at(workspace, Some(&past.base))?;
+            }
+            let files = gathered_files(&steps).unwrap_or_default();
+            (steps, files)
+        }
+        _ => {
+            let entry = the_attempt(conn, key, attempt, Some(&past.base))?;
+            (entry.steps, entry.received.files)
+        }
+    };
+    Ok(Evidence {
+        issue: files.remove(ASSIGNMENT),
+        decision: decision(conn, &steps),
+    })
+}
+
+fn decision(conn: &Connection, steps: &[Step]) -> Decision {
+    let mut saw_session = false;
+    let mut complete = true;
+    for step in steps
+        .iter()
+        .filter(|step| step.kind == Submitter::Session.kind())
+    {
+        saw_session = true;
+        match tracker::asked_in(conn, step.id) {
+            Ok(asked) if !asked.is_empty() => return Decision::Asked,
+            Ok(_) => (),
+            Err(_) => complete = false,
+        }
+        match step.result::<SessionResult>() {
+            Ok(Some(result)) if result.said == Submitted::Needs.stored() => return Decision::Needs,
+            Ok(Some(_)) => (),
+            Ok(None) | Err(_) => complete = false,
+        }
+    }
+    if saw_session && complete {
+        Decision::Neither
+    } else {
+        Decision::Unknown
+    }
 }
 
 pub(crate) fn worked(
@@ -307,6 +374,16 @@ fn as_its_worker_got_it(steps: &[Step], asked: Option<&str>) -> anyhow::Result<R
         .iter()
         .find(|step| step.kind == "workspace")
         .context("the journal holds no workspace step of the attempt, so its base is not known")?;
+    let WorkspaceResult { base, head } = started_at(workspace, asked)?;
+    let files = gathered_files(steps)?;
+    ensure!(
+        !files.is_empty(),
+        "the journal holds no finished gather of the attempt, and what its worker was given is read from nowhere else"
+    );
+    Ok(Received { base, head, files })
+}
+
+fn started_at(workspace: &Step, asked: Option<&str>) -> anyhow::Result<WorkspaceResult> {
     let started: WorkspaceInput = workspace.input()?;
     ensure!(
         started.from_candidate.is_none(),
@@ -317,14 +394,19 @@ fn as_its_worker_got_it(steps: &[Step], asked: Option<&str>) -> anyhow::Result<R
             "the attempt started from {commit}, which its unit was added with, not from its base"
         );
     }
-    let WorkspaceResult { base, head } = workspace
+    let result: WorkspaceResult = workspace
         .result()?
         .context("the attempt's workspace step never finished, so its base is not known")?;
-    if let Some(asked) = asked.filter(|asked| *asked != base) {
+    if let Some(asked) = asked.filter(|asked| *asked != result.base) {
         bail!(
-            "its base is given as {asked}, and the journal has the attempt at {base}: correct the base"
+            "its base is given as {asked}, and the journal has the attempt at {}: correct the base",
+            result.base
         );
     }
+    Ok(result)
+}
+
+fn gathered_files(steps: &[Step]) -> anyhow::Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
     for step in steps.iter().filter(|step| step.kind == "gather") {
         let GatherInput { name } = step.input()?;
@@ -346,11 +428,7 @@ fn as_its_worker_got_it(steps: &[Step], asked: Option<&str>) -> anyhow::Result<R
             bail!("the attempt gathered {name} twice with different content");
         }
     }
-    ensure!(
-        !files.is_empty(),
-        "the journal holds no finished gather of the attempt, and what its worker was given is read from nowhere else"
-    );
-    Ok(Received { base, head, files })
+    Ok(files)
 }
 
 fn is_one_file_name(name: &str) -> bool {
