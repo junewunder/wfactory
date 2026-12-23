@@ -26,9 +26,7 @@ pub enum Reason {
     NoSource { file: String },
     ChangedWhileRunning { by: String, line: usize },
     ChangesItsDefault { parameter: String, line: usize },
-    ReadsTheClock { what: String, line: usize },
-    DrawsAtRandom { what: String, line: usize },
-    Outside { what: String, line: usize },
+    SetsAnAttribute { written: String, line: usize },
     NotUnderstood { written: String, line: usize },
     CallsUnportable { name: String },
     ReadsUnsettled { name: String },
@@ -79,21 +77,16 @@ impl fmt::Display for Reason {
             ),
             Reason::NoSource { file } => write!(f, "{file} is compiled and has no source to read"),
             Reason::ChangedWhileRunning { by, line } => {
-                write!(f, "line {line} of {by} changes it while the program runs")
+                write!(f, "line {line} of {by} can change it after it is bound")
             }
             Reason::ChangesItsDefault { parameter, line } => write!(
                 f,
                 "line {line} can change the default of {parameter}, which Python makes once and keeps from call to call"
             ),
-            Reason::ReadsTheClock { what, line } => {
-                write!(f, "it reads the clock with {what} at line {line}")
-            }
-            Reason::DrawsAtRandom { what, line } => {
-                write!(f, "it draws at random with {what} at line {line}")
-            }
-            Reason::Outside { what, line } => write!(
+            Reason::SetsAnAttribute { written, line } => write!(
                 f,
-                "it uses {what} at line {line}, which is outside the library and not known to give the same answer every time"
+                "line {line} sets {}, an attribute of something not bound inside the function",
+                on_one_line(written)
             ),
             Reason::NotUnderstood { written, line } => {
                 write!(f, "not understood at line {line}: {}", on_one_line(written))

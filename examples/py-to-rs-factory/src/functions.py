@@ -1,16 +1,9 @@
 import ast
 import builtins
 import collections
-import datetime
-import decimal
-import fractions
-import hashlib
 import importlib.machinery
-import inspect
 import json
 import os
-import re
-import struct
 import sys
 import warnings
 from dataclasses import dataclass, field, replace
@@ -18,57 +11,44 @@ from dataclasses import dataclass, field, replace
 Definition = (ast.FunctionDef, ast.AsyncFunctionDef)
 Comprehension = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
-SAME_EVERY_TIME_BUILTINS = set(
-    "NotImplemented Ellipsis abs all any ascii bin bool bytearray bytes callable chr classmethod "
-    "complex dict divmod enumerate filter float format frozenset hasattr hex int isinstance "
-    "issubclass iter len list map max memoryview min next object oct ord pow property range repr "
-    "reversed round set slice sorted staticmethod str sum super tuple type zip".split()
+METHODS_THE_SAME_EVERY_TIME = set(
+    "builtins.bytes.decode builtins.dict.copy builtins.dict.get builtins.dict.items "
+    "builtins.dict.keys builtins.dict.pop builtins.dict.setdefault builtins.dict.update "
+    "builtins.dict.values builtins.list.append builtins.list.clear builtins.list.copy "
+    "builtins.list.count builtins.list.extend builtins.list.index builtins.list.insert "
+    "builtins.list.pop builtins.list.remove builtins.list.reverse builtins.list.sort "
+    "builtins.str.casefold builtins.str.encode builtins.str.endswith builtins.str.find "
+    "builtins.str.isalnum builtins.str.isalpha builtins.str.isdigit builtins.str.isspace "
+    "builtins.str.join builtins.str.lower builtins.str.lstrip builtins.str.partition "
+    "builtins.str.removeprefix builtins.str.removesuffix builtins.str.replace "
+    "builtins.str.rstrip builtins.str.split builtins.str.splitlines builtins.str.startswith "
+    "builtins.str.strip builtins.str.upper builtins.str.zfill datetime.date.isoformat "
+    "datetime.date.weekday datetime.timedelta.total_seconds re.Match.end re.Match.group "
+    "re.Match.groups re.Match.start re.Pattern.findall re.Pattern.finditer "
+    "re.Pattern.fullmatch re.Pattern.match re.Pattern.search re.Pattern.split re.Pattern.sub "
+    "re.Pattern.subn".split()
 )
-SAME_EVERY_TIME_MODULES = set(
-    "__future__ base64 binascii bisect cmath collections colorsys copy dataclasses datetime "
-    "decimal difflib enum fractions functools hashlib heapq html itertools json keyword math "
-    "numbers operator re statistics string struct textwrap typing unicodedata urllib.parse "
-    "zlib".split()
-) | {
-    f"os.path.{name}"
-    for name in (
-        "basename commonpath commonprefix dirname isabs join normpath split splitext".split()
-    )
-}
-READS_THE_CLOCK = {
-    f"datetime.{name}"
-    for name in "date.today date.fromtimestamp datetime.today datetime.now datetime.utcnow "
-    "datetime.fromtimestamp".split()
-}
-DRAWS_AT_RANDOM = {"random", "secrets", "uuid", "os.urandom"}
-HIDES_WHAT_IT_CALLS = {
-    f"builtins.{name}"
-    for name in "__import__ compile eval exec getattr globals locals object.__getattribute__ "
-    "vars".split()
-} | {"importlib", "operator.attrgetter", "operator.methodcaller", "sys.modules"}
+THE_SAME_EVERY_TIME = METHODS_THE_SAME_EVERY_TIME | set(
+    "builtins.abs builtins.all builtins.any builtins.bool builtins.bytes builtins.chr "
+    "builtins.dict builtins.divmod builtins.enumerate builtins.filter builtins.float "
+    "builtins.int builtins.isinstance builtins.iter builtins.len builtins.list builtins.map "
+    "builtins.max builtins.min builtins.next builtins.ord builtins.pow builtins.range "
+    "builtins.reversed builtins.round builtins.sorted builtins.str builtins.sum "
+    "builtins.tuple builtins.zip builtins.ArithmeticError builtins.AssertionError "
+    "builtins.AttributeError builtins.Exception builtins.IndexError builtins.KeyError "
+    "builtins.LookupError builtins.NotImplementedError builtins.OverflowError "
+    "builtins.RuntimeError builtins.StopIteration builtins.TypeError builtins.ValueError "
+    "builtins.ZeroDivisionError datetime.date datetime.date.fromisoformat datetime.timedelta "
+    "decimal.Decimal fractions.Fraction functools.cmp_to_key functools.partial "
+    "functools.reduce itertools.chain itertools.count itertools.groupby math.ceil math.floor "
+    "math.gcd math.isqrt math.sqrt math.trunc operator.itemgetter re.compile re.escape "
+    "re.findall re.finditer re.fullmatch re.match re.search re.split re.sub re.subn".split()
+)
+KNOWN_METHODS = {path.rpartition(".")[2] for path in METHODS_THE_SAME_EVERY_TIME}
 BINDS_NAMES_ANYWHERE = {"builtins.exec", "builtins.globals", "sys.modules"}
 BINDS_NAMES_IN_A_MODULE = {
     f"builtins.{name}" for name in "delattr eval locals setattr vars".split()
 }
-NEEDS_THE_CLOCK_OR_ZONE = {
-    "astimezone", "ctime", "fromtimestamp", "now", "timestamp", "today", "utcnow",
-}
-HIDES_WHAT_IT_RUNS = {
-    "__getattribute__", "__init_subclass__", "__new__", "__reduce__", "__reduce_ex__",
-    "__subclasshook__",
-}
-KNOWN_METHODS = {
-    name
-    for known in (
-        str, bytes, bytearray, int, float, complex, list, tuple, dict, set, frozenset, range,
-        slice, BaseException, re.Pattern, re.Match, decimal.Decimal, fractions.Fraction,
-        datetime.date, datetime.datetime, datetime.time, datetime.timedelta, collections.Counter,
-        collections.OrderedDict, collections.defaultdict, collections.deque, struct.Struct,
-        type(hashlib.sha256()),
-    )
-    for name in dir(known)
-    if inspect.isroutine(getattr(known, name))
-} - NEEDS_THE_CLOCK_OR_ZONE - HIDES_WHAT_IT_RUNS
 CHANGES_ITS_OBJECT = set(
     "add add_note append appendleft clear difference_update discard extend extendleft insert "
     "intersection_update move_to_end pop popitem popleft remove resize reverse rotate setdefault "
@@ -76,92 +56,38 @@ CHANGES_ITS_OBJECT = set(
     "__delitem__ __iadd__ __iand__ __imul__ __init__ __ior__ __isub__ __ixor__ __next__ "
     "__setattr__ __setitem__ __setstate__".split()
 )
-CHANGES_AN_ARGUMENT = {
-    **{f"builtins.{name}": (0, None) for name in "delattr next setattr".split()},
-    **{f"bisect.{name}": (0, "a") for name in "insort insort_left insort_right".split()},
-    **{
-        f"heapq.{name}": (0, None)
-        for name in "heapify heapify_max heappop heappop_max heappush heappush_max heappushpop "
-        "heappushpop_max heapreplace heapreplace_max".split()
-    },
-    **{
-        f"operator.{written}": (0, None)
-        for name in "delitem iadd iand iconcat ifloordiv ilshift imatmul imod imul ior ipow "
-        "irshift isub itruediv ixor setitem".split()
-        for written in (name, f"__{name}__")
-    },
-    "functools.update_wrapper": (0, "wrapper"),
-    "random.shuffle": (0, "x"),
-    "struct.Struct.pack_into": (1, None),
-    "struct.pack_into": (1, None),
+CHANGES_ITS_FIRST_ARGUMENT = {"builtins.next"} | {
+    path
+    for path in METHODS_THE_SAME_EVERY_TIME
+    if path.rpartition(".")[2] in CHANGES_ITS_OBJECT
 }
-A_METHOD_CHANGES_AN_ARGUMENT = {"pack_into": (0, None)}
 CALLS_AN_ARGUMENT = {
     **{f"builtins.{name}": (0,) for name in "filter map".split()},
     **{f"builtins.{name}": ("key",) for name in "list.sort max min sorted".split()},
-    **{
-        f"bisect.{name}": ("key",)
-        for name in "bisect bisect_left bisect_right insort insort_left insort_right".split()
-    },
-    **{f"heapq.{name}": (2, "key") for name in "nlargest nsmallest".split()},
-    **{
-        f"itertools.{name}": (0,) for name in "dropwhile filterfalse starmap takewhile".split()
-    },
-    **{f"json.{name}": ("cls", "default") for name in "JSONEncoder dump dumps".split()},
-    **{
-        f"json.{name}": tuple(
-            "array_hook cls object_hook object_pairs_hook parse_constant parse_float "
-            "parse_int".split()
-        )
-        for name in "JSONDecoder load loads".split()
-    },
     **{f"re.{name}": (1, "repl") for name in "Pattern.sub Pattern.subn sub subn".split()},
-    "collections.defaultdict": (0,),
-    "dataclasses.asdict": ("dict_factory",),
-    "dataclasses.astuple": ("tuple_factory",),
-    "dataclasses.field": ("default_factory",),
-    "dataclasses.make_dataclass": ("decorator",),
-    "difflib.Differ": (0, 1, "linejunk", "charjunk"),
-    "difflib.HtmlDiff": (2, 3, "linejunk", "charjunk"),
-    "difflib.SequenceMatcher": (0, "isjunk"),
-    "difflib.diff_bytes": (0, "dfunc"),
-    "difflib.ndiff": (2, 3, "linejunk", "charjunk"),
     "functools.cmp_to_key": (0, "mycmp"),
     "functools.partial": (0,),
-    "functools.partialmethod": (0,),
     "functools.reduce": (0,),
-    "hashlib.file_digest": (1,),
-    "heapq.merge": ("key",),
-    "itertools.accumulate": (1, "func"),
     "itertools.groupby": (1, "key"),
-    "operator.call": (0,),
-    "textwrap.indent": (2, "predicate"),
-    "urllib.parse.urlencode": (5, "quote_via"),
 }
 A_METHOD_CALLS_AN_ARGUMENT = {"sort": ("key",), "sub": (0, "repl"), "subn": (0, "repl")}
 MAKES_A_FUNCTION = {"functools.cmp_to_key", "functools.partial", "operator.itemgetter"}
 USED_UP_BY_READING = {
     f"builtins.{name}" for name in "enumerate filter iter map reversed zip".split()
-} | {"heapq.merge", "itertools", "re.finditer"}
-A_METHOD_IS_USED_UP_BY_READING = {"elements", "finditer", "iter_unpack", "__iter__", "__reversed__"}
-GIVES_TEXT = {
-    f"builtins.{name}" for name in "ascii bin bytes chr format hex oct repr str".split()
-} | {"html.escape", "html.unescape", "json.dumps", "re.escape", "re.sub"} | {
-    f"textwrap.{name}" for name in "dedent fill indent shorten".split()
-}
+} | {"itertools.chain", "itertools.count", "itertools.groupby", "re.finditer"}
+A_METHOD_IS_USED_UP_BY_READING = {"finditer"}
+GIVES_TEXT = {"builtins.bytes", "builtins.chr", "builtins.str", "re.escape", "re.sub"}
 A_METHOD_GIVES_TEXT = set(
-    "capitalize casefold center decode encode expand expandtabs format format_map group hex "
-    "hexdigest isoformat join ljust lower lstrip removeprefix removesuffix replace rjust rstrip "
-    "strftime strip sub swapcase title translate upper zfill".split()
+    "casefold decode encode group isoformat join lower lstrip removeprefix removesuffix replace "
+    "rstrip strip sub upper zfill".split()
 )
 GIVES_A_VALUE_THAT_NEVER_CHANGES = GIVES_TEXT | {
-    f"builtins.{name}"
-    for name in "abs bool complex float frozenset hash int len ord pow range round tuple".split()
+    f"builtins.{name}" for name in "abs bool float int len ord pow range round tuple".split()
 } | {
-    "datetime.date", "datetime.datetime", "datetime.time", "datetime.timedelta",
-    "decimal.Decimal", "fractions.Fraction", "re.compile",
+    "datetime.date", "datetime.date.fromisoformat", "datetime.timedelta", "decimal.Decimal",
+    "fractions.Fraction", "re.compile",
 }
-SET_BY_PYTHON = {"__name__", "__doc__", "__package__", "__debug__"}
+SET_BY_PYTHON = {"__name__", "__doc__", "__package__"}
 
 
 @dataclass(frozen=True)
@@ -193,6 +119,7 @@ class Local:
     body_is_read: bool = False
     value: ast.AST | None = None
     default: MadeOnce | InLibrary | None = None
+    is_given: bool = False
 
 
 @dataclass(frozen=True)
@@ -572,6 +499,7 @@ class Scope:
         self.names = {}
         self.of_module = set()
         self.first = None
+        self.given = set()
         self.methods = set()
         self.defaults = {}
         if arguments:
@@ -580,6 +508,7 @@ class Scope:
             for given in (*every, arguments.vararg, arguments.kwarg):
                 if given:
                     self.add(given.arg, None)
+                    self.given.add(given.arg)
         outer = set()
         assigned = {}
         for node in own_nodes(body):
@@ -622,7 +551,7 @@ class Reader(ast.NodeVisitor):
         self.scopes = []
         self.depth = 0
         self.needs = {}
-        self.outside = {}
+        self.sets = {}
         self.not_understood = {}
         self.raises = []
         self.changes = {}
@@ -642,6 +571,7 @@ class Reader(ast.NodeVisitor):
                 only = bound[0] if len(bound) == 1 else None
                 is_defined = isinstance(only, Definition) and not only.decorator_list
                 return Local(
+                    is_given=name in scope.given,
                     body_is_read=is_defined or isinstance(only, ast.Lambda),
                     value=only if isinstance(only, ast.expr) else None,
                     default=scope.defaults.get(name),
@@ -667,7 +597,7 @@ class Reader(ast.NodeVisitor):
             found = found.default
         if isinstance(found, MadeOnce):
             self.changed_defaults.setdefault(found.parameter, line)
-        elif isinstance(found, InLibrary) and self.depth:
+        elif isinstance(found, InLibrary):
             self.change(found, line)
 
     def unclear(self, node):
@@ -690,7 +620,7 @@ class Reader(ast.NodeVisitor):
                     self.unclear(call)
             case Outside(path):
                 self.leave(path, node, call)
-            case Local(rest, body_is_read):
+            case Local(rest=rest, body_is_read=body_is_read):
                 if self.is_used_up_by_reading(found.default) or (
                     rest and not call and rest[-1] in CHANGES_ITS_OBJECT
                 ):
@@ -706,14 +636,8 @@ class Reader(ast.NodeVisitor):
     def leave(self, path, node, call):
         if path in BINDS_NAMES_ANYWHERE or (not self.depth and path in BINDS_NAMES_IN_A_MODULE):
             self.binds_names.setdefault((node.lineno, written(call or node)))
-        if within(path, HIDES_WHAT_IT_CALLS):
-            self.unclear(call or node)
-        elif path in READS_THE_CLOCK or within(path, {"time"}):
-            self.outside.setdefault(("reads_the_clock", path, node.lineno))
-        elif within(path, DRAWS_AT_RANDOM):
-            self.outside.setdefault(("draws_at_random", path, node.lineno))
-        elif not is_same_every_time(path):
-            self.outside.setdefault(("outside", path.removeprefix("builtins."), node.lineno))
+        if path not in THE_SAME_EVERY_TIME:
+            self.not_understood.setdefault((node.lineno, path.removeprefix("builtins.")))
 
     def is_class(self, module, name):
         return any(
@@ -740,7 +664,7 @@ class Reader(ast.NodeVisitor):
             return isinstance(value, ast.GeneratorExp)
         path = self.outside_path(value.func)
         if path:
-            return within(path, USED_UP_BY_READING)
+            return path in USED_UP_BY_READING
         return self.is_method(value.func) and value.func.attr in A_METHOD_IS_USED_UP_BY_READING
 
     def can_change(self, value):
@@ -814,14 +738,18 @@ class Reader(ast.NodeVisitor):
         return bool(within_class) and len(attributes) == 1
 
     def method(self, name, call, receiver=None):
-        if name in self.library.methods or name not in KNOWN_METHODS:
+        if not self.is_known_method(name):
             self.unclear(call)
+            if receiver and self.holds_a_value(receiver):
+                self.change_held(receiver, call.lineno)
         elif name in CHANGES_ITS_OBJECT:
             self.change_held(receiver, call.lineno)
 
+    def is_known_method(self, name):
+        return name in KNOWN_METHODS and name not in self.library.methods
+
     def visit_Call(self, node):
         self.calls(node.func, node)
-        self.change_arguments(node)
         handed_on = self.called_arguments(node.func, node.args, node.keywords, node)
         for given in (*node.args, *node.keywords):
             value = given.value if isinstance(given, ast.keyword) else given
@@ -829,20 +757,22 @@ class Reader(ast.NodeVisitor):
                 self.handed_on(value, node)
             else:
                 self.visit(value)
+        self.change_arguments(node, handed_on)
 
     def calls(self, called, node):
         if dotted(called):
             self.refer(called, node)
         elif isinstance(called, ast.Attribute):
             self.method(called.attr, node)
-            self.changed_through(called.value, called.attr in CHANGES_ITS_OBJECT)
+            changes = called.attr in CHANGES_ITS_OBJECT or not self.is_known_method(called.attr)
+            self.changed_through(called.value, changes)
             self.visit(called.value)
         elif isinstance(called, ast.Lambda):
             self.visit(called)
         else:
             self.unclear(node)
-            hidden = self.outside_path(called.func) if isinstance(called, ast.Call) else None
-            if hidden and within(hidden, HIDES_WHAT_IT_CALLS):
+            made_by = self.outside_path(called.func) if isinstance(called, ast.Call) else None
+            if made_by == "builtins.getattr":
                 self.visit_arguments(called)
             else:
                 self.visit(called)
@@ -906,31 +836,38 @@ class Reader(ast.NodeVisitor):
             and given is call.args[0]
         )
 
-    def change_arguments(self, call):
-        changed = changed_argument(self.outside_path(call.func))
-        if self.is_method(call.func):
-            changed = changed or A_METHOD_CHANGES_AN_ARGUMENT.get(call.func.attr)
-        if changed:
-            place, named = changed
-            for given in call.args[place : place + 1]:
-                self.changed_through(given, True)
-            for given in call.keywords:
-                if named and given.arg == named:
-                    self.changed_through(given.value, True)
-            return
+    def change_arguments(self, call, handed_on):
         given = [*call.args, *(named.value for named in call.keywords)]
-        if any(changed_argument(self.outside_path(value)) for value in given):
-            for value in given:
-                for node in ast.walk(value):
-                    if isinstance(node, ast.Name) and self.holds_a_value(self.at((node.id, []))):
-                        self.changed_through(node, True)
+        if self.outside_path(call.func) in CHANGES_ITS_FIRST_ARGUMENT:
+            for first in call.args[:1]:
+                self.changed_through(first, True)
+        elif (call.lineno, written(call)) in self.not_understood or any(
+            map(self.names_a_change, (call.func, *given))
+        ):
+            kept = [value for value in given if not any(value is called for called in handed_on)]
+            for node in (node for value in kept for node in ast.walk(value)):
+                if dotted(node) and self.holds_a_value(self.at(dotted(node))):
+                    self.changed_through(node, True)
+
+    def names_a_change(self, given):
+        path = self.outside_path(given)
+        return bool(path) and (
+            path in CHANGES_ITS_FIRST_ARGUMENT or path not in THE_SAME_EVERY_TIME
+        )
 
     def holds_a_value(self, found):
         if isinstance(found, Local):
             return found.default is not None
         return isinstance(found, InLibrary) and any(
-            binding.kind == "value" and not isinstance(binding.value, ast.Lambda)
-            for binding in self.library.modules[found.module].bindings.get(found.name, [])
+            not isinstance(value, ast.Lambda)
+            and (home.can_change(value) or home.names_a_library_value(value))
+            for home, value in self.values(found)
+        )
+
+    def names_a_library_value(self, value):
+        return any(
+            isinstance(node, ast.Name) and isinstance(self.at((node.id, [])), InLibrary)
+            for node in ast.walk(value)
         )
 
     def visit_arguments(self, call):
@@ -951,9 +888,9 @@ class Reader(ast.NodeVisitor):
             if isinstance(owner, InModule):
                 if node.attr in self.library.modules[owner.module].bindings:
                     self.change(InLibrary(owner.module, node.attr), node.lineno)
-            elif isinstance(owner, Outside):
-                self.outside.setdefault(("outside", f"{owner.path}.{node.attr}", node.lineno))
         if stores:
+            if not self.is_bound_inside(node.value):
+                self.sets.setdefault((node.lineno, written(node)))
             self.changed_through(node.value, True)
             self.visit(node.value)
         elif path:
@@ -961,6 +898,26 @@ class Reader(ast.NodeVisitor):
         else:
             self.changed_through(node.value, node.attr in CHANGES_ITS_OBJECT)
             self.visit(node.value)
+
+    def is_bound_inside(self, node):
+        found = self.resolve(node.id) if isinstance(node, ast.Name) else None
+        return isinstance(found, Local) and not found.is_given
+
+    def visit_Set(self, node):
+        self.unclear(node)
+        self.generic_visit(node)
+
+    def visit_SetComp(self, node):
+        self.unclear(node)
+        self.comprehend(node)
+
+    def visit_Compare(self, node):
+        self.visit(node.left)
+        for how, other in zip(node.ops, node.comparators):
+            if isinstance(how, (ast.In, ast.NotIn)) and isinstance(other, ast.Set):
+                self.generic_visit(other)
+            else:
+                self.visit(other)
 
     def visit_Subscript(self, node):
         self.changed_through(node.value, not isinstance(node.ctx, ast.Load))
@@ -1051,7 +1008,7 @@ class Reader(ast.NodeVisitor):
         later = [part for made in others for part in (made.iter, *made.ifs)]
         self.inside(scope, [*first.ifs, *later, *(part for part in results if part)])
 
-    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = comprehend
+    visit_ListComp = visit_DictComp = visit_GeneratorExp = comprehend
 
     def visit_AnnAssign(self, node):
         if node.value:
@@ -1093,30 +1050,9 @@ class Reader(ast.NodeVisitor):
         return None
 
 
-def within(path, places):
-    parts = path.split(".")
-    return any(".".join(parts[:end]) in places for end in range(1, len(parts) + 1))
-
-
-def changed_argument(path):
-    if path in CHANGES_AN_ARGUMENT:
-        return CHANGES_AN_ARGUMENT[path]
-    if path and path.count(".") > 1 and path.rpartition(".")[2] in CHANGES_ITS_OBJECT:
-        return (0, None)
-    return None
-
-
 def is_exception(name):
     found = getattr(builtins, name, None)
     return isinstance(found, type) and issubclass(found, BaseException)
-
-
-def is_same_every_time(path):
-    home, _, name = path.partition(".")
-    if home == "builtins":
-        first = name.split(".")[0]
-        return first in SAME_EVERY_TIME_BUILTINS or is_exception(first)
-    return within(path, SAME_EVERY_TIME_MODULES)
 
 
 def gives_a_generator(body):
@@ -1288,7 +1224,8 @@ class Lister:
             for parameter, line in reader.changed_defaults.items()
         )
         reasons.extend(
-            {"why": why, "what": what, "line": line} for why, what, line in reader.outside
+            {"why": "sets_an_attribute", "written": text, "line": line}
+            for line, text in reader.sets
         )
         reasons.extend(
             {"why": "not_understood", "line": line, "written": text}

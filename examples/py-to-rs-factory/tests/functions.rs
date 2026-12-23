@@ -156,7 +156,7 @@ fn every_public_name_is_listed_and_one_that_is_no_plain_function_says_why() {
         ("shapes.RATE", &["value"]),
         ("shapes.plain", &[]),
         ("shapes.Shelf", &["class"]),
-        ("shapes.kept", &["decorated"]),
+        ("shapes.kept", &["decorated", "not_understood"]),
         ("shapes.lines", &["generator"]),
         ("shapes.later", &["coroutine"]),
         ("shapes.half", &["partial"]),
@@ -366,11 +366,11 @@ fn a_name_whose_answer_the_source_does_not_settle_says_so_and_so_do_its_callers(
     .listed();
     for (name, whys) in [
         ("SEEN", &["value", "changed_while_running"] as &[&str]),
-        ("STARTED", &["value", "reads_the_clock"]),
+        ("STARTED", &["value", "not_understood"]),
         ("LIMIT", &["value"]),
-        ("now", &["reads_the_clock"]),
-        ("drawn", &["draws_at_random"]),
-        ("home", &["outside"]),
+        ("now", &["not_understood"]),
+        ("drawn", &["not_understood"]),
+        ("home", &["not_understood"]),
         ("_hidden", &["calls_unportable"]),
         ("through", &["calls_unportable"]),
         ("remember", &["reads_unsettled"]),
@@ -441,7 +441,7 @@ fn a_function_handed_on_to_be_called_is_understood_only_when_its_body_is_read() 
          def known(xs): return sorted(filter(None, map(str.strip, xs)), key=lambda x: rank(len(x)))\n\
          def picked(xs): return sorted(xs, key=operator.itemgetter(1))\n\
          def compared(xs): return max(xs, key=functools.cmp_to_key(lambda a, b: a - b))\n\
-         def joined(xs, key): return ''.join(map(', '.join, xs)) + '{key}'.format(key=key)\n",
+         def joined(xs, key): return ''.join(map(', '.join, xs)) + dict(key=key)['key']\n",
     )])
     .listed();
     for (name, call) in [
@@ -612,11 +612,9 @@ fn a_default_that_a_function_changes_or_uses_up_is_not_settled() {
     ] {
         let source = Source::of(&[("state.py", &source(function))]);
         let listed = source.listed();
-        assert_eq!(
-            listed.whys("state.f"),
-            ["changes_its_default"],
-            "{function}"
-        );
+        let whys = listed.whys("state.f");
+        assert_eq!(whys[0], "changes_its_default", "{function}");
+        assert_eq!(whys.len() > 1, function.contains("heapq"), "{function}");
         let words = said(source.run(&["functions"]));
         assert!(words.contains("which Python makes once"), "{words}");
     }
@@ -655,7 +653,7 @@ fn a_default_that_a_function_changes_or_uses_up_is_not_settled() {
 fn a_library_value_changed_or_used_up_by_a_call_is_not_settled() {
     let source = |value: &str, change: &str| {
         format!(
-            "import bisect, functools, heapq, itertools, operator, random, re, struct\n\
+            "import bisect, functools, heapq, itertools, operator, random, re, state, struct\n\
              VALUE = {value}\n\
              def change(x): {change}\n\
              def read(): return VALUE\n"
@@ -685,6 +683,13 @@ fn a_library_value_changed_or_used_up_by_a_call_is_not_settled() {
         ),
         ("bytearray(4)", "struct.pack_into('b', VALUE, 0, x)"),
         ("[]", "random.shuffle(VALUE)"),
+        ("[]", "random.shuffle(state.VALUE)"),
+        ("[]", "random.Random(3).shuffle(VALUE)"),
+        ("[]", "x(VALUE)"),
+        ("[]", "return list(map(x, [VALUE]))"),
+        ("[]", "return functools.partial(x, VALUE)"),
+        ("[]", "VALUE.change_somehow(x)"),
+        ("[[]]", "VALUE[0].change_somehow(x)"),
         ("bytearray(4)", "struct.Struct('b').pack_into(VALUE, 0, x)"),
         (
             "re.compile('a').finditer('aa')",
@@ -693,7 +698,7 @@ fn a_library_value_changed_or_used_up_by_a_call_is_not_settled() {
     ] {
         let listed = Source::of(&[("state.py", &source(value, change))]).listed();
         assert_eq!(
-            listed.whys("state.VALUE"),
+            listed.whys("state.VALUE")[..2],
             ["value", "changed_while_running"],
             "{change}"
         );
@@ -706,15 +711,179 @@ fn a_library_value_changed_or_used_up_by_a_call_is_not_settled() {
     for (value, change) in [
         ("[1, 2]", "return next(iter(VALUE))"),
         ("[1, 2]", "return next(n for n in VALUE if n > x)"),
-        ("[1, 2]", "return bisect.bisect(VALUE, x)"),
-        ("[1, 2]", "return heapq.nlargest(x, VALUE)"),
-        ("3", "return heapq.heappush(x, VALUE)"),
+        ("[1, 2]", "return sorted(VALUE)[x]"),
+        ("[1, 2]", "return VALUE.index(x)"),
         ("list(map(str, [1]))", "return x in VALUE"),
     ] {
         let listed = Source::of(&[("state.py", &source(value, change))]).listed();
         assert_eq!(listed.whys("state.VALUE"), ["value"], "{change}");
         assert!(listed.whys("state.change").is_empty(), "{change}");
     }
+}
+
+#[test]
+fn a_library_value_that_the_module_changes_after_binding_it_is_not_settled() {
+    let listed = Source::of(&[(
+        "state.py",
+        "import random, time\nITEMS = [1, 2]\nrandom.shuffle(ITEMS)\n\
+         TIMES = {}\nTIMES['started'] = time.time()\nNAMES = ['a']\n\
+         def items(): return len(ITEMS)\ndef times(): return TIMES['started']\n\
+         def names(): return NAMES[0]\n",
+    )])
+    .listed();
+    assert_eq!(listed.whys("state.items"), ["reads_unsettled"]);
+    assert_eq!(listed.whys("state.times"), ["reads_unsettled"]);
+    assert!(listed.whys("state.names").is_empty());
+}
+
+#[test]
+fn a_name_outside_the_library_is_understood_only_when_its_full_path_is_listed() {
+    let source = |function: &str| {
+        format!(
+            "import datetime, decimal, functools, hashlib, math, os\n\
+             from datetime import date as day\nfrom decimal import Decimal, getcontext as context\n\
+             {function}\n"
+        )
+    };
+    for (function, named) in [
+        ("def f(n): decimal.setcontext(n)", "decimal.setcontext"),
+        (
+            "def f(): return decimal.getcontext().prec",
+            "decimal.getcontext",
+        ),
+        ("def f(): return context().prec", "decimal.getcontext"),
+        (
+            "def f(x):\n    with decimal.localcontext(): return x / 3",
+            "decimal.localcontext",
+        ),
+        (
+            "def f(x): return Decimal.from_float(x)",
+            "decimal.Decimal.from_float",
+        ),
+        ("def f(): return day.today()", "datetime.date.today"),
+        (
+            "def f(x): return datetime.datetime.timestamp(x)",
+            "datetime.datetime.timestamp",
+        ),
+        (
+            "def f(xs): return list(map(datetime.datetime.timestamp, xs))",
+            "datetime.datetime.timestamp",
+        ),
+        (
+            "def f(x): return datetime.datetime.astimezone(x)",
+            "datetime.datetime.astimezone",
+        ),
+        ("def f(x): return x.timestamp()", "x.timestamp()"),
+        ("def f(x): return x.quantize(1)", "x.quantize(1)"),
+        ("def f(x): return math.sin(x)", "math.sin"),
+        ("def f(): return math", "math"),
+        ("def f(x): return hashlib.new(x)", "hashlib.new"),
+        ("def f(x): return os.path.abspath(x)", "os.path.abspath"),
+        ("def f(x): return hash(x)", "hash"),
+        ("def f(x): return str.format(x)", "str.format"),
+        ("def f(): return __debug__", "__debug__"),
+        ("def f(xs): return list({x for x in xs})", "{x for x in xs}"),
+        ("def f(x): return list({x, 'a'})", "{x, 'a'}"),
+    ] {
+        let source = Source::of(&[("paths.py", &source(function))]);
+        let listed = source.listed();
+        assert_eq!(listed.whys("paths.f"), ["not_understood"], "{function}");
+        let written = &listed.get("paths.f")["reasons"][0]["written"];
+        assert_eq!(written, named, "{function}");
+        let words = said(source.run(&["functions"]));
+        assert!(
+            words.contains("not understood at line ") && words.contains(named),
+            "{words}"
+        );
+    }
+    for function in [
+        "def f(x): return math.floor(x)",
+        "def f(x): return Decimal(x) + 1",
+        "def f(x): return day.fromisoformat(x).isoformat()",
+        "def f(x): return datetime.date.isoformat(x)",
+        "def f(xs): return list(map(str.strip, xs))",
+        "def f(x): return x in {1, 2}",
+    ] {
+        let listed = Source::of(&[("paths.py", &source(function))]).listed();
+        assert!(listed.whys("paths.f").is_empty(), "{function}");
+    }
+}
+
+#[test]
+fn the_list_of_names_outside_the_library_holds_functions_and_no_module() {
+    let checked = Command::new("python3")
+        .args(["-I", "-B", "-c"])
+        .arg(
+            r#"
+import ast, inspect, pkgutil, sys
+lists = {}
+for node in ast.parse(sys.argv[1]).body:
+    if isinstance(node, ast.Assign) and node.targets[0].id.endswith("THE_SAME_EVERY_TIME"):
+        exec(compile(ast.Module([node], []), "lists", "exec"), lists)
+assert "decimal.Decimal" in lists["THE_SAME_EVERY_TIME"]
+for path in sorted(lists["THE_SAME_EVERY_TIME"]):
+    found = pkgutil.resolve_name(path)
+    if inspect.ismodule(found) or not callable(found):
+        sys.exit(f"{path} is no function or class: list each function by its full path")
+for path in sorted(lists["METHODS_THE_SAME_EVERY_TIME"]):
+    if not inspect.isclass(pkgutil.resolve_name(path.rpartition(".")[0])):
+        sys.exit(f"{path} is no method: move it to THE_SAME_EVERY_TIME")
+"#,
+        )
+        .arg(include_str!("../src/functions.py"))
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+}
+
+#[test]
+fn an_attribute_set_on_anything_not_bound_inside_the_function_is_a_reason() {
+    let source = |function: &str| {
+        format!("import decimal\nclass Shelf: pass\nSHELF = Shelf()\n{function}\n")
+    };
+    for (function, set) in [
+        (
+            "def f(n): decimal.getcontext().prec = n",
+            "decimal.getcontext().prec",
+        ),
+        (
+            "def f(n): decimal.DefaultContext.prec = n",
+            "decimal.DefaultContext.prec",
+        ),
+        ("def f(n): SHELF.size = n", "SHELF.size"),
+        ("def f(shelf): shelf.size = 1", "shelf.size"),
+        ("def f(shelf): shelf.size += 1", "shelf.size"),
+        ("def f(shelf): del shelf.size", "shelf.size"),
+        (
+            "def f(shelves): shelves[0].size, x = 1, 2",
+            "shelves[0].size",
+        ),
+        (
+            "def f(x):\n    made = x\n    made.top.size = 1",
+            "made.top.size",
+        ),
+        (
+            "def f(shelf):\n    def fill(): shelf.size = 1\n    fill()",
+            "shelf.size",
+        ),
+    ] {
+        let source = Source::of(&[("sets.py", &source(function))]);
+        let listed = source.listed();
+        assert_eq!(listed.whys("sets.f")[0], "sets_an_attribute", "{function}");
+        assert_eq!(listed.get("sets.f")["reasons"][0]["written"], set);
+        let words = said(source.run(&["functions"]));
+        assert!(
+            words.contains(&format!("sets {set}, an attribute of something")),
+            "{words}"
+        );
+    }
+    let bound = "def f(x):\n    def inner(): return x\n    inner.count = 1\n    return inner()";
+    let listed = Source::of(&[("sets.py", &source(bound))]).listed();
+    assert!(listed.whys("sets.f").is_empty(), "{}", listed.get("sets.f"));
 }
 
 #[test]
@@ -818,7 +987,11 @@ fn the_seeded_library_can_be_ported_except_the_function_that_reads_the_clock() {
     }
     assert_eq!(
         listed.whys("catalogue.days_since.days_since"),
-        ["reads_the_clock"]
+        ["not_understood"]
+    );
+    assert_eq!(
+        listed.get("catalogue.days_since.days_since")["reasons"][0]["written"],
+        "datetime.date.today"
     );
     let caller = "catalogue.cost_per_page.cost_per_page";
     for callee in [
