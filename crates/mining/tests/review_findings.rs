@@ -272,25 +272,30 @@ fn a_heading_or_verdict_above_a_list_of_findings_is_not_a_finding() {
     for section in [
         "## Correctness",
         "## Locks and retries",
+        "## Test coverage",
         "# Review of the change\n\n## Correctness",
         "**Request changes**",
         "**Request changes.** Two findings.",
         "**Must fix before landing**",
         "**This is not ready to land.**",
+        "**This is not ready to land.**\n\nBoth pass the gate.",
         "**Verdict: request changes**\n\nBoth pass the gate.",
         "### `src/a.rs`",
         "## 2 findings",
     ] {
-        let numbered =
-            |first: &str, second: &str| format!("{section}\n\n1. {first}\n2. {second}\n");
-        let one = numbered(
-            "A comment was added to `src/a.rs`.",
-            "No test covers `src/b.rs`.",
-        );
-        let other = numbered("The lock is never released.", "The help names an old flag.");
-        assert_eq!(count_of(&one), 2, "{one}");
-        assert_eq!(count_of(&other), 2, "{other}");
-        assert_eq!(rows(&found(&[(1, &one), (2, &other)])), [], "{one}{other}");
+        for (first_mark, second_mark) in [("1.", "2."), ("-", "-"), ("*", "*")] {
+            let listed = |first: &str, second: &str| {
+                format!("{section}\n\n{first_mark} {first}\n{second_mark} {second}\n")
+            };
+            let one = listed(
+                "A comment was added to `src/a.rs`.",
+                "No test covers `src/b.rs`.",
+            );
+            let other = listed("The lock is never released.", "The help names an old flag.");
+            let both = found(&[(1, &one), (2, &other)]);
+            assert_eq!(both.findings, 4, "{one}{other}");
+            assert_eq!(rows(&both), [], "{one}{other}");
+        }
     }
 }
 
@@ -329,6 +334,133 @@ fn a_section_name_is_no_finding_above_other_kinds_of_findings_either() {
 }
 
 #[test]
+fn text_under_a_section_name_is_kept_whatever_kind_of_line_comes_after_it() {
+    for (review, findings) in [
+        (
+            "## Correctness\nA comment was added to `src/a.rs`.\n\n## Test coverage\nNo test covers `src/b.rs`.\n",
+            2,
+        ),
+        (
+            "## Correctness\n- A comment was added to `src/a.rs`.\n- The lock is never released.\n\n## Test coverage\n- No test covers `src/b.rs`.\n",
+            3,
+        ),
+        (
+            "## Test coverage\nNo test covers `src/b.rs`.\n\n## Correctness\nA comment was added to `src/a.rs`.\n",
+            2,
+        ),
+        (
+            "## Correctness\n1. The lock is never released.\n\n## Test coverage\nNo test covers it.\n\n## Style\n- A comment was added.\n",
+            3,
+        ),
+        (
+            "## Correctness\nA comment was added.\n\n## The lock is never released\nIt stays held.\n",
+            2,
+        ),
+        (
+            "## Correctness\nA comment was added.\n\n**The lock is never released.**\nIt stays held.\n",
+            2,
+        ),
+        (
+            "## Correctness\n**The lock is never released.**\nIt stays held.\n\n## A comment was added\nRemove it.\n",
+            2,
+        ),
+        (
+            "**Comments**\nA comment was added.\n\n**The help names an old flag.**\nIt went away.\n",
+            2,
+        ),
+        (
+            "**The help names an old flag.**\nIt went away.\n\n**Comments**\nA comment was added.\n",
+            2,
+        ),
+        (
+            "**1. The lock is never released.**\n- Held.\n\n**Not blocking**\n- A comment was added.\n",
+            2,
+        ),
+        (
+            "**Must fix before landing**\nA comment was added.\n\n**The help names an old flag.**\n",
+            2,
+        ),
+        (
+            "**Request changes**\n- A comment was added.\n- The lock is never released.\n\n**No test covers it.**\n",
+            3,
+        ),
+    ] {
+        assert_eq!(count_of(review), findings, "{review}");
+        let with_another = found(&[(1, review), (2, "`src/c.rs` gained a comment.")]);
+        assert_eq!(rows(&with_another).len(), 1, "{review}\n{with_another:?}");
+    }
+
+    let covered = "## Correctness\nA comment was added.\n\n## Test coverage\nNo test covers it.\n";
+    let other = "## Correctness\nThe lock is never released.\n\n## Test coverage\nThe fixture sleeps a minute.\n";
+    assert_eq!(rows(&found(&[(1, covered), (2, other)])), []);
+}
+
+#[test]
+fn an_introduction_or_an_account_of_the_review_is_not_a_finding_beside_real_ones() {
+    for review in [
+        "## Findings\nBoth are small.\n\n### The lock is never released\nHeld.\n\n### A comment was added\n",
+        "**Findings**\nBoth are small.\n\n**The lock is never released.**\n\n**A comment was added.**\n",
+        "**Request changes**\nBoth are small.\n\n**The lock is never released.**\n\n**A comment was added.**\n",
+        "## Summary\nBoth are small.\n\n## Correctness\n- The lock is never released.\n- A comment was added.\n",
+        "## Locks and retries\n1. The lock is never released.\n2. A comment was added.\n\n## What I ran\nNothing but the gate.\n",
+        "# Review of lock handling\n\nBoth are small.\n\n## Correctness\n- The lock is never released.\n- A comment was added.\n",
+        "**This is not ready to land.**\n\n**The lock is never released.**\n\n**A comment was added.**\n",
+    ] {
+        assert_eq!(count_of(review), 2, "{review}");
+    }
+    assert_eq!(count_of("**Deadlock**\n"), 1);
+}
+
+#[test]
+fn a_found_right_section_placed_first_ends_where_the_findings_start() {
+    for opening in [
+        "**Must fix before landing**",
+        "**Request changes**",
+        "**This is not ready to land.**",
+        "**Findings**",
+        "**Correctness**",
+        "**Locks and retries**",
+        "## Test coverage",
+    ] {
+        for right in [
+            "**Checked and found right**\n- The migration keeps old rows.",
+            "Checked and found right:\n- The migration keeps old rows.",
+        ] {
+            for (first_mark, second_mark) in [("1.", "2."), ("-", "-")] {
+                let laid_out = |first: &str, second: &str| {
+                    format!("{right}\n\n{opening}\n{first_mark} {first}\n{second_mark} {second}\n")
+                };
+                let one = laid_out("The lock is never released.", "A comment was added.");
+                let other = laid_out("No test covers it.", "The help names an old flag.");
+                let both = found(&[(1, &one), (2, &other)]);
+                assert_eq!(both.findings, 4, "{one}{other}");
+                assert_eq!(rows(&both), [], "{one}{other}");
+            }
+        }
+    }
+    for (review, findings) in [
+        (
+            "**Checked and found right**\n- The help is current.\n\n**The lock is never released.**\n\n**A comment was added.**\n",
+            2,
+        ),
+        (
+            "**Checked and found right**\n- The help is current.\n\n**1. The lock is never released.**\n\n**2. A comment was added.**\n",
+            2,
+        ),
+        (
+            "## Checked and found right\n- The help is current.\n\n**Request changes**\n- The lock is never released.\n- A comment was added.\n",
+            2,
+        ),
+        (
+            "1. The lock is never released.\n\n**Checked and found right**\n\n**Migration**\nIt keeps old rows.\n\n**The help is current.**\n",
+            1,
+        ),
+    ] {
+        assert_eq!(count_of(review), findings, "{review}");
+    }
+}
+
+#[test]
 fn a_heading_or_bold_line_that_states_a_finding_keeps_what_is_under_it() {
     for (review, findings) in [
         (
@@ -345,6 +477,26 @@ fn a_heading_or_bold_line_that_states_a_finding_keeps_what_is_under_it() {
         ),
         (
             "**Missing regression test**\n- Where: `src/a.rs`\n- Fix: add one.\n",
+            1,
+        ),
+        (
+            "**1. The lock is never released**\n- Held.\n\n**What is needed**\n- Release it.\n- Test it.\n",
+            1,
+        ),
+        (
+            "**Missing regression test**\n- Problem: the branch has none.\n- Fix: add one.\n",
+            1,
+        ),
+        (
+            "**Deadlock**\n- **Where:** `src/a.rs`\n- **Fix:** release it.\n",
+            1,
+        ),
+        (
+            "**The lock is never released.**\n**Blocking**\nIt is held.\n\n**Fix**\nRelease it.\n",
+            1,
+        ),
+        (
+            "## The lock is never released\nHeld.\n\n### Where\n`src/a.rs`\n\n### Details\nIt ends.\n",
             1,
         ),
         (
