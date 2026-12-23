@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 use cases::{
     ASSIGNMENT_DIR, CASES_DIR, Candidate, Field, GIVEN_CHECKSUM_FILE, GIVEN_FILE, Given, REPO_DIR,
-    Use, check, materialize, materialize_from, pack, record, show,
+    Use, VALIDITY_FILE, check, materialize, materialize_from, pack, record, show,
 };
 use jiff::{SignedDuration, Timestamp};
 use lane::{Ask, ClaudeCode, Cx, Repo, Run, Settings, Setup, VirtualClock, WorkerChoice};
@@ -439,6 +439,26 @@ fn a_case_holds_the_files_as_journaled_and_a_repository_at_the_base_without_the_
         .filter(|name| name.starts_with(".case-"))
         .collect();
     assert_eq!(leftovers, Vec::<String>::new());
+}
+
+#[test]
+fn a_case_validated_first_can_still_be_materialized_and_keeps_its_result() {
+    let fixture = Fixture::new();
+    fixture.works(&fixture.claims(None), &[("issue.json", ISSUE)]);
+    fixture.describes(1, &fixture.base, &fixture.lands());
+    let validity = fixture.case().join(VALIDITY_FILE);
+    std::fs::create_dir_all(fixture.case()).unwrap();
+    std::fs::write(&validity, "the result").unwrap();
+    let refused = show(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("it is not materialized"),
+        "{refused:#}"
+    );
+    materialize(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap();
+    assert_eq!(std::fs::read_to_string(validity).unwrap(), "the result");
+    assert!(fixture.case().join(REPO_DIR).is_dir());
+    std::fs::remove_dir_all(fixture.case().join(ASSIGNMENT_DIR)).unwrap();
+    assert!(fixture.refused().contains("was edited, added or removed"));
 }
 
 #[test]

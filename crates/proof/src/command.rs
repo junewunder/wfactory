@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{Read, Seek};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -19,17 +20,32 @@ const LOOKS_FOR_THE_GROUPS_END_EVERY: Duration = Duration::from_millis(5);
 const LOOKS_FOR_THE_GROUPS_END: u32 = 2000;
 const A_GROUP_OF_ITS_OWN: i32 = 0;
 
-pub struct HeldSignals(Signals);
+pub struct HeldSignals {
+    signals: Signals,
+    first: Option<Signal>,
+}
 
 impl HeldSignals {
     pub fn hold() -> anyhow::Result<HeldSignals> {
         Signals::new([SIGTERM, SIGINT, SIGHUP])
-            .map(HeldSignals)
+            .map(|signals| HeldSignals {
+                signals,
+                first: None,
+            })
             .context("cannot hold back the signals that would end this before the tree is put back")
     }
 
+    pub fn refuse_once_told_to_stop(&mut self) -> anyhow::Result<()> {
+        self.arrived();
+        match self.first {
+            Some(signal) => bail!("{signal:?} arrived, so nothing more is run"),
+            None => Ok(()),
+        }
+    }
+
     fn arrived(&mut self) -> Vec<Signal> {
-        self.0
+        let arrived: Vec<Signal> = self
+            .signals
             .pending()
             .filter_map(|signal| match signal {
                 SIGTERM => Some(Signal::TERM),
@@ -37,7 +53,9 @@ impl HeldSignals {
                 SIGHUP => Some(Signal::HUP),
                 _ => None,
             })
-            .collect()
+            .collect();
+        self.first = self.first.or(arrived.first().copied());
+        arrived
     }
 }
 
@@ -51,6 +69,12 @@ pub type Show = fn(&[u8]) -> std::io::Result<()>;
 pub struct Finished {
     pub status: u8,
     pub stdout: String,
+}
+
+impl Finished {
+    pub fn shown(&self) -> String {
+        format!("the command exited with {}", self.status)
+    }
 }
 
 pub fn status_of(
@@ -68,14 +92,11 @@ pub fn finished(
     show: Show,
 ) -> anyhow::Result<Finished> {
     let mut asked = asked_in(dir, command)?;
-    let mut kept = tempfile::tempfile().context("cannot make a file for the command's output")?;
+    let kept = kept_output()?;
     asked.stdout(kept.try_clone().context("cannot share the output file")?);
     let status = exit_status(asked, signals);
-    let mut stdout = Vec::new();
-    kept.rewind()
-        .and_then(|()| kept.read_to_end(&mut stdout))
-        .and_then(|_| show(&stdout))
-        .context("cannot read and show the command's output")?;
+    let stdout = read_back(kept)?;
+    show(&stdout).context("cannot show the command's output")?;
     Ok(Finished {
         status: status?,
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
@@ -101,6 +122,33 @@ fn exit_status(asked: Command, signals: &mut HeldSignals) -> anyhow::Result<u8> 
             program.display()
         ),
     }
+}
+
+pub fn output_of(
+    dir: &Path,
+    command: &[OsString],
+    signals: &mut HeldSignals,
+) -> anyhow::Result<(ExitStatus, Vec<u8>)> {
+    let mut asked = asked_in(dir, command)?;
+    let kept = kept_output()?;
+    asked
+        .stdout(kept.try_clone()?)
+        .stderr(kept.try_clone()?)
+        .env("CARGO_TERM_COLOR", "never");
+    let status = run_to_its_end(asked, None, signals)?.status;
+    Ok((status, read_back(kept)?))
+}
+
+fn kept_output() -> anyhow::Result<File> {
+    tempfile::tempfile().context("cannot make a file for the command's output")
+}
+
+fn read_back(mut kept: File) -> anyhow::Result<Vec<u8>> {
+    let mut output = Vec::new();
+    kept.rewind()
+        .and_then(|()| kept.read_to_end(&mut output))
+        .context("cannot read the command's output")?;
+    Ok(output)
 }
 
 pub fn run_to_its_end(

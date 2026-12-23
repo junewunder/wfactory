@@ -349,6 +349,27 @@ fn a_synthetic_case_has_its_own_gathered_issue_and_no_attempt() {
 }
 
 #[test]
+fn a_choice_the_manifest_leaves_open_is_an_owner_decision_and_its_options_stay_there() {
+    let world = World::new();
+    manifest(
+        &world,
+        "open",
+        "Choose a shade",
+        "held-out",
+        "synthetic = true\n[owner_choice]\nkind = 'unresolved'\noptions = ['cobalt', 'amethyst']\n",
+    );
+    let (words, rows) = listing(&world);
+    assert_eq!(
+        rows[0]["owner_decision"],
+        json!({"answer":"yes","reason":"unresolved choice marked in manifest"})
+    );
+    assert!(
+        words.contains("owner decision yes (unresolved choice marked in manifest)"),
+        "{words}"
+    );
+}
+
+#[test]
 fn only_tracked_case_manifests_get_a_line() {
     let world = World::new();
     let cases = world.repo().join("cases");

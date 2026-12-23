@@ -3,7 +3,8 @@ use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value, json};
 
-const SHOWN_OTHERWISE: [&str; 11] = [
+const EARLIER: &str = "earlier_closings";
+const SHOWN_OTHERWISE: [&str; 12] = [
     "title",
     "id",
     "name",
@@ -11,6 +12,7 @@ const SHOWN_OTHERWISE: [&str; 11] = [
     "goal",
     "trial_counts",
     "sessions_used",
+    EARLIER,
     "parent",
     "replaced_by",
     "chain",
@@ -20,7 +22,7 @@ const SHOWN_OTHERWISE: [&str; 11] = [
 #[derive(Args)]
 #[command(
     about = "Show everything the record of one experiment holds, the chain it follows from and what follows from it",
-    long_about = "Show everything the record of one experiment holds, then the chain it follows from, first ancestor first, then the experiments that follow directly from it. One that another replaces says so in its first line. Each distinct session id counts once toward the budget. Closed experiments show the counts saved at close. Other experiments use trials in this state directory."
+    long_about = "Show everything the record of one experiment holds, then what it was closed with before each reopen, oldest first, then the chain it follows from, first ancestor first, then the experiments that follow directly from it. One that another replaces says so in its first line. Each distinct session id counts once toward the budget. Closed experiments show the counts saved at close. Other experiments use trials in this state directory."
 )]
 pub struct Show {
     #[arg(help = "The experiment's id, such as E-001")]
@@ -42,6 +44,9 @@ impl Show {
         }
         if lineage.record.status() == State::Closed {
             lines.push(trial_counts(&lineage.record.trial_counts));
+        }
+        for (nth, earlier) in (1..).zip(json[EARLIER].as_array().into_iter().flatten()) {
+            lines.extend(described(&format!("earlier closing {nth}"), earlier));
         }
         lines.extend(chain(&lineage));
         lines.extend(children(&lineage));

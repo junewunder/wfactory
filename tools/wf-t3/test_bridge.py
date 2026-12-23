@@ -2,6 +2,8 @@
 touches no real factory or service. Run it beside bridge.py and overseer.md, or from tools/wf-t3 in the repo."""
 import datetime, fcntl, json, pathlib, re, shutil, signal, subprocess, sys, tempfile, time
 
+from bridge import wait_minutes
+
 HERE = pathlib.Path(__file__).resolve().parent
 GUIDE = HERE/'overseer.md' if (HERE/'overseer.md').exists() else HERE.parent.parent/'docs'/'overseer.md'
 
@@ -31,6 +33,13 @@ news) echo "$@" >> news-args
   if superseded; then echo '{"after":"x","cursor":"'$me'-superseded","woke":false,"items":[],"superseded_by":"'$(cat attended)'"}'; exit 0; fi
   case "$*" in *--wait*) ;; *) echo '{"after":null,"cursor":"'$me'-0","woke":false,"items":[]}'; exit 0;; esac
   case "$(cat mode)" in
+  refuse) echo "nobody attends run 8 yet, run attend $name first, then wait again" >&2; exit 1;;
+  unreadable) attempt=$(wc -l < news-args)
+    echo "2026-12-19T01:58:30.${attempt}Z INFO transition waiting_until=$attempt" >&2
+    echo "error: cannot read stored news" >&2; exit 1;;
+  move) mv ./factory ./moved; sleep 60;;
+  disconnect) touch disconnected; sleep 60;;
+  summary) echo '{"after":"x","cursor":"'$me'-summary","woke":false,"items":[{"tier":"summary","kind":"landed","unit":36}]}';;
   wake) echo '{"after":"x","cursor":"'$me'-woke","woke":true,"items":[
     {"tier":"summary","kind":"landed","at":"2026-12-19T00:45:57.487Z","unit":36,"title":"Tidy the parser","says":"landed 4011d75"},
     {"tier":"wake","kind":"unit_stuck","at":"2026-12-19T01:58:30.493Z","unit":32,"title":"Share a callback","says":"cannot: still needs fixing after 3 rounds"},
@@ -50,6 +59,9 @@ esac
 SSH = """#!/bin/sh
 for last; do :; done
 for host; do test "$host" = "$last" && break; prev=$host; done
+if test "$prev" = fakehost && test -f other/disconnected; then
+  echo "ssh: connection lost" >&2; exit 255
+fi
 test "$prev" = downhost && { echo "ssh: connect to host downhost: No route to host" >&2; exit 255; }
 exec sh -c "$last"
 """
@@ -66,6 +78,28 @@ esac
 def program(path, text):
     path.write_text(text)
     path.chmod(0o700)
+
+
+def quiet_week(hourly_landings):
+    elapsed, history = 0, []
+    week = 7 * 24 * 60
+    while elapsed < week:
+        minutes = wait_minutes(history)
+        assert 0 < minutes <= 240, 'even a quiet overseer must wake at least every four hours'
+        until = min(elapsed + minutes, week)
+        items = [dict(kind='landed', tier='summary', unit=hour)
+                 for hour in range(elapsed // 60 + 1, until // 60 + 1)] if hourly_landings else []
+        history.append(dict(ended_by='time', minutes=minutes, machines=dict(local=dict(items=items, new_faults=[]))))
+        elapsed = until
+    assert len(history) <= 50, f'{len(history)} wakes in a quiet week: summary items must not reset the wait limit'
+    assert [w['minutes'] for w in history[:5]] == [30, 60, 120, 240, 240]
+    assert wait_minutes(history, 'next') == 30, 'a new overseer starts with a 30-minute wait'
+    for ended_by in ('news', 'fault'):
+        assert wait_minutes(history + [dict(ended_by=ended_by)]) == 30, f'{ended_by} must reset the wait limit'
+
+
+quiet_week(hourly_landings=False)
+quiet_week(hourly_landings=True)
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -121,11 +155,12 @@ with tempfile.TemporaryDirectory() as tmp:
         path.unlink()
         return args
 
-    def wait(local, other, *extra, minutes=1):
+    def wait(local, other, *extra, minutes=1, timeout=200):
         (root/'mode').write_text(local)
         (root/'other'/'mode').write_text(other)
         began = time.monotonic()
-        done = subprocess.run(bridge + ['wait', str(root), str(root/'factory'), '--minutes', str(minutes), *extra], capture_output=True, text=True, timeout=200)
+        limit = [] if minutes is None else ['--minutes', str(minutes)]
+        done = subprocess.run(bridge + ['wait', str(root), str(root/'factory'), *limit, *extra], capture_output=True, text=True, timeout=timeout)
         assert done.returncode == 0, done
         return done.stdout, time.monotonic() - began
 
@@ -333,19 +368,88 @@ with tempfile.TemporaryDirectory() as tmp:
         out = inside('bridge.FAULTS_EVERY = 1; bridge.wait(1)')
         assert time.monotonic() - began < 30 and 'low_disk' in out and out.splitlines()[-1] == 'woke: news', 'a fault ends a wait that has no news: ' + out
 
+        (root/'other'/'mode').write_text('disconnect')
+        before = cursors()
+        began = time.monotonic()
+        out = inside('bridge.FAULTS_EVERY = .5; bridge.wait(240)')
+        assert time.monotonic() - began < 10 and 'fault unreachable:other · ssh: connection lost' in out, out
+        assert wakes()[-1]['ended_by'] == 'fault' and told()['other'] == ['low_disk', 'unreachable:other'], out
+        (root/'other'/'disconnected').unlink()
+        faults()
+        out, _ = wait('sleep', 'refuse', '--attended-by', attends(), timeout=10)
+        assert 'fault unreachable:other · cleared' in out and 'fault news_error:other:' in out, out
+        assert f'nobody attends run 8 yet, run attend {attends()} first' in out and out.endswith('woke: news\n'), out
+        assert 'fault low_disk · cleared' in out and cursors() == before, 'a refusal still allows status but cannot move a cursor'
+        out, _ = wait('summary', 'refuse', '--attended-by', attends())
+        assert 'nobody attends' not in out and 'cleared' not in out and out.endswith('woke: time\n'), out
+        out, _ = wait('summary', 'summary')
+        assert re.search(r'fault news_error:other:\w+ · cleared', out) and told()['other'] == [], out
+        out, _ = wait('summary', 'unreadable', '--attended-by', attends())
+        assert 'fault news_error:other:' in out and 'cannot read stored news' in out and out.endswith('woke: news\n'), out
+        out, _ = wait('summary', 'unreadable', '--attended-by', attends())
+        assert 'news_error' not in out and out.endswith('woke: time\n'), 'ignore changing attendance logs for the same news error: ' + out
+        faults(low)
+        wait('summary', 'summary')
+
+        for override, expected in [(None, 30), (None, 60), (7, 7), (None, 240)]:
+            out, _ = wait('summary', 'summary', minutes=override)
+            assert 'landed' in out and out.endswith('woke: time\n'), out
+            assert wakes()[-1]['minutes'] == expected, 'use each time wake, even with summaries, and honor --minutes'
+            for folder in (root, root/'other'):
+                assert f'--wait {expected}m' in (folder/'news-args').read_text().splitlines()[-1]
+        wait('wake', 'sleep', minutes=None)
+        wait('summary', 'summary', minutes=None)
+        assert wakes()[-1]['minutes'] == 30, 'a wake item resets the next wait to 30 minutes'
+
         settings['roots'][str(root)]['factories']['far'] = {'command': bridge + ['remote', 'downhost', 'other', './factory']}
         (root/'config.json').write_text(json.dumps(settings))
-        out, _ = wait('quiet', 'quiet')
-        assert 'far (downhost):\n  unreachable: ssh: connect to host downhost' in out and out.splitlines()[-1] == 'woke: time', out
+        out, _ = wait('sleep', 'sleep', timeout=10)
+        assert 'far (downhost):' in out and 'fault unreachable:far · ssh: connect to host downhost' in out and out.endswith('woke: news\n'), out
         assert 'far' not in cursors()
         far = wakes()[-1]['machines']['far']
         assert far['state'] == 'unreachable' and 'No route to host' in far['error'] and far['cursor_before'] is far['cursor_after'] is None, far
+        assert far['new_faults'][0]['key'] == 'unreachable:far' and told()['far'] == ['unreachable:far']
+        out, _ = wait('summary', 'summary')
+        assert 'unreachable' not in out and 'No route to host' not in out and out.endswith('woke: time\n'), out
 
         taken = call('take_over')
         assert set(taken['not_attended']) == {'far'} and 'No route to host' in taken['not_attended']['far'], taken
         del settings['roots'][str(root)]['factories']['far']
         (root/'config.json').write_text(json.dumps(settings))
         faults()
+
+        (root/'faults').write_text(json.dumps([low]))
+        wait('summary', 'summary')
+        before = cursors()
+        (root/'config.json').write_text('{}')
+        (root/'factory').unlink()
+        out, _ = wait('quiet', 'quiet', minutes=None, timeout=10)
+        assert out.endswith('woke: news\n') and 'fault unreachable:local' in out, out
+        assert str(root/'factory') in out and 'has moved' in out and 'register the bridge again with the new path' in out.lower(), out
+        assert wakes()[-1]['ended_by'] == 'fault' and cursors() == before
+        assert told()['local'] == ['low_disk', 'unreachable:local'] and 'cleared' not in out, 'a missing binary cannot clear a factory fault'
+        out = inside('from unittest.mock import patch\n'
+                     'with patch("time.sleep") as sleep: bridge.wait()\n'
+                     'sleep.assert_called_once()\n'
+                     'assert 1700 < sleep.call_args.args[0] <= 1800, "a new fault resets the limit to 30 minutes"')
+        assert out.endswith('woke: time\n') and 'unreachable' not in out and 'has moved' not in out, 'wait out the limit when the only machine is still down: ' + out
+        program(root/'factory', FACTORY)
+        (root/'config.json').write_text(json.dumps(settings))
+        out, _ = wait('summary', 'summary', minutes=None)
+        assert '  summary:\n' in out and 'fault unreachable:local · cleared' in out and 'low_disk' not in out and out.endswith('woke: time\n'), out
+        assert wakes()[-1]['machines']['local']['cleared_faults'] == ['unreachable:local'] and told()['local'] == ['low_disk']
+        out, _ = wait('summary', 'summary', minutes=None)
+        assert 'unreachable' not in out and wakes()[-1]['minutes'] == 120, 'a clearance is a one-time summary and keeps the backoff'
+        (root/'faults').unlink()
+
+        (root/'mode').write_text('move')
+        (root/'other'/'mode').write_text('sleep')
+        began = time.monotonic()
+        out = inside('bridge.FAULTS_EVERY = .5; bridge.wait(240)')
+        assert time.monotonic() - began < 10 and 'fault unreachable:local' in out, out
+        assert str(root/'factory') in out and 'has moved' in out and 'register the bridge again with the new path' in out.lower(), 'give the fix on the first status failure during a wait: ' + out
+        (root/'moved').rename(root/'factory')
+        wait('summary', 'summary')
 
         name, before = attends(), cursors()
         (root/'other'/'attended').write_text('overseer-elsewhere')

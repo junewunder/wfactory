@@ -12,6 +12,7 @@ use crate::asked::RecordedAnswer;
 use crate::fingerprint::{Fingerprint, Places};
 use crate::materialize::CASES_DIR;
 use crate::named_results::NamedResults;
+use crate::owner_choice::OwnerChoice;
 use crate::split::{Split, Use};
 use crate::synthetic::Synthetic;
 use crate::test_paths::TestPaths;
@@ -57,6 +58,7 @@ pub(crate) struct AsWritten {
     pub(crate) landed: Option<String>,
     pub(crate) split: Split,
     pub(crate) gate: Option<Vec<String>>,
+    pub(crate) owner_choice: Option<OwnerChoice>,
     pub(crate) test_paths: Option<TestPaths>,
     pub(crate) fingerprint: Option<Fingerprint>,
     pub(crate) sealed_check: Option<SealedCheck>,
@@ -192,7 +194,15 @@ impl AsWritten {
                 "it is synthetic, so no past work can be named in it, and it has {}: remove that, or remove synthetic if it freezes a past assignment",
                 of_past_work.join(", ")
             );
-            return Ok(Origin::Synthetic(Synthetic::called(id, self.gate.take())));
+            let owner_choice = self.owner_choice.take();
+            if let Some(choice) = &owner_choice {
+                choice.refuse_without_two_options()?;
+            }
+            return Ok(Origin::Synthetic(Synthetic::called(
+                id,
+                self.gate.take(),
+                owner_choice,
+            )));
         }
         let missing = |name| {
             format!(
@@ -209,6 +219,10 @@ impl AsWritten {
         ensure!(
             self.gate.is_none(),
             "it freezes a past assignment, whose trials use the factory's own gate, and it has gate: remove that"
+        );
+        ensure!(
+            self.owner_choice.is_none(),
+            "it freezes a past assignment, whose journal says whether its session needed the owner, and it has owner_choice: remove that"
         );
         Ok(Origin::Past(past))
     }
@@ -448,6 +462,39 @@ mod tests {
         assert!(
             refused.is_err_and(|why| why.to_string().contains("it has gate: remove that")),
             "its trials would use the factory's gate and never say so"
+        );
+    }
+
+    #[test]
+    fn an_owner_choice_marks_a_synthetic_case_and_names_each_option_once() {
+        let described = |of: &str, choice: &str| {
+            let text = format!(
+                "title = 'Greet'\n{of}goal = 'greet'\nsplit = 'development'\n[owner_choice]\n{choice}\n"
+            );
+            Manifest::described_by("greet", &text)
+                .map(drop)
+                .map_err(|why| why.to_string())
+        };
+        let synthetic = "synthetic = true\n";
+        let two = "kind = 'unresolved'\noptions = ['wave', 'bow']";
+        assert_eq!(described(synthetic, two), Ok(()));
+        for options in ["[]", "['wave']", "['wave', 'wave ']", "['wave', ' ']"] {
+            let refused = described(
+                synthetic,
+                &format!("kind = 'unresolved'\noptions = {options}"),
+            );
+            assert!(
+                refused.is_err_and(|why| why.contains("at least two")),
+                "{options}"
+            );
+        }
+        for choice in ["options = ['wave', 'bow']", "kind = 'unresolved'"] {
+            assert!(described(synthetic, choice).is_err(), "{choice}");
+        }
+        let past = "unit = 'issue:7'\nattempt = 1\nbase = 'made-up'\n";
+        assert!(
+            described(past, two).is_err_and(|why| why.contains("it has owner_choice: remove that")),
+            "case list would read the journal and never show the mark"
         );
     }
 

@@ -25,6 +25,7 @@ pub(crate) fn of_design(record: &Record) -> String {
         trial_counts: _,
         sessions_used: _,
         design_fingerprint: _,
+        earlier_closings: _,
         parent: _,
     } = record;
     let arms = arms.as_ref().map(|arms| {

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Arm, Record, State, Trial, TrialError, Trials, Verdict};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionCount {
     pub used: usize,
     pub budget: Option<usize>,

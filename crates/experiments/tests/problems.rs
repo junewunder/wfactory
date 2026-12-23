@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use experiments::{Event, New, Records};
+use experiments::{New, Records};
 
 const FINGERPRINT: &str =
     "design_fingerprint = \"42f8cb968e905d80ce258b14867f147f0f8980fc4059b75b5f5995c3cf0aeff9\"\n";
@@ -213,7 +213,8 @@ fn a_closed_record_needs_each_part_of_its_conclusion_and_no_other_record_has_one
                 "E-001",
                 &[
                     &format!("is {status} and already has its {key}:"),
-                    "remove them or correct the status",
+                    "run experiment reopen",
+                    "if it never was, remove them",
                 ],
             );
         }
@@ -246,7 +247,8 @@ sessions = 2
             "E-001",
             &[
                 "already has its trial_counts",
-                "remove them or correct the status",
+                "run experiment reopen",
+                "if it never was, remove them",
             ],
         );
     }
@@ -273,6 +275,41 @@ sessions = 2
             &[("E-001", with_status("E-001", "One", "closed", &closing))],
             "E-001",
             &[says],
+        );
+    }
+}
+
+#[test]
+fn an_earlier_closing_is_kept_in_any_state_but_not_with_a_part_missing_or_blank() {
+    const EARLIER: &str = "[[earlier_closings]]\noutcome = \"supported\"\nlearned = [\"it helped\"]\nuncertain = \"when\"\nnext = \"wait\"\nreopening_evidence = \"it did not\"\n";
+    for (status, more) in [
+        ("open", ""),
+        ("running", FINGERPRINT),
+        ("closed", CONCLUSION),
+    ] {
+        let record = with_status("E-001", "One", status, &format!("{more}{EARLIER}{EARLIER}"));
+        assert_eq!(Tree::of(&[("E-001", record)]).problems(), [""; 0]);
+    }
+    for (key, text) in [
+        ("learned", "it helped"),
+        ("uncertain", "when"),
+        ("next", "wait"),
+        ("reopening_evidence", "it did not"),
+    ] {
+        let blank = EARLIER.replace(&format!("\"{text}\""), "\" \"");
+        refused(
+            &[("E-001", open("E-001", "One", &format!("{EARLIER}{blank}")))],
+            "E-001",
+            &[&format!("number 2 from the top, without its {key}:")],
+        );
+    }
+    for line in EARLIER.lines().skip(1) {
+        let key = line.split_once(" =").unwrap().0;
+        let without = EARLIER.replace(&format!("{line}\n"), "");
+        refused(
+            &[("E-001", open("E-001", "One", &without))],
+            "E-001",
+            &[&format!("missing field `{key}`")],
         );
     }
 }
@@ -337,7 +374,7 @@ fn a_running_record_without_a_fingerprint_is_refused_and_a_closed_one_that_never
     assert_eq!(never_ran.problems(), [""; 0]);
 }
 
-const WORD_LIMITS: [(&str, &str, usize); 13] = [
+const WORD_LIMITS: [(&str, &str, usize); 17] = [
     ("name", "name", 12),
     ("former_names", "former_names (item 1)", 12),
     ("question", "question", 60),
@@ -351,6 +388,22 @@ const WORD_LIMITS: [(&str, &str, usize); 13] = [
     ("next", "next", 80),
     ("arms baseline", "arms.baseline", 10),
     ("arms changed", "arms.changed", 10),
+    (
+        "earlier learned",
+        "earlier_closings (item 1) learned (item 1)",
+        120,
+    ),
+    (
+        "earlier uncertain",
+        "earlier_closings (item 1) uncertain",
+        100,
+    ),
+    ("earlier next", "earlier_closings (item 1) next", 80),
+    (
+        "earlier reopening_evidence",
+        "earlier_closings (item 1) reopening_evidence",
+        120,
+    ),
 ];
 
 fn words(count: usize) -> String {
@@ -362,19 +415,20 @@ fn closed_with(text_of: impl Fn(&str, usize) -> String) -> String {
         "id = \"E-001\"\nstatus = \"closed\"\ngoal = \"#12\"\noutcome = \"refuted\"\n",
     );
     let mut arms = String::from("[arms]\nrepeats = 3\n");
+    let mut earlier = String::from("[[earlier_closings]]\noutcome = \"supported\"\n");
     for (key, _, limit) in WORD_LIMITS {
         let text = text_of(key, limit);
-        match key {
-            "former_names" | "cases" | "learned" => {
-                top.push_str(&format!("{key} = [\"{text}\"]\n"));
-            }
-            _ => match key.strip_prefix("arms ") {
-                Some(key) => arms.push_str(&format!("{key} = \"{text}\"\n")),
-                None => top.push_str(&format!("{key} = \"{text}\"\n")),
-            },
-        }
+        let (table, key) = match key.split_once(' ') {
+            Some(("arms", key)) => (&mut arms, key),
+            Some((_, key)) => (&mut earlier, key),
+            None => (&mut top, key),
+        };
+        table.push_str(&match key {
+            "former_names" | "cases" | "learned" => format!("{key} = [\"{text}\"]\n"),
+            _ => format!("{key} = \"{text}\"\n"),
+        });
     }
-    top + &arms
+    top + &arms + &earlier
 }
 
 #[test]
@@ -422,6 +476,20 @@ fn a_closing_holds_seven_findings_and_no_more() {
             "has 8 findings in learned, over the 7 a closing may hold",
             "with the trial evidence under the state directory",
         ],
+    );
+    let earlier = |count: usize| {
+        let closed = with_findings(count);
+        let (_, conclusion) = closed.split_once("outcome").unwrap();
+        let earlier = format!(
+            "[[earlier_closings]]\noutcome{conclusion}reopening_evidence = \"it did help\"\n"
+        );
+        open("E-001", "One", &earlier)
+    };
+    assert_eq!(Tree::of(&[("E-001", earlier(7))]).problems(), [""; 0]);
+    refused(
+        &[("E-001", earlier(8))],
+        "E-001",
+        &["has 8 findings in earlier_closings (item 1) learned, over the 7"],
     );
 }
 
@@ -502,14 +570,9 @@ fn a_replaced_record_is_not_reopened() {
         ("E-001", with_status("E-001", "One", "closed", CONCLUSION)),
         ("E-002", open("E-002", "Two", &replacing("E-001"))),
     ]);
-    let mut record = tree.records().read("E-001".parse().unwrap()).unwrap();
-    record.outcome = None;
-    record.learned.clear();
-    record.uncertain = None;
-    record.next = None;
     let refused = tree
         .records()
-        .transition(record, Event::Reopen)
+        .reopen("E-001".parse().unwrap(), "it did help")
         .unwrap_err()
         .to_string();
     assert!(

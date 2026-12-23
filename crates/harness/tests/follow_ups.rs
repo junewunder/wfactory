@@ -3,9 +3,11 @@
 mod support;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use support::{git, wfactory};
-use wf::{Value, json};
+use rusqlite::{Connection, params};
+use support::{answers, git, succeeds, wfactory};
+use wf::{NewUnit, Timestamp, UnitId, Value, json};
 
 const REQUEST: &str = "add a greeting";
 const REDIRECTION: &str = "no, greet in the other module";
@@ -60,6 +62,44 @@ impl Checkout {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn unit(&self, title: &str, key: &str) -> UnitId {
+        wf::ensure_unit(
+            &self.at(".wf"),
+            key,
+            &NewUnit {
+                title,
+                kind: "unit",
+                ..NewUnit::default()
+            },
+        )
+        .unwrap()
+        .id()
+    }
+
+    fn event(&self, second: u32, name: &str, fields: Value) {
+        let log = wf::log_path(&self.at(".wf"));
+        if !log.exists() {
+            drop(logdb::open(&log, "fixture".into(), |error| panic!("{error}")).unwrap());
+        }
+        let at: Timestamp = format!("2026-01-01T00:00:{second:02}Z").parse().unwrap();
+        Connection::open(log)
+            .unwrap()
+            .execute(
+                "INSERT INTO event (at, level, target, name, invocation, fields)
+                 VALUES (?1, 'INFO', 'lane', ?2, 'fixture', ?3)",
+                params![at.as_microsecond(), name, fields.to_string()],
+            )
+            .unwrap();
+    }
+
+    fn list(&self, unit: UnitId) -> Command {
+        let mut command = wfactory();
+        command
+            .args(["follow-ups", "list", "--unit", &unit.to_string()])
+            .current_dir(self.dir.path());
+        command
     }
 
     fn records(&self) -> Vec<Value> {
@@ -161,4 +201,118 @@ fn a_session_with_one_typed_message_gives_no_record() {
     let checkout = Checkout::with_transcript(&lines);
     assert_eq!(checkout.collect()["added"], json!(0));
     assert!(checkout.records().is_empty());
+}
+
+#[test]
+fn only_follow_ups_between_the_handoff_and_submit_belong_to_the_unit() {
+    let mut lines = call("ls").to_vec();
+    lines.extend([typed("before"), typed(REDIRECTION), typed("after")]);
+    let checkout = Checkout::with_transcript(&lines);
+    let unit = checkout.unit("Say hello", "issue:1");
+    let mut step = json!({
+        "holder": "claude-session-a-session", "unit": unit, "attempt": 3, "effect": 5
+    });
+    checkout.event(3, "session.handed", step.clone());
+    assert_eq!(checkout.collect()["added"], 3);
+    let mut expected = checkout.records();
+    assert!(
+        expected
+            .iter()
+            .all(|record| record.get("unit") == Some(&Value::Null))
+    );
+    expected[1]["unit"] = json!({"id": unit, "title": "Say hello", "key": "issue:1", "attempt": 3});
+
+    step["session"] = json!("a-session");
+    checkout.event(4, "session.ended", step);
+    assert_eq!(checkout.collect()["added"], 0);
+    assert_eq!(checkout.records(), expected);
+}
+
+#[test]
+fn resuming_a_session_keeps_the_unit_on_follow_ups_since_the_first_handoff() {
+    let mut lines = call("ls").to_vec();
+    lines.push(typed("before restart"));
+    lines.extend(call("pwd"));
+    lines.push(typed("after restart"));
+    let checkout = Checkout::with_transcript(&lines);
+    let unit = checkout.unit("Say hello", "issue:1");
+    let mut step = json!({
+        "holder": "claude-session-a-session", "unit": unit, "attempt": 3, "effect": 5
+    });
+    checkout.event(1, "session.handed", step.clone());
+    let mut resumed = step.clone();
+    resumed["resuming"] = json!(true);
+    checkout.event(3, "session.handed", resumed);
+    step["session"] = json!("a-session");
+    checkout.event(6, "session.ended", step);
+
+    assert_eq!(checkout.collect()["added"], 2);
+    let records = checkout.records();
+    let expected = json!({"id": unit, "title": "Say hello", "key": "issue:1", "attempt": 3});
+    assert_eq!(records[0]["unit"], expected);
+    assert_eq!(records[1]["unit"], expected);
+}
+
+#[test]
+fn the_thread_id_cannot_stand_in_for_the_claude_session_id() {
+    let mut lines = call("ls").to_vec();
+    lines.push(typed(REDIRECTION));
+    let checkout = Checkout::with_transcript(&lines);
+    let unit = checkout.unit("Say hello", "issue:1");
+    let mut step = json!({
+        "holder": "t3-thread-a-session", "unit": unit, "attempt": 1, "effect": 5
+    });
+    checkout.event(1, "session.handed", step.clone());
+    step["thread"] = json!("a-session");
+    step["session"] = json!("a-different-session");
+    checkout.event(3, "session.ended", step);
+    assert_eq!(checkout.collect()["added"], 1);
+    assert_eq!(checkout.records()[0]["unit"], Value::Null);
+    let shown = String::from_utf8(succeeds(checkout.list(unit)).stdout).unwrap();
+    assert_eq!(shown, format!("Say hello ({unit})\n"));
+}
+
+#[test]
+fn a_thread_uses_its_claude_session_and_lists_times_for_each_unit_separately() {
+    let mut lines = call("ls").to_vec();
+    lines.extend([
+        typed(REDIRECTION),
+        typed(AFTER_THE_STOP),
+        typed("next"),
+        typed("outside"),
+    ]);
+    let checkout = Checkout::with_transcript(&lines);
+    let first = checkout.unit("Say hello", "issue:1");
+    let second = checkout.unit("Say goodbye", "issue:2");
+    for (unit, effect, from, to) in [(first, 7, 2, 4), (second, 8, 4, 5)] {
+        let mut step = json!({
+            "holder": "t3-thread-another-id", "unit": unit, "attempt": 2, "effect": effect
+        });
+        checkout.event(from, "session.handed", step.clone());
+        step["thread"] = json!("another-id");
+        step["session"] = json!("a-session");
+        checkout.event(to, "session.ended", step);
+    }
+    assert_eq!(checkout.collect()["added"], 4);
+    let units: Vec<_> = checkout
+        .records()
+        .into_iter()
+        .map(|record| record["unit"].clone())
+        .collect();
+    let hello = json!({"id": first, "title": "Say hello", "key": "issue:1", "attempt": 2});
+    let goodbye = json!({"id": second, "title": "Say goodbye", "key": "issue:2", "attempt": 2});
+    assert_eq!(units, [hello.clone(), hello, goodbye, Value::Null]);
+    let shown = String::from_utf8(succeeds(checkout.list(first)).stdout).unwrap();
+    assert_eq!(
+        shown,
+        format!("Say hello ({first})\n2026-01-01T00:00:02Z\n2026-01-01T00:00:03Z\n")
+    );
+    let mut list = checkout.list(second);
+    list.arg("--json");
+    assert_eq!(
+        answers(list),
+        json!({
+            "unit": second, "title": "Say goodbye", "times": ["2026-01-01T00:00:04Z"]
+        })
+    );
 }

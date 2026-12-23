@@ -86,7 +86,7 @@ pub fn with_base(dir: &Path, asked: &WithBase<'_>) -> anyhow::Result<u8> {
     let borrowed = tree.borrows(dir, &base, asked.paths)?;
     let mut signals = HeldSignals::hold()?;
     borrowed.put_back_after(
-        |status| *status,
+        |status| format!("the command exited with {status}"),
         || {
             borrowed.write(dir, &base, asked.paths)?;
             status_of(dir, asked.command, &mut signals)

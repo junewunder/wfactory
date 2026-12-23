@@ -776,6 +776,14 @@ const CLOSE: [&str; 13] = [
     "Do two reminders help?",
 ];
 
+const REOPEN: [&str; 5] = [
+    "experiment",
+    "reopen",
+    "E-001",
+    "--evidence",
+    "workers read it otherwise",
+];
+
 fn closing_as(outcome: &str) -> [&str; 13] {
     let mut close = CLOSE;
     close[4] = outcome;
@@ -919,6 +927,12 @@ fn show_keeps_the_arm_totals_written_at_close_after_the_trials_are_gone() {
         saved["sessions_used"], 4,
         "show the distinct count saved at close"
     );
+    checkout.says(at, &REOPEN);
+    let reopened = checkout.json(at, &show);
+    assert!(reopened.get("trial_counts").is_none());
+    let earlier = &reopened["earlier_closings"][0];
+    assert_eq!(earlier["trial_counts"], counts);
+    assert_eq!(earlier["sessions_used"], 4);
 }
 
 #[test]
@@ -970,6 +984,83 @@ fn every_outcome_closes_an_open_or_running_experiment_the_same_way() {
             assert_eq!(ending, first);
         }
     }
+}
+
+#[test]
+fn a_reopen_needs_evidence_and_a_closed_experiment_and_a_refused_one_writes_nothing() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    let path = at.join("experiments/E-001.toml");
+    let refuses = |args: &[&str], says: &str| {
+        let before = std::fs::read(&path).unwrap();
+        let refused = checkout.refuses(args);
+        assert!(refused.contains(says), "{says}: {refused}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    };
+    refuses(&REOPEN, "E-001: experiment: cannot reopen while open");
+    checkout.says(at, &START);
+    refuses(&REOPEN, "E-001: experiment: cannot reopen while running");
+    checkout.says(at, &CLOSE);
+    for args in [&REOPEN[..3], &[&REOPEN[..4], &[" \n"]].concat()] {
+        refuses(args, "missing or blank: --evidence");
+    }
+}
+
+#[test]
+fn what_was_believed_before_each_reopen_is_still_shown_after_the_next_close() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    let show = ["experiment", "show", "E-001"];
+    checkout.says(at, &NEW);
+    checkout.says(at, &CLOSE);
+    checkout.says(at, &REOPEN);
+    let first = "earlier closing 1 outcome: refuted\n\
+         earlier closing 1 learned: it did not help\n\
+         earlier closing 1 learned: it was read\n\
+         earlier closing 1 uncertain: whether two help\n\
+         earlier closing 1 next: Do two reminders help?\n\
+         earlier closing 1 reopening evidence: workers read it otherwise\n";
+    let open = "Made-up reminder (E-001)  open  goal #12\n";
+    let question = "question: Does a made-up reminder help?\n";
+    assert_eq!(checkout.says(at, &["experiment", "list"]), open);
+    assert_eq!(
+        checkout.json(at, &["experiment", "list"])[0].get("outcome"),
+        None
+    );
+    assert_eq!(checkout.says(at, &show), format!("{open}{question}{first}"));
+
+    let mut second = closing_as("supported");
+    second[6] = "it helped workers";
+    checkout.says(at, &second);
+    let shown = checkout.json(at, &show);
+    assert_eq!(shown["outcome"], "supported");
+    assert_eq!(
+        shown["learned"],
+        json!(["it helped workers", "it was read"])
+    );
+    assert_eq!(
+        shown["earlier_closings"],
+        json!([{
+            "outcome": "refuted",
+            "learned": ["it did not help", "it was read"],
+            "uncertain": "whether two help",
+            "next": "Do two reminders help?",
+            "reopening_evidence": "workers read it otherwise",
+        }])
+    );
+    experiments::Records::of_checkout(at).all().unwrap();
+
+    let mut again = REOPEN;
+    again[4] = "it wore off";
+    checkout.says(at, &again);
+    let said = checkout.says(at, &show);
+    let both = format!("{open}{question}{first}earlier closing 2 outcome: supported\n");
+    assert!(said.starts_with(&both), "{said}");
+    assert!(
+        said.ends_with("earlier closing 2 reopening evidence: it wore off\n"),
+        "{said}"
+    );
 }
 
 impl Checkout {
