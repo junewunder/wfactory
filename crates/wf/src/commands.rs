@@ -451,10 +451,10 @@ fn execute_tracker(
                 tracker.requeue(UnitId(*id), note, now)
             })?))
         }
-        TrackerCommand::Note { id, text } => {
-            let mut store = open_store(state_dir, now)?;
-            let noted = Tracker::new(&mut store).note(UnitId(*id), text, now)?;
-            out.show(&Moved(noted))
+        TrackerCommand::Note { id, text, .. } => {
+            out.show(&Moved(acting_tracker(state_dir, now, acting, |tracker| {
+                tracker.note(UnitId(*id), text, now)
+            })?))
         }
         TrackerCommand::Recall { id, note } => {
             out.show(&Moved(acting_tracker(state_dir, now, acting, |tracker| {
