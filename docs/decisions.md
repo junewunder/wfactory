@@ -848,6 +848,10 @@ One machine holds one stack lander by a file lock. Across machines there is no l
 
 On a live run the pile of finished pull requests grew for hours while no gap between landings reached 45 minutes, so a rule on silence would never have fired. Age from the first pass of the gate also catches a stack lander that never started, died or is stuck, without wf knowing one exists. A recheck or a fix does not restart it, because a pull request sent round and round is the case to see. It is measured to when GitHub was last asked, since a lander can land work while no lane is free to ask. A failed ask counts: while GitHub cannot be asked little lands either, and stuck work must not drop out of sight.
 
+### A stop in landing is recorded by the keeper of a run that cannot land
+
+When the machine with the stack lander sleeps, nothing on it can say so, and the others see only that landings stop. Late work does not show that, since one pull request can be late while others land. The keeper records the stall because it must wake a reader once: a probe keeps only its latest answer, so a stall worked out when news is read could be confirmed after the reader's cursor had passed it. Here a failed ask does not count, or a machine that lost its own network would blame another. Neither does an answer too old to rule out a landing.
+
 ### A factory's resolver is not taken at its word
 
 A conflict goes to a session only for the files the factory's resolvers did not settle first. A resolver is a function because a factory is Rust already and can run a command from it. wf takes from a resolver only what it staged for the files it was handed, without markers: its word alone could push a half-made merge.
