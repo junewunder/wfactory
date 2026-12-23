@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use experiments::{
-    Arm, Ending, Event, Id, New, Outcome, Records, Trial, Trials, Usage, Verdict, Worker,
+    Arm, Ending, Event, Id, New, Outcome, Records, Trial, Trials, Usage, UsageCount, Verdict,
+    Worker,
 };
 use serde_json::{Map, Value, json};
 
@@ -192,12 +193,58 @@ fn each_session_counts_once_toward_its_experiment_and_trials_past_the_budget_are
 }
 
 #[test]
+fn an_experiment_starts_trials_until_the_recorded_ones_used_its_budget() {
+    let world = World::new();
+    let id = world.experiment("Made-up reminder", &[Event::Start]);
+    let record = world.records.read(id).unwrap();
+    let mut spends = trial(Some(id), 1);
+    spends.sessions = (1..=11).map(|id| id.to_string()).collect();
+    world.appends(&spends);
+    world.trials.starts_another(&record).unwrap();
+
+    let mut last = trial(Some(id), 2);
+    last.sessions = vec![String::from("twelve")];
+    world.appends(&last);
+    let refused = world.trials.starts_another(&record).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("Made-up reminder (E-001) has used 12 of 12 sessions"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn summed_usage_counts_a_trial_that_reported_none_apart_from_one_that_reported_zero() {
+    let mut zero = trial(None, 1);
+    zero.usage = Usage {
+        input_tokens: Some(0),
+        cached_input_tokens: None,
+        output_tokens: Some(0),
+    };
+    let mut unreported = trial(None, 2);
+    unreported.usage = Usage::UNREPORTED;
+    let count = UsageCount::of(&[trial(None, 3), zero, unreported.clone()]);
+    assert_eq!((count.trials, count.trials_without_usage), (3, 1));
+    assert_eq!(
+        count.reported,
+        Usage {
+            input_tokens: Some(1200),
+            cached_input_tokens: None,
+            output_tokens: Some(90),
+        }
+    );
+    assert!(UsageCount::of(&[unreported]).reported.is_unreported());
+}
+
+#[test]
 fn an_open_experiment_without_a_budget_has_no_session_limit() {
     let world = World::new();
     let id = world.experiment("Made-up reminder", &[]);
     let record = world.records.read(id).unwrap();
     let count = world.trials.session_count(&record).unwrap();
     assert_eq!(count.sessions_left(), None);
+    world.trials.starts_another(&record).unwrap();
     assert!(!count.over_budget());
 }
 

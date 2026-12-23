@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+use std::ops::AddAssign;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -132,6 +133,18 @@ impl Usage {
 
     pub fn is_unreported(&self) -> bool {
         *self == Usage::UNREPORTED
+    }
+}
+
+impl AddAssign for Usage {
+    fn add_assign(&mut self, other: Usage) {
+        let sum_of_reported = |left: Option<u64>, right: Option<u64>| {
+            left.into_iter().chain(right).reduce(u64::saturating_add)
+        };
+        self.input_tokens = sum_of_reported(self.input_tokens, other.input_tokens);
+        self.cached_input_tokens =
+            sum_of_reported(self.cached_input_tokens, other.cached_input_tokens);
+        self.output_tokens = sum_of_reported(self.output_tokens, other.output_tokens);
     }
 }
 

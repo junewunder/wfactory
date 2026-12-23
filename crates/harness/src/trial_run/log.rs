@@ -26,11 +26,6 @@ impl Told {
         figures += costs.in_flight.totals;
         figures += costs.ended_without_landing.totals;
         Ok(Told {
-            usage: Usage {
-                input_tokens: figures.total.input_tokens,
-                cached_input_tokens: figures.total.cached_input_tokens,
-                output_tokens: figures.total.output_tokens,
-            },
             facts: [
                 ("reviews", figures.review.sessions),
                 ("sessions_without_full_usage", figures.total.usage_unknown),
@@ -91,6 +86,7 @@ impl Told {
             })?;
             Ok(rows.into_iter().map(|row| row.fields).collect())
         };
+        let used = cost::logged_usage(&reader)?;
         let given = events("arm.given")?.into_iter().next();
         let arm = match &given {
             None => asked.clone(),
@@ -120,6 +116,11 @@ impl Told {
             last_said: events("session.ended")?
                 .last()
                 .and_then(|event| text(event, "said")),
+            usage: Usage {
+                input_tokens: used.input_tokens,
+                cached_input_tokens: used.cached_input_tokens,
+                output_tokens: used.output_tokens,
+            },
             ..Told::nothing(asked)
         })
     }

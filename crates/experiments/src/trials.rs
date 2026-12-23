@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use machines::experiment::State;
 
-use crate::{Arm, Id, Record, Records, Slot, Trial, Verdict};
+use crate::{Arm, Id, Record, Records, SessionCount, Slot, Trial, Verdict};
 
 pub const TRIALS_DIRECTORY: &str = "trials";
 const OUTSIDE_ANY_EXPERIMENT: &str = "no-experiment";
@@ -56,6 +56,14 @@ pub enum TrialError {
         arm: String,
         fixed: String,
         asked: String,
+    },
+    #[error(
+        "{title} has used {count} and starts no more trials: close it with what it found, or run experiment new with --extends {id} for a budget of its own"
+    )]
+    BudgetUsedUp {
+        id: Id,
+        title: String,
+        count: SessionCount,
     },
     #[error(transparent)]
     Experiment(#[from] crate::Error),
