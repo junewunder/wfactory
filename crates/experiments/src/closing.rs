@@ -2,7 +2,7 @@ use machines::experiment::Event;
 use serde::{Deserialize, Serialize};
 
 use crate::records::Error;
-use crate::{Id, Outcome, Record};
+use crate::{ArmCounts, Id, Outcome, Record};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Closing {
@@ -20,12 +20,21 @@ pub struct EarlierClosing {
     pub uncertain: String,
     pub next: String,
     pub reopening_evidence: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trial_counts: Vec<ArmCounts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_used: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::UsageCount>,
 }
 
 impl EarlierClosing {
     fn of(closed: &Record, evidence: &str) -> Option<EarlierClosing> {
         Some(EarlierClosing {
             outcome: closed.outcome?,
+            trial_counts: closed.trial_counts.clone(),
+            sessions_used: closed.sessions_used,
+            usage: closed.usage,
             learned: closed.learned.clone(),
             uncertain: closed.uncertain.clone()?,
             next: closed.next.clone()?,
@@ -41,6 +50,9 @@ pub(crate) fn set_aside(record: &mut Record, evidence: &str) {
     record.learned.clear();
     record.uncertain = None;
     record.next = None;
+    record.trial_counts.clear();
+    record.sessions_used = None;
+    record.usage = None;
 }
 
 pub(crate) fn refuse_forgetting(kept: &Record, record: &Record, event: Event) -> Result<(), Error> {

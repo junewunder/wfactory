@@ -31,6 +31,17 @@ impl LanderOf {
         }
     }
 
+    pub fn taking(scopes: Option<&Scopes>, candidates_scope: Option<&str>) -> LanderOf {
+        let Some(scopes) = scopes else {
+            return LanderOf::Branch;
+        };
+        candidates_scope
+            .filter(|scope| *scope != SHARED_SCOPE && scopes.named(scope).is_some())
+            .map_or(LanderOf::SharedScope, |scope| {
+                LanderOf::UnitScope(scope.to_owned())
+            })
+    }
+
     pub fn scope(&self) -> Option<&str> {
         match self {
             LanderOf::Branch => None,

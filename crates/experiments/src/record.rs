@@ -7,7 +7,7 @@ use strum::{Display, EnumIter, EnumString, IntoEnumIterator};
 use crate::files::Filed;
 use crate::id::OfExperiments;
 use crate::problem::ways_to_change_design;
-use crate::{EarlierClosing, Goal, Id};
+use crate::{ArmCounts, EarlierClosing, Goal, Id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +40,12 @@ pub struct Record {
     pub uncertain: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trial_counts: Vec<ArmCounts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sessions_used: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::UsageCount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) design_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

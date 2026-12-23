@@ -96,6 +96,7 @@ impl Checkout {
                     uncertain: String::from("nothing"),
                     next: String::from("nothing"),
                 },
+                &[],
             )
             .unwrap();
     }

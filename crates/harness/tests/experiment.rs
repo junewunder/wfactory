@@ -846,7 +846,8 @@ fn a_refuted_experiment_shows_each_finding_the_uncertainty_and_the_next_question
          learned: it did not help\n\
          learned: it was read\n\
          uncertain: whether two help\n\
-         next: Do two reminders help?\n"
+         next: Do two reminders help?\n\
+         no trials recorded\n"
     );
     let path = at.join("experiments/E-001.toml");
     let before = std::fs::read(&path).unwrap();
@@ -865,6 +866,85 @@ fn a_refuted_experiment_shows_each_finding_the_uncertainty_and_the_next_question
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
+}
+
+#[test]
+fn show_keeps_the_arm_totals_written_at_close_after_the_trials_are_gone() {
+    let checkout = Checkout::new();
+    let at = &checkout.second;
+    checkout.says(at, &NEW);
+    checkout.says(at, &START);
+    for (arm, case, repeat, verdict, sessions) in [
+        ("reminded", "first", 1, "fail", json!(["one"])),
+        ("plain", "first", 1, "pass", json!(["one", "two"])),
+        ("plain", "first", 2, "pass", json!(["three"])),
+        ("plain", "second", 1, "no_verdict", json!(["two", "four"])),
+    ] {
+        let mut trial = trial_record();
+        trial["arm"]["name"] = json!(arm);
+        trial["case"] = json!(case);
+        trial["repeat"] = json!(repeat);
+        trial["verdict"] = json!({"is": verdict});
+        if verdict == "no_verdict" {
+            trial["verdict"]["reason"] = json!("check unavailable");
+            trial["usage"] = json!({"input_tokens": 17});
+        }
+        trial["sessions"] = sessions;
+        let added = checkout.adds_trial(at, &trial);
+        assert!(added.status.success(), "{added:?}");
+    }
+    checkout.says(at, &CLOSE);
+    let text = std::fs::read_to_string(at.join("experiments/E-001.toml")).unwrap();
+    let record: Value = toml::from_str(&text).unwrap();
+    let counts = json!([
+        {"arm": "plain", "trials": 3, "passes": 2, "fails": 0, "no_verdict": 1, "sessions": 4},
+        {"arm": "reminded", "trials": 1, "passes": 0, "fails": 1, "no_verdict": 0, "sessions": 1}
+    ]);
+    assert_eq!(
+        record["trial_counts"], counts,
+        "count shared sessions once per arm: {text}"
+    );
+    assert_eq!(
+        record["sessions_used"], 4,
+        "count shared sessions once across arms: {text}"
+    );
+    let show = ["experiment", "show", "E-001"];
+    let shown = checkout.says(at, &show);
+    assert!(
+        shown.contains(
+            "tokens reported: 17 in, unknown cached, unknown out\n3 of 4 trials reported no usage"
+        ),
+        "show the token totals saved at close: {shown}"
+    );
+    let table = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        table.contains(
+            "ARM TRIALS PASSES FAILS NO VERDICT SESSIONS plain 3 2 0 1 4 reminded 1 0 1 0 1"
+        ),
+        "{shown}"
+    );
+    let trials = checkout.state_dir.join("trials");
+    std::fs::write(trials.join("E-001/broken.json"), "{").unwrap();
+    assert_eq!(checkout.says(at, &show), shown);
+    std::fs::remove_dir_all(trials).unwrap();
+    assert_eq!(checkout.says(at, &show), shown);
+    let saved = checkout.json(at, &show);
+    assert_eq!(saved["trial_counts"], counts);
+    assert_eq!(
+        saved["usage"],
+        json!({"trials": 4, "trials_without_usage": 3, "input_tokens": 17})
+    );
+    assert_eq!(
+        saved["sessions_used"], 4,
+        "show the distinct count saved at close"
+    );
+    checkout.says(at, &REOPEN);
+    let reopened = checkout.json(at, &show);
+    assert!(reopened.get("trial_counts").is_none());
+    let earlier = &reopened["earlier_closings"][0];
+    assert_eq!(earlier["trial_counts"], counts);
+    assert_eq!(earlier["usage"], saved["usage"]);
+    assert_eq!(earlier["sessions_used"], 4);
 }
 
 #[test]
