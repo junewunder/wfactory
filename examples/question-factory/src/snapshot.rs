@@ -1,21 +1,35 @@
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use wf::anyhow::{self, Context, bail};
+use wf::anyhow::{self, Context};
 
 pub struct Snapshot<'a> {
     root: &'a Path,
     commit: &'a str,
 }
 
+const REGULAR_FILE: &str = "100";
+const LINK: &str = "120000";
+
 struct Entry {
+    mode: String,
     kind: String,
     object: String,
+    path: String,
+}
+
+pub enum Place {
+    Files,
+    OnlyLinks,
+    Nothing,
+}
+
+pub fn without_end_slash(path: &str) -> &str {
+    path.strip_suffix('/').unwrap_or(path)
 }
 
 pub fn stays_inside(path: &str) -> bool {
-    path.strip_suffix('/')
-        .unwrap_or(path)
+    without_end_slash(path)
         .split('/')
         .all(|part| !matches!(part, "" | "." | ".."))
 }
@@ -52,33 +66,33 @@ impl<'a> Snapshot<'a> {
             .context("cannot run git: install it")
     }
 
-    fn entry(&self, path: &str) -> anyhow::Result<Option<Entry>> {
-        let path = path.strip_suffix('/').unwrap_or(path);
-        let listed = self.git(&["ls-tree", "-z", "--full-tree", self.commit, "--", path])?;
+    fn listed(&self, options: &[&str], within: &[&str]) -> anyhow::Result<Vec<Entry>> {
+        let mut args = vec!["ls-tree", "-z", "--full-tree"];
+        args.extend(options);
+        args.extend([self.commit, "--"]);
+        args.extend(within);
+        let listed = self.git(&args)?;
         if !listed.status.success() {
             return Err(failed("ls-tree", &listed));
         }
-        let listed = text(&listed);
-        let Some((described, _)) = listed.split_once('\t') else {
-            return Ok(None);
-        };
-        let [_, kind, object] = described.split(' ').collect::<Vec<_>>()[..] else {
-            bail!("git ls-tree said {described:?}, which is not a mode, a kind and an object");
-        };
-        Ok(Some(Entry {
-            kind: kind.to_owned(),
-            object: object.to_owned(),
-        }))
+        text(&listed).split_terminator('\0').map(entry).collect()
     }
 
-    pub fn can_search_in(&self, path: &str) -> anyhow::Result<bool> {
-        Ok(self
-            .entry(path)?
-            .is_some_and(|entry| matches!(entry.kind.as_str(), "blob" | "tree")))
+    pub fn place(&self, path: &str) -> anyhow::Result<Place> {
+        let entries = self.listed(&["-r"], &[path])?;
+        let holds = |mode: &str| entries.iter().any(|entry| entry.mode.starts_with(mode));
+        Ok(if holds(REGULAR_FILE) {
+            Place::Files
+        } else if holds(LINK) {
+            Place::OnlyLinks
+        } else {
+            Place::Nothing
+        })
     }
 
     pub fn file(&self, path: &str) -> anyhow::Result<Option<String>> {
-        let Some(entry) = self.entry(path)?.filter(|entry| entry.kind == "blob") else {
+        let entries = self.listed(&[], &[without_end_slash(path)])?;
+        let Some(entry) = entries.iter().find(|entry| entry.kind == "blob") else {
             return Ok(None);
         };
         let shown = self.git(&["cat-file", "blob", &entry.object])?;
@@ -88,25 +102,16 @@ impl<'a> Snapshot<'a> {
         Ok(Some(text(&shown)))
     }
 
-    pub fn paths(&self, within: &[String]) -> anyhow::Result<Vec<String>> {
-        let mut args = vec!["ls-tree", "-r", "-z", "--name-only", "--full-tree"];
-        args.extend([self.commit, "--"]);
-        args.extend(within.iter().map(String::as_str));
-        let listed = self.git(&args)?;
-        if !listed.status.success() {
-            return Err(failed("ls-tree", &listed));
-        }
-        Ok(text(&listed)
-            .split_terminator('\0')
-            .map(String::from)
-            .collect())
+    pub fn paths(&self, within: &[&str]) -> anyhow::Result<Vec<String>> {
+        let entries = self.listed(&["-r"], within)?;
+        Ok(entries.into_iter().map(|entry| entry.path).collect())
     }
 
     pub fn lines_with(
         &self,
         wanted: &str,
         whole_words: bool,
-        within: &[String],
+        within: &[&str],
     ) -> anyhow::Result<Vec<String>> {
         let mut args = vec![
             "grep",
@@ -120,7 +125,7 @@ impl<'a> Snapshot<'a> {
         ];
         args.extend(whole_words.then_some("--word-regexp"));
         args.extend(["-e", wanted, self.commit, "--"]);
-        args.extend(within.iter().map(String::as_str));
+        args.extend(within);
         let found = self.git(&args)?;
         match found.status.code() {
             Some(0) => Ok(text(&found)
@@ -135,6 +140,24 @@ impl<'a> Snapshot<'a> {
     fn without_commit(&self, line: &str) -> String {
         line.replacen(&format!("{}:", self.commit), "", 1)
     }
+}
+
+fn entry(listed: &str) -> anyhow::Result<Entry> {
+    let read = || {
+        let (described, path) = listed.split_once('\t')?;
+        let [mode, kind, object] = described.split(' ').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        Some(Entry {
+            mode: mode.to_owned(),
+            kind: kind.to_owned(),
+            object: object.to_owned(),
+            path: path.to_owned(),
+        })
+    };
+    read().with_context(|| {
+        format!("git ls-tree said {listed:?}, which is not a mode, a kind, an object and a path")
+    })
 }
 
 fn text(output: &Output) -> String {

@@ -197,6 +197,14 @@ fn a_claim_of_absence_fails_when_its_search_finds_something() {
             "by = \"text\", for = \"unwrap_or\", within = [\"src/\"]",
             "src/till.rs:2:",
         ),
+        (
+            "by = \"word\", for = \"parse_price\", within = [\"src/till.rs/\"]",
+            "src/till.rs:2:",
+        ),
+        (
+            "by = \"path\", for = \"till\", within = [\"src/till.rs/\"]",
+            "  src/till.rs",
+        ),
     ] {
         only(
             &world.check(&absent("unused", search)),
@@ -244,6 +252,38 @@ fn a_claim_of_absence_must_cite_a_search_that_could_find_something() {
             &["claim \"unused\"", "stands on one line"],
         );
     }
+}
+
+#[test]
+fn a_claim_of_absence_cannot_search_within_a_link_since_git_follows_none() {
+    let mut world = World::new();
+    std::fs::create_dir(world.repo.join("links")).unwrap();
+    for (link, target) in [
+        ("till.rs", "src/till.rs"),
+        ("lib", "src"),
+        ("links/lib", "../src"),
+    ] {
+        std::os::unix::fs::symlink(target, world.repo.join(link)).unwrap();
+    }
+    world.commit = world.commit_all();
+    for within in ["till.rs", "lib", "lib/", "links", "links/lib"] {
+        for by in ["text", "word", "path"] {
+            let search = format!("by = \"{by}\", for = \"parse_price\", within = [\"{within}\"]");
+            only(
+                &world.check(&absent("unused", &search)),
+                &[
+                    "claim \"unused\"",
+                    "only symbolic links",
+                    "name the file or folder the link points to",
+                ],
+            );
+        }
+    }
+    let through = "by = \"text\", for = \"parse_price\", within = [\"lib/till.rs\"]";
+    only(
+        &world.check(&absent("unused", through)),
+        &["claim \"unused\"", "no file or folder at the commit"],
+    );
 }
 
 #[test]

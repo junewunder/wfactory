@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use wf::anyhow;
 
-use crate::snapshot::{Snapshot, stays_inside};
+use crate::snapshot::{Place, Snapshot, stays_inside, without_end_slash};
 
 pub const SEARCHES: [(&str, &str); 3] = [
     (
@@ -34,6 +34,13 @@ pub struct Search {
 }
 
 impl Search {
+    fn places(&self) -> Vec<&str> {
+        self.within
+            .iter()
+            .map(|path| without_end_slash(path))
+            .collect()
+    }
+
     pub fn refusal(&self, snapshot: &Snapshot<'_>) -> anyhow::Result<Option<String>> {
         if self.wanted.trim().is_empty() || self.wanted.contains(['\n', '\r', '\0']) {
             return Ok(Some(format!(
@@ -41,11 +48,24 @@ impl Search {
                 self.wanted
             )));
         }
-        for path in &self.within {
-            if !stays_inside(path) || !snapshot.can_search_in(path)? {
-                return Ok(Some(format!(
-                    "searches within {path:?}, which is no file or folder at the commit, so it would find nothing whatever the repository holds: name one by its path from the repository's root, or leave `within` out to search everything"
-                )));
+        for path in self.places() {
+            let place = if stays_inside(path) {
+                snapshot.place(path)?
+            } else {
+                Place::Nothing
+            };
+            match place {
+                Place::Files => {}
+                Place::OnlyLinks => {
+                    return Ok(Some(format!(
+                        "searches within {path:?}, which holds only symbolic links at the commit, and a search follows none, so it would find nothing whatever the repository holds: name the file or folder the link points to"
+                    )));
+                }
+                Place::Nothing => {
+                    return Ok(Some(format!(
+                        "searches within {path:?}, which is no file or folder at the commit, so it would find nothing whatever the repository holds: name one by its path from the repository's root, or leave `within` out to search everything"
+                    )));
+                }
             }
         }
         Ok(None)
@@ -53,10 +73,10 @@ impl Search {
 
     pub fn run(&self, snapshot: &Snapshot<'_>) -> anyhow::Result<Vec<String>> {
         match self.by {
-            By::Text => snapshot.lines_with(&self.wanted, false, &self.within),
-            By::Word => snapshot.lines_with(&self.wanted, true, &self.within),
+            By::Text => snapshot.lines_with(&self.wanted, false, &self.places()),
+            By::Word => snapshot.lines_with(&self.wanted, true, &self.places()),
             By::Path => Ok(snapshot
-                .paths(&self.within)?
+                .paths(&self.places())?
                 .into_iter()
                 .filter(|path| path.contains(&self.wanted))
                 .collect()),
