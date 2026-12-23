@@ -1,0 +1,334 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::process::Command;
+
+use serde_json::{Value, json};
+use support::github::GitHub;
+use support::runner::{Runner, wait_until};
+use support::synthetic_case::{READY_GATE, adds_a_synthetic_case};
+use support::{answers, git, succeeds};
+
+const CASES: [&str; 2] = ["greet", "salute"];
+const LANE: [&str; 6] = [
+    "lane",
+    "--name",
+    "e",
+    "--kind",
+    "experiments",
+    "--until-empty",
+];
+const GREETS_THE_WORLD: &str = "echo 'hello, world' >> greeting.txt";
+const THE_CHANGED_ARM_GREETS_NOBODY_WE_KNOW: &str = r#"case "$WF_STATE_DIR" in
+  *.current-*) echo 'hello, moon' >> greeting.txt ;;
+  *.minimal-*) echo 'hello, world' >> greeting.txt ;;
+esac"#;
+const GIVES_UP_AT_ONCE: &str = r#"echo started >> "$saw"
+if [ -f "$saw.waits" ] && [ "$(wc -l < "$saw")" -eq 2 ]; then
+  while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done
+fi
+eval "$WF_SUBMIT --outcome cant --report 'nobody to greet'"
+exit 0"#;
+
+struct Checkout {
+    github: GitHub,
+}
+
+impl Checkout {
+    fn with_an_experiment(session_budget: &str, limit: &str) -> Checkout {
+        let checkout = Checkout::with_an_open_experiment(limit);
+        let start = [
+            "experiment",
+            "start",
+            "E-001",
+            "--baseline",
+            "none",
+            "--change",
+            "one",
+            "--session-budget",
+            session_budget,
+            "--stop-rule",
+            "stop",
+        ];
+        succeeds(checkout.github.runs(&start));
+        checkout.lands_its_files();
+        checkout
+    }
+
+    fn with_an_open_experiment(limit: &str) -> Checkout {
+        let github = GitHub::with_a_ready_issue();
+        for case in CASES {
+            adds_a_synthetic_case(&github.world, case, READY_GATE);
+        }
+        succeeds(github.runs(&[
+            "experiment",
+            "new",
+            "--name",
+            "Made-up reminder",
+            "--question",
+            "Does it help?",
+            "--goal",
+            "#12",
+        ]));
+        let path = github.world.repo().join("experiments/E-001.toml");
+        let written = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            path,
+            format!(
+                "{written}cases = {CASES:?}\n[arms]\nbaseline = \"minimal\"\nchanged = \"current\"\nrepeats = 1\n{limit}\n"
+            ),
+        )
+        .unwrap();
+        Checkout { github }
+    }
+
+    fn lands_its_files(&self) {
+        let repo = self.github.world.repo();
+        git(&repo, &["add", "-A"]);
+        git(
+            &repo,
+            &["commit", "-q", "-m", "an experiment and its cases"],
+        );
+        git(&repo, &["push", "-q", "origin", "main"]);
+    }
+
+    fn workers_give_up_at_once(&self) {
+        self.github.world.worker_first(GIVES_UP_AT_ONCE);
+        let worker = self.github.world.at("bin/worker");
+        self.github
+            .world
+            .installs("claude", &format!("exec '{}'", worker.display()));
+    }
+
+    fn queues_it(&self) {
+        succeeds(self.github.runs(&[
+            "tracker",
+            "add",
+            "Try the reminder",
+            "--kind",
+            "experiment",
+            "--payload",
+            r#"{"experiment": "E-001"}"#,
+        ]));
+    }
+
+    fn lane(&self) -> Command {
+        self.github.runs(&LANE)
+    }
+
+    fn works_it(&self) -> Worked {
+        self.queues_it();
+        succeeds(self.lane());
+        self.worked()
+    }
+
+    fn worked(&self) -> Worked {
+        let shown = self.github.unit();
+        Worked {
+            state: shown["unit"]["state"].as_str().unwrap().to_owned(),
+            attempt: shown["unit"]["attempt"].as_u64().unwrap(),
+            note: shown["transitions"].as_array().unwrap().last().unwrap()["note"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            trials: self.trials(),
+        }
+    }
+
+    fn trials(&self) -> Vec<Value> {
+        let shown = answers(
+            self.github
+                .runs(&["--json", "experiment", "trials", "E-001"]),
+        );
+        shown["trials"].as_array().unwrap().clone()
+    }
+
+    fn planned(&self) -> Vec<[Value; 3]> {
+        let shown = answers(self.github.runs(&["--json", "experiment", "plan", "E-001"]));
+        let planned = shown["trials"].as_array().unwrap().iter();
+        planned
+            .map(|trial| ["case", "arm", "repeat"].map(|key| trial[key].clone()))
+            .collect()
+    }
+
+    fn sessions_started(&self) -> usize {
+        self.github.world.saw().len()
+    }
+
+    fn starts_a_lane_that_reaches_the_second_trial(&self) -> Runner {
+        self.workers_give_up_at_once();
+        std::fs::write(self.github.world.at("saw.waits"), "").unwrap();
+        self.queues_it();
+        let runner = Runner::starts(self.lane());
+        wait_until("a second trial started", || self.sessions_started() == 2);
+        assert_eq!(self.trials().len(), 1);
+        runner
+    }
+
+    fn lets_the_second_trial_go_on(&self) {
+        std::fs::write(self.github.world.at("saw.go"), "").unwrap();
+    }
+}
+
+#[derive(Debug)]
+struct Worked {
+    state: String,
+    attempt: u64,
+    note: String,
+    trials: Vec<Value>,
+}
+
+impl Worked {
+    fn slots(&self) -> Vec<[Value; 3]> {
+        self.trials
+            .iter()
+            .map(|trial| {
+                [
+                    trial["case"].clone(),
+                    trial["arm"]["name"].clone(),
+                    trial["repeat"].clone(),
+                ]
+            })
+            .collect()
+    }
+
+    fn ends_finished_saying(&self, parts: &[&str]) {
+        assert_eq!(self.state, "done", "{self:#?}");
+        for part in parts {
+            assert!(self.note.contains(part), "{part}: {self:#?}");
+        }
+    }
+}
+
+#[test]
+fn an_experiment_of_two_cases_ends_finished_with_a_record_of_each_planned_trial() {
+    let checkout = Checkout::with_an_experiment("9", "");
+    checkout.github.world.workers_edit_by(GREETS_THE_WORLD);
+    let before = checkout.github.world.origin_refs();
+    let worked = checkout.works_it();
+    worked.ends_finished_saying(&[
+        "finished: Made-up reminder (E-001) has 4 of its 4 planned trials recorded",
+        "every trial in its plan has run",
+    ]);
+    assert_eq!(worked.slots(), checkout.planned());
+    for trial in &worked.trials {
+        assert_eq!(trial["verdict"], json!({"is": "pass"}), "{trial:#}");
+    }
+    assert_eq!(checkout.github.world.origin_refs(), before);
+    let asked = checkout.github.world.gh_calls();
+    assert!(
+        !asked.iter().any(|call| call.starts_with("pr ")),
+        "{asked:#?}"
+    );
+}
+
+#[test]
+fn it_stops_once_its_session_budget_has_none_left() {
+    let checkout = Checkout::with_an_experiment("3", "");
+    checkout.workers_give_up_at_once();
+    let worked = checkout.works_it();
+    worked.ends_finished_saying(&[
+        "3 of its 4 planned trials recorded",
+        "its session budget has none left, with 3 of 3 sessions used",
+    ]);
+    assert_eq!(worked.slots(), checkout.planned()[..3]);
+    assert_eq!(checkout.sessions_started(), 3);
+}
+
+#[test]
+fn it_stops_once_as_many_cases_flipped_to_fail_as_its_limit() {
+    let checkout = Checkout::with_an_experiment("9", "max_cases_flipped_to_fail = 1");
+    checkout
+        .github
+        .world
+        .workers_edit_by(THE_CHANGED_ARM_GREETS_NOBODY_WE_KNOW);
+    let worked = checkout.works_it();
+    worked.ends_finished_saying(&[
+        "2 of its 4 planned trials recorded",
+        "1 case flipped to fail and its limit is 1",
+    ]);
+    assert_eq!(worked.slots(), checkout.planned()[..2]);
+}
+
+#[test]
+fn a_lane_killed_after_a_trial_and_started_again_runs_no_trial_twice() {
+    let checkout = Checkout::with_an_experiment("9", "");
+    checkout
+        .starts_a_lane_that_reaches_the_second_trial()
+        .dies_with_its_lane();
+    checkout.lets_the_second_trial_go_on();
+    succeeds(checkout.lane());
+    let worked = checkout.worked();
+    worked.ends_finished_saying(&["4 of its 4 planned trials recorded"]);
+    assert_eq!(worked.attempt, 1);
+    assert_eq!(worked.slots(), checkout.planned());
+    assert_eq!(checkout.sessions_started(), 4);
+}
+
+#[test]
+fn a_later_attempt_goes_on_from_the_trials_recorded_and_the_one_left_unfinished() {
+    let checkout = Checkout::with_an_experiment("9", "");
+    let lane = checkout.starts_a_lane_that_reaches_the_second_trial();
+    let jobs = answers(checkout.github.runs(&["--json", "job", "list"]));
+    let trial = jobs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|job| job["state"] == "running" && job["spec"].to_string().contains(r#""trial""#))
+        .unwrap_or_else(|| panic!("no trial runs: {jobs:#}"));
+    succeeds(
+        checkout
+            .github
+            .runs(&["job", "stop", &trial["id"].to_string()]),
+    );
+    checkout.lets_the_second_trial_go_on();
+    lane.ends();
+    let worked = checkout.worked();
+    worked.ends_finished_saying(&["4 of its 4 planned trials recorded"]);
+    assert_eq!(worked.attempt, 2);
+    assert_eq!(worked.slots(), checkout.planned());
+    assert_eq!(checkout.sessions_started(), 4);
+}
+
+#[test]
+fn an_experiment_not_running_on_the_default_branch_starts_no_session() {
+    let checkout = Checkout::with_an_open_experiment("");
+    checkout.lands_its_files();
+    checkout.workers_give_up_at_once();
+    let worked = checkout.works_it();
+    assert_eq!(worked.state, "stuck");
+    for part in [
+        "Made-up reminder (E-001) is open on the default branch",
+        "experiment start E-001",
+    ] {
+        assert!(worked.note.contains(part), "{part}: {worked:#?}");
+    }
+    assert!(worked.trials.is_empty());
+    assert_eq!(checkout.sessions_started(), 0);
+}
+
+#[test]
+fn a_lane_started_with_no_kind_named_never_takes_an_experiment() {
+    let checkout = Checkout::with_an_experiment("9", "");
+    checkout.queues_it();
+    checkout.github.works_the_issue();
+    checkout.github.works_the_issue();
+    let units = answers(checkout.github.runs(&["--json", "tracker", "list"]));
+    let kinds: Vec<(&str, bool)> = units
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|unit| {
+            (
+                unit["kind"].as_str().unwrap(),
+                unit["state"] == "queued" && unit["attempt"] == 0,
+            )
+        })
+        .collect();
+    assert!(
+        kinds.contains(&("experiment", true)) && kinds.contains(&("issue", false)),
+        "{units:#}"
+    );
+    assert!(checkout.trials().is_empty());
+}

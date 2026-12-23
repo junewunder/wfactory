@@ -8,10 +8,12 @@ mod new;
 mod plan;
 mod relate;
 mod rename;
+mod reopen;
 mod show;
 mod start;
 mod trial;
 mod trials;
+mod unit;
 
 use experiments::{Record, Records, SessionCount, State};
 use wf::anyhow::Result;
@@ -34,12 +36,16 @@ enum Experiment {
     Compare(compare::Compare),
     Finding(finding::Finding),
     Close(close::Close),
+    Reopen(reopen::Reopen),
     #[command(subcommand)]
     Trial(trial::Trial),
 }
 
 pub fn register(factory: Factory) -> Factory {
-    factory.command(command(), run)
+    factory
+        .command(command(), run)
+        .program(unit::KIND, unit::work)
+        .queued_lane(unit::LANE, unit::KIND)
 }
 
 fn command() -> Command {
@@ -65,6 +71,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         Experiment::Compare(compare) => compare.run(hand),
         Experiment::Finding(finding) => finding.run(hand),
         Experiment::Close(close) => close.run(hand),
+        Experiment::Reopen(reopen) => reopen.run(hand),
         Experiment::Trial(trial) => trial.run(hand),
     }
 }

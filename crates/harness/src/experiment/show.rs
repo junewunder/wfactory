@@ -3,12 +3,14 @@ use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value, json};
 
-const SHOWN_OTHERWISE: [&str; 9] = [
+const EARLIER: &str = "earlier_closings";
+const SHOWN_OTHERWISE: [&str; 10] = [
     "title",
     "id",
     "name",
     "status",
     "goal",
+    EARLIER,
     "parent",
     "replaced_by",
     "chain",
@@ -18,7 +20,7 @@ const SHOWN_OTHERWISE: [&str; 9] = [
 #[derive(Args)]
 #[command(
     about = "Show everything the record of one experiment holds, the chain it follows from and what follows from it",
-    long_about = "Show everything the record of one experiment holds, then the chain it follows from, first ancestor first, then the experiments that follow directly from it. One that another replaces says so in its first line. Each distinct session id across its trials in this state directory counts once toward its session budget. The tokens are the sums its trials reported, with how many trials reported none."
+    long_about = "Show everything the record of one experiment holds, then what it was closed with before each reopen, oldest first, then the chain it follows from, first ancestor first, then the experiments that follow directly from it. One that another replaces says so in its first line. Each distinct session id across its trials in this state directory counts once toward its session budget. The tokens are the sums its trials reported, with how many trials reported none."
 )]
 pub struct Show {
     #[arg(help = "The experiment's id, such as E-001")]
@@ -39,6 +41,9 @@ impl Show {
             } else if !SHOWN_OTHERWISE.contains(&key.as_str()) {
                 lines.extend(described(&key.replace('_', " "), value));
             }
+        }
+        for (nth, earlier) in (1..).zip(json[EARLIER].as_array().into_iter().flatten()) {
+            lines.extend(described(&format!("earlier closing {nth}"), earlier));
         }
         let mut json = super::with_sessions(json, sessions);
         if usage.trials > 0 {

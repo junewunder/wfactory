@@ -13,13 +13,13 @@ use wf::anyhow::{Context, Result, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Judged, Timestamp, UnitState, json};
 
+use crate::issue_work::ASSIGNMENT;
+use crate::issue_work::rounds::{ACCEPTANCE_FAILED, GATE_FAILED, REVIEW_ROUNDS, SESSION_ENDED};
 use crate::trial_run::candidate::{Built, CandidateBranch};
 use crate::trial_run::log::Told;
 use crate::trial_run::place::Place;
 use crate::trial_run::tidy::Tidy;
-use crate::{
-    ACCEPTANCE_FAILED, ASSIGNMENT, GATE_FAILED, REVIEW_ROUNDS, SESSION_ENDED, arm, worker,
-};
+use crate::{arm, worker};
 
 const NAME: &str = "trial";
 const WORLDS_DIR: &str = "trial-worlds";

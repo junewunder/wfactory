@@ -1,12 +1,13 @@
 use serde_json::Value;
 use wf::report::shell::{InlineScript, Pipeline, Simple, normalize_code};
-use wf::report::{BASH_TOOL, READ_TOOL, Step, read_path};
+use wf::report::{BASH_TOOL, GREP_TOOL, READ_TOOL, Step, read_path};
 
 use crate::assignment::rereads;
 use crate::calls::{Call, Calls};
 use crate::friction::Kind;
 use crate::jobs_directory;
 use crate::offered_commands;
+use crate::sleep_poll;
 
 #[derive(Debug)]
 pub struct Detector {
@@ -21,6 +22,10 @@ pub struct Detector {
 #[derive(Debug)]
 pub enum Finds {
     InEachCall(fn(&Calls, &Call) -> Vec<String>),
+    InEachCallBesideTheNext {
+        detour: &'static str,
+        is_taken: fn(&Calls, &Call, Option<&Call>) -> bool,
+    },
     BeforeFirstEdit {
         detour: &'static str,
         calls: for<'a> fn(&Calls, &[&'a Call]) -> Vec<&'a Call>,
@@ -83,7 +88,18 @@ pub const DETECTORS: &[Detector] = &[
         reads_events: the_calls_of,
         reads_tool: is_bash,
         reads_offer: false,
-        finds: Finds::InEachCall(detours),
+        finds: Finds::InEachCall(jobs_directory_searches),
+    },
+    Detector {
+        kind: Kind::Detour,
+        detours: &[sleep_poll::DETOUR],
+        reads_events: the_calls_of,
+        reads_tool: |tool| is_bash(tool) || tool == READ_TOOL || tool == GREP_TOOL,
+        reads_offer: false,
+        finds: Finds::InEachCallBesideTheNext {
+            detour: sleep_poll::DETOUR,
+            is_taken: sleep_poll::is_loop,
+        },
     },
     Detector {
         kind: Kind::Detour,
@@ -154,7 +170,7 @@ fn reads(calls: &Calls, call: &Call) -> Vec<String> {
         .collect()
 }
 
-fn detours(calls: &Calls, call: &Call) -> Vec<String> {
+fn jobs_directory_searches(calls: &Calls, call: &Call) -> Vec<String> {
     jobs_directory::is_searched_by(calls, call)
         .then(|| String::from(jobs_directory::DETOUR))
         .into_iter()

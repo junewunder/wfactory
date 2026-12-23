@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cases::{
-    ASSIGNMENT_DIR, CASES_DIR, Candidate, Checked, Materialized, REPO_DIR, Use, check, materialize,
-    materialize_from, pack, record,
+    ASSIGNMENT_DIR, CASES_DIR, Candidate, Checked, Materialized, REPO_DIR, Standing, Use, check,
+    materialize, materialize_from, pack, record, validate,
 };
 use wf::Judged;
 
@@ -115,6 +115,8 @@ impl Checkout {
         .unwrap()
     }
 }
+
+const ONLY_THE_EXAMPLE: &str = "#!/bin/sh\ncat >/dev/null\necho 7\n";
 
 fn solves(repo: &Path) {
     std::fs::write(repo.join(PROGRAM), SOLUTION).unwrap();
@@ -309,4 +311,37 @@ fn a_synthetic_case_is_neither_packed_nor_taken_from_a_packed_directory() {
     assert!(!out.exists());
     let from = materialize_from(&root, &state_dir, ID, &out, Use::Development).unwrap_err();
     assert!(format!("{from:#}").contains("leave out --from"), "{from:#}");
+}
+
+#[test]
+fn its_alternatives_are_patches_against_its_base_directory_and_it_needs_no_landed_revision() {
+    let checkout = Checkout::new();
+    let repo = checkout.materializes().at.join(REPO_DIR);
+    for (alternative, program) in [
+        ("right/reads-the-rest.patch", SOLUTION),
+        ("wrong/only-the-example.patch", ONLY_THE_EXAMPLE),
+    ] {
+        std::fs::write(repo.join(PROGRAM), program).unwrap();
+        let patch = checkout.folder().join(alternative);
+        std::fs::create_dir_all(patch.parent().unwrap()).unwrap();
+        std::fs::write(patch, format!("{}\n", git(&repo, &["diff", "--binary"]))).unwrap();
+    }
+    let validity = validate(
+        &checkout.root(),
+        &checkout.state_dir(),
+        ID,
+        Use::Development,
+    )
+    .unwrap();
+    assert_eq!(validity.standing, Standing::Valid, "{validity:?}");
+    let runs: Vec<&str> = validity.runs.iter().map(|run| run.run.as_str()).collect();
+    assert_eq!(
+        runs,
+        [
+            "base",
+            "no such revision",
+            "right/reads-the-rest.patch",
+            "wrong/only-the-example.patch"
+        ]
+    );
 }

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde::Serialize;
 
+use crate::held::Holds;
 use crate::kept::Kept;
 use crate::transcript;
 
@@ -35,7 +36,8 @@ impl Collected {
 
 pub fn collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected> {
     let files = lane::transcript_files(transcripts)?;
-    let mut kept = Kept::open(state_dir)?;
+    let holds = Holds::read(state_dir)?;
+    let mut kept = Kept::open(state_dir, &holds)?;
     let mut added = 0;
     let mut unreadable_lines = 0;
     for path in &files {
@@ -43,13 +45,12 @@ pub fn collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected
         let file = File::open(path).with_context(cannot_read)?;
         let read = transcript::read(BufReader::new(file)).with_context(cannot_read)?;
         unreadable_lines += read.unreadable_lines;
-        for follow_up in &read.follow_ups {
-            added += usize::from(kept.add(follow_up)?);
+        for mut follow_up in read.follow_ups {
+            follow_up.unit = holds.at(&follow_up.session, follow_up.at).cloned();
+            added += usize::from(kept.add(&follow_up)?);
         }
     }
-    if added > 0 {
-        kept.write()?;
-    }
+    kept.write_if_changed()?;
     let collected = Collected {
         transcripts: files.len(),
         added,
