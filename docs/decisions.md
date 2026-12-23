@@ -964,6 +964,10 @@ A failed gate may run again at the merge base under the same check name, and tha
 
 A merge changes the branch, and the run keeps its own copy, so calling merged work active would tell the owner something works that the run does not have. With no run open, or a copy that is gone, `goals list` could still say landed. A reader would take that for not active, which nobody checked, so the issue is unknown and the landing stays in its evidence. An issue that landed twice is judged by its last landing, since a run that holds only the first lacks what the second one put right.
 
+### An open correction, not the view, puts a goal first in the report
+
+A landing after a correction moves the owner's view back to not seen, since there is something new to look at. Grouped by the view alone, a corrected goal would leave the first group at the moment it could show an answer. So a goal stays there until the owner has seen it, which closes its corrections.
+
 ### The report names ids inside the text it quotes
 
 The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end. What to try is the exception: it is mostly a command, and a title put inside a command would stop it from running. A path of the machine still goes: better a command to mend than a path others can read.
@@ -978,7 +982,7 @@ GitHub's changes reach `goals report` only through the list the last refresh kep
 
 ### Text the report quotes keeps one line and no path of the machine
 
-The report is to be posted where others read it, and a stuck unit's reason often ends in a gate's output or a review. No filter can tell which of those lines are safe, and the first usually says what went wrong. Any absolute path goes, since a list of known directories misses the next machine's. The words for a path outside the checkout are in square brackets because GitHub drops what looks like an HTML tag. The bound of 500 characters leaves most goals' first paragraph whole. The owner's corrections follow the same rules where `goals list` prints them, and sessions still read them whole.
+The report is to be posted where others read it, and a stuck unit's reason often ends in a gate's output or a review. No filter can tell which of those lines are safe, and the first usually says what went wrong. Any absolute path goes, since a list of known directories misses the next machine's. The words for a path outside the checkout are in square brackets because GitHub drops what looks like an HTML tag. The bound of 500 characters leaves most goals' first paragraph whole. The owner's corrections follow the same rules where `goals list` and `goals report` print them, and sessions still read them whole.
 
 ### The report prints a command for each option, not one for the question
 

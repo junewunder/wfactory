@@ -6,6 +6,7 @@ use crate::free_text::Places;
 use crate::grouped::Goals;
 use crate::listing::Listing;
 use crate::names::Names;
+use crate::owner_view::OwnerViews;
 use crate::work::Work;
 
 pub(crate) struct Records<'a> {
@@ -14,6 +15,7 @@ pub(crate) struct Records<'a> {
     pub questions: Vec<Question>,
     pub names: Names<'a>,
     pub goals: Goals,
+    pub owner_views: OwnerViews,
 }
 
 impl<'a> Records<'a> {
@@ -28,6 +30,7 @@ impl<'a> Records<'a> {
         Ok(Records {
             names: Names::read(listing, &work, &units, &questions, places)?,
             goals: Goals::of(listing, &work, places),
+            owner_views: work.owner_views,
             store,
             units,
             questions,
