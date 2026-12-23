@@ -1204,7 +1204,10 @@ dependencies = [
 name = "test-services"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "os",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

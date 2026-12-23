@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use os::{
-    ForgetError, Installed, JobName, JobSpec, Memory, Observed, Os, Service, StartError, Systemd,
+    ForgetError, Installed, JobName, JobSpec, Memory, Observed, Os, ReadLimits, Service,
+    StartError, Systemd,
 };
 
 const LIMIT: Duration = Duration::from_millis(300);
@@ -69,6 +70,66 @@ fn a_hanging_systemctl_is_unknown_within_the_limit_and_never_absent() {
     let (held, took) = timed(|| os.memory_held(&name()));
     assert!(matches!(held, Memory::Unknown { .. }), "{held:?}");
     assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+fn calls_to(systemctl: &str, call: impl FnOnce(&Systemd)) -> usize {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = dir.path().join("calls");
+    let program = script(
+        dir.path(),
+        "systemctl",
+        &format!(
+            "cd '{}'\necho \"$*\" >> calls\n{systemctl}",
+            dir.path().display()
+        ),
+    );
+    let os = Systemd::new()
+        .with_systemctl(&program)
+        .with_limit(LIMIT)
+        .with_read_limits(ReadLimits {
+            first_try: LIMIT,
+            second_try: Duration::from_secs(60),
+        });
+    call(&os);
+    std::fs::read_to_string(calls).unwrap().lines().count()
+}
+
+#[test]
+fn every_read_is_asked_once_more_after_no_answer_and_waits_longer_the_second_time() {
+    type Reads = fn(&Systemd) -> bool;
+    let reads: [(&str, &str, Reads); 6] = [
+        ("observe", "LoadState=not-found", |os| {
+            os.observe(&name()) == Observed::Absent
+        }),
+        ("names", "", |os| os.names("wf-").is_ok()),
+        ("memory_held", "MemoryCurrent=4", |os| {
+            os.memory_held(&name()) == Memory::Known { bytes: 4 }
+        }),
+        ("promised", "", |os| os.promised().is_ok()),
+        ("manager_answers", "Version=259", |os| {
+            os.manager_answers().is_ok()
+        }),
+        ("environment", "A=b", |os| {
+            os.environment().is_ok_and(|env| env["A"] == "b")
+        }),
+    ];
+    for (read, answer, answered) in reads {
+        let calls = calls_to(
+            &format!("[ $(wc -l < calls) -gt 1 ] || exec sleep 60\nsleep 0.5\necho '{answer}'"),
+            |os| assert!(answered(os), "{read} outlasts a stall"),
+        );
+        assert_eq!(calls, 2, "{read}");
+    }
+}
+
+#[test]
+fn a_read_the_manager_refused_and_a_stop_with_no_answer_are_not_asked_again() {
+    let refused = calls_to("echo 'Failed to connect to bus' >&2; exit 1", |os| {
+        assert!(os.promised().is_err());
+    });
+    assert_eq!(refused, 1);
+    let stopped = calls_to("exec sleep 60", |os| assert!(os.stop(&name()).is_err()));
+    assert_eq!(stopped, 1);
 }
 
 fn a_meminfo_that_never_answers_is_unknown_within_the_limit() {

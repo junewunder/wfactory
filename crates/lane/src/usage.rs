@@ -572,7 +572,7 @@ pub(crate) fn read_kept<T: Default + DeserializeOwned>(path: &Path) -> T {
     })
 }
 
-fn write_kept(path: &Path, kept: &impl Serialize) -> Result<(), Error> {
+pub(crate) fn write_kept(path: &Path, kept: &impl Serialize) -> Result<(), Error> {
     let io = |what: &'static str, path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { what, path, source }

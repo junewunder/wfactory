@@ -20,10 +20,16 @@ impl GitHub {
         Self::with_issue(issue())
     }
 
+    pub fn with_a_ready_issue_on_real_systemd() -> GitHub {
+        Self::with_issue_in(World::on_real_systemd(), issue())
+    }
+
     pub fn with_issue(asked: Value) -> GitHub {
-        let github = GitHub {
-            world: World::new(),
-        };
+        Self::with_issue_in(World::new(), asked)
+    }
+
+    fn with_issue_in(world: World, asked: Value) -> GitHub {
+        let github = GitHub { world };
         github.remembers_a_small_stack_gate();
         github.keeps_no_memory_back();
         github.answers_ssh();

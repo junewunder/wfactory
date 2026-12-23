@@ -72,6 +72,10 @@ Everything it promises nothing about is the factory's own Rust.
   This repo's factory uses one review for both.
   With `Merges::StackLander` no unit merges its own: `Factory::stack_lander` names the check that gates a stack and the commit status to look for, and the command `stack-lander` pushes only a commit that check passed, and only while the branch is still at the tip the stack was built on.
   A pull request that fails twice alone on the branch goes back to its unit with the output, and that unit fixes it with the branch merged in.
+  When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
+  When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
+  A stack is split at once when the branch by itself already got a verdict in that round.
+  If the branch gets none, the check cannot run on this machine: each try then waits longer than the one before, up to an hour, and `status` shows a standing fault with the reason.
   Run one stack lander for all machines, once every lane is on a build that has it.
   A gate check that opts in with `red_at_base` passes when it fails at the merge base too and the change adds no failure: by the names its pattern finds, or by exit code when it has no pattern.
   When its pattern finds no name in the change's failure, the check fails and wf runs nothing at the base; the findings say the base fails too only when a run there is on record.
@@ -100,6 +104,13 @@ Everything it promises nothing about is the factory's own Rust.
   So a merge commit that adds nothing to a checked head needs no run of its own.
   A session's `run_check` starts nothing when the latest pass or fail of the check on its files, by any unit, is a pass: it names that run, and `restart` runs it anyway.
   That answers the session only; what the check step may take stays as above.
+- A check that gives no verdict is run again on the same commit, in the same attempt, after pauses of 1, 2 and 4 minutes.
+  `Factory::checks_run_again` sets how many times for all checks of the factory, 3 unless set; 0 never does.
+  Only then does the program get no verdict, and the reason names the tries and the last cause.
+  This covers the checks given to `cx.check` and to a landing, and the builds they use.
+  A check someone or the run's stop time stopped is not run again, nor is one that failed.
+  A run at the base branch, a `cx.measure` and a session's `run_check` run once.
+  The lander pauses too, so a landing check that never can run holds the units behind it for those minutes.
 - A lane's session is stopped once it has worked for its `time_limit`.
   The time during which one of its `run_check` calls waits or one of its checks runs is left out, also after the lane was killed and started again.
   A job it started with `start_job` still counts.

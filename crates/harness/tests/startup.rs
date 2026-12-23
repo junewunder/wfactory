@@ -36,14 +36,12 @@ impl Checkout {
                 .unwrap();
             assert!(ran.success(), "git {args:?}");
         }
-        for tool in ["git", "systemctl", "systemd-run"] {
-            let found = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-                .map(|at| at.join(tool))
-                .find(|at| at.exists());
-            if let Some(found) = found {
-                std::os::unix::fs::symlink(found, dir.path().join("bin").join(tool)).unwrap();
-            }
-        }
+        let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|at| at.join("git"))
+            .find(|at| at.exists())
+            .unwrap();
+        std::os::unix::fs::symlink(git, dir.path().join("bin/git")).unwrap();
+        test_services::StandIn::install(dir.path().join("services")).unwrap();
         let checkout = Checkout { dir };
         checkout.installs("claude");
         checkout.installs_answering("gh", 0);
@@ -64,10 +62,11 @@ impl Checkout {
     }
 
     fn previews_up(&self, env: &[(&str, &str)]) -> Output {
+        let path = std::env::join_paths(["bin", "services"].map(|at| self.at().join(at))).unwrap();
         support::wfactory(self.at())
             .args(["up", "--dry-run"])
             .current_dir(self.at())
-            .env("PATH", self.at().join("bin"))
+            .env("PATH", path)
             .env("WF_USAGE_FILE", self.at().join("usage.json"))
             .env("WF_GITHUB_FILE", self.at().join("github.json"))
             .envs(env.iter().copied())

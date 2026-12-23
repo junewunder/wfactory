@@ -515,11 +515,6 @@ impl Display for NoRoom {
         if room.disk.refuses() {
             reasons.push(room.disk.to_string());
         }
-        if let Some(unseen) = &room.unseen {
-            reasons.push(format!(
-                "the jobs running on this machine cannot be read: {unseen}"
-            ));
-        }
         if let Some(expected) = &self.expected
             && (room.unseen.is_none() && !room.has_memory_for(expected))
         {
@@ -562,6 +557,12 @@ impl Display for NoRoom {
                 holders.join(", ")
             ));
         }
-        write!(f, "no room: {}", reasons.join("; "))
+        let no_room = (!reasons.is_empty()).then(|| format!("no room: {}", reasons.join("; ")));
+        let unread = room
+            .unseen
+            .as_ref()
+            .map(|why| format!("the jobs running on this machine cannot be read: {why}"));
+        let said: Vec<String> = no_room.into_iter().chain(unread).collect();
+        f.write_str(&said.join("; "))
     }
 }
