@@ -1,3 +1,5 @@
+mod adopt;
+mod adoptions;
 mod close;
 mod compare;
 mod find;
@@ -13,7 +15,7 @@ mod start;
 mod trial;
 mod trials;
 
-use experiments::{Record, Records, State};
+use experiments::{Record, Records};
 use wf::anyhow::Result;
 use wf::clap::{self, ArgMatches, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, Value, json};
@@ -34,6 +36,8 @@ enum Experiment {
     Compare(compare::Compare),
     Finding(finding::Finding),
     Close(close::Close),
+    Adopt(adopt::Adopt),
+    Adoptions(adoptions::List),
     #[command(subcommand)]
     Trial(trial::Trial),
 }
@@ -65,6 +69,8 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         Experiment::Compare(compare) => compare.run(hand),
         Experiment::Finding(finding) => finding.run(hand),
         Experiment::Close(close) => close.run(hand),
+        Experiment::Adopt(adopt) => adopt.run(hand),
+        Experiment::Adoptions(list) => list.run(hand),
         Experiment::Trial(trial) => trial.run(hand),
     }
 }
@@ -77,7 +83,7 @@ fn line(record: &Record) -> String {
     format!(
         "{}  {}  goal {}",
         record.title(),
-        status(record),
+        record.standing(),
         record.goal
     )
 }
@@ -86,13 +92,6 @@ fn line_with(record: &Record, replacement: Option<&Record>) -> String {
     match replacement {
         None => line(record),
         Some(by) => format!("{}  replaced by {}", line(record), by.title()),
-    }
-}
-
-fn status(record: &Record) -> String {
-    match (record.status(), record.outcome) {
-        (State::Closed, Some(outcome)) => format!("{} as {outcome}", State::Closed),
-        (status, _) => status.to_string(),
     }
 }
 

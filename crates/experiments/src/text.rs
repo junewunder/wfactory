@@ -1,4 +1,4 @@
-use crate::{Arms, Record};
+use crate::{Adoption, Arms, DefaultArm, Record};
 
 pub const FINDING_MAX_WORDS: usize = 120;
 pub const MAX_FINDINGS: usize = 7;
@@ -13,6 +13,9 @@ const UNCERTAIN_MAX_WORDS: usize = 100;
 const NEXT_MAX_WORDS: usize = 80;
 const ARM_MAX_WORDS: usize = 10;
 const FINGERPRINT_MAX_WORDS: usize = 1;
+const REPLACES_MAX_WORDS: usize = 60;
+const REOPEN_WHEN_MAX_WORDS: usize = 80;
+pub const SCOPE_TEXT_MAX_WORDS: usize = 120;
 
 pub struct Text<'a> {
     pub field: String,
@@ -96,6 +99,36 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
     {
         texts.push(one("arms.baseline", ARM_MAX_WORDS, baseline));
         texts.push(one("arms.changed", ARM_MAX_WORDS, changed));
+    }
+    texts
+}
+
+pub fn texts_of_adoption(adoption: &Adoption) -> Vec<Text<'_>> {
+    let Adoption {
+        id: _,
+        title,
+        replaces,
+        evidence: _,
+        reopen_when,
+        scope: _,
+        default_arm,
+    } = adoption;
+    let mut texts = vec![
+        one("title", NAME_MAX_WORDS, title),
+        one("replaces", REPLACES_MAX_WORDS, replaces),
+        one("reopen_when", REOPEN_WHEN_MAX_WORDS, reopen_when),
+    ];
+    if let Some(DefaultArm {
+        fingerprint_before,
+        fingerprint_after,
+    }) = default_arm
+    {
+        for (field, text) in [
+            ("default_arm.fingerprint_before", fingerprint_before),
+            ("default_arm.fingerprint_after", fingerprint_after),
+        ] {
+            texts.push(one(field, FINGERPRINT_MAX_WORDS, text));
+        }
     }
     texts
 }

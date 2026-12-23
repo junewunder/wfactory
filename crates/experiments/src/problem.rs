@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use machines::experiment::State;
 
+use crate::text::SCOPE_TEXT_MAX_WORDS;
 use crate::{BadId, Id, MAX_FINDINGS};
 
 const KEEP_LONG_MATERIAL: &str =
@@ -22,27 +23,33 @@ pub(crate) fn ways_to_change_design(id: Id, status: State) -> String {
 pub enum Problem {
     #[error("cannot read {}: make it readable: {why}", path.display())]
     Unreadable { path: PathBuf, why: std::io::Error },
-    #[error("{} is named for no experiment: rename it to its id: {why}", path.display())]
-    BadFileName { path: PathBuf, why: BadId },
+    #[error("{} is named for no {noun}: rename it to its id: {why}", path.display())]
+    BadFileName {
+        path: PathBuf,
+        noun: &'static str,
+        why: BadId,
+    },
     #[error(
         "{} says its id is {says}: a record's file is named by its id, so correct the id or the file's name", path.display()
     )]
-    OtherId { path: PathBuf, says: Id },
+    OtherId { path: PathBuf, says: String },
     #[error(
-        "{} is not an experiment record: correct it where the message points, removing or respelling a key it does not know: {why}", path.display()
+        "{} is not an {noun} record: correct it where the message points, adding a key it lacks and removing or respelling one it does not know: {why}", path.display()
     )]
     Unparsed {
         path: PathBuf,
+        noun: &'static str,
         why: Box<toml::de::Error>,
     },
     #[error(
-        "{}{} missing while {before} exists: ids run from {} with no gap, so restore each deleted record and close it as abandoned, or give {before} the id {first} if there never was one", path.display(), through(*first, *last), Id::FIRST
+        "{}{} missing while {before} exists: {advice}, or give {before} the id {first} if there never was one", path.display(), through(first, last)
     )]
     Gap {
         path: PathBuf,
-        first: Id,
-        last: Id,
-        before: Id,
+        first: String,
+        last: String,
+        before: String,
+        advice: String,
     },
     #[error(
         "{} has or had the name {name:?}, which {first} has or had too: give it a name no other experiment has used, ignoring case", path.display()
@@ -129,17 +136,84 @@ pub enum Problem {
         field: String,
         found: Vec<String>,
     },
+    #[error(
+        "{} does not say its {}: every field of an adoption but default_arm is required, so write what is missing, also to say that nothing was replaced", path.display(), missing.join(", ")
+    )]
+    Unstated {
+        path: PathBuf,
+        missing: Vec<&'static str>,
+    },
+    #[error("{} has a title that spans lines: give it on one line", path.display())]
+    TitleSpansLines { path: PathBuf },
+    #[error(
+        "{} has the evidence {evidence}, which does not exist: cite an experiment that experiment list shows", path.display()
+    )]
+    NoEvidence { path: PathBuf, evidence: Id },
+    #[error(
+        "{} has the evidence {title}, which is {standing}: an adoption rests only on experiments closed as supported or refuted, so cite others, or adopt once this one has such an outcome", path.display()
+    )]
+    UnsettledEvidence {
+        path: PathBuf,
+        title: String,
+        standing: String,
+    },
+    #[error(
+        "{} has the scope {scope:?}, which is no path from the repo's root: write it as git ls-files does there, such as docs/harness.md", path.display()
+    )]
+    ScopeNotFromRoot { path: PathBuf, scope: String },
+    #[error(
+        "{} has the scope {scope}, which does not exist: correct the path, or put the file back if what was adopted there is still meant to hold", path.display()
+    )]
+    NoScope { path: PathBuf, scope: String },
+    #[error(
+        "{} has the scope {scope}, which cannot be read: name a file of text, or a path without a text: {why}", path.display()
+    )]
+    UnreadableScope {
+        path: PathBuf,
+        scope: String,
+        why: std::io::Error,
+    },
+    #[error(
+        "{} has a text that {scope} does not contain: copy it exactly as the file has it, line breaks and escapes too, or put it back in the file: {text:?}", path.display()
+    )]
+    NoScopeText {
+        path: PathBuf,
+        scope: String,
+        text: String,
+    },
+    #[error(
+        "{} has {count} words of text from {scope}, over the {SCOPE_TEXT_MAX_WORDS} it may hold: quote only the sentence that carries the change", path.display()
+    )]
+    LongScopeText {
+        path: PathBuf,
+        scope: String,
+        count: usize,
+    },
+    #[error(
+        "{} gives the default arm one fingerprint before and after, so the arm did not change: correct one of the two, or leave both out", path.display()
+    )]
+    SameArm { path: PathBuf },
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("{}", lines(.0))]
 pub struct Problems(pub Vec<Problem>);
 
+impl Problems {
+    pub(crate) fn none_in(problems: Vec<Problem>) -> Result<(), Problems> {
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(Problems(problems))
+        }
+    }
+}
+
 fn paths(count: usize) -> String {
     format!("{count} path{}", if count == 1 { "" } else { "s" })
 }
 
-fn through(first: Id, last: Id) -> String {
+fn through(first: &str, last: &str) -> String {
     if first == last {
         String::from(" is")
     } else {
