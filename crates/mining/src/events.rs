@@ -34,7 +34,19 @@ const WORKER_SESSIONS_STARTED: &str =
 const TAKEN_BY: Writer = Writer::PrivateCodeIn("crates/lane/src/taken_by.rs");
 const CHECK_TOOLS: Writer = Writer::PrivateCodeIn("crates/lane/src/tools.rs");
 const HARNESS_TOOLS: Writer = Writer::PrivateCodeIn("crates/wf/src/mcp.rs");
+const LANES_SPENT: &str = "StateLog::marks in crates/mining/src/lanes_spent.rs, which counts a lane's idle time by reason";
+const LANE_LIVES: &str = "StateLog::lives, runs and marks in crates/mining/src/lanes_spent.rs";
+const LANE_WORK: &str = "crates/lane/src/work.rs";
 const OWNER_SERVER: &str = "crates/wf/src/factory/mcp.rs";
+
+const fn reason_of_a_lane(name: &'static str, file: &'static str) -> ReadEvent {
+    ReadEvent {
+        name,
+        fields: &["holder"],
+        writer: Writer::PrivateCodeIn(file),
+        reader: LANES_SPENT,
+    }
+}
 
 pub const READ_EVENTS: &[ReadEvent] = &[
     ReadEvent {
@@ -167,6 +179,23 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         writer: Writer::PrivateCodeIn("crates/harness/src/arm.rs"),
         reader: "StateLog::arms_given in crates/mining/src/given.rs",
     },
+    reason_of_a_lane("lane.waiting", LANE_WORK),
+    reason_of_a_lane("lane.blocked", LANE_WORK),
+    reason_of_a_lane("lane.blocked_on_owner", LANE_WORK),
+    reason_of_a_lane("lane.left_running", LANE_WORK),
+    reason_of_a_lane("lane.queue_full", LANE_WORK),
+    reason_of_a_lane("lane.every_listed_issue_held_elsewhere", LANE_WORK),
+    reason_of_a_lane("lane.take_failed", LANE_WORK),
+    reason_of_a_lane("lane.take_waits_out_github", LANE_WORK),
+    reason_of_a_lane("lane.stops_claiming", LANE_WORK),
+    reason_of_a_lane("lane.claims_held", LANE_WORK),
+    reason_of_a_lane("lane.nothing_fits", LANE_WORK),
+    reason_of_a_lane("lane.only_other_labels", LANE_WORK),
+    reason_of_a_lane(
+        "lane.finishes_waits: the stop time passed, so it claims nothing and only resumes units whose wait ends within the grace period",
+        LANE_WORK,
+    ),
+    reason_of_a_lane("lane.waits_out_an_outage", "crates/lane/src/outage.rs"),
 ];
 
 pub const READ_SPANS: &[ReadSpan] = &[
@@ -181,5 +210,35 @@ pub const READ_SPANS: &[ReadSpan] = &[
         fields: &["kind"],
         opened_in: "crates/lane/src/journal.rs",
         reader: WORKER_SESSIONS_STARTED,
+    },
+    ReadSpan {
+        name: "lane",
+        fields: &["holder"],
+        opened_in: LANE_WORK,
+        reader: LANE_LIVES,
+    },
+    ReadSpan {
+        name: "cmd",
+        fields: &["command"],
+        opened_in: "crates/wf/src/lib.rs",
+        reader: LANE_LIVES,
+    },
+    ReadSpan {
+        name: "schedule",
+        fields: &["lane"],
+        opened_in: "crates/wf/src/schedule.rs",
+        reader: LANE_LIVES,
+    },
+    ReadSpan {
+        name: "take",
+        fields: &["holder"],
+        opened_in: LANE_WORK,
+        reader: LANE_LIVES,
+    },
+    ReadSpan {
+        name: "run",
+        fields: &["unit", "attempt", "holder"],
+        opened_in: "crates/lane/src/run.rs",
+        reader: LANE_LIVES,
     },
 ];
