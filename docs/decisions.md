@@ -856,6 +856,10 @@ A conflict goes to a session only for the files the factory's resolvers did not 
 
 The gates after a night's resolver-settled conflicts all passed and cost hours, and the stack's own gate judges the same merge. A resolver is written for a lane, where the pull request is checked out and the base branch comes in. The lander merges the other way round, so it repeats the merge as a lane does, keeps only the files that gives, and commits them with the stack first. A resolver that fails leaves its pull request to a lane rather than ending the round. One GitHub already calls conflicting stays with its lane, which may be pushing to it.
 
+### An entry in a list is known by its name, not by its place
+
+Git compares lines, so it reads a dependency moved past its neighbours as edits to them, and two entries added at one place as a conflict. A decision is therefore known by its heading, a dependency by its name in its table, a machine by its module, and each is merged whole. What a name cannot tell goes to a session. A decision both sides removed while one added another may be one decision retitled. A dependency that ends up in more tables than either side had may have been meant for one of them. Two edits to one entry may contradict each other where their lines do not.
+
 ### A gh call GitHub refuses for its rate limit waits, and the machine waits with it
 
 GitHub refused calls with most of the hourly budget left. Each refusal ended an attempt, and units went stuck, one with its pull request merged. A refusal says nothing about the work, so every gh call wf makes goes through one function that knows a refusal by its words and records it in a file the machine's factories share. No call is made until the wait ends: a minute, doubling to 8, or a spent hourly limit's reset. A take, a probe and a draft's closing skip theirs. A unit's program waits in place up to 15 minutes, and an attempt the limit still ended is not counted. The cost: a limit that never clears shows only in status.
