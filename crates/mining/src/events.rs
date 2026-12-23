@@ -26,6 +26,9 @@ const SESSIONS: &str = "StateLog::logged_sessions in crates/mining/src/offers.rs
 const DETECTORS: &str = "any detector in crates/mining/src/detectors.rs that counts it";
 const OWNER_SESSIONS: &str = "StateLog::owner_sessions in crates/mining/src/owners.rs";
 
+const WORKER_SESSIONS_STARTED: &str =
+    "StateLog::count_in_worker_sessions in crates/mining/src/count.rs";
+
 const TAKEN_BY: Writer = Writer::PrivateCodeIn("crates/lane/src/taken_by.rs");
 const CHECK_TOOLS: Writer = Writer::PrivateCodeIn("crates/lane/src/tools.rs");
 const HARNESS_TOOLS: Writer = Writer::PrivateCodeIn("crates/wf/src/mcp.rs");
@@ -132,11 +135,25 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         writer: TAKEN_BY,
         reader: OWNER_SESSIONS,
     },
+    ReadEvent {
+        name: "worker.selected",
+        fields: &["job"],
+        writer: Writer::PrivateCodeIn("crates/lane/src/session.rs"),
+        reader: WORKER_SESSIONS_STARTED,
+    },
 ];
 
-pub const READ_SPANS: &[ReadSpan] = &[ReadSpan {
-    name: "owner_session",
-    fields: &["owner_session"],
-    opened_in: FACTORY,
-    reader: OWNER_SESSIONS,
-}];
+pub const READ_SPANS: &[ReadSpan] = &[
+    ReadSpan {
+        name: "owner_session",
+        fields: &["owner_session"],
+        opened_in: FACTORY,
+        reader: OWNER_SESSIONS,
+    },
+    ReadSpan {
+        name: "step",
+        fields: &["kind"],
+        opened_in: "crates/lane/src/journal.rs",
+        reader: WORKER_SESSIONS_STARTED,
+    },
+];

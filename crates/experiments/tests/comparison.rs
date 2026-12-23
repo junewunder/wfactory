@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use experiments::{
-    Answer, Arm, Arms, Comparison, Ending, New, Reading, Record, Records, Summary, Trial, Usage,
-    Verdict, Worker,
+    Answer, Arm, Arms, Comparison, Ending, FrictionCount, New, Reading, Record, Records, Summary,
+    Trial, Usage, Verdict, Worker,
 };
 use serde_json::Map;
 
@@ -239,4 +239,30 @@ fn a_record_without_arms_is_refused_naming_the_fix() {
     armless.arms = None;
     let refused = armless.compare(&[]).unwrap_err().to_string();
     assert!(refused.contains("names no arms: write"), "{refused}");
+}
+
+#[test]
+fn a_targeted_friction_is_shown_for_each_repeat_and_never_changes_an_answer() {
+    let cases = [("a", "PP", "P-")];
+    let mut recorded = trials(&cases);
+    let counts = FrictionCount {
+        matching: Some(3),
+        calls: Some(10),
+    };
+    recorded[0].facts = counts.facts().unwrap();
+    let mut record = record(&cases, 2);
+    let untargeted = record.compare(&recorded).unwrap();
+    assert_eq!(untargeted.cases[0].friction, None);
+
+    record.friction = Some(String::from("command:1a2b3c4d"));
+    let compared = record.compare(&recorded).unwrap();
+    assert_eq!(compared.counts(), untargeted.counts());
+    let friction = compared.cases[0].friction.as_ref().unwrap();
+    assert_eq!(
+        friction.baseline,
+        [Some(counts), Some(FrictionCount::UNKNOWN)]
+    );
+    assert_eq!(friction.changed, [Some(FrictionCount::UNKNOWN), None]);
+    assert_eq!(counts.to_string(), "3 of 10");
+    assert_eq!(FrictionCount::UNKNOWN.to_string(), "unknown");
 }

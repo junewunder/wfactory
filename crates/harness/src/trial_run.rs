@@ -1,4 +1,5 @@
 mod candidate;
+mod friction;
 mod log;
 mod place;
 mod tidy;
@@ -44,7 +45,7 @@ enum Trial {
 #[derive(Args)]
 #[command(
     about = "Run one arm on one case in a repository of its own and record what the case's sealed check says",
-    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. A synthetic case's work is gated by the command its file names as gate, any other's by the factory's own gate. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nWith --candidate the trial's sessions run under the factory a branch builds, and --arm is looked up in that factory. This build still writes the case, runs the sealed check and writes the record. A branch that changes what a trial is judged by is refused, naming the paths: the experiment records, the cases, the case's sealed files, and the sources of trial run and of the comparison. The branch's commit is built once, as a job, and kept in trial-candidates/ under the state directory. The record names the arm ARM@COMMIT, with the commit's first 12 digits, so it is never taken for this build's arm of that name, and a new commit on the branch is another arm. An experiment opens a held-out case to it only when its record names it in full, commit included. An arm the branch's factory does not have gives no verdict.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
+    long_about = "Run one arm on one case in a repository of its own, made from the case's base and assignment, which cannot push or reach gh. The unit gets one attempt. A synthetic case's work is gated by the command its file names as gate, any other's by the factory's own gate. Then run the case's sealed check on the commit handed in and append one trial record, and reduce the trial to its evidence as trial tidy does.\n\nWhen the worker asks the owner and ends its session for the answer, the record's facts list the question and the paths changed in the work tree by the time its session ended. If the case has a recorded_answer, it is given once and the unit goes on. A second question, several at once, options that lack the recorded one, no recorded answer, or a question asked after the unit used up its waits (on jobs or answers) ends the trial as asked_unanswered.\n\nWith no commit handed in, the verdict is fail when the worker said it cannot or its rounds ran out, and no verdict however else it ended: the session was lost, silent or stopped by a usage limit, it asked the owner and got no answer, or a check or review gave no verdict.\n\nThe case, the arm, the experiment and the repeat name a trial, and an arm that has changed is another arm. Run again for a trial whose runner died, the command goes on where its unit was, so no session is paid for twice, and records it once. If what is left cannot be resumed, it records no verdict. For a trial already recorded it runs nothing and prints the record. While one runner works a trial, a second is refused.\n\nWith --candidate the trial's sessions run under the factory a branch builds, and --arm is looked up in that factory. This build still writes the case, runs the sealed check and writes the record. A branch that changes what a trial is judged by is refused, naming the paths: the experiment records, the cases, the case's sealed files, and the sources of trial run, of the friction count and of the comparison. The branch's commit is built once, as a job, and kept in trial-candidates/ under the state directory. The record names the arm ARM@COMMIT, with the commit's first 12 digits, so it is never taken for this build's arm of that name, and a new commit on the branch is another arm. An experiment opens a held-out case to it only when its record names it in full, commit included. An arm the branch's factory does not have gives no verdict.\n\nWhen the experiment's record names a friction, as friction list gives it, the facts say how many of the worker sessions' tool calls in the trial's own log matched it (friction_calls) and how many calls they made (worker_calls). A reviewer's calls are not counted. Each is null, for unknown, when the log cannot tell: the sessions logged no calls, or some are missing or cut short. An experiment whose friction is no such name is refused.\n\nExits 0 once the trial has a record, whatever its verdict, and says so if the trial could not be reduced. The record's evidence is the directory that keeps the assignment, the commit handed in and the trial's own state and log."
 )]
 struct Run {
     #[arg(
@@ -130,7 +131,16 @@ impl Run {
         if shows_a_recorded()? {
             return Ok(());
         }
-        let purpose = self.purpose(root, &trials, &records, &slot)?;
+        let experiment = self
+            .experiment
+            .map(|id| trials.takes(id, &slot, &records))
+            .transpose()?;
+        let purpose = self.purpose(root, &slot, experiment.as_ref())?;
+        let targeted = experiment
+            .as_ref()
+            .map(friction::targeted_by)
+            .transpose()?
+            .flatten();
         if let Some(candidate) = &candidate {
             let sealed = cases::sealed_paths(root, &self.case, purpose)?;
             candidate.refuse_what_the_evaluator_reads(root, &sealed)?;
@@ -153,6 +163,10 @@ impl Run {
             )
         })?;
         let ended = hand.now();
+        let trials_own_state_dir = match &worked {
+            Resumed::Ended(ended) => ended.state_dir.clone(),
+            Resumed::CannotResume { state_dir, .. } => state_dir.clone(),
+        };
         let Scored {
             mut told,
             ending,
@@ -165,6 +179,10 @@ impl Run {
                     place.at.display()
                 )
             })?;
+        if let Some(targeted) = &targeted {
+            let count = friction::count(&trials_own_state_dir, targeted);
+            told.facts.extend(count.facts()?);
+        }
         if let (Some(candidate), Some(built)) = (&candidate, &built) {
             told.facts
                 .insert(CANDIDATE.into(), candidate.as_fact(built));
@@ -365,17 +383,13 @@ impl Run {
         })
     }
 
-    fn purpose(&self, root: &Path, trials: &Trials, records: &Records, slot: &Slot) -> Result<Use> {
-        let experiment = self
-            .experiment
-            .map(|id| trials.takes(id, slot, records))
-            .transpose()?;
-        let purpose = match &experiment {
+    fn purpose(&self, root: &Path, slot: &Slot, experiment: Option<&Record>) -> Result<Use> {
+        let purpose = match experiment {
             Some(experiment) if experiment.evaluates(&slot.case, &slot.arm.name) => Use::Evaluation,
             Some(_) | None => Use::Development,
         };
         cases::refuse_held_out(root, &self.case, purpose)
-            .with_context(|| how_a_held_out_case_opens(slot, experiment.as_ref()))?;
+            .with_context(|| how_a_held_out_case_opens(slot, experiment))?;
         Ok(purpose)
     }
 

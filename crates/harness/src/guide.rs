@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use serde::{Serialize, Serializer};
 use wf::{Cx, Gathered, Stop, Workspace};
 
@@ -21,6 +23,7 @@ pub enum Moment {
     Never,
     UpFront,
     Cue,
+    Edit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -211,6 +214,11 @@ impl Guides {
             .map(|placed| placed.guide)
     }
 
+    pub fn on_edit_of(&self, file: &Path) -> impl Iterator<Item = &'static Guide> {
+        self.at(Moment::Edit)
+            .filter(move |guide| guide.paths.iter().any(|path| file.starts_with(path)))
+    }
+
     pub fn offer_nothing(&self) -> bool {
         self.0.iter().all(|placed| placed.moment == Moment::Never)
     }
@@ -220,7 +228,7 @@ impl Guides {
             .iter()
             .filter_map(|Placed { guide, moment }| {
                 let text = match moment {
-                    Moment::Never => return None,
+                    Moment::Never | Moment::Edit => return None,
                     Moment::UpFront => guide.body.to_owned(),
                     Moment::Cue => {
                         let CalledFor { file, .. } =

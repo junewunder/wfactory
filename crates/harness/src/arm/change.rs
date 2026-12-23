@@ -9,10 +9,11 @@ const NO_JOB: &str = "no-job-";
 const NO_FIRST_INPUTS: &str = "no-first-inputs";
 const UP_FRONT: &str = "up-front-";
 const CUE: &str = "cue-";
+const EDIT: &str = "edit-";
 const MODEL: &str = "model-";
 
 pub const FORMS: &str =
-    "no-rule-RULE, no-job-JOB, no-first-inputs, up-front-GUIDE, cue-GUIDE, model-MODEL";
+    "no-rule-RULE, no-job-JOB, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change<'a> {
@@ -35,6 +36,7 @@ impl<'a> Change<'a> {
             .or_else(|| after(NO_JOB).map(Change::WithoutJob))
             .or_else(|| after(UP_FRONT).map(guide(Moment::UpFront)))
             .or_else(|| after(CUE).map(guide(Moment::Cue)))
+            .or_else(|| after(EDIT).map(guide(Moment::Edit)))
             .or_else(|| after(MODEL).map(Change::Model))
             .ok_or_else(|| format!("{written:?} is no change an arm can take"))
     }

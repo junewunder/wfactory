@@ -62,7 +62,41 @@ pub struct Ending {
     pub why: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrictionCount {
+    #[serde(rename = "friction_calls", default)]
+    pub matching: Option<u64>,
+    #[serde(rename = "worker_calls", default)]
+    pub calls: Option<u64>,
+}
+
+impl FrictionCount {
+    pub const UNKNOWN: FrictionCount = FrictionCount {
+        matching: None,
+        calls: None,
+    };
+
+    pub fn facts(self) -> Result<Map<String, Value>, serde_json::Error> {
+        serde_json::from_value(serde_json::to_value(self)?)
+    }
+}
+
+impl std::fmt::Display for FrictionCount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if *self == FrictionCount::UNKNOWN {
+            return f.write_str("unknown");
+        }
+        let known =
+            |count: Option<u64>| count.map_or_else(|| "unknown".to_owned(), |it| it.to_string());
+        write!(f, "{} of {}", known(self.matching), known(self.calls))
+    }
+}
+
 impl Trial {
+    pub fn friction_count(&self) -> FrictionCount {
+        FrictionCount::deserialize(&self.facts).unwrap_or(FrictionCount::UNKNOWN)
+    }
+
     pub fn slot(&self) -> Slot {
         Slot {
             case: self.case.clone(),

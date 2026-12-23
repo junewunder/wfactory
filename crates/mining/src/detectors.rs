@@ -8,14 +8,17 @@ use crate::friction::Kind;
 use crate::jobs_directory;
 use crate::offered_commands;
 
+#[derive(Debug)]
 pub struct Detector {
     pub kind: Kind,
+    pub detours: &'static [&'static str],
     pub reads_events: fn(Step) -> Vec<&'static str>,
     pub reads_tool: fn(&str) -> bool,
     pub reads_offer: bool,
     pub finds: Finds,
 }
 
+#[derive(Debug)]
 pub enum Finds {
     InEachCall(fn(&Calls, &Call) -> Vec<String>),
     BeforeFirstEdit {
@@ -29,6 +32,7 @@ pub const ASSIGNMENT_REREAD: &str = "assignment-reread";
 pub const DETECTORS: &[Detector] = &[
     Detector {
         kind: Kind::Command,
+        detours: &[],
         reads_events: the_calls_of,
         reads_tool: is_bash,
         reads_offer: false,
@@ -36,6 +40,7 @@ pub const DETECTORS: &[Detector] = &[
     },
     Detector {
         kind: Kind::InlineScript,
+        detours: &[],
         reads_events: the_calls_of,
         reads_tool: is_bash,
         reads_offer: false,
@@ -43,6 +48,7 @@ pub const DETECTORS: &[Detector] = &[
     },
     Detector {
         kind: Kind::Read,
+        detours: &[],
         reads_events: the_calls_of,
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
         reads_offer: false,
@@ -50,6 +56,7 @@ pub const DETECTORS: &[Detector] = &[
     },
     Detector {
         kind: Kind::Request,
+        detours: &[],
         reads_events: the_calls_of,
         reads_tool: |tool| {
             REQUESTS
@@ -61,6 +68,7 @@ pub const DETECTORS: &[Detector] = &[
     },
     Detector {
         kind: Kind::Detour,
+        detours: &[ASSIGNMENT_REREAD],
         reads_events: the_calls_of,
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
         reads_offer: false,
@@ -71,6 +79,7 @@ pub const DETECTORS: &[Detector] = &[
     },
     Detector {
         kind: Kind::Detour,
+        detours: &[jobs_directory::DETOUR],
         reads_events: the_calls_of,
         reads_tool: is_bash,
         reads_offer: false,
@@ -78,6 +87,7 @@ pub const DETECTORS: &[Detector] = &[
     },
     Detector {
         kind: Kind::Detour,
+        detours: &[offered_commands::OFFERED_COMMAND_IN_SHELL],
         reads_events: the_calls_of,
         reads_tool: is_bash,
         reads_offer: true,

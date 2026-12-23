@@ -12,13 +12,14 @@ use crate::{Given, Reported, judge_changes};
 
 const ANOTHER_MODEL: &str = "claude-test-1";
 
-pub fn one_candidate_per_kind_of_change() -> [&'static str; 6] {
+pub fn one_candidate_per_kind_of_change() -> [&'static str; 7] {
     [
         "current+no-rule-machine-first",
         "current+no-job-build",
         "current+no-first-inputs",
         "current+up-front-machine-first",
         "current+cue-machine-first",
+        "current+edit-machine-first",
         "current+model-claude-test-1",
     ]
 }
@@ -62,7 +63,7 @@ fn declared(from: Ask, written: &str) -> Ask {
     let guide_text = |name: &str, moment| {
         let mut guides = Guides::all_at(Moment::Never);
         guides.place(name, moment).unwrap();
-        guides.offered(&all_called_for()).remove(0).text
+        guides.offered(&all_called_for()).pop().map(|it| it.text)
     };
     match Change::parse(written).unwrap() {
         Change::WithoutRule(id) => Ask {
@@ -82,13 +83,16 @@ fn declared(from: Ask, written: &str) -> Ask {
             read_first: Vec::new(),
             ..from
         },
-        Change::Guide { name, moment } => Ask {
-            prompt: from.prompt.replacen(
-                rules::text(),
-                &format!("{}\n\n{}", rules::text(), guide_text(name, moment)),
-                1,
-            ),
-            ..from
+        Change::Guide { name, moment } => match guide_text(name, moment) {
+            Some(text) => Ask {
+                prompt: from.prompt.replacen(
+                    rules::text(),
+                    &format!("{}\n\n{text}", rules::text()),
+                    1,
+                ),
+                ..from
+            },
+            None => from,
         },
         Change::Model(model) => Ask {
             worker: Some(WorkerChoice::model(model)),
@@ -141,18 +145,19 @@ fn each_arm_differs_from_its_base_only_in_the_fields_its_changes_declare() {
         assert_eq!(given, minimal_from(from));
     }
     for (name, field) in one_candidate_per_kind_of_change().into_iter().zip([
-        "prompt",
-        "may_start",
-        "read_first",
-        "prompt",
-        "prompt",
-        "worker",
+        Some("prompt"),
+        Some("may_start"),
+        Some("read_first"),
+        Some("prompt"),
+        Some("prompt"),
+        None,
+        Some("worker"),
     ]) {
         let candidate = arm(name);
         for (from, given) in both_asks(&base).iter().zip(&both_asks(&candidate)) {
             assert_eq!(
                 differing(from, given),
-                BTreeSet::from([field.to_owned()]),
+                field.into_iter().map(String::from).collect(),
                 "{name}"
             );
         }
@@ -250,7 +255,8 @@ fn every_single_removal_and_guide_has_a_name_that_gives_back_its_fingerprint() {
     let jobs = cargo_jobs()
         .into_iter()
         .map(|job| format!("no-job-{}", job.name));
-    let guides = guide_names().flat_map(|name| [format!("up-front-{name}"), format!("cue-{name}")]);
+    let guides = guide_names()
+        .flat_map(|name| ["up-front", "cue", "edit"].map(|moment| format!("{moment}-{name}")));
     let candidates = rules
         .into_iter()
         .chain(jobs)
@@ -286,7 +292,10 @@ fn a_name_that_spells_no_arm_is_refused_with_what_it_could_say() {
         ("curent", &["\"curent\"", "Its arms: current, minimal"][..]),
         ("", &["Its arms: current, minimal"]),
         ("current+", &["is no change", "no-rule-RULE"]),
-        ("current+edit-machine-first", &["is no change", "cue-GUIDE"]),
+        (
+            "current+never-machine-first",
+            &["is no change", "edit-GUIDE"],
+        ),
         (
             "current+no-rule-machine-frist",
             &["\"machine-frist\"", "read-agents-md, machine-first,"],
@@ -314,6 +323,10 @@ fn a_name_that_spells_no_arm_is_refused_with_what_it_could_say() {
         ),
         (
             "current+cue-machine-first+up-front-machine-first",
+            &["already offers the guide"],
+        ),
+        (
+            "current+cue-machine-first+edit-machine-first",
             &["already offers the guide"],
         ),
         ("current+model-opus", &["write a full model id"]),

@@ -40,6 +40,10 @@ Otherwise a rerun could inject them in another order. The units they strike rise
 
 The keeper looks for a killed lane every 2 seconds, and the lane then needs a look or two of its own. Judged the moment its bound passes, a run in recovery would read as a loss. So the check looks many times over 10 seconds, and an idle lane, a lapsed claim with its holder gone or a commit on no branch counts only if every look saw it. A lease lasts 30 minutes, too long to wait out, so a claim whose lease still runs is listed as still moving. The check reads the store itself, since `toy status` records jobs it finds ended and would change what is judged.
 
+### A soak times a recovery to the unit's next move, not to the service's return
+
+A restarted lane has recovered nothing until it takes work, so a job running again ends no measure. Nor does a renewed lease, which a lane stuck on its work also writes, a unit back in the queue, or one gone stuck, which waits for a person. The end is the store's row, so how often the rig looks does not blur it. The rig writes nothing to the store it judges, so no row tells of a fault: the start is read just before the rig acts, on the wall clock that dates the rows. Rows are read before the run is stopped, so the stop is no recovery. A unit done before the undo has nothing to recover.
+
 ### A soak proves a landing from its own attempt's checks after the last rebase
 
 The branch can move until the last rebase, so an earlier pass may be on a commit that never landed. For a lander's candidate, each landing check it was handed off with must have passed there; with none, each gate check. A lane landing its own work leaves no list, so its checks after the rebase count, or the gate's when it ran none. The push step says where a landing begins, so a stray commit beneath it is not taken for the unit's. A push cut off before it was recorded is no breach while its attempt can still record it. A scope's checks are not in the store, so a soak refuses to judge its landings.
@@ -51,6 +55,8 @@ A case replays a past assignment, and the commit that landed is its answer. A wo
 ### What a case's journal lacks is `unknown`
 
 Read through today's types and defaults, a job list nobody journaled looks like an empty one, and a statement drawn from rules the record left out looks invented. So the record of what a session was given copies the journaled fields as they are and gives a reason for each one that is missing.
+
+The issue's prerequisites are read the same way, or a judge would blame a worker for an order it was never shown. The gathering drops issues by accounts the factory does not read and does not say from which list. A complete list can thus lack a blocker, so the number dropped is printed beside it.
 
 ### A synthetic case's repository is built from its base alone
 
@@ -168,7 +174,7 @@ A trial's sessions are the dear part, and its own factory loses none when the ru
 
 ### A candidate branch works a trial and never judges it
 
-A build that judged its own trial could pass with one edit to a case or to the comparison. So the build the command was started as judges, and it refuses a branch that changes what it reads, though it would not run that code: the branch would land with its evaluator untried. The candidate's log fills in sessions, usage and how the work ended, never the arm or a pass. Its arm is named after its commit, because the same name under another build is another arm, and an experiment compares arms by name. This guards against mistakes, not hostile code: a candidate runs as the owner and could write to the real state directory by its path.
+A build that judged its own trial could pass with one edit to a case or to the comparison. So the build the command was started as judges, and it refuses a branch that changes what it reads, though it would not run that code: the branch would land with its evaluator untried. The candidate's log fills in sessions, usage, friction and how the work ended, never the arm or a pass. Its arm is named after its commit, because the same name under another build is another arm, and an experiment compares arms by name. This guards against mistakes, not hostile code: a candidate runs as the owner and could write to the real state directory by its path.
 
 ### An experiment's trials run in rounds, in an order drawn from its id
 
@@ -177,6 +183,10 @@ Usage windows and the machine's load drift during a run, so the two arms of a ca
 ### Two arms are compared case by case, and a noisy case counts for neither
 
 Two pass rates can agree while cases moved both ways, so the comparison names each case that flipped. A case the baseline both passed and failed would have flipped with no change made; taking the majority of its repeats would report that as an effect. The arm with the change has to pass every repeat, because a case it passes only sometimes is not one it fixed. Below five clean cases one lucky case could decide the direction, so none is given. An arm that changed between trials is two arms, and the comparison is refused, since choosing one would quietly drop trials.
+
+### A trial's friction is counted as it is recorded, and what cannot be told is unknown
+
+An arm aimed at wasted calls can leave every verdict as it was, so the comparison shows the count beside the verdicts and lets it change none of them. Only the worker's calls count: the arm is judged on the work, and a reviewer's calls would hide a small change. A log with calls missing or cut short would read as an arm with less of the friction, so the count is then unknown, even where other calls matched. A session that started and never logged its end leaves its calls missing. A friction no detector could name is refused before the first session for the same reason: it would match nothing in either arm.
 
 ### Logging is `tracing`, stored in SQLite
 
@@ -335,6 +345,10 @@ Nine test files had a job of their own and over a hundred had none, so a session
 ### A guide is called for by the issue's own words, and left out of what is read first
 
 A guide's words are looked for in the title, the body and the discussion. The parent's text and the titles of linked issues describe other work, so a word there would offer the guide to sessions that have no use for it. The guide's file stays out of `read_first`, because `read_inputs` returns all of that at once, and then the log could not tell a session that chose to open the guide from one that did not. A guide an arm never offers is left out of the arm's fingerprint, so adding one does not start that arm's repeats over.
+
+### A guide given on edit is remembered by conversation, in the log
+
+A session continued after a job it waited on is a new step in the same conversation, which still holds the guide, so the step's id would hand it over twice. A fresh session has not seen it, so the unit's id would leave it out. Claude Code names the conversation in the hook's input. The log must say what was delivered anyway, so a second record could only disagree. Two subagents of one session that edit at the same instant can both get the guide, which costs a few hundred words and loses nothing. Codex runs no such hook, so an arm with a guide on edit gives a Codex session none, and the log shows no delivery.
 
 ### An arm's name is all there is to it
 

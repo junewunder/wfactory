@@ -21,7 +21,7 @@ const BUILD_LIMIT: &str = "1h";
 const STOP_LIMIT: &str = "1m";
 const JOB_TIMED_OUT: i32 = 2;
 
-const READ_BY_THE_EVALUATOR: [&str; 8] = [
+const READ_BY_THE_EVALUATOR: [&str; 9] = [
     experiments::DIRECTORY,
     cases::CASES_DIR,
     "crates/cases",
@@ -30,6 +30,7 @@ const READ_BY_THE_EVALUATOR: [&str; 8] = [
     "crates/harness/src/experiment.rs",
     "crates/harness/src/trial_run",
     "crates/harness/src/trial_run.rs",
+    "crates/mining",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,6 +408,7 @@ mod tests {
             "cases/greet.toml",
             "crates/experiments/src/comparison.rs",
             "crates/harness/src/trial_run/candidate.rs",
+            "crates/mining/src/count.rs",
             "crates/lane/tests/work.rs",
             "cases",
             "crates",
