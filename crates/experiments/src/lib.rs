@@ -14,6 +14,7 @@ mod fingerprint;
 mod goal;
 mod id;
 mod lineage;
+mod look_backs;
 mod migration;
 mod migrations;
 mod plan;
@@ -42,6 +43,10 @@ pub use crate::finding::{Finding, Recommendation};
 pub use crate::goal::{BadGoal, Goal};
 pub use crate::id::{AdoptionId, BadId, Id, RetirementId};
 pub use crate::lineage::{Lineage, replacement};
+pub use crate::look_backs::{
+    ArmSessions, FEWEST_JUDGED_SESSIONS, LOOK_BACKS_DIRECTORY, LookBack, LookBackError, LookBacks,
+    LookedBack,
+};
 pub use crate::migration::{Implementation, Migration, Route, RouteSide};
 pub use crate::migrations::{MIGRATIONS_DIRECTORY, Migrated, Migrations};
 pub use crate::plan::{PlanError, PlannedTrial, Side};

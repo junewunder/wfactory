@@ -268,7 +268,9 @@ mod tests {
                 options,
                 recoveries: struck
                     .iter()
-                    .map(|strike| Recovery::measure(strike.clone(), &store).unwrap())
+                    .map(|strike| {
+                        Recovery::measure(strike.clone(), &store, None, |_| false).unwrap()
+                    })
                     .collect(),
                 run,
             };
@@ -342,6 +344,7 @@ mod tests {
         Strike {
             number,
             fault: "stalled-worker",
+            removed: None,
             unit,
             bound: None,
             stood: Some(Stood {

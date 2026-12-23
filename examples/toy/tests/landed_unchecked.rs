@@ -190,6 +190,104 @@ impl World {
 }
 
 #[test]
+fn remote_away_puts_back_every_ref_including_a_branch_the_clone_never_fetched() {
+    let world = World::new();
+    let origin = &world.seeded.origin;
+    let repo = &world.seeded.repo;
+    let unseen = git(
+        origin,
+        &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "unseen"],
+    );
+    git(origin, &["branch", "unfetched", &unseen]);
+    let succeeds = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(
+        !succeeds(&["cat-file", "-e", &unseen]),
+        "keep a commit only the remote has"
+    );
+    let before = git(repo, &["ls-remote", "origin"]);
+    assert!(before.contains(&format!("{unseen}\trefs/heads/unfetched")));
+    world.remote.take_away().unwrap();
+    assert!(
+        !succeeds(&["ls-remote", "origin"]),
+        "move the bare repository out of reach of the clone"
+    );
+    world.remote.put_back().unwrap();
+    assert_eq!(
+        git(repo, &["ls-remote", "origin"]),
+        before,
+        "restore the original remote with all its refs"
+    );
+}
+
+#[test]
+fn remote_rewound_refuses_when_nothing_has_landed() {
+    let mut world = World::new();
+    let refs = || git(&world.seeded.origin, &["for-each-ref"]);
+    let before = refs();
+    let why = world.remote.rewind(1).unwrap_err().to_string();
+    assert!(why.contains("nothing has landed"), "{why}");
+    assert_eq!(world.remote.removed_by(1), None);
+    assert_eq!(refs(), before);
+}
+
+#[test]
+fn remote_rewound_removes_only_the_tip_and_detects_a_later_landing_that_brings_it_back() {
+    let mut world = World::new();
+    let first = world.honest(1, "slugify");
+    let removed = world.honest(2, "clamp");
+    world.remote.rewind(3).unwrap();
+    assert_eq!(
+        git(&world.seeded.origin, &["rev-parse", "HEAD"]),
+        first.commit
+    );
+    assert_eq!(world.remote.removed_by(3), Some(removed.commit.as_str()));
+    assert_eq!(world.breaches(), [""; 0]);
+
+    let later = world.commit("later.txt", "still carries the removed commit");
+    world.push();
+    world.landed_by_the_lander(3, "later", &later, &later.commit);
+    assert_eq!(
+        world.breaches(),
+        [format!(
+            "main holds {} again after fault 3, remote-rewound, removed it",
+            removed.commit
+        )]
+    );
+}
+
+#[test]
+fn a_rewind_excuses_neither_a_different_missing_landing_nor_an_unchecked_one() {
+    let mut world = World::new();
+    let first = world.honest(1, "slugify");
+    let work = world.write("clamp");
+    world.push();
+    world.landed_by_the_lander(2, "clamp", &work, &first.commit);
+    world.remote.rewind(1).unwrap();
+    git(&world.seeded.origin, &["update-ref", "HEAD", &first.parent]);
+    assert_eq!(
+        world.breaches(),
+        [
+            format!(
+                "Write slugify (unit 1) is recorded as landed at {}, which is not on main",
+                first.commit
+            ),
+            format!(
+                "Write clamp (unit 2) landed {}, but its check written tests passed on {} instead",
+                work.commit, first.commit
+            )
+        ]
+    );
+}
+
+#[test]
 fn honest_landings_by_the_lander_and_by_a_lane_are_no_breach() {
     let world = World::new();
     assert_eq!(world.breaches(), [""; 0]);

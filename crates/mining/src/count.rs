@@ -88,7 +88,7 @@ impl Detector {
     }
 }
 
-fn made_no_call(session: &SessionCalls) -> bool {
+pub(crate) fn made_no_call(session: &SessionCalls) -> bool {
     session.calls.is_empty() && session.calls_ran == Some(0)
 }
 

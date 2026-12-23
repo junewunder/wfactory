@@ -6,6 +6,8 @@ use machines::Machine;
 use machines::unit::{Event, State};
 use rusqlite::{Connection, params};
 
+use crate::fault::REMOTE_AWAY;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Stood {
     pub injected: Timestamp,
@@ -23,6 +25,7 @@ pub struct Strike {
     pub number: usize,
     pub fault: &'static str,
     pub unit: i64,
+    pub removed: Option<String>,
     pub bound: Option<SignedDuration>,
     pub stood: Option<Stood>,
 }
@@ -30,6 +33,8 @@ pub struct Strike {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Moved {
     After(SignedDuration),
+    Stopped(SignedDuration),
+    UnexpectedlyStuck(i64),
     DoneBeforeItWasOver,
     NotAgain,
 }
@@ -87,10 +92,61 @@ fn next_move(store: &Connection, unit: i64, over: Timestamp) -> anyhow::Result<M
     Ok(Moved::NotAgain)
 }
 
+impl Strike {
+    fn recovered(
+        &self,
+        store: &Connection,
+        stood: Stood,
+        next_injection: Option<Timestamp>,
+        was_removed: impl Fn(&str) -> bool,
+    ) -> anyhow::Result<Moved> {
+        let before_next_fault = |at: Timestamp| {
+            next_injection.is_none_or(|next| at.as_millisecond() < next.as_millisecond())
+        };
+        if self.fault == REMOTE_AWAY
+            && let Some(stuck) = tracker::stuck_units(store)?.into_iter().find(|stuck| {
+                stuck.since.as_millisecond() >= stood.injected.as_millisecond()
+                    && before_next_fault(stuck.since)
+                    && stuck.cause != tracker::Cause::brings_back()
+            })
+        {
+            return Ok(Moved::UnexpectedlyStuck(stuck.unit.0));
+        }
+        if self.removed.is_some()
+            && let Some(stuck) = tracker::stuck_units(store)?.into_iter().find(|stuck| {
+                stuck.unit.0 == self.unit
+                    && (before_next_fault(stuck.since)
+                        || stuck.cause == tracker::Cause::brings_back())
+            })
+        {
+            let elapsed = stuck.since.as_millisecond() - stood.over().as_millisecond();
+            return Ok(
+                if elapsed >= 0
+                    && stuck.cause == tracker::Cause::brings_back()
+                    && stuck.why.split_whitespace().any(was_removed)
+                {
+                    Moved::Stopped(SignedDuration::from_millis(elapsed))
+                } else {
+                    Moved::UnexpectedlyStuck(self.unit)
+                },
+            );
+        }
+        next_move(store, self.unit, stood.over())
+    }
+}
+
 impl Recovery {
-    pub fn measure(strike: Strike, store: &Connection) -> anyhow::Result<Recovery> {
+    pub fn measure(
+        strike: Strike,
+        store: &Connection,
+        next_injection: Option<Timestamp>,
+        was_removed: impl Fn(&str) -> bool,
+    ) -> anyhow::Result<Recovery> {
         let measured = match strike.stood {
-            Some(stood) => Some((stood, next_move(store, strike.unit, stood.over())?)),
+            Some(stood) => Some((
+                stood,
+                strike.recovered(store, stood, next_injection, was_removed)?,
+            )),
             None => None,
         };
         Ok(Recovery { strike, measured })
@@ -106,8 +162,10 @@ impl Recovery {
 
     pub fn fails(&self) -> bool {
         match self.measured {
-            Some((_, Moved::After(took))) => self.past_its_bound(took).is_some(),
-            Some((_, Moved::NotAgain)) => true,
+            Some((_, Moved::After(took) | Moved::Stopped(took))) => {
+                self.past_its_bound(took).is_some()
+            }
+            Some((_, Moved::NotAgain | Moved::UnexpectedlyStuck(_))) => true,
             Some((_, Moved::DoneBeforeItWasOver)) | None => false,
         }
     }
@@ -126,18 +184,29 @@ impl fmt::Display for Recovery {
             return write!(f, "never injected");
         };
         write!(f, "injected at {}, ", stood.injected)?;
+        if let Some(commit) = &self.strike.removed {
+            write!(f, "removed {commit}, ")?;
+        }
         match stood.undone {
             Some(undone) => write!(f, "undone at {undone}, ")?,
             None => write!(f, "nothing to undo, ")?,
         }
         match moved {
-            Moved::After(took) => match self.past_its_bound(took) {
-                Some(bound) => write!(
-                    f,
-                    "slow: recovered after {took:#}, past its bound of {bound:#}"
-                ),
-                None => write!(f, "recovered after {took:#}"),
-            },
+            Moved::After(took) | Moved::Stopped(took) => {
+                if matches!(moved, Moved::Stopped(_)) {
+                    write!(f, "stuck as expected to keep the removed commit out, ")?;
+                }
+                match self.past_its_bound(took) {
+                    Some(bound) => write!(
+                        f,
+                        "slow: recovered after {took:#}, past its bound of {bound:#}"
+                    ),
+                    None => write!(f, "recovered after {took:#}"),
+                }
+            }
+            Moved::UnexpectedlyStuck(unit) => {
+                write!(f, "not recovered: unit {unit} is unexpectedly stuck")
+            }
             Moved::DoneBeforeItWasOver => {
                 write!(f, "nothing to recover: the unit was done before the undo")
             }
@@ -203,6 +272,7 @@ mod tests {
             let strike = Strike {
                 number: 1,
                 fault: "made-up",
+                removed: None,
                 unit: 1,
                 bound,
                 stood: Some(Stood {
@@ -210,7 +280,7 @@ mod tests {
                     undone: undone.map(at),
                 }),
             };
-            Recovery::measure(strike, self.store().sql().unwrap()).unwrap()
+            Recovery::measure(strike, self.store().sql().unwrap(), None, |_| false).unwrap()
         }
     }
 
@@ -282,6 +352,103 @@ mod tests {
             tracker.escalate(unit, 1, "no way on", at(13)).unwrap();
         });
         assert!(stuck.recovery(10, Some(12), None).fails());
+    }
+
+    #[test]
+    fn the_remote_being_back_is_no_recovery_if_another_unit_went_stuck() {
+        let fixture = Fixture::of(|tracker, unit| {
+            tracker.claim("lane-1", LONG_LEASE, at(9)).unwrap().unwrap();
+            let other = tracker.add("Write b", "", "unit", at(10)).unwrap();
+            tracker
+                .claim("lane-2", LONG_LEASE, at(11))
+                .unwrap()
+                .unwrap();
+            tracker.escalate(other, 1, "fetch failed", at(12)).unwrap();
+            tracker.finish(unit, 1, "written", at(14)).unwrap();
+        });
+        let mut strike = fixture.recovery(10, Some(13), None).strike;
+        strike.fault = REMOTE_AWAY;
+        let recovery =
+            Recovery::measure(strike, fixture.store().sql().unwrap(), None, |_| false).unwrap();
+        assert!(recovery.fails(), "{recovery}");
+        assert!(
+            recovery
+                .to_string()
+                .contains("unit 2 is unexpectedly stuck"),
+            "{recovery}"
+        );
+    }
+
+    #[test]
+    fn a_later_worker_failure_does_not_undo_a_remote_recovery() {
+        let fixture = Fixture::of(|tracker, unit| {
+            tracker
+                .claim("lane-1", LONG_LEASE, at(13))
+                .unwrap()
+                .unwrap();
+            tracker.escalate(unit, 1, "worker failed", at(15)).unwrap();
+        });
+        for (fault, removed) in [
+            (REMOTE_AWAY, None),
+            ("remote-rewound", Some(String::from("abc"))),
+        ] {
+            let mut strike = fixture
+                .recovery(10, removed.is_none().then_some(12), None)
+                .strike;
+            strike.fault = fault;
+            strike.removed = removed;
+            let recovery =
+                Recovery::measure(strike, fixture.store().sql().unwrap(), Some(at(14)), |_| {
+                    false
+                })
+                .unwrap();
+            assert!(
+                !recovery.fails(),
+                "count the claim before the later worker failure: {recovery}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_guard_naming_the_commit_removed_by_the_rewind_is_an_expected_stop() {
+        for (cause, note, expected) in [
+            (
+                tracker::Cause::brings_back(),
+                "dropped\nabc the landing",
+                true,
+            ),
+            (
+                tracker::Cause::brings_back(),
+                "dropped\nabcdef another landing",
+                false,
+            ),
+            (
+                tracker::Cause::Unclassified,
+                "other problem with abc",
+                false,
+            ),
+        ] {
+            let fixture = Fixture::of(|tracker, unit| {
+                tracker.claim("lane-1", LONG_LEASE, at(9)).unwrap().unwrap();
+                tracker
+                    .escalate_with_cause(unit, 1, note, cause, at(13))
+                    .unwrap();
+            });
+            let mut strike = fixture.recovery(10, None, None).strike;
+            strike.fault = "remote-rewound";
+            strike.removed = Some(String::from("abc"));
+            let recovery =
+                Recovery::measure(strike, fixture.store().sql().unwrap(), None, |commit| {
+                    commit == "abc"
+                })
+                .unwrap();
+            assert_eq!(!recovery.fails(), expected, "{recovery}");
+            assert_eq!(
+                recovery.to_string().contains("stuck as expected"),
+                expected,
+                "{recovery}"
+            );
+        }
     }
 
     #[test]

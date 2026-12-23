@@ -5,6 +5,7 @@ use wf::Timestamp;
 
 use crate::listing::{Listed, Listing};
 use crate::owner_view::Correction;
+use crate::progress::{Progress, Sources};
 use crate::work::{UnitWork, Work};
 
 const BY_ANOTHER_ACCOUNT: &str = "An issue another account wrote";
@@ -37,6 +38,8 @@ pub struct GoalIssue {
     pub title: Option<String>,
     pub state: String,
     pub units: Vec<UnitWork>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
 }
 
 impl Goals {
@@ -72,6 +75,7 @@ impl Goals {
                     title: issue.title.clone(),
                     state: issue.state.clone(),
                     units: work.on(&listing.repo, issue.number).to_vec(),
+                    progress: None,
                 });
         }
         let mut goals: Vec<Goal> = goals.into_values().collect();
@@ -93,6 +97,13 @@ impl Goals {
                 .count(),
             goals,
         }
+    }
+
+    pub fn with_progress(mut self, sources: &Sources<'_>) -> Goals {
+        for issue in self.goals.iter_mut().flat_map(|goal| &mut goal.issues) {
+            issue.progress = Some(Progress::of(&issue.url, &issue.units, sources));
+        }
+        self
     }
 
     pub fn human(&self) -> String {
@@ -123,11 +134,15 @@ impl Goals {
                     .iter()
                     .map(|correction| format!("  Open correction: {}", correction.words())),
             );
-            lines.extend(
-                goal.issues
-                    .iter()
-                    .map(|issue| format!("  - {}", issue.words())),
-            );
+            for issue in &goal.issues {
+                lines.push(format!("  - {}", issue.words()));
+                lines.extend(
+                    issue
+                        .progress
+                        .iter()
+                        .map(|progress| format!("    {}", progress.words())),
+                );
+            }
         }
         lines.join("\n")
     }

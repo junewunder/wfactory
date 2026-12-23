@@ -204,6 +204,10 @@ A record is edited by hand, so only the loader the gate runs can see a design ch
 
 A session searches before it starts an experiment, in its own words and not in the record's. Asking for every word would answer that an idea was never tried because one word differed, and that answer costs a repeated experiment. A weak match costs a line at the end of the list.
 
+### What was tried is told to a session that asks
+
+Past results in the ground rules would charge every session for every experiment, and most sessions try nothing. So `experiments_tried` answers from the records, and neither its description nor the instructions name one. A finding set aside by a reopen still makes its experiment match, because the subject was tried, but the answer leaves it out, because it is in doubt.
+
 ### An experiment that found nothing closes like any other
 
 A negative or abandoned experiment teaches as much as one that worked, and is the one most likely to be run again by someone who never heard of it. So all four outcomes ask for the same words and end the same way, with no exit status or log line that marks one as a failure. What stays uncertain and what comes next are asked for even when the answer is nothing, because a blank cannot be told from a question nobody considered.
@@ -219,6 +223,10 @@ The replacement is found in the record that says `replaces`. Written in both fil
 ### An adoption is a record beside its experiments, not a field in one
 
 One decision may rest on two experiments, and be made long after both closed. Stored in the experiment, it would edit a finished record and exist twice. What would reopen it is required because a line of guidance outlives the memory of why it is there. The adopted text is held to its file, so changing it there fails the gate until someone looks at the record again. Reopening an experiment it cites does not, since that would punish writing down a doubt. The adopted text alone may name a path outside the repo, since the tracked file already does. No check can tell that an adoption changed the default arm without giving its fingerprints; whoever reads the diff must.
+
+### An adoption is looked back at by the sessions given its arm, not by a date
+
+A merge changes nothing until `up` moves the run onto a build that has it, so counting from its date would take in sessions that never had the change. A session belongs to the arm last given to its attempt before it started: a restart gives the arm again to an attempt already at work, and the session keeps what it began with. The first comparison with enough sessions stands, since a later one would answer for whatever changed since. Both sides need enough, because a rate from a few sessions says nothing. Sessions that made no call are left out: a usage limit can end dozens at once, and they would read as a fall.
 
 ### Guidance cites an experiment only where an adoption put it
 
@@ -263,6 +271,10 @@ A trial's sessions are the dear part, and its own factory loses none when the ru
 ### A candidate branch works a trial and never judges it
 
 A build that judged its own trial could pass with one edit to a case or to the comparison. So the build the command was started as judges, and it refuses a branch that changes what it reads, though it would not run that code: the branch would land with its evaluator untried. The candidate's log fills in sessions, usage, friction and how the work ended, never the arm or a pass. Its arm is named after its commit, because the same name under another build is another arm, and an experiment compares arms by name. This guards against mistakes, not hostile code: a candidate runs as the owner and could write to the real state directory by its path.
+
+### An experiment's arms differ in one part, and each job is a part
+
+A result cannot say which of two differences moved it, so the arms are compared before the first trial makes a world. Two jobs are two parts because an arm can lose either alone. The first inputs are one, because an arm's name can only take them away together. A candidate's branch is one part too: this build cannot see what it gives a session, and the branch is the proposal under test. An arm only the branch has cannot be compared, so it runs only where the record compares whole arms. Such a record may also name two arms that are the same, which shows how far results move with no change made.
 
 ### An experiment's trials run in rounds, in an order drawn from its id
 
@@ -670,6 +682,10 @@ Closing a proposal is the owner's no, so a search of open issues alone would ask
 
 A run can stop after GitHub made an issue and before the answer arrived, so what a run remembers cannot say what is filed. The mark on the issue can: it names the piece's key and the split issue's number. It leaves out the repository's name, which a rename changes. A title is the owner's to edit, a piece may not be a sub-issue yet when a run stops, and GitHub's search index lags, so none of these decides it. Anyone can copy a mark, so only an issue whose words the factory reads counts as a piece. A closed piece is reused too, since closing it is the owner's no.
 
+### A defect is known by its command and first line of output, less what changes by itself
+
+Two sessions word one defect differently, so a title cannot tell that they met the same one. The command that reproduces it and the first line it printed can, once temporary roots, work trees, counts and plurals are taken out. What follows a temporary root stays, because the file's name may be all that tells two defects apart. A number in the command stays too, since it can make another command. A wrong match hides a defect inside another's issue, while a missed one only files it twice, so whatever is in doubt is kept. Given up: two exit statuses count as one.
+
 ### A declared split is acted on when its session says done or cannot
 
 A session that says it cannot do the issue has still said how to cut it, so its split is filed. One that needs an answer or hands the issue back has not finished with it, so its split is not. After an answer, a new session starts in the same tree knowing nothing of the split, so a split counts only when the session that declared it finishes. One continued after a job is the same session. The record lies where a session can write, so the program validates it again. Filing is journaled as a gathered input, not an observation, because an observation would keep GitHub's rate limit as the unit's failure.
@@ -829,3 +845,7 @@ Most corrections come after an issue lands. If an issue corrected before the own
 ### A gate pass is paired with its review by the order of an attempt's steps
 
 A failed gate may run again at the merge base under the same check name, and that run can pass. Counting it would give the change a pass it never had. A gate that fails only as the base does is recorded as failed, yet the work goes on to review. Leaving it out would hide what its reviewer found. The verdict alone tells neither apart, but the steps around it do.
+
+### A landed issue whose run cannot be read is unknown, and its last landing speaks for it
+
+A merge changes the branch, and the run keeps its own copy, so calling merged work active would tell the owner something works that the run does not have. With no run open, or a copy that is gone, `goals list` could still say landed. A reader would take that for not active, which nobody checked, so the issue is unknown and the landing stays in its evidence. An issue that landed twice is judged by its last landing, since a run that holds only the first lacks what the second one put right.
