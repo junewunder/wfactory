@@ -32,9 +32,21 @@ A record that named only a file would stay green after its test was renamed or d
 
 The plan is what a rerun can repeat, so it must not change with a dependency: a crate may give other numbers for a seed after an update, and a command printed last month would then draw another plan. SplitMix64 is a few lines and its numbers are published. A trigger is a unit and a journaled step it has open, never a time, because the kernel orders the processes and a time would strike elsewhere on each run.
 
-### A soak's faults keep the plan's order, one at a time
+### A soak's faults keep the plan's order, one entry at a time
 
 Otherwise a rerun could inject them in another order. The units they strike rise along the plan, since lanes take units about in that order and a fault waiting on a late unit would let the earlier ones pass. A fault can still miss its moment, and the run then says it was never injected. A scripted worker waits until the rig has looked at the store twice since the worker started: without that, a worker that takes milliseconds could finish between two looks.
+
+### A soak's second fault comes while the first is active, or not at all
+
+Injected later, it would be two single faults the report calls a pair. So both strike one unit at one step when they can, and a fault that reaches the whole run joins a kill at the kill's step. Two that share no step strike neighbouring units, which lanes work at about the same time, and may miss. A kill or a fault on disk has no undo, so it counts as active for the 5 seconds systemd waits before it starts a killed keeper again. The next pair waits for that too, or three would be active. A recovery is timed from the end of both, as one fault may rightly hold up the other's recovery.
+
+### Two soak faults that share a step strike in one look, the kill first
+
+An open step is not enough for a kill: the lane records and starts the job later, and a locked store or a refused start would keep it from ever doing so. The first fault would then always stop the second. So neither strikes until one look at the store finds both ready, and then both do. A fault on disk is ready once it has something to strike, as a tree an earlier pair deleted comes back only with an attempt that a locked store would hold off. The kill goes first, because a worker leaves within milliseconds of a flag that fails it.
+
+### A soak's cap on pairs follows from the faults named, and an exclusion is written on one side
+
+A fixed cap would be too many for a store locked for 40 seconds and too few for kills. So the cap is how many of the longest pair fit in the run, each with 10 seconds to recover. A record lists the faults its own is never paired with. A moved store cannot be written under a lock, starts nothing, and has already ended its keeper, lanes and landers. The kill of a lane with its job already is a pair of kills. A lock in a tree that is deleted goes with the tree, so the two would test the deletion alone. A remote that is away has no branch to rewind.
 
 ### A soak's start faults raise a flag for a shim that never leaves the path
 

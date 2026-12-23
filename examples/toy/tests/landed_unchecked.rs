@@ -5,7 +5,7 @@ use std::process::Command;
 
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
-use soak::{Remote, unchecked_landings};
+use soak::{Number, Remote, unchecked_landings};
 
 const FUNCTIONS: [&str; 2] = ["slugify", "clamp"];
 const LANDING_CHECK: &str = "written tests";
@@ -232,9 +232,13 @@ fn remote_rewound_refuses_when_nothing_has_landed() {
     let mut world = World::new();
     let refs = || git(&world.seeded.origin, &["for-each-ref"]);
     let before = refs();
-    let why = world.remote.rewind(1).unwrap_err().to_string();
+    let why = world
+        .remote
+        .rewind(Number::alone(1))
+        .unwrap_err()
+        .to_string();
     assert!(why.contains("nothing has landed"), "{why}");
-    assert_eq!(world.remote.removed_by(1), None);
+    assert_eq!(world.remote.removed_by(Number::alone(1)), None);
     assert_eq!(refs(), before);
 }
 
@@ -243,12 +247,15 @@ fn remote_rewound_removes_only_the_tip_and_detects_a_later_landing_that_brings_i
     let mut world = World::new();
     let first = world.honest(1, "slugify");
     let removed = world.honest(2, "clamp");
-    world.remote.rewind(3).unwrap();
+    world.remote.rewind(Number::alone(3)).unwrap();
     assert_eq!(
         git(&world.seeded.origin, &["rev-parse", "HEAD"]),
         first.commit
     );
-    assert_eq!(world.remote.removed_by(3), Some(removed.commit.as_str()));
+    assert_eq!(
+        world.remote.removed_by(Number::alone(3)),
+        Some(removed.commit.as_str())
+    );
     assert_eq!(world.breaches(), [""; 0]);
 
     let later = world.commit("later.txt", "still carries the removed commit");
@@ -270,7 +277,7 @@ fn a_rewind_excuses_neither_a_different_missing_landing_nor_an_unchecked_one() {
     let work = world.write("clamp");
     world.push();
     world.landed_by_the_lander(2, "clamp", &work, &first.commit);
-    world.remote.rewind(1).unwrap();
+    world.remote.rewind(Number::alone(1)).unwrap();
     git(&world.seeded.origin, &["update-ref", "HEAD", &first.parent]);
     assert_eq!(
         world.breaches(),

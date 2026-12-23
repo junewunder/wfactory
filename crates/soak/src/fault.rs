@@ -10,7 +10,7 @@ use tracker::UnitId;
 use crate::Remote;
 use crate::kill::Target;
 use crate::on_disk::{self, LOCKS_THE_BRANCH_IN, LOCKS_THE_INDEX_IN};
-use crate::plan::StepOpen;
+use crate::plan::{Number, StepOpen};
 use crate::rig::{WORKER_FAILS, held};
 use crate::service_manager::{STARTS_REFUSED, STARTS_SLOW};
 
@@ -22,7 +22,7 @@ pub struct Run<'a> {
 }
 
 pub struct Struck<'a> {
-    pub number: usize,
+    pub number: Number,
     pub remote: &'a mut Remote,
     pub run: &'a Run<'a>,
     pub function: &'a str,
@@ -83,6 +83,7 @@ impl Struck<'_> {
 
 pub type Does = fn(&mut Struck<'_>) -> anyhow::Result<()>;
 pub type Injects = fn(&mut Struck<'_>) -> anyhow::Result<Injection>;
+pub type Hindered = fn(&Struck<'_>) -> anyhow::Result<Option<&'static str>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "a fault that is not yet injected has to be tried at a later look"]
@@ -116,7 +117,7 @@ fn struck<'a>(
     lock: &'a mut Option<Connection>,
 ) -> Struck<'a> {
     Struck {
-        number: 1,
+        number: Number::alone(1),
         remote,
         run,
         function,
@@ -135,12 +136,25 @@ const MOVED_FOR: Duration = Duration::from_secs(os::RESTART_AFTER_SECS as u64 + 
 #[derive(Debug, Clone, Copy)]
 pub enum Inject {
     Do(Injects),
+    OnDisk {
+        hindered: Hindered,
+        injects: Injects,
+    },
     Kill(Target),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    ItsUnit,
+    TheRun,
+}
+
+pub const ACTIVE_WITH_NO_UNDO_FOR: Duration = Duration::from_secs(os::RESTART_AFTER_SECS as u64);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Fault {
     pub name: &'static str,
+    pub reach: Reach,
     pub while_open: &'static [&'static str],
     pub record: &'static str,
     pub inject: Inject,
@@ -156,13 +170,57 @@ pub struct Undo {
 #[derive(Debug, Deserialize)]
 struct Record {
     recovers_within: Option<SignedDuration>,
+    #[serde(default)]
+    never_paired_with: Vec<String>,
 }
 
 impl Fault {
+    fn read_record(&self) -> anyhow::Result<Record> {
+        toml::from_str(self.record)
+            .with_context(|| format!("cannot read the record of the fault {}", self.name))
+    }
+
     pub fn bound(&self) -> anyhow::Result<Option<SignedDuration>> {
-        let record: Record = toml::from_str(self.record)
-            .with_context(|| format!("cannot read the record of the fault {}", self.name))?;
-        Ok(record.recovers_within)
+        Ok(self.read_record()?.recovers_within)
+    }
+
+    pub fn active_for(&self) -> Duration {
+        self.undo.map_or(ACTIVE_WITH_NO_UNDO_FOR, |undo| undo.after)
+    }
+
+    pub fn pairs_with(&self, other: &Fault) -> anyhow::Result<bool> {
+        let excludes = |one: &Fault, two: &Fault| -> anyhow::Result<bool> {
+            let excluded = one.read_record()?.never_paired_with;
+            Ok(excluded.iter().any(|name| name == two.name))
+        };
+        Ok(self.name != other.name && !excludes(self, other)? && !excludes(other, self)?)
+    }
+
+    pub fn steps_shared_with(&self, other: &Fault) -> Vec<&'static str> {
+        let both = |steps: &[&'static str], others: &[&'static str]| {
+            steps
+                .iter()
+                .filter(|step| others.contains(step))
+                .copied()
+                .collect()
+        };
+        match (self.reach, other.reach) {
+            (Reach::TheRun, Reach::ItsUnit) => other.while_open.to_vec(),
+            (Reach::ItsUnit, Reach::TheRun) => self.while_open.to_vec(),
+            (Reach::ItsUnit, Reach::ItsUnit) if self.strikes_another_holder_than(other) => {
+                Vec::new()
+            }
+            _ => both(self.while_open, other.while_open),
+        }
+    }
+
+    fn strikes_another_holder_than(&self, other: &Fault) -> bool {
+        let (Inject::Kill(one), Inject::Kill(two)) = (self.inject, other.inject) else {
+            return false;
+        };
+        let is_lane = |target| matches!(target, Target::Lane | Target::LaneWithJob);
+        let is_lander = |target| matches!(target, Target::Lander);
+        is_lane(one) && is_lander(two) || is_lander(one) && is_lane(two)
     }
 }
 
@@ -176,6 +234,7 @@ const fn kill(
 ) -> Fault {
     Fault {
         name,
+        reach: Reach::ItsUnit,
         while_open,
         record,
         inject: Inject::Kill(target),
@@ -186,6 +245,7 @@ const fn kill(
 pub static FAULTS: &[Fault] = &[
     Fault {
         name: "stalled-worker",
+        reach: Reach::ItsUnit,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/stalled-worker.toml"),
         inject: Inject::Do(|struck| {
@@ -199,6 +259,7 @@ pub static FAULTS: &[Fault] = &[
     },
     Fault {
         name: "store-locked",
+        reach: Reach::TheRun,
         while_open: &["session", "check"],
         record: include_str!("../../../soak/faults/locked-store.toml"),
         inject: Inject::Do(|struck| {
@@ -215,6 +276,7 @@ pub static FAULTS: &[Fault] = &[
     },
     Fault {
         name: "store-moved",
+        reach: Reach::TheRun,
         while_open: &["session", "check"],
         record: include_str!("../../../soak/faults/store-moved-by-a-newer-build.toml"),
         inject: Inject::Do(|struck| {
@@ -231,6 +293,7 @@ pub static FAULTS: &[Fault] = &[
     },
     Fault {
         name: REMOTE_AWAY,
+        reach: Reach::TheRun,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/remote-away.toml"),
         inject: Inject::Do(|struck| {
@@ -251,6 +314,7 @@ pub static FAULTS: &[Fault] = &[
     },
     Fault {
         name: "remote-rewound",
+        reach: Reach::TheRun,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/remote-rewound.toml"),
         inject: Inject::Do(|struck| {
@@ -261,20 +325,29 @@ pub static FAULTS: &[Fault] = &[
     },
     Fault {
         name: "tree-deleted",
+        reach: Reach::ItsUnit,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/deleted-tree.toml"),
-        inject: Inject::Do(on_disk::delete_the_tree),
+        inject: Inject::OnDisk {
+            hindered: on_disk::finds_no_tree,
+            injects: on_disk::delete_the_tree,
+        },
         undo: None,
     },
     Fault {
         name: "lock-left",
+        reach: Reach::ItsUnit,
         while_open: &[LOCKS_THE_INDEX_IN, LOCKS_THE_BRANCH_IN],
         record: include_str!("../../../soak/faults/lock-left-behind.toml"),
-        inject: Inject::Do(on_disk::leave_a_lock),
+        inject: Inject::OnDisk {
+            hindered: on_disk::finds_no_room_for_a_lock,
+            injects: on_disk::leave_a_lock,
+        },
         undo: None,
     },
     Fault {
         name: WORKER_FAILS,
+        reach: Reach::TheRun,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/worker-fails.toml"),
         inject: Inject::Do(|struck| struck.raises(WORKER_FAILS)),
@@ -285,6 +358,7 @@ pub static FAULTS: &[Fault] = &[
     },
     Fault {
         name: STARTS_REFUSED,
+        reach: Reach::TheRun,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/starts-refused.toml"),
         inject: Inject::Do(|struck| struck.raises(STARTS_REFUSED)),
@@ -295,6 +369,7 @@ pub static FAULTS: &[Fault] = &[
     },
     Fault {
         name: STARTS_SLOW,
+        reach: Reach::TheRun,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/starts-slow.toml"),
         inject: Inject::Do(|struck| struck.raises(STARTS_SLOW)),
@@ -388,7 +463,7 @@ fn named_without_a_length(text: &str) -> Result<Fault, String> {
         .ok_or_else(|| {
             let others: Vec<&str> = FAULTS
                 .iter()
-                .filter(|fault| matches!(fault.inject, Inject::Do(_)))
+                .filter(|fault| !matches!(fault.inject, Inject::Kill(_)))
                 .map(|fault| fault.name)
                 .collect();
             format!(
@@ -397,8 +472,10 @@ fn named_without_a_length(text: &str) -> Result<Fault, String> {
             )
         })?;
     match (fault.inject, step) {
-        (Inject::Do(_), None) => Ok(*fault),
-        (Inject::Do(_), Some(_)) => Err(format!("use {name} without a step")),
+        (Inject::Do(_) | Inject::OnDisk { .. }, None) => Ok(*fault),
+        (Inject::Do(_) | Inject::OnDisk { .. }, Some(_)) => {
+            Err(format!("use {name} without a step"))
+        }
         (Inject::Kill(_), None) => Err(format!(
             "name a step with {name}@STEP, or use --faults kill alone to list the choices"
         )),
@@ -494,6 +571,7 @@ mod tests {
         let bound = |record| {
             Fault {
                 name: "made-up",
+                reach: Reach::ItsUnit,
                 while_open: &["session"],
                 record,
                 inject: Inject::Do(|_| Ok(Injection::Done)),
@@ -507,6 +585,24 @@ mod tests {
         );
         assert_eq!(bound("").unwrap(), None);
         assert!(bound("recovers_within = \"soon\"").is_err());
+    }
+
+    #[test]
+    fn a_fault_shares_every_step_of_a_kill_when_it_reaches_the_run_and_a_lane_and_the_lander_share_none()
+     {
+        let shared = |one, two| named(one).unwrap().steps_shared_with(&named(two).unwrap());
+        assert_eq!(shared("store-locked", "kill-lander@push"), ["push"]);
+        assert_eq!(shared("kill-lander@push", "starts-refused"), ["push"]);
+        assert_eq!(shared("stalled-worker", "kill-lane@session"), ["session"]);
+        assert_eq!(
+            shared("kill-lander@check", "kill-check-job@check"),
+            ["check"]
+        );
+        assert!(shared("stalled-worker", "kill-lander@push").is_empty());
+        assert!(
+            shared("kill-lane@check", "kill-lander@check").is_empty(),
+            "one unit is with a lane or the lander, never both"
+        );
     }
 
     struct Fixture {
