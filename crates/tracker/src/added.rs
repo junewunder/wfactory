@@ -4,6 +4,7 @@ use machines::unit::State;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::branches::{NamedBy, name_by_key, record_branch};
+use crate::made_like::{log_made_like, record_made_like};
 use crate::needs::insert_need;
 use crate::{
     Ensured, Error, NewUnit, Tracker, Unit, UnitId, is_commit_id, is_label_name, load, set_labels,
@@ -19,13 +20,23 @@ impl Tracker<'_> {
         Ok(id)
     }
 
+    pub fn add_like(
+        &mut self,
+        earlier: UnitId,
+        key: Option<&str>,
+        new: &NewUnit<'_>,
+        now: Timestamp,
+    ) -> Result<Ensured, Error> {
+        self.ensure_named(key, new, now, NamedBy::Store, Some(earlier))
+    }
+
     pub fn ensure(
         &mut self,
         key: &str,
         new: &NewUnit<'_>,
         now: Timestamp,
     ) -> Result<Ensured, Error> {
-        self.ensure_named(key, new, now, NamedBy::Store)
+        self.ensure_named(Some(key), new, now, NamedBy::Store, None)
     }
 
     pub fn ensure_outside(
@@ -34,7 +45,7 @@ impl Tracker<'_> {
         new: &NewUnit<'_>,
         now: Timestamp,
     ) -> Result<Ensured, Error> {
-        self.ensure_named(key, new, now, NamedBy::OutsideKey(key))
+        self.ensure_named(Some(key), new, now, NamedBy::OutsideKey(key), None)
     }
 
     pub fn name_by_key(&mut self, id: UnitId) -> Result<bool, Error> {
@@ -46,14 +57,17 @@ impl Tracker<'_> {
 
     fn ensure_named(
         &mut self,
-        key: &str,
+        key: Option<&str>,
         new: &NewUnit<'_>,
         now: Timestamp,
         named_by: NamedBy<'_>,
+        like: Option<UnitId>,
     ) -> Result<Ensured, Error> {
-        refuse_unfit(new, Some(key))?;
+        refuse_unfit(new, key)?;
         let change = self.begin()?;
-        if let Some(id) = open_under_key(change.sql(), key)? {
+        if let Some(key) = key
+            && let Some(id) = open_under_key(change.sql(), key)?
+        {
             if let NamedBy::OutsideKey(_) = named_by {
                 name_by_key(change.sql(), id)?;
             }
@@ -62,9 +76,15 @@ impl Tracker<'_> {
             log_ensured(&unit, key);
             return Ok(Ensured::Exists(Box::new(unit)));
         }
-        let id = insert_unit(change.sql(), new, Some(key), named_by, now)?;
+        let id = insert_unit(change.sql(), new, key, named_by, now)?;
+        if let Some(earlier) = like {
+            record_made_like(change.sql(), id, earlier)?;
+        }
         change.commit()?;
-        log_added(id, new, Some(key));
+        log_added(id, new, key);
+        if let Some(earlier) = like {
+            log_made_like(id, earlier);
+        }
         Ok(Ensured::Added(id))
     }
 }

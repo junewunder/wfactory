@@ -4,6 +4,7 @@ use tracker::{Candidate, Child, Need, Parent, Transition, Unit, UnitId, Waiting 
 use super::needs::need_line;
 use super::units::{child_line, describe, labels_cell};
 use crate::commands::{Call, table};
+use crate::like::{made_from_line, made_like_line};
 use crate::output::Render;
 
 pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
@@ -16,6 +17,8 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
             waiting: tracker.wait_of(id, now)?,
             parent: tracker.parent_of(id)?,
             children: tracker.children(id)?,
+            made_like: tracker.made_like(id)?,
+            made_from: tracker.made_from(id)?,
             transitions,
             candidates: tracker.candidates(id)?,
         })
@@ -33,6 +36,10 @@ struct Shown {
     parent: Option<Parent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     children: Vec<Child>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    made_like: Option<Unit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    made_from: Vec<Unit>,
     transitions: Vec<Transition>,
     candidates: Vec<Candidate>,
 }
@@ -104,6 +111,8 @@ impl Render for Shown {
                 parent.unit.id, parent.unit.title, parent.unit.state, parent.key
             ));
         }
+        lines.extend(self.made_like.iter().map(made_like_line));
+        lines.extend(self.made_from.iter().map(made_from_line));
         if !self.unit.payload.is_null() {
             lines.push(format!("payload: {}", self.unit.payload));
         }
