@@ -13,6 +13,12 @@ const EDIT: &str = "edit-";
 const MODEL: &str = "model-";
 const PLAN_FIRST: &str = "plan-first";
 
+const GUIDE_FORMS: [(&str, Moment); 3] = [
+    (UP_FRONT, Moment::UpFront),
+    (CUE, Moment::Cue),
+    (EDIT, Moment::Edit),
+];
+
 pub const FORMS: &str = "no-rule-RULE, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL, plan-first";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,14 +41,15 @@ impl<'a> Change<'a> {
             return Ok(Change::PlanFirst);
         }
         let after = |form: &str| written.strip_prefix(form);
-        let guide = |moment| move |name| Change::Guide { name, moment };
         after(NO_RULE)
             .map(Change::WithoutRule)
             .or_else(|| after(NO_JOB).map(Change::WithoutJob))
             .or_else(|| after(NO_TOOL).map(Change::WithoutTool))
-            .or_else(|| after(UP_FRONT).map(guide(Moment::UpFront)))
-            .or_else(|| after(CUE).map(guide(Moment::Cue)))
-            .or_else(|| after(EDIT).map(guide(Moment::Edit)))
+            .or_else(|| {
+                GUIDE_FORMS.into_iter().find_map(|(form, moment)| {
+                    after(form).map(|name| Change::Guide { name, moment })
+                })
+            })
             .or_else(|| after(MODEL).map(Change::Model))
             .ok_or_else(|| format!("{written:?} is no change an arm can take"))
     }
@@ -120,7 +127,64 @@ impl<'a> Change<'a> {
     }
 }
 
-fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
+pub fn all_but_models(arm: &Arm) -> Vec<String> {
+    let rules = arm.rules.iter().map(|rule| format!("{NO_RULE}{}", rule.id));
+    let jobs = arm.jobs.iter().map(|job| format!("{NO_JOB}{}", job.name));
+    let tools = worker::hideable_tools().map(|tool| format!("{NO_TOOL}{tool}"));
+    let guides = arm
+        .guides
+        .iter()
+        .flat_map(|placed| GUIDE_FORMS.map(|(form, _)| format!("{form}{}", placed.guide.name)));
+    rules
+        .chain(jobs)
+        .chain(tools)
+        .chain(guides)
+        .chain([NO_FIRST_INPUTS, PLAN_FIRST].map(String::from))
+        .collect()
+}
+
+pub fn between(from: &Arm, to: &Arm) -> Vec<String> {
+    let rules = from
+        .rules
+        .iter()
+        .filter(|rule| to.rules.iter().all(|kept| kept.id != rule.id))
+        .map(|rule| format!("{NO_RULE}{}", rule.id));
+    let jobs = from
+        .jobs
+        .iter()
+        .filter(|job| to.jobs.iter().all(|kept| kept.name != job.name))
+        .map(|job| format!("{NO_JOB}{}", job.name));
+    let tool = to
+        .hidden_tool()
+        .filter(|tool| from.hidden_tool() != Some(*tool))
+        .map(|tool| format!("{NO_TOOL}{tool}"));
+    let guides = GUIDE_FORMS.into_iter().flat_map(|(form, moment)| {
+        to.guides
+            .at(moment)
+            .filter(move |guide| from.guides.at(moment).all(|had| had != *guide))
+            .map(move |guide| format!("{form}{}", guide.name))
+    });
+    let model_of = |arm: &Arm| arm.worker.as_ref().and_then(|worker| worker.model.clone());
+    let model = model_of(to)
+        .filter(|model| model_of(from).as_ref() != Some(model))
+        .map(|model| format!("{MODEL}{model}"));
+    let inputs = (to.first_inputs.are_none() && !from.first_inputs.are_none())
+        .then(|| NO_FIRST_INPUTS.to_owned());
+    let plan =
+        (to.plan_first.is_some() && from.plan_first.is_none()).then(|| PLAN_FIRST.to_owned());
+    let mut written: Vec<String> = rules
+        .chain(jobs)
+        .chain(tool)
+        .chain(guides)
+        .chain(model)
+        .chain(inputs)
+        .chain(plan)
+        .collect();
+    written.sort_unstable();
+    written
+}
+
+pub fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
     let names: Vec<&str> = names.collect();
     match names[..] {
         [] => "none".to_owned(),

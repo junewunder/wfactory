@@ -460,6 +460,10 @@ A session continued after a job it waited on is a new step in the same conversat
 
 A candidate is built from the name an experiment's record or a unit's payload holds, so there is no list of candidates to keep, and a name cannot stand for more changes than it says. A change that would change nothing is refused, and changes stand in alphabetical order, because trials are counted by name and fingerprint and a second name for one arm would split its repeats. The words are joined with `+` and hold only letters, digits, dashes and underscores, since a trial's directory is named after its arm and builds run in it. `minimal` keeps the wording around the rules, because a different wording would be one more difference no name declares.
 
+### An arm is shown by building a session's ask, without the log line
+
+A description of an arm kept beside it would drift from what sessions get, so `arm show` builds the ask a session would get, and only leaves out `arm.given`, since reports count those lines as sessions. What differs from `current` is read from the two arms, not from the name, so a difference no change can name is still told. A lookup by fingerprint tries no other model: any model id makes an arm, so there is no list to go through.
+
 ### An arm hides one of wf's tools through a worker of its own
 
 wf serves its own tools to every lane's session by rule, so no field of the `Ask` leaves one out. Emptying `read_first` would take away `read_inputs`, but the inputs with it. So the harness registers the default worker again for each tool, with that tool disallowed, and the worker's name is all that differs. The prompt and `tools.offered` still name the tool, because wf does serve it: `hidden_tool` on `arm.given` says it was hidden. A trial's stand-in answers to these names too, or such an arm would start Claude in a trial meant to run without it. `submit` is never hidden, since a session ends through it.
