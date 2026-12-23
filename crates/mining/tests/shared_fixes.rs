@@ -126,8 +126,34 @@ fn a_number_two_units_both_take_is_not_shared_with_the_lines_that_only_close_and
         format!("{name}\nPRAGMA user_version = 37;\n\";\n\nconst AFTER: [&str; 36] = [\n{name}")
     };
     assert_eq!(found_in(&[&head("one"), &head("two")]), []);
+    let migration = |name: &str| {
+        format!(
+            "    Migration {{\n        name: \"{name}\",\n        sql: VERSION_39,\n        then: None,\n    }},"
+        )
+    };
+    assert_eq!(found_in(&[&migration("one"), &migration("two")]), []);
+    for end in ["END;", ") STRICT;", ") STRICT, WITHOUT ROWID;"] {
+        let sql = |name: &str| {
+            format!(
+                "const VERSION_39: &str = \"\n{name}\n{end}\nPRAGMA user_version = 39;\n\";\n\n{name}"
+            )
+        };
+        assert_eq!(found_in(&[&sql("one"), &sql("two")]), [], "{end}");
+    }
     let brackets = "    }\n    }\n\n    #[test]";
     assert_eq!(found_in(&[brackets, brackets]), []);
+}
+
+#[test]
+fn the_lines_between_two_unrelated_tests_are_not_shared() {
+    for last in ["Ok(())", "assert_eq!(version, 41);"] {
+        let tests = |name: &str| {
+            format!(
+                "#[test]\nfn {name}() {{\n    {name}();\n    {last}\n}}\n\n#[test]\nfn {name}_again() {{\n    {name}(2);\n    {last}\n}}"
+            )
+        };
+        assert_eq!(found_in(&[&tests("one"), &tests("two")]), [], "{last}");
+    }
 }
 
 #[test]

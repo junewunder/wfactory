@@ -14,10 +14,12 @@ use crate::friction::{Kind, name_of};
 use crate::unit_work::{Checkout, NamedUnit, Unread, is_in_flight};
 
 pub const MIN_SHARED_LINES: usize = 3;
-pub const MIN_LINES_THAT_SAY_SOMETHING: usize = 2;
+pub const MIN_LINES_THAT_SAY_SOMETHING: usize = 3;
+pub const MIN_THAT_SAY_SOMETHING_AROUND_A_WHOLE_BLOCK: usize = 2;
 pub const LINES_IN_WORDS: usize = 20;
 const CLOSES_WHAT_CAME_BEFORE: &str = "})];,";
-const OPENS_WHAT_COMES_AFTER: [char; 3] = ['{', '(', '['];
+const OPENS_A_BLOCK: [char; 3] = ['{', '(', '['];
+const CLOSES_A_BLOCK: [char; 3] = ['}', ')', ']'];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SharedFix {
@@ -107,7 +109,8 @@ struct Compared {
     text: usize,
     says_something: bool,
     only_closes: bool,
-    opens: bool,
+    opens_a_block: bool,
+    closes_a_block: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -163,14 +166,16 @@ impl<'a> Run<'a> {
                 let only_closes = text
                     .chars()
                     .all(|c| c == ' ' || CLOSES_WHAT_CAME_BEFORE.contains(c));
-                let opens = text.ends_with(OPENS_WHAT_COMES_AFTER);
+                let opens_a_block = text.ends_with(OPENS_A_BLOCK);
+                let closes_a_block = text.starts_with(CLOSES_A_BLOCK);
                 let next = texts.len();
                 (!text.is_empty()).then(|| Compared {
                     line,
                     text: *texts.entry(text).or_insert(next),
                     says_something,
                     only_closes,
-                    opens,
+                    opens_a_block,
+                    closes_a_block,
                 })
             })
             .collect();
@@ -280,11 +285,18 @@ fn all_follow_the_same_line(places: &[EvenlySpaced], runs: &[Run<'_>]) -> bool {
 
 fn are_enough<'a>(lines: impl Iterator<Item = &'a Compared>) -> bool {
     let (mut counted, mut say_something) = (0, 0);
+    let (mut has_opened, mut holds_a_whole_block) = (false, false);
     lines.skip_while(|line| line.only_closes).any(|line| {
         counted += 1;
         say_something += usize::from(line.says_something);
-        let is_whole = say_something >= MIN_LINES_THAT_SAY_SOMETHING && !line.opens;
-        counted >= MIN_SHARED_LINES && (say_something >= MIN_SHARED_LINES || is_whole)
+        holds_a_whole_block |= has_opened && line.closes_a_block;
+        has_opened |= line.opens_a_block;
+        let needed = if holds_a_whole_block {
+            MIN_THAT_SAY_SOMETHING_AROUND_A_WHOLE_BLOCK
+        } else {
+            MIN_LINES_THAT_SAY_SOMETHING
+        };
+        counted >= MIN_SHARED_LINES && say_something >= needed
     })
 }
 
