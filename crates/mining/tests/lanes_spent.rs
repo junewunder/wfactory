@@ -104,10 +104,24 @@ impl Night {
     }
 
     fn process(&self, lane: &'static str, from: i64, until: Option<i64>) -> Process {
-        let span = self.span(None, "cmd", &json!({"command": "lane"}), from, until);
-        let process = Process { lane, span };
+        let process = self.process_before_its_first_poll(lane, from, until);
         self.polls(process, from, None);
         process
+    }
+
+    fn process_before_its_first_poll(
+        &self,
+        lane: &'static str,
+        from: i64,
+        until: Option<i64>,
+    ) -> Process {
+        let span = self.span(None, "cmd", &json!({"command": "lane"}), from, until);
+        Process { lane, span }
+    }
+
+    fn runs_scheduled(&self, process: Process, from: i64, until: Option<i64>) {
+        let fields = json!({"function": "probes", "run": 1, "lane": process.lane});
+        self.span(Some(process), "schedule", &fields, from, until);
     }
 
     fn polls(&self, process: Process, minute: i64, reason: Option<Idle>) {
@@ -316,6 +330,72 @@ fn an_open_run_counts_to_now_only_in_the_newest_process_of_a_lane_that_is_alive(
     assert_eq!(
         minutes(&night.spent().lanes[0].parts),
         [("working", 30), ("not_running", 90)]
+    );
+}
+
+#[test]
+fn a_killed_run_ends_at_its_last_event_while_the_restarted_lane_has_yet_to_poll() {
+    let mut night = Night::new();
+    let worked = night.unit("Greet the world", -60);
+    night.claim("lane-1", 0);
+    let killed = night.process("lane-1", 0, None);
+    night.runs(killed, worked, 0, None);
+    night.logs(killed, "job.launched", 30);
+    let restarted = night.process_before_its_first_poll("lane-1", 112, None);
+    night.runs_scheduled(restarted, 112, Some(115));
+    night.runs_scheduled(restarted, 115, None);
+    let before_its_first_poll = minutes(&night.spent_with_alive(&["lane-1"]).lanes[0].parts);
+    assert_eq!(
+        before_its_first_poll,
+        [("working", 30), ("no_reason", 8), ("not_running", 82)]
+    );
+    night.polls(restarted, NOW, None);
+    assert_eq!(
+        minutes(&night.spent_with_alive(&["lane-1"]).lanes[0].parts),
+        before_its_first_poll
+    );
+}
+
+#[test]
+fn a_lane_killed_while_idle_has_no_fault_past_its_last_poll_while_restarted_and_yet_to_poll() {
+    let mut night = Night::new();
+    night.unit("Say goodbye", -30);
+    let killed = night.process("lane-1", 0, None);
+    night.polls(killed, 20, None);
+    let restarted = night.process_before_its_first_poll("lane-1", 112, None);
+    night.runs_scheduled(restarted, 112, None);
+    let spent = night.spent_with_alive(&["lane-1"]);
+    assert_eq!(
+        minutes(&spent.lanes[0].parts),
+        [("no_reason", 28), ("not_running", 92)]
+    );
+    assert_eq!(faults(&spent), [("lane-1", 20, vec!["Say goodbye"])]);
+    assert_eq!(spent.faults[0].until, at(20));
+}
+
+#[test]
+fn a_scheduled_function_run_between_polls_or_by_hand_is_no_process_of_a_lane() {
+    let mut night = Night::new();
+    let worked = night.unit("Greet the world", -60);
+    night.claim("lane-1", 0);
+    let lane = night.process_before_its_first_poll("lane-1", 0, None);
+    let holder = json!({"holder": "lane-1"});
+    let span = night.span(Some(lane), "lane", &holder, 0, None);
+    let polling = Process { span, ..lane };
+    night.runs_scheduled(polling, 10, Some(20));
+    night.runs(lane, worked, 20, None);
+    let by_hand = night.span(None, "cmd", &json!({"command": "schedule"}), 30, Some(40));
+    let by_hand = Process {
+        lane: "lane-1",
+        span: by_hand,
+    };
+    let fields = json!({"function": "probes", "run": 2});
+    night.span(Some(by_hand), "schedule", &fields, 30, Some(40));
+    let spent = night.spent_with_alive(&["lane-1"]);
+    assert_eq!(spent.lanes.len(), 1);
+    assert_eq!(
+        minutes(&spent.lanes[0].parts),
+        [("working", 100), ("no_reason", 20)]
     );
 }
 

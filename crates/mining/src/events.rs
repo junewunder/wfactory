@@ -218,6 +218,18 @@ pub const READ_SPANS: &[ReadSpan] = &[
         reader: LANE_LIVES,
     },
     ReadSpan {
+        name: "cmd",
+        fields: &["command"],
+        opened_in: "crates/wf/src/lib.rs",
+        reader: LANE_LIVES,
+    },
+    ReadSpan {
+        name: "schedule",
+        fields: &["lane"],
+        opened_in: "crates/wf/src/schedule.rs",
+        reader: LANE_LIVES,
+    },
+    ReadSpan {
         name: "take",
         fields: &["holder"],
         opened_in: LANE_WORK,

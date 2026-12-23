@@ -300,13 +300,16 @@ impl StateLog {
         let rows = self
             .reader
             .query(
-                "SELECT lane.invocation, json_extract(lane.fields, '$.holder') AS holder,
-                   COALESCE(process.opened_at, lane.opened_at) AS began,
-                   CASE WHEN process.id IS NULL THEN lane.closed_at ELSE process.closed_at END
-                 FROM span AS lane LEFT JOIN span AS process ON process.id = lane.parent
-                 WHERE lane.name = 'lane'
-                 GROUP BY COALESCE(process.id, lane.id), holder
-                 ORDER BY began, lane.id",
+                "SELECT held.invocation,
+                   json_extract(held.fields, CASE held.name WHEN 'lane' THEN '$.holder' ELSE '$.lane' END) AS holder,
+                   COALESCE(process.opened_at, held.opened_at) AS began,
+                   CASE WHEN process.id IS NULL THEN held.closed_at ELSE process.closed_at END
+                 FROM span AS held LEFT JOIN span AS process ON process.id = held.parent
+                 WHERE held.name = 'lane'
+                   OR (held.name = 'schedule' AND process.name = 'cmd'
+                     AND json_extract(process.fields, '$.command') = 'lane')
+                 GROUP BY COALESCE(process.id, held.id), holder
+                 ORDER BY began, held.id",
             )?
             .rows;
         let mut found = Vec::new();
