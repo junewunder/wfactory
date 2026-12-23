@@ -36,6 +36,10 @@ The plan is what a rerun can repeat, so it must not change with a dependency: a 
 
 Otherwise a rerun could inject them in another order. The units they strike rise along the plan, since lanes take units about in that order and a fault waiting on a late unit would let the earlier ones pass. A fault can still miss its moment, and the run then says it was never injected. A scripted worker waits until the rig has looked at the store twice since the worker started: without that, a worker that takes milliseconds could finish between two looks.
 
+### A soak's start faults raise a flag for a shim that never leaves the path
+
+A lane looks up `systemd-run` on the path it was started with, so a fault that put the shim there or took it away would reach only lanes started later, and an undo would leave the running ones broken. The shim therefore stands ahead of `systemd-run` in every run, and only a flag file comes and goes. The flag names the struck unit's function: the rig counts no looks while a fault stands, and that worker must go on without them or its unit would meet no start before the undo.
+
 ### A soak moves the store by its version number alone, and asks nothing of the store while a fault stands
 
 wf tells a newer build's store by its version and nothing else, so raising that number shows the run what a migration would, and setting it back leaves every row as it was. A made-up migration would need one of its own to undo. The rig reads the queue with the toy's own commands. Those wait for a lock the rig itself holds, and refuse a store it has moved, so the rig lists no units until the fault is undone.
@@ -115,6 +119,12 @@ Only `--record` accepts a difference: a fingerprint renewed in passing would agr
 A journal that never held the unit says nothing about a directory brought from elsewhere, so carried inputs are taken only when they match the fingerprint in the case's file. The two are never recorded from each other: `--record` with carried inputs would agree with whatever was carried.
 
 The prompt as sent and the reasons a field is unknown are outside the fingerprint, so a packed directory also holds a checksum of the given record. It catches a changed copy. It does not stop someone who rewrites both, but nothing they can change that way decides the work or its judging.
+
+### A case's public summary is built up, never cut down
+
+A copy of the record with the private keys removed still holds what nobody thought of: a prompt names a home directory in the middle of a sentence. So the summary has a fixed list of fields, and a new private one stays out by default. Only a URL shaped like an issue's is taken from the gathered issue, since that text came from outside.
+
+The export does not ask what the case is opened for. It judges no harness, and logging it as an evaluation would mark a held-out case as used. An error can name a sealed file, so a refused held-out case gives no reason.
 
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
@@ -301,6 +311,14 @@ wfactory 1 had groups for selection, host pins, capabilities and `--only`/`--uni
 ### A factory's hold on an issue is asked again at each listing, never stored as a need
 
 A need row outlives the reason it was written for: something must notice that the reason is gone and remove it. The hook's answer is the whole state of its holds, so an issue is free at the first listing where the hook no longer names it. A hook that fails holds nothing. Its reasons only choose a better moment to start, so an error in it may cost a badly timed attempt but must not idle every lane. Blockers are GitHub's and still hold when it fails.
+
+### A lane that took nothing asks the hold hook again
+
+A hook that always leaves one issue free can still idle a lane, if that issue then turns out to be held elsewhere and is the pick at every listing. So the lane asks again about what is left before it goes idle. The cost: with every issue held elsewhere the hook runs once for each.
+
+### This factory's hold on overlapping issues starts off, and gives way before a lane idles
+
+A path in an issue's text is a guess at what its change will touch, so holding on it can delay work that would never have met a conflict. The owner turns it on once the `overlap` list shows it is worth that. The switch is a file in the state directory, because an environment variable reaches running lanes only when they start again. A conflict round costs less than an idle lane, so when only overlapping issues are left the one with the smallest share goes ahead.
 
 ### The harness never deletes work it has not committed
 

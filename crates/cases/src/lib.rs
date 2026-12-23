@@ -2,6 +2,8 @@ mod asked;
 mod check;
 mod cut;
 mod evidence;
+mod export;
+mod facts;
 mod fingerprint;
 mod git;
 mod given;
@@ -57,6 +59,7 @@ pub fn register(factory: Factory) -> Factory {
             (materialize::command(), WithStore(materialize::run)),
             (pack::command(), WithStore(pack::run)),
             (show::command(), WithStore(show::run)),
+            (export::command(), WithoutStore(export::run)),
             (source::command(), WithoutStore(source::run)),
             (check::command(), WithStore(check::run)),
             (seal::command(), WithStore(seal::run)),

@@ -664,6 +664,7 @@ dependencies = [
  "lane",
  "logdb",
  "machines",
+ "os",
  "proc-macro2",
  "rusqlite",
  "serde",
