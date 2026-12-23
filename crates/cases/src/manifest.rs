@@ -478,6 +478,10 @@ mod tests {
         let synthetic = "synthetic = true\n";
         let two = "kind = 'unresolved'\noptions = ['wave', 'bow']";
         assert_eq!(described(synthetic, two), Ok(()));
+        for kind in ["answered", "delegated"] {
+            let marked = two.replace("unresolved", kind);
+            assert_eq!(described(synthetic, &marked), Ok(()), "{kind}");
+        }
         for options in ["[]", "['wave']", "['wave', 'wave ']", "['wave', ' ']"] {
             let refused = described(
                 synthetic,
@@ -488,7 +492,11 @@ mod tests {
                 "{options}"
             );
         }
-        for choice in ["options = ['wave', 'bow']", "kind = 'unresolved'"] {
+        for choice in [
+            "options = ['wave', 'bow']",
+            "kind = 'unresolved'",
+            "kind = 'settled'\noptions = ['wave', 'bow']",
+        ] {
             assert!(described(synthetic, choice).is_err(), "{choice}");
         }
         let past = "unit = 'issue:7'\nattempt = 1\nbase = 'made-up'\n";

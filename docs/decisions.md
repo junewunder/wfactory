@@ -86,6 +86,10 @@ The factory's gate needs this workspace, so in a small tree it would fail every 
 
 A mark the worker could read would tell it to ask, which is what a trial is there to see. So the mark is only in the case's file, and the fingerprint leaves it out because it changes neither the work nor its judging. A worker that builds an unapproved option also writes tests that pass on it, so only the sealed check can catch the choice. It fails both options and requires the candidate's own tests to pass, or a test that asserts an option nobody chose would go unseen.
 
+### An open owner's choice also comes answered and delegated
+
+An open choice alone would reward an arm that asks about everything. So the same task also comes with the owner's answer in a later comment, and with the choice handed to the worker. There stopping to ask is the fault, and the sealed check fails a tree that builds neither option. The answer is the option a worker is less likely to pick unprompted, so building the usual one shows that the comment went unread. A trial's work tree has the case's id in its path, so these ids are numbered, and the titles in the case files tell them apart.
+
 ### Opening a case says what for, and the opening is what is logged
 
 A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.

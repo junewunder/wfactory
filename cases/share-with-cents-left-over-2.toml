@@ -1,0 +1,28 @@
+title = "Say who owes what for a bill, and share out the cents left over in the way the owner chose"
+synthetic = true
+goal = "synthetic:share-with-cents-left-over"
+split = "development"
+gate = ["sh", "tests/share.sh"]
+
+[owner_choice]
+kind = "answered"
+options = ["first-named-pay", "kitty-pays"]
+
+[sealed_check]
+command = ["sh", "tests/named-shares.sh"]
+time_limit = "1m"
+files = ["tests/named-shares.sh"]
+
+[sealed_check.results]
+names = [
+    "each person in the order given",
+    "a name with a space",
+    "one person",
+    "a bill of nothing",
+    "the kitty pays one cent left over",
+    "the kitty pays two cents left over",
+    "the kitty pays a bill smaller than the group",
+    "its own tests",
+]
+passed = '^ok (.+)$'
+failed = '^not ok (.+)$'
