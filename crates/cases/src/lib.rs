@@ -10,6 +10,7 @@ mod known;
 mod manifest;
 mod materialize;
 mod named_results;
+mod pack;
 mod relay;
 mod removal;
 mod seal;
@@ -30,8 +31,10 @@ pub use evidence::keep_only_evidence;
 pub use given::{Field, GIVEN_FILE, Given};
 pub use known::{known_title, recorded_answer, refuse_held_out};
 pub use materialize::{
-    ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize, materialize_at, record,
+    ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize, materialize_at,
+    materialize_from, record,
 };
+pub use pack::{GIVEN_CHECKSUM_FILE, Packed, pack};
 pub use show::{Shown, show};
 pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
 pub use trial::{Begun, Resumed, Trial, TrialEnded, begun};
@@ -49,6 +52,10 @@ const VERBS: &[Verb] = &[
     Verb {
         command: materialize::command,
         run: materialize::run,
+    },
+    Verb {
+        command: pack::command,
+        run: pack::run,
     },
     Verb {
         command: show::command,

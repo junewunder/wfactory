@@ -3,28 +3,43 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, ensure};
-use wf::clap::{Arg, ArgAction, ArgMatches, Command};
+use wf::clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use wf::{Hand, json};
 
 use crate::fingerprint::{Fingerprint, same_as_journaled};
 use crate::given::{Field, Given};
-use crate::journal::Assignment;
+use crate::journal::{Assignment, Journaled};
 use crate::manifest::{Manifest, Written};
 use crate::removal::remove;
 use crate::split::Use;
-use crate::{GIVEN_FILE, git, journal};
+use crate::{GIVEN_FILE, git, journal, pack};
 
 pub const CASES_DIR: &str = "cases";
 pub const ASSIGNMENT_DIR: &str = "assignment";
 pub const REPO_DIR: &str = "repo";
 
 pub(crate) const ID: &str = "id";
-const RECORD: &str = "record";
+pub(crate) const RECORD: &str = "record";
+pub(crate) const FROM: &str = "from";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Recorded {
-    Compare,
-    Write,
+#[derive(Clone, Copy)]
+enum Inputs<'a> {
+    Journaled,
+    JournaledToRecord,
+    Carried(&'a Path),
+}
+
+impl Inputs<'_> {
+    fn records(self) -> bool {
+        matches!(self, Inputs::JournaledToRecord)
+    }
+
+    fn holder(self) -> String {
+        match self {
+            Inputs::Journaled | Inputs::JournaledToRecord => String::from("the journal"),
+            Inputs::Carried(from) => from.display().to_string(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -40,7 +55,7 @@ pub struct Materialized {
 pub(crate) fn command() -> Command {
     Command::new("materialize")
         .about("Write a case under the state directory: the files its worker was given, what its session was offered and a repository at its base revision")
-        .long_about("Write the case cases/<id>.toml names to cases/<id>/ under the state directory: assignment/ holds each file the attempt gathered, as the journal has it, given.json says what its first session was given, and repo/ is a git repository of its own at the base revision, without the landed one. In given.json a field the journal does not hold is unknown, with the reason. It refuses, writing nothing, when the journal or git cannot give exactly that.\n\nThe case's fingerprint covers the names and bytes of the gathered files, the journaled fields of given.json, the tree of the base, and the sealed check's command, results and files. With --record it is written to the case's file as a table fingerprint, with a digest for each part. Without, a case that differs from the recorded one is refused and the part named; a file with no fingerprint has nothing to compare.\n\nA case that is there already gets a fresh repo/, so what a session committed there is gone. It is refused when a file under assignment/ or a journaled field of given.json was edited; --record writes both again from the journal. Other files in the folder stay.\n\nThe file has title, unit (the unit's key), goal (the key of the issue's parent, or the unit's own key when the issue has none), attempt, base and landed (full commit ids; landed is absent while the unit has not landed), split (development or held-out) and, for case check, a table sealed_check, which case seal can write from the landed tests. A table recorded_answer holds what the owner answers the one question a trial's worker may ask: note, the owner's words, and option, the key chosen if the question offers options. Neither table is written with the case. Cases of one goal share a split. case cut writes the file from the journal.")
+        .long_about("Write the case cases/<id>.toml names to cases/<id>/ under the state directory: assignment/ holds each file the attempt gathered, as the journal has it, given.json says what its first session was given, and repo/ is a git repository of its own at the base revision, without the landed one. In given.json a field the journal does not hold is unknown, with the reason. It refuses, writing nothing, when the journal or git cannot give exactly that.\n\nThe case's fingerprint covers the names and bytes of the gathered files, the journaled fields of given.json, the tree of the base, and the sealed check's command, results and files. With --record it is written to the case's file as a table fingerprint, with a digest for each part. Without, a case that differs from the recorded one is refused and the part named; a file with no fingerprint has nothing to compare.\n\nA case that is there already gets a fresh repo/, so what a session committed there is gone. It is refused when a file under assignment/ or a journaled field of given.json was edited; --record writes both again from the journal. Other files in the folder stay.\n\nWith --from, the gathered files and given.json come from a directory case pack wrote, so the journal need not hold the attempt. The case's file must record a fingerprint, and the carried inputs must match it. When the journal holds the case's unit, it must agree with the directory too.\n\nThe file has title, unit (the unit's key), goal (the key of the issue's parent, or the unit's own key when the issue has none), attempt, base and landed (full commit ids; landed is absent while the unit has not landed), split (development or held-out) and, for case check, a table sealed_check, which case seal can write from the landed tests. A table recorded_answer holds what the owner answers the one question a trial's worker may ask: note, the owner's words, and option, the key chosen if the question offers options. Neither table is written with the case. Cases of one goal share a split. case cut writes the file from the journal.")
         .arg(id())
         .arg(Use::arg())
         .arg(
@@ -48,6 +63,14 @@ pub(crate) fn command() -> Command {
                 .long(RECORD)
                 .action(ArgAction::SetTrue)
                 .help("Write the case's fingerprint to its file, in place of any recorded there, instead of comparing with it"),
+        )
+        .arg(
+            Arg::new(FROM)
+                .long(FROM)
+                .value_name("DIR")
+                .value_parser(value_parser!(PathBuf))
+                .conflicts_with(RECORD)
+                .help("Take the inputs from this directory, written by case pack, if they match the fingerprint in the case's file"),
         )
 }
 
@@ -59,11 +82,12 @@ pub(crate) fn id() -> Arg {
 
 pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
     let id = matches.get_one::<String>(ID).context("name a case")?;
-    let materialize = match matches.get_flag(RECORD) {
-        true => record,
-        false => materialize,
-    };
-    let made = materialize(hand.root()?, hand.state_dir(), id, Use::asked(matches)?)?;
+    let (root, state_dir, purpose) = (hand.root()?, hand.state_dir(), Use::asked(matches)?);
+    let made = match matches.get_one::<PathBuf>(FROM) {
+        Some(from) => materialize_from(root, state_dir, id, from, purpose),
+        None if matches.get_flag(RECORD) => record(root, state_dir, id, purpose),
+        None => materialize(root, state_dir, id, purpose),
+    }?;
     let unrecorded = match made.recorded {
         true => "",
         false => ", which its file does not record: pass --record to compare with it later",
@@ -105,7 +129,18 @@ pub fn record(
     purpose: Use,
 ) -> anyhow::Result<Materialized> {
     let at = state_dir.join(CASES_DIR).join(id);
-    make(root, state_dir, &at, id, purpose, Recorded::Write)
+    make(root, state_dir, &at, id, purpose, Inputs::JournaledToRecord)
+}
+
+pub fn materialize_from(
+    root: &Path,
+    state_dir: &Path,
+    id: &str,
+    from: &Path,
+    purpose: Use,
+) -> anyhow::Result<Materialized> {
+    let at = state_dir.join(CASES_DIR).join(id);
+    make(root, state_dir, &at, id, purpose, Inputs::Carried(from))
 }
 
 pub fn materialize_at(
@@ -115,7 +150,7 @@ pub fn materialize_at(
     id: &str,
     purpose: Use,
 ) -> anyhow::Result<Materialized> {
-    make(root, state_dir, at, id, purpose, Recorded::Compare)
+    make(root, state_dir, at, id, purpose, Inputs::Journaled)
 }
 
 fn make(
@@ -124,7 +159,7 @@ fn make(
     at: &Path,
     id: &str,
     purpose: Use,
-    recorded: Recorded,
+    inputs: Inputs<'_>,
 ) -> anyhow::Result<Materialized> {
     let (manifest, written) = Manifest::open_as_written(root, id, purpose)?;
     let span = tracing::info_span!(
@@ -134,7 +169,7 @@ fn make(
         attempt = manifest.attempt
     );
     let _entered = span.enter();
-    let made = write_whole(root, state_dir, at, &manifest, &written, recorded)
+    let made = write_whole(root, state_dir, at, &manifest, &written, inputs)
         .with_context(|| format!("cannot materialize {} ({id})", manifest.title))?;
     tracing::info!(
         name: "case.materialized",
@@ -142,7 +177,8 @@ fn make(
         base = manifest.base,
         files = made.files.len(),
         fingerprint = made.fingerprint,
-        records = recorded == Recorded::Write,
+        records = inputs.records(),
+        inputs = inputs.holder(),
         path = %made.at.display(),
         "case.materialized"
     );
@@ -155,29 +191,28 @@ fn write_whole(
     at: &Path,
     manifest: &Manifest,
     written: &Written,
-    recorded: Recorded,
+    inputs: Inputs<'_>,
 ) -> anyhow::Result<Materialized> {
     manifest.refuse_short_revisions()?;
     let parent = at
         .parent()
         .with_context(|| format!("{} is no place for a case", at.display()))?;
     let exists = is_there(at)?;
-    let mut assignment = journal::assignment(state_dir, manifest)?;
-    git::refuse_missing(root, "base", &manifest.base)?;
+    let (mut assignment, fingerprint) = match inputs {
+        Inputs::Journaled | Inputs::JournaledToRecord => {
+            let assignment = started_at_its_base(root, state_dir, manifest)?;
+            let fingerprint = Fingerprint::of(root, manifest, &assignment)?;
+            (assignment, fingerprint)
+        }
+        Inputs::Carried(from) => pack::carried(root, state_dir, manifest, from)?,
+    };
     if let Some(landed) = &manifest.landed {
         git::refuse_missing(root, "landed revision", landed)?;
     }
-    git::refuse_missing(root, "attempt's first commit", &assignment.head)?;
-    ensure!(
-        git::adds_no_work(root, &manifest.base, &assignment.head)?,
-        "the attempt started at {}, which holds work an earlier attempt left on the unit's branch: choose an attempt that started afresh",
-        assignment.head
-    );
-    let fingerprint = Fingerprint::of(root, manifest, &assignment)?;
-    if recorded == Recorded::Compare {
+    if !inputs.records() {
         refuse_drift(manifest, &fingerprint)?;
         if exists {
-            refuse_edits(at, &assignment)?;
+            refuse_edits(at, &assignment, &inputs.holder())?;
         }
     }
     if exists {
@@ -188,15 +223,7 @@ fn write_whole(
         .tempdir_in(state_dir)
         .with_context(|| format!("cannot write in {}", state_dir.display()))?;
     let whole = scratch.path().join("case");
-    let given = whole.join(ASSIGNMENT_DIR);
-    std::fs::create_dir_all(&given)
-        .with_context(|| format!("cannot create {}", given.display()))?;
-    for (name, content) in &assignment.files {
-        let path = given.join(name);
-        std::fs::write(&path, content)
-            .with_context(|| format!("cannot write {}", path.display()))?;
-    }
-    assignment.given.write(&whole.join(GIVEN_FILE))?;
+    write_inputs(&whole, &assignment)?;
     let repo = whole.join(REPO_DIR);
     git::make_repository_of_its_own(root, &repo, &manifest.base)?;
     if let Some(landed) = &manifest.landed {
@@ -214,7 +241,7 @@ fn write_whole(
         std::fs::rename(&whole, at)
             .with_context(|| format!("cannot move it to {}", at.display()))?;
     }
-    if recorded == Recorded::Write && manifest.fingerprint.as_ref() != Some(&fingerprint) {
+    if inputs.records() && manifest.fingerprint.as_ref() != Some(&fingerprint) {
         written.record(&fingerprint)?;
     }
     remove(scratch.path())
@@ -225,8 +252,35 @@ fn write_whole(
         split: manifest.split.name(),
         files: assignment.files.into_keys().collect(),
         fingerprint: fingerprint.whole,
-        recorded: recorded == Recorded::Write || manifest.fingerprint.is_some(),
+        recorded: inputs.records() || manifest.fingerprint.is_some(),
     })
+}
+
+pub(crate) fn started_at_its_base(
+    root: &Path,
+    state_dir: &Path,
+    manifest: &Manifest,
+) -> anyhow::Result<Assignment> {
+    let Journaled { head, assignment } = journal::assignment(state_dir, manifest)?;
+    git::refuse_missing(root, "base", &manifest.base)?;
+    git::refuse_missing(root, "attempt's first commit", &head)?;
+    ensure!(
+        git::adds_no_work(root, &manifest.base, &head)?,
+        "the attempt started at {head}, which holds work an earlier attempt left on the unit's branch: choose an attempt that started afresh"
+    );
+    Ok(assignment)
+}
+
+pub(crate) fn write_inputs(whole: &Path, assignment: &Assignment) -> anyhow::Result<()> {
+    let files = whole.join(ASSIGNMENT_DIR);
+    std::fs::create_dir_all(&files)
+        .with_context(|| format!("cannot create {}", files.display()))?;
+    for (name, content) in &assignment.files {
+        let path = files.join(name);
+        std::fs::write(&path, content)
+            .with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    assignment.given.write(&whole.join(GIVEN_FILE))
 }
 
 fn is_there(at: &Path) -> anyhow::Result<bool> {
@@ -244,7 +298,7 @@ fn is_there(at: &Path) -> anyhow::Result<bool> {
     }
 }
 
-fn refuse_drift(manifest: &Manifest, now: &Fingerprint) -> anyhow::Result<()> {
+pub(crate) fn refuse_drift(manifest: &Manifest, now: &Fingerprint) -> anyhow::Result<()> {
     let differs = manifest
         .fingerprint
         .as_ref()
@@ -252,24 +306,24 @@ fn refuse_drift(manifest: &Manifest, now: &Fingerprint) -> anyhow::Result<()> {
         .unwrap_or_default();
     ensure!(
         differs.is_empty(),
-        "it is not the case whose fingerprint its file records: differs in its {}. Put back what changed, or pass --{RECORD} if the case is meant to be this one",
+        "it is not the case whose fingerprint its file records: differs in its {}. Put back what changed, or run case materialize --{RECORD} if the case is meant to be this one",
         differs.join(", ")
     );
     Ok(())
 }
 
-fn refuse_edits(at: &Path, assignment: &Assignment) -> anyhow::Result<()> {
+fn refuse_edits(at: &Path, assignment: &Assignment, holder: &str) -> anyhow::Result<()> {
     let edited = edited_files(&at.join(ASSIGNMENT_DIR), assignment)?;
     ensure!(
         edited.is_empty(),
-        "its {ASSIGNMENT_DIR} in {} is not as the journal has it: {} was edited, added or removed. Remove that folder to write the case afresh",
+        "its {ASSIGNMENT_DIR} in {} is not as {holder} has it: {} was edited, added or removed. Remove that folder to write the case afresh",
         at.display(),
         edited.join(", ")
     );
     ensure!(
         Given::read(&at.join(GIVEN_FILE))
             .is_ok_and(|held| same_as_journaled(&held, &assignment.given)),
-        "its record of what its session was given, {GIVEN_FILE} in {}, is not as the journal has it. Remove that folder to write the case afresh",
+        "its record of what its session was given, {GIVEN_FILE} in {}, is not as {holder} has it. Remove that folder to write the case afresh",
         at.display()
     );
     Ok(())
@@ -302,7 +356,7 @@ fn edited_files(dir: &Path, assignment: &Assignment) -> anyhow::Result<Vec<Strin
     Ok(edited)
 }
 
-fn keep_the_sent_prompt(at: &Path, given: &mut Given) {
+pub(crate) fn keep_the_sent_prompt(at: &Path, given: &mut Given) {
     if let (Field::Unknown(_), Ok(held)) = (&given.sent_prompt, Given::read(&at.join(GIVEN_FILE)))
         && same_as_journaled(&held, given)
     {
