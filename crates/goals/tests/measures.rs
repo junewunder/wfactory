@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use goals::{Listed, Listing, Measure, Measures, Parent, Remark, measures};
+use goals::{Listed, Listing, Measure, Measures, MistakeName, Parent, Remark, measures};
 use store::Store;
 use tracker::{AskedBy, NewQuestion, Outside, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP};
 use wf::{NewUnit, SignedDuration, Timestamp, Tracker, UnitId, Value, json};
@@ -130,10 +130,15 @@ impl Factory {
     }
 
     fn corrects(&self, goal: u64, also: &[u64], second: i64) {
+        self.corrects_naming(goal, also, None, second);
+    }
+
+    fn corrects_naming(&self, goal: u64, also: &[u64], mistake: Option<&str>, second: i64) {
         let remark = Remark {
             misunderstood: String::from("Not this"),
             wanted: None,
             issue: None,
+            mistake: mistake.map(String::from),
         };
         let also = also.iter().copied().collect();
         goals::correct(
@@ -142,6 +147,7 @@ impl Factory {
             goal,
             &also,
             remark,
+            MistakeName::MayBeNew,
             at(second),
         )
         .unwrap();
@@ -157,6 +163,10 @@ impl Factory {
 
     fn attention(&self) -> Measure {
         self.since(None).measures.swap_remove(1)
+    }
+
+    fn repeated(&self) -> Measure {
+        self.since(None).measures.swap_remove(4)
     }
 }
 
@@ -218,7 +228,7 @@ fn with_nothing_judged_every_measure_is_unknown_and_not_zero() {
         if landed == 1 {
             factory.lands(1, 0, &factory_merges());
         }
-        for measure in factory.since(None).measures {
+        for measure in factory.since(None).measures.into_iter().take(4) {
             let of_gate_passes = measure.human().contains("no gate passes");
             let unknowns = if of_gate_passes { 0 } else { landed };
             assert_eq!((measure.counted(), unknown(&measure)), (None, unknowns));
@@ -337,10 +347,85 @@ fn since_leaves_out_what_landed_and_was_corrected_before() {
     factory.lands(1, 10, &factory_merges());
     factory.sees(1, 11);
     let recent = factory.since(Some(at(10)));
-    let counted: Vec<_> = recent.measures.iter().map(Measure::counted).collect();
+    let counted: Vec<_> = recent.measures[..4].iter().map(Measure::counted).collect();
     assert_eq!(counted, [Some((1, 1)), Some((0, 1)), None, Some((0, 1))]);
     let none = factory.since(Some(at(11)));
-    assert!(none.measures.iter().all(|it| it.counted().is_none()));
+    assert!(none.measures[..4].iter().all(|it| it.counted().is_none()));
+}
+
+#[test]
+fn a_mistake_named_on_two_goals_is_repeated_over_all_corrections_and_an_unnamed_one_is_unknown() {
+    let factory = Factory::of_goals(3);
+    factory.corrects_naming(1, &[], Some("scope-narrowed"), 1);
+    factory.sees(1, 2);
+    factory.corrects_naming(2, &[], Some("scope-narrowed"), 3);
+    factory.corrects(3, &[], 4);
+
+    let measure = factory.since(Some(at(9))).measures.swap_remove(4);
+    assert_eq!(measure, factory.repeated(), "Repetition has no period");
+    assert_eq!((measure.counted(), unknown(&measure)), (Some((1, 3)), 1));
+    let json = serde_json::to_value(&measure).unwrap();
+    assert_eq!(
+        json["repeated"],
+        json!([{"mistake": "scope-narrowed", "goals": [1, 2]}])
+    );
+    let human = measure.human();
+    for said in [
+        "1 over 3 corrections",
+        "scope-narrowed: goals #1, #2",
+        "1 unknown",
+    ] {
+        assert!(human.contains(said), "{said:?}: {human}");
+    }
+}
+
+#[test]
+fn a_mistake_named_twice_on_one_goal_is_not_repeated() {
+    let factory = Factory::of_goals(2);
+    factory.corrects_naming(1, &[], Some("scope-narrowed"), 1);
+    factory.corrects_naming(1, &[], Some("scope-narrowed"), 2);
+    factory.corrects_naming(2, &[], Some("wrong-reader"), 3);
+    let measure = factory.repeated();
+    assert_eq!((measure.counted(), unknown(&measure)), (Some((0, 3)), 0));
+    assert!(measure.repeated().is_empty(), "{measure:?}");
+}
+
+#[test]
+fn a_named_correction_extended_to_a_second_goal_names_both_and_counts_once() {
+    let factory = Factory::of_goals(2);
+    factory.corrects_naming(1, &[2], Some("scope-narrowed"), 1);
+    let measure = factory.repeated();
+    assert_eq!(measure.counted(), Some((1, 1)));
+    assert_eq!(measure.repeated()[0].goals, [1, 2].into());
+}
+
+#[test]
+fn with_no_mistake_named_whether_one_was_repeated_is_unknown_and_not_zero() {
+    let factory = Factory::of_goals(1);
+    let human = factory.repeated().human();
+    assert!(human.contains(": unknown, with no corrections"), "{human}");
+    factory.corrects(1, &[], 1);
+    let measure = factory.repeated();
+    assert_eq!((measure.counted(), unknown(&measure)), (None, 1));
+    let human = measure.human();
+    assert!(human.contains(": unknown for all 1 corrections"), "{human}");
+}
+
+#[test]
+fn a_correction_recorded_before_mistakes_had_names_is_read_as_unnamed() {
+    let factory = Factory::of_goals(1);
+    factory.corrects(1, &[], 1);
+    let changed = factory
+        .store()
+        .sql()
+        .unwrap()
+        .execute(
+            "UPDATE transition SET detail = json_remove(detail, '$.mistake') WHERE machine = 'owner_view'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    assert_eq!(unknown(&factory.repeated()), 1);
 }
 
 #[test]

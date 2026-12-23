@@ -8,7 +8,7 @@ use wf::{Merges, Timestamp, Tracker, UnitId, anyhow};
 use crate::gate_passes::{GatePass, gate_passes};
 use crate::grouped::Goals;
 use crate::listing::Listing;
-use crate::owner_view::{Judged, OwnerViews};
+use crate::owner_view::{Judged, OnGoal, OwnerViews};
 use crate::work::{MergedBy, UnitWork, Work, merged_by, opened};
 
 const MOST_NAMED: usize = 3;
@@ -21,6 +21,7 @@ const NOT_LISTED: &str =
     "the issue is not in the list the last goals refresh kept, so its goal is not known";
 const MERGER_NOT_RECORDED: &str =
     "the journal does not say who had to merge the issue's pull request";
+const NOT_NAMED: &str = "the correction does not name its mistake";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +43,12 @@ pub struct Unknown {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Repeated {
+    pub mistake: String,
+    pub goals: BTreeSet<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Named {
     pub title: String,
     pub unit: UnitId,
@@ -57,6 +64,8 @@ pub struct Measure {
     parts: Vec<Counted>,
     unknown: Vec<Unknown>,
     recent: Vec<Named>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repeated: Option<Vec<Repeated>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -100,6 +109,7 @@ impl Measure {
             over_what,
             parts: if judged { parts } else { Vec::new() },
             unknown: unknown.listed(),
+            repeated: None,
             recent: Vec::new(),
         }
     }
@@ -128,6 +138,10 @@ impl Measure {
         &self.unknown
     }
 
+    pub fn repeated(&self) -> &[Repeated] {
+        self.repeated.as_deref().unwrap_or_default()
+    }
+
     pub fn recent(&self) -> &[Named] {
         &self.recent
     }
@@ -137,16 +151,21 @@ impl Measure {
             Relation::Of => "of",
             Relation::Over => "over",
         };
-        let figure = self.counted.map_or_else(
-            || format!("unknown, with no {}", self.over_what),
-            |counted| format!("{counted} {relation} {} {}", self.over, self.over_what),
-        );
+        let figure = match self.counted {
+            Some(counted) => format!("{counted} {relation} {} {}", self.over, self.over_what),
+            None if self.over == 0 => format!("unknown, with no {}", self.over_what),
+            None => format!("unknown for all {} {}", self.over, self.over_what),
+        };
         let mut lines = vec![format!("{}: {figure}", self.name)];
         lines.extend(
             self.parts
                 .iter()
                 .map(|part| format!("  {} {}", part.count, part.what)),
         );
+        lines.extend(self.repeated().iter().map(|repeated| {
+            let goals: Vec<String> = repeated.goals.iter().map(|it| format!("#{it}")).collect();
+            format!("  {}: goals {}", repeated.mistake, goals.join(", "))
+        }));
         lines.extend(
             self.recent
                 .iter()
@@ -429,6 +448,54 @@ fn attention_per_accepted(
     )
 }
 
+fn repeated_across_goals(views: &OwnerViews) -> Measure {
+    let mut unknown = Unknowns::default();
+    let (mut corrections, mut named) = (0, 0);
+    for (_, correction) in views.all_corrections() {
+        let OnGoal {
+            remark,
+            extended_from,
+        } = &correction.recorded;
+        if extended_from.is_some() {
+            continue;
+        }
+        corrections += 1;
+        if remark.mistake.is_some() {
+            named += 1;
+        } else {
+            unknown.add(NOT_NAMED);
+        }
+    }
+    let repeated: Vec<Repeated> = views
+        .goals_by_mistake()
+        .into_iter()
+        .filter(|(_, goals)| goals.len() > 1)
+        .map(|(mistake, goals)| Repeated {
+            mistake: mistake.to_owned(),
+            goals,
+        })
+        .collect();
+    let judged = named > 0;
+    Measure {
+        name: "Mistakes repeated across goals",
+        counted: judged.then_some(repeated.len()),
+        relation: Relation::Over,
+        over: corrections,
+        over_what: "corrections ever recorded",
+        parts: if judged {
+            vec![Counted {
+                count: repeated.len(),
+                what: "mistake names recorded on two or more goals",
+            }]
+        } else {
+            Vec::new()
+        },
+        unknown: unknown.listed(),
+        recent: Vec::new(),
+        repeated: Some(repeated),
+    }
+}
+
 pub fn measures(
     state_dir: &Path,
     listing: &Listing,
@@ -465,6 +532,7 @@ pub fn measures(
             attention_per_accepted(&issues, &asked_by, &merged_by, &work.owner_views, since),
             sent_back_by_a_reviewer(gate_passes(sql, gate, since)?),
             corrected_by_the_owner(&issues, &landed),
+            repeated_across_goals(&work.owner_views),
         ],
     })
 }
