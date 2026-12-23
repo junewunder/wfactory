@@ -788,7 +788,9 @@ impl<'a> Cx<'a> {
         } else {
             self.resolve(&choice)?
         };
-        let mut selected = self.selected(ask.clone(), worker)?;
+        let mut session = ask.clone();
+        self.add_later_input(workspace, &mut session.read_first)?;
+        let mut selected = self.selected(session, worker)?;
         if self.taken_by.is_some() || self.next_session_was_an_owners()? {
             selected.provider = None;
         }

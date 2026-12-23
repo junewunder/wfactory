@@ -43,7 +43,7 @@ use crate::effort::Efforts;
 use crate::guide::CalledFor;
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
-    readiness,
+    news, readiness,
 };
 use crate::judge_changes::JudgeChanges;
 use crate::no_change::Trees;
@@ -61,6 +61,7 @@ const WORDS_FROM: WordsFrom = WordsFrom::SignedInAccount;
 const KIND: &str = "issue";
 const PREVIOUS: &str = "previous.json";
 const ASSIGNMENT: &str = "assignment.json";
+const UPDATES: &str = "updates.json";
 const GATE_STATUS: &str = "wfactory/xtask";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
@@ -429,14 +430,14 @@ fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     }
 }
 
-fn began_with(workspace: &Workspace, issue: &Gathered) -> Result<RedBase, Stop> {
-    Assignment::read(&workspace.path.join(issue.relative_path()))
-        .map(|gathered| gathered.red_base)
-        .map_err(|why| Stop::GatherFailed {
+fn began_with(workspace: &Workspace, issue: &Gathered) -> Result<Assignment, Stop> {
+    Assignment::read(&workspace.path.join(issue.relative_path())).map_err(|why| {
+        Stop::GatherFailed {
             name: issue.name().to_owned(),
             why,
             cause: Cause::Unclassified,
-        })
+        }
+    })
 }
 
 const GATE_FAILED: &str = "gate failed";
@@ -538,6 +539,8 @@ fn maintain_under(
         corrections,
         case_gate: None,
     };
+    let gh = gh.clone();
+    let claimed = at.clone();
     let Passed {
         candidate,
         checked,
@@ -548,7 +551,9 @@ fn maintain_under(
         attempt,
         red_base,
         guides_called_for,
-    } = match rounds(cx, arm, &workspace, &at, &given, share)? {
+    } = match rounds(cx, arm, &workspace, &at, &given, share, move |root| {
+        read_issue(&gh, root, &claimed)
+    })? {
         Rounds::Passed(passed) => *passed,
         Rounds::Ended(outcome) => return Ok(outcome),
     };
@@ -628,12 +633,19 @@ fn rounds(
     at: &IssueRef,
     given: &Given,
     share: Option<&CodexShare>,
+    latest: impl Fn(&Path) -> Result<Assignment, String> + Send + Sync + 'static,
 ) -> Result<Rounds, Stop> {
     let Given {
         issue, corrections, ..
     } = given;
     let guides_called_for = arm.guides.gather_called_for(cx, workspace, issue)?;
-    let red_base = began_with(workspace, issue)?;
+    let first = began_with(workspace, issue)?;
+    let red_base = first.red_base.clone();
+    cx.gather_after_first_session(UPDATES, move |cx, tree| {
+        let later = latest(&tree.path)?;
+        let answers = cx.answers().map_err(|error| error.to_string())?;
+        Ok(news::render(&news::changes(&first, &later)?, &answers)?.unwrap_or_default())
+    });
     let mut previous = match cx.previous_attempt()? {
         Some(previous) => Some(cx.gather(workspace, PREVIOUS, |_| {
             serde_json::to_string_pretty(&previous)

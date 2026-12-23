@@ -130,11 +130,12 @@ impl Cx<'_> {
         candidate: &Candidate,
         ask: &ReviewAsk,
     ) -> Result<Reviewed, Stop> {
-        let step = ReviewStep {
+        let mut step = ReviewStep {
             ask: ask.clone(),
             commit: candidate.commit().to_owned(),
         };
         let worker = self.resolve(&step.choice())?;
+        self.add_later_input(workspace, &mut step.ask.read_first)?;
         let selected = self.selected(step, worker)?;
         let record: ReviewRecord = self.step(REVIEW_STEP, &selected, |cx, in_flight| {
             cx.run_review(workspace, &selected.input, worker, in_flight)

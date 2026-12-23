@@ -202,6 +202,62 @@ fn everything_kept_in(dir: &Path) -> String {
 }
 
 #[test]
+fn the_pull_request_fix_and_its_review_read_new_edits_once_even_across_replays() {
+    let mut factory = Factory::new(&[], None);
+    factory.gh.words_from = SignedInAccount;
+    GIVEN.set(Some((factory.gh.clone(), None)));
+    let state = &factory.gh_state;
+    for id in ["I_40", "I_41", "I_42", "I_43", "I_44", "I_45", "IC_2"] {
+        written_by(state, id, "keeper");
+    }
+    written_by(state, "IC_1", "stranger");
+    let source = state.join("issue_text");
+    write(&source, &raw_answer(&[]));
+    write(&state.join("issue_text-40"), &parent_answer());
+    let status = super::posts(crate::GATE_PASSED);
+    factory.harness.check_does(&status, move |_| {
+        let mut edited = raw_answer(&[]);
+        edited["comments"][0]["body"] = json!("Remove the greeting.");
+        edited["comments"][1]["body"] = json!("Say hello twice.");
+        write(&source, &edited);
+        vec![support::exited(0)]
+    });
+    let readings = support::Readings::default();
+    let workers = super::wrote_repaired_and_fixed_reading(&factory, Some(&readings));
+    let calls = std::fs::read_to_string(state.join("calls")).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| line.starts_with("issue view 42 ") && line.contains(crate::RAW_FIELDS))
+            .count(),
+        workers.len(),
+        "Gather once per new session or review, never on replay: {calls}"
+    );
+    let read = readings.lock().unwrap();
+    let updates: Vec<_> = read
+        .iter()
+        .filter(|one| one.path.ends_with(crate::UPDATES))
+        .collect();
+    assert_eq!(
+        updates.len(),
+        2,
+        "Only the PR fix and its review follow the edit: {read:?}"
+    );
+    for update in updates {
+        let news: Value = serde_json::from_str(&update.content).unwrap();
+        let changes = news["changedSinceFirstGathered"].as_array().unwrap();
+        assert_eq!(
+            changes.len(),
+            1,
+            "Keep other accounts' edits out of the gathering"
+        );
+        assert_eq!(changes[0]["earlierBody"], "Keep it to hello.");
+        assert_eq!(changes[0]["comment"]["body"], "Say hello twice.");
+        assert_eq!(changes[0]["comment"]["voice"], "owner");
+    }
+}
+
+#[test]
 fn each_choice_opens_or_closes_every_route_by_which_github_text_reaches_a_session() {
     for Choice {
         from,

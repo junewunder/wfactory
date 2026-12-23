@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +36,14 @@ impl Gathered {
 #[derive(Serialize)]
 struct GatherInput<'a> {
     name: &'a str,
+}
+
+type GatherLater = dyn Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync;
+
+#[derive(Clone)]
+pub(crate) struct LaterInput {
+    name: &'static str,
+    gather: Arc<GatherLater>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,11 +131,71 @@ pub(crate) fn tool_failure(error: impl Fn() -> ToolError) -> ToolError {
 }
 
 impl Cx<'_> {
+    pub fn gather_after_first_session(
+        &mut self,
+        name: &'static str,
+        gather: impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static,
+    ) {
+        self.later_input = Some(LaterInput {
+            name,
+            gather: Arc::new(gather),
+        });
+    }
+
+    pub(crate) fn next_later_input(&self) -> Result<Option<&LaterInput>, Stop> {
+        let Some(input) = &self.later_input else {
+            return Ok(None);
+        };
+        let needed = match self.next_step_is("gather", &GatherInput { name: input.name })? {
+            Some(recorded) => recorded,
+            None => self.had_session()?,
+        };
+        Ok(needed.then_some(input))
+    }
+
+    fn had_session(&self) -> Result<bool, Error> {
+        Ok(self.store.sql()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM effect
+             WHERE unit = ?1 AND attempt = ?2 AND seq < ?3 AND kind = ?4)",
+            rusqlite::params![
+                self.unit().0,
+                self.attempt(),
+                self.next_seq,
+                crate::session::SESSION_STEP
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn add_later_input(
+        &mut self,
+        workspace: &Workspace,
+        read_first: &mut Vec<Gathered>,
+    ) -> Result<(), Stop> {
+        let Some(LaterInput { name, gather }) = self.next_later_input()?.cloned() else {
+            return Ok(());
+        };
+        let input = self.gather_with(workspace, name, |cx, tree| gather(cx, tree))?;
+        if input.bytes() > 0 {
+            read_first.push(input);
+        }
+        Ok(())
+    }
+
     pub fn gather<E: Display>(
         &mut self,
         workspace: &Workspace,
         name: &str,
         gather: impl FnOnce(&Workspace) -> Result<String, E>,
+    ) -> Result<Gathered, Stop> {
+        self.gather_with(workspace, name, |_, tree| gather(tree))
+    }
+
+    fn gather_with<E: Display>(
+        &mut self,
+        workspace: &Workspace,
+        name: &str,
+        gather: impl FnOnce(&Self, &Workspace) -> Result<String, E>,
     ) -> Result<Gathered, Stop> {
         if !is_plain_file_name(name) {
             return Err(Stop::GatherFailed {
@@ -137,7 +206,7 @@ impl Cx<'_> {
         }
         let record: GatherRecord = self.step("gather", &GatherInput { name }, |cx, _| {
             let failures = ToolFailures::during_gather();
-            let record = match gather(workspace) {
+            let record = match gather(cx, workspace) {
                 Ok(content) => GatherRecord::Content { content },
                 Err(why) => {
                     let why = why.to_string();
