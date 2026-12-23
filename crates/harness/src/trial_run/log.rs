@@ -137,9 +137,9 @@ fn worker(selected: Option<&Value>, given: &Value) -> Worker {
             .or_else(|| of("provider"))
             .unwrap_or_else(|| DEFAULT_WORKER.to_owned()),
         model: of("model"),
-        settings: of("permission_mode")
-            .map(|mode| (String::from("permission_mode"), json!(mode)))
+        settings: ["effort", "permission_mode"]
             .into_iter()
+            .filter_map(|field| Some((field.to_owned(), json!(of(field)?))))
             .collect(),
     }
 }

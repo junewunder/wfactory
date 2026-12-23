@@ -1,6 +1,7 @@
 mod active;
 mod arm;
 mod corrections;
+mod effort;
 mod experiment;
 mod flaky_tests;
 mod goal_commands;
@@ -36,6 +37,7 @@ use wf::{
 };
 
 use crate::arm::{Arm, Session, Task};
+use crate::effort::Efforts;
 use crate::guide::CalledFor;
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
@@ -79,15 +81,18 @@ fn main() -> ExitCode {
 
 fn factory_asked_for() -> Result<Factory, String> {
     let (share, red_base) = settings()?;
+    let efforts = Efforts::from_env()?;
     let factory = match Trial::from_env()? {
         Some(trial) => trial.factory(),
         None => usual_factory()?,
     };
     let factory = match share {
-        Some(share) => share.register(factory),
+        Some(share) => share.register(factory, efforts.codex),
         None => factory,
     };
-    Ok(offered::register(red_base.register(factory)))
+    Ok(offered::register(
+        red_base.register(efforts.register(factory)),
+    ))
 }
 
 fn usual_factory() -> Result<Factory, String> {

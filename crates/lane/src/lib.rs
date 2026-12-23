@@ -15,6 +15,7 @@ mod codex;
 mod command;
 mod divergence;
 mod draft_close;
+mod effort;
 mod entries;
 mod error;
 mod failed_at;
@@ -108,6 +109,7 @@ pub use crate::claude::{
 pub use crate::clock::{Clock, OnSleep, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};
+pub use crate::effort::{Effort, UnknownEffort};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,

@@ -203,13 +203,14 @@ impl Arm {
         let runs_the_default = self.worker.as_ref().is_none_or(|it| it.name.is_none());
         let ClaudeCode {
             model,
+            effort,
             permission_mode,
             settings,
             extra_args,
             projects_dir: _,
         } = default_worker;
         let default_worker =
-            runs_the_default.then(|| json!([model, permission_mode, settings, extra_args]));
+            runs_the_default.then(|| json!([model, effort, permission_mode, settings, extra_args]));
         sha256(&json!({ "arm": self, "default_worker": default_worker }).to_string())
     }
 

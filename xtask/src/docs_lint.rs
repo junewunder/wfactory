@@ -11,6 +11,11 @@ pub const ALLOWED: [&str; 6] = [
 pub const AGENTS_MAX_WORDS: usize = 250;
 pub const DECISION_MAX_WORDS: usize = 120;
 
+const _: () = assert!(
+    experiments::FINDING_MAX_WORDS <= DECISION_MAX_WORDS,
+    "a finding may be no longer than a decision entry: lower experiments::FINDING_MAX_WORDS"
+);
+
 fn words(text: &str) -> usize {
     text.split_whitespace().count()
 }

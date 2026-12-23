@@ -52,6 +52,10 @@ A case replays a past assignment, and the commit that landed is its answer. A wo
 
 Read through today's types and defaults, a job list nobody journaled looks like an empty one, and a statement drawn from rules the record left out looks invented. So the record of what a session was given copies the journaled fields as they are and gives a reason for each one that is missing.
 
+### A synthetic case's repository is built from its base alone
+
+A case written by hand has its answer's check beside its base in the checkout, so committing the case's directory, or fetching from the factory's repository, would hand the worker the sealed files. The repository is therefore made from the files under `base/` and nothing else. Its one commit has a fixed author and date and ignores the machine's git settings, so every machine starts from the same commit. Files git ignores are left out: a cache left by running the base by hand would change the case. Naming a unit or a landed revision too is refused, because nobody could tell which of the two answers the case is judged by.
+
 ### Opening a case says what for, and the opening is what is logged
 
 A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.
@@ -113,6 +117,10 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 ### An experiment is a tracked file, not a row in the store
 
 What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber. A gap in the ids is refused because a deleted experiment looks like one nobody tried; one given up is closed as abandoned instead.
+
+### An experiment's text is limited field by field
+
+A record is public and read by sessions that pay for each word. A limit on the whole file would let one pasted transcript use the room the other fields left, so each field has its own. A path from the filesystem root or a home directory means nothing in another clone and may name a person. Trial evidence stays under the state directory, where length and such paths do no harm.
 
 ### A started experiment's design is held by a fingerprint in its own record
 
@@ -303,6 +311,10 @@ An owner may want none of Codex's plan spent. Unsetting its model would do that,
 ### This factory pins its Claude model
 
 An alias such as `opus` lets the provider change the model between two sessions of one unit, with no commit to show for it. A quality or usage change then has no cause anyone can find. So the harness names a full model id, and a new model comes in by a pull request. The cost: a better model waits until someone writes it down. wf's own default stays an alias, since a factory that names no worker has asked for no particular model.
+
+### This factory names its effort too
+
+Claude Code picks an effort when none is passed, and a run worked at medium while its owner's settings said high, with nothing in the log to show it. So the harness pins Claude's effort beside its model and the log names the effort asked for. Unlike the model it can be changed without a build, with `WFACTORY_CLAUDE_EFFORT` and `WFACTORY_CODEX_EFFORT`, because an owner turns it up and down with how much of a plan is left. Codex keeps its model's own default unless told, since its model is the owner's choice as well. An arm's fingerprint takes in Claude's effort, so trials at two efforts are never counted together.
 
 ### This factory's sessions get the whole shell
 
