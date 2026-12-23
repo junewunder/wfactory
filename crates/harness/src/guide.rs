@@ -221,8 +221,14 @@ impl Guides {
             .filter(move |guide| guide.paths.iter().any(|path| file.starts_with(path)))
     }
 
+    pub fn given(&self) -> impl Iterator<Item = &Placed> {
+        self.0
+            .iter()
+            .filter(|placed| placed.moment != Moment::Never)
+    }
+
     pub fn offer_nothing(&self) -> bool {
-        self.0.iter().all(|placed| placed.moment == Moment::Never)
+        self.given().next().is_none()
     }
 
     pub fn offered(&self, called_for: &[CalledFor]) -> Vec<Offer> {
@@ -283,11 +289,7 @@ impl Guides {
 
 impl Serialize for Guides {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(
-            self.0
-                .iter()
-                .filter(|placed| placed.moment != Moment::Never),
-        )
+        serializer.collect_seq(self.given())
     }
 }
 

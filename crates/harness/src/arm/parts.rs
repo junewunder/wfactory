@@ -1,0 +1,88 @@
+use wf::WorkerChoice;
+
+use crate::arm::Arm;
+use crate::plan_first;
+
+impl Arm {
+    pub fn parts_that_differ(&self, other: &Arm) -> Vec<String> {
+        let Arm {
+            name: _,
+            worker: _,
+            time_limit,
+            rules,
+            checks,
+            jobs,
+            first_inputs,
+            wording,
+            guides,
+            plan_first,
+        } = self;
+        let mut parts = each_that_differs(
+            "job",
+            jobs.iter().map(|job| (job.name.as_str(), job)),
+            other.jobs.iter().map(|job| (job.name.as_str(), job)),
+        );
+        parts.extend(each_that_differs(
+            "check",
+            checks.iter().map(|check| (check.name.as_str(), check)),
+            other.checks.iter().map(|it| (it.name.as_str(), it)),
+        ));
+        parts.extend(each_that_differs(
+            "guide",
+            guides.given().map(|placed| (placed.guide.name, placed)),
+            other.guides.given().map(|it| (it.guide.name, it)),
+        ));
+        parts.extend(each_that_differs(
+            "tool",
+            plan_first.iter().map(|plan| (plan_first::TOOL, plan)),
+            other.plan_first.iter().map(|it| (plan_first::TOOL, it)),
+        ));
+        parts.extend(each_that_differs(
+            "tool",
+            self.hidden_tool().map(|tool| (tool, ())).into_iter(),
+            other.hidden_tool().map(|tool| (tool, ())).into_iter(),
+        ));
+        parts.extend(
+            [
+                ("first inputs", *first_inputs != other.first_inputs),
+                ("ground rules", rules.text() != other.rules.text()),
+                ("prompt", *wording != other.wording),
+                (
+                    "worker",
+                    self.worker_but_for_a_hidden_tool() != other.worker_but_for_a_hidden_tool(),
+                ),
+                ("time limit", *time_limit != other.time_limit),
+            ]
+            .into_iter()
+            .filter(|(_, differs)| *differs)
+            .map(|(part, _)| part.to_owned()),
+        );
+        parts
+    }
+
+    fn worker_but_for_a_hidden_tool(&self) -> WorkerChoice {
+        let mut worker = self.worker.clone().unwrap_or_default();
+        if self.hidden_tool().is_some() {
+            worker.name = None;
+        }
+        worker
+    }
+}
+
+fn each_that_differs<'a, T: PartialEq>(
+    kind: &str,
+    ones: impl Iterator<Item = (&'a str, T)>,
+    others: impl Iterator<Item = (&'a str, T)>,
+) -> Vec<String> {
+    let (ones, others): (Vec<_>, Vec<_>) = (ones.collect(), others.collect());
+    let only_here = ones.iter().filter(|one| !others.contains(one));
+    let only_there = others.iter().filter(|other| !ones.contains(other));
+    let mut parts: Vec<String> = Vec::new();
+    for (name, _) in only_here.chain(only_there) {
+        let part = format!("{kind} {name}");
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    parts
+}

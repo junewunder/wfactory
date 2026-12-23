@@ -260,6 +260,10 @@ A trial's sessions are the dear part, and its own factory loses none when the ru
 
 A build that judged its own trial could pass with one edit to a case or to the comparison. So the build the command was started as judges, and it refuses a branch that changes what it reads, though it would not run that code: the branch would land with its evaluator untried. The candidate's log fills in sessions, usage, friction and how the work ended, never the arm or a pass. Its arm is named after its commit, because the same name under another build is another arm, and an experiment compares arms by name. This guards against mistakes, not hostile code: a candidate runs as the owner and could write to the real state directory by its path.
 
+### An experiment's arms differ in one part, and each job is a part
+
+A result cannot say which of two differences moved it, so the arms are compared before the first trial makes a world. Two jobs are two parts because an arm can lose either alone. The first inputs are one, because an arm's name can only take them away together. A candidate's branch is one part too: this build cannot see what it gives a session, and the branch is the proposal under test. An arm only the branch has cannot be compared, so it runs only where the record compares whole arms. Such a record may also name two arms that are the same, which shows how far results move with no change made.
+
 ### An experiment's trials run in rounds, in an order drawn from its id
 
 Usage windows and the machine's load drift during a run, so the two arms of a case run back to back and a coin per pair says which goes first. Every case runs once before any is repeated, so an experiment its stop rule ends early has still tried its cases about equally often. Each draw is a hash of the seed, the repeat and the case, not a step of a generator: a program that replays gets the same order from any build, and raising the repeats or adding a case leaves the other pairs in the order they had.
@@ -670,6 +674,10 @@ Closing a proposal is the owner's no, so a search of open issues alone would ask
 
 A run can stop after GitHub made an issue and before the answer arrived, so what a run remembers cannot say what is filed. The mark on the issue can: it names the piece's key and the split issue's number. It leaves out the repository's name, which a rename changes. A title is the owner's to edit, a piece may not be a sub-issue yet when a run stops, and GitHub's search index lags, so none of these decides it. Anyone can copy a mark, so only an issue whose words the factory reads counts as a piece. A closed piece is reused too, since closing it is the owner's no.
 
+### A defect is known by its command and first line of output, less what changes by itself
+
+Two sessions word one defect differently, so a title cannot tell that they met the same one. The command that reproduces it and the first line it printed can, once temporary roots, work trees, counts and plurals are taken out. What follows a temporary root stays, because the file's name may be all that tells two defects apart. A number in the command stays too, since it can make another command. A wrong match hides a defect inside another's issue, while a missed one only files it twice, so whatever is in doubt is kept. Given up: two exit statuses count as one.
+
 ### A declared split is acted on when its session says done or cannot
 
 A session that says it cannot do the issue has still said how to cut it, so its split is filed. One that needs an answer or hands the issue back has not finished with it, so its split is not. After an answer, a new session starts in the same tree knowing nothing of the split, so a split counts only when the session that declared it finishes. One continued after a job is the same session. The record lies where a session can write, so the program validates it again. Filing is journaled as a gathered input, not an observation, because an observation would keep GitHub's rate limit as the unit's failure.
@@ -829,3 +837,7 @@ Most corrections come after an issue lands. If an issue corrected before the own
 ### A gate pass is paired with its review by the order of an attempt's steps
 
 A failed gate may run again at the merge base under the same check name, and that run can pass. Counting it would give the change a pass it never had. A gate that fails only as the base does is recorded as failed, yet the work goes on to review. Leaving it out would hide what its reviewer found. The verdict alone tells neither apart, but the steps around it do.
+
+### A landed issue whose run cannot be read is unknown, and its last landing speaks for it
+
+A merge changes the branch, and the run keeps its own copy, so calling merged work active would tell the owner something works that the run does not have. With no run open, or a copy that is gone, `goals list` could still say landed. A reader would take that for not active, which nobody checked, so the issue is unknown and the landing stays in its evidence. An issue that landed twice is judged by its last landing, since a run that holds only the first lacks what the second one put right.

@@ -58,7 +58,7 @@ fi"#;
 
 const ARMS: [&str; 6] = [
     "--baseline-arm",
-    "minimal",
+    "current+no-job-clippy",
     "--changed-arm",
     "current",
     "--repeats",
@@ -147,6 +147,20 @@ impl Case {
             "stop",
         ];
         succeeds(self.command(&[&start[..], more].concat()));
+    }
+
+    fn compares(&self, baseline: &str, changed: &str, whole: bool) {
+        self.plans_an_experiment("Made-up reminder");
+        let path = self.github.world.repo().join("experiments/E-001.toml");
+        let written = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            path,
+            format!(
+                "{written}[arms]\nbaseline = \"{baseline}\"\nchanged = \"{changed}\"\nrepeats = 1\ncompare_whole_arms = {whole}\n"
+            ),
+        )
+        .unwrap();
+        self.starts_an_experiment("E-001", &["--case", "greet"]);
     }
 
     fn records_an_answer(&self) {
@@ -660,7 +674,7 @@ fn a_held_out_case_is_refused_to_an_arm_its_experiment_does_not_name() {
         under("E-002", "current+no-job-build"),
         &[
             "Made-up nudge (E-002) does not name the arm current+no-job-build",
-            "its arms are minimal and current",
+            "its arms are current+no-job-clippy and current",
         ],
     );
 }
@@ -673,6 +687,75 @@ fn a_development_case_opens_in_an_experiment_that_does_not_name_the_arm() {
     assert_eq!(
         case.records(&["--experiment", "E-001"])["experiment"],
         "E-001"
+    );
+}
+
+const TWO_CHANGES: &str = "current+no-job-build+no-rule-machine-first";
+
+#[test]
+fn an_experiment_whose_arms_differ_in_one_offered_job_runs() {
+    let case = Case::new("development");
+    case.compares("current", "current+no-job-build", false);
+    let trial = case.records(&["--experiment", "E-001"]);
+    assert_eq!(trial["facts"]["arms_differ_in"], json!(["job build"]));
+    let outside = case.records(&[]);
+    assert!(
+        outside["facts"].get("arms_differ_in").is_none(),
+        "{outside:#}"
+    );
+}
+
+#[test]
+fn arms_that_differ_in_a_job_and_the_ground_rules_run_only_when_compared_whole() {
+    let refused = Case::new("development");
+    refused.compares("current", TWO_CHANGES, false);
+    refused.refuses(
+        refused.runs(&["--experiment", "E-001"]),
+        &[
+            "Made-up reminder (E-001) names the arms current and",
+            "differ in 2 parts",
+            "job build, ground rules",
+            "compare_whole_arms = true",
+            "experiment reopen E-001",
+        ],
+    );
+
+    let whole = Case::new("development");
+    whole.compares("current", TWO_CHANGES, true);
+    let trial = whole.records(&["--experiment", "E-001"]);
+    assert_eq!(
+        trial["facts"]["arms_differ_in"],
+        json!(["job build", "ground rules"])
+    );
+}
+
+#[test]
+fn arms_with_two_names_and_the_same_content_are_refused_before_a_repository_is_made() {
+    let spelled_out = "current+no-first-inputs+no-job-build+no-job-clippy+no-job-land_fifty+no-job-land_ten+no-job-land_thirty+no-job-test+no-rule-build-and-clippy-as-jobs+no-rule-check-at-every-commit+no-rule-format-before-the-gate+no-rule-job-by-id+no-rule-machine-first+no-rule-test-file-as-a-job+no-rule-wf-waits-for-room+no-rule-whole-suite-never-in-the-shell";
+    let case = Case::new("development");
+    case.compares("minimal+no-first-inputs", spelled_out, false);
+    case.refuses(
+        case.runs(&["--experiment", "E-001"]),
+        &["Made-up reminder (E-001)", "the same under two names"],
+    );
+}
+
+#[test]
+fn an_arm_this_build_lacks_is_let_through_only_when_compared_whole() {
+    let case = Case::new("development");
+    case.compares("current", "unheard-of@0123456789ab", false);
+    case.refuses(
+        case.runs(&["--experiment", "E-001"]),
+        &["cannot be told", "no arm \"unheard-of\""],
+    );
+
+    let whole = Case::new("development");
+    whole.compares("current", "unheard-of@0123456789ab", true);
+    let trial = whole.records(&["--experiment", "E-001"]);
+    assert_eq!(
+        trial["facts"].get("arms_differ_in"),
+        Some(&Value::Null),
+        "{trial:#}"
     );
 }
 
@@ -1519,6 +1602,7 @@ fn a_held_out_case_opens_to_a_candidate_only_when_the_record_names_its_commit() 
 
     let trial = case.records(&within("E-002"));
     assert_eq!(trial["arm"]["name"], arm);
+    assert_eq!(trial["facts"]["arms_differ_in"], json!(["factory build"]));
     assert_eq!(trial["ending"]["how"], "handed_in", "{trial:#}");
 }
 
