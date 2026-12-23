@@ -880,6 +880,10 @@ Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a mo
 
 A replaced overseer's thread often still has a wait to run. If the latest waiter counted, that wait would take the run back and leave two threads acting on it. So only `attend` names an overseer, and a wait by anyone else ends at once, with its news unread, even when some is pending. A run is called unattended only five minutes after a wait's end, because an overseer that woke needs time to act before it waits again.
 
+### An overseer's thread has an hourly backstop
+
+Each wait is started by the turn the one before it woke, so one failed turn ends the chain, and T3 Code does not retry it. A schedule outside the chain starts it again. It asks a lock that the wait's process holds, since the time a factory records for a wait is a forecast that outlives a killed one. The lost turn's news is told again from the record of wakes, because the cursors moved on when the wait ended, before anyone acted on it.
+
 ### What only the owner may do is refused by its effect, and a grant lasts one run
 
 A guide stops no overseer that reasons its way past it, so a drop, a later stop time and other work in the run are refused to anyone acting for the owner by another name. An `up` is judged by the run it would leave, because a bare `up` after the stop time clears it, and an earlier `--until` takes nothing from the owner. A grant ends with its run, since the owner gave it knowing that run's work. The name comes from `--by`, so this holds an overseer that says who it is: it is a guard against drift, and no defence against one that leaves the name out.
