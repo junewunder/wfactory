@@ -99,7 +99,7 @@ impl StateLog {
         let logged = calls.sessions.iter().map(|session| session.calls.len());
         Ok(Counted {
             matching: found.judges_every_call(matching).then_some(matching.len()),
-            calls: found.reads_every_session().then(|| logged.sum()),
+            calls: found.has_every_call().then(|| logged.sum()),
         })
     }
 

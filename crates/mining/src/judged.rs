@@ -14,6 +14,7 @@ const MAX_NAMED: usize = 5;
 pub enum Reason {
     CallsMissing,
     InputCut,
+    OfferUnknown,
     EventNotYetWritten { event: String },
 }
 
@@ -22,6 +23,7 @@ impl Reason {
         match self {
             Reason::CallsMissing => String::from("calls missing"),
             Reason::InputCut => String::from("input cut at the limit, with no match"),
+            Reason::OfferUnknown => String::from("what it was offered is unknown"),
             Reason::EventNotYetWritten { event } => {
                 format!("{event} not yet written when the session ran")
             }
@@ -80,10 +82,14 @@ fn unreadable(detector: &Detector, session: &SessionCalls, calls: &Calls) -> Opt
             event: event.to_owned(),
         });
     }
-    session
+    if session
         .calls_ran
         .is_none_or(|ran| session.calls.len() < ran)
-        .then_some(Reason::CallsMissing)
+    {
+        return Some(Reason::CallsMissing);
+    }
+    (detector.reads_offer && !calls.offers.contains_key(&session.session))
+        .then_some(Reason::OfferUnknown)
 }
 
 impl<'a> Findings<'a> {
@@ -147,6 +153,11 @@ impl<'a> Findings<'a> {
         found
     }
 
+    pub fn judges(&self, session: Session) -> bool {
+        !self.unreadable.contains_key(&session)
+            && (!self.cut.contains_key(&session) || self.matched.contains(&session))
+    }
+
     fn not_judged(&self, matched: &BTreeSet<Session>) -> BTreeMap<Session, Reason> {
         let cut = self
             .cut
@@ -156,13 +167,15 @@ impl<'a> Findings<'a> {
         self.unreadable.clone().into_iter().chain(cut).collect()
     }
 
-    pub fn reads_every_session(&self) -> bool {
-        self.unreadable.is_empty()
+    pub fn has_every_call(&self) -> bool {
+        self.unreadable
+            .values()
+            .all(|reason| *reason == Reason::OfferUnknown)
     }
 
     pub fn judges_every_call(&self, behind: &[&Call]) -> bool {
         let matched = |cut: &Call| behind.iter().any(|call| std::ptr::eq(*call, cut));
-        self.reads_every_session() && self.cut.values().flatten().all(|cut| matched(cut))
+        self.unreadable.is_empty() && self.cut.values().flatten().all(|cut| matched(cut))
     }
 
     pub fn coverage(&self, behind: &[&Call], examined: usize) -> Coverage {

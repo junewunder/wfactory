@@ -9,6 +9,7 @@ use crate::detectors::DETECTORS;
 use crate::judged::{
     Coverage, Findings, UnjudgedSession, of_the_list, session_in_words, unjudged_in_words,
 };
+use crate::offered_commands::{self, OfferedCommandUse};
 use crate::owners::OwnerSessions;
 
 pub const MAX_EXAMPLES: usize = 5;
@@ -98,6 +99,7 @@ pub struct FrictionList {
     #[serde(flatten)]
     pub coverage: Coverage,
     pub friction: Vec<Friction>,
+    pub offered_commands: Vec<OfferedCommandUse>,
     pub unjudged: Vec<UnjudgedSession>,
     pub owner_sessions: OwnerSessions,
 }
@@ -133,10 +135,18 @@ pub fn friction(calls: &Calls) -> FrictionList {
             .cmp(&(a.sessions, a.units, a.calls))
             .then_with(|| (&a.title, a.kind).cmp(&(&b.title, b.kind)))
     });
+    let offered_commands = offered_commands::uses(calls, |session| {
+        DETECTORS
+            .iter()
+            .zip(&findings)
+            .filter(|(detector, _)| detector.reads_offer)
+            .all(|(_, found)| found.judges(session))
+    });
     let (coverage, unjudged) = of_the_list(calls, &findings);
     FrictionList {
         coverage,
         friction,
+        offered_commands,
         unjudged,
         owner_sessions: calls.owner_sessions.clone(),
     }
@@ -263,6 +273,7 @@ impl FrictionList {
                     let detour = friction.detour?;
                     Some(format!("{}, {}", friction.name, detour.human()))
                 }));
+                sections.extend(offered_commands::in_words(&self.offered_commands));
                 sections.extend(unjudged_in_words(&self.unjudged));
                 sections.join("\n")
             }

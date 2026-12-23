@@ -6,6 +6,7 @@ use lane::IssueRef;
 use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
+use crate::offers::Offered;
 use crate::owners::OwnerSessions;
 
 pub struct StateLog {
@@ -31,6 +32,7 @@ pub struct Call {
 #[derive(Debug, Clone)]
 pub struct SessionCalls {
     pub session: Session,
+    pub effect: Option<i64>,
     pub last_at_micros: i64,
     pub calls_ran: Option<usize>,
     pub calls: Vec<Call>,
@@ -39,6 +41,7 @@ pub struct SessionCalls {
 #[derive(Debug, Clone, Default)]
 pub struct Calls {
     pub sessions: Vec<SessionCalls>,
+    pub offers: HashMap<Session, Offered>,
     pub first_logged_micros: HashMap<String, i64>,
     pub workspaces: HashMap<SessionKey, PathBuf>,
     pub unit_titles: HashMap<i64, String>,
@@ -71,6 +74,7 @@ impl StateLog {
         let mut sessions = sessions_of(&sources);
         sessions.retain(|session| since_micros.is_none_or(|since| session.last_at_micros >= since));
         Ok(Calls {
+            offers: self.known_offers(&sessions)?,
             sessions,
             first_logged_micros: self.first_logged_micros()?,
             workspaces: sources.workspaces,
@@ -266,6 +270,7 @@ fn sessions_of(sources: &Sources) -> Vec<SessionCalls> {
             let submit = submits.get(&run.key);
             SessionCalls {
                 session,
+                effect: run.end.and_then(|end| end.effect),
                 last_at_micros: run.last_at_micros(),
                 calls_ran: run.end.and_then(|end| end.tool_calls),
                 calls: run

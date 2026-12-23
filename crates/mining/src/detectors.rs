@@ -6,6 +6,7 @@ use crate::assignment::rereads;
 use crate::calls::{Call, Calls};
 use crate::friction::Kind;
 use crate::jobs_directory;
+use crate::offered_commands;
 
 #[derive(Debug)]
 pub struct Detector {
@@ -13,6 +14,7 @@ pub struct Detector {
     pub detours: &'static [&'static str],
     pub reads_events: fn(Step) -> Vec<&'static str>,
     pub reads_tool: fn(&str) -> bool,
+    pub reads_offer: bool,
     pub finds: Finds,
 }
 
@@ -33,6 +35,7 @@ pub const DETECTORS: &[Detector] = &[
         detours: &[],
         reads_events: the_calls_of,
         reads_tool: is_bash,
+        reads_offer: false,
         finds: Finds::InEachCall(commands),
     },
     Detector {
@@ -40,6 +43,7 @@ pub const DETECTORS: &[Detector] = &[
         detours: &[],
         reads_events: the_calls_of,
         reads_tool: is_bash,
+        reads_offer: false,
         finds: Finds::InEachCall(inline_scripts),
     },
     Detector {
@@ -47,6 +51,7 @@ pub const DETECTORS: &[Detector] = &[
         detours: &[],
         reads_events: the_calls_of,
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
+        reads_offer: false,
         finds: Finds::InEachCall(reads),
     },
     Detector {
@@ -58,6 +63,7 @@ pub const DETECTORS: &[Detector] = &[
                 .iter()
                 .any(|(name, _)| lane::served_name(name) == tool)
         },
+        reads_offer: false,
         finds: Finds::InEachCall(requests),
     },
     Detector {
@@ -65,6 +71,7 @@ pub const DETECTORS: &[Detector] = &[
         detours: &[ASSIGNMENT_REREAD],
         reads_events: the_calls_of,
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
+        reads_offer: false,
         finds: Finds::BeforeFirstEdit {
             detour: ASSIGNMENT_REREAD,
             calls: rereads,
@@ -75,7 +82,16 @@ pub const DETECTORS: &[Detector] = &[
         detours: &[jobs_directory::DETOUR],
         reads_events: the_calls_of,
         reads_tool: is_bash,
+        reads_offer: false,
         finds: Finds::InEachCall(detours),
+    },
+    Detector {
+        kind: Kind::Detour,
+        detours: &[offered_commands::OFFERED_COMMAND_IN_SHELL],
+        reads_events: the_calls_of,
+        reads_tool: is_bash,
+        reads_offer: true,
+        finds: Finds::InEachCall(offered_commands::detours),
     },
 ];
 
@@ -145,17 +161,29 @@ fn detours(calls: &Calls, call: &Call) -> Vec<String> {
         .collect()
 }
 
-fn requests(_: &Calls, call: &Call) -> Vec<String> {
-    REQUESTS
+pub(crate) struct Requested {
+    pub tool: &'static str,
+    pub name: String,
+    target: Option<String>,
+}
+
+pub(crate) fn requested(call: &Call) -> Option<Requested> {
+    let (tool, field) = REQUESTS
         .iter()
-        .find(|(tool, _)| lane::served_name(tool) == call.logged.tool)
-        .and_then(|(tool, field)| {
-            let args: Value = serde_json::from_str(&call.logged.input).ok()?;
-            let asked_for = args[*field].as_str()?;
-            Some(match args["target"].as_str() {
-                Some(target) => format!("{tool} {asked_for} {target}"),
-                None => format!("{tool} {asked_for}"),
-            })
+        .find(|(tool, _)| lane::served_name(tool) == call.logged.tool)?;
+    let args: Value = serde_json::from_str(&call.logged.input).ok()?;
+    Some(Requested {
+        tool,
+        name: args[*field].as_str()?.to_owned(),
+        target: args["target"].as_str().map(String::from),
+    })
+}
+
+fn requests(_: &Calls, call: &Call) -> Vec<String> {
+    requested(call)
+        .map(|Requested { tool, name, target }| match target {
+            Some(target) => format!("{tool} {name} {target}"),
+            None => format!("{tool} {name}"),
         })
         .into_iter()
         .collect()

@@ -9,6 +9,7 @@ mod events;
 mod friction;
 mod jobs_directory;
 mod judged;
+mod offered_commands;
 mod offers;
 mod owners;
 
@@ -20,5 +21,6 @@ pub use crate::detectors::{ASSIGNMENT_REREAD, DETECTORS, Detector, Finds};
 pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
 pub use crate::friction::{Detour, Example, Friction, FrictionList, Kind, MAX_EXAMPLES, friction};
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};
+pub use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, OfferedCommandUse};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
 pub use crate::owners::{OwnerJobUse, OwnerSessions, OwnerToolUse};

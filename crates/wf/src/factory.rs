@@ -1915,25 +1915,44 @@ impl Factory {
             return Err(tracker::Error::StopTimePassedInTheWait(until).into());
         }
         let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
-        let mut store = crate::commands::open_store_to_move_the_run(&state_dir, now)?;
-        if store.migrated_on_open() {
-            crate::up::warn_about_older_wf();
-        }
-        let mut runs = tracker::Runs::new(&mut store).acting(acting);
-        let opened = match waited {
-            None => runs.up(&up, now),
-            Some(waited) => runs.up_after_a_wait(&up, waited, || clock.now()),
-        }?;
-        let name = crate::up::keeper_name(&store)?;
-        let keeper = crate::up::KeeperService {
-            factory: &self.name,
-            exe: &image.publish()?.to_string_lossy(),
-            state_dir: &state_dir,
-            root,
-            env: self.passed_env(),
+        let running_keeper = crate::up::open_runs_keeper(&state_dir)?;
+        let mut leaving =
+            crate::way_back::Leaving::new(&image, os, clock, &state_dir, running_keeper);
+        let moved = (|| {
+            let mut store =
+                crate::commands::open_store_to_move_the_run(&state_dir, now, |standing| {
+                    leaving.leave(standing, &build)
+                })?;
+            if store.migrated_on_open() {
+                leaving.may_have_left();
+                crate::up::warn_about_older_wf();
+            }
+            let mut runs = tracker::Runs::new(&mut store).acting(acting);
+            let opened = match waited {
+                None => runs.up(&up, now),
+                Some(waited) => runs.up_after_a_wait(&up, waited, || clock.now()),
+            }?;
+            let name = crate::up::keeper_name(&store)?;
+            let keeper = crate::up::KeeperService {
+                factory: &self.name,
+                exe: &image.publish()?.to_string_lossy(),
+                state_dir: &state_dir,
+                root,
+                env: self.passed_env(),
+            };
+            leaving.may_have_left();
+            let started =
+                crate::up::start_keeper(os, &keeper.service(name.clone()), &opened.run, &build)?;
+            anyhow::Ok((opened, name, started))
+        })();
+        let (opened, name, started) = match moved {
+            Ok(moved) => moved,
+            Err(error) => {
+                leaving.failed();
+                return Err(error);
+            }
         };
-        let started =
-            crate::up::start_keeper(os, &keeper.service(name.clone()), &opened.run, &build)?;
+        let (way_back, no_way_back) = leaving.moved();
         drop(image);
         let sign_ins = sign_ins_until(opened.run.until);
         Ok(Upped::Opened(Box::new(crate::up::UpLine {
@@ -1949,6 +1968,8 @@ impl Factory {
             settings: in_flight.settings,
             in_flight: in_flight.units,
             sign_ins,
+            way_back,
+            no_way_back,
             now,
         })))
     }
@@ -2270,6 +2291,9 @@ mod owner_act_tests;
 
 #[cfg(test)]
 mod settings_tests;
+
+#[cfg(test)]
+mod way_back_tests;
 
 #[cfg(test)]
 mod tests {

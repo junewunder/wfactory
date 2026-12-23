@@ -785,6 +785,9 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
         (&true.into(), &"changed".into(), &apart["installed"]),
         "{moved}"
     );
+    let way_back = PathBuf::from(moved["way_back"]["dir"].as_str().unwrap());
+    assert_eq!(moved["way_back"]["build"], first["build"], "{moved}");
+    assert_eq!(kept.status()["way_back"], moved["way_back"]);
     until(
         &kept,
         "the keeper moves the run onto the installed wf build",
@@ -816,6 +819,19 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
         &kept,
         "the old wf build is removed after the session ends",
         || !old.exists(),
+    );
+    let listed = Command::new(way_back.join("toy"))
+        .args(["--json", "tracker", "list"])
+        .current_dir(&kept.repo)
+        .env("WF_STATE_DIR", &way_back)
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(
+        (&listed[0]["id"], &listed[0]["state"]),
+        (&1.into(), &"claimed".into()),
+        "the wf build kept opens the store kept and lists the units as they stood at the move: {listed}"
     );
     assert_eq!(kept.unit(1)["attempt"], 1);
     assert_eq!(

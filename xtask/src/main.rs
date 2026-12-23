@@ -576,6 +576,7 @@ mod tests {
                 name: String::from("Made-up"),
                 question: String::from("Does it help?"),
                 goal: "#12".parse().unwrap(),
+                parent: None,
             })
             .unwrap()
             .id();

@@ -68,6 +68,12 @@ Results are compared across machines, so the fingerprint covers only what decide
 
 Only `--record` accepts a difference: a fingerprint renewed in passing would agree with every edit. A case's repository is a trial's to change, so it is rebuilt without asking. An edited assignment is refused, because someone should learn that a session wrote there.
 
+### A carried case is tied to its file by the fingerprint, not by the journal's silence
+
+A journal that never held the unit says nothing about a directory brought from elsewhere, so carried inputs are taken only when they match the fingerprint in the case's file. The two are never recorded from each other: `--record` with carried inputs would agree with whatever was carried.
+
+The prompt as sent and the reasons a field is unknown are outside the fingerprint, so a packed directory also holds a checksum of the given record. It catches a changed copy. It does not stop someone who rewrites both, but nothing they can change that way decides the work or its judging.
+
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.
@@ -119,6 +125,10 @@ A session searches before it starts an experiment, in its own words and not in t
 ### An experiment that found nothing closes like any other
 
 A negative or abandoned experiment teaches as much as one that worked, and is the one most likely to be run again by someone who never heard of it. So all four outcomes ask for the same words and end the same way, with no exit status or log line that marks one as a failure. What stays uncertain and what comes next are asked for even when the answer is nothing, because a blank cannot be told from a question nobody considered.
+
+### A replaced experiment's own file does not say so
+
+The replacement is found in the record that says `replaces`. Written in both files, the link could be changed in one and not the other, and a branch that starts a replacement would edit a finished record. Only a closed experiment can be replaced, so that what it taught is written down before readers are sent past it, and by one other at most, so that they are sent to one place. The cost: a replaced file read by itself looks current.
 
 ### A trial record stays in the state directory
 
@@ -392,6 +402,14 @@ After a pull, even asking for status or opening an owner's session could rebuild
 
 The older wf build refuses the store a newer one migrated. A wf build without one can be: its processes see the version they understand. The first wf build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.
 
+### `up` copies the store while it holds the store's write lock
+
+A copy made before the lock misses what the old lanes write next, and one made after the migration is no use to the old wf build. Under the lock a failed copy also leaves the run as it was. A migration then shuts the old processes out. Without one nothing would, so `up` stops the keeper, lanes and landers before it lets go of the lock. It leaves the stack lander, whose gate would be thrown away, so what that writes until its gate ends is missing from the copy. An old wf build whose own copy is gone or damaged does not hold `up` back, since the run could then never move: `up` says it kept nothing.
+
+### A failed `up` keeps its copy of the store once the new keeper may be installed
+
+An `up` that fails before it installs the new keeper drops the copy it made, since the run stays where it was. From the install on it keeps the copy, because systemd may start the new keeper even when it answered with an error.
+
 ### A store migration is numbered by its place in one list
 
 Two units once took the same schema version, because each wrote the next number in its own SQL. A new migration holds no number, so when two branches each add one, whichever lands second keeps both entries and changes nothing in its own. Its version is final only once it lands. A store migrated by a wf build from an unlanded branch may therefore count another migration under the same number, and the landed build would skip one of them. Never run such a build on a store that is to be kept.
@@ -453,6 +471,10 @@ The factory posts under the owner's login, so neither the login nor the associat
 ### A choice reserved for the owner is found by words, and never called settled
 
 Readers in a pilot always knew a choice was the owner's when asked, yet 10 of 18 asked only to plan made one. So code points at each such choice by a fixed table of phrases and quotes it, so a reader can dismiss it. An owner answers in the same words ("Owner's decision: hello"), so their comment after the first reservation is cited as speaking and reserves nothing. Whether a comment answers takes judgement, so the review says unknown. Given up: a new choice reserved in such a comment is only cited, and the record does not say when a text was edited, so an owner's comment from before an edit that added the choice counts as after it.
+
+### The gathered record opens with the reserved decisions
+
+A reader who weighs by length can build a long proposal that a short later comment by the owner overruled. So the record opens with each reserved choice and the owner's later words, whole. It is derived when the record is written, so a trial's frozen record gets it too and it cannot disagree with the text below. A comment between two of the owner's counts as an earlier proposal, since the first may only be a question. The body is listed there too, for its options on that choice and not for the rest of what it asks.
 
 ### A proposal is checked against every issue, closed ones too
 

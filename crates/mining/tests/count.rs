@@ -199,6 +199,18 @@ fn what_the_log_cannot_tell_is_unknown_and_not_zero() {
 }
 
 #[test]
+fn an_unknown_offer_hides_the_matches_and_not_how_many_calls_there_were() {
+    let state = state_with(&[worked(&["just check", "git status"])]);
+    assert_eq!(
+        count(state.path(), "detour:offered-command-in-shell"),
+        Counted {
+            matching: None,
+            calls: Some(2)
+        }
+    );
+}
+
+#[test]
 fn a_worker_session_that_never_logged_its_end_makes_both_counts_unknown() {
     let name = name_of_just_check();
     let whole = || worked(&["just check", "git status"]);
@@ -227,6 +239,7 @@ fn only_a_name_friction_list_could_give_is_taken() {
         "inline-script:00000000",
         "detour:assignment-reread",
         "detour:jobs-directory-search",
+        "detour:offered-command-in-shell",
     ] {
         assert_eq!(name.parse::<FrictionName>().unwrap().as_str(), name);
     }

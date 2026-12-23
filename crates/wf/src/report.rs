@@ -130,6 +130,7 @@ pub struct LoggedEnd {
     pub at_micros: i64,
     pub session: SessionKey,
     pub step: Step,
+    pub effect: Option<i64>,
     pub tool_calls: Option<usize>,
 }
 
@@ -596,6 +597,7 @@ pub fn load(
                     at_micros: row.at_micros,
                     session,
                     step,
+                    effect: integer(&row.fields, "effect"),
                     tool_calls: integer(&row.fields, "tool_calls")
                         .and_then(|calls| usize::try_from(calls).ok()),
                 });
