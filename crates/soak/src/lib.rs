@@ -5,6 +5,7 @@ mod fault;
 mod injector;
 mod kill;
 mod landed;
+mod leftovers;
 mod plan;
 mod promises;
 mod random;
@@ -34,7 +35,9 @@ pub use report::{Ended, Report};
 pub use rig::scripted_worker;
 pub use solutions::functions;
 
+use fault::Run;
 use injector::Injector;
+use leftovers::Leftovers;
 use reproduction::Reproductions;
 use rig::Rig;
 
@@ -42,7 +45,7 @@ use rig::Rig;
 #[command(
     bin_name = "cargo xtask soak",
     about = "Run the toy factory with scripted workers for a bounded time and report what became of every unit",
-    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes any reversible fault and, unless the queue drained, waits for the run to settle. Then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. A kill sends SIGKILL to the selected service or pair of services and has no undo. Lane kills require a claim held by that lane. The toy normally rebases in the lander. With --faults, prints the fault plan first and each fault as it is injected and undone, and reports for each when it was injected and undone and how long after that the store has its unit taken up, handed off, finished or landed. A recovery longer than the recovers_within of the fault's record in soak/faults is slow, and a unit that did not move again before the run stopped is not recovered. After the run has stopped, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Exits non-zero on any of those, or when a unit is neither done nor explained, or when a recovery is slow or never came. With --reproductions, writes a file for each promise the run broke and each unit neither done nor explained, which reads as an issue: the plan, what broke, what the log said about the unit from the fault to the breach, and the command that reruns it. It prints where each file is and files nothing. The last line printed is the command that runs the same plan again."
+    after_help = "Starts a real run under the systemd user session, in a repository, state directory and services of its own, and stops all of it at the end. Once --for has passed or the queue drains, undoes any reversible fault and, unless the queue drained, waits for the run to settle. Then judges every unit before the run stops, changing nothing. A unit is done with its function on the default branch, or still moving, or needs a person, each with its reason, or neither done nor explained: its holder has no live service and its lease has lapsed, a lane could take it and sat idle, work its session committed is on no branch, or the store holds no unit for a function the run was seeded with. Lists the units of each by title then id, with a lane left down under what needs a person. A kill sends SIGKILL to the selected service or pair of services and has no undo. Lane kills require a claim held by that lane. The toy normally rebases in the lander. With --faults, prints the fault plan first and each fault as it is injected and undone, and reports for each when it was injected and undone and how long after that the store has its unit taken up, handed off, finished or landed. A recovery longer than the recovers_within of the fault's record in soak/faults is slow, and a unit that did not move again before the run stopped is not recovered. After the run has stopped, reads state.db and log.db, changing neither, and names each unit that two holders had at once, that had jobs of two attempts alive at once or whose transitions do not follow on, and each state change that only one of the two records. Then compares the remote's default branch with the checks and landings in the store, and names each commit that landed unchecked. Then lists the processes, services, unit files, git locks and work trees of done units the run left behind, and removes only the services, their files and its own temporary directory. Exits non-zero on any of those, or when a unit is neither done nor explained, or when a recovery is slow or never came. With --reproductions, writes a file for each promise the run broke and each unit neither done nor explained and each thing it left behind, which reads as an issue: the plan, what broke, what the log said about its unit, if it has one, from the fault to the breach, and the command that reruns it. It prints where each file is and files nothing. The last line printed is the command that runs the same plan again."
 )]
 pub struct Options {
     #[arg(
@@ -80,7 +83,7 @@ pub struct Options {
         value_name = "NAME,NAME",
         value_delimiter = ',',
         value_parser = fault_name,
-        help = "Inject stalled-worker, remote-away, remote-rewound or kill-TARGET@STEP when the selected unit has the step open. Name a fault twice to inject it twice, one at a time. remote-away takes the bare remote away for a second. remote-rewound needs a prior landing. It records the commit it removes and fails the run if it comes back. A unit stopped for carrying that commit is expected to be stuck and name it. Use --faults kill alone to list the kills without starting a run"
+        help = "Inject stalled-worker, remote-away, remote-rewound, store-locked, store-moved or kill-TARGET@STEP when the selected unit has the step open. remote-away takes the bare remote away for a second by default. remote-rewound needs a prior landing. It records the commit it removes and fails the run if it comes back. A unit stopped for carrying that commit is expected to be stuck and name it. store-locked holds a write transaction on the state database, by default for longer than a writer waits for it. store-moved sets the version of the state database one past what the toy understands, then restores it and runs up. Say how long a reversible fault stands with NAME:LENGTH, such as store-locked:90s. Name a fault twice to inject it twice, one at a time. Use --faults kill alone to list the kills without starting a run"
     )]
     pub faults: Vec<String>,
     #[arg(
@@ -91,16 +94,27 @@ pub struct Options {
     #[arg(
         long,
         value_name = "DIR",
-        help = "Write a file into this directory for each promise the run broke, to start a fix from; a run that broke none writes no file"
+        help = "Write a file into this directory for each promise the run broke and each thing it left behind, to start a fix from; a run with neither writes no file"
     )]
     pub reproductions: Option<PathBuf>,
 }
 
 fn fault_name(text: &str) -> Result<String, String> {
-    if text != "kill" {
-        fault::named(text)?;
+    if text == "kill" {
+        return Ok(text.to_owned());
     }
-    Ok(text.to_owned())
+    let fault = fault::named(text)?;
+    match (text.split_once(':'), fault.undo) {
+        (Some((name, _)), Some(undo)) => {
+            let stands = length_in_one_word(undo.after).map_err(|error| error.to_string())?;
+            Ok(format!("{name}:{stands}"))
+        }
+        _ => Ok(text.to_owned()),
+    }
+}
+
+fn length_in_one_word(length: Duration) -> Result<String, jiff::Error> {
+    Ok(format!("{:#}", SignedDuration::try_from(length)?).replace(' ', ""))
 }
 
 impl Options {
@@ -136,7 +150,7 @@ impl Options {
     }
 
     pub fn rerun(&self) -> anyhow::Result<String> {
-        let length = format!("{:#}", SignedDuration::try_from(self.bound)?).replace(' ', "");
+        let length = length_in_one_word(self.bound)?;
         let mut command = format!(
             "cargo xtask soak --for {length} --lanes {} --seed {}",
             self.lanes, self.seed
@@ -209,7 +223,7 @@ pub fn run(
             .with_context(|| format!("cannot make --reproductions {}", into.display()))?;
     }
     write!(out, "{plan}")?;
-    let (report, reproductions) = match &options.dir {
+    let finished = match &options.dir {
         Some(dir) => {
             std::fs::create_dir_all(dir)?;
             soak(
@@ -224,10 +238,23 @@ pub fn run(
         }
         None => {
             let dir = tempfile::tempdir()?;
-            soak(programs, options, &chosen, &plan, dir.path(), clock, out)?
+            soak(
+                programs,
+                options,
+                &chosen,
+                &plan,
+                &dir.path().canonicalize()?,
+                clock,
+                out,
+            )?
         }
     };
-    write!(out, "{report}")?;
+    let Finished {
+        report,
+        leftovers,
+        reproductions,
+    } = finished;
+    write!(out, "{report}{leftovers}")?;
     for written in reproductions {
         match written {
             Ok(path) => writeln!(out, "to start a fix from: {}", path.display())?,
@@ -235,7 +262,17 @@ pub fn run(
         }
     }
     writeln!(out, "run this plan again: {rerun}")?;
-    Ok(report.exit())
+    Ok(if leftovers.is_empty() {
+        report.exit()
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+struct Finished {
+    report: Report,
+    leftovers: Leftovers,
+    reproductions: Vec<anyhow::Result<PathBuf>>,
 }
 
 fn soak(
@@ -246,16 +283,21 @@ fn soak(
     dir: &Path,
     clock: Clock<'_>,
     out: &mut dyn Write,
-) -> anyhow::Result<(Report, Vec<anyhow::Result<PathBuf>>)> {
+) -> anyhow::Result<Finished> {
     let rig = Rig::seed(programs, dir, chosen, &options.held, clock)?;
     let function_of = |unit| {
         (1..)
             .zip(chosen)
             .find_map(|(id, function)| (id == unit).then_some(*function))
     };
+    let faulted = Run {
+        root: dir,
+        database: rig.database(),
+        up: &|| rig.up_again(),
+    };
     let mut injector = Injector::new(
         plan,
-        dir,
+        &faulted,
         rig.remote()?,
         function_of,
         rig.read_store()?,
@@ -265,7 +307,7 @@ fn soak(
     rig.up(options.lanes)?;
     let ended = rig.until_drained(options.bound, |now| {
         injector.look(now, out)?;
-        Ok(injector.watching_for_kill())
+        Ok(injector.awaits())
     });
     let undone = injector
         .end(out)
@@ -282,7 +324,10 @@ fn soak(
         recoveries?,
         rig.breaches(&injector.remote)?,
     );
-    let written = match &options.reproductions {
+    let leftovers = rig.leftovers()?;
+    let mut broken = report.broken_promises(judged_at);
+    broken.extend(leftovers.breaches());
+    let reproductions = match &options.reproductions {
         Some(into) => Reproductions {
             options,
             plan,
@@ -290,10 +335,14 @@ fn soak(
             root: dir,
             log: &rig.log(),
         }
-        .write_each(&report.broken_promises(judged_at), into),
+        .write_each(&broken, into),
         None => Vec::new(),
     };
-    Ok((report, written))
+    Ok(Finished {
+        report,
+        leftovers,
+        reproductions,
+    })
 }
 
 #[cfg(test)]
@@ -324,7 +373,11 @@ mod tests {
             vec![],
             vec![
                 "--faults",
-                "kill-lane@rebase,remote-away,stalled-worker,remote-rewound,kill-lane-with-job@session",
+                "kill-lane@rebase,remote-away:2s,remote-rewound,stalled-worker,store-locked:90s,store-moved,kill-lane-with-job@session",
+            ],
+            vec![
+                "--faults",
+                "store-locked:1m 30s,store-moved:1 minute 30 seconds",
             ],
             vec![
                 "--for",
@@ -368,6 +421,27 @@ mod tests {
             again.dir.clone_from(&options.dir);
             again.reproductions.clone_from(&options.reproductions);
             assert_eq!(format!("{again:?}"), format!("{options:?}"), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_fault_given_a_length_stands_that_long_and_a_kill_takes_none() {
+        let planned = |fault| {
+            parsed(&["--function", "clamp", "--faults", fault])
+                .unwrap()
+                .plan()
+                .unwrap()
+                .to_string()
+        };
+        assert!(planned("store-locked:90s").contains("1. store-locked for 90s once unit 1"));
+        assert!(planned("store-locked").contains("1. store-locked for 40s once unit 1"));
+        for (fault, why) in [
+            ("store-moved:0s", "is not a length"),
+            ("kill-lane@session:5s", "without a length"),
+            ("made-up", "stalled-worker, store-locked, store-moved"),
+        ] {
+            let refused = parsed(&["--faults", fault]).unwrap_err().to_string();
+            assert!(refused.contains(why), "{refused}");
         }
     }
 

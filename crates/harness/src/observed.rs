@@ -3,6 +3,7 @@ use std::path::Path;
 use wf::{Judged, Reviewed, RunCheck, Verdict, fence_around};
 
 use crate::judge_changes::JudgeChanges;
+use crate::test_proofs::Proof;
 
 pub const HEADING: &str = "## What the harness observed";
 pub const FROM: &str = "The harness wrote this section from what it ran and read itself, up to the opening of this pull request. It covers no commit pushed after that.";
@@ -158,6 +159,20 @@ impl Observed {
             commit: commit.to_owned(),
             judgement,
             detail: format!("{command}\n{detail}"),
+        });
+    }
+
+    pub fn proof(&mut self, commit: &str, proof: &Proof) {
+        let (judgement, detail) = match &proof.judged {
+            Judged::Pass => (Judgement::Pass, proof.table.clone()),
+            Judged::Fail { .. } => (Judgement::Fail, proof.table.clone()),
+            Judged::NoVerdict { why } => (Judgement::NoVerdict, format!("{why}\n{}", proof.table)),
+        };
+        self.note(Observation {
+            name: format!("The proof `{}`", proof.name),
+            commit: commit.to_owned(),
+            judgement,
+            detail,
         });
     }
 

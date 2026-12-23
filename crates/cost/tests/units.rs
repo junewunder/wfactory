@@ -115,6 +115,18 @@ fn a_session_that_reported_no_usage_is_unknown_and_its_totals_say_so() {
 }
 
 #[test]
+fn the_log_alone_tells_what_its_sessions_and_reviews_used_once_the_journal_is_gone() {
+    let mut factory = Factory::new();
+    lands_on_its_third_attempt(&mut factory);
+    let dir = factory.dir.path().to_owned();
+    let total = factory.units(None).landed.totals.total;
+    std::fs::remove_file(dir.join("state.db")).unwrap();
+    let reader = logdb::Reader::open(&dir.join("log.db"), None).unwrap();
+    assert_eq!(cost::logged_usage(&reader).unwrap(), total);
+    drop(factory);
+}
+
+#[test]
 fn a_stopped_sessions_partial_totals_are_lower_bounds_even_with_all_three_token_fields() {
     let mut factory = Factory::new();
     let unit = factory.adds("Greet the world");

@@ -1,5 +1,4 @@
 use std::io::Write;
-use std::path::Path;
 use std::time::Instant;
 
 use anyhow::Context;
@@ -9,7 +8,7 @@ use machines::{Machine, step};
 use rusqlite::Connection;
 
 use crate::Remote;
-use crate::fault::{Inject, Struck, Undo};
+use crate::fault::{Inject, Run, Struck, Undo};
 use crate::kill::Kills;
 use crate::plan::{Plan, Planned};
 use crate::recovery::{Recovery, Stood, Strike};
@@ -18,13 +17,21 @@ use crate::rig::Looks;
 struct Turn<'a> {
     number: usize,
     planned: &'a Planned,
-    root: &'a Path,
+    run: &'a Run<'a>,
+    lock: Option<Connection>,
     function: &'a str,
     state: State,
     injected_at: Option<Instant>,
     stood: Option<Stood>,
     bound: Option<SignedDuration>,
     wall: &'a dyn Fn() -> Timestamp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Awaits {
+    ItsStep,
+    Undo,
+    Nothing,
 }
 
 pub struct Injector<'a> {
@@ -38,7 +45,7 @@ pub struct Injector<'a> {
 impl<'a> Injector<'a> {
     pub fn new(
         plan: &'a Plan,
-        root: &'a Path,
+        run: &'a Run<'a>,
         remote: Remote,
         function_of: impl Fn(i64) -> Option<&'a str>,
         store: Connection,
@@ -56,8 +63,9 @@ impl<'a> Injector<'a> {
                 Ok(Turn {
                     number: at + 1,
                     planned,
-                    root,
+                    run,
                     function,
+                    lock: None,
                     state: State::INITIAL,
                     injected_at: None,
                     stood: None,
@@ -66,7 +74,7 @@ impl<'a> Injector<'a> {
                 })
             })
             .collect::<anyhow::Result<_>>()?;
-        let looks = Looks::of(root);
+        let looks = Looks::of(run.root);
         if !turns.is_empty() {
             looks.count(0)?;
         }
@@ -79,11 +87,12 @@ impl<'a> Injector<'a> {
         })
     }
 
-    pub fn watching_for_kill(&self) -> bool {
-        self.turns
-            .iter()
-            .find(|turn| !turn.state.is_final())
-            .is_some_and(|turn| matches!(turn.planned.fault.inject, Inject::Kill(_)))
+    pub fn awaits(&self) -> Awaits {
+        match self.turns.iter().find(|turn| !turn.state.is_final()) {
+            Some(turn) if turn.state == State::Injected => Awaits::Undo,
+            Some(_) => Awaits::ItsStep,
+            None => Awaits::Nothing,
+        }
     }
 
     pub fn look(&mut self, now: Instant, out: &mut dyn Write) -> anyhow::Result<()> {
@@ -168,7 +177,7 @@ impl Turn<'_> {
 
     fn injects(
         &mut self,
-        inject: impl FnOnce(Struck<'_>) -> anyhow::Result<()>,
+        inject: impl FnOnce(&mut Struck<'_>) -> anyhow::Result<()>,
         remote: &mut Remote,
         out: &mut dyn Write,
     ) -> anyhow::Result<()> {
@@ -216,14 +225,15 @@ impl Turn<'_> {
     fn does(
         &mut self,
         event: Event,
-        does: impl FnOnce(Struck<'_>) -> anyhow::Result<()>,
+        does: impl FnOnce(&mut Struck<'_>) -> anyhow::Result<()>,
         remote: &mut Remote,
     ) -> anyhow::Result<Timestamp> {
         let to = step(self.state, event)?;
         let began = (self.wall)();
-        does(Struck {
+        does(&mut Struck {
             number: self.number,
-            root: self.root,
+            run: self.run,
+            lock: &mut self.lock,
             function: self.function,
             remote,
         })
@@ -244,6 +254,7 @@ impl Turn<'_> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::path::Path;
     use std::time::Duration;
 
     use clap::Parser;
@@ -256,10 +267,10 @@ pub(crate) mod tests {
         name: "mark",
         while_open: &["session"],
         record: "",
-        inject: Inject::Do(|struck| Ok(std::fs::write(struck.root.join(struck.function), "")?)),
+        inject: Inject::Do(|struck| Ok(std::fs::write(struck.run.root.join(struck.function), "")?)),
         undo: Some(Undo {
             after: Duration::from_secs(2),
-            does: |struck| Ok(std::fs::remove_file(struck.root.join(struck.function))?),
+            does: |struck| Ok(std::fs::remove_file(struck.run.root.join(struck.function))?),
         }),
     };
 
@@ -267,7 +278,7 @@ pub(crate) mod tests {
         name: "kill",
         while_open: &["session"],
         record: "recovers_within = \"5s\"",
-        inject: Inject::Do(|struck| Ok(std::fs::write(struck.root.join(struck.function), "")?)),
+        inject: Inject::Do(|struck| Ok(std::fs::write(struck.run.root.join(struck.function), "")?)),
         undo: None,
     };
 
@@ -276,6 +287,14 @@ pub(crate) mod tests {
             jobs: "wf-00000001-",
             os,
             run: &|_| panic!("no service to kill"),
+        }
+    }
+
+    fn run_in(root: &Path) -> Run<'_> {
+        Run {
+            root,
+            database: root.join("state.db"),
+            up: &|| panic!("these faults run no up"),
         }
     }
 
@@ -351,9 +370,10 @@ pub(crate) mod tests {
             let root = dir.path();
             let store = store_with_two_open_sessions(root);
             let os = os::Scripted::new();
+            let run = run_in(root);
             let mut injector = Injector::new(
                 &plan,
-                root,
+                &run,
                 remote(root),
                 function_of,
                 store,
@@ -394,9 +414,10 @@ pub(crate) mod tests {
         let plan = options.plan().unwrap();
         let store = store_with_two_open_sessions(root);
         let os = os::Scripted::new();
+        let run = run_in(root);
         let mut injector = Injector::new(
             &plan,
-            root,
+            &run,
             remote(root),
             function_of,
             store,
@@ -449,9 +470,10 @@ pub(crate) mod tests {
         let plan = Plan::draw(1, &[LEAVES_A_MARK, LEAVES_A_MARK], &[1, 2]).unwrap();
         let store = store_with_two_open_sessions(root);
         let os = os::Scripted::new();
+        let run = run_in(root);
         let mut injector = Injector::new(
             &plan,
-            root,
+            &run,
             remote(root),
             function_of,
             store,
@@ -477,15 +499,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_fault_that_stands_awaits_its_undo_so_the_rig_asks_nothing_of_the_store_until_then() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let plan = Plan::draw(1, &[LEAVES_A_MARK], &[1]).unwrap();
+        let store = store_with_two_open_sessions(root);
+        let os = os::Scripted::new();
+        let run = run_in(root);
+        let mut injector = Injector::new(
+            &plan,
+            &run,
+            remote(root),
+            function_of,
+            store,
+            &wall,
+            no_kills(&os),
+        )
+        .unwrap();
+        let start = beginning();
+        assert_eq!(injector.awaits(), Awaits::ItsStep);
+        let mut awaits_after = |seconds| {
+            let now = start + Duration::from_secs(seconds);
+            injector.look(now, &mut Vec::new()).unwrap();
+            injector.awaits()
+        };
+        assert_eq!(awaits_after(0), Awaits::Undo);
+        assert_eq!(awaits_after(1), Awaits::Undo);
+        assert_eq!(awaits_after(2), Awaits::Nothing);
+    }
+
+    #[test]
     fn a_run_that_ends_undoes_the_fault_that_stands_and_says_which_was_never_met() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let plan = Plan::draw(1, &[LEAVES_A_MARK, LEAVES_A_MARK], &[2, 3]).unwrap();
         let store = store_with_two_open_sessions(root);
         let os = os::Scripted::new();
+        let run = run_in(root);
         let mut injector = Injector::new(
             &plan,
-            root,
+            &run,
             remote(root),
             function_of,
             store,
@@ -511,9 +564,10 @@ pub(crate) mod tests {
         let plan = Plan::draw(1, &[KILLS, KILLS], &[1, 3]).unwrap();
         let store = store_with_two_open_sessions(root);
         let os = os::Scripted::new();
+        let run = run_in(root);
         let mut injector = Injector::new(
             &plan,
-            root,
+            &run,
             remote(root),
             function_of,
             store,

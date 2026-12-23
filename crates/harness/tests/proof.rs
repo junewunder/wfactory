@@ -197,6 +197,57 @@ fn a_run_told_to_stop_ends_its_command_and_puts_the_tree_back() {
 }
 
 #[test]
+fn old_tests_are_reported_on_stdout_with_the_answer_as_the_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    for expected in [1, 2] {
+        let test = format!("#[test]\nfn answers() {{\n    assert_eq!(answer(), {expected});\n}}\n");
+        std::fs::write(repo.join("tests/toy.rs"), test).unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "change"]);
+    }
+    for (base, script, status, says) in [
+        (
+            "HEAD~1",
+            "echo 'test answers ... ok'",
+            0,
+            "- still passes: answers",
+        ),
+        (
+            "HEAD~1",
+            "echo 'test answers ... FAILED'; exit 101",
+            1,
+            "- fails on the candidate: answers",
+        ),
+        ("HEAD~1", "exit 0", NO_VERDICT, "- could not tell: answers"),
+        ("HEAD", "exit 9", 0, "the command was not run"),
+        ("absent", "exit 0", NO_VERDICT, ""),
+    ] {
+        let ran = wfactory()
+            .args([
+                "proof",
+                "base-tests",
+                "--base",
+                base,
+                "--",
+                "sh",
+                "-c",
+                script,
+            ])
+            .current_dir(&repo)
+            .env("WF_STATE_DIR", dir.path().join("state"))
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(status), "{ran:?}");
+        let said = String::from_utf8(ran.stdout).unwrap();
+        assert!(said.contains(says), "{said}");
+        assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
 fn new_tests_are_listed_apart_from_the_commands_output_and_the_verdict_is_the_status() {
     let candidate = Candidate::new();
     let repo = candidate.repo();
@@ -276,5 +327,36 @@ fn a_goal_check_says_what_the_command_tells_and_the_verdict_is_the_status() {
         assert_eq!(String::from_utf8(ran.stdout).unwrap(), said);
         assert!(String::from_utf8_lossy(&ran.stderr).contains("noise"));
         candidate.assert_put_back();
+    }
+}
+
+#[test]
+fn a_kept_table_is_what_the_proof_printed_and_is_gone_when_there_is_no_answer() {
+    let candidate = Candidate::new();
+    let repo = candidate.repo();
+    std::fs::create_dir(repo.join("tests")).unwrap();
+    std::fs::write(repo.join("tests/it.rs"), "#[test]\nfn holds() {}\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "a test"]);
+    let commit = git(&repo, &["rev-parse", "HEAD"]);
+    let tables = candidate.dir.path().join("tables");
+    std::fs::create_dir(&tables).unwrap();
+    for proof in ["new-tests", "base-tests"] {
+        let kept = tables.join(format!("{proof}-{commit}.txt"));
+        let runs = |base: &str| {
+            wfactory()
+                .args(["proof", proof, "--base", base, "--table-in", "../tables"])
+                .args(["--", "sh", "-c", "echo 'test holds ... ok'"])
+                .current_dir(&repo)
+                .env("WF_STATE_DIR", candidate.dir.path().join("state"))
+                .output()
+                .unwrap()
+        };
+        let ran = runs("base");
+        assert!(!ran.stdout.is_empty(), "{ran:?}");
+        assert_eq!(read(&kept), String::from_utf8(ran.stdout).unwrap());
+        let ran = runs("no-such-revision");
+        assert_eq!(ran.status.code(), Some(NO_VERDICT), "{ran:?}");
+        assert!(!kept.exists(), "Remove the table of an earlier run first");
     }
 }

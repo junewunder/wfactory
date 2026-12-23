@@ -776,6 +776,14 @@ const CLOSE: [&str; 13] = [
     "Do two reminders help?",
 ];
 
+const REOPEN: [&str; 5] = [
+    "experiment",
+    "reopen",
+    "E-001",
+    "--evidence",
+    "workers read it otherwise",
+];
+
 fn closing_as(outcome: &str) -> [&str; 13] {
     let mut close = CLOSE;
     close[4] = outcome;
@@ -908,6 +916,83 @@ fn every_outcome_closes_an_open_or_running_experiment_the_same_way() {
             assert_eq!(ending, first);
         }
     }
+}
+
+#[test]
+fn a_reopen_needs_evidence_and_a_closed_experiment_and_a_refused_one_writes_nothing() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    let path = at.join("experiments/E-001.toml");
+    let refuses = |args: &[&str], says: &str| {
+        let before = std::fs::read(&path).unwrap();
+        let refused = checkout.refuses(args);
+        assert!(refused.contains(says), "{says}: {refused}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    };
+    refuses(&REOPEN, "E-001: experiment: cannot reopen while open");
+    checkout.says(at, &START);
+    refuses(&REOPEN, "E-001: experiment: cannot reopen while running");
+    checkout.says(at, &CLOSE);
+    for args in [&REOPEN[..3], &[&REOPEN[..4], &[" \n"]].concat()] {
+        refuses(args, "missing or blank: --evidence");
+    }
+}
+
+#[test]
+fn what_was_believed_before_each_reopen_is_still_shown_after_the_next_close() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    let show = ["experiment", "show", "E-001"];
+    checkout.says(at, &NEW);
+    checkout.says(at, &CLOSE);
+    checkout.says(at, &REOPEN);
+    let first = "earlier closing 1 outcome: refuted\n\
+         earlier closing 1 learned: it did not help\n\
+         earlier closing 1 learned: it was read\n\
+         earlier closing 1 uncertain: whether two help\n\
+         earlier closing 1 next: Do two reminders help?\n\
+         earlier closing 1 reopening evidence: workers read it otherwise\n";
+    let open = "Made-up reminder (E-001)  open  goal #12\n";
+    let question = "question: Does a made-up reminder help?\n";
+    assert_eq!(checkout.says(at, &["experiment", "list"]), open);
+    assert_eq!(
+        checkout.json(at, &["experiment", "list"])[0].get("outcome"),
+        None
+    );
+    assert_eq!(checkout.says(at, &show), format!("{open}{question}{first}"));
+
+    let mut second = closing_as("supported");
+    second[6] = "it helped workers";
+    checkout.says(at, &second);
+    let shown = checkout.json(at, &show);
+    assert_eq!(shown["outcome"], "supported");
+    assert_eq!(
+        shown["learned"],
+        json!(["it helped workers", "it was read"])
+    );
+    assert_eq!(
+        shown["earlier_closings"],
+        json!([{
+            "outcome": "refuted",
+            "learned": ["it did not help", "it was read"],
+            "uncertain": "whether two help",
+            "next": "Do two reminders help?",
+            "reopening_evidence": "workers read it otherwise",
+        }])
+    );
+    experiments::Records::of_checkout(at).all().unwrap();
+
+    let mut again = REOPEN;
+    again[4] = "it wore off";
+    checkout.says(at, &again);
+    let said = checkout.says(at, &show);
+    let both = format!("{open}{question}{first}earlier closing 2 outcome: supported\n");
+    assert!(said.starts_with(&both), "{said}");
+    assert!(
+        said.ends_with("earlier closing 2 reopening evidence: it wore off\n"),
+        "{said}"
+    );
 }
 
 impl Checkout {
@@ -1262,4 +1347,106 @@ fn a_command_that_would_write_a_long_text_or_a_path_outside_the_repo_writes_noth
     refuses(&close, "over the 120");
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(checkout.transitions(), Vec::<String>::new());
+}
+
+const ADOPT: [&str; 12] = [
+    "experiment",
+    "adopt",
+    "--title",
+    "Made-up reminder in the guidance",
+    "--scope",
+    "made-up.md=- Ask first = always.",
+    "--replaces",
+    "nothing: no line said it",
+    "--evidence",
+    "E-001",
+    "--reopen-when",
+    "a made-up model asks unprompted",
+];
+
+#[test]
+fn an_adoption_of_a_closed_supported_experiment_is_written_listed_and_logged() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    let list = ["experiment", "adoptions"];
+    assert_eq!(checkout.json(at, &list), json!([]));
+    assert!(checkout.says(at, &list).contains("experiment adopt"));
+    std::fs::write(at.join("made-up.md"), "- Ask first = always.\n").unwrap();
+    checkout.says(at, &NEW);
+    checkout.says(at, &closing_as("supported"));
+    let experiment = std::fs::read(at.join("experiments/E-001.toml")).unwrap();
+
+    let arms = ["--arm-before", "made-up-old", "--arm-after", "made-up-new"];
+    let whole_file = ["--scope", "experiments/E-001.toml"];
+    let written = checkout.says(at, &[&ADOPT[..], &whole_file, &arms].concat());
+    assert!(
+        written.contains("experiments/adoptions/A-001.toml"),
+        "{written}"
+    );
+    assert_eq!(
+        checkout.says(at, &list),
+        "Made-up reminder in the guidance (A-001)
+  scope: made-up.md  text: - Ask first = always.
+  scope: experiments/E-001.toml
+  evidence: Made-up reminder (E-001)  closed as supported\n"
+    );
+    assert_eq!(
+        checkout.json(at, &list),
+        json!([{
+            "id": "A-001",
+            "title": "Made-up reminder in the guidance (A-001)",
+            "replaces": "nothing: no line said it",
+            "evidence": [{ "id": "E-001", "title": "Made-up reminder (E-001)" }],
+            "reopen_when": "a made-up model asks unprompted",
+            "scope": [
+                { "path": "made-up.md", "text": "- Ask first = always." },
+                { "path": "experiments/E-001.toml" },
+            ],
+            "default_arm": {
+                "fingerprint_before": "made-up-old",
+                "fingerprint_after": "made-up-new",
+            },
+        }])
+    );
+    assert_eq!(
+        std::fs::read(at.join("experiments/E-001.toml")).unwrap(),
+        experiment
+    );
+    let logged = checkout.json(at, &["log", "--name", "experiment.adopted"]);
+    assert_eq!(logged.as_array().unwrap().len(), 1, "{logged}");
+    assert_eq!(logged[0]["fields"]["id"], "A-001");
+    assert_eq!(logged[0]["fields"]["evidence"], "E-001");
+}
+
+#[test]
+fn an_adoption_with_a_flag_missing_or_on_unsettled_evidence_is_refused_and_writes_nothing() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    std::fs::write(at.join("made-up.md"), "- Ask first = always.\n").unwrap();
+    checkout.says(at, &NEW);
+    let refuses = |args: &[&str], says: &str| {
+        let refused = checkout.refuses(args);
+        assert!(refused.contains(says), "{says}: {refused}");
+        assert!(!at.join("experiments/adoptions").exists());
+    };
+    checkout.says(at, &START);
+    refuses(&ADOPT, "Made-up reminder (E-001), which is running");
+    checkout.says(at, &closing_as("inconclusive"));
+    refuses(
+        &ADOPT,
+        "Made-up reminder (E-001), which is closed as inconclusive",
+    );
+    for flag in [
+        "--title",
+        "--scope",
+        "--replaces",
+        "--evidence",
+        "--reopen-when",
+    ] {
+        let at = ADOPT.iter().position(|arg| *arg == flag).unwrap();
+        let without = [&ADOPT[..at], &ADOPT[at + 2..]].concat();
+        refuses(&without, &format!("{flag} <"));
+    }
+    let one_arm = [&ADOPT[..], &["--arm-before", "made-up-old"]].concat();
+    refuses(&one_arm, "--arm-after <");
 }

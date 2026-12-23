@@ -339,6 +339,7 @@ dependencies = [
  "clap",
  "jiff",
  "lane",
+ "logdb",
  "serde",
  "serde_json",
  "tempfile",
@@ -662,6 +663,7 @@ dependencies = [
  "jobs",
  "lane",
  "logdb",
+ "machines",
  "proc-macro2",
  "rusqlite",
  "serde",
@@ -774,10 +776,12 @@ dependencies = [
  "anyhow",
  "clap",
  "os",
+ "proc-macro2",
  "ra-ap-rustc_lexer",
  "rustix",
  "serde",
  "signal-hook",
+ "syn 3.0.10",
  "tempfile",
  "tracing",
  "wait-timeout",
@@ -1070,6 +1074,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "toml",
  "wf",
 ]
 

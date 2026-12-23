@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::{Arm, Record, Trial, TrialError, Trials, Verdict};
+use crate::{Arm, Record, Trial, TrialError, Trials, Usage, Verdict};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionCount {
     pub used: usize,
     pub budget: Option<usize>,
@@ -22,6 +22,43 @@ impl Trials {
             used,
             budget: record.session_budget.map(|budget| budget.get() as usize),
         })
+    }
+
+    pub fn starts_another(&self, record: &Record) -> Result<(), TrialError> {
+        let count = self.session_count(record)?;
+        if count.sessions_left() == Some(0) {
+            return Err(TrialError::BudgetUsedUp {
+                id: record.id(),
+                title: record.title(),
+                count,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct UsageCount {
+    pub trials: usize,
+    pub trials_without_usage: usize,
+    #[serde(flatten)]
+    pub reported: Usage,
+}
+
+impl UsageCount {
+    pub fn of(trials: &[Trial]) -> UsageCount {
+        let mut reported = Usage::UNREPORTED;
+        for trial in trials {
+            reported += trial.usage;
+        }
+        UsageCount {
+            trials: trials.len(),
+            trials_without_usage: trials
+                .iter()
+                .filter(|trial| trial.usage.is_unreported())
+                .count(),
+            reported,
+        }
     }
 }
 

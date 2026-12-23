@@ -6,6 +6,7 @@ use lane::{Clock, Gh, WordsFrom};
 
 use super::Harness;
 
+#[derive(Clone)]
 pub struct FakeGh {
     pub state: PathBuf,
     pub origin: PathBuf,
@@ -203,6 +204,12 @@ impl FakeGh {
 
     pub fn notices_pushed_merges(&self) {
         std::fs::write(self.state.join("notices-pushed-merges"), "").unwrap();
+    }
+
+    pub fn holds_until_all_are_green(&self, name: &str, branches: &[String]) {
+        let held = self.state.join("held");
+        std::fs::create_dir_all(&held).unwrap();
+        std::fs::write(held.join(name), branches.join("\n") + "\n").unwrap();
     }
 
     pub fn has_not_noticed_pushed_merges(&self) {

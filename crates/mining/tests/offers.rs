@@ -371,3 +371,107 @@ fn what_is_returned_never_holds_the_prompt() {
     assert!(!written.contains(MARKER), "{written}");
     assert!(!format!("{sessions:?}").contains(MARKER));
 }
+
+fn tools_offered(effect: i64, kind: &str, tools: &[&str]) {
+    tracing::info!(
+        name: "tools.offered", unit = UNIT.0, attempt = 1, effect, kind,
+        tools = %json!(tools), "tools.offered"
+    );
+}
+
+#[test]
+fn the_same_tool_has_separate_offers_and_calls_for_sessions_and_reviews() {
+    let factory = Factory::new();
+    let worker = factory.begins(0, "session", &ask(&[], &[], &[]).to_string(), None);
+    let review = factory.begins(1, "review", &review_ask(&[]).to_string(), None);
+    factory.logging(|| {
+        tools_offered(worker, "session", &["submit"]);
+        tools_offered(review, "review", &["submit"]);
+        tools_offered(review, "session", &["wrong_step"]);
+        tracing::info!(
+            name: "tools.offered", owner_session = "outside", kind = "session",
+            tools = %json!(["outside_tool"]), "tools.offered"
+        );
+    });
+    factory.logs_session(worker, 70);
+    factory.logs_session(worker, 70);
+    factory.logging(|| {
+        tracing::info!(
+            name: "review.ended", unit = UNIT.0, attempt = 1, effect = review,
+            job = 71, tool_calls = 1, "review.ended"
+        );
+        tracing::debug!(
+            name: "review.tool", unit = UNIT.0, attempt = 1, job = 71,
+            n = 0, tool = lane::served_name("submit"), input = "{}", "review.tool"
+        );
+    });
+    let log = StateLog::open(factory.dir.path()).unwrap();
+    let report = log.offered(None, 1).unwrap();
+    assert_eq!(report.coverage.sessions_examined, 2);
+    let uses: Vec<_> = report
+        .offered
+        .iter()
+        .map(|row| {
+            (
+                row.step,
+                row.name.as_str(),
+                row.sessions_offered,
+                row.sessions_called,
+            )
+        })
+        .collect();
+    assert_eq!(
+        uses,
+        [
+            (Step::Session, "submit", 1, 0),
+            (Step::Review, "submit", 1, 1)
+        ]
+    );
+    assert_eq!(report.never_called, [report.offered[0].clone()]);
+    let since = report.offered[1].last_session.as_microsecond();
+    let recent = log.offered(Some(since), 1).unwrap();
+    assert_eq!(
+        recent.offered,
+        [report.offered[1].clone()],
+        "read the offer even when it was logged before the period"
+    );
+}
+
+#[test]
+fn unknown_offers_older_sessions_and_gaps_in_the_log_cannot_suggest_a_name_went_unused() {
+    let factory = Factory::new();
+    let input = ask(&["gate"], &["build"], &[]).to_string();
+    let old = factory.begins(0, "session", &input, None);
+    factory.logs_session(old, 70);
+    let gap = factory.begins(1, "session", &input, None);
+    let partial = factory.begins(2, "session", &input, None);
+    let recent = factory.begins(3, "session", &input, None);
+    factory.logging(|| {
+        for effect in [900, partial, recent] {
+            tools_offered(effect, "session", &["start_job", "run_check"]);
+        }
+        tracing::info!(
+            name: "session.ended", unit = UNIT.0, attempt = 1, effect = partial,
+            job = 73, tool_calls = 1, "session.ended"
+        );
+    });
+    factory.logs_session(900, 71);
+    factory.logs_session(gap, 72);
+    factory.logs_session(recent, 74);
+    let log = StateLog::open(factory.dir.path()).unwrap();
+    let report = log.offered(None, 2).unwrap();
+    assert_eq!(report.coverage.sessions_examined, 5);
+    assert_eq!(report.coverage.sessions_judged, 1);
+    assert_eq!(report.offered.len(), 4);
+    assert!(report.offered.iter().all(|row| row.sessions_offered == 1));
+    assert!(report.never_called.is_empty());
+    let human = report.human();
+    for reason in [
+        "what it was offered is unknown",
+        "tools.offered not yet written when the session ran",
+        "no readable tools.offered for this session",
+        "calls missing",
+    ] {
+        assert!(human.contains(&format!("{reason}: 1")), "{human}");
+    }
+}

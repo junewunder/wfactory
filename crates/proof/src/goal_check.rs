@@ -163,9 +163,7 @@ fn judged(dir: &Path, base: &str, tree: Tree, asked: &GoalCheck<'_>) -> anyhow::
         .collect();
     let borrowed = tree.borrows(&top, base, &taken_back)?;
     let mut signals = HeldSignals::hold()?;
-    let status = |ran: &Finished| ran.status;
-
-    let with = borrowed.put_back_after(status, || {
+    let with = borrowed.put_back_after(Finished::shown, || {
         finished(dir, asked.command, &mut signals, asked.show)
     })?;
     match Outcome::of(with.status) {
@@ -182,7 +180,7 @@ fn judged(dir: &Path, base: &str, tree: Tree, asked: &GoalCheck<'_>) -> anyhow::
         return Ok(Goal::PassesWithoutTheChange);
     }
 
-    let without = borrowed.put_back_after(status, || {
+    let without = borrowed.put_back_after(Finished::shown, || {
         borrowed.write(&top, base, &taken_back)?;
         finished(dir, asked.command, &mut signals, asked.show)
     })?;

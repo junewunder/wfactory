@@ -141,8 +141,8 @@ mod tests {
     use store::Store;
 
     use super::*;
-    use crate::fault::{Inject, named};
-    use crate::injector::Injector;
+    use crate::fault::{Inject, Run, named};
+    use crate::injector::{Awaits, Injector};
     use crate::plan::Plan;
 
     struct Fixture {
@@ -245,9 +245,14 @@ mod tests {
                 Ok(())
             },
         };
+        let run = Run {
+            root: fixture.dir.path(),
+            database: fixture.dir.path().join("state.db"),
+            up: &|| panic!("a kill runs no up"),
+        };
         let mut injector = Injector::new(
             &plan,
-            fixture.dir.path(),
+            &run,
             crate::injector::tests::remote(fixture.dir.path()),
             |_| Some("two"),
             fixture.store.read_only().unwrap(),
@@ -258,14 +263,14 @@ mod tests {
         let now = Instant::now();
         let mut out = Vec::new();
         injector.look(now, &mut out).unwrap();
-        assert!(injector.watching_for_kill());
+        assert_eq!(injector.awaits(), Awaits::ItsStep);
         assert!(
             commands.borrow().is_empty(),
             "ignore another unit and an older attempt"
         );
         fixture.open("rebase");
         injector.look(now, &mut out).unwrap();
-        assert!(!injector.watching_for_kill());
+        assert_eq!(injector.awaits(), Awaits::Nothing);
         assert_eq!(
             commands.borrow().as_slice(),
             [[
