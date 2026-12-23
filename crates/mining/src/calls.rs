@@ -6,6 +6,7 @@ use lane::IssueRef;
 use wf::report::shell::{Pipeline, SubmitCommand, pipelines};
 use wf::report::{BASH_TOOL, LoggedCall, LoggedEnd, SessionKey, Sources, Step};
 
+use crate::check_reruns::CheckReruns;
 use crate::offers::Offered;
 use crate::owners::OwnerSessions;
 
@@ -38,7 +39,7 @@ pub struct SessionCalls {
     pub calls: Vec<Call>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Calls {
     pub sessions: Vec<SessionCalls>,
     pub offers: HashMap<Session, Offered>,
@@ -50,6 +51,7 @@ pub struct Calls {
     pub state_dir: PathBuf,
     pub home: Option<PathBuf>,
     pub owner_sessions: OwnerSessions,
+    pub check_reruns: CheckReruns,
 }
 
 impl StateLog {
@@ -73,12 +75,14 @@ impl StateLog {
         let sources = wf::report::load(&self.reader, true, &self.state_dir, None)?;
         let mut sessions = sessions_of(&sources);
         sessions.retain(|session| since_micros.is_none_or(|since| session.last_at_micros >= since));
+        let unit_titles = self.unit_titles()?;
         Ok(Calls {
+            check_reruns: self.check_reruns(since_micros, &unit_titles)?,
             offers: self.known_offers(&sessions)?,
             sessions,
             first_logged_micros: self.first_logged_micros()?,
             workspaces: sources.workspaces,
-            unit_titles: self.unit_titles()?,
+            unit_titles,
             unit_issues: self.unit_issues()?,
             owner_jobs: owner_jobs.to_vec(),
             state_dir: std::path::absolute(&self.state_dir)

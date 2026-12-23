@@ -115,3 +115,15 @@ examples:
         "{why}"
     );
 }
+
+#[test]
+fn the_factory_shows_the_checks_run_again_by_the_name_the_list_gives() {
+    let state = state_with_friction();
+    let listed = said(friction(state.path(), &["list", "--json"]));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let name = listed["check_reruns"]["name"].as_str().unwrap();
+    assert_eq!(name, "detour:check-rerun-unchanged");
+    let shown = said(friction(state.path(), &["show", name, "--json"]));
+    let shown: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(shown, listed["check_reruns"]);
+}

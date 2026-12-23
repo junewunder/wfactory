@@ -24,6 +24,7 @@ pub struct ReadSpan {
 const CALLS: &str = "StateLog::calls in crates/mining/src/calls.rs";
 const SESSIONS: &str = "StateLog::logged_sessions in crates/mining/src/offers.rs and StateLog::calls in crates/mining/src/calls.rs";
 const DETECTORS: &str = "any detector in crates/mining/src/detectors.rs that counts it";
+const CHECK_RERUNS: &str = "StateLog::check_reruns in crates/mining/src/check_reruns.rs";
 const OWNER_SESSIONS: &str = "StateLog::owner_sessions in crates/mining/src/owners.rs";
 
 const WORKER_SESSIONS_STARTED: &str =
@@ -91,7 +92,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         name: "check.tried",
         fields: &["unit", "attempt", "effect", "check", "job", "verdict"],
         writer: CHECK_TOOLS,
-        reader: DETECTORS,
+        reader: CHECK_RERUNS,
     },
     ReadEvent {
         name: "check.passed_on_tree",
