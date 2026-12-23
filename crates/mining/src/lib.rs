@@ -10,6 +10,7 @@ mod count;
 mod detectors;
 mod empty_inputs;
 mod events;
+mod finding_text;
 mod friction;
 mod given;
 mod jobs_directory;
@@ -20,6 +21,7 @@ mod offered;
 mod offered_commands;
 mod offers;
 mod owners;
+mod review_findings;
 mod sent_back;
 mod shared_fixes;
 mod sightings;
@@ -55,6 +57,10 @@ pub use crate::offered::{OfferKind, OfferUse, OfferedReport};
 pub use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, OfferedCommandUse};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
 pub use crate::owners::{OwnerJobUse, OwnerSessions, OwnerToolUse};
+pub use crate::review_findings::{
+    MIN_SHARE_OF_WORDS_IN_COMMON, MIN_UNITS_TO_RECUR, ReviewFinding, ReviewFindings,
+    review_findings,
+};
 pub use crate::sent_back::{GateFailure, SentBack, SentBackExample, sent_back};
 pub use crate::shared_fixes::{
     Carried, LINES_IN_WORDS, MIN_SHARED_LINES, SharedFix, SharedFixes, shared_by, shared_fixes,
