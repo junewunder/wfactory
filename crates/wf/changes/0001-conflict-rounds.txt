@@ -1,0 +1,3 @@
+What changed: `PullRequest` has a required field, `conflict_rounds`: how many times one attempt merges the base branch into a pull request that conflicts with it. Conflicts no longer use up `rounds`, which now counts only the other fixes. After that many merges the unit goes stuck, and asks that what conflicts with it land first.
+
+What to do: Set `conflict_rounds` wherever the factory builds a `PullRequest`. `wf::CONFLICT_ROUNDS` is the usual number. If you raised `rounds` to leave room for conflicts, lower it again.

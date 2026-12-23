@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use tracker::{Acting, Tracker, UnitId};
 
@@ -33,6 +33,8 @@ pub struct FactoryKnows<'a> {
     pub probes: Option<&'a [String]>,
     pub drafts: Option<&'a lane::Drafts>,
     pub issue_kinds: &'a [String],
+    pub lane_kinds: &'a [lane::LaneKind],
+    pub expects: Option<&'a std::collections::BTreeMap<String, SignedDuration>>,
     pub kinds: Option<&'a [String]>,
 }
 
@@ -65,6 +67,7 @@ pub fn execute(
             let mut store = open_store(state_dir, now)?;
             crate::cache_view::execute(command, &mut store, out)
         }
+        Command::Changes { after } => out.show(&crate::changes::after(*after)),
         Command::Machines => out.show(&Diagrams(
             machines::diagrams()
                 .into_iter()

@@ -1147,10 +1147,18 @@ pub fn finishes_waits(setup: &mut Setup<'_>, run: &tracker::Run) -> Result<bool,
 }
 
 pub fn expected_length(setup: &Setup<'_>, kind: &str) -> Result<SignedDuration, Error> {
-    if let Some(expected) = setup.settings.expects.get(kind) {
+    expected_length_under(&setup.settings.expects, setup.store, kind)
+}
+
+pub fn expected_length_under(
+    expects: &BTreeMap<String, SignedDuration>,
+    store: &Store,
+    kind: &str,
+) -> Result<SignedDuration, Error> {
+    if let Some(expected) = expects.get(kind) {
         return Ok(*expected);
     }
-    Ok(tracker::median_finished_attempt(setup.store.sql()?, kind)?.unwrap_or(DEFAULT_EXPECTED))
+    Ok(tracker::median_finished_attempt(store.sql()?, kind)?.unwrap_or(DEFAULT_EXPECTED))
 }
 
 fn too_long_kinds(
