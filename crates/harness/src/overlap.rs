@@ -1,3 +1,5 @@
+mod hold;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
@@ -6,29 +8,49 @@ use mining::{Checkout, NamedUnit, Unread, is_in_flight};
 use serde::Serialize;
 use store::Store;
 use wf::anyhow;
-use wf::clap::{ArgMatches, Command};
+use wf::clap::{Arg, ArgMatches, Command};
 use wf::{
-    DATABASE_FILE, Factory, Hand, Issue, Issues, NOT_THE_FACTORYS_WORDS, UnitState, issue_key, json,
+    DATABASE_FILE, Factory, Hand, Issue, Issues, NOT_THE_FACTORYS_WORDS, Unit, UnitState,
+    issue_key, json,
 };
+
+pub use hold::holds;
 
 const MOST_IN_DEMAND: usize = 10;
 const BETWEEN_WORDS: &str = "`'\"“”‘’()[],;:|#—–";
+const HOLD: &str = "hold";
+const ON: &str = "on";
+const OFF: &str = "off";
 const NONE_SHARED: &str = "No waiting issue names a file that a unit in flight has changed.";
 
 pub fn register(factory: Factory) -> Factory {
     factory.command(
         Command::new("overlap")
-            .about("List the waiting issues that name files a unit in flight has changed")
-            .after_help("Compares each listed issue that no unit has taken with every claimed, waiting or ready unit, uncommitted work included. An issue names a file by its whole path from the top of the repo, as it stands at the last fetched tip of the default branch. A directory stands for the files under it: write it with a slash, as in docs/ or crates/lane, or alone in backquotes. Only reports: it holds nothing back."),
+            .about("List the waiting issues that name files a unit in flight has changed, or switch holding them back on or off")
+            .arg(
+                Arg::new(HOLD)
+                    .long(HOLD)
+                    .value_name("on|off")
+                    .value_parser([ON, OFF])
+                    .help("Switch whether lanes hold such issues back, and list nothing. It is off until switched on, and stays as set for every lane of this state directory"),
+            )
+            .after_help("Compares each listed issue that no unit has taken with every claimed, waiting, ready or landing unit, uncommitted work included. An issue names a file by its whole path from the top of the repo, as it stands at the last fetched tip of the default branch. A directory stands for the files under it: write it with a slash, as in docs/ or crates/lane, or alone in backquotes. The list alone holds nothing back.\n\nWith --hold on, lanes pass over an issue while at least half of the existing files it names are being changed in flight, and status says which units and files it waits on. The hold lifts when those units land or stop. When it would leave a lane nothing to take, the issue with the smallest share of such files is let through. A take by key passes the hold."),
         run,
     )
 }
 
-fn run(_: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    if let Some(asked) = matches.get_one::<String>(HOLD) {
+        return hold::switch(hand, asked == ON);
+    }
     let root = hand.root()?.to_path_buf();
     let repo = (crate::QUEUE.repository)(&root).map_err(anyhow::Error::msg)?;
     let store = Store::open(&hand.state_dir().join(DATABASE_FILE), uuid::Uuid::nil())?;
-    let listing = crate::QUEUE.listing(&Issues::new(&crate::github(), &root, &repo), &store)?;
+    let listing = crate::QUEUE.listing(
+        &Issues::new(&crate::github(), &root, &repo),
+        &store,
+        hand.now(),
+    )?;
     let units = hand.tracker().list(None)?;
 
     let listing_cut = listing.open.len() >= lane::ISSUE_LIST_LIMIT as usize;
@@ -49,25 +71,40 @@ fn run(_: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         });
 
     let checkout = Checkout::at(&root, hand.state_dir())?;
-    let mut in_flight = Vec::new();
-    let mut unread = Vec::new();
-    for unit in units.iter().filter(|unit| is_in_flight(unit)) {
-        let named = NamedUnit::of(unit);
-        match checkout.changed_by(&store, unit) {
-            Ok(files) => in_flight.push((named, files)),
-            Err(why) => unread.push(Unread {
-                unit: named,
-                why: format!("{why:#}"),
-            }),
-        }
-    }
+    let in_flight = InFlight::read(&checkout, &store, &units);
     let report = Report {
         left_out: left_out.len(),
         listing_cut,
-        unread,
-        ..Report::of(&waiting, &in_flight, &checkout.files_at_tip()?)
+        unread: in_flight.unread,
+        holding: hold::is_on(hand.state_dir()),
+        ..Report::of(&waiting, &in_flight.changed, &checkout.files_at_tip()?)
     };
     hand.show(&report.words(), &json!(report))
+}
+
+struct InFlight {
+    changed: Vec<(NamedUnit, BTreeSet<String>)>,
+    unread: Vec<Unread>,
+}
+
+impl InFlight {
+    fn read(checkout: &Checkout, store: &Store, units: &[Unit]) -> InFlight {
+        let mut in_flight = InFlight {
+            changed: Vec::new(),
+            unread: Vec::new(),
+        };
+        for unit in units.iter().filter(|unit| is_in_flight(unit)) {
+            let named = NamedUnit::of(unit);
+            match checkout.changed_by(store, unit) {
+                Ok(files) => in_flight.changed.push((named, files)),
+                Err(why) => in_flight.unread.push(Unread {
+                    unit: named,
+                    why: format!("{why:#}"),
+                }),
+            }
+        }
+        in_flight
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -97,6 +134,7 @@ struct Report {
     listing_cut: bool,
     unread: Vec<Unread>,
     most_in_demand: Vec<Demand>,
+    holding: bool,
 }
 
 impl Report {
@@ -187,6 +225,9 @@ impl Report {
                 counted(file.issues, "waiting issue"),
                 counted(file.units, "unit")
             ));
+        }
+        if self.holding {
+            lines.push(hold::SWITCHED_ON.to_owned());
         }
         lines.join("\n")
     }

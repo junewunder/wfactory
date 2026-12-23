@@ -39,7 +39,7 @@ impl Hand<'_> {
         let root = self.root()?;
         let repo = (queue.repository)(root).map_err(anyhow::Error::msg)?;
         let issues = Issues::new(&self.gh, root, &repo);
-        let listing = queue.listing(&issues, self.store)?;
+        let listing = queue.listing(&issues, self.store, self.now())?;
         self.reconcile(queue, &issues, listing)
     }
 
@@ -369,13 +369,13 @@ mod tests {
                 kind: "issue".into(),
                 listing: lane::Listing {
                     at: now,
-                    issues: queue.listing(&issues, hand.store)?.open,
+                    issues: queue.listing(&issues, hand.store, now)?.open,
                 },
             }],
             ..Default::default()
         };
         let held = |hand: &mut Hand<'_>| -> anyhow::Result<BTreeMap<String, String>> {
-            let listing = queue.listing(&issues, hand.store)?;
+            let listing = queue.listing(&issues, hand.store, now)?;
             hand.reconcile(queue, &issues, listing)?;
             Ok(crate::status::queue(hand.store, now, &seen)?
                 .held_back

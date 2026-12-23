@@ -7,7 +7,8 @@ use rusqlite::Connection;
 use serde::Deserialize;
 
 use crate::kill::Target;
-use crate::rig::held;
+use crate::rig::{WORKER_FAILS, held};
+use crate::service_manager::{STARTS_REFUSED, STARTS_SLOW};
 
 pub struct Run<'a> {
     pub root: &'a Path,
@@ -24,6 +25,14 @@ pub struct Struck<'a> {
 impl Struck<'_> {
     fn hold_file(&self) -> PathBuf {
         held(self.run.root, self.function)
+    }
+
+    fn raises(&self, flag: &str) -> anyhow::Result<()> {
+        Ok(std::fs::write(self.run.root.join(flag), self.function)?)
+    }
+
+    fn lowers(&self, flag: &str) -> anyhow::Result<()> {
+        Ok(std::fs::remove_file(self.run.root.join(flag))?)
     }
 
     fn connect(&self) -> anyhow::Result<Connection> {
@@ -47,6 +56,20 @@ impl Struck<'_> {
 }
 
 pub type Does = fn(&mut Struck<'_>) -> anyhow::Result<()>;
+
+#[cfg(test)]
+pub fn does_to_a_run_in(root: &Path, function: &str, does: Does) -> anyhow::Result<()> {
+    let run = Run {
+        root,
+        database: root.join("state.db"),
+        up: &|| anyhow::bail!("this run has no toy to bring up"),
+    };
+    does(&mut Struck {
+        run: &run,
+        function,
+        lock: None,
+    })
+}
 
 const LOCKED_FOR: Duration = Duration::from_secs(os::SQLITE_BUSY_FOR.as_secs() + 10);
 const MOVED_FOR: Duration = Duration::from_secs(os::RESTART_AFTER_SECS as u64 + 10);
@@ -135,6 +158,36 @@ pub static FAULTS: &[Fault] = &[
                 struck.set_store_version(store::SCHEMA_VERSION)?;
                 (struck.run.up)()
             },
+        }),
+    },
+    Fault {
+        name: WORKER_FAILS,
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/worker-fails.toml"),
+        inject: Inject::Do(|struck| struck.raises(WORKER_FAILS)),
+        undo: Some(Undo {
+            after: Duration::from_secs(1),
+            does: |struck| struck.lowers(WORKER_FAILS),
+        }),
+    },
+    Fault {
+        name: STARTS_REFUSED,
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/starts-refused.toml"),
+        inject: Inject::Do(|struck| struck.raises(STARTS_REFUSED)),
+        undo: Some(Undo {
+            after: Duration::from_secs(1),
+            does: |struck| struck.lowers(STARTS_REFUSED),
+        }),
+    },
+    Fault {
+        name: STARTS_SLOW,
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/starts-slow.toml"),
+        inject: Inject::Do(|struck| struck.raises(STARTS_SLOW)),
+        undo: Some(Undo {
+            after: Duration::from_secs(5),
+            does: |struck| struck.lowers(STARTS_SLOW),
         }),
     },
     kill(
