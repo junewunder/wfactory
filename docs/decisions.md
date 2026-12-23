@@ -709,6 +709,17 @@ So the parts always add up, and unexplained time shows.
 A pause for usage names a lane and no unit, so it counts only where it kept that lane from a session: a lane may finish other steps while it is paused.
 The log names every lander the same, so a landing's comes from its candidate's scope and today's scopes.
 
+### A lane runs while its process does, and silence is a fault only beside work
+
+A lane sleeps outside the span of each poll, so `spent lanes` takes the span around those as the time it ran.
+A killed process closes nothing.
+Counting its open run to now would give a dead lane hours, so only a live lane's newest process counts to now.
+A restarted lane may run overdue functions before it polls, so their spans show it too.
+An idle poll may log no event, so its span can be the last thing logged.
+Reasons such as a full landing queue are the harness at work.
+Silence, a unit that does not fit and other labels are what an owner can mend, but only when work was there.
+Ten minutes is many polls.
+
 ### A job's memory is the sum of its kept minutes, inside the period asked about
 
 Peak times run time would charge a check that links for one minute and then waits on tests as if it linked throughout, and send the owner to the wrong check.
@@ -790,6 +801,14 @@ One factory's model of its work is a table of characters and moves, another's a 
 `Factory::command` adds the factory's own subcommands beside the built-in ones, and `Factory::every` runs its code on a schedule, which reads the project's state and files units by key.
 A `Planner` trait waits until two planners show what they share.
 
+### An estimate plays the queue many times, and a unit's lane is free before the unit is done
+
+Adding up the middle lengths of what stands before a unit gives no spread, and adding up the long ones gives a time almost nothing would reach.
+The draws come from each unit's id, so asking twice about the same state gives one answer.
+No lane is held through a unit's waits and landing, which were half the length of this factory's own units.
+Counted as lane time, they would put the end of a long queue about twice as far away.
+A unit of a kind too rare to judge still takes a lane, so leaving it out would promise those behind it a lane they will not get.
+
 ### Work nests by child unit, never by helpers inside a session
 
 Chosen by the owner.
@@ -809,6 +828,13 @@ Ids are checked before the first write, or a mistyped one could mean one of the 
 
 Dropping work is the owner's call, unit by unit: a parent dropped by mistake must not take children an hour from landing with it.
 `tracker park` and `tracker drop` name the children left open instead.
+
+### Work is done again as a new unit, and an earlier unit is the template
+
+Done and dropped stay final: reopening one would mix a second piece of work into the attempts, candidates and landing of the first.
+Nothing keeps templates, which would be a second description of work to hold in step with the units made from it.
+A key stays behind because it names one piece of work, and the starting commit because the branch has moved since.
+A unit made from a GitHub issue is not copied: its key is what claims the issue across machines, so a copy without it could work an issue another machine holds.
 
 ### A lane stops only by being killed
 

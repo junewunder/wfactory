@@ -271,9 +271,9 @@ pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, Watched,
     attempt_of_job, end_waits_left_open, ended_by_its_silence_limit, expected_length,
-    expire_claims_of_gone_holders, expire_lapsed, finishes_waits, hold_keeper, hold_lander,
-    hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone, stops_claiming, tidy,
-    usage_pause, work, work_one, work_tree_of,
+    expected_length_under, expire_claims_of_gone_holders, expire_lapsed, finishes_waits,
+    hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone,
+    stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};

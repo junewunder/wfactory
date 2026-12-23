@@ -183,16 +183,22 @@ struct Stretch {
     until: i64,
 }
 
-struct Step {
-    attempt: u32,
+pub(crate) struct Step {
+    pub(crate) attempt: u32,
     kind: String,
     waits_on: Option<Vec<On>>,
-    from: i64,
+    pub(crate) from: i64,
     ended_at: Option<i64>,
-    until: i64,
+    pub(crate) until: i64,
 }
 
-fn covers(from: i64, until: i64, at: i64) -> bool {
+impl Step {
+    pub(crate) fn needs_a_plan(&self) -> bool {
+        matches!(self.kind.as_str(), SESSION_STEP | REVIEW_STEP)
+    }
+}
+
+pub(crate) fn covers(from: i64, until: i64, at: i64) -> bool {
     from <= at && at < until
 }
 
@@ -271,7 +277,7 @@ fn stretches(
     Ok(stretches)
 }
 
-fn steps(conn: &Connection, unit: UnitId, until: i64) -> anyhow::Result<Vec<Step>> {
+pub(crate) fn steps(conn: &Connection, unit: UnitId, until: i64) -> anyhow::Result<Vec<Step>> {
     let mut steps: Vec<Step> = conn
         .prepare(
             "SELECT attempt, kind, CASE kind WHEN ?2 THEN input END, started_at, ended_at
@@ -313,10 +319,7 @@ impl Wait<'_> {
         match self.row.waits_on {
             WaitsOn::Room | WaitsOn::Build => self.row.attempt == Some(stretch.attempt),
             WaitsOn::Usage => {
-                self.row.holder == stretch.holder
-                    && step.is_some_and(|step| {
-                        matches!(step.kind.as_str(), SESSION_STEP | REVIEW_STEP)
-                    })
+                self.row.holder == stretch.holder && step.is_some_and(Step::needs_a_plan)
             }
         }
     }

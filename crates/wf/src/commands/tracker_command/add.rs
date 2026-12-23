@@ -2,30 +2,44 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use serde::Serialize;
-use tracker::{Ensured, Need, NewUnit, Unit, UnitId};
+use tracker::{Ensured, Need, NewUnit, On, Unit, UnitId};
 
 use super::needs::{need_line, refuse_unregistered_probes};
 use super::units::describe;
 use crate::commands::Call;
+use crate::like::{Earlier, Given};
 use crate::output::Render;
 
 pub(super) fn add(
-    new: NewUnit<'_>,
+    given: &Given<'_>,
+    like: Option<UnitId>,
+    needs: &[On],
     from: Option<&str>,
     key: Option<&str>,
     call: Call<'_>,
 ) -> anyhow::Result<()> {
     let now = call.now;
-    refuse_unregistered_probes(new.needs, call.factory.probes)?;
+    refuse_unregistered_probes(needs, call.factory.probes)?;
     let start = from.map(|rev| resolve_start("--from", rev)).transpose()?;
+    let earlier = like
+        .map(|id| call.tracker(|tracker| Ok(tracker.show(id)?.0)))
+        .transpose()?;
+    let filled = given.filled_from(earlier.as_ref())?;
     let new = NewUnit {
+        title: &filled.title,
+        body: &filled.body,
+        kind: &filled.kind,
+        needs,
         starts_from: start.as_ref().map(|start| start.commit.as_str()),
-        ..new
+        payload: filled.payload.as_ref(),
+        labels: &filled.labels,
+        priority: filled.priority,
     };
     let (ensured, needs) = call.tracker(|tracker| {
-        let ensured = match key {
-            Some(key) => tracker.ensure(key, &new, now)?,
-            None => Ensured::Added(tracker.add_unit(&new, now)?),
+        let ensured = match (&earlier, key) {
+            (Some(earlier), key) => tracker.add_like(earlier.id, key, &new, now)?,
+            (None, Some(key)) => tracker.ensure(key, &new, now)?,
+            (None, None) => Ensured::Added(tracker.add_unit(&new, now)?),
         };
         let needs = tracker.needs(ensured.id(), now)?;
         Ok((ensured, needs))
@@ -42,13 +56,14 @@ pub(super) fn add(
             call.out.show(&Added {
                 added: true,
                 id,
-                title: new.title.to_owned(),
-                kind: new.kind.to_owned(),
                 needs,
-                starts_from: new.starts_from.map(str::to_owned),
+                starts_from: start.map(|start| start.commit),
                 key: key.map(str::to_owned),
-                labels: new.labels.to_vec(),
-                priority: new.priority,
+                like: earlier.map(|earlier| Earlier::of(earlier, key)),
+                title: filled.title,
+                kind: filled.kind,
+                labels: filled.labels,
+                priority: filled.priority,
             })
         }
     }
@@ -109,11 +124,14 @@ struct Added {
     key: Option<String>,
     labels: Vec<String>,
     priority: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    like: Option<Earlier>,
 }
 
 impl Render for Added {
     fn human(&self) -> String {
         let mut lines = vec![format!("added unit {}: {}", self.id, self.title)];
+        lines.extend(self.like.iter().flat_map(Earlier::lines));
         lines.extend(self.key.iter().map(|key| format!("key: {key}")));
         if !self.labels.is_empty() {
             lines.push(format!("labels: {}", self.labels.join(" ")));
