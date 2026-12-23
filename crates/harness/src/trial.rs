@@ -144,8 +144,12 @@ fn frozen(path: &Path, red_base: &RedBase) -> Result<String, String> {
     assignment.to_json()
 }
 
-fn case_gate(command: Vec<String>) -> RunCheck {
-    RunCheck { command, ..check() }
+pub fn case_gate(command: Vec<String>) -> RunCheck {
+    RunCheck {
+        command,
+        slots: Vec::new(),
+        ..check()
+    }
 }
 
 fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {

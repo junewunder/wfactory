@@ -3,7 +3,7 @@ promises = ["one-holder-at-a-time", "a-crash-loses-nothing"]
 recovers = "alone"
 rig_fault = "starts-slow"
 why = "wf waits up to five seconds for a start to be answered, so each job starts late and no unit loses an attempt."
-not_shown = "A start that takes longer than those five seconds, such as a minute. wf gives up on it and ends the job as lost, as it does for a refused start, and the attempt counts. Nor a service manager that starts the job after wf gave up on it."
+not_shown = "A start that takes longer than those five seconds, such as a minute. wf gives up on it and ends the job as lost, as it does for a refused start. For a session the attempt counts. A check is run again after a pause, and costs the attempt or a put-back only when every try is lost or the factory sets `Factory::checks_run_again` to 0. Nor a service manager that starts the job after wf gave up on it."
 
 [[tests]]
 file = "crates/soak/src/service_manager.rs"

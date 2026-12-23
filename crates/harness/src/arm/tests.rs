@@ -140,6 +140,14 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
         same,
         "Leave the machine's own paths out, or two machines never agree"
     );
+    assert_eq!(
+        changed(|arm| {
+            arm.checks[0].slots.push("another".into());
+            arm.jobs[0].slots.push("another".into());
+        }),
+        same,
+        "Leave slots out: they say when a machine starts a command, not what a session is given"
+    );
     let mut seen = std::collections::BTreeSet::from([same]);
     for (what, fingerprint) in [
         (

@@ -13,6 +13,7 @@ mod issue_needs;
 mod job;
 mod logging;
 mod mcp;
+mod meant;
 mod move_back;
 mod output;
 mod owner_take;
@@ -33,7 +34,7 @@ mod way_back;
 use std::path::Path;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 
 use crate::cli::{Cli, Command, Global, ReportCommand};
 use crate::output::Output;
@@ -62,13 +63,13 @@ pub use lane::{
     ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, GITHUB_KEY_PREFIX, Gathered,
     Gh, HandedOff, HoldsFn, HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps,
     Keyed, Landed, Lander, LanderOf, LaneKind, ListedIssues, MayChange, Measured, MergeMethod,
-    MergedFiles, Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, Outcome, Pause,
-    PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program,
-    PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver, ReviewAsk,
-    Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv,
-    SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter, Take,
-    TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Verdict, Wait, WhenRedAtBase, Woke,
-    WordsFrom, Worker, WorkerChoice, Workspace, fence_around, issue_in_output, issue_key,
+    MergedFiles, Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome,
+    Pause, PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal,
+    Program, PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver,
+    ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script,
+    SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter,
+    Take, TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Verdict, Wait, WhenRedAtBase,
+    Woke, WordsFrom, Worker, WorkerChoice, Workspace, fence_around, issue_in_output, issue_key,
     parse_issue, sent_prompt_path,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
@@ -85,7 +86,12 @@ pub use tracker::{NewsKind, Tier};
 pub use tracker::{ProbeFn, Probing};
 
 pub fn plain_main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match meant::matches(Cli::command(), std::env::args_os())
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+    {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    };
     let acting = match cli.acting() {
         Ok(acting) => acting,
         Err(refused) => return exit_code(Err(refused)),

@@ -11,6 +11,7 @@ use crate::command::Run;
 use crate::effort::Effort;
 use crate::gather::{Gathered, read_first_section};
 use crate::missing_program::{self, NamedWorker};
+use crate::session_time::whole_session_limit;
 use crate::start::Started;
 use crate::submit::Submitted;
 use crate::tools::{
@@ -355,7 +356,7 @@ impl Worked {
     }
 
     pub fn ended_well(&self) -> bool {
-        !self.waited.timed_out
+        !self.waited.timed_out()
             && self
                 .waited
                 .job
@@ -1052,6 +1053,7 @@ impl<'a> Cx<'a> {
                 effect: in_flight.effect,
                 checks: ask.may_run,
                 starts: ask.may_start,
+                whole_limit: whole_session_limit(ask.time_limit, ask.may_run),
                 silent_after: ask.silent_after,
                 resumed,
             }),

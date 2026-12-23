@@ -4,14 +4,14 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
-use mining::{Checkout, NamedUnit, Unread, is_in_flight};
+use mining::{Checkout, NamedUnit, is_in_flight};
 use serde::Serialize;
 use store::Store;
 use wf::anyhow;
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::{
-    DATABASE_FILE, Factory, Hand, Issue, Issues, NOT_THE_FACTORYS_WORDS, Unit, UnitState,
-    issue_key, json,
+    DATABASE_FILE, Factory, Hand, Issue, Issues, NOT_THE_FACTORYS_WORDS, OpenPullRequest, Unit,
+    UnitState, issue_key, json,
 };
 
 pub use hold::holds;
@@ -34,7 +34,7 @@ pub fn register(factory: Factory) -> Factory {
                     .value_parser([ON, OFF])
                     .help("Switch whether lanes hold such issues back, and list nothing. It is off until switched on, and stays as set for every lane of this state directory"),
             )
-            .after_help("Compares each listed issue that no unit has taken with every claimed, waiting, ready or landing unit, uncommitted work included. An issue names a file by its whole path from the top of the repo, as it stands at the last fetched tip of the default branch. A directory stands for the files under it: write it with a slash, as in docs/ or crates/lane, or alone in backquotes. The list alone holds nothing back.\n\nWith --hold on, lanes pass over an issue while at least half of the existing files it names are being changed in flight, and status says which units and files it waits on. The hold lifts when those units land or stop. When it would leave a lane nothing to take, the issue with the smallest share of such files is let through. A take by key passes the hold."),
+            .after_help("Compares each listed issue that no unit has taken with every claimed, waiting, ready or landing unit, uncommitted work included. A unit another machine works counts through its open pull request, by the branch as last fetched here, and is named by that pull request. An issue names a file by its whole path from the top of the repo, as it stands at the last fetched tip of the default branch. A directory stands for the files under it: write it with a slash, as in docs/ or crates/lane, or alone in backquotes. The list alone holds nothing back.\n\nWith --hold on, lanes pass over an issue while at least half of the existing files it names are being changed in flight, and status says which units or pull requests and which files it waits on. The hold lifts when those units land or stop, or their pull requests are merged or closed. When it would leave a lane nothing to take, the issue with the smallest share of such files is let through. A take by key passes the hold."),
         run,
     )
 }
@@ -53,16 +53,20 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     )?;
     let units = hand.tracker().list(None)?;
 
-    let listing_cut = listing.open.len() >= lane::ISSUE_LIST_LIMIT as usize;
+    let listing_cut = !listing.complete;
     let taken: BTreeSet<&str> = units
         .iter()
         .filter(|unit| unit.state != UnitState::Queued)
         .filter_map(|unit| unit.key.as_deref())
         .collect();
+    let elsewhere = on_another_machine(&store, &repo, &units, &listing.pull_requests)?;
     let (left_out, waiting): (Vec<Issue>, Vec<Issue>) = listing
         .open
         .into_iter()
-        .filter(|issue| !taken.contains(issue_key(&repo, issue.number).as_str()))
+        .filter(|issue| {
+            !taken.contains(issue_key(&repo, issue.number).as_str())
+                && !elsewhere.iter().any(|taken| taken.issue == issue.number)
+        })
         .partition(|issue| {
             listing
                 .factory_holds
@@ -71,7 +75,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         });
 
     let checkout = Checkout::at(&root, hand.state_dir())?;
-    let in_flight = InFlight::read(&checkout, &store, &units);
+    let in_flight = InFlight::read(&checkout, &store, &units, &elsewhere);
     let report = Report {
         left_out: left_out.len(),
         listing_cut,
@@ -82,35 +86,135 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     hand.show(&report.words(), &json!(report))
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct NamedPullRequest {
+    title: Option<String>,
+    issue: u64,
+    pull_request: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+enum UnitSeen {
+    Here(NamedUnit),
+    Elsewhere(NamedPullRequest),
+}
+
+impl UnitSeen {
+    fn human(&self) -> String {
+        match self {
+            UnitSeen::Here(unit) => unit.human(),
+            UnitSeen::Elsewhere(NamedPullRequest {
+                title: Some(title),
+                issue,
+                pull_request,
+            }) => format!("pull request #{pull_request} for {title} (#{issue})"),
+            UnitSeen::Elsewhere(NamedPullRequest {
+                title: None,
+                issue,
+                pull_request,
+            }) => format!("pull request #{pull_request} for issue #{issue}"),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct Unread {
+    #[serde(flatten)]
+    unit: UnitSeen,
+    why: String,
+}
+
+impl Unread {
+    fn human(&self) -> String {
+        format!(
+            "Not compared: {}, since its changes could not be read: {}",
+            self.unit.human(),
+            self.why
+        )
+    }
+}
+
+fn on_another_machine<'p>(
+    store: &Store,
+    repo: &str,
+    units: &[Unit],
+    pull_requests: &'p [OpenPullRequest],
+) -> anyhow::Result<Vec<&'p OpenPullRequest>> {
+    let mut of_this_machine = BTreeSet::new();
+    for pull_request in pull_requests {
+        let key = issue_key(repo, pull_request.issue);
+        for unit in units
+            .iter()
+            .filter(|unit| unit.key.as_deref() == Some(&key))
+        {
+            if is_in_flight(unit)
+                || tracker::recorded_pull_requests(store.sql()?, unit.id)?
+                    .contains(&pull_request.number)
+            {
+                of_this_machine.insert(pull_request.number);
+            }
+        }
+    }
+    Ok(pull_requests
+        .iter()
+        .filter(|pull_request| !of_this_machine.contains(&pull_request.number))
+        .collect())
+}
+
 struct InFlight {
-    changed: Vec<(NamedUnit, BTreeSet<String>)>,
+    changed: Vec<(UnitSeen, BTreeSet<String>)>,
     unread: Vec<Unread>,
 }
 
 impl InFlight {
-    fn read(checkout: &Checkout, store: &Store, units: &[Unit]) -> InFlight {
+    fn read(
+        checkout: &Checkout,
+        store: &Store,
+        units: &[Unit],
+        elsewhere: &[&OpenPullRequest],
+    ) -> InFlight {
         let mut in_flight = InFlight {
             changed: Vec::new(),
             unread: Vec::new(),
         };
         for unit in units.iter().filter(|unit| is_in_flight(unit)) {
-            let named = NamedUnit::of(unit);
-            match checkout.changed_by(store, unit) {
-                Ok(files) => in_flight.changed.push((named, files)),
-                Err(why) => in_flight.unread.push(Unread {
-                    unit: named,
-                    why: format!("{why:#}"),
-                }),
+            in_flight.add(
+                UnitSeen::Here(NamedUnit::of(unit)),
+                checkout.changed_by(store, unit),
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for pull_request in elsewhere {
+            if seen.insert(pull_request.number) {
+                in_flight.add(
+                    UnitSeen::Elsewhere(NamedPullRequest {
+                        title: pull_request.issue_title.clone(),
+                        issue: pull_request.issue,
+                        pull_request: pull_request.number,
+                    }),
+                    checkout.changed_on_fetched(&pull_request.branch),
+                );
             }
         }
         in_flight
+    }
+
+    fn add(&mut self, unit: UnitSeen, changed: anyhow::Result<BTreeSet<String>>) {
+        match changed {
+            Ok(files) => self.changed.push((unit, files)),
+            Err(why) => self.unread.push(Unread {
+                unit,
+                why: format!("{why:#}"),
+            }),
+        }
     }
 }
 
 #[derive(Debug, Serialize)]
 struct SharedFile {
     path: String,
-    units: Vec<NamedUnit>,
+    units: Vec<UnitSeen>,
 }
 
 #[derive(Debug, Serialize)]
@@ -140,10 +244,10 @@ struct Report {
 impl Report {
     fn of(
         waiting: &[Issue],
-        in_flight: &[(NamedUnit, BTreeSet<String>)],
+        in_flight: &[(UnitSeen, BTreeSet<String>)],
         at_tip: &BTreeSet<String>,
     ) -> Report {
-        let mut changed_by = BTreeMap::<&str, Vec<NamedUnit>>::new();
+        let mut changed_by = BTreeMap::<&str, Vec<UnitSeen>>::new();
         for (unit, files) in in_flight {
             for file in files {
                 changed_by.entry(file).or_default().push(unit.clone());
@@ -198,7 +302,7 @@ impl Report {
         for issue in &self.issues {
             lines.push(format!("{} (#{})", issue.title, issue.number));
             for file in &issue.files {
-                let units: Vec<String> = file.units.iter().map(NamedUnit::human).collect();
+                let units: Vec<String> = file.units.iter().map(UnitSeen::human).collect();
                 lines.push(format!("  - {}: {}", file.path, units.join(", ")));
             }
         }
@@ -210,7 +314,8 @@ impl Report {
         }
         if self.listing_cut {
             lines.push(format!(
-                "Only the {} oldest issues were listed",
+                "Not compared: the newest issues, since the listing stopped at its limit of {} pages of {}",
+                lane::ISSUE_PAGES_LIMIT,
                 lane::ISSUE_LIST_LIMIT
             ));
         }

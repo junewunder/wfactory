@@ -53,7 +53,7 @@ impl JobStart {
                 "not started again: the job {name} is still running as job {job}. Call `job` with id {job} to see how it is going, or submit waits with job {job}."
             ),
             JobStart::WaitingForRoom { name, no_room } => format!(
-                "the job {name} has not started: it waits for memory, {no_room}. Make the same start_job call to try again."
+                "the job {name} has not started: {no_room}. Make the same start_job call to try again."
             ),
         }
     }

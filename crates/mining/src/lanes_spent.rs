@@ -28,6 +28,7 @@ pub enum Idle {
     WaitsOutAnOutage,
     FinishesWaits,
     StopsClaiming,
+    ClaimsHeld,
     NothingFits,
     OnlyOtherLabels,
     NoReason,
@@ -49,6 +50,7 @@ impl Idle {
                 "lane.finishes_waits: the stop time passed, so it claims nothing and only resumes units whose wait ends within the grace period"
             }
             Idle::StopsClaiming => "lane.stops_claiming",
+            Idle::ClaimsHeld => "lane.claims_held",
             Idle::NothingFits => "lane.nothing_fits",
             Idle::OnlyOtherLabels => "lane.only_other_labels",
             Idle::NoReason => return None,

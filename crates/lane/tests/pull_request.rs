@@ -1883,6 +1883,23 @@ fn a_pull_request_the_base_keeps_moving_into_a_conflict_goes_stuck_after_its_con
         starts_of(&harness, "claude").len(),
         1 + CONFLICT_ROUNDS as usize
     );
+    let told: Vec<_> = tracker::news(
+        harness.store().sql().unwrap(),
+        tracker::Cursor::START,
+        harness.clock.now() + tracker::SETTLED_AFTER + SignedDuration::from_secs(1),
+        lane::USAGE_LIMIT_ENDED,
+    )
+    .unwrap()
+    .items
+    .into_iter()
+    .filter(|item| item.kind == tracker::NewsKind::ConflictsAgain)
+    .map(|item| (item.pull_request, item.files))
+    .collect();
+    assert_eq!(
+        told,
+        [(Some(1), Some(vec![String::from(GREETING)]))],
+        "told at the second conflict and never again"
+    );
 }
 
 #[test]
@@ -4701,6 +4718,87 @@ fn an_unlanded_pull_request_keeps_its_first_pass_through_a_fix_and_ends_at_the_a
     lands_where_the_stack_did(&harness, &gh, &lane, id);
 }
 
+fn keeper_looks(harness: &Harness, run: tracker::RunId) -> Option<tracker::StalledLanding> {
+    let mut store = harness.store();
+    let launch = |member: lane::Member, _: &tracker::Run| jobs::Request {
+        sandbox: None,
+        command: vec![String::from("member"), member.to_string()],
+        dir: harness.root.clone(),
+        env: Default::default(),
+        output_dir: harness.state_dir.join(lane::JOBS_DIR),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        stop_timeout: Duration::from_secs(1),
+        time_limit: None,
+        tag: None,
+    };
+    lane::Keeper::new(
+        &mut store,
+        &*harness.os,
+        &*harness.clock,
+        &launch,
+        support::first_build(),
+        &support::installed_first_build,
+    )
+    .keep(&mut || Ok(()))
+    .unwrap();
+    tracker::stalled_landing(store.sql().unwrap(), run).unwrap()
+}
+
+#[test]
+fn finished_work_whose_stack_lander_went_silent_stalls_landing_until_its_merge_is_seen() {
+    let harness = Harness::new();
+    for member in ["member lane-1", "member lander"] {
+        harness.check_ends(
+            member,
+            vec![Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            }],
+        );
+    }
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let run = tracker::Runs::new(&mut harness.store())
+        .up(
+            &tracker::Up {
+                lanes: Some(1),
+                ..tracker::Up::default()
+            },
+            harness.clock.now(),
+        )
+        .unwrap()
+        .run
+        .id;
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    waits_for_the_stack_lander(&harness, &gh, id);
+    lane.ask_github();
+    assert_eq!(keeper_looks(&harness, run), None);
+    harness.clock.advance(lane::LANDING_LIMIT);
+    assert_eq!(
+        keeper_looks(&harness, run),
+        None,
+        "it may have landed while GitHub was not asked"
+    );
+    lane.ask_github();
+    let stalled = keeper_looks(&harness, run).unwrap();
+    assert!(stalled.says.contains("the oldest #1 "), "{stalled:?}");
+
+    passes_the_gate(&gh);
+    stack_lander_round(&harness, &gh);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert_eq!(keeper_looks(&harness, run), None);
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
+}
+
 #[test]
 fn a_pull_request_that_conflicts_after_a_stack_landed_goes_to_its_session() {
     let harness = Harness::new();
@@ -5451,4 +5549,45 @@ fn a_dropped_commit_pushed_to_the_branch_is_seen_in_a_checkout_that_fetches_only
     }
     support::stuck_for(&harness, id, &dropped);
     assert_eq!(gh.state_of(1), "OPEN");
+}
+
+#[test]
+fn a_unit_waiting_on_its_pull_request_lands_while_new_claims_are_held_and_a_queued_one_waits() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let waiting = add(&harness, "factory");
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert!(matches!(settled[0].ended, Err(Stop::Suspended { .. })));
+    let queued = add(&harness, "factory");
+    let give_up_at = harness.clock.now() + SignedDuration::from_hours(1);
+    let hold =
+        lane::ClaimHold::begin(&harness.state_dir, "a move", give_up_at, &*harness.clock).unwrap();
+    assert!(lane.work(Mode::Once).is_empty(), "nothing new is claimed");
+    gh.checks_on_head(1, PASSED_TEST);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(
+            &settled[..],
+            [Settled {
+                ended: Ok(Outcome::Landed(_)),
+                ..
+            }]
+        ),
+        "{settled:?}"
+    );
+    assert_eq!(unit(&harness, waiting).state, State::Done);
+    assert!(lane.work(Mode::Once).is_empty(), "nothing new is claimed");
+    assert_eq!(unit(&harness, queued).state, State::Queued);
+    drop(hold);
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    assert_eq!(
+        claimed_at(&harness, queued),
+        [harness.clock.now()],
+        "a lane claims at its first look after the hold"
+    );
 }

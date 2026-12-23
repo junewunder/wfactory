@@ -37,7 +37,7 @@ const HARNESS_TOOLS: Writer = Writer::PrivateCodeIn("crates/wf/src/mcp.rs");
 const LANES_SPENT: &str = "StateLog::marks in crates/mining/src/lanes_spent.rs, which counts a lane's idle time by reason";
 const LANE_LIVES: &str = "StateLog::lives, runs and marks in crates/mining/src/lanes_spent.rs";
 const LANE_WORK: &str = "crates/lane/src/work.rs";
-const FACTORY: &str = "crates/wf/src/factory.rs";
+const OWNER_SERVER: &str = "crates/wf/src/factory/mcp.rs";
 
 const fn reason_of_a_lane(name: &'static str, file: &'static str) -> ReadEvent {
     ReadEvent {
@@ -152,7 +152,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     ReadEvent {
         name: "mcp.owner_session_started",
         fields: &["owner_session"],
-        writer: Writer::PrivateCodeIn(FACTORY),
+        writer: Writer::PrivateCodeIn(OWNER_SERVER),
         reader: OWNER_SESSIONS,
     },
     ReadEvent {
@@ -188,6 +188,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     reason_of_a_lane("lane.take_failed", LANE_WORK),
     reason_of_a_lane("lane.take_waits_out_github", LANE_WORK),
     reason_of_a_lane("lane.stops_claiming", LANE_WORK),
+    reason_of_a_lane("lane.claims_held", LANE_WORK),
     reason_of_a_lane("lane.nothing_fits", LANE_WORK),
     reason_of_a_lane("lane.only_other_labels", LANE_WORK),
     reason_of_a_lane(
@@ -201,7 +202,7 @@ pub const READ_SPANS: &[ReadSpan] = &[
     ReadSpan {
         name: "owner_session",
         fields: &["owner_session"],
-        opened_in: FACTORY,
+        opened_in: OWNER_SERVER,
         reader: OWNER_SESSIONS,
     },
     ReadSpan {

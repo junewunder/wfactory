@@ -11,7 +11,6 @@ use super::{NeedsTheOwner, RoomLine, Status};
 
 const IDLE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const ROOM_LIMIT: SignedDuration = SignedDuration::from_mins(10);
-const LANDING_LIMIT: SignedDuration = SignedDuration::from_mins(45);
 const SHORT_QUEUE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const GITHUB_LIMIT: SignedDuration = SignedDuration::from_hours(1);
 const RUNS_THAT_SHOW_A_LENGTH: usize = 3;
@@ -64,8 +63,9 @@ impl Evidence {
                 [],
                 |row| row.get(0),
             )?;
-            quiet_since =
-                Some(run.upped_at).max(latest.map(Timestamp::from_millisecond).transpose()?);
+            quiet_since = Some(run.upped_at)
+                .max(latest.map(Timestamp::from_millisecond).transpose()?)
+                .max(claims_last_held_at(store));
             unlanded = lane::unlanded(store, now)?;
             unlanded.retain(|unit| unit.seen_unlanded_at >= run.started_at);
             left_the_queue = left_the_queue_since(store, run)?;
@@ -108,6 +108,16 @@ impl Evidence {
             outlasting: outlasting(store, os, now)?,
             lane_claims,
         })
+    }
+}
+
+fn claims_last_held_at(store: &Store) -> Option<Timestamp> {
+    match lane::last_claim_hold(store.state_dir()) {
+        Ok(last) => last.map(|held| held.last_held_at),
+        Err(error) => {
+            tracing::warn!(name: "status.claim_hold_unread", why = %error, "status.claim_hold_unread");
+            None
+        }
     }
 }
 
@@ -237,6 +247,7 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
     let run = status.run.as_ref()?;
     if run.ended_at.is_some()
         || run.past_until(now)
+        || status.claims_held.is_some()
         || now.duration_since(since) < IDLE_LIMIT
         || status.evidence.github_since.is_some()
         || status.evidence.outage_since.is_some()
@@ -288,7 +299,7 @@ fn finished_not_landing(status: &Status) -> Option<Fault> {
         .evidence
         .unlanded
         .iter()
-        .filter(|unit| unit.seen_unlanded_at.duration_since(unit.passed_at) >= LANDING_LIMIT)
+        .filter(|unit| unit.seen_unlanded_at.duration_since(unit.passed_at) >= lane::LANDING_LIMIT)
         .collect();
     let oldest = late.first()?;
     let how_many = match late.len() {
@@ -307,7 +318,7 @@ fn finished_not_landing(status: &Status) -> Option<Fault> {
         since: oldest.passed_at,
         reason: format!(
             "{how_many} not landed {} minutes after first passing the gate; the oldest is #{} {:?} (unit {}). {lands}",
-            LANDING_LIMIT.as_mins(),
+            lane::LANDING_LIMIT.as_mins(),
             oldest.pull_request,
             oldest.title,
             oldest.unit
@@ -317,7 +328,10 @@ fn finished_not_landing(status: &Status) -> Option<Fault> {
 
 fn queue_short(status: &Status) -> Option<Fault> {
     let evidence = &status.evidence;
-    let run = status.run.as_ref().filter(|run| run.only.is_empty())?;
+    let run = status
+        .run
+        .as_ref()
+        .filter(|run| run.only.is_empty() && status.claims_held.is_none())?;
     let work = status.work_for_lanes()?;
     let missing = work.lanes.checked_sub(work.dry.takeable + 1)?;
     if run.until.is_some_and(|stop| !work.dry.before(stop)) {

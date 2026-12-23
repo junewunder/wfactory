@@ -86,7 +86,10 @@ fn the_guard_flushes_every_row_before_the_process_exits() {
         "SELECT command || ':' || ok || ':' || (closed_at IS NOT NULL) FROM command",
     );
     assert_eq!(commands, vec!["tracker add:1:1"]);
-    let names = strings(&conn, "SELECT name FROM event ORDER BY id");
+    let names = strings(
+        &conn,
+        "SELECT name FROM event WHERE name <> 'build.hashed' ORDER BY id",
+    );
     assert_eq!(names, vec!["unit.added", "cmd.end"]);
 }
 

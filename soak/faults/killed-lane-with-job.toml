@@ -1,6 +1,14 @@
 fault = "A lane and its session or check job are killed together"
-promises = ["one-holder-at-a-time", "a-crash-loses-nothing", "only-checked-work-lands"]
+promises = ["one-holder-at-a-time", "a-crash-loses-nothing", "only-checked-work-lands", "a-check-that-could-not-run-runs-again"]
 recovers = "alone"
 rig_fault = "kill-lane-with-job"
 never_paired_with = ["kill-lane", "kill-session-job", "kill-check-job"]
-why = "The keeper restarts the lane. On replay it finds the job by the open step's tag. A session killed before submitting yields Said::Lost and a killed check gives no verdict. The toy hands the unit back for another attempt."
+why = "The keeper restarts the lane. On replay it finds the job by the open step's tag. A session killed before submitting yields Said::Lost, and the toy hands the unit back for another attempt. A killed check gives no verdict and is run again after a pause in the same attempt, unless the factory sets `Factory::checks_run_again` to 0: then the toy hands the unit back for it too."
+
+[[tests]]
+file = "crates/lane/tests/restart.rs"
+function = "a_restart_while_a_session_runs_costs_an_attempt_and_keeps_the_sessions_work"
+
+[[tests]]
+file = "crates/lane/tests/restart.rs"
+function = "a_restart_while_a_gate_check_runs_costs_only_another_run_of_it"
