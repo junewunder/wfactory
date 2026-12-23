@@ -20,12 +20,21 @@ impl GitHub {
         Self::with_issue(issue())
     }
 
+    pub fn with_a_ready_issue_on_real_systemd() -> GitHub {
+        Self::with_issue_in(World::on_real_systemd(), issue())
+    }
+
     pub fn with_issue(asked: Value) -> GitHub {
-        let github = GitHub {
-            world: World::new(),
-        };
+        Self::with_issue_in(World::new(), asked)
+    }
+
+    fn with_issue_in(world: World, asked: Value) -> GitHub {
+        let github = GitHub { world };
         github.remembers_a_small_stack_gate();
-        github.sees_no_other_factorys_jobs();
+        if github.world.stand_in.is_none() {
+            github.sees_no_other_factorys_jobs();
+        }
+        github.reserves_no_memory();
         github.answers_ssh();
         github.answers_gh(asked);
         github.world.installs("claude", &github.world.worker());
@@ -142,6 +151,10 @@ exit $status"#
                 systemctl.display()
             ),
         );
+    }
+
+    fn reserves_no_memory(&self) {
+        let world = &self.world;
         std::fs::create_dir_all(world.at("config/wf")).unwrap();
         std::fs::write(world.at("config/wf/machine.toml"), "memory_reserve = 0\n").unwrap();
     }

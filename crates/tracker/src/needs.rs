@@ -55,16 +55,7 @@ impl Tracker<'_> {
     }
 
     pub fn needs(&self, id: UnitId, now: Timestamp) -> Result<Vec<Need>, Error> {
-        let conn = self.store.sql()?;
-        load(conn, id)?;
-        read_needs(
-            conn,
-            &format!(
-                "SELECT {NEED_COLUMNS} FROM {NEED_JOINS} WHERE need.unit = ?1 ORDER BY need.id"
-            ),
-            params![id.0],
-            now,
-        )
+        needs_of(self.store.sql()?, id, now)
     }
 
     pub fn all_needs(&self, now: Timestamp) -> Result<Vec<Need>, Error> {
@@ -170,6 +161,16 @@ pub(crate) fn insert_need(conn: &Connection, id: UnitId, on: &On) -> Result<(), 
         params![id.0, target],
     )?;
     Ok(())
+}
+
+pub(crate) fn needs_of(conn: &Connection, id: UnitId, now: Timestamp) -> Result<Vec<Need>, Error> {
+    load(conn, id)?;
+    read_needs(
+        conn,
+        &format!("SELECT {NEED_COLUMNS} FROM {NEED_JOINS} WHERE need.unit = ?1 ORDER BY need.id"),
+        params![id.0],
+        now,
+    )
 }
 
 fn read_needs(

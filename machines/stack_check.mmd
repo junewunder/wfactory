@@ -1,0 +1,10 @@
+stateDiagram-v2
+    [*] --> answering
+    answering --> unsure: no_verdict_on_a_stack
+    answering --> cannot_run: no_verdict_on_the_branch
+    unsure --> cannot_run: no_verdict_on_the_branch
+    unsure --> answering: answered
+    unsure --> answering: lander_ended
+    cannot_run --> cannot_run: no_verdict_on_the_branch
+    cannot_run --> answering: answered
+    cannot_run --> answering: lander_ended

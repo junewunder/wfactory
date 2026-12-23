@@ -35,6 +35,7 @@ pub struct FactoryKnows<'a> {
     pub issue_kinds: &'a [String],
     pub lane_kinds: &'a [lane::LaneKind],
     pub expects: Option<&'a std::collections::BTreeMap<String, SignedDuration>>,
+    pub kinds: Option<&'a [String]>,
 }
 
 pub fn execute(

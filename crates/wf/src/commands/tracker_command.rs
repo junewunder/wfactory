@@ -6,6 +6,7 @@ mod list;
 mod needs;
 mod note;
 mod park;
+mod plan;
 mod prioritize;
 mod questions;
 mod recall;
@@ -14,6 +15,7 @@ mod show;
 mod units;
 mod when;
 
+use anyhow::Context;
 use tracker::{NewUnit, UnitId};
 
 use super::Call;
@@ -38,6 +40,11 @@ pub use needs::PLAIN_WF_RUNS_NO_PROBES;
 pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyhow::Result<()> {
     match command {
         TrackerCommand::Add {
+            file: Some(file),
+            dry_run,
+            ..
+        } => plan::add_plan(file, *dry_run, call),
+        TrackerCommand::Add {
             title,
             body,
             kind,
@@ -47,7 +54,11 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
             key,
             labels,
             priority,
+            ..
         } => {
+            let title = title
+                .as_deref()
+                .context("give the unit a title, or a plan of units with --file")?;
             let new = NewUnit {
                 title,
                 body,

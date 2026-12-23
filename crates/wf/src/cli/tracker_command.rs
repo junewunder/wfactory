@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use clap::Subcommand;
 use jiff::SignedDuration;
 use machines::unit::State;
@@ -8,15 +10,32 @@ use super::{OwnerAct, QuestionCommand};
 
 #[derive(Debug, Subcommand)]
 pub enum TrackerCommand {
-    #[command(about = "Queue a new unit at the back of the line")]
+    #[command(
+        about = "Queue a new unit at the back of the line, or with --file a whole plan of units that need one another",
+        after_help = "A plan is JSON Lines: one JSON object a line, one line a unit, such as {\"name\":\"api\",\"title\":\"Write the API\"} and {\"title\":\"Call it\",\"needs\":[\"api\",4]}. Only title is required. The fields body, kind, needs, payload, key, labels (a list) and priority mean what the arguments here do, and start is --from. name is the entry's own within the file: needs takes such names, in any order, next to everything --needs takes. The whole plan is checked and written in one transaction, so no lane sees part of it, and one bad line refuses all of it. An entry whose key is on a unit that is still open adds nothing and stands for that unit, which keeps the needs it has. So the same file can be added again, but its entries without a key are then added twice. The answer gives each entry's unit id, and with --json ids maps each name to its id."
+    )]
     Add {
-        #[arg(help = "A short title for the unit")]
-        title: String,
+        #[arg(required_unless_present = "file", help = "A short title for the unit")]
+        title: Option<String>,
+        #[arg(
+            long,
+            value_name = "PLAN",
+            conflicts_with_all = ["title", "body", "kind", "needs", "from", "payload", "key", "labels", "priority"],
+            help = "Add every unit in this JSON Lines file and the needs between them, or none of them if a line is refused"
+        )]
+        file: Option<PathBuf>,
+        #[arg(
+            long,
+            requires = "file",
+            conflicts_with = "title",
+            help = "Check the plan and print it in the order it could be worked, and add nothing"
+        )]
+        dry_run: bool,
         #[arg(long, default_value = "", help = "What the unit asks for, in full")]
         body: String,
         #[arg(
             long,
-            default_value = "unit",
+            default_value = tracker::DEFAULT_KIND,
             help = "Which program works the unit, such as unit or review"
         )]
         kind: String,

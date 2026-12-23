@@ -54,6 +54,12 @@ impl From<RunError> for crate::ForgetError {
     }
 }
 
+impl From<RunError> for crate::Unreachable {
+    fn from(error: RunError) -> crate::Unreachable {
+        crate::Unreachable { why: error.why() }
+    }
+}
+
 pub fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {
     let began = call_began();
     let ran = run_within(program, args, limit);
