@@ -1120,6 +1120,65 @@ fn a_comparison_prints_each_case_by_title_and_id_and_says_when_there_are_too_few
 }
 
 #[test]
+fn finding_refreshes_only_the_draft_in_the_shared_state_directory() {
+    let checkout = Checkout::new();
+    let at = &checkout.second;
+    checkout.says(at, &NEW);
+    let finding = ["experiment", "finding", "E-001"];
+    let path = checkout.state_dir.join("findings/E-001.txt");
+    let refused = checkout.runs(at, &finding);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8(refused.stderr)
+            .unwrap()
+            .contains("names no arms")
+    );
+    assert!(!path.exists());
+
+    let design = [
+        "--case",
+        "made-up-case",
+        "--baseline-arm",
+        "current",
+        "--changed-arm",
+        "reminded",
+        "--repeats",
+        "1",
+    ];
+    checkout.says(at, &[&START[..], &design].concat());
+    let record = at.join("experiments/E-001.toml");
+    let before = std::fs::read(&record).unwrap();
+    let mut trial = trial_record();
+    assert!(checkout.adds_trial(at, &trial).status.success());
+    let first = checkout.json(at, &finding);
+    assert_eq!(first["counts"]["no_verdict"], 1);
+    assert_eq!(first["draft"], std::fs::read_to_string(&path).unwrap());
+
+    trial["arm"]["name"] = json!("reminded");
+    trial["verdict"] = json!({"is": "fail"});
+    assert!(checkout.adds_trial(at, &trial).status.success());
+    let shown = checkout.json(at, &finding);
+    let draft = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(shown["path"], json!(path));
+    assert_eq!(shown["draft"], draft);
+    assert_eq!(shown["counts"]["no_verdict"], 0);
+    assert_eq!(shown["counts"]["flipped_to_fail"], 1);
+    assert_eq!(shown["recommendation"], "revise");
+    assert!(draft.contains("The plan covered 1 case. Trials ran on 1."));
+    assert!(draft.contains("Of 1 clean case, 0 improved and 1 worsened."));
+    assert_eq!(
+        checkout.says(at, &finding),
+        format!("{draft}wrote {}\n", path.display())
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), draft);
+    assert_eq!(std::fs::read(&record).unwrap(), before);
+    assert_eq!(
+        checkout.transitions(),
+        ["experiment E-001 open start running"]
+    );
+}
+
+#[test]
 fn a_command_that_would_write_a_long_text_or_a_path_outside_the_repo_writes_nothing() {
     let checkout = Checkout::new();
     let at = &checkout.main;

@@ -1,6 +1,7 @@
 mod close;
 mod compare;
 mod find;
+mod finding;
 mod link;
 mod list;
 mod new;
@@ -31,6 +32,7 @@ enum Experiment {
     Plan(plan::Plan),
     Trials(trials::Trials),
     Compare(compare::Compare),
+    Finding(finding::Finding),
     Close(close::Close),
     #[command(subcommand)]
     Trial(trial::Trial),
@@ -61,6 +63,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         Experiment::Plan(plan) => plan.run(hand),
         Experiment::Trials(trials) => trials.run(hand),
         Experiment::Compare(compare) => compare.run(hand),
+        Experiment::Finding(finding) => finding.run(hand),
         Experiment::Close(close) => close.run(hand),
         Experiment::Trial(trial) => trial.run(hand),
     }
