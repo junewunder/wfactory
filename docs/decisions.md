@@ -324,9 +324,9 @@ A trial replays an old assignment in full and spends the same usage as the issue
 
 An experiment spends sessions and opens no pull request, so the label that queues code work must not queue one. An issue lane would claim a branch and open a draft for work that lands nothing, so a scheduled function files the unit, under the experiment's id: two issues cannot pay for the same trials. With both labels either reading could be wrong, so each side refuses. Whoever edits the line naming the experiment chooses what is spent, so its writer is checked before it is used or quoted. A lane can take the unit between two runs, so it asks again before its first trial. An ended experiment is not run again; another run needs another issue.
 
-### A lane for one kind of queued unit is known to wf
+### A lane for some kinds of queued unit is known to wf
 
-`status` warns that the queue runs dry only while it can count all work, and a take function may draw on a tracker wf cannot see. An experiments lane written that way would have silenced the warning for the issue lanes too. So `Factory::queued_lane` names the kind and wf writes the take.
+`status` warns that the queue runs dry only while it can count all work, and a take function may draw on a tracker wf cannot see. An experiments lane written that way would have silenced the warning for the issue lanes too. So `Factory::queued_lane` names the kinds and wf writes the take.
 
 ### A trial's friction is counted as it is recorded, and what cannot be told is unknown
 
@@ -759,6 +759,10 @@ A trial graded readings against the issue's text alone, and marked readers wrong
 ### A reader that changed the work tree is not read, and the next one starts from a restored tree
 
 Readers of one issue share a work tree, and wf commits what a session leaves in it. An answer written to a file, even one git ignores, would reach the next reader, and their agreement would then say nothing about the issue. So a change to any file counts, the gathered issue included, and the tree is put back before the next reader starts. The changed reading is kept as invalid instead of asked for again, because a reader that did more than read is a result too, and the owner approved a number of sessions. No reader is told that there are others.
+
+### A grader sees one reading and must quote it
+
+A grader that knew the reader, or had seen another reading, could grade by comparison, and the counts would no longer say how each reading stands to the reference. So each valid reading gets a session of its own, in an order drawn by hashing the unit and the reader, which any build repeats. The order and the texts are journaled once, so a replay needs neither the draw nor the files. Code cannot check a verdict, but it can check that the quoted words are in the part they are quoted from, and a grader that misquotes may have graded something else. Its grade is kept as invalid and shown apart, never counted.
 
 ### A trial's git is limited by its environment, not its repository's settings
 
