@@ -6,6 +6,7 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 
 use crate::claude::{BASH_COMMAND_CHARS, TOOL_INPUT_CHARS};
+use crate::owner_calls::CallsWanted;
 use crate::session::ToolCall;
 
 pub const T3_HOME_VAR: &str = "T3CODE_HOME";
@@ -106,6 +107,21 @@ pub fn thread_calls(
     from: Timestamp,
     to: Timestamp,
 ) -> Result<Copied, NotCopied> {
+    let (store, copied) = calls_in_thread(home, thread, &CallsWanted::between(from, to))?;
+    if copied.calls.is_empty() {
+        return Err(NotCopied::NoCalls {
+            store,
+            not_understood: copied.not_understood,
+        });
+    }
+    Ok(copied)
+}
+
+pub(crate) fn calls_in_thread(
+    home: Option<&Path>,
+    thread: &str,
+    wanted: &CallsWanted,
+) -> Result<(PathBuf, Copied), NotCopied> {
     let store = home.ok_or(NotCopied::NoHome)?.join(T3_STORE);
     if !store.is_file() {
         return Err(NotCopied::NoStore(store));
@@ -114,7 +130,8 @@ pub fn thread_calls(
         store: store.clone(),
         why,
     };
-    let items = read_items(&store, thread, from).map_err(|error| unreadable(error.to_string()))?;
+    let items =
+        read_items(&store, thread, wanted.from).map_err(|error| unreadable(error.to_string()))?;
     let mut copied = Copied::default();
     for payload in &items {
         let Ok(item) = serde_json::from_str::<Value>(payload) else {
@@ -128,7 +145,7 @@ pub fn thread_calls(
             .and_then(|started| started.parse::<Timestamp>().ok());
         match (started, item_of(&item)) {
             (_, Item::NotACall) => {}
-            (Some(started), Item::Call(call)) if from <= started && started <= to => {
+            (Some(started), Item::Call(call)) if wanted.include(started) => {
                 copied.calls.push(call);
             }
             (Some(_), Item::Call(_)) => {}
@@ -136,19 +153,13 @@ pub fn thread_calls(
                 "a {} item with no startedAt",
                 item["type"].as_str().unwrap_or("typeless")
             )),
-            (Some(started), Item::NotUnderstood(what)) if from <= started && started <= to => {
+            (Some(started), Item::NotUnderstood(what)) if wanted.include(started) => {
                 copied.not_understood.push(what);
             }
             (Some(_), Item::NotUnderstood(_)) => {}
         }
     }
-    if copied.calls.is_empty() {
-        return Err(NotCopied::NoCalls {
-            store,
-            not_understood: copied.not_understood,
-        });
-    }
-    Ok(copied)
+    Ok((store, copied))
 }
 
 const MARGIN_FOR_ITS_TIME_FORMAT: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);

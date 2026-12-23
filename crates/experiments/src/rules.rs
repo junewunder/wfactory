@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use machines::experiment::State;
 
 use crate::fingerprint;
 use crate::record::folded;
-use crate::text::{findings, texts};
+use crate::text::{Text, findings, texts};
 use crate::{EarlierClosing, Id, MAX_FINDINGS, Problem, Record, Records};
 
 pub struct Tree<'a> {
@@ -15,8 +16,7 @@ pub struct Tree<'a> {
 
 impl Tree<'_> {
     pub fn problems(&self) -> Vec<Problem> {
-        let mut problems = self.gaps();
-        problems.extend(self.shared_names());
+        let mut problems = self.shared_names();
         problems.extend(self.missing_parents());
         problems.extend(self.parent_loops());
         problems.extend(self.replacements());
@@ -26,23 +26,6 @@ impl Tree<'_> {
         problems.extend(self.overlong_texts());
         problems.extend(self.paths_outside_the_repo());
         problems
-    }
-
-    fn gaps(&self) -> Vec<Problem> {
-        let mut expected = Id::FIRST;
-        let mut gaps = Vec::new();
-        for &id in self.files {
-            if let Some(last) = id.previous().filter(|last| *last >= expected) {
-                gaps.push(Problem::Gap {
-                    path: self.at.path(expected),
-                    first: expected,
-                    last,
-                    before: id,
-                });
-            }
-            expected = id.next();
-        }
-        gaps
     }
 
     fn shared_names(&self) -> Vec<Problem> {
@@ -210,37 +193,43 @@ impl Tree<'_> {
                     });
                 }
             }
-            for text in texts(record) {
-                let count = text.words();
-                if count > text.max_words {
-                    overlong.push(Problem::TooLong {
-                        path: self.at.path(id),
-                        field: text.field,
-                        count,
-                        limit: text.max_words,
-                    });
-                }
-            }
+            overlong.extend(too_long(&self.at.path(id), texts(record)));
         }
         overlong
     }
 
     fn paths_outside_the_repo(&self) -> Vec<Problem> {
-        let mut outside = Vec::new();
-        for (&id, record) in self.records {
-            for text in texts(record) {
-                let found = text.paths_outside_the_repo();
-                if !found.is_empty() {
-                    outside.push(Problem::PathOutsideRepo {
-                        path: self.at.path(id),
-                        field: text.field,
-                        found,
-                    });
-                }
-            }
-        }
-        outside
+        self.records
+            .iter()
+            .flat_map(|(&id, record)| outside_the_repo(&self.at.path(id), texts(record)))
+            .collect()
     }
+}
+
+pub fn too_long(path: &Path, texts: Vec<Text<'_>>) -> Vec<Problem> {
+    texts
+        .into_iter()
+        .filter(|text| text.words() > text.max_words)
+        .map(|text| Problem::TooLong {
+            path: path.to_path_buf(),
+            count: text.words(),
+            limit: text.max_words,
+            field: text.field,
+        })
+        .collect()
+}
+
+pub fn outside_the_repo(path: &Path, texts: Vec<Text<'_>>) -> Vec<Problem> {
+    texts
+        .into_iter()
+        .map(|text| (text.paths_outside_the_repo(), text.field))
+        .filter(|(found, _)| !found.is_empty())
+        .map(|(found, field)| Problem::PathOutsideRepo {
+            path: path.to_path_buf(),
+            field,
+            found,
+        })
+        .collect()
 }
 
 fn unwritten(record: &Record) -> Vec<&'static str> {

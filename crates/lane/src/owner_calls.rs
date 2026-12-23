@@ -1,0 +1,223 @@
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+
+use jiff::Timestamp;
+
+use crate::claude_calls::calls_in_transcript;
+use crate::t3::{Copied, calls_in_thread};
+use crate::taken_by::{CLAUDE_SESSION_VAR, SessionIds, T3_THREAD_VAR};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitsSpan {
+    pub from: Timestamp,
+    pub submitted: Option<Timestamp>,
+}
+
+impl UnitsSpan {
+    fn holds(&self, at: Timestamp) -> bool {
+        self.from <= at && self.submitted.is_none_or(|submitted| at <= submitted)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct UnitsSpans(Mutex<Vec<UnitsSpan>>);
+
+impl UnitsSpans {
+    pub fn prompted(&self, from: Timestamp) {
+        self.change(|spans| {
+            spans.push(UnitsSpan {
+                from,
+                submitted: None,
+            });
+        });
+    }
+
+    pub fn copied_until(&self, submitted: Timestamp) {
+        self.change(|spans| {
+            if let Some(open) = spans.iter_mut().find(|span| span.submitted.is_none()) {
+                open.submitted = Some(submitted);
+            }
+        });
+    }
+
+    pub fn never_copied(&self) {
+        self.change(|spans| spans.retain(|span| span.submitted.is_some()));
+    }
+
+    pub fn so_far(&self) -> Vec<UnitsSpan> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Vec<UnitsSpan>)) {
+        change(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallsWanted {
+    pub from: Timestamp,
+    pub to: Timestamp,
+    pub left_to_units: Vec<UnitsSpan>,
+}
+
+impl CallsWanted {
+    pub fn between(from: Timestamp, to: Timestamp) -> CallsWanted {
+        CallsWanted {
+            from,
+            to,
+            left_to_units: Vec::new(),
+        }
+    }
+
+    pub fn include(&self, at: Timestamp) -> bool {
+        self.from <= at && at <= self.to && !self.left_to_units.iter().any(|span| span.holds(at))
+    }
+}
+
+pub struct OwnersServer<'a> {
+    pub owner_session: &'a str,
+    pub ids: &'a SessionIds,
+    pub session_lock: Result<(), &'a str>,
+    pub checkout: &'a Path,
+    pub ran: CallsWanted,
+}
+
+impl OwnersServer<'_> {
+    pub fn log_its_end(&self) {
+        let owner_session = self.owner_session;
+        let Some(holder) = self.ids.holder() else {
+            tracing::info!(
+                name: "owner_session.calls_not_copied",
+                owner_session,
+                why = format!("it had nothing to read: neither {T3_THREAD_VAR} nor {CLAUDE_SESSION_VAR} is set where the server ran"),
+                "owner_session.calls_not_copied"
+            );
+            return;
+        };
+        if let Err(why) = self.session_lock {
+            tracing::info!(
+                name: "owner_session.calls_not_copied",
+                owner_session,
+                holder,
+                why,
+                "owner_session.calls_not_copied"
+            );
+            return;
+        }
+        let Copied {
+            calls,
+            not_understood,
+        } = match self.calls() {
+            Ok(copied) => copied,
+            Err(why) => {
+                tracing::warn!(
+                    name: "owner_session.calls_not_copied",
+                    owner_session,
+                    holder,
+                    why,
+                    "owner_session.calls_not_copied"
+                );
+                return;
+            }
+        };
+        if !not_understood.is_empty() {
+            tracing::warn!(
+                name: "owner_session.calls_not_understood",
+                owner_session,
+                holder,
+                items = not_understood.join(", "),
+                "owner_session.calls_not_understood"
+            );
+        }
+        for (n, tool) in calls.iter().enumerate() {
+            tracing::debug!(
+                name: "owner_session.tool",
+                owner_session,
+                holder,
+                n,
+                tool = tool.name,
+                input = tool.input,
+                "owner_session.tool"
+            );
+        }
+        let left_to_a_submit_since = self
+            .ran
+            .left_to_units
+            .iter()
+            .find(|span| span.submitted.is_none())
+            .map(|span| span.from.to_string());
+        tracing::info!(
+            name: "owner_session.ended",
+            owner_session,
+            holder,
+            workspace = %self.checkout.display(),
+            tool_calls = calls.len(),
+            left_to_a_submit_since,
+            "owner_session.ended"
+        );
+    }
+
+    fn calls(&self) -> Result<Copied, String> {
+        match (&self.ids.thread, &self.ids.session) {
+            (Some(thread), _) => calls_in_thread(self.ids.t3_home.as_deref(), thread, &self.ran)
+                .map(|(_, copied)| copied)
+                .map_err(|not_copied| not_copied.to_string()),
+            (None, Some(session)) => {
+                calls_in_transcript(self.ids.claude_projects.as_deref(), session, &self.ran)
+                    .map(|(_, copied)| copied)
+                    .map_err(|not_copied| not_copied.to_string())
+            }
+            (None, None) => Ok(Copied::default()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+
+    use super::{CallsWanted, UnitsSpans};
+
+    fn second(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap()
+    }
+
+    fn included(spans: &UnitsSpans) -> Vec<i64> {
+        let wanted = CallsWanted {
+            left_to_units: spans.so_far(),
+            ..CallsWanted::between(second(1), second(8))
+        };
+        (0..10).filter(|at| wanted.include(second(*at))).collect()
+    }
+
+    #[test]
+    fn a_span_a_submit_copied_is_left_out_whole_and_the_calls_around_it_are_not() {
+        let spans = UnitsSpans::default();
+        assert_eq!(included(&spans), [1, 2, 3, 4, 5, 6, 7, 8]);
+        spans.prompted(second(2));
+        spans.copied_until(second(3));
+        spans.prompted(second(5));
+        spans.copied_until(second(6));
+        assert_eq!(included(&spans), [1, 4, 7, 8]);
+    }
+
+    #[test]
+    fn a_prompt_still_open_leaves_every_later_call_to_its_submit() {
+        let spans = UnitsSpans::default();
+        spans.prompted(second(4));
+        assert_eq!(included(&spans), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_prompt_whose_calls_no_submit_will_copy_leaves_nothing_out() {
+        let spans = UnitsSpans::default();
+        spans.prompted(second(2));
+        spans.copied_until(second(3));
+        spans.prompted(second(5));
+        spans.never_copied();
+        assert_eq!(included(&spans), [1, 4, 5, 6, 7, 8]);
+    }
+}

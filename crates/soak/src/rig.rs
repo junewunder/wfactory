@@ -13,6 +13,7 @@ use test_services::{OwnedServices, own_services};
 use tracker::UnitId;
 
 use crate::breach::Breach;
+use crate::injector::Awaits;
 use crate::kill::{Kills, keeper};
 use crate::landed::{Remote, unchecked_landings};
 use crate::leftovers::{self, Leftovers, StartedAt};
@@ -126,6 +127,15 @@ impl<'a> Rig<'a> {
         Ok(())
     }
 
+    pub fn up_again(&self) -> anyhow::Result<()> {
+        self.toy.json::<IgnoredAny>(&["up"])?;
+        Ok(())
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.toy.database()
+    }
+
     pub fn read_store(&self) -> anyhow::Result<Connection> {
         Ok(self.toy.store()?.read_only()?)
     }
@@ -133,19 +143,23 @@ impl<'a> Rig<'a> {
     pub fn until_drained(
         &self,
         bound: Duration,
-        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<bool>,
+        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<Awaits>,
     ) -> anyhow::Result<Ended> {
         let mut list_at = (self.clock.elapsing)();
         let drained = until(self.clock.elapsing, bound, || {
             let now = (self.clock.elapsing)();
-            let watching_for_kill = at_each_look(now)?;
-            if now >= list_at {
+            let awaits = at_each_look(now)?;
+            if now >= list_at && awaits != Awaits::Undo {
                 if self.toy.units()?.iter().all(Unit::runs_no_further) {
                     return Ok(None);
                 }
                 list_at = now + POLL;
             }
-            Ok(Some(if watching_for_kill { STEP_POLL } else { POLL }))
+            Ok(Some(if awaits == Awaits::ItsStep {
+                STEP_POLL
+            } else {
+                POLL
+            }))
         })?;
         Ok(if drained {
             Ended::Drained
@@ -424,7 +438,7 @@ fn until(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fault::{Does, Inject, Struck, named};
+    use crate::fault::{Inject, does_to_a_run_in, named};
 
     #[test]
     fn a_failing_worker_exits_at_once_and_writes_nothing_and_works_again_after_the_undo() {
@@ -443,18 +457,11 @@ mod tests {
                 .output()
                 .unwrap()
         };
-        let does = |does: Does| {
-            does(&Struck {
-                root,
-                function: "chunks",
-            })
-            .unwrap();
-        };
         let fault = named(WORKER_FAILS).unwrap();
         let Inject::Do(inject) = fault.inject else {
             panic!("{WORKER_FAILS} raises a flag")
         };
-        does(inject);
+        does_to_a_run_in(root, "chunks", inject).unwrap();
         let failed = works();
         assert_eq!(failed.status.code(), Some(1));
         assert!(
@@ -462,7 +469,7 @@ mod tests {
             "{failed:?}"
         );
         assert!(!written.exists());
-        does(fault.undo.unwrap().does);
+        does_to_a_run_in(root, "chunks", fault.undo.unwrap().does).unwrap();
         Looks::of(root).end().unwrap();
         assert!(works().status.success());
         assert!(written.exists());
@@ -480,11 +487,7 @@ mod tests {
             let Inject::Do(inject) = named(flag).unwrap().inject else {
                 panic!("{flag} raises a flag")
             };
-            inject(&Struck {
-                root,
-                function: "clamp",
-            })
-            .unwrap();
+            does_to_a_run_in(root, "clamp", inject).unwrap();
             let worked = Command::new("timeout")
                 .arg("20")
                 .arg(&worker)
