@@ -593,7 +593,7 @@ fn a_finding_is_searched_after_the_question_and_still_after_a_reopen_set_it_asid
         uncertain: String::from("nothing"),
         next: String::from("nothing"),
     };
-    checkout.records.close(closed, &closing).unwrap();
+    checkout.records.close(closed, &closing, &[]).unwrap();
     assert_eq!(checkout.finds_ids("lantern"), ["E-002", "E-001"]);
     assert_eq!(
         checkout.finds("ignored"),
