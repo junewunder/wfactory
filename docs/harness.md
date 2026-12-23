@@ -310,6 +310,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 
 ## Working inside a harness
 
+- To move a factory to a newer wf, read the change note number at the end of what the old build's `--version` prints, move the pin, and run `<factory> changes --after 1` on the new build with that number.
+  Each note says what changed and what to do.
+  If the factory no longer compiles, run plain `wf` from the newer revision instead: it prints the same notes.
+  A change that compiles but follows a new rule shows up only there.
 - Start with the gathered assignment.
   This repo's factory keeps the original discussion and gives later sessions and reviewers the unit's answers and changes since the first gathering in `updates.json` through `read_inputs`.
   Use `github_read` for comments since the session began or a related issue.

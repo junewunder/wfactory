@@ -1327,6 +1327,17 @@ A session that outlives its lane can still call that copy to submit or start its
 The job names the wf build that launched it because the step may have begun on an earlier one while waiting for room.
 The keeper service still needs its copy after `down` for the next login.
 
+### A change note is asked for only when a factory that compiled may stop compiling
+
+A note for every difference would be written without thought, so additions need none.
+A new enum variant does, since a factory may match them all.
+A type wf hands out unexported counts too, but may move or gain members.
+Types are told apart by origin: several share a last name, and `?` needs a conversion from exactly one.
+The comparison is with the merge base, because a listing regenerated in the same change would hide a break.
+A note names each broken item, or it would excuse a second.
+No gate sees a rule changed behind the same signature: its author adds a note unasked.
+The number ends the version line: builds in use read what precedes it.
+
 ### Installing an older wf build does not take a migration back
 
 The older wf build refuses the store a newer one migrated, so only `up --back` returns to it, with the store kept at the move.
