@@ -44,6 +44,14 @@ A lane looks up `systemd-run` on the path it was started with, so a fault that p
 
 wf tells a newer build's store by its version and nothing else, so raising that number shows the run what a migration would, and setting it back leaves every row as it was. A made-up migration would need one of its own to undo. The rig reads the queue with the toy's own commands. Those wait for a lock the rig itself holds, and refuse a store it has moved, so the rig lists no units until the fault is undone.
 
+### A soak's fault on disk finds the tree by the lanes' own rule, and the step it strikes picks the lock
+
+The tree is where `lane::work_tree` puts the attempt whose step the same look saw open. Git's list of trees would do, but it also names trees of older attempts and is what a deleted tree leaves wrong. The seed draws the step, so the step tells which lock is left and a rerun leaves the same one. During a session it is the tree's index lock, which the session's own git would leave. A check may run in the lander's tree with the unit's own tree gone, so there it is the branch's. The lock is made only where none is, since writing over one a git holds would empty the file that git is about to rename into place.
+
+### A soak's fault on disk that finds nothing to strike waits for a later look
+
+It finds the tree gone or a lock already there, and waits as a kill waits for its target. Neither fault is undone, so the next one planned for the same unit often comes while the first still stands. An error there would end the soak and lose its report.
+
 ### A soak looks for what its run left in the process table, and leaves the keeper's unit file out
 
 A process that left its service is the one the service manager cannot name, so the sweep reads every command line for the run's directory. It skips processes older than the soak, such as the shell that was given `--dir`. It looks again for up to a minute, since a keeper ends seconds after its run closes. The keeper's own unit file is not a leftover: `down` keeps it for the next login, one to a factory. Only git's directory is searched for locks, because a work tree may hold files such as `Cargo.lock`.

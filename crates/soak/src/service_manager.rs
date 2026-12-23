@@ -54,7 +54,7 @@ mod tests {
     use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
     use super::*;
-    use crate::fault::{Does, Fault, Inject, does_to_a_run_in, named};
+    use crate::fault::{Fault, Inject, Injection, Struck, does_to_a_run_in, named};
 
     const ARGS: [&str; 3] = ["--version", "two words", "$HOME *"];
 
@@ -82,15 +82,15 @@ mod tests {
             Run { dir, path }
         }
 
-        fn does(&self, does: Does) {
-            does_to_a_run_in(&self.dir.path().join("a run"), "clamp", does).unwrap();
+        fn does<T>(&self, does: fn(&mut Struck<'_>) -> anyhow::Result<T>) -> T {
+            does_to_a_run_in(&self.dir.path().join("a run"), "clamp", does).unwrap()
         }
 
         fn injects(&self, fault: &Fault) {
             let Inject::Do(inject) = fault.inject else {
                 panic!("{} raises a flag", fault.name)
             };
-            self.does(inject);
+            assert_eq!(self.does(inject), Injection::Done);
         }
 
         fn undoes(&self, fault: &Fault) {

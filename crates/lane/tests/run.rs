@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::SignedDuration;
-use lane::{Clock, Cx, Outcome, Said, Settle, Stop, Verdict};
+use lane::{Clock, Cx, Outcome, Said, Settle, Stop, Submitted, Verdict};
 use machines::unit::State;
 use os::Observed;
 use support::{
-    GREETING, Harness, SessionPlan, ask, captured, effects, exited, fix_and_check, greeting_checks,
-    starts_of,
+    GREETING, Harness, SessionPlan, ask, captured, effects, exited, fix_and_check,
+    fix_and_hand_back, git, greeting_checks, starts_of,
 };
 use tracker::{Tracker, Unit};
 
@@ -110,6 +110,48 @@ fn a_release_refused_by_an_ordinary_store_error_leaves_the_work_tree_branch_and_
         "the unit's branch is kept"
     );
     assert_eq!(harness.unit(&claim).state, State::Claimed);
+}
+
+#[test]
+fn a_unit_whose_tree_is_deleted_under_its_session_is_handed_back_and_starts_again_from_its_branch()
+{
+    let harness = Harness::new();
+    let first = harness.claim("fix the greeting");
+    let run = |claim, program| {
+        let mut store = harness.store();
+        lane::run(
+            &mut harness.setup(&mut store, &harness.worker),
+            program,
+            claim,
+        )
+    };
+    harness.plan(SessionPlan::done("hello, world"));
+    run(&first, fix_and_hand_back);
+    let committed = git(&harness.root, &["rev-parse", &harness.branch(1)]);
+
+    let second = harness.claim_next("lane-2");
+    harness.sessions_know_their_unit(|_, spec| {
+        std::fs::write(spec.dir.join("half.txt"), "half").unwrap();
+        std::fs::remove_dir_all(&spec.dir).unwrap();
+        SessionPlan::says(Submitted::Done, "wrote half")
+    });
+    let settled = run(&second, fix_and_hand_back);
+    assert!(
+        matches!(settled.settle, Settle::Release { .. }),
+        "{settled:?}"
+    );
+    assert_eq!(harness.unit(&second).state, State::Queued);
+    let tree = |attempt| lane::work_tree(&harness.state_dir, second.unit.id, attempt);
+    assert!(!tree(2).exists());
+
+    let third = harness.claim_next("lane-3");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let workspace = Cx::new(&mut setup, &third).workspace().unwrap();
+    assert_eq!((workspace.path, workspace.head), (tree(3), committed));
+    assert!(!tree(3).join("half.txt").exists());
+    let registered = git(&harness.root, &["worktree", "list", "--porcelain"]);
+    assert!(!registered.contains("prunable"), "{registered}");
 }
 
 #[test]
