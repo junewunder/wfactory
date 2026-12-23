@@ -3,16 +3,16 @@ use wf::{Timestamp, Value, json};
 
 use super::{Attached, OWNERS_WORDS, Request, attach, command};
 use crate::READY;
-use crate::repo_issues::RepoIssues;
-use crate::repo_issues::fake::Fake;
+use crate::intake::issues::Issues;
+use crate::intake::issues::fake::{Fake, someones_issue};
 
 const REPO: &str = "o/r";
 const WHY: &str = "Visitors leave before they find the door.";
 const WORDS: &str = "\n  so like,  the door should be *obvious*   \n\n\n## not a section\n```sh\nopen --door  \n```\n\ttabbed, caf\u{e9}\r\nand a last line with spaces   \n\n";
 
 impl Fake {
-    fn issues<T>(&self, asks: impl FnOnce(&RepoIssues<'_>) -> T) -> T {
-        asks(&RepoIssues {
+    fn issues<T>(&self, asks: impl FnOnce(&Issues<'_>) -> T) -> T {
+        asks(&Issues {
             gh: &self.gh(),
             root: self.root(),
             repo: REPO,
@@ -26,7 +26,7 @@ impl Fake {
             words,
         };
         self.issues(|issues| request.file(issues))
-            .map(|filed| filed.named())
+            .map(|filed| filed.shown())
             .map_err(|error| format!("{error:#}"))
     }
 
@@ -37,15 +37,7 @@ impl Fake {
 }
 
 fn issue(number: u64) -> Value {
-    json!({
-        "id": 9000 + number,
-        "node_id": format!("I_{number}"),
-        "number": number,
-        "title": "An issue",
-        "body": "Text.",
-        "labels": [],
-        "by": "keeper"
-    })
+    someones_issue(number, "keeper", "Text.")
 }
 
 #[test]

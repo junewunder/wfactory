@@ -232,6 +232,10 @@ A conclusion that was acted on and later doubted explains what was done in betwe
 
 A count means nothing later without the sessions it was taken from, so the baseline gives their period as `friction compare` takes one, and the count can be taken again. The record is public, and a call can hold a path or a name. So can a title, since a read is titled by the file it read, so the record has only the friction's name. Two experiments on one friction that do not know of each other would each claim the same improvement, so the second must follow from the first. Two branches can still each open one, since neither sees the other's record.
 
+### A friction's sample shows only words known to be public
+
+A list of what secrets look like misses a name or a home directory, and nobody sees what it missed. So `friction sample` adds only what it knows: common programs, subcommands and flags, and paths inside the work tree. The shapes `friction list` counts by keep a host after `ssh`, so they are no base for it. The cost is that a factory's own program reads `<program>`, as does `scripts/x` unless run as `./scripts/x`: an entry of an array or a `case` pattern looks the same and may name another repository. After a `cd` that cannot be followed, relative paths read `<outside>`. A path inside the tree can still be private, so the owner reads the file first.
+
 ### A replaced experiment's own file does not say so
 
 The replacement is found in the record that says `replaces`. Written in both files, the link could be changed in one and not the other, and a branch that starts a replacement would edit a finished record. Only a closed experiment can be replaced, so that what it taught is written down before readers are sent past it, and by one other at most, so that they are sent to one place. The cost: a replaced file read by itself looks current.
@@ -736,13 +740,21 @@ A run can stop after GitHub made an issue and before the answer arrived, so what
 
 Two sessions word one defect differently, so a title cannot tell that they met the same one. The command that reproduces it and the first line it printed can, once temporary roots, work trees, counts and plurals are taken out. What follows a temporary root stays, because the file's name may be all that tells two defects apart. A number in the command stays too, since it can make another command. A wrong match hides a defect inside another's issue, while a missed one only files it twice, so whatever is in doubt is kept. Given up: two exit statuses count as one.
 
+### A defect met again is a comment on any open issue that carries its fingerprint
+
+The owner may retitle a proposal, and approving it may take the `proposed` label off. Work on it can still be under way when the next session meets the defect, so the label does not decide: an open issue with the fingerprint in its mark, written by an account the factory reads, does. A closed one does not count, since a defect seen after its issue was closed is news. The lookup and the filing are done under one lock in the state directory, or two sessions that report at once would each find nothing. Two machines share no lock and can still file one defect twice.
+
+### A defect report is refused, not waited for, while GitHub limits calls
+
+A report waits its turn under a lock, so one that sat out the limit would hold up every lane that reports, and its own session's other tools, for something that is no part of the assignment.
+
 ### A declared split is acted on when its session says done or cannot
 
 A session that says it cannot do the issue has still said how to cut it, so its split is filed. One that needs an answer or hands the issue back has not finished with it, so its split is not. After an answer, a new session starts in the same tree knowing nothing of the split, so a split counts only when the session that declared it finishes. One continued after a job is the same session. The record lies where a session can write, so the program validates it again. Filing is journaled as a gathered input, not an observation, because an observation would keep GitHub's rate limit as the unit's failure.
 
-### Only a debug build can rehearse splitting
+### Only a debug build can rehearse splitting or defect reports
 
-Whether a session may split an approved issue is the owner's decision (#636), so a constant holds it off. The offline rehearsal runs the built factory and needs it on. `WFACTORY_REHEARSE_SPLITTING=on` does that in a debug build only. The factory in use is a release build and obeys the constant alone.
+Whether a session may split an approved issue is the owner's decision (#636), so a constant holds it off. The offline rehearsal runs the built factory and needs it on. `WFACTORY_REHEARSE_SPLITTING=on` does that in a debug build only. The factory in use is a release build and obeys the constant alone. Defect reports (#642) are held off and rehearsed the same way, with `WFACTORY_REHEARSE_DEFECT_REPORTS=on`.
 
 ### A reading is graded against everything its reader was given
 
@@ -872,6 +884,10 @@ Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a mo
 
 A replaced overseer's thread often still has a wait to run. If the latest waiter counted, that wait would take the run back and leave two threads acting on it. So only `attend` names an overseer, and a wait by anyone else ends at once, with its news unread, even when some is pending. A run is called unattended only five minutes after a wait's end, because an overseer that woke needs time to act before it waits again.
 
+### An overseer's thread has an hourly backstop
+
+Each wait is started by the turn the one before it woke, so one failed turn ends the chain, and T3 Code does not retry it. A schedule outside the chain starts it again. It asks a lock that the wait's process holds, since the time a factory records for a wait is a forecast that outlives a killed one. The lost turn's news is told again from the record of wakes, because the cursors moved on when the wait ended, before anyone acted on it.
+
 ### What only the owner may do is refused by its effect, and a grant lasts one run
 
 A guide stops no overseer that reasons its way past it, so a drop, a later stop time and other work in the run are refused to anyone acting for the owner by another name. An `up` is judged by the run it would leave, because a bare `up` after the stop time clears it, and an earlier `--until` takes nothing from the owner. A grant ends with its run, since the owner gave it knowing that run's work. The name comes from `--by`, so this holds an overseer that says who it is: it is a guard against drift, and no defence against one that leaves the name out.
@@ -907,3 +923,7 @@ A merge changes the branch, and the run keeps its own copy, so calling merged wo
 ### The report names ids inside the text it quotes
 
 The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end.
+
+### The report prints a command for each option, not one for the question
+
+One command for a question has to name some option, and an owner who pastes it takes that option without having chosen it. So each option carries its own, ready to paste. A question without options has nothing to choose, so its command leaves the note empty, which `tracker answer` refuses: a placeholder pasted as it stands would settle the question with the placeholder.

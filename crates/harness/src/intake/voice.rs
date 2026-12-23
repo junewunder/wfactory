@@ -1,10 +1,14 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use wf::UnitId;
 
 use crate::propose::source_keys;
 
 const MARK_OPENS: &str = "<!-- written by wfactory unit ";
-const MARK_NAMES_PIECE: &str = ", piece ";
+const MARK_NAMES: &str = ", ";
+const PIECE: &str = "piece ";
+const DEFECT: &str = "defect ";
 const MARK_CLOSES: &str = " -->";
 const OWNER: &str = "OWNER";
 
@@ -14,6 +18,29 @@ pub enum Voice {
     Factory,
     Owner,
     SomeoneElse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named<'a> {
+    Piece(&'a str),
+    Defect(&'a str),
+}
+
+impl<'a> Named<'a> {
+    fn read(text: &'a str) -> Option<Named<'a>> {
+        text.strip_prefix(PIECE)
+            .map(Named::Piece)
+            .or_else(|| text.strip_prefix(DEFECT).map(Named::Defect))
+    }
+}
+
+impl fmt::Display for Named<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Named::Piece(key) => write!(f, "{PIECE}{key}"),
+            Named::Defect(fingerprint) => write!(f, "{DEFECT}{fingerprint}"),
+        }
+    }
 }
 
 impl Voice {
@@ -32,28 +59,28 @@ pub fn marked(text: &str, unit: UnitId) -> String {
     format!("{MARK_OPENS}{unit}{MARK_CLOSES}\n\n{text}")
 }
 
-pub fn marked_as_piece(text: &str, unit: UnitId, piece: &str) -> String {
-    format!("{MARK_OPENS}{unit}{MARK_NAMES_PIECE}{piece}{MARK_CLOSES}\n\n{text}")
+pub fn marked_as(text: &str, unit: UnitId, named: Named<'_>) -> String {
+    format!("{MARK_OPENS}{unit}{MARK_NAMES}{named}{MARK_CLOSES}\n\n{text}")
 }
 
 pub fn marked_by(text: &str) -> Option<UnitId> {
     mark(text).map(|(unit, _)| unit)
 }
 
-pub fn piece_marked(text: &str) -> Option<&str> {
+pub fn named_in_mark(text: &str) -> Option<Named<'_>> {
     mark(text)?.1
 }
 
-fn mark(text: &str) -> Option<(UnitId, Option<&str>)> {
+fn mark(text: &str) -> Option<(UnitId, Option<Named<'_>>)> {
     text.lines().find_map(|line| {
         let inside = line
             .trim_end()
             .strip_prefix(MARK_OPENS)?
             .strip_suffix(MARK_CLOSES)?;
-        let (unit, piece) = match inside.split_once(MARK_NAMES_PIECE) {
-            Some((unit, piece)) => (unit, Some(piece)),
+        let (unit, named) = match inside.split_once(MARK_NAMES) {
+            Some((unit, named)) => (unit, Some(Named::read(named)?)),
             None => (inside, None),
         };
-        Some((UnitId(unit.parse().ok()?), piece))
+        Some((UnitId(unit.parse().ok()?), named))
     })
 }

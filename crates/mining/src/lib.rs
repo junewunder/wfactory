@@ -22,6 +22,7 @@ mod offered_commands;
 mod offers;
 mod owners;
 mod review_findings;
+mod sample;
 mod sent_back;
 mod shared_fixes;
 mod sightings;
@@ -61,6 +62,7 @@ pub use crate::review_findings::{
     MIN_SHARE_OF_WORDS_IN_COMMON, MIN_UNITS_TO_RECUR, ReviewFinding, ReviewFindings,
     review_findings,
 };
+pub use crate::sample::{MAX_SAMPLED_SESSIONS, Sample};
 pub use crate::sent_back::{GateFailure, SentBack, SentBackExample, sent_back};
 pub use crate::shared_fixes::{
     Carried, LINES_IN_WORDS, MIN_SHARED_LINES, SharedFix, SharedFixes, shared_by, shared_fixes,

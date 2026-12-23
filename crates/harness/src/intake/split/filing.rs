@@ -4,15 +4,14 @@ use std::path::Path;
 use wf::anyhow::Result;
 use wf::{Gh, UnitId};
 
-use super::{CheckedSplit, PieceIssue};
-use crate::intake::voice::{marked_as_piece, piece_marked};
-use crate::propose::PROPOSED;
-use crate::repo_issues::{Filed, RepoIssues};
+use super::CheckedSplit;
+use crate::intake::issues::{Filed, Issues};
+use crate::intake::voice::Named;
 
 impl CheckedSplit {
     pub fn file(&self, gh: &Gh, root: &Path, unit: UnitId) -> Result<Vec<String>> {
         let split = self.split.issue.number;
-        let issues = RepoIssues {
+        let issues = Issues {
             gh,
             root,
             repo: &self.split.issue.repo,
@@ -22,7 +21,13 @@ impl CheckedSplit {
         for piece in self.render() {
             let issue = match already.remove(&mark_of(&piece.key, split)) {
                 Some(issue) => issue,
-                None => create(&issues, &piece, split, unit)?,
+                None => issues.propose(
+                    &piece.title,
+                    &piece.body,
+                    &[],
+                    unit,
+                    Named::Piece(&mark_of(&piece.key, split)),
+                )?,
             };
             filed.insert(piece.key, issue);
         }
@@ -50,52 +55,21 @@ impl CheckedSplit {
             .split
             .pieces
             .iter()
-            .map(|piece| filed[&piece.key].named())
+            .map(|piece| filed[&piece.key].shown())
             .collect())
     }
 }
 
-fn pieces_of(issues: &RepoIssues<'_>, split: u64) -> Result<BTreeMap<String, Filed>> {
+fn pieces_of(issues: &Issues<'_>, split: u64) -> Result<BTreeMap<String, Filed>> {
     let of_the_split = mark_of("", split);
-    let claimed: Vec<(String, Filed)> = issues
-        .listed::<Filed>("issues?state=all&per_page=100")?
-        .into_iter()
-        .filter(|issue| issue.pull_request.is_none())
-        .filter_map(|issue| {
-            let mark = piece_marked(issue.body.as_deref()?)?.to_owned();
-            mark.ends_with(&of_the_split).then_some((mark, issue))
-        })
-        .collect();
-    let ids: Vec<&str> = claimed
-        .iter()
-        .map(|(_, issue)| issue.node_id.as_str())
-        .collect();
-    let trusted = issues.gh.trusted(issues.root, &ids)?;
-    let mut pieces: BTreeMap<String, Filed> = BTreeMap::new();
-    for (mark, issue) in claimed {
-        let first = pieces
-            .get(&mark)
-            .is_none_or(|other| issue.number < other.number);
-        if first && trusted.text(&issue.node_id) {
-            pieces.insert(mark, issue);
-        }
+    let mut pieces = BTreeMap::new();
+    for (mark, issue) in issues.filed_as("issues?state=all&per_page=100", |named| match named {
+        Named::Piece(mark) if mark.ends_with(&of_the_split) => Some(mark.to_owned()),
+        _ => None,
+    })? {
+        pieces.entry(mark).or_insert(issue);
     }
     Ok(pieces)
-}
-
-fn create(issues: &RepoIssues<'_>, piece: &PieceIssue, split: u64, unit: UnitId) -> Result<Filed> {
-    let body = marked_as_piece(&piece.body, unit, &mark_of(&piece.key, split));
-    let issue = issues.create(&piece.title, &body, &[PROPOSED])?;
-    tracing::info!(
-        name: "issue.proposed",
-        repo = issues.repo,
-        number = issue.number,
-        piece = piece.key,
-        split,
-        unit = unit.0,
-        "issue.proposed"
-    );
-    Ok(issue)
 }
 
 fn mark_of(key: &str, split: u64) -> String {

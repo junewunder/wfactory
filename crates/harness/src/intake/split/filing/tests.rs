@@ -1,10 +1,10 @@
 use wf::{UnitId, Value, json};
 
 use crate::READY;
+use crate::intake::issues::fake::{Fake, someones_issue};
 use crate::intake::split::tests::{check, two_pieces};
-use crate::intake::voice::{Voice, marked_as_piece};
+use crate::intake::voice::{Named, Voice, marked_as};
 use crate::intake::{marked, marked_by};
-use crate::repo_issues::fake::Fake;
 
 const UNIT: UnitId = UnitId(7);
 const FILED: [&str; 2] = [
@@ -25,18 +25,6 @@ impl Fake {
 
 fn link(path: &str, field: &str) -> (String, String) {
     (path.to_owned(), field.to_owned())
-}
-
-fn someones_issue(number: u64, by: &str, body: &str) -> Value {
-    json!({
-        "id": 9000 + number,
-        "node_id": format!("I_{number}"),
-        "number": number,
-        "title": "Someone's issue",
-        "body": body,
-        "labels": [],
-        "by": by
-    })
 }
 
 #[test]
@@ -150,7 +138,7 @@ fn a_need_named_twice_is_linked_once() {
 
 #[test]
 fn only_an_issue_the_factory_filed_for_this_split_is_taken_for_a_piece() {
-    let piece_mark = |piece: &str| marked_as_piece("Text.", UNIT, piece);
+    let piece_mark = |piece: &str| marked_as("Text.", UNIT, Named::Piece(piece));
     let mut pull_request = someones_issue(4, "keeper", &piece_mark("file of #42"));
     pull_request["pull_request"] = json!({"url": "https://github.test/o/r/pull/4"});
     let mut unwritten = someones_issue(5, "keeper", "");

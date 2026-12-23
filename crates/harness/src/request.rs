@@ -9,7 +9,7 @@ use wf::anyhow::{self, Context, Result, bail, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches};
 use wf::{Factory, Hand, json};
 
-use crate::repo_issues::{Filed, RepoIssues};
+use crate::intake::issues::{Filed, Issues};
 
 const NAME: &str = "request";
 const OWNERS_WORDS: &str = "## The owner's words";
@@ -83,7 +83,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
     let args = RequestArgs::from_arg_matches(matches)?;
     let root = hand.root()?;
     let repo = (crate::QUEUE.repository)(root).map_err(anyhow::Error::msg)?;
-    let issues = RepoIssues {
+    let issues = Issues {
         gh: &crate::github(),
         root,
         repo: &repo,
@@ -110,7 +110,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
     }
     .file(&issues)?;
     hand.show(
-        &filed.named(),
+        &filed.shown(),
         &json!({"number": filed.number, "title": filed.title}),
     )
 }
@@ -147,7 +147,7 @@ impl Request<'_> {
         Ok(body)
     }
 
-    fn file(&self, issues: &RepoIssues<'_>) -> Result<Filed> {
+    fn file(&self, issues: &Issues<'_>) -> Result<Filed> {
         ensure!(
             self.title.lines().count() == 1 && !self.title.trim().is_empty(),
             "--title must be one line with a word in it"
@@ -163,7 +163,7 @@ impl Request<'_> {
     }
 }
 
-fn attach(issues: &RepoIssues<'_>, issue: u64, goal: u64) -> Result<Attached> {
+fn attach(issues: &Issues<'_>, issue: u64, goal: u64) -> Result<Attached> {
     ensure!(
         issue != goal,
         "#{issue} cannot be a sub-issue of itself: give the goal's number with --to"

@@ -1,21 +1,21 @@
-#[cfg(test)]
-pub mod fake;
-
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
-use wf::Gh;
 use wf::anyhow::{Context, Result};
+use wf::{Gh, UnitId};
+
+use super::voice::{Named, marked, marked_as, named_in_mark};
+use crate::propose::PROPOSED;
 
 #[derive(Debug, Deserialize)]
 pub struct Filed {
     pub id: u64,
-    pub node_id: String,
+    node_id: String,
     pub number: u64,
     pub title: String,
-    pub body: Option<String>,
+    body: Option<String>,
     pub pull_request: Option<IgnoredAny>,
 }
 
@@ -24,19 +24,43 @@ struct Linked {
     id: u64,
 }
 
-pub struct RepoIssues<'a> {
+pub struct Issues<'a> {
     pub gh: &'a Gh,
     pub root: &'a Path,
     pub repo: &'a str,
 }
 
 impl Filed {
-    pub fn named(&self) -> String {
+    pub fn shown(&self) -> String {
         format!("{} (#{})", self.title, self.number)
     }
 }
 
-impl RepoIssues<'_> {
+impl Issues<'_> {
+    pub fn filed_as<M>(
+        &self,
+        asked: &str,
+        wanted: impl Fn(Named<'_>) -> Option<M>,
+    ) -> Result<Vec<(M, Filed)>> {
+        let mut claimed: Vec<(M, Filed)> = self
+            .listed::<Filed>(asked)?
+            .into_iter()
+            .filter(|issue| issue.pull_request.is_none())
+            .filter_map(|issue| {
+                let named = wanted(named_in_mark(issue.body.as_deref()?)?)?;
+                Some((named, issue))
+            })
+            .collect();
+        let ids: Vec<&str> = claimed
+            .iter()
+            .map(|(_, issue)| issue.node_id.as_str())
+            .collect();
+        let trusted = self.gh.trusted(self.root, &ids)?;
+        claimed.retain(|(_, issue)| trusted.text(&issue.node_id));
+        claimed.sort_by_key(|(_, issue)| issue.number);
+        Ok(claimed)
+    }
+
     pub fn create(&self, title: &str, body: &str, labels: &[&str]) -> Result<Filed> {
         let path = self.path("issues");
         let mut fields = vec![format!("title={title}"), format!("body={body}")];
@@ -48,6 +72,50 @@ impl RepoIssues<'_> {
         let answer = self.gh.run(self.root, &args)?;
         serde_json::from_str(&answer)
             .context("gh's answer to filing an issue is not the issue it made")
+    }
+
+    pub fn propose(
+        &self,
+        title: &str,
+        body: &str,
+        more_labels: &[&str],
+        unit: UnitId,
+        named: Named<'_>,
+    ) -> Result<Filed> {
+        let labels = [&[PROPOSED], more_labels].concat();
+        let issue = self.create(title, &marked_as(body, unit, named), &labels)?;
+        tracing::info!(
+            name: "issue.proposed",
+            repo = self.repo,
+            number = issue.number,
+            source_key = %named,
+            unit = unit.0,
+            "issue.proposed"
+        );
+        Ok(issue)
+    }
+
+    pub fn comment(&self, issue: &Filed, text: &str, unit: UnitId) -> Result<()> {
+        self.gh.run(
+            self.root,
+            &[
+                "api",
+                "--silent",
+                "-X",
+                "POST",
+                &self.path(&format!("issues/{}/comments", issue.number)),
+                "-f",
+                &format!("body={}", marked(text, unit)),
+            ],
+        )?;
+        tracing::info!(
+            name: "issue.commented",
+            repo = self.repo,
+            number = issue.number,
+            unit = unit.0,
+            "issue.commented"
+        );
+        Ok(())
     }
 
     pub fn read(&self, number: u64) -> Result<Filed> {
@@ -116,3 +184,6 @@ impl RepoIssues<'_> {
 fn sub_issues(number: u64) -> String {
     format!("issues/{number}/sub_issues")
 }
+
+#[cfg(test)]
+pub mod fake;
