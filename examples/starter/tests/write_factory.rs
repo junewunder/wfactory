@@ -1,0 +1,311 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const URL: &str = "https://example.invalid/wfactory";
+const REV: &str = "0123456789abcdef0123456789abcdef01234567";
+const FROM_GIT: [&str; 4] = ["--git", URL, "--rev", REV];
+
+struct World {
+    dir: tempfile::TempDir,
+    repo: PathBuf,
+}
+
+impl World {
+    fn new() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let made = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        World { dir, repo }
+    }
+
+    fn write(&self, name: &str, from: &[&str]) -> Output {
+        write_factory(&self.repo, name, from)
+    }
+
+    fn written(&self, name: &str, from: &[&str]) -> String {
+        let output = self.write(name, from);
+        assert!(output.status.success(), "{}", said(&output));
+        said(&output)
+    }
+
+    fn refused(&self, name: &str, from: &[&str]) -> String {
+        let output = self.write(name, from);
+        assert!(!output.status.success(), "{}", said(&output));
+        said(&output)
+    }
+
+    fn harness(&self) -> PathBuf {
+        self.repo.join("harness")
+    }
+
+    fn manifest(&self) -> toml::Table {
+        table(&self.harness().join("Cargo.toml"))
+    }
+}
+
+fn write_factory(repo: &Path, name: &str, from: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_write-factory"))
+        .arg(repo)
+        .arg(name)
+        .args(from)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap()
+}
+
+fn said(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn table(path: &Path) -> toml::Table {
+    read(path).parse().unwrap()
+}
+
+fn starter() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn workspace() -> &'static Path {
+    starter().ancestors().nth(2).unwrap()
+}
+
+fn cargo_reads(manifest: &Path) -> Output {
+    Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args([
+            "metadata",
+            "--no-deps",
+            "--offline",
+            "--format-version=1",
+            "--manifest-path",
+        ])
+        .arg(manifest)
+        .current_dir(manifest.parent().unwrap())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_source_is_the_starters_with_only_its_name_and_manifest_replaced() {
+    let world = World::new();
+    let told = world.written("sample", &FROM_GIT);
+    let starters = read(&starter().join("src/main.rs"));
+    let expected = starters
+        .replace("Factory::new(\"starter\")", "Factory::new(\"sample\")")
+        .replace(
+            ".built_from(\"examples/starter/Cargo.toml\",",
+            ".built_from(\"harness/Cargo.toml\",",
+        );
+    let changed = starters
+        .lines()
+        .zip(expected.lines())
+        .filter(|(before, after)| before != after)
+        .count();
+    assert_eq!(changed, 2);
+    assert_eq!(read(&world.harness().join("src/main.rs")), expected);
+    assert!(
+        told.ends_with(
+            ":\n  cargo run -q --release --manifest-path harness/Cargo.toml --bin harness -- install\n  sample mcp --install\n"
+        ),
+        "{told}"
+    );
+}
+
+#[test]
+fn cargo_reads_the_manifest_under_every_kind_of_name_a_shim_can_carry() {
+    for name in ["sample", "my.factory", "2nd_factory", "test"] {
+        let world = World::new();
+        world.written(name, &FROM_GIT);
+        let read = cargo_reads(&world.harness().join("Cargo.toml"));
+        assert!(read.status.success(), "{name}: {}", said(&read));
+    }
+}
+
+#[test]
+fn cargo_refuses_the_starters_own_manifest_there_because_it_inherits_from_a_workspace() {
+    let world = World::new();
+    world.written("sample", &FROM_GIT);
+    let manifest = world.harness().join("Cargo.toml");
+    std::fs::copy(starter().join("Cargo.toml"), &manifest).unwrap();
+    let read = cargo_reads(&manifest);
+    assert!(!read.status.success(), "{}", said(&read));
+    assert!(said(&read).contains("workspace"), "{}", said(&read));
+}
+
+#[test]
+fn the_manifest_has_the_edition_and_dependencies_the_starter_is_compiled_with() {
+    let world = World::new();
+    world.written("sample", &FROM_GIT);
+    let written = world.manifest();
+    let starters = table(&starter().join("Cargo.toml"));
+    let names = |manifest: &toml::Table| -> Vec<String> {
+        manifest["dependencies"]
+            .as_table()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        names(&written),
+        names(&starters),
+        "write-factory writes other dependencies than examples/starter has: change its manifest()"
+    );
+    assert_eq!(
+        written["package"]["edition"],
+        table(&workspace().join("Cargo.toml"))["workspace"]["package"]["edition"],
+        "write-factory writes another edition than the workspace has: change its manifest()"
+    );
+}
+
+#[test]
+fn wf_comes_from_the_url_and_revision_given_and_no_path_of_this_machine_is_written() {
+    let world = World::new();
+    world.written("sample", &FROM_GIT);
+    let wf = toml::Table::from_iter([
+        (String::from("git"), toml::Value::from(URL)),
+        (String::from("rev"), toml::Value::from(REV)),
+    ]);
+    assert_eq!(
+        world.manifest()["dependencies"]["wf"],
+        toml::Value::Table(wf)
+    );
+    let top = world.dir.path().canonicalize().unwrap();
+    for file in ["Cargo.toml", "src/main.rs"] {
+        let text = read(&world.harness().join(file));
+        for path in [workspace(), &top] {
+            assert!(!text.contains(path.to_str().unwrap()), "{file}: {text}");
+        }
+    }
+}
+
+#[test]
+fn a_relative_wf_path_is_written_as_the_crate_it_names() {
+    let world = World::new();
+    world.written("sample", &["--wf-path", "../../crates/wf"]);
+    let wf = workspace().join("crates/wf").canonicalize().unwrap();
+    assert_eq!(
+        world.manifest()["dependencies"]["wf"]["path"].as_str(),
+        wf.to_str()
+    );
+    let read = cargo_reads(&world.harness().join("Cargo.toml"));
+    assert!(read.status.success(), "{}", said(&read));
+}
+
+#[test]
+fn a_harness_already_there_is_left_as_it_was() {
+    let world = World::new();
+    std::fs::create_dir(world.harness()).unwrap();
+    std::fs::write(world.harness().join("notes.txt"), "kept\n").unwrap();
+    let told = world.refused("sample", &FROM_GIT);
+    assert!(told.contains("is already there"), "{told}");
+    let held: Vec<_> = std::fs::read_dir(world.harness())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(held, ["notes.txt"]);
+    assert_eq!(read(&world.harness().join("notes.txt")), "kept\n");
+}
+
+#[test]
+fn what_could_not_be_installed_or_built_is_refused_before_anything_is_written() {
+    let world = World::new();
+    let checkout = workspace().to_str().unwrap();
+    let local = format!("file://{checkout}");
+    for (name, from, why) in [
+        ("my factory", &FROM_GIT[..], "the factory's name"),
+        ("my/factory", &FROM_GIT, "the factory's name"),
+        ("", &FROM_GIT, "the factory's name"),
+        ("sample", &[], "--git <URL>"),
+        ("sample", &["--git", URL], "--rev <REV>"),
+        (
+            "sample",
+            &["--git", URL, "--rev", REV, "--wf-path", "../../crates/wf"],
+            "cannot be used with",
+        ),
+        ("sample", &["--git", &local, "--rev", REV], "--wf-path"),
+        ("sample", &["--git", checkout, "--rev", REV], "--wf-path"),
+        ("sample", &["--wf-path", checkout], "give crates/wf"),
+    ] {
+        let told = world.refused(name, from);
+        assert!(told.contains(why), "{name:?} {from:?}: {told}");
+        assert!(!world.harness().exists(), "{name:?} {from:?}");
+    }
+}
+
+#[test]
+fn a_directory_that_is_not_the_top_of_a_checkout_is_refused() {
+    let world = World::new();
+    let below = world.repo.join("below");
+    std::fs::create_dir(&below).unwrap();
+    let output = write_factory(&below, "sample", &FROM_GIT);
+    assert!(!output.status.success());
+    assert!(
+        said(&output).contains("is not the top of a git checkout"),
+        "{}",
+        said(&output)
+    );
+    assert!(!below.join("harness").exists());
+}
+
+#[test]
+#[ignore = "builds wf in release for a crate outside the workspace: run cargo test -p starter --test write_factory -- --ignored the_two_commands"]
+fn the_two_commands_it_prints_build_the_crate_and_set_the_repository_up() {
+    let world = World::new();
+    let told = world.written("sample", &["--wf-path", "../../crates/wf"]);
+    let home = world.dir.path().canonicalize().unwrap().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let real_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let tool_home = |variable: &str, default: &str| {
+        std::env::var_os(variable).map_or_else(|| real_home.join(default), PathBuf::from)
+    };
+    let target = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(home.join(".local/bin"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let commands: Vec<&str> = told
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .collect();
+    assert_eq!(commands.len(), 2, "{told}");
+    for command in commands {
+        let output = Command::new("sh")
+            .args(["-c", command])
+            .current_dir(&world.repo)
+            .env("CARGO_HOME", tool_home("CARGO_HOME", ".cargo"))
+            .env("RUSTUP_HOME", tool_home("RUSTUP_HOME", ".rustup"))
+            .env("CARGO_TARGET_DIR", target.path())
+            .env("HOME", &home)
+            .env("PATH", &path)
+            .env_remove("WF_STATE_DIR")
+            .env_remove("WF_UNIT")
+            .env_remove("WF_ATTEMPT")
+            .env_remove("WF_EFFECT")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{command}: {}", said(&output));
+    }
+    let shim = read(&home.join(".local/bin/sample"));
+    assert!(
+        shim.contains("--manifest-path \"$top/harness/Cargo.toml\" --bin harness -- "),
+        "{shim}"
+    );
+    assert!(read(&world.repo.join(".mcp.json")).contains("harness/mcp.sh"));
+}

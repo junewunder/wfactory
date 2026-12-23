@@ -13,6 +13,7 @@ use test_services::{OwnedServices, own_services};
 use tracker::UnitId;
 
 use crate::breach::Breach;
+use crate::injector::Awaits;
 use crate::kill::{Kills, keeper};
 use crate::landed::{Remote, unchecked_landings};
 use crate::leftovers::{self, Leftovers, StartedAt};
@@ -118,6 +119,15 @@ impl<'a> Rig<'a> {
         Ok(())
     }
 
+    pub fn up_again(&self) -> anyhow::Result<()> {
+        self.toy.json::<IgnoredAny>(&["up"])?;
+        Ok(())
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.toy.database()
+    }
+
     pub fn read_store(&self) -> anyhow::Result<Connection> {
         Ok(self.toy.store()?.read_only()?)
     }
@@ -125,19 +135,23 @@ impl<'a> Rig<'a> {
     pub fn until_drained(
         &self,
         bound: Duration,
-        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<bool>,
+        mut at_each_look: impl FnMut(Instant) -> anyhow::Result<Awaits>,
     ) -> anyhow::Result<Ended> {
         let mut list_at = (self.clock.elapsing)();
         let drained = until(self.clock.elapsing, bound, || {
             let now = (self.clock.elapsing)();
-            let watching_for_kill = at_each_look(now)?;
-            if now >= list_at {
+            let awaits = at_each_look(now)?;
+            if now >= list_at && awaits != Awaits::Undo {
                 if self.toy.units()?.iter().all(Unit::runs_no_further) {
                     return Ok(None);
                 }
                 list_at = now + POLL;
             }
-            Ok(Some(if watching_for_kill { STEP_POLL } else { POLL }))
+            Ok(Some(if awaits == Awaits::ItsStep {
+                STEP_POLL
+            } else {
+                POLL
+            }))
         })?;
         Ok(if drained {
             Ended::Drained

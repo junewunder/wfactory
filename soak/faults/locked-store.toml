@@ -1,9 +1,14 @@
 fault = "The store stays locked by another process past the wait for it"
 promises = ["a-crash-loses-nothing", "an-unlanded-attempt-keeps-its-cause"]
 recovers = "alone"
-why = "The attempt the lock ended is released without counting, and a lane takes the unit again."
-not_shown = "A real lock held past the wait while a unit is worked: the test has the program return the store's busy error."
+rig_fault = "store-locked"
+why = "A write that waits longer than the retry fails as busy. The attempt it ends is released without counting, and a lane takes the unit again. A lander it ends is started again by the keeper."
+not_shown = "A running factory under the lock in the gate: the tests hold a real lock on a fixture store, or have the program return the store's busy error. Only a soak with this fault holds it across the keeper, the lanes and the lander."
 
 [[tests]]
 file = "crates/lane/tests/store_trouble.rs"
 function = "attempts_the_store_ended_are_released_without_counting_so_the_unit_is_not_made_stuck"
+
+[[tests]]
+file = "crates/soak/src/fault.rs"
+function = "a_locked_store_refuses_a_second_writer_as_busy_until_the_undo_and_outlasts_the_retry"
