@@ -111,7 +111,7 @@ fn with_scopes(factory: Factory) -> Result<Factory, String> {
                 .check(compiles),
         )
         .scope_of(toy::scope_of);
-    for function in &toy::FUNCTIONS {
+    for function in toy::every_function() {
         let scope = Scope::new(function.name, [toy::function_file(function.name)])
             .map_err(|error| error.to_string())?
             .check(written_tests_of(function.name));
