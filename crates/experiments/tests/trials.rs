@@ -152,6 +152,55 @@ fn a_trial_outside_any_experiment_names_none_and_may_be_repeated() {
 }
 
 #[test]
+fn each_session_counts_once_toward_its_experiment_and_trials_past_the_budget_are_kept() {
+    let world = World::new();
+    let id = world.experiment("Made-up reminder", &[Event::Start]);
+    let record = world.records.read(id).unwrap();
+    let count = || world.trials.session_count(&record).unwrap();
+    let other = world.experiment("Made-up nudge", &[Event::Start]);
+    world.appends(&trial(Some(other), 1));
+    world.appends(&trial(None, 1));
+    assert_eq!(count().sessions_left(), Some(12));
+
+    let mut first = trial(Some(id), 1);
+    first.sessions.push(String::from("three"));
+    world.appends(&first);
+    assert_eq!(count().used, 3, "count each session in one trial");
+    assert_eq!(count().sessions_left(), Some(9));
+
+    let mut second = trial(Some(id), 2);
+    second.sessions = vec![String::from("three")];
+    second.sessions.extend((4..=12).map(|id| id.to_string()));
+    world.appends(&second);
+    let full = count();
+    assert_eq!(full.used, 12, "count a session shared by two trials once");
+    assert_eq!(full.sessions_left(), Some(0));
+    assert!(!full.over_budget());
+
+    let mut extra = trial(Some(id), 3);
+    extra.sessions = vec![String::from("thirteen")];
+    world.appends(&extra);
+    assert_eq!(
+        world.trials.of_experiment(id).unwrap(),
+        [first, second, extra]
+    );
+    let over = count();
+    assert_eq!(over.used, 13);
+    assert_eq!(over.sessions_left(), Some(0));
+    assert!(over.over_budget());
+}
+
+#[test]
+fn an_open_experiment_without_a_budget_has_no_session_limit() {
+    let world = World::new();
+    let id = world.experiment("Made-up reminder", &[]);
+    let record = world.records.read(id).unwrap();
+    let count = world.trials.session_count(&record).unwrap();
+    assert_eq!(count.sessions_left(), None);
+    assert!(!count.over_budget());
+}
+
+#[test]
 fn usage_not_reported_reads_back_unlike_a_reported_zero() {
     let world = World::new();
     let mut unreported = trial(None, 1);

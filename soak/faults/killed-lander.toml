@@ -1,6 +1,7 @@
 fault = "A lander or the stack lander is killed while it lands"
 promises = ["only-checked-work-lands", "a-check-runs-once", "a-run-keeps-its-stack-lander", "a-crash-loses-nothing"]
 recovers = "alone"
+rig_fault = "kill-lander"
 why = "The keeper starts it again. A lander resumes the landing from the journal, and the stack lander reads from GitHub and git what is finished and what landed."
 
 [[tests]]

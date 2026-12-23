@@ -6,6 +6,7 @@ use jiff::SignedDuration;
 use serde::Deserialize;
 
 use crate::Remote;
+use crate::kill::Target;
 use crate::rig::held;
 
 pub struct Struck<'a> {
@@ -17,16 +18,22 @@ pub struct Struck<'a> {
 
 pub type Does = fn(Struck<'_>) -> anyhow::Result<()>;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
+pub enum Inject {
+    Do(Does),
+    Kill(Target),
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct Fault {
     pub name: &'static str,
     pub while_open: &'static [&'static str],
     pub record: &'static str,
-    pub inject: Does,
+    pub inject: Inject,
     pub undo: Option<Undo>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Undo {
     pub after: Duration,
     pub does: Does,
@@ -47,12 +54,27 @@ impl Fault {
 
 pub const REMOTE_AWAY: &str = "remote-away";
 
-pub static FAULTS: [Fault; 3] = [
+const fn kill(
+    name: &'static str,
+    target: Target,
+    while_open: &'static [&'static str],
+    record: &'static str,
+) -> Fault {
+    Fault {
+        name,
+        while_open,
+        record,
+        inject: Inject::Kill(target),
+        undo: None,
+    }
+}
+
+pub static FAULTS: &[Fault] = &[
     Fault {
         name: "stalled-worker",
         while_open: &["session"],
         record: include_str!("../../../soak/faults/stalled-worker.toml"),
-        inject: |struck| Ok(std::fs::write(held(struck.root, struck.function), "")?),
+        inject: Inject::Do(|struck| Ok(std::fs::write(held(struck.root, struck.function), "")?)),
         undo: Some(Undo {
             after: Duration::from_secs(1),
             does: |struck| Ok(std::fs::remove_file(held(struck.root, struck.function))?),
@@ -62,7 +84,7 @@ pub static FAULTS: [Fault; 3] = [
         name: REMOTE_AWAY,
         while_open: &["session"],
         record: include_str!("../../../soak/faults/remote-away.toml"),
-        inject: |struck| struck.remote.take_away(),
+        inject: Inject::Do(|struck| struck.remote.take_away()),
         undo: Some(Undo {
             after: Duration::from_secs(1),
             does: |struck| struck.remote.put_back(),
@@ -72,13 +94,102 @@ pub static FAULTS: [Fault; 3] = [
         name: "remote-rewound",
         while_open: &["session"],
         record: include_str!("../../../soak/faults/remote-rewound.toml"),
-        inject: |struck| struck.remote.rewind(struck.number),
+        inject: Inject::Do(|struck| struck.remote.rewind(struck.number)),
         undo: None,
     },
+    kill(
+        "kill-keeper",
+        Target::Keeper,
+        &[
+            "workspace",
+            "gather",
+            "session",
+            "check",
+            "landing_workspace",
+            "rebase",
+            "push",
+        ],
+        include_str!("../../../soak/faults/killed-keeper.toml"),
+    ),
+    kill(
+        "kill-lane",
+        Target::Lane,
+        &["workspace", "gather", "session", "check", "rebase"],
+        include_str!("../../../soak/faults/killed-lane.toml"),
+    ),
+    kill(
+        "kill-lander",
+        Target::Lander,
+        &["landing_workspace", "rebase", "check", "push"],
+        include_str!("../../../soak/faults/killed-lander.toml"),
+    ),
+    kill(
+        "kill-session-job",
+        Target::SessionJob,
+        &["session"],
+        include_str!("../../../soak/faults/killed-session-job.toml"),
+    ),
+    kill(
+        "kill-check-job",
+        Target::CheckJob,
+        &["check"],
+        include_str!("../../../soak/faults/killed-check-job.toml"),
+    ),
+    kill(
+        "kill-lane-with-job",
+        Target::LaneWithJob,
+        &["session", "check"],
+        include_str!("../../../soak/faults/killed-lane-with-job.toml"),
+    ),
 ];
 
-pub fn names() -> [&'static str; FAULTS.len()] {
-    FAULTS.each_ref().map(|fault| fault.name)
+pub fn kills() -> impl Iterator<Item = String> {
+    FAULTS
+        .iter()
+        .filter(|fault| matches!(fault.inject, Inject::Kill(_)))
+        .flat_map(|fault| {
+            fault
+                .while_open
+                .iter()
+                .map(|step| format!("{}@{step}", fault.name))
+        })
+}
+
+pub fn named(text: &str) -> Result<Fault, String> {
+    let (name, step) = text
+        .split_once('@')
+        .map_or((text, None), |(name, step)| (name, Some(step)));
+    let fault = FAULTS
+        .iter()
+        .find(|fault| fault.name == name)
+        .ok_or_else(|| {
+            format!(
+                "unknown fault {text:?}, use stalled-worker, remote-away, remote-rewound or list the kills with --faults kill"
+            )
+        })?;
+    match (fault.inject, step) {
+        (Inject::Do(_), None) => Ok(*fault),
+        (Inject::Do(_), Some(_)) => Err(format!("use {name} without a step")),
+        (Inject::Kill(_), None) => Err(format!(
+            "name a step with {name}@STEP, or use --faults kill alone to list the choices"
+        )),
+        (Inject::Kill(_), Some(step)) => {
+            let selected = fault
+                .while_open
+                .iter()
+                .find(|&&kind| kind == step)
+                .ok_or_else(|| {
+                    format!(
+                        "{step:?} is not a toy step for {name}, choose from {}",
+                        fault.while_open.join(", ")
+                    )
+                })?;
+            Ok(Fault {
+                while_open: std::slice::from_ref(selected),
+                ..*fault
+            })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -125,13 +236,14 @@ mod tests {
 
     #[test]
     fn every_fault_of_the_rig_has_a_record_and_every_recorded_rig_fault_exists() {
-        let wrong = mismatches(&names(), &recorded());
+        let names: Vec<_> = FAULTS.iter().map(|fault| fault.name).collect();
+        let wrong = mismatches(&names, &recorded());
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
     fn every_fault_of_the_rig_carries_the_record_that_names_it_and_its_bound_reads() {
-        for fault in &FAULTS {
+        for fault in FAULTS {
             let record: toml::Table = toml::from_str(fault.record).unwrap();
             assert_eq!(
                 record.get("rig_fault").and_then(toml::Value::as_str),
@@ -150,7 +262,7 @@ mod tests {
                 name: "made-up",
                 while_open: &["session"],
                 record,
-                inject: |_| Ok(()),
+                inject: Inject::Do(|_| Ok(())),
                 undo: None,
             }
             .bound()

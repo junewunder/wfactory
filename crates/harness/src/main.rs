@@ -10,8 +10,10 @@ mod goal_commands;
 mod guide;
 mod intake;
 mod judge_changes;
+mod landings;
 mod lists;
 mod lock;
+mod model_changes;
 mod no_change;
 mod observed;
 mod offered;
@@ -120,6 +122,11 @@ fn usual_factory() -> Result<Factory, String> {
             red_tip::look_for_a_new_tip,
         )
         .every(
+            "model-changes",
+            SignedDuration::from_mins(5),
+            model_changes::ask_owner,
+        )
+        .every(
             "requeue-passing-faults",
             SignedDuration::from_mins(5),
             |hand| {
@@ -150,6 +157,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = propose::register(factory);
     factory = readiness_command::register(factory);
     factory = culprit::register(factory);
+    factory = landings::register(factory);
     factory
 }
 

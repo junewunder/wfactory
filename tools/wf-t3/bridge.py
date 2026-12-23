@@ -38,7 +38,7 @@ Optional DIR/config.json:
   {"path": [dirs prepended to PATH],
    "roots": {"ROOT": {"factories": {"NAME": {"command": [...]}}}}}
 Each factory listed for a root is another machine of its runs: its command is an argv prefix to which
-status and news arguments are appended, often bridge.py remote HOST DIR PROG.
+factory arguments are appended, often bridge.py remote HOST DIR PROG.
 """
 import datetime as dt, queue, threading
 import argparse, fcntl, hashlib, json, os, pathlib, secrets, shlex, shutil, signal, socket, subprocess, sys, time
@@ -89,9 +89,11 @@ def setup(root, factory):
     BASE.mkdir(exist_ok=True)
 
 
-def run(*args, timeout=45, check=True):
+def run(*args, timeout=45, check=True, full_error=False):
     p = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     if check and p.returncode:
+        if full_error:
+            raise RuntimeError('\n'.join(s.rstrip('\n') for s in (p.stdout, p.stderr) if s) or 'command failed')
         raise RuntimeError((p.stderr or p.stdout or 'command failed')[-1200:])
     return p.stdout.strip()
 
@@ -376,6 +378,36 @@ def stop():
         return dict(run=status().get('run'), machines=views())
 
 
+ACTIONS = [['tracker', verb] for verb in ('requeue', 'park', 'unpark', 'prioritize', 'answer', 'drop', 'note')] + [['resize'], ['up'], ['down']]
+ACTION_NAMES = ', '.join(' '.join(command) for command in ACTIONS)
+WAIT_IN_SHELL = 'Run up --when-quiet in a shell on that machine with --by NAME --note WHY. The wait can outlast the tool timeout.'
+
+
+def act(args, why, machine='local'):
+    if not any(args[:len(command)] == command for command in ACTIONS):
+        raise ValueError(f'Choose one of {ACTION_NAMES}.')
+    flags = {arg.partition('=')[0] for arg in args}
+    if flags & {'--by', '--note', '--state-dir'}:
+        raise ValueError('Leave --by, --note and --state-dir out of args. The bridge supplies the name and uses why and machine.')
+    if args[0] == 'up' and '--when-quiet' in flags:
+        raise ValueError(WAIT_IN_SHELL)
+    every = machines()
+    if machine not in every:
+        raise ValueError(f'Unknown machine {machine!r}. Choose one of {", ".join(every)}.')
+    command = every[machine]
+    with exclusive():
+        current = attended_by(status()) if OVERSEER else None
+        if not current:
+            raise ValueError('This server is not attached. Use overseer_start or overseer_take_over first.')
+        if current != OVERSEER:
+            raise ValueError(superseded_line(current))
+        if machine != 'local' and attended_by(json.loads(run(*command, 'status', '--json'))) != OVERSEER:
+            raise ValueError(f'This overseer is not attached to {machine!r}. Check who attends its run.')
+        separator = args.index('--') if '--' in args else len(args)
+        note = ['--note', why] if not why.startswith('-') else [f'--note={why}']
+        return run(*command, *args[:separator], '--by', OVERSEER, *note, *args[separator:], timeout=90, full_error=True)
+
+
 def tool(name, description, fields=None, required=None):
     return dict(name=name, description=description, inputSchema=dict(type='object', properties=fields or {}, required=required or [], additionalProperties=False))
 
@@ -387,7 +419,9 @@ tools = [
          dict(lanes=count, until=string, only={'type': 'array', 'items': string, 'minItems': 1})),
     tool('overseer_take_over', 'Use when the owner asks, in any words, for you to take over as the overseer or to oversee a run that is already going. Attaches to the open run only, and errors without starting anything when none is open. Returns the guide, the project notes, every machine\'s status and the wait command: follow the guide as your job from then on.'),
     tool('overseer_status', 'Every machine\'s run, lanes, counts and what waits on the owner, for check-ins. Changes nothing.'),
-    tool('overseer_stop', 'Only on an explicit owner request to stop the factory: runs the factory\'s down, which drains the current run.')]
+    tool('overseer_stop', 'Only on an explicit owner request to stop the factory: runs the factory\'s down, which drains the current run.'),
+    tool('overseer_act', f'Run a factory command as the attached overseer on machine (default local) and return its output. Give args as one string per argument, e.g. ["tracker", "requeue", "32"], and the reason in why. The bridge supplies --by and --note. Choose one of {ACTION_NAMES}. {WAIT_IN_SHELL}',
+         dict(args={'type': 'array', 'items': string, 'minItems': 1}, why=string, machine=string), ['args', 'why'])]
 
 
 def valid(v, s):
@@ -416,13 +450,15 @@ def call(name, a):
         return dict(run=s.get('run'), active=active(s), machines=views(s))
     if name == 'overseer_stop':
         return stop()
+    if name == 'overseer_act':
+        return act(**a)
 
 
 INSTRUCTIONS = ('When the owner asks you, in any words, to be the overseer, to start the factory and oversee it, call overseer_start. '
                 'When they ask you to take over as the overseer, or to oversee a run already going, call overseer_take_over; it never starts a run. '
                 'Either returns a guide: from then on it is your job in this thread. Follow it: orient, report once, then run its wait_command '
                 'in the background so its exit wakes you, handle what it prints, and run it again. overseer_status is for check-ins; '
-                'overseer_stop only when the owner explicitly asks to stop the factory.')
+                'overseer_stop only when the owner explicitly asks to stop the factory. Use overseer_act for factory commands on the owner\'s behalf.')
 
 
 def serve():
