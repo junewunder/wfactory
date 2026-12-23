@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use machines::experiment::State;
 
 use crate::text::SCOPE_TEXT_MAX_WORDS;
-use crate::{AdoptionId, BadId, Id, MAX_FINDINGS};
+use crate::{AdoptionId, ArmCounts, BadId, BadSlug, Id, MAX_FINDINGS, Pinned, Slug};
 
 const KEEP_LONG_MATERIAL: &str =
     "keep long material with the trial evidence under the state directory";
@@ -107,6 +107,19 @@ pub enum Problem {
         found: Vec<&'static str>,
     },
     #[error(
+        "The verdict counts for arm {:?} in {} do not add up to {} trials. Correct trials or the counts for passes ({}), fails ({}) and no_verdict ({}).",
+        counts.arm, path.display(), counts.trials, counts.passes, counts.fails, counts.no_verdict
+    )]
+    WrongTrialCount { path: PathBuf, counts: ArmCounts },
+    #[error(
+        "{} has usage.trials = {trials}, but the trial total across arms is {total}. Correct usage.trials or the trial_counts for this closing.", path.display()
+    )]
+    WrongUsageTotal {
+        path: PathBuf,
+        trials: usize,
+        total: u128,
+    },
+    #[error(
         "{title} is {status}, but its design is not the one it started with: its question, baseline, change, friction, cases, session_budget, stop_rule or arms in {} no longer match its design_fingerprint. Put the design back. {}", path.display(), ways_to_change_design(*id, *status)
     )]
     DesignChanged {
@@ -149,7 +162,7 @@ pub enum Problem {
         found: Vec<String>,
     },
     #[error(
-        "{} does not say its {}: every field of an adoption but default_arm is required, so write what is missing, also to say that nothing was replaced", path.display(), missing.join(", ")
+        "{} does not say its {}: every field of an adoption but issue, rewords and default_arm is required, so write what is missing, also to say that nothing was replaced", path.display(), missing.join(", ")
     )]
     Unstated {
         path: PathBuf,
@@ -170,6 +183,10 @@ pub enum Problem {
         standing: String,
         otherwise: &'static str,
     },
+    #[error(
+        "{} rests on an issue alone and has {scope} in its scope: an issue is evidence only for a change to {} or {}, so cite an experiment closed as supported or refuted, or take {scope} out", path.display(), Pinned::GroundRules.path(), Pinned::AgentsMd.path()
+    )]
+    OnlyAnIssue { path: PathBuf, scope: String },
     #[error(
         "{} names {scope:?}, which is no path from the repo's root: write it as git ls-files does there, such as docs/harness.md", path.display()
     )]
@@ -247,6 +264,36 @@ pub enum Problem {
         path: PathBuf,
         adoption: String,
         first: String,
+    },
+    #[error("{} is named for no migration: rename it to a slug: {why}", path.display())]
+    BadMigrationName { path: PathBuf, why: BadSlug },
+    #[error(
+        "{} does not say its {}: write what is missing. A migration says its title, the name and the path of its old and of its new implementation, and at least one [[route]]", path.display(), missing.join(", ")
+    )]
+    UnstatedMigration {
+        path: PathBuf,
+        missing: Vec<&'static str>,
+    },
+    #[error(
+        "{} lists the route {route} twice, so which side is authoritative for it cannot be told: keep one of the two, or rename one if it is another situation", path.display()
+    )]
+    RouteListedTwice { path: PathBuf, route: Slug },
+    #[error(
+        "{} has the route {route} on the new side without evidence: cite in its evidence an experiment closed as supported that proved this route, or put it on the old side with authoritative = \"old\" and what would advance it in advance_when", path.display()
+    )]
+    NewWithoutEvidence { path: PathBuf, route: Slug },
+    #[error(
+        "{} has the route {route} on the old side and does not say what would advance it: write that in its advance_when", path.display()
+    )]
+    OldWithoutAdvance { path: PathBuf, route: Slug },
+    #[error(
+        "{} has the route {route} on the new side by {title}, which is {standing}: only an experiment closed as supported moves a route, so cite one that proved this route, or put it on the old side with authoritative = \"old\" and what would advance it in advance_when", path.display()
+    )]
+    UnsupportedRoute {
+        path: PathBuf,
+        route: Slug,
+        title: String,
+        standing: String,
     },
 }
 

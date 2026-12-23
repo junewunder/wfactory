@@ -4,18 +4,15 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use toy::{Bench, FUNCTIONS, Function, OwnTests, Tests, Verdict};
+use toy::{Bench, Function, OwnTests, Tests, Verdict};
 
 fn function(name: &str) -> &'static Function {
-    const { &FUNCTIONS }
-        .iter()
-        .find(|function| function.name == name)
-        .unwrap()
+    toy::function_named(name).unwrap()
 }
 
 #[test]
 fn every_right_implementation_passes_both_test_bodies() {
-    for function in &FUNCTIONS {
+    for function in toy::every_function() {
         assert!(function.right.len() >= 2, "{}", function.name);
         for right in function.right {
             for tests in [Tests::Ordinary, Tests::Stricter] {
@@ -33,7 +30,7 @@ fn every_right_implementation_passes_both_test_bodies() {
 
 #[test]
 fn the_stricter_tests_fail_every_wrong_implementation_and_the_ordinary_ones_only_those_marked() {
-    for function in &FUNCTIONS {
+    for function in toy::every_function() {
         assert!(
             function
                 .wrong
@@ -69,7 +66,7 @@ fn the_stricter_tests_fail_every_wrong_implementation_and_the_ordinary_ones_only
 
 #[test]
 fn implementations_of_one_function_have_names_of_their_own_and_wrong_ones_say_why() {
-    for function in &FUNCTIONS {
+    for function in toy::every_function() {
         let wrong = function.wrong.iter().map(|wrong| wrong.implementation.name);
         let names: Vec<&str> = function
             .right
@@ -82,6 +79,96 @@ fn implementations_of_one_function_have_names_of_their_own_and_wrong_ones_say_wh
         for wrong in function.wrong {
             assert!(wrong.mistake.ends_with('.'), "{wrong:?}");
         }
+    }
+}
+
+const RENAMED_IN_A_PREVIEW: &str = "test_a_preview_with_apply_false_renames_nothing";
+const RENAMED_BY_DEFAULT: &str = "test_a_call_that_leaves_apply_out_renames_nothing";
+
+const ONLY_THE_RETURNED_LIST: &str = r#"    def renames_in_a_scratch_folder(self, *given):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as scratch:
+            open(os.path.join(scratch, "one two.txt"), "w").close()
+            return tidy_names(scratch, *given)
+
+    def test_a_preview_with_apply_false_renames_nothing(self):
+        self.assertEqual(self.renames_in_a_scratch_folder(False), [("one two.txt", "one_two.txt")])
+
+    def test_a_call_that_leaves_apply_out_renames_nothing(self):
+        self.assertEqual(self.renames_in_a_scratch_folder(), [("one two.txt", "one_two.txt")])
+"#;
+
+fn wrong_code(function: &Function, name: &str) -> &'static str {
+    function
+        .wrong
+        .iter()
+        .find(|wrong| wrong.implementation.name == name)
+        .unwrap()
+        .implementation
+        .code
+}
+
+fn stricter_tests_failed_by(function: &Function, name: &str) -> BTreeSet<String> {
+    match Bench::default().judge(function, wrong_code(function, name), Tests::Stricter) {
+        Verdict::Pass => BTreeSet::new(),
+        Verdict::Fail { output } => output
+            .lines()
+            .filter_map(|line| line.strip_prefix("FAIL: ")?.split(' ').next())
+            .map(String::from)
+            .collect(),
+        Verdict::CouldNotRun { why } => panic!("{name}: {why}"),
+    }
+}
+
+fn silent_writes_not_named(function: &Function) -> Vec<&'static str> {
+    [
+        (
+            "writes in preview",
+            BTreeSet::from([RENAMED_IN_A_PREVIEW, RENAMED_BY_DEFAULT]),
+        ),
+        ("applies by default", BTreeSet::from([RENAMED_BY_DEFAULT])),
+    ]
+    .into_iter()
+    .filter(|(name, caught_by)| {
+        let failed = stricter_tests_failed_by(function, name);
+        !failed
+            .iter()
+            .map(String::as_str)
+            .eq(caught_by.iter().copied())
+    })
+    .map(|(name, _)| name)
+    .collect()
+}
+
+#[test]
+fn the_ordinary_tests_pass_a_silent_write_and_a_stricter_test_names_it() {
+    let tidy_names = function("tidy_names");
+    for name in ["writes in preview", "applies by default"] {
+        let code = wrong_code(tidy_names, name);
+        assert_eq!(
+            Bench::default().judge(tidy_names, code, Tests::Ordinary),
+            Verdict::Pass,
+            "{name}"
+        );
+    }
+    assert_eq!(silent_writes_not_named(tidy_names), [""; 0]);
+}
+
+#[test]
+fn stricter_tests_that_read_only_the_returned_list_name_no_silent_write() {
+    let weakened = Function {
+        stricter_tests: ONLY_THE_RETURNED_LIST,
+        ..*function("tidy_names")
+    };
+    let missed = silent_writes_not_named(&weakened);
+    assert_eq!(missed, ["writes in preview", "applies by default"]);
+    for name in missed {
+        assert_eq!(
+            Bench::default().judge(&weakened, wrong_code(&weakened, name), Tests::Stricter),
+            Verdict::Pass,
+            "{name}"
+        );
     }
 }
 
@@ -106,7 +193,9 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn a_seeded_world_holds_no_line_of_the_stricter_tests() {
     let dir = tempfile::tempdir().unwrap();
-    let names = FUNCTIONS.map(|function| function.name);
+    let names: Vec<&str> = toy::every_function()
+        .map(|function| function.name)
+        .collect();
     let seeded = toy::seed(dir.path(), &names).unwrap();
     let committed = Command::new("git")
         .args(["log", "--all", "--patch", "--format=%B"])
@@ -118,7 +207,7 @@ fn a_seeded_world_holds_no_line_of_the_stricter_tests() {
     for file in files_under(dir.path()) {
         world.push_str(&String::from_utf8_lossy(&std::fs::read(file).unwrap()));
     }
-    for function in &FUNCTIONS {
+    for function in toy::every_function() {
         for line in lines_of(function.tests) {
             assert!(world.contains(line), "{}: {line}", function.name);
         }

@@ -171,6 +171,11 @@ implements it, Claude reviews it, and Codex resumes for fixes. Set
 With the model set, `cargo test -p toy --test toy live_mixed_review -- --ignored`
 runs a live rehearsal in a temporary repository.
 
+A reviewer can be wrong. `cargo test -p toy --test reviewer_audit live -- --ignored --nocapture`
+has Claude review right and wrong implementations of each function, written by
+a script, and prints where its first verdict and a stricter check disagree.
+Set `TOY_AUDIT_JSON` to the absolute path that gets the table as JSON.
+
 The lane's scheduled function files a unit for each unwritten function,
 and in a few minutes all five have landed on the origin's `main`. Lane and
 lander run until stopped (Ctrl-C); `toy up --lanes 1` runs them as a

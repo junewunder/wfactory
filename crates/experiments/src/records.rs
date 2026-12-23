@@ -5,6 +5,7 @@ use machines::Machine;
 use machines::experiment::{Event, State};
 
 use crate::closing::{refuse_forgetting, refuse_unclosing, set_aside};
+use crate::counts::{arm_totals, distinct_sessions};
 use crate::design::{lacks, listed};
 use crate::files::{Files, Loaded};
 use crate::fingerprint;
@@ -12,7 +13,8 @@ use crate::lineage::{refuse_link, refuse_untold_friction};
 use crate::record::folded;
 use crate::rules::Tree;
 use crate::{
-    Closing, Design, Found, Goal, Id, Lack, Lineage, Outcome, Parent, Problems, Record, Relation,
+    Closing, Design, Found, Goal, Id, Lack, Lineage, MIGRATIONS_DIRECTORY, Outcome, Parent,
+    Problems, Record, Relation, Slug, Trial,
 };
 
 pub const DIRECTORY: &str = "experiments";
@@ -95,6 +97,23 @@ pub enum Error {
     Unadopted(Problems),
     #[error("wrote no retirement, because the gate would refuse it:\n{0}")]
     Unretired(Problems),
+    #[error(
+        "there is no migration {slug}: {} does not exist. {}", path.display(),
+        if titles.is_empty() { String::from("This checkout has none") } else { format!("There are: {}", titles.join(", ")) }
+    )]
+    NoMigration {
+        slug: Slug,
+        path: PathBuf,
+        titles: Vec<String>,
+    },
+    #[error(
+        "{title} does not list the route {route}, and what was proved for another route says nothing about it: add it on the old side in {MIGRATIONS_DIRECTORY}/{slug}.toml, as a [[route]] with name = \"{route}\", authoritative = \"old\" and what would advance it in advance_when"
+    )]
+    UnlistedRoute {
+        title: String,
+        slug: Slug,
+        route: Slug,
+    },
     #[error("cannot write {id} as TOML: {why}")]
     Unwritten { id: String, why: toml::ser::Error },
     #[error("{id}: {why}")]
@@ -151,6 +170,9 @@ impl New {
             learned: Vec::new(),
             uncertain: None,
             next: None,
+            trial_counts: Vec::new(),
+            sessions_used: None,
+            usage: None,
             design_fingerprint: None,
             earlier_closings: Vec::new(),
             parent: self.parent.clone(),
@@ -261,10 +283,13 @@ impl Records {
         refuse_link(records, child, link)
     }
 
-    pub fn close(&self, id: Id, closing: &Closing) -> Result<Record, Error> {
+    pub fn close(&self, id: Id, closing: &Closing, trials: &[Trial]) -> Result<Record, Error> {
         let mut record = self.read(id)?;
         after(&record, Event::Close)?;
         closing.fill(&mut record)?;
+        record.trial_counts = arm_totals(trials);
+        record.usage = (!trials.is_empty()).then(|| crate::UsageCount::of(trials));
+        record.sessions_used = (!trials.is_empty()).then(|| distinct_sessions(trials));
         self.transition(record, Event::Close)
     }
 

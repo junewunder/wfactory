@@ -21,6 +21,7 @@ impl Tree<'_> {
         problems.extend(self.parent_loops());
         problems.extend(self.replacements());
         problems.extend(self.conclusions());
+        problems.extend(self.wrong_trial_counts());
         problems.extend(self.earlier_closings());
         problems.extend(self.changed_designs());
         problems.extend(self.overlong_texts());
@@ -139,6 +140,40 @@ impl Tree<'_> {
             .collect()
     }
 
+    fn wrong_trial_counts(&self) -> Vec<Problem> {
+        let mut wrong = Vec::new();
+        for (&id, record) in self.records {
+            let current = (&record.trial_counts, record.usage);
+            let earlier = record
+                .earlier_closings
+                .iter()
+                .map(|closing| (&closing.trial_counts, closing.usage));
+            for (arms, usage) in std::iter::once(current).chain(earlier) {
+                for counts in arms {
+                    if !counts.adds_up() {
+                        wrong.push(Problem::WrongTrialCount {
+                            path: self.at.path(id),
+                            counts: counts.clone(),
+                        });
+                    }
+                }
+                if let Some(usage) = usage
+                    && !arms.is_empty()
+                {
+                    let total: u128 = arms.iter().map(|arm| arm.trials as u128).sum();
+                    if total != usage.trials as u128 {
+                        wrong.push(Problem::WrongUsageTotal {
+                            path: self.at.path(id),
+                            trials: usage.trials,
+                            total,
+                        });
+                    }
+                }
+            }
+        }
+        wrong
+    }
+
     fn earlier_closings(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         for (&id, record) in self.records {
@@ -234,17 +269,44 @@ pub fn outside_the_repo(path: &Path, texts: Vec<Text<'_>>) -> Vec<Problem> {
 
 fn unwritten(record: &Record) -> Vec<&'static str> {
     let blank = |text: &Option<String>| text.as_ref().is_none_or(|text| text.trim().is_empty());
-    named([
+    let mut missing = named([
         record.outcome.is_none(),
         record.learned.iter().all(|text| text.trim().is_empty()),
         blank(&record.uncertain),
         blank(&record.next),
-    ])
+    ]);
+    missing_counts(
+        &mut missing,
+        record.trial_counts.is_empty(),
+        record.sessions_used,
+        record.usage,
+    );
+    missing
+}
+
+fn missing_counts(
+    missing: &mut Vec<&'static str>,
+    empty: bool,
+    sessions: Option<usize>,
+    usage: Option<crate::UsageCount>,
+) {
+    if empty && sessions.is_none() && usage.is_none() {
+        return;
+    }
+    if empty {
+        missing.push("trial_counts");
+    }
+    if sessions.is_none() {
+        missing.push("sessions_used");
+    }
+    if usage.is_none() {
+        missing.push("usage");
+    }
 }
 
 fn blank_in(earlier: &EarlierClosing) -> Vec<&'static str> {
     let blank = |text: &String| text.trim().is_empty();
-    [
+    let mut missing = [
         ("learned", earlier.learned.iter().all(blank)),
         ("uncertain", blank(&earlier.uncertain)),
         ("next", blank(&earlier.next)),
@@ -252,16 +314,33 @@ fn blank_in(earlier: &EarlierClosing) -> Vec<&'static str> {
     ]
     .into_iter()
     .filter_map(|(name, is)| is.then_some(name))
-    .collect()
+    .collect();
+    missing_counts(
+        &mut missing,
+        earlier.trial_counts.is_empty(),
+        earlier.sessions_used,
+        earlier.usage,
+    );
+    missing
 }
 
 fn present(record: &Record) -> Vec<&'static str> {
-    named([
+    let mut fields = named([
         record.outcome.is_some(),
         !record.learned.is_empty(),
         record.uncertain.is_some(),
         record.next.is_some(),
-    ])
+    ]);
+    if record.usage.is_some() {
+        fields.push("usage");
+    }
+    if record.sessions_used.is_some() {
+        fields.push("sessions_used");
+    }
+    if !record.trial_counts.is_empty() {
+        fields.push("trial_counts");
+    }
+    fields
 }
 
 fn named(which: [bool; 4]) -> Vec<&'static str> {

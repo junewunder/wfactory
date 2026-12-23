@@ -37,12 +37,19 @@ fn main() -> ExitCode {
         },
         Err(_) => factory,
     };
-    let factory = if let Ok(model) = std::env::var("TOY_CODEX_MODEL") {
-        factory
-            .named_worker("implementer", Codex::new(&model))
-            .env("TOY_CODEX_MODEL", &model)
-    } else {
-        factory
+    let factory = match Implementer::chosen() {
+        Implementer::Default => factory,
+        Implementer::Codex { model } => factory
+            .named_worker(IMPLEMENTER, Codex::new(&model))
+            .env("TOY_CODEX_MODEL", &model),
+        Implementer::Scripted { command } => {
+            factory.env(toy::IMPLEMENTER_ENV, &command).named_worker(
+                IMPLEMENTER,
+                Script {
+                    command: vec![command],
+                },
+            )
+        }
     };
     let factory = if let Ok(command) = std::env::var(toy::REQUIRES_ENV) {
         factory.requires(&command).env(toy::REQUIRES_ENV, &command)
@@ -80,6 +87,47 @@ fn main() -> ExitCode {
     .main()
 }
 
+const IMPLEMENTER: &str = "implementer";
+
+enum Implementer {
+    Default,
+    Codex { model: String },
+    Scripted { command: String },
+}
+
+impl Implementer {
+    fn chosen() -> Implementer {
+        if let Ok(command) = std::env::var(toy::IMPLEMENTER_ENV) {
+            Implementer::Scripted { command }
+        } else if let Ok(model) = std::env::var("TOY_CODEX_MODEL") {
+            Implementer::Codex { model }
+        } else {
+            Implementer::Default
+        }
+    }
+
+    fn of(review: Review) -> Implementer {
+        match review {
+            Review::No => Implementer::Default,
+            Review::AfterTheGate => Implementer::chosen(),
+        }
+    }
+
+    fn worker(&self) -> Option<WorkerChoice> {
+        match self {
+            Implementer::Default => None,
+            Implementer::Codex { .. } | Implementer::Scripted { .. } => {
+                Some(WorkerChoice::named(IMPLEMENTER))
+            }
+        }
+    }
+
+    fn hands_fixes_to_claude(&self) -> bool {
+        matches!(self, Implementer::Codex { .. })
+            && std::env::var("TOY_FIX_WITH").as_deref() == Ok("claude")
+    }
+}
+
 fn check(name: &str, command: &str) -> RunCheck {
     RunCheck {
         name: name.to_owned(),
@@ -111,7 +159,7 @@ fn with_scopes(factory: Factory) -> Result<Factory, String> {
                 .check(compiles),
         )
         .scope_of(toy::scope_of);
-    for function in &toy::FUNCTIONS {
+    for function in toy::every_function() {
         let scope = Scope::new(function.name, [toy::function_file(function.name)])
             .map_err(|error| error.to_string())?
             .check(written_tests_of(function.name));
@@ -366,8 +414,8 @@ fn solve_behind(
         Review::No => 3,
         Review::AfterTheGate => 5,
     };
-    let mixed = review == Review::AfterTheGate && std::env::var("TOY_CODEX_MODEL").is_ok();
-    let mut implementer = mixed.then(|| WorkerChoice::named("implementer"));
+    let implementer = Implementer::of(review);
+    let mut worker = implementer.worker();
     let mut continues = None;
     for _ in 0..rounds {
         let prompt = match &continues {
@@ -391,7 +439,7 @@ fn solve_behind(
             may_run: may_run.clone(),
             may_start: Vec::new(),
             read_first: vec![inputs.clone()],
-            worker: implementer.clone(),
+            worker: worker.clone(),
             continues: continues.take(),
             silent_after: None,
         };
@@ -420,8 +468,8 @@ fn solve_behind(
                     match cx.review(&workspace, &candidate, &review_ask(name, unit))? {
                         Reviewed::Pass { .. } => {}
                         Reviewed::Fix { findings } => {
-                            if mixed && std::env::var("TOY_FIX_WITH").as_deref() == Ok("claude") {
-                                implementer = None;
+                            if implementer.hands_fixes_to_claude() {
+                                worker = None;
                                 continues = None;
                             }
                             feedback = format!(
@@ -701,9 +749,7 @@ fn change_shared_code(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 }
 
 fn review_ask(name: &str, unit: &Unit) -> ReviewAsk {
-    let specification = toy::FUNCTIONS
-        .iter()
-        .find(|function| function.name == name)
+    let specification = toy::function_named(name)
         .map_or("Its tests are its specification.", |function| {
             function.description
         });
@@ -779,9 +825,7 @@ fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     })?;
     let mut children = Vec::new();
     for name in listed.lines() {
-        let description = toy::FUNCTIONS
-            .iter()
-            .find(|function| function.name == name)
+        let description = toy::function_named(name)
             .map_or("Implement it so that its tests pass.", |function| {
                 function.description
             });

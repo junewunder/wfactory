@@ -1,0 +1,9 @@
+fault = "A lane is killed while its unit asks the owner a question, waits for the answer or goes on with it"
+promises = ["a-crash-loses-nothing"]
+recovers = "alone"
+why = "The question belongs to the open session step, so the lane that resumes reads it from the store and asks nothing again. The unit waits on that one question, the next session hears the answer once, and the unit lands once."
+not_shown = "A crash of the session itself between its question and its submission: the test's session asks and submits with no lane clock read between."
+
+[[tests]]
+file = "crates/lane/tests/session_wait_crash.rs"
+function = "a_crash_at_every_clock_read_of_a_session_that_asks_the_owner_asks_once_and_lands_once"
