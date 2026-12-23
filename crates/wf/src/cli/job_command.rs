@@ -1,0 +1,126 @@
+use std::path::PathBuf;
+
+use clap::Subcommand;
+use jiff::SignedDuration;
+use machines::job;
+
+use super::parsers::{
+    parse_duration, parse_env, parse_job_state, parse_room_poll, parse_size, parse_slot,
+};
+
+#[derive(Debug, Subcommand)]
+pub enum JobCommand {
+    #[command(
+        about = "Start a command as a detached job and print its id and name",
+        after_help = format!("Its stdout and stderr go to jobs/<id>.out in the state directory. From this shell the job gets {passed}, each if it is set and --env does not set it. It gets {unit} the same way, so a job started inside a unit is still known to be in it. No other variable of this shell is passed, and the job also sees the systemd user manager's own environment.\n\nRefused for room it exits 1 with the numbers and starts nothing. With --wait it waits in wf: job room lists it from its first refusal, and the log holds when the wait began, a beat every ten minutes, and how it ended with how long it took (job.waits_for_room, job.found_room, job.left_without_room). Ctrl-C, SIGTERM or SIGHUP while it waits ends the wait with nothing started and exits 128 plus the signal, unless the signal was ignored when wf started, as SIGHUP is under nohup. A signal that arrives once the job is admitted is too late: the job starts and is printed.\n\nA job run again and again whose result depends only on its inputs is worth keeping in the cache instead: see cache --help.", passed = crate::job::PASSED_THROUGH.join(", "), unit = lane::WF_UNIT)
+    )]
+    Start {
+        #[arg(
+            long,
+            help = "Working directory of the job, where a program named by a relative path such as scripts/check.sh is found; defaults to the current directory"
+        )]
+        dir: Option<PathBuf>,
+        #[arg(long = "env", value_name = "K=V", value_parser = parse_env, help = "Set a variable for the job; repeat for more")]
+        env: Vec<(String, String)>,
+        #[arg(long, value_parser = parse_size, help = "Kill the job past this much memory, such as 512M or 2G; no swap")]
+        memory_max: Option<u64>,
+        #[arg(long, value_parser = parse_size, help = "The memory the job will reach, such as 2G: a peak you measured, or a guess you say is one, never the cap or another command's number. A first run starts only if that much is free after the reserve, what running jobs hold back and the one margin; once earlier runs of the same command recorded a peak, it is counted at the highest of the last five instead, and a running job at what it has shown after its first two minutes, above or below this. Refused otherwise, with the numbers")]
+        memory_needed: Option<u64>,
+        #[arg(long = "slot", value_name = "SLOT", value_parser = parse_slot, help = "Start the job only while this slot has room on this machine, counted over every factory's jobs, such as heavy; repeat for more")]
+        slots: Vec<String>,
+        #[arg(long, default_value = "10s", value_parser = parse_duration, help = "How long a stopped job has to exit before it is killed")]
+        stop_timeout: SignedDuration,
+        #[arg(long, value_name = "DURATION", value_parser = parse_duration, help = "Wait this long for room, such as 30m or 8h, when the job is refused for disk space, memory or a slot, in place of exiting: wf says why once on stderr and again when what it waits for changes, asks again every --poll, and starts the job as soon as it is admitted. Past it the job is refused as it is without --wait")]
+        wait: Option<SignedDuration>,
+        #[arg(long, default_value = "15s", requires = "wait", value_parser = parse_room_poll, help = "With --wait, how long to sleep between asks, from 100ms to 1m")]
+        poll: SignedDuration,
+        #[arg(
+            last = true,
+            required = true,
+            value_name = "COMMAND",
+            help = "The command and its arguments, after --"
+        )]
+        command: Vec<String>,
+    },
+    #[command(about = "List jobs, oldest first")]
+    List {
+        #[arg(long, value_parser = parse_job_state, help = "Only jobs in this state, such as running or lost")]
+        state: Option<job::State>,
+    },
+    #[command(about = "Show one job: its command, times, ending, output file and transitions")]
+    Show {
+        #[arg(help = "The job's id")]
+        id: i64,
+    },
+    #[command(about = "Ask a job to stop; follow it with observe or wait")]
+    Stop {
+        #[arg(help = "The job's id")]
+        id: i64,
+        #[arg(long, default_value = "", help = "Why it is stopped")]
+        note: String,
+    },
+    #[command(
+        about = "Ask the OS about one job, or every job not yet ended, and record what it says"
+    )]
+    Observe {
+        #[arg(help = "The job's id; all live jobs when left out")]
+        id: Option<i64>,
+    },
+    #[command(
+        about = "Observe a job until it ends and print its ending",
+        after_help = "Exits 0 when the job exited with code 0, 1 when it ended any other way, and 2 when --timeout passed first."
+    )]
+    Wait {
+        #[arg(help = "The job's id")]
+        id: i64,
+        #[arg(long, value_parser = parse_duration, help = "Give up after this long, such as 90s or 30m; waits for good when left out")]
+        timeout: Option<SignedDuration>,
+        #[arg(long, default_value = "500ms", value_parser = parse_duration, help = "How long to sleep between observations")]
+        poll: SignedDuration,
+    },
+    #[command(
+        about = "Forget every job the OS still has under this state's prefix that no live job accounts for"
+    )]
+    Sweep,
+    #[command(
+        about = "Show why a job waits: free disk space at the state directory, available memory, the reserve, what each running job on this machine declared, uses, has peaked at, is counted on and holds back, and why, whichever factory started it, the one margin, what is left to admit into, the cores and their load, this store's commands waiting for room, and who holds each slot",
+        after_help = "The reserve and the slots' capacities come from ~/.config/wf/machine.toml when it sets them, such as memory_reserve = \"4G\" and a [slots] table with heavy = 2; a slot with no capacity admits every job. A factory names the slots its own checks and jobs take: in the repo wf is built from, each full check of a lane or a session takes full-check, so full-check = 1 runs them one at a time, while the stack lander's gate takes no slot and never waits behind them. A running job holds back its declared need until it has shown its size: while it cannot be read, for its first two minutes when its command has no earlier run, and for its whole run when an older wf started it. After that it is counted at its peak, or its command's earlier peak if higher, above or below what it declared, and holds back that less what it uses. Of the jobs past their first two minutes that are counted at their own peak, only the two furthest below it hold that back, as jobs do not return to their peaks together. Beside them the room keeps one margin for any of them outgrowing what it has shown: half the most any has shown, at least 512M. A command wf is waiting to admit, for a lane, a session's tool or job start --wait, is listed from its first refusal until it starts or its caller leaves; two waits for one command are two rows. A refusal whose caller did not wait is listed apart for five minutes, by command, directory and tag, until that command starts. wf stops starting jobs when free space at the state directory falls below the smaller of 5% and 10 GiB. The cores and their load are shown, never counted."
+    )]
+    Room,
+}
+
+impl JobCommand {
+    pub fn name(&self) -> &'static str {
+        match self {
+            JobCommand::Start { .. } => "job start",
+            JobCommand::List { .. } => "job list",
+            JobCommand::Show { .. } => "job show",
+            JobCommand::Stop { .. } => "job stop",
+            JobCommand::Observe { .. } => "job observe",
+            JobCommand::Wait { .. } => "job wait",
+            JobCommand::Sweep => "job sweep",
+            JobCommand::Room => "job room",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn job_start_takes_slots_by_name_and_refuses_a_bad_one() {
+        use clap::Parser;
+
+        use crate::cli::{Cli, Command, JobCommand};
+        let started = Cli::try_parse_from([
+            "wf", "job", "start", "--slot", "heavy", "--slot", "gpu", "--", "make",
+        ])
+        .unwrap();
+        let Command::Job(JobCommand::Start { slots, .. }) = started.command else {
+            panic!("{started:?}");
+        };
+        assert_eq!(slots, ["heavy", "gpu"]);
+        assert!(
+            Cli::try_parse_from(["wf", "job", "start", "--slot", "a,b", "--", "make"]).is_err()
+        );
+    }
+}
