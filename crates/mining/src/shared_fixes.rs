@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::Path;
 
 use machines::Machine;
@@ -13,8 +14,10 @@ use crate::friction::{Kind, name_of};
 use crate::unit_work::{Checkout, NamedUnit, Unread, is_in_flight};
 
 pub const MIN_SHARED_LINES: usize = 3;
+pub const MIN_LINES_THAT_SAY_SOMETHING: usize = 2;
 pub const LINES_IN_WORDS: usize = 20;
 const CLOSES_WHAT_CAME_BEFORE: &str = "})];,";
+const OPENS_WHAT_COMES_AFTER: [char; 3] = ['{', '(', '['];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SharedFix {
@@ -103,16 +106,20 @@ struct Compared {
     line: usize,
     text: usize,
     says_something: bool,
+    only_closes: bool,
+    opens: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Place {
+#[derive(Clone, Copy)]
+struct EvenlySpaced {
     run: usize,
     first: usize,
+    step: usize,
+    count: usize,
 }
 
 struct Shared {
-    places: Vec<Place>,
+    places: Vec<EvenlySpaced>,
     len: usize,
 }
 
@@ -153,11 +160,17 @@ impl<'a> Run<'a> {
             .filter_map(|(line, added)| {
                 let text = as_compared(&added.text);
                 let says_something = text.contains(char::is_alphanumeric);
+                let only_closes = text
+                    .chars()
+                    .all(|c| c == ' ' || CLOSES_WHAT_CAME_BEFORE.contains(c));
+                let opens = text.ends_with(OPENS_WHAT_COMES_AFTER);
                 let next = texts.len();
                 (!text.is_empty()).then(|| Compared {
                     line,
                     text: *texts.entry(text).or_insert(next),
                     says_something,
+                    only_closes,
+                    opens,
                 })
             })
             .collect();
@@ -169,91 +182,191 @@ impl<'a> Run<'a> {
     }
 }
 
-fn units_at(places: &[Place], runs: &[Run<'_>]) -> BTreeSet<usize> {
-    places.iter().map(|place| runs[place.run].unit).collect()
-}
-
-fn by_text_at(offset: usize, places: &[Place], runs: &[Run<'_>]) -> BTreeMap<usize, Vec<Place>> {
-    let mut by_text: BTreeMap<usize, Vec<Place>> = BTreeMap::new();
-    for place in places {
-        if let Some(line) = runs[place.run].compared.get(place.first + offset) {
-            by_text.entry(line.text).or_default().push(*place);
+impl EvenlySpaced {
+    fn one(run: usize, first: usize) -> EvenlySpaced {
+        EvenlySpaced {
+            run,
+            first,
+            step: 0,
+            count: 1,
         }
     }
-    by_text
+
+    fn last(&self) -> usize {
+        self.first + self.step * (self.count - 1)
+    }
+
+    fn firsts(self) -> impl Iterator<Item = usize> {
+        (0..self.count).map(move |nth| self.first + self.step * nth)
+    }
+
+    fn all_but_the_last_then_the_last(self) -> impl Iterator<Item = EvenlySpaced> {
+        let before = (self.count > 1).then(|| EvenlySpaced {
+            count: self.count - 1,
+            ..self
+        });
+        before
+            .into_iter()
+            .chain([EvenlySpaced::one(self.run, self.last())])
+    }
+
+    fn joined_without_a_gap(&self, next: &EvenlySpaced, len: usize) -> Option<EvenlySpaced> {
+        if self.run != next.run {
+            return None;
+        }
+        let step = next.first - self.last();
+        let keeps_step = |places: &EvenlySpaced| places.count == 1 || places.step == step;
+        (step <= len && keeps_step(self) && keeps_step(next)).then(|| EvenlySpaced {
+            step,
+            count: self.count + next.count,
+            ..*self
+        })
+    }
+
+    fn covered(&self, len: usize) -> Range<usize> {
+        self.first..self.last() + len
+    }
 }
 
-fn all_follow_the_same_line(places: &[Place], runs: &[Run<'_>]) -> bool {
-    let mut before = places.iter().map(|place| {
-        let before = place.first.checked_sub(1)?;
-        Some(runs[place.run].compared[before].text)
+fn units_at<'a>(
+    places: impl IntoIterator<Item = &'a EvenlySpaced>,
+    runs: &[Run<'_>],
+) -> BTreeSet<usize> {
+    places
+        .into_iter()
+        .map(|place| runs[place.run].unit)
+        .collect()
+}
+
+fn how_many(places: &[EvenlySpaced]) -> usize {
+    places.iter().map(|places| places.count).sum()
+}
+
+fn by_the_line_after(
+    len: usize,
+    places: &[EvenlySpaced],
+    runs: &[Run<'_>],
+) -> Vec<Vec<EvenlySpaced>> {
+    let mut by_text: BTreeMap<usize, Vec<EvenlySpaced>> = BTreeMap::new();
+    for places in places
+        .iter()
+        .flat_map(|places| places.all_but_the_last_then_the_last())
+    {
+        let Some(line) = runs[places.run].compared.get(places.first + len) else {
+            continue;
+        };
+        let same = by_text.entry(line.text).or_default();
+        let joined = same
+            .last()
+            .and_then(|before| before.joined_without_a_gap(&places, len + 1));
+        if joined.is_some() {
+            same.pop();
+        }
+        same.push(joined.unwrap_or(places));
+    }
+    by_text.into_values().collect()
+}
+
+fn all_follow_the_same_line(places: &[EvenlySpaced], runs: &[Run<'_>]) -> bool {
+    let mut before = places.iter().flat_map(|places| {
+        places.firsts().take(2).map(|first| {
+            let before = first.checked_sub(1)?;
+            Some(runs[places.run].compared[before].text)
+        })
     });
     let first = before.next().flatten();
     first.is_some() && before.all(|text| text == first)
 }
 
+fn are_enough<'a>(lines: impl Iterator<Item = &'a Compared>) -> bool {
+    let (mut counted, mut say_something) = (0, 0);
+    lines.skip_while(|line| line.only_closes).any(|line| {
+        counted += 1;
+        say_something += usize::from(line.says_something);
+        let is_whole = say_something >= MIN_LINES_THAT_SAY_SOMETHING && !line.opens;
+        counted >= MIN_SHARED_LINES && (say_something >= MIN_SHARED_LINES || is_whole)
+    })
+}
+
 fn shared_runs(runs: &[Run<'_>]) -> Vec<Shared> {
-    let everywhere: Vec<Place> = runs
+    let everywhere: Vec<EvenlySpaced> = runs
         .iter()
         .enumerate()
-        .flat_map(|(run, of)| (0..of.compared.len()).map(move |first| Place { run, first }))
+        .flat_map(|(run, of)| {
+            (0..of.compared.len()).map(move |first| EvenlySpaced::one(run, first))
+        })
         .collect();
-    let mut open: Vec<(Vec<Place>, usize)> = by_text_at(0, &everywhere, runs)
-        .into_values()
+    let mut open: Vec<(Vec<EvenlySpaced>, usize)> = by_the_line_after(0, &everywhere, runs)
+        .into_iter()
         .map(|places| (places, 1))
         .collect();
     let mut found = Vec::new();
-    while let Some((places, mut len)) = open.pop() {
+    while let Some((mut places, mut len)) = open.pop() {
         if units_at(&places, runs).len() < 2 || all_follow_the_same_line(&places, runs) {
             continue;
         }
         let longer = loop {
-            let longer = by_text_at(len, &places, runs);
-            if !longer.values().any(|same| same.len() == places.len()) {
+            let mut longer = by_the_line_after(len, &places, runs);
+            if longer.len() != 1 || how_many(&longer[0]) != how_many(&places) {
                 break longer;
             }
+            places = longer.remove(0);
             len += 1;
         };
-        open.extend(longer.into_values().map(|places| (places, len + 1)));
+        open.extend(longer.into_iter().map(|places| (places, len + 1)));
         let shared = Shared { places, len };
-        if shared.lines_that_say_something(runs) >= MIN_SHARED_LINES {
+        if are_enough(shared.compared(runs).iter()) {
             found.push(shared);
         }
     }
     found
 }
 
+struct Untold(Vec<usize>);
+
+impl Untold {
+    fn indices(&self, lines: &Range<usize>) -> Range<usize> {
+        let before = |end: usize| self.0.partition_point(|line| *line < end);
+        before(lines.start)..before(lines.end)
+    }
+
+    fn are_enough_in(&self, lines: &Range<usize>, run: &Run<'_>) -> bool {
+        are_enough(
+            self.0[self.indices(lines)]
+                .iter()
+                .map(|line| &run.compared[*line]),
+        )
+    }
+
+    fn are_told(&mut self, lines: &Range<usize>) {
+        self.0.drain(self.indices(lines));
+    }
+}
+
 fn told_once(mut found: Vec<Shared>, runs: &[Run<'_>]) -> Vec<Shared> {
     found.sort_by_cached_key(|shared| {
         (
             Reverse(units_at(&shared.places, runs).len()),
-            Reverse(shared.lines_that_say_something(runs)),
             Reverse(shared.len),
-            shared.places.iter().min().copied(),
+            shared.places.first().map(|place| (place.run, place.first)),
         )
     });
-    let mut told: Vec<Vec<bool>> = runs
+    let mut untold: Vec<Untold> = runs
         .iter()
-        .map(|run| vec![false; run.compared.len()])
+        .map(|run| Untold((0..run.compared.len()).collect()))
         .collect();
     found.retain(|shared| {
-        let news: Vec<Place> = shared
-            .places
-            .iter()
-            .filter(|place| {
-                let said = &runs[place.run].compared;
-                shared
-                    .range_at(place)
-                    .filter(|at| said[*at].says_something && !told[place.run][*at])
-                    .count()
-                    >= MIN_SHARED_LINES
-            })
-            .copied()
-            .collect();
-        let is_news = units_at(&news, runs).len() > 1;
+        let news = shared.places.iter().filter(|places| {
+            let (untold, run) = (&untold[places.run], &runs[places.run]);
+            untold.are_enough_in(&places.covered(shared.len), run)
+                && places
+                    .firsts()
+                    .any(|first| untold.are_enough_in(&(first..first + shared.len), run))
+        });
+        let is_news = units_at(news, runs).len() > 1;
         if is_news {
-            for place in &shared.places {
-                told[place.run][shared.range_at(place)].fill(true);
+            for places in &shared.places {
+                untold[places.run].are_told(&places.covered(shared.len));
             }
         }
         is_news
@@ -262,36 +375,23 @@ fn told_once(mut found: Vec<Shared>, runs: &[Run<'_>]) -> Vec<Shared> {
 }
 
 impl Shared {
-    fn range_at(&self, place: &Place) -> std::ops::Range<usize> {
-        place.first..place.first + self.len
-    }
-
-    fn lines_that_say_something(&self, runs: &[Run<'_>]) -> usize {
-        self.places.first().map_or(0, |place| {
-            runs[place.run].compared[self.range_at(place)]
-                .iter()
-                .filter(|line| line.says_something)
-                .count()
-        })
+    fn compared<'a>(&self, runs: &'a [Run<'_>]) -> &'a [Compared] {
+        let place = &self.places[0];
+        &runs[place.run].compared[place.first..place.first + self.len]
     }
 
     fn record(&self, path: &str, runs: &[Run<'_>], carried: &[Carried]) -> SharedFix {
-        let first = self.places.iter().min();
-        let lines: Vec<String> = first
-            .map(|place| {
-                let run = &runs[place.run];
-                let compared = &run.compared[self.range_at(place)];
-                let (from, to) = (compared[0].line, compared[self.len - 1].line);
-                run.lines[from..=to]
-                    .iter()
-                    .map(|added| added.text.trim_end().to_owned())
-                    .skip_while(|line| {
-                        line.chars()
-                            .all(|c| c.is_whitespace() || CLOSES_WHAT_CAME_BEFORE.contains(c))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut compared = self
+            .compared(runs)
+            .iter()
+            .skip_while(|line| line.only_closes)
+            .map(|line| line.line);
+        let first = compared.next().unwrap_or_default();
+        let last = compared.last().unwrap_or(first);
+        let lines: Vec<String> = runs[self.places[0].run].lines[first..=last]
+            .iter()
+            .map(|added| added.text.trim_end().to_owned())
+            .collect();
         let compared: Vec<String> = lines
             .iter()
             .map(|line| as_compared(line))

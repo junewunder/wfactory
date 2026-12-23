@@ -194,7 +194,7 @@ An arm aimed at wasted calls can leave every verdict as it was, so the compariso
 
 ### A shared fix is looked for as it stood before each merge
 
-Once one unit lands a fix, every other unit that made it merges the default branch, and from then on its own diff no longer shows the fix. The units that met the conflict would be the ones left out, so `friction shared` also reads each unit's work as it stood before each such merge. Only lines that hold a letter or a digit count towards a run: two migrations that take one version number share the braces around it as well, and those would make a run of three.
+Once one unit lands a fix, every other unit that made it merges the default branch, and from then on its own diff no longer shows the fix. The units that met the conflict would be the ones left out, so `friction shared` also reads each unit's work as it stood before each such merge. Three shared lines are not always a fix: two migrations that take one version number also share the braces around it, or the head of the next block. Asking that every line hold a letter or a digit would drop those, but also a one-line helper that ends in a brace. So two such lines are enough, unless the run ends by opening a block.
 
 ### Logging is `tracing`, stored in SQLite
 

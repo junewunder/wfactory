@@ -72,6 +72,22 @@ fn a_run_inside_otherwise_different_changes_is_shared_and_ends_where_they_part()
 }
 
 #[test]
+fn a_fix_of_three_lines_is_shared_though_its_last_line_only_closes() {
+    for fix in [
+        "fn at(second: i64) -> Timestamp {\n    Timestamp::from_second(second).unwrap()\n}",
+        "if path.exists() {\n    return;\n}",
+        "fn at(second: i64) -> Timestamp\n{\n    Timestamp::from_second(second).unwrap()\n}",
+    ] {
+        let first = format!("fn first() {{\n    one();\n}}\n\n{fix}");
+        let second = format!("{fix}\n\nfn second() {{\n    two();\n}}");
+        assert_eq!(
+            lines_and_units(&found_in(&[&first, &second])),
+            [(fix.lines().collect(), vec![1, 2])]
+        );
+    }
+}
+
+#[test]
 fn whitespace_and_blank_lines_do_not_tell_two_runs_apart_or_change_the_name() {
     let elsewhere = "        fn helper() {\n\n\tlet  one = 1;\n    use_it(one);  \n        }\n";
     let shared = found_in(&[HELPER, elsewhere]);
@@ -104,6 +120,12 @@ fn a_number_two_units_both_take_is_not_shared_with_the_lines_that_only_close_and
     let entry =
         |name: &str| format!("}},\nMigration {{\n    version: 41,\n    name: \"{name}\",\n}},");
     assert_eq!(found_in(&[&entry("one"), &entry("two")]), []);
+    let last = |name: &str| format!("name: \"{name}\",\nversion: 41,\n}},\n}},");
+    assert_eq!(found_in(&[&last("one"), &last("two")]), []);
+    let head = |name: &str| {
+        format!("{name}\nPRAGMA user_version = 37;\n\";\n\nconst AFTER: [&str; 36] = [\n{name}")
+    };
+    assert_eq!(found_in(&[&head("one"), &head("two")]), []);
     let brackets = "    }\n    }\n\n    #[test]";
     assert_eq!(found_in(&[brackets, brackets]), []);
 }
@@ -140,4 +162,17 @@ fn a_large_file_two_units_both_add_is_one_run() {
     let shared = found_in(&[&text, &text]);
     assert_eq!(shared.len(), 1);
     assert_eq!(shared[0].lines.len(), 30_000);
+}
+
+#[test]
+fn a_large_file_of_repeated_lines_two_units_both_add_is_one_run() {
+    for repeated in ["0,\n", "{\n\"n\": 0\n},\n"] {
+        let text = repeated.repeat(20_000);
+        let longer = format!("first\n{text}{repeated}last");
+        for other in [&text, &longer] {
+            let shared = found_in(&[&text, other]);
+            assert_eq!(shared.len(), 1);
+            assert_eq!(shared[0].lines.len(), text.lines().count());
+        }
+    }
 }
