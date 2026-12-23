@@ -1,0 +1,101 @@
+mod add;
+mod claim;
+mod drop;
+mod label;
+mod list;
+mod needs;
+mod note;
+mod park;
+mod prioritize;
+mod questions;
+mod recall;
+mod requeue;
+mod show;
+mod units;
+
+use tracker::UnitId;
+
+use super::Call;
+use crate::cli::TrackerCommand;
+use crate::like::Given;
+use add::add;
+use claim::{claim, escalate, finish, release, renew};
+use drop::drop_unit;
+use label::label;
+use list::list;
+use needs::{need, unneed};
+use note::note;
+use park::{park, unpark};
+use prioritize::prioritize;
+use questions::{answer, question, withdraw};
+use recall::recall;
+use requeue::requeue;
+use show::show;
+
+pub use needs::PLAIN_WF_RUNS_NO_PROBES;
+
+pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyhow::Result<()> {
+    match command {
+        TrackerCommand::Add {
+            title,
+            like,
+            body,
+            kind,
+            needs,
+            from,
+            payload,
+            key,
+            labels,
+            priority,
+        } => {
+            let given = Given {
+                title: title.as_deref(),
+                body: body.as_deref(),
+                kind: kind.as_deref(),
+                payload: payload.as_ref(),
+                labels,
+                priority: *priority,
+            };
+            add(
+                &given,
+                like.map(UnitId),
+                needs,
+                from.as_deref(),
+                key.as_deref(),
+                call,
+            )
+        }
+        TrackerCommand::Label { id, changes } => label(UnitId(*id), changes, call),
+        TrackerCommand::Prioritize { id, priority, .. } => prioritize(UnitId(*id), *priority, call),
+        TrackerCommand::List { state, labels } => list(*state, labels, call),
+        TrackerCommand::Show { id } => show(UnitId(*id), call),
+        TrackerCommand::Need { id, on } => need(UnitId(*id), on, call),
+        TrackerCommand::Unneed { id, on } => unneed(UnitId(*id), on, call),
+        TrackerCommand::Question(command) => question(command, call),
+        TrackerCommand::Answer {
+            question,
+            key,
+            note,
+        } => answer(question, key.as_deref(), note, call),
+        TrackerCommand::Withdraw { question, note } => withdraw(question, note, call),
+        TrackerCommand::Claim { holder, ttl } => claim(holder, *ttl, call),
+        TrackerCommand::Renew { id, attempt, ttl } => renew(UnitId(*id), *attempt, *ttl, call),
+        TrackerCommand::Finish { id, attempt, note } => finish(UnitId(*id), *attempt, note, call),
+        TrackerCommand::Release {
+            id,
+            attempt,
+            reason,
+        } => release(UnitId(*id), *attempt, reason, call),
+        TrackerCommand::Escalate {
+            id,
+            attempt,
+            reason,
+        } => escalate(UnitId(*id), *attempt, reason, call),
+        TrackerCommand::Requeue { id, note } => requeue(UnitId(*id), note, call),
+        TrackerCommand::Note { id, text, .. } => note(UnitId(*id), text, call),
+        TrackerCommand::Recall { id, note } => recall(UnitId(*id), note, call),
+        TrackerCommand::Park { id, note } => park(UnitId(*id), note, call),
+        TrackerCommand::Unpark { id, note } => unpark(UnitId(*id), note, call),
+        TrackerCommand::Drop { id, note } => drop_unit(UnitId(*id), note, call),
+    }
+}

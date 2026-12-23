@@ -2,6 +2,8 @@ use std::path::Path;
 
 use Value::{Real, Text, Whole};
 
+use crate::exchange::Exchanged;
+
 pub const PACKAGE: &str = "catalogue";
 pub const SOURCES: &str = "src";
 
@@ -10,6 +12,16 @@ pub enum Value {
     Text(&'static str),
     Whole(i64),
     Real(f64),
+}
+
+impl From<Value> for Exchanged {
+    fn from(value: Value) -> Exchanged {
+        match value {
+            Text(text) => Exchanged::Text(String::from(text)),
+            Whole(whole) => Exchanged::Whole(whole.to_string()),
+            Real(real) => Exchanged::Real(real),
+        }
+    }
 }
 
 pub type Input = &'static [Value];

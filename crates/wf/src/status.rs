@@ -477,6 +477,8 @@ pub struct Status {
     pub disk_usage: Option<crate::disk_usage::DiskUsage>,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claims_held: Option<lane::ClaimsHeld>,
     pub attended: Option<AttendedLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lingering: Option<os::Lingering>,
@@ -582,7 +584,10 @@ impl Status {
             .map(|run| tracker::LabelFilter::only(&run.only))
             .unwrap_or_default();
         queue.runs_dry = self.runs_dry(&queue, &labels);
-        let idle = queue.idle_because(&labels);
+        let idle = match &self.claims_held {
+            Some(held) => format!("{} ({})", held_until(held), held.why),
+            None => queue.idle_because(&labels),
+        };
         queue.order_only(&labels);
         for lane in &mut self.lanes {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
@@ -630,6 +635,13 @@ impl WorkForLanes {
             _ => String::new(),
         }
     }
+}
+
+fn held_until(held: &lane::ClaimsHeld) -> String {
+    format!(
+        "new claims are held until {} at the latest",
+        clock_time(held.until)
+    )
 }
 
 fn clock_time(at: Timestamp) -> String {
@@ -815,6 +827,14 @@ impl Render for Status {
                 crate::up::describe(run, &self.unit_scopes)
             )),
             None => text.push_str("no run is open\n"),
+        }
+        if let Some(held) = &self.claims_held {
+            text.push_str(&format!(
+                "  {}, since {}: {}. What is in flight goes on, and lanes claim again once up moves the run, gives up or ends\n",
+                held_until(held),
+                clock_time(held.since),
+                held.why
+            ));
         }
         if let Some(way_back) = &self.way_back {
             text.push_str(&format!("  {}\n", way_back.line()));
@@ -1362,6 +1382,9 @@ pub fn status(
             None => None,
         },
         lingering: run.as_ref().map(|_| os.lingering()),
+        claims_held: run
+            .as_ref()
+            .and_then(|_| lane::claims_held(store.state_dir(), now)),
         run,
         unit_scopes: landers
             .scopes
