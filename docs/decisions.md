@@ -1757,6 +1757,16 @@ The lander merges the other way round, so it repeats the merge as a lane does, k
 A resolver that fails leaves its pull request to a lane rather than ending the round.
 One GitHub already calls conflicting stays with its lane, which may be pushing to it.
 
+### A stack says which heads it checks in refs that run out
+
+GitHub can start to call a pull request conflicting after the stack lander settled it, and a lane that then pushed a merge threw a passed check away.
+A commit status costs an API call for each pull request, and one a dead lander left pending would hide a failed check.
+One push names every head of the stack.
+The refs run out because nobody can take back what a dead machine said.
+A wrong clock costs only a check or a delay.
+A unit looks again as it resumes, since a lane may take it long after it was told.
+Given up: a repair already under way when a check begins still pushes.
+
 ### An entry in a list is known by its name, not by its place
 
 Git compares lines, so it reads a dependency moved past its neighbours as edits to them, and two entries added at one place as a conflict.
