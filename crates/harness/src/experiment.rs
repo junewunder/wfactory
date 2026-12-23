@@ -7,6 +7,7 @@ mod find;
 mod finding;
 mod link;
 mod list;
+mod look_back;
 mod new;
 mod plan;
 mod relate;
@@ -58,6 +59,9 @@ pub fn register(factory: Factory) -> Factory {
         .program(unit::KIND, unit::work)
         .queued_lane(unit::LANE, unit::KIND)
         .every(admission::FUNCTION, admission::EVERY, admission::admit)
+        .every(look_back::FUNCTION, look_back::EVERY, |hand| {
+            look_back::record_what_can_be_told(hand).map_err(|error| format!("{error:#}"))
+        })
 }
 
 fn command() -> Command {
