@@ -7,6 +7,7 @@ use machines::Machine;
 use machines::experiment::{Event, State};
 
 use crate::closing::refuse_unclosing;
+use crate::counts::arm_totals;
 use crate::design::{lacks, listed};
 use crate::fingerprint;
 use crate::lineage::refuse_link;
@@ -14,7 +15,7 @@ use crate::record::folded;
 use crate::rules::Tree;
 use crate::{
     Closing, Design, Found, Goal, Id, Lack, Lineage, Outcome, Parent, Problem, Problems, Record,
-    Relation,
+    Relation, Trial,
 };
 
 pub const DIRECTORY: &str = "experiments";
@@ -125,6 +126,7 @@ impl New {
             learned: Vec::new(),
             uncertain: None,
             next: None,
+            trial_counts: Vec::new(),
             design_fingerprint: None,
             parent: self.parent.clone(),
             arms: None,
@@ -240,10 +242,11 @@ impl Records {
         refuse_link(records, child, link)
     }
 
-    pub fn close(&self, id: Id, closing: &Closing) -> Result<Record, Error> {
+    pub fn close(&self, id: Id, closing: &Closing, trials: &[Trial]) -> Result<Record, Error> {
         let mut record = self.read(id)?;
         after(&record, Event::Close)?;
         closing.fill(&mut record)?;
+        record.trial_counts = arm_totals(trials);
         self.transition(record, Event::Close)
     }
 

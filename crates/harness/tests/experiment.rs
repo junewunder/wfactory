@@ -793,7 +793,8 @@ fn a_refuted_experiment_shows_each_finding_the_uncertainty_and_the_next_question
          learned: it did not help\n\
          learned: it was read\n\
          uncertain: whether two help\n\
-         next: Do two reminders help?\n"
+         next: Do two reminders help?\n\
+         no trials recorded\n"
     );
     let path = at.join("experiments/E-001.toml");
     let before = std::fs::read(&path).unwrap();
@@ -812,6 +813,55 @@ fn a_refuted_experiment_shows_each_finding_the_uncertainty_and_the_next_question
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
+}
+
+#[test]
+fn show_keeps_the_arm_totals_written_at_close_after_the_trials_are_gone() {
+    let checkout = Checkout::new();
+    let at = &checkout.second;
+    checkout.says(at, &NEW);
+    checkout.says(at, &START);
+    for (arm, case, repeat, verdict, sessions) in [
+        ("reminded", "first", 1, "fail", json!([])),
+        ("plain", "first", 1, "pass", json!(["one", "two"])),
+        ("plain", "first", 2, "pass", json!(["three"])),
+        ("plain", "second", 1, "no_verdict", json!(["four"])),
+    ] {
+        let mut trial = trial_record();
+        trial["arm"]["name"] = json!(arm);
+        trial["case"] = json!(case);
+        trial["repeat"] = json!(repeat);
+        trial["verdict"] = json!({"is": verdict});
+        if verdict == "no_verdict" {
+            trial["verdict"]["reason"] = json!("check unavailable");
+        }
+        trial["sessions"] = sessions;
+        let added = checkout.adds_trial(at, &trial);
+        assert!(added.status.success(), "{added:?}");
+    }
+    checkout.says(at, &CLOSE);
+    let text = std::fs::read_to_string(at.join("experiments/E-001.toml")).unwrap();
+    let record: Value = toml::from_str(&text).unwrap();
+    let counts = json!([
+        {"arm": "plain", "trials": 3, "passes": 2, "fails": 0, "no_verdict": 1, "sessions": 4},
+        {"arm": "reminded", "trials": 1, "passes": 0, "fails": 1, "no_verdict": 0, "sessions": 0}
+    ]);
+    assert_eq!(record["trial_counts"], counts, "{text}");
+    let show = ["experiment", "show", "E-001"];
+    let shown = checkout.says(at, &show);
+    let table = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        table.contains(
+            "ARM TRIALS PASSES FAILS NO VERDICT SESSIONS plain 3 2 0 1 4 reminded 1 0 1 0 0"
+        ),
+        "{shown}"
+    );
+    let trials = checkout.state_dir.join("trials");
+    std::fs::write(trials.join("E-001/broken.json"), "{").unwrap();
+    assert_eq!(checkout.says(at, &show), shown);
+    std::fs::remove_dir_all(trials).unwrap();
+    assert_eq!(checkout.says(at, &show), shown);
+    assert_eq!(checkout.json(at, &show)["trial_counts"], counts);
 }
 
 #[test]

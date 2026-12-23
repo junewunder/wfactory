@@ -230,6 +230,40 @@ fn a_closed_record_needs_each_part_of_its_conclusion_and_no_other_record_has_one
 }
 
 #[test]
+fn trial_counts_belong_to_the_closing_and_the_arm_name_is_public_text() {
+    let counts = r#"[[trial_counts]]
+arm = "plain"
+trials = 1
+passes = 1
+fails = 0
+no_verdict = 0
+sessions = 2
+"#;
+    for status in ["open", "running"] {
+        let early = with_status("E-001", "One", status, &format!("{FINGERPRINT}{counts}"));
+        refused(
+            &[("E-001", early)],
+            "E-001",
+            &[
+                "already has its trial_counts",
+                "remove them or correct the status",
+            ],
+        );
+    }
+    for (arm, says) in [
+        ("/made/up", "path outside the repo in trial_counts"),
+        (words(11).as_str(), "11 words in trial_counts"),
+    ] {
+        let closing = format!("{CONCLUSION}{}", counts.replace("plain", arm));
+        refused(
+            &[("E-001", with_status("E-001", "One", "closed", &closing))],
+            "E-001",
+            &[says],
+        );
+    }
+}
+
+#[test]
 fn every_problem_of_a_tree_is_reported_in_one_run() {
     let problems = Tree::of(&[
         ("reminder", open("E-001", "One", "")),

@@ -52,6 +52,7 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
         learned,
         uncertain,
         next,
+        trial_counts,
         design_fingerprint,
         parent: _,
         arms,
@@ -86,6 +87,11 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
             text,
         }));
     }
+    texts.extend(trial_counts.iter().zip(1..).map(|(counts, item)| Text {
+        field: format!("trial_counts (item {item}).arm"),
+        max_words: ARM_MAX_WORDS,
+        text: &counts.arm,
+    }));
     if let Some(Arms {
         baseline,
         changed,

@@ -22,6 +22,7 @@ pub(crate) fn of_design(record: &Record) -> String {
         learned: _,
         uncertain: _,
         next: _,
+        trial_counts: _,
         design_fingerprint: _,
         parent: _,
     } = record;

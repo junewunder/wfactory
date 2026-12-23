@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use machines::experiment::State;
 
-use crate::{BadId, Id, MAX_FINDINGS};
+use crate::{ArmCounts, BadId, Id, MAX_FINDINGS};
 
 const KEEP_LONG_MATERIAL: &str =
     "keep long material with the trial evidence under the state directory";
@@ -14,7 +14,7 @@ pub(crate) fn ways_to_change_design(id: Id, status: State) -> String {
         ""
     };
     format!(
-        "Take one of two ways to change the design. Reopen it: {close_first}set its status to open, remove its outcome, learned, uncertain and next, change the design and run experiment start {id}. Or start a new experiment that replaces it: {close_first}run experiment new with --replaces {id}."
+        "Take one of two ways to change the design. Reopen it: {close_first}set its status to open, remove its outcome, learned, uncertain, next and any trial_counts, change the design and run experiment start {id}. Or start a new experiment that replaces it: {close_first}run experiment new with --replaces {id}."
     )
 }
 
@@ -91,6 +91,11 @@ pub enum Problem {
         status: State,
         found: Vec<&'static str>,
     },
+    #[error(
+        "The verdict counts for arm {:?} in {} do not add up to {} trials. Correct trials or the counts for passes ({}), fails ({}) and no_verdict ({}).",
+        counts.arm, path.display(), counts.trials, counts.passes, counts.fails, counts.no_verdict
+    )]
+    WrongTrialCount { path: PathBuf, counts: ArmCounts },
     #[error(
         "{title} is {status}, but its design is not the one it started with: its question, baseline, change, friction, cases, session_budget, stop_rule or arms in {} no longer match its design_fingerprint. Put the design back. {}", path.display(), ways_to_change_design(*id, *status)
     )]

@@ -21,6 +21,7 @@ impl Tree<'_> {
         problems.extend(self.parent_loops());
         problems.extend(self.replacements());
         problems.extend(self.conclusions());
+        problems.extend(self.wrong_trial_counts());
         problems.extend(self.changed_designs());
         problems.extend(self.overlong_texts());
         problems.extend(self.paths_outside_the_repo());
@@ -155,6 +156,21 @@ impl Tree<'_> {
             .collect()
     }
 
+    fn wrong_trial_counts(&self) -> Vec<Problem> {
+        let mut wrong = Vec::new();
+        for (&id, record) in self.records {
+            for counts in &record.trial_counts {
+                if !counts.adds_up() {
+                    wrong.push(Problem::WrongTrialCount {
+                        path: self.at.path(id),
+                        counts: counts.clone(),
+                    });
+                }
+            }
+        }
+        wrong
+    }
+
     fn changed_designs(&self) -> Vec<Problem> {
         self.records
             .iter()
@@ -233,12 +249,16 @@ fn unwritten(record: &Record) -> Vec<&'static str> {
 }
 
 fn present(record: &Record) -> Vec<&'static str> {
-    named([
+    let mut fields = named([
         record.outcome.is_some(),
         !record.learned.is_empty(),
         record.uncertain.is_some(),
         record.next.is_some(),
-    ])
+    ]);
+    if !record.trial_counts.is_empty() {
+        fields.push("trial_counts");
+    }
+    fields
 }
 
 fn named(which: [bool; 4]) -> Vec<&'static str> {

@@ -306,7 +306,7 @@ fn a_transition_is_written_and_logged_once_and_a_refused_one_is_neither() {
             assert!(unsaid.contains(flags), "{flags}: {unsaid}");
             assert_eq!(std::fs::read(&path).unwrap(), designed);
         }
-        checkout.records.close(open.id(), &closing()).unwrap();
+        checkout.records.close(open.id(), &closing(), &[]).unwrap();
         let before = std::fs::read(&path).unwrap();
         let refused = checkout
             .records
@@ -601,7 +601,7 @@ fn a_hand_edit_to_any_part_of_a_started_design_is_refused_with_both_ways_out() {
     let running = checkout.started();
     checkout
         .records
-        .close("E-001".parse().unwrap(), &closing())
+        .close("E-001".parse().unwrap(), &closing(), &[])
         .unwrap();
     let path = checkout.records.path("E-001".parse().unwrap());
     let closed = std::fs::read_to_string(path).unwrap();
@@ -690,7 +690,7 @@ fn an_open_record_is_free_to_edit_and_each_start_fingerprints_it_afresh() {
     let again = std::fs::read_to_string(&path).unwrap();
     assert_ne!(line(&again), line(&running));
 
-    checkout.records.close(id, &closing()).unwrap();
+    checkout.records.close(id, &closing(), &[]).unwrap();
     let mut closed = checkout.records.read(id).unwrap();
     closed.outcome = None;
     closed.learned.clear();
@@ -705,6 +705,6 @@ fn an_open_record_is_free_to_edit_and_each_start_fingerprints_it_afresh() {
         "E-001.toml",
         &edited(&stale, "session_budget = 13", "session_budget = 14"),
     );
-    checkout.records.close(id, &closing()).unwrap();
+    checkout.records.close(id, &closing(), &[]).unwrap();
     assert_eq!(line(&std::fs::read_to_string(&path).unwrap()), None);
 }

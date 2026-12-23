@@ -1,14 +1,15 @@
-use experiments::{Id, Lineage, Record};
+use experiments::{ArmCounts, Id, Lineage, Record, State};
 use wf::anyhow::Result;
 use wf::clap::{self, Args};
 use wf::{Hand, Value, json};
 
-const SHOWN_OTHERWISE: [&str; 9] = [
+const SHOWN_OTHERWISE: [&str; 10] = [
     "title",
     "id",
     "name",
     "status",
     "goal",
+    "trial_counts",
     "parent",
     "replaced_by",
     "chain",
@@ -35,10 +36,32 @@ impl Show {
                 lines.extend(described(&key.replace('_', " "), value));
             }
         }
+        if lineage.record.status() == State::Closed {
+            lines.push(trial_counts(&lineage.record.trial_counts));
+        }
         lines.extend(chain(&lineage));
         lines.extend(children(&lineage));
         hand.show(&lines.join("\n"), &json)
     }
+}
+
+fn trial_counts(counts: &[ArmCounts]) -> String {
+    if counts.is_empty() {
+        return String::from("no trials recorded");
+    }
+    let mut rows =
+        vec![["ARM", "TRIALS", "PASSES", "FAILS", "NO VERDICT", "SESSIONS"].map(String::from)];
+    rows.extend(counts.iter().map(|row| {
+        [
+            row.arm.replace(['\r', '\n'], " "),
+            row.trials.to_string(),
+            row.passes.to_string(),
+            row.fails.to_string(),
+            row.no_verdict.to_string(),
+            row.sessions.to_string(),
+        ]
+    }));
+    wf::table(&rows)
 }
 
 pub fn chain(lineage: &Lineage) -> Vec<String> {
