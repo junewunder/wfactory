@@ -65,9 +65,9 @@ pub use lane::{
     Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND,
     Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver, ReviewAsk, Reviewed, Run, RunCheck,
     SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv, SessionRef, SessionStart,
-    Standing, Stands, Started, Stop, Take, TakeFailed, Took, ToolCall, ToolError, Transcript,
-    Trusted, Verdict, Wait, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
-    fence_around, issue_in_output, issue_key, parse_issue, sent_prompt_path,
+    SincePass, Standing, Stands, Started, Stop, Take, TakeFailed, Took, ToolCall, ToolError,
+    Transcript, Trusted, Verdict, Wait, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice,
+    Workspace, fence_around, issue_in_output, issue_key, parse_issue, sent_prompt_path,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
