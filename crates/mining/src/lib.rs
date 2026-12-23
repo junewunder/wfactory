@@ -11,6 +11,7 @@ mod detectors;
 mod empty_inputs;
 mod events;
 mod friction;
+mod given;
 mod jobs_directory;
 mod judged;
 mod looks;
@@ -43,6 +44,7 @@ pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
 pub use crate::friction::{
     Detour, Example, Friction, FrictionList, InSession, Kind, MAX_EXAMPLES, friction,
 };
+pub use crate::given::{ArmsGiven, SessionsGiven};
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};
 pub use crate::looks::{LookedInOn, LookedWith};
 pub use crate::offered::{OfferKind, OfferUse, OfferedReport};

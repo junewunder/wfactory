@@ -220,6 +220,10 @@ The replacement is found in the record that says `replaces`. Written in both fil
 
 One decision may rest on two experiments, and be made long after both closed. Stored in the experiment, it would edit a finished record and exist twice. What would reopen it is required because a line of guidance outlives the memory of why it is there. The adopted text is held to its file, so changing it there fails the gate until someone looks at the record again. Reopening an experiment it cites does not, since that would punish writing down a doubt. The adopted text alone may name a path outside the repo, since the tracked file already does. No check can tell that an adoption changed the default arm without giving its fingerprints; whoever reads the diff must.
 
+### An adoption is looked back at by the sessions given its arm, not by a date
+
+A merge changes nothing until `up` moves the run onto a build that has it, so counting from its date would take in sessions that never had the change. A session belongs to the arm last given to its attempt before it started: a restart gives the arm again to an attempt already at work, and the session keeps what it began with. The first comparison with enough sessions stands, since a later one would answer for whatever changed since. Both sides need enough, because a rate from a few sessions says nothing. Sessions that made no call are left out: a usage limit can end dozens at once, and they would read as a fall.
+
 ### Guidance cites an experiment only where an adoption put it
 
 A pilot's note in a rule or a prompt reads like a decision, and every session pays for it. So an experiment's id there needs an adoption scoped to that file or to a directory that holds it: an adoption for one prompt says nothing about the next. A retired adoption keeps its file but no longer counts. This file and tests may cite freely, since neither is given to every session. A command's help may show what an id looks like, but not cite one. The gate sees ids only, so a finding repeated without its id passes; whoever reads the diff must catch that.
