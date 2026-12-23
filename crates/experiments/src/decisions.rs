@@ -38,6 +38,13 @@ const ADOPT_LATER: &str = "adopt once this one has such an outcome";
 const SAY_WHAT_WAS_OBSERVED: &str = "say in observed what was seen instead";
 
 impl Decided {
+    pub fn take_problems_of_files(&mut self) -> Vec<Problem> {
+        let mut problems = std::mem::take(&mut self.experiments.problems);
+        problems.append(&mut self.adoptions.problems);
+        problems.append(&mut self.retirements.problems);
+        problems
+    }
+
     pub fn cited(&self, evidence: &[Id]) -> Vec<Record> {
         evidence
             .iter()
@@ -94,9 +101,7 @@ impl Decisions {
     }
 
     pub fn sound(&self, mut decided: Decided) -> Result<Decided, Problems> {
-        let mut problems = std::mem::take(&mut decided.experiments.problems);
-        problems.append(&mut decided.adoptions.problems);
-        problems.append(&mut decided.retirements.problems);
+        let mut problems = decided.take_problems_of_files();
         problems.append(&mut decided.migrations.problems);
         problems.extend(self.disagreements(&decided));
         Problems::none_in(problems)?;

@@ -42,6 +42,10 @@ impl FrictionName {
         &self.name
     }
 
+    pub(crate) fn sessions_do(&self) -> &'static str {
+        self.detector.sessions_do
+    }
+
     pub(crate) fn findings<'a>(&self, calls: &'a Calls) -> Findings<'a> {
         Findings::of(self.detector, calls)
     }

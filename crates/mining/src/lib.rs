@@ -8,6 +8,7 @@ mod command;
 mod comparison;
 mod count;
 mod detectors;
+mod draft;
 mod empty_inputs;
 mod events;
 mod finding_text;
@@ -47,6 +48,7 @@ pub use crate::comparison::{
 };
 pub use crate::count::{Counted, FrictionName, NoFrictionName};
 pub use crate::detectors::{ASSIGNMENT_REREAD, DETECTORS, Detector, Finds};
+pub use crate::draft::{Draft, MAX_DRAFTED_EXAMPLES};
 pub use crate::empty_inputs::{EmptyInput, GatherUnit};
 pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
 pub use crate::friction::{

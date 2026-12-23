@@ -236,6 +236,10 @@ A count means nothing later without the sessions it was taken from, so the basel
 
 A list of what secrets look like misses a name or a home directory, and nobody sees what it missed. So `friction sample` adds only what it knows: common programs, subcommands and flags, and paths inside the work tree. The shapes `friction list` counts by keep a host after `ssh`, so they are no base for it. The cost is that a factory's own program reads `<program>`, as does `scripts/x` unless run as `./scripts/x`: an entry of an array or a `case` pattern looks the same and may name another repository. After a `cd` that cannot be followed, relative paths read `<outside>`. A path inside the tree can still be private, so the owner reads the file first.
 
+### A draft issue names a check only if it was offered, and asks for as many judged sessions
+
+The name in a `run_check` call is whatever the session typed, so `friction draft` writes it only when it is one the factory offered. The title says what kind of friction it is and gives its name, since the shape it is counted by can hold a path or a host. The comparison in its **Done when** asks for as many sessions as were judged, not as many as had the friction: a friction in 5 of 200 sessions is easily missing from the next 5.
+
 ### A replaced experiment's own file does not say so
 
 The replacement is found in the record that says `replaces`. Written in both files, the link could be changed in one and not the other, and a branch that starts a replacement would edit a finished record. Only a closed experiment can be replaced, so that what it taught is written down before readers are sent past it, and by one other at most, so that they are sent to one place. The cost: a replaced file read by itself looks current.
@@ -243,6 +247,10 @@ The replacement is found in the record that says `replaces`. Written in both fil
 ### An adoption is a record beside its experiments, not a field in one
 
 One decision may rest on two experiments, and be made long after both closed. Stored in the experiment, it would edit a finished record and exist twice. What would reopen it is required because a line of guidance outlives the memory of why it is there. The adopted text is held to its file, so changing it there fails the gate until someone looks at the record again. Reopening an experiment it cites does not, since that would punish writing down a doubt. The adopted text alone may name a path outside the repo, since the tracked file already does. No check can tell that an adoption changed the default arm without giving its fingerprints; whoever reads the diff must.
+
+### An adoption due for review is found on reading and fails nothing
+
+Nobody rereads what would reopen an adoption when a later experiment overturns the one behind it. So the experiments' own records say when it is due. A mark stored in the adoption would need someone to remember it. Only a contradicting experiment closed as supported counts, since an open or inconclusive one has shown nothing yet. Failing the gate would punish whoever closed the later experiment honestly, and stop unrelated work until the adoption was settled. The cost: it surfaces only to someone who lists adoptions or shows the experiment.
 
 ### An adoption is looked back at by the sessions given its arm, not by a date
 

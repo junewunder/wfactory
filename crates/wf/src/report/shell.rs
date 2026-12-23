@@ -4,7 +4,7 @@ use std::path::Path;
 
 mod public;
 
-pub use public::PublicShell;
+pub use public::{PublicCommand, PublicShell};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
