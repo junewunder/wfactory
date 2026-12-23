@@ -112,6 +112,6 @@ By design, not a shortfall: an owner's session has no `ask_owner` (the owner is 
 
 `overseer_act` runs a factory command on the selected machine (local by default) under the attached overseer's name. It checks that the local and selected factories still name this overseer and records the reason from `why` with the action.
 
-Every wait leaves one line in a record of what the overseer was shown and when. `bridge.py wakes ROOT FACTORY` prints it, and `bridge.py --help` names its fields.
+Every wait leaves one line in a record of what the overseer was shown and when. `bridge.py wakes ROOT FACTORY` prints it, and `bridge.py --help` names its fields. `bridge.py replay FACTORY STATE-COPY --from TIME --to TIME` prints, in the same format, the wakes that news read from a copy of the state would have given between two past times, to try a change to the tiers or the waits against a recorded run.
 
 `python3 tools/wf-t3/test_bridge.py` runs it against fake factories; `cargo xtask check` runs it too.
