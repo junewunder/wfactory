@@ -1,0 +1,152 @@
+use serde::Serialize;
+use tracker::{Candidate, Child, Need, Parent, Transition, Unit, UnitId, Waiting as UnitWait};
+
+use super::needs::need_line;
+use super::units::{child_line, describe, labels_cell};
+use crate::commands::{Call, table};
+use crate::output::Render;
+
+pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
+    let now = call.now;
+    let shown = call.tracker(|tracker| {
+        let (unit, transitions) = tracker.show(id)?;
+        Ok(Shown {
+            unit,
+            needs: tracker.needs(id, now)?,
+            waiting: tracker.wait_of(id, now)?,
+            parent: tracker.parent_of(id)?,
+            children: tracker.children(id)?,
+            transitions,
+            candidates: tracker.candidates(id)?,
+        })
+    })?;
+    call.out.show(&shown)
+}
+
+#[derive(Debug, Serialize)]
+struct Shown {
+    unit: Unit,
+    needs: Vec<Need>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting: Option<UnitWait>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<Parent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    children: Vec<Child>,
+    transitions: Vec<Transition>,
+    candidates: Vec<Candidate>,
+}
+
+fn candidate_line(candidate: &Candidate) -> String {
+    let ending = match (&candidate.landed, &candidate.refusal) {
+        (Some(landed), _) => format!("landed {landed}"),
+        (None, Some(refusal)) => match serde_json::from_value::<lane::Refusal>(refusal.clone()) {
+            Ok(refusal) => format!("refused: {}", refusal.describe()),
+            Err(_) => format!("refused: {refusal}"),
+        },
+        (None, None) => String::from("not landed"),
+    };
+    let put_backs = match candidate.put_backs {
+        0 => String::new(),
+        n => format!(", put back {n} times"),
+    };
+    format!(
+        "candidate {} (attempt {}) at {} on {}: {ending}{put_backs}",
+        candidate.id, candidate.attempt, candidate.commit, candidate.base
+    )
+}
+
+fn wait_lines(waiting: &UnitWait) -> Vec<String> {
+    let mut lines = vec![format!(
+        "waits since {} (attempt {}, step {}) on:",
+        waiting.since, waiting.attempt, waiting.effect
+    )];
+    lines.extend(waiting.things.iter().map(|thing| format!("  {thing}")));
+    if waiting.wake_on_stalled {
+        lines.push(String::from(
+            "  wakes as soon as a unit it waits on is stuck or parked",
+        ));
+    }
+    if let Some(at) = waiting.give_up_at {
+        lines.push(format!("  gives up waiting at {at}"));
+    }
+    if waiting.over {
+        lines.push(String::from("the wait is over: a lane resumes it next"));
+    } else if let Some(owner) = waiting.only_the_owner_moves() {
+        lines.push(format!(
+            "only the owner can move it: {}",
+            owner
+                .iter()
+                .map(|thing| thing.for_the_owner())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    lines
+}
+
+impl Render for Shown {
+    fn human(&self) -> String {
+        let mut lines = vec![
+            describe(&self.unit),
+            format!("title: {}", self.unit.title),
+            format!("kind: {}", self.unit.kind),
+            format!("created: {}", self.unit.created_at),
+            format!("priority: {}", self.unit.priority),
+            format!("labels: {}", labels_cell(&self.unit)),
+        ];
+        if let Some(key) = &self.unit.key {
+            lines.push(format!("key: {key}"));
+        }
+        if let Some(parent) = &self.parent {
+            lines.push(format!(
+                "filed by unit {} {:?} ({}) under key {}",
+                parent.unit.id, parent.unit.title, parent.unit.state, parent.key
+            ));
+        }
+        if !self.unit.payload.is_null() {
+            lines.push(format!("payload: {}", self.unit.payload));
+        }
+        if let Some(commit) = &self.unit.starts_from {
+            lines.push(format!("starts from: {commit}"));
+        }
+        lines.extend(self.needs.iter().map(need_line));
+        if let Some(waiting) = &self.waiting {
+            lines.extend(wait_lines(waiting));
+        }
+        if !self.children.is_empty() {
+            lines.push(format!("children ({}):", self.children.len()));
+            lines.extend(self.children.iter().map(child_line));
+        }
+        if !self.unit.body.is_empty() {
+            lines.push(String::new());
+            lines.push(self.unit.body.clone());
+        }
+        if !self.candidates.is_empty() {
+            lines.push(String::new());
+            lines.extend(self.candidates.iter().map(candidate_line));
+        }
+        lines.push(String::new());
+        let mut rows = vec![[
+            String::from("AT"),
+            String::from("ATTEMPT"),
+            String::from("ACTOR"),
+            String::from("TRANSITION"),
+            String::from("NOTE"),
+        ]];
+        for transition in &self.transitions {
+            rows.push([
+                transition.at.to_string(),
+                transition.attempt.to_string(),
+                transition.actor.clone(),
+                format!(
+                    "{} --{}--> {}",
+                    transition.from, transition.event, transition.to
+                ),
+                transition.note.clone(),
+            ]);
+        }
+        lines.push(table(&rows));
+        lines.join("\n")
+    }
+}
