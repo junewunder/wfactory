@@ -736,6 +736,10 @@ The cheapest way through a gate is to delete the test that fails. The list of ju
 
 On every issue the two proofs would cost about three more runs of the workspace's tests per candidate, so an issue asks for them with `wf-prove`. An old test that fails may cover behaviour the issue asked to change, which the reviewer can tell and the harness cannot. A proof that could not tell says nothing about the work, so it neither stops nor returns it. Each table reaches the record through a file the proof writes once the tests have ended: the tests' output surrounds it in the job's, whose end is kept only for a failure. A proof that ends without its table gets no verdict, since a factory that fails to start also exits 1.
 
+### A fix a reviewer asked for is measured from the commit they read, and only told
+
+Counted from where the unit's changes began, the first round's tests would pass for proof of the fix. The answer goes in the round whose review asked, because that is where a reader sees what was found. It sends nothing back, since some findings cannot be tested. It is measured only on a candidate that goes on to review, so one sent back sooner costs no run. When the branch was merged in since the review, another change's test could be counted for the fix, so the answer is no verdict.
+
 ### The overseer sits outside the factories it watches
 
 A run can need attention precisely because no lane is making progress. Putting supervision in a lane would leave it waiting on the same capacity, and a decision about a shared machine can depend on several factories. The owner can delegate recovery without delegating a larger scope of work. Being away changes when to hear about a decision. It gives no reason to widen those permissions.

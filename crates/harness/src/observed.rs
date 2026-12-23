@@ -3,10 +3,11 @@ use std::path::Path;
 use wf::{Judged, Reviewed, RunCheck, Verdict, fence_around};
 
 use crate::judge_changes::JudgeChanges;
-use crate::test_proofs::Proof;
+use crate::test_proofs::{Proof, SinceReview};
 
 pub const HEADING: &str = "## What the harness observed";
 pub const FROM: &str = "The harness wrote this section from what it ran and read itself, up to the opening of this pull request. It covers no commit pushed after that.";
+const REVIEW: &str = "The review";
 const MOST_CHARS: usize = 8_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +16,7 @@ pub enum Judgement {
     Fail,
     NoVerdict,
     OnlyListed,
+    Answers(&'static str),
 }
 
 impl Judgement {
@@ -24,6 +26,7 @@ impl Judgement {
             Judgement::Fail => "failed",
             Judgement::NoVerdict => "no verdict",
             Judgement::OnlyListed => "listed to inform, and nothing is refused over it",
+            Judgement::Answers(answer) => answer,
         }
     }
 }
@@ -94,6 +97,10 @@ impl Observed {
     }
 
     pub fn note(&mut self, observation: Observation) {
+        self.note_in(self.rounds.len().saturating_sub(1), observation);
+    }
+
+    fn note_in(&mut self, round: usize, observation: Observation) {
         let detail = self
             .hidden
             .iter()
@@ -104,7 +111,7 @@ impl Observed {
             detail,
             ..observation
         };
-        match self.rounds.last_mut() {
+        match self.rounds.get_mut(round) {
             Some(round) => round.push(observation),
             None => self.rounds.push(vec![observation]),
         }
@@ -192,11 +199,29 @@ impl Observed {
             Reviewed::NoVerdict { why } => (Judgement::NoVerdict, why),
         };
         self.note(Observation {
-            name: String::from("The review"),
+            name: REVIEW.to_owned(),
             commit: commit.to_owned(),
             judgement,
             detail: detail.clone(),
         });
+    }
+
+    pub fn since_review(&mut self, since: &SinceReview) {
+        let observation = Observation {
+            name: String::from("The proof `new-tests`, counted from this review,"),
+            commit: since.commit.clone(),
+            judgement: Judgement::Answers(since.answer()),
+            detail: since.detail(),
+        };
+        let reviewed_in = self.rounds.iter().rposition(|round| {
+            round
+                .iter()
+                .any(|seen| seen.name == REVIEW && seen.commit == since.reviewed)
+        });
+        match reviewed_in {
+            Some(round) => self.note_in(round, observation),
+            None => self.note(observation),
+        }
     }
 
     pub fn below(&self, said: &str) -> String {
@@ -277,6 +302,48 @@ mod tests {
             ),
             "{body}"
         );
+    }
+
+    #[test]
+    fn what_a_fix_added_is_told_in_the_round_whose_review_asked_for_it() {
+        let mut observed = observed();
+        for commit in ["c1", "c2"] {
+            observed.begin_round();
+            observed.review(
+                commit,
+                &Reviewed::Fix {
+                    findings: format!("found in {commit}"),
+                },
+            );
+        }
+        observed.begin_round();
+        for (reviewed, judged) in [
+            ("c1", Judged::Pass),
+            (
+                "c2",
+                Judged::NoVerdict {
+                    why: String::from("exit 75"),
+                },
+            ),
+        ] {
+            observed.since_review(&SinceReview {
+                reviewed: reviewed.to_owned(),
+                commit: String::from("c3"),
+                proof: Proof {
+                    name: "new-tests",
+                    judged,
+                    table: String::new(),
+                },
+            });
+        }
+        let body = observed.below("I did it.");
+        for beside in [
+            "found in c1\n```\n\n**The proof `new-tests`, counted from this review,** on `c3`: a test added since the review fails on the code it read",
+            "found in c2\n```\n\n**The proof `new-tests`, counted from this review,** on `c3`: no verdict\n\n```text\nexit 75\n```",
+        ] {
+            assert!(body.contains(beside), "{beside} is missing from:\n{body}");
+        }
+        assert!(body.ends_with("### Round 3"), "{body}");
     }
 
     #[test]
