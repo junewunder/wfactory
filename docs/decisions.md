@@ -1104,7 +1104,12 @@ Given up: a waiter killed outright writes no ending, so `job room` drops it by i
 
 ### The lanes' full checks share a slot, and the stack lander's gate stays out of it
 
-A full check needs cores, not memory, so admission by memory let four start together on a 16-thread machine, and an hour of it gave no verdict. The slot has no capacity until a machine's file sets one, since how many fit depends on its cores. The stack lander lands work for every lane, so it must not wait behind one. An arm's fingerprint leaves slots out, because they change nothing a session is given. The harness's own tests read no machine file: inside a gate that holds the only place, their checks would wait for it to end. Given up: waiting checks start in no fixed order.
+A full check needs cores, not memory, so admission by memory let four start together on a 16-thread machine, and an hour of it gave no verdict.
+The slot has no capacity until a machine's file sets one, since how many fit depends on its cores.
+The stack lander lands work for every lane, so it must not wait behind one.
+An arm's fingerprint leaves slots out, because they change nothing a session is given.
+The harness's own tests read no machine file: inside a gate that holds the only place, their checks would wait for it to end.
+Given up: waiting checks start in no fixed order.
 
 ### A read of systemd is logged when it fails, is slow or changes, and following counts the rest
 
@@ -1853,7 +1858,9 @@ A question without options has nothing to choose, so its command leaves the note
 
 ### A filed unit's tokens count for one goal, though its questions may show under two
 
-A question shown under the goal of the unit's own issue and under the goal of the unit that filed it helps whoever reads either. Tokens counted under both would make the goals add up to more than was spent. So a filed unit's sessions go to the goal of its own issue, and to its filer's only when it has none.
+A question shown under the goal of the unit's own issue and under the goal of the unit that filed it helps whoever reads either.
+Tokens counted under both would make the goals add up to more than was spent.
+So a filed unit's sessions go to the goal of its own issue, and to its filer's only when it has none.
 
 ### A run's summary is written before it closes, and one that is missing is never replaced by an older one
 
