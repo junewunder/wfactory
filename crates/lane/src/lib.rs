@@ -101,8 +101,8 @@ pub use crate::build::{
 };
 pub use crate::cache_entry::waits_for_cache_entry;
 pub use crate::check::{
-    Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS,
-    NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,
+    CHECK_STEP, Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK, MayChange,
+    NO_CHECKS, NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,
     outside_what_it_may_change, verdict_of,
 };
 pub use crate::claude::{
@@ -202,9 +202,9 @@ pub use crate::run::{
 pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
 pub use crate::session::{
-    Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, Said, SessionEnded,
-    SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT,
-    WF_EFFECT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
+    Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, SESSION_STEP, Said,
+    SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript,
+    WF_ATTEMPT, WF_EFFECT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
     fresh_session_id, log_session_ended, prompt_with_footer, prompt_with_tools_footer,
     sent_prompt_path, shell_join,
 };

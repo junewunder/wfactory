@@ -5,15 +5,16 @@ use machines::Machine;
 use machines::experiment::{Event, State};
 
 use crate::closing::{refuse_forgetting, refuse_unclosing, set_aside};
+use crate::counts::{arm_totals, distinct_sessions};
 use crate::design::{lacks, listed};
 use crate::files::{Files, Loaded};
 use crate::fingerprint;
-use crate::lineage::refuse_link;
+use crate::lineage::{refuse_link, refuse_untold_friction};
 use crate::record::folded;
 use crate::rules::Tree;
 use crate::{
     Closing, Design, Found, Goal, Id, Lack, Lineage, MIGRATIONS_DIRECTORY, Outcome, Parent,
-    Problems, Record, Relation, Slug,
+    Problems, Record, Relation, Slug, Trial,
 };
 
 pub const DIRECTORY: &str = "experiments";
@@ -43,14 +44,24 @@ pub enum Error {
     #[error("the name {0:?} spans lines: give it on one line")]
     NameSpansLines(String),
     #[error(
-        "{holder} {} the name {name:?}: choose a name no experiment has used. If this follows from {holder}, relate to it instead: give experiment new or experiment relate one of --extends {id}, --reproduces {id}, --contradicts {id} and --replaces {id}",
-        if *former { "once had" } else { "has" }
+        "{holder} {} the name {name:?}: choose a name no experiment has used. If this follows from {holder}, relate to it instead: give experiment new or experiment relate one of {}",
+        if *former { "once had" } else { "has" },
+        relations_to(*id)
     )]
     NameTaken {
         name: String,
         holder: String,
         id: Id,
         former: bool,
+    },
+    #[error(
+        "{first} already targets {friction}, and this experiment does not follow from it: say how the two relate, by giving experiment new one of {}, or the same flag with an experiment that follows from {id}",
+        relations_to(*id)
+    )]
+    FrictionTaken {
+        friction: String,
+        first: String,
+        id: Id,
     },
     #[error("{0} already has that name: give experiment rename a different one")]
     SameName(String),
@@ -126,6 +137,13 @@ pub struct New {
     pub question: String,
     pub goal: Goal,
     pub parent: Option<Parent>,
+    pub targets: Option<Targeted>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Targeted {
+    pub friction: String,
+    pub baseline: String,
 }
 
 impl New {
@@ -142,9 +160,9 @@ impl New {
             status: State::INITIAL,
             goal: self.goal.clone(),
             question: self.question.trim().to_owned(),
-            baseline: None,
+            baseline: self.targets.as_ref().map(|it| it.baseline.clone()),
             change: None,
-            friction: None,
+            friction: self.targets.as_ref().map(|it| it.friction.clone()),
             cases: Vec::new(),
             session_budget: None,
             stop_rule: None,
@@ -152,6 +170,9 @@ impl New {
             learned: Vec::new(),
             uncertain: None,
             next: None,
+            trial_counts: Vec::new(),
+            sessions_used: None,
+            usage: None,
             design_fingerprint: None,
             earlier_closings: Vec::new(),
             parent: self.parent.clone(),
@@ -188,9 +209,10 @@ impl Records {
             if let Some(parent) = &record.parent {
                 self.refuse_link(&records, &record, parent)?;
             }
+            refuse_untold_friction(&records, &record)?;
             self.check_with(records, &record)?;
             if self.files.add_unless_taken(&record)? {
-                tracing::info!(name: "experiment.created", id = %id, goal = %record.goal, "experiment.created");
+                tracing::info!(name: "experiment.created", id = %id, goal = %record.goal, friction = record.friction.as_deref(), "experiment.created");
                 return Ok(record);
             }
         }
@@ -261,10 +283,13 @@ impl Records {
         refuse_link(records, child, link)
     }
 
-    pub fn close(&self, id: Id, closing: &Closing) -> Result<Record, Error> {
+    pub fn close(&self, id: Id, closing: &Closing, trials: &[Trial]) -> Result<Record, Error> {
         let mut record = self.read(id)?;
         after(&record, Event::Close)?;
         closing.fill(&mut record)?;
+        record.trial_counts = arm_totals(trials);
+        record.usage = (!trials.is_empty()).then(|| crate::UsageCount::of(trials));
+        record.sessions_used = (!trials.is_empty()).then(|| distinct_sessions(trials));
         self.transition(record, Event::Close)
     }
 
@@ -354,6 +379,10 @@ impl Records {
         };
         Problems::none_in(tree.problems())
     }
+}
+
+fn relations_to(id: Id) -> String {
+    format!("--extends {id}, --reproduces {id}, --contradicts {id} and --replaces {id}")
 }
 
 fn refuse_blank(field: &'static str, text: &str) -> Result<(), Error> {

@@ -53,12 +53,15 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
         change,
         friction,
         cases,
+        sessions_used: _,
+        usage: _,
         session_budget: _,
         stop_rule,
         outcome: _,
         learned,
         uncertain,
         next,
+        trial_counts,
         design_fingerprint,
         earlier_closings,
         parent: _,
@@ -93,6 +96,11 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
     for (earlier, item) in earlier_closings.iter().zip(1..) {
         texts.extend(of_earlier(earlier, item));
     }
+    texts.extend(trial_counts.iter().zip(1..).map(|(counts, item)| Text {
+        field: format!("trial_counts (item {item}).arm"),
+        max_words: ARM_MAX_WORDS,
+        text: &counts.arm,
+    }));
     if let Some(Arms {
         baseline,
         changed,
@@ -197,6 +205,9 @@ fn of_earlier(earlier: &EarlierClosing, item: usize) -> Vec<Text<'_>> {
         uncertain,
         next,
         reopening_evidence,
+        trial_counts,
+        sessions_used: _,
+        usage: _,
     } = earlier;
     let mut texts = each(&in_earlier(item, "learned"), FINDING_MAX_WORDS, learned);
     for (field, max_words, text) in [
@@ -209,6 +220,13 @@ fn of_earlier(earlier: &EarlierClosing, item: usize) -> Vec<Text<'_>> {
         ),
     ] {
         texts.push(one(&in_earlier(item, field), max_words, text));
+    }
+    for (nth, counts) in (1..).zip(trial_counts) {
+        texts.push(one(
+            &in_earlier(item, &format!("trial_counts (item {nth}).arm")),
+            ARM_MAX_WORDS,
+            &counts.arm,
+        ));
     }
     texts
 }

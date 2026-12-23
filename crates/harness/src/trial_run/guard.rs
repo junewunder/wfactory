@@ -175,6 +175,7 @@ mod tests {
                 question: String::from("Does it help?"),
                 goal: "#12".parse().unwrap(),
                 parent: None,
+                targets: None,
             };
             let id = self.records.create(&new).unwrap().id();
             let design = Design {

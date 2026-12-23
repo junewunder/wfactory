@@ -81,6 +81,7 @@ fn the_first_new_experiment_after_the_backfill_is_the_fourth() {
             question: String::from("Does it help?"),
             goal: "#12".parse().unwrap(),
             parent: None,
+            targets: None,
         })
         .unwrap();
     assert_eq!(created.id(), id("E-004"));

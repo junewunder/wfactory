@@ -11,6 +11,12 @@ const GATE: &str = "xtask/src/";
 const WF: [&str; 2] = ["crates/wf/src/", "crates/lane/src/"];
 const TESTS_BEGIN: &str = "#[cfg(test)]\nmod tests";
 
+impl Rules {
+    pub fn of(rules: &'static [Rule]) -> Rules {
+        Rules(rules.iter().collect())
+    }
+}
+
 fn problem(root: &Path, rule: &Rule) -> Option<String> {
     let id = rule.id;
     if !rule.is_stated() {

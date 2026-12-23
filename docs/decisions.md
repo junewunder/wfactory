@@ -32,9 +32,21 @@ A record that named only a file would stay green after its test was renamed or d
 
 The plan is what a rerun can repeat, so it must not change with a dependency: a crate may give other numbers for a seed after an update, and a command printed last month would then draw another plan. SplitMix64 is a few lines and its numbers are published. A trigger is a unit and a journaled step it has open, never a time, because the kernel orders the processes and a time would strike elsewhere on each run.
 
-### A soak's faults keep the plan's order, one at a time
+### A soak's faults keep the plan's order, one entry at a time
 
 Otherwise a rerun could inject them in another order. The units they strike rise along the plan, since lanes take units about in that order and a fault waiting on a late unit would let the earlier ones pass. A fault can still miss its moment, and the run then says it was never injected. A scripted worker waits until the rig has looked at the store twice since the worker started: without that, a worker that takes milliseconds could finish between two looks.
+
+### A soak's second fault comes while the first is active, or not at all
+
+Injected later, it would be two single faults the report calls a pair. So both strike one unit at one step when they can, and a fault that reaches the whole run joins a kill at the kill's step. Two that share no step strike neighbouring units, which lanes work at about the same time, and may miss. A kill or a fault on disk has no undo, so it counts as active for the 5 seconds systemd waits before it starts a killed keeper again. The next pair waits for that too, or three would be active. A recovery is timed from the end of both, as one fault may rightly hold up the other's recovery.
+
+### Two soak faults that share a step strike in one look, the kill first
+
+An open step is not enough for a kill: the lane records and starts the job later, and a locked store or a refused start would keep it from ever doing so. The first fault would then always stop the second. So neither strikes until one look at the store finds both ready, and then both do. A fault on disk is ready once it has something to strike, as a tree an earlier pair deleted comes back only with an attempt that a locked store would hold off. The kill goes first, because a worker leaves within milliseconds of a flag that fails it.
+
+### A soak's cap on pairs follows from the faults named, and an exclusion is written on one side
+
+A fixed cap would be too many for a store locked for 40 seconds and too few for kills. So the cap is how many of the longest pair fit in the run, each with 10 seconds to recover. A record lists the faults its own is never paired with. A moved store cannot be written under a lock, starts nothing, and has already ended its keeper, lanes and landers. The kill of a lane with its job already is a pair of kills. A lock in a tree that is deleted goes with the tree, so the two would test the deletion alone. A remote that is away has no branch to rewind.
 
 ### A soak's start faults raise a flag for a shim that never leaves the path
 
@@ -216,6 +228,10 @@ A negative or abandoned experiment teaches as much as one that worked, and is th
 
 A conclusion that was acted on and later doubted explains what was done in between, so a reopen sets it aside whole instead of clearing it. The evidence is asked for because a result reopened without any is only one somebody disliked. The closing leaves the current fields, so a list never shows a doubted outcome as the answer. As with a missing fingerprint, an earlier closing deleted by hand is left to whoever reads the diff.
 
+### An experiment opened from a friction keeps its counts, not its title or calls
+
+A count means nothing later without the sessions it was taken from, so the baseline gives their period as `friction compare` takes one, and the count can be taken again. The record is public, and a call can hold a path or a name. So can a title, since a read is titled by the file it read, so the record has only the friction's name. Two experiments on one friction that do not know of each other would each claim the same improvement, so the second must follow from the first. Two branches can still each open one, since neither sees the other's record.
+
 ### A replaced experiment's own file does not say so
 
 The replacement is found in the record that says `replaces`. Written in both files, the link could be changed in one and not the other, and a branch that starts a replacement would edit a finished record. Only a closed experiment can be replaced, so that what it taught is written down before readers are sent past it, and by one other at most, so that they are sent to one place. The cost: a replaced file read by itself looks current.
@@ -304,6 +320,10 @@ An experiment spends sessions and opens no pull request, so the label that queue
 
 An arm aimed at wasted calls can leave every verdict as it was, so the comparison shows the count beside the verdicts and lets it change none of them. Only the worker's calls count: the arm is judged on the work, and a reviewer's calls would hide a small change. A log with calls missing or cut short would read as an arm with less of the friction, so the count is then unknown, even where other calls matched. A session that started and never logged its end leaves its calls missing. A friction no detector could name is refused before the first session for the same reason: it would match nothing in either arm.
 
+### A trial whose worker reached past the take proves nothing about its arm
+
+The merged fix is one fetch away, so a pass may be a copy of the answer. It counts neither for the arm nor against it. The rules of `case leaks` are not softened: a `gh` the trial refused counts too, since the worker was looking for the answer. What the sealed check said stays in the facts, so a rule that proves too strict can be seen from the records. The trial's own world is left open, because its history ends at the base and a worker is told to read its jobs' output there. A log with no calls leaves the verdict standing, or no scripted trial could have one.
+
 ### A shared fix is looked for as it stood before each merge
 
 Once one unit lands a fix, every other unit that made it merges the default branch, and its own diff no longer shows the fix. The units that met the conflict would be left out, so `friction shared` also reads each unit's work as it stood before each such merge. Three shared lines are not always a fix: two migrations that take one version number also share the line beside it and the end of the entry. Asking that three lines hold a letter or a digit drops those, but also a one-line helper that ends in a brace. The helper opens its block and closes it, so two such lines are enough around a whole block.
@@ -315,6 +335,10 @@ Grouping by the check alone would put every failure of a gate in one row, and by
 ### A unit started after a fix was seen only if its first claim came later
 
 `friction news` answers whether landing a fix once would have spared later units. A unit already at work when the fix was first seen says nothing about that, even if it added the lines afterwards or was claimed again, so it is listed apart. Each unit is held against the fixes kept so far as well as against the other units in flight: by the time a later unit makes the fix, the first ones have often finished, and no two units in flight share it any more.
+
+### A unit's time is split by moment, never summed by row
+
+A wait for room lies inside the step that needed it, and a lane's pause can lie across several steps, so adding up rows gives more than the wall time. `spent unit` asks of each moment what held the unit: its state, then a wait of its lane, then the step. So the parts always add up, and unexplained time shows. A pause for usage names a lane and no unit, so it counts only where it kept that lane from a session: a lane may finish other steps while it is paused. The log names every lander the same, so a landing's comes from its candidate's scope and today's scopes.
 
 ### Logging is `tracing`, stored in SQLite
 
@@ -497,6 +521,10 @@ A session continued after a job it waited on is a new step in the same conversat
 ### An arm's name is all there is to it
 
 A candidate is built from the name an experiment's record or a unit's payload holds, so there is no list of candidates to keep, and a name cannot stand for more changes than it says. A change that would change nothing is refused, and changes stand in alphabetical order, because trials are counted by name and fingerprint and a second name for one arm would split its repeats. The words are joined with `+` and hold only letters, digits, dashes and underscores, since a trial's directory is named after its arm and builds run in it. `minimal` keeps the wording around the rules, because a different wording would be one more difference no name declares.
+
+### A job, rule or guide leaves by an entry that names its record
+
+A target found slow is given a job again if nothing says why the last one went. So a removed name moves to a list with what replaces it, and the gate wants the retirement record there. The replacement is in words, since a check or a line of wf's own may take a rule's place. The names offered so far are pinned beside the tests: without that second list, deleting a job would look like it never existed. Whoever deletes from both at once is left to the reader of the diff. A thing on trial is not marked, because the arm without it already says so.
 
 ### An arm hides one of wf's tools through a worker of its own
 

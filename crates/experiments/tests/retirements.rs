@@ -62,6 +62,7 @@ impl Checkout {
                 question: String::from("Does it help?"),
                 goal: "#12".parse().unwrap(),
                 parent: None,
+                targets: None,
             })
             .unwrap()
             .id();
@@ -71,7 +72,7 @@ impl Checkout {
             uncertain: String::from("nothing"),
             next: String::from("nothing"),
         };
-        self.records().close(id, &closing).unwrap();
+        self.records().close(id, &closing, &[]).unwrap();
         id
     }
 

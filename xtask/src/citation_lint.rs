@@ -205,6 +205,7 @@ mod tests {
                         question: String::from("Does it help?"),
                         goal: "#12".parse().unwrap(),
                         parent: None,
+                        targets: None,
                     })
                     .unwrap()
                     .id();
@@ -214,7 +215,7 @@ mod tests {
                     uncertain: String::from("nothing"),
                     next: String::from("nothing"),
                 };
-                records.close(id, &closing).unwrap();
+                records.close(id, &closing, &[]).unwrap();
             }
             tree
         }

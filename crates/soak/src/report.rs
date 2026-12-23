@@ -180,6 +180,7 @@ mod tests {
     use tracker::UnitId;
 
     use super::*;
+    use crate::plan::Number;
     use crate::recovery::{Stood, Strike};
 
     fn unit(id: i64, title: &str, state: State, attempt: u32, stands: Stands) -> Judged {
@@ -315,15 +316,17 @@ mod tests {
         let store =
             store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
         let strike = Strike {
-            number: 1,
+            number: Number::alone(1),
             fault: "made-up",
             removed: None,
+            rewound: None,
             unit: 1,
             bound: None,
             stood: Some(Stood {
                 injected: Timestamp::UNIX_EPOCH,
                 undone: None,
             }),
+            pair_over: None,
         };
         let recovery = Recovery::measure(strike, store.sql().unwrap(), None, |_| false).unwrap();
         let report = Report::new(

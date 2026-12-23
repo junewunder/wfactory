@@ -36,7 +36,7 @@ pub use crate::comparison::{
     Answer, CompareError, ComparedCase, ComparedFriction, Comparison, FEWEST_CLEAN_CASES, Reading,
     Summary,
 };
-pub use crate::counts::{SessionCount, TrialCounts, UsageCount, count_trials};
+pub use crate::counts::{ArmCounts, SessionCount, TrialCounts, UsageCount, count_trials};
 pub use crate::design::{Design, Lack};
 pub use crate::find::{Found, Matched};
 pub use crate::finding::{Finding, Recommendation};
@@ -52,7 +52,7 @@ pub use crate::migrations::{MIGRATIONS_DIRECTORY, Migrated, Migrations};
 pub use crate::plan::{PlanError, PlannedTrial, Side};
 pub use crate::problem::{Problem, Problems};
 pub use crate::record::{Arms, Outcome, Parent, Record, Relation};
-pub use crate::records::{DIRECTORY, Error, New, Records};
+pub use crate::records::{DIRECTORY, Error, New, Records, Targeted};
 pub use crate::retirement::{Retirement, Retires};
 pub use crate::retirements::{NewRetirement, RETIREMENTS_DIRECTORY, Retired, Retirements};
 pub use crate::slug::{BadSlug, Slug};

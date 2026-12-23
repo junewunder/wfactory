@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
 
 use experiments::{
-    Closing, Design, EarlierClosing, Event, Matched, New, Outcome, Record, Records, Relation, State,
+    Closing, Design, EarlierClosing, Event, Matched, New, Outcome, Parent, Record, Records,
+    Relation, State, Targeted,
 };
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
@@ -49,6 +50,20 @@ learned = ["it seemed to help"]
 uncertain = "whether it lasts"
 next = "wait"
 reopening_evidence = "it wore off"
+sessions_used = 2
+
+[[earlier_closings.trial_counts]]
+arm = "original"
+trials = 1
+passes = 1
+fails = 0
+no_verdict = 0
+sessions = 2
+
+[earlier_closings.usage]
+trials = 1
+trials_without_usage = 0
+input_tokens = 17
 
 [parent]
 id = "E-002"
@@ -89,6 +104,7 @@ impl Checkout {
                 question: String::from("Does it help?"),
                 goal: "#12".parse().unwrap(),
                 parent: None,
+                targets: None,
             })
             .unwrap()
     }
@@ -204,6 +220,7 @@ fn a_blank_field_or_a_name_over_two_lines_is_refused_and_writes_nothing() {
                 question: question.to_owned(),
                 goal: "#12".parse().unwrap(),
                 parent: None,
+                targets: None,
             })
             .unwrap_err()
             .to_string();
@@ -238,6 +255,7 @@ fn every_key_is_read_and_written_back_as_it_was() {
 #[test]
 fn an_unknown_key_is_refused_wherever_it_stands_with_the_file_and_the_keys_there_are() {
     for (known, unknown, offered) in [
+        ("passes", "pass", "`passes`"),
         ("stop_rule", "stop_rul", "`stop_rule`"),
         ("relation", "relashun", "`relation`"),
         ("repeats", "repeat", "`repeats`"),
@@ -314,7 +332,7 @@ fn a_transition_is_written_and_logged_once_and_a_refused_one_is_neither() {
             assert!(unsaid.contains(flags), "{flags}: {unsaid}");
             assert_eq!(std::fs::read(&path).unwrap(), designed);
         }
-        checkout.records.close(open.id(), &closing()).unwrap();
+        checkout.records.close(open.id(), &closing(), &[]).unwrap();
         let before = std::fs::read(&path).unwrap();
         let refused = checkout
             .records
@@ -439,6 +457,7 @@ impl Checkout {
                 question: question.to_owned(),
                 goal: "#12".parse().unwrap(),
                 parent: None,
+                targets: None,
             })
             .unwrap()
     }
@@ -492,6 +511,7 @@ fn a_name_another_record_has_or_had_is_refused_to_a_new_and_to_a_renamed_one() {
             question: String::from("Does it help?"),
             goal: "#12".parse().unwrap(),
             parent: None,
+            targets: None,
         };
         for refused in [
             checkout.records.create(&new).unwrap_err().to_string(),
@@ -507,6 +527,43 @@ fn a_name_another_record_has_or_had_is_refused_to_a_new_and_to_a_renamed_one() {
         }
     }
     assert_eq!(checkout.records.all().unwrap(), before);
+}
+
+#[test]
+fn an_experiment_on_a_targeted_friction_must_follow_from_one_that_targets_it() {
+    let checkout = Checkout::new();
+    let creates = |name: &str, friction: &str, extends: Option<&str>| {
+        checkout.records.create(&New {
+            name: name.to_owned(),
+            question: String::from("Does it help?"),
+            goal: "#12".parse().unwrap(),
+            parent: extends.map(|id| Parent {
+                id: id.parse().unwrap(),
+                relation: Relation::Extends,
+            }),
+            targets: Some(Targeted {
+                friction: friction.to_owned(),
+                baseline: String::from("made-up counts"),
+            }),
+        })
+    };
+    let first = creates("First", "command:1a2b3c4d", None).unwrap();
+    assert_eq!(first.friction.as_deref(), Some("command:1a2b3c4d"));
+    assert_eq!(first.baseline.as_deref(), Some("made-up counts"));
+    creates("Other", "detour:sleep-poll", None).unwrap();
+    for unrelated in [None, Some("E-002")] {
+        let refused = creates("Again", "command:1a2b3c4d", unrelated)
+            .unwrap_err()
+            .to_string();
+        for part in [
+            "First (E-001) already targets command:1a2b3c4d",
+            "--replaces E-001",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    }
+    creates("Second", "command:1a2b3c4d", Some("E-001")).unwrap();
+    creates("Third", "command:1a2b3c4d", Some("E-003")).unwrap();
 }
 
 #[test]
@@ -578,7 +635,7 @@ fn a_finding_is_searched_after_the_question_and_still_after_a_reopen_set_it_asid
         uncertain: String::from("nothing"),
         next: String::from("nothing"),
     };
-    checkout.records.close(closed, &closing).unwrap();
+    checkout.records.close(closed, &closing, &[]).unwrap();
     assert_eq!(checkout.finds_ids("lantern"), ["E-002", "E-001"]);
     assert_eq!(
         checkout.finds("ignored"),
@@ -634,7 +691,7 @@ fn a_hand_edit_to_any_part_of_a_started_design_is_refused_with_both_ways_out() {
     let running = checkout.started();
     checkout
         .records
-        .close("E-001".parse().unwrap(), &closing())
+        .close("E-001".parse().unwrap(), &closing(), &[])
         .unwrap();
     let path = checkout.records.path("E-001".parse().unwrap());
     let closed = std::fs::read_to_string(path).unwrap();
@@ -724,7 +781,7 @@ fn an_open_record_is_free_to_edit_and_each_start_fingerprints_it_afresh() {
     let again = std::fs::read_to_string(&path).unwrap();
     assert_ne!(line(&again), line(&running));
 
-    checkout.records.close(id, &closing()).unwrap();
+    checkout.records.close(id, &closing(), &[]).unwrap();
     checkout.records.reopen(id, "it wore off again").unwrap();
     assert_eq!(line(&std::fs::read_to_string(&path).unwrap()), None);
 
@@ -733,7 +790,7 @@ fn an_open_record_is_free_to_edit_and_each_start_fingerprints_it_afresh() {
         "E-001.toml",
         &edited(&stale, "session_budget = 13", "session_budget = 14"),
     );
-    checkout.records.close(id, &closing()).unwrap();
+    checkout.records.close(id, &closing(), &[]).unwrap();
     assert_eq!(line(&std::fs::read_to_string(&path).unwrap()), None);
 }
 
@@ -753,6 +810,9 @@ fn a_reopen_moves_the_closing_behind_the_earlier_ones_and_changes_nothing_else()
         uncertain: String::from("whether two help"),
         next: String::from("try two"),
         reopening_evidence: String::from("two did help"),
+        trial_counts: Vec::new(),
+        sessions_used: None,
+        usage: None,
     });
     expected.outcome = None;
     expected.learned.clear();
@@ -771,7 +831,7 @@ fn a_reopen_moves_the_closing_behind_the_earlier_ones_and_changes_nothing_else()
 fn no_transition_forgets_an_earlier_closing() {
     let checkout = Checkout::new();
     let id = checkout.creates("Made-up").id();
-    checkout.records.close(id, &closing()).unwrap();
+    checkout.records.close(id, &closing(), &[]).unwrap();
     let forgets = |record: Record, event: Event| {
         let path = checkout.records.path(id);
         let before = std::fs::read(&path).unwrap();

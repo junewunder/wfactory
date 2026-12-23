@@ -231,6 +231,80 @@ fn a_closed_record_needs_each_part_of_its_conclusion_and_no_other_record_has_one
 }
 
 #[test]
+fn trial_counts_belong_to_the_closing_and_the_arm_name_is_public_text() {
+    let counts = r#"[[trial_counts]]
+arm = "plain"
+trials = 1
+passes = 1
+fails = 0
+no_verdict = 0
+sessions = 2
+"#;
+    for status in ["open", "running"] {
+        let early = with_status("E-001", "One", status, &format!("{FINGERPRINT}{counts}"));
+        refused(
+            &[("E-001", early)],
+            "E-001",
+            &[
+                "already has its trial_counts",
+                "run experiment reopen",
+                "if it never was, remove them",
+            ],
+        );
+    }
+    let usage = "[usage]\ntrials = 1\ntrials_without_usage = 0\ninput_tokens = 17\n";
+    let sessions = "sessions_used = 2\n";
+    for (present, message) in [
+        (format!("{counts}{usage}"), "without its sessions_used:"),
+        (format!("{sessions}{usage}"), "without its trial_counts:"),
+        (format!("{sessions}{counts}"), "without its usage:"),
+        (usage.to_owned(), "without its trial_counts, sessions_used:"),
+        (
+            format!(
+                "{sessions}{counts}{}",
+                usage.replace("trials = 1", "trials = 9")
+            ),
+            "usage.trials = 9, but the trial total across arms is 1",
+        ),
+        (
+            format!(
+                "{sessions}{counts}{}",
+                usage.replace("input_tokens", "input_token")
+            ),
+            "unknown field `input_token`",
+        ),
+    ] {
+        let closing = format!("{CONCLUSION}{present}");
+        let earlier = format!(
+            "[[earlier_closings]]\nreopening_evidence = \"new results\"\n{}",
+            closing
+                .replace("[trial_counts]", "[earlier_closings.trial_counts]")
+                .replace("[usage]", "[earlier_closings.usage]")
+        );
+        for record in [
+            with_status("E-001", "One", "closed", &closing),
+            open("E-001", "One", &earlier),
+        ] {
+            refused(&[("E-001", record)], "E-001", &[message]);
+        }
+    }
+    for (arm, says) in [
+        ("/made/up", "path outside the repo in trial_counts"),
+        (words(11).as_str(), "11 words in trial_counts"),
+    ] {
+        let closing = format!(
+            "{CONCLUSION}{sessions}{}{usage}",
+            counts.replace("plain", arm)
+        );
+        refused(
+            &[("E-001", with_status("E-001", "One", "closed", &closing))],
+            "E-001",
+            &[says],
+        );
+    }
+}
+
+#[test]
 fn an_earlier_closing_is_kept_in_any_state_but_not_with_a_part_missing_or_blank() {
     const EARLIER: &str = "[[earlier_closings]]\noutcome = \"supported\"\nlearned = [\"it helped\"]\nuncertain = \"when\"\nnext = \"wait\"\nreopening_evidence = \"it did not\"\n";
     for (status, more) in [
@@ -301,6 +375,7 @@ fn a_new_experiment_under_a_used_name_is_refused_and_writes_nothing() {
             question: String::from("Does it help?"),
             goal: "#12".parse().unwrap(),
             parent: None,
+            targets: None,
         })
         .unwrap_err()
         .to_string();

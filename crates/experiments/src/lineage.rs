@@ -81,6 +81,28 @@ pub(crate) fn refuse_link(
     }
 }
 
+pub(crate) fn refuse_untold_friction(
+    records: &BTreeMap<Id, Record>,
+    new: &Record,
+) -> Result<(), Error> {
+    let targets_it = |record: &Record| record.friction == new.friction;
+    let Some(friction) = &new.friction else {
+        return Ok(());
+    };
+    let Some(first) = records.values().find(|record| targets_it(record)) else {
+        return Ok(());
+    };
+    let above = new.parent.as_ref().map(|link| upwards(records, link.id));
+    if above.into_iter().flatten().any(targets_it) {
+        return Ok(());
+    }
+    Err(Error::FrictionTaken {
+        friction: friction.clone(),
+        first: first.title(),
+        id: first.id,
+    })
+}
+
 fn upwards(records: &BTreeMap<Id, Record>, from: Id) -> Vec<&Record> {
     std::iter::successors(records.get(&from), |record| {
         records.get(&record.parent.as_ref()?.id)

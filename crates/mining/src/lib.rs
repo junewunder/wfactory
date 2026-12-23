@@ -15,6 +15,7 @@ mod given;
 mod jobs_directory;
 mod judged;
 mod looks;
+mod measured;
 mod offered;
 mod offered_commands;
 mod offers;
@@ -23,6 +24,8 @@ mod sent_back;
 mod shared_fixes;
 mod sightings;
 mod sleep_poll;
+mod spent;
+mod spent_command;
 mod telling;
 mod unit_work;
 
@@ -47,6 +50,7 @@ pub use crate::friction::{
 pub use crate::given::{ArmsGiven, SessionsGiven};
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};
 pub use crate::looks::{LookedInOn, LookedWith};
+pub use crate::measured::Measured;
 pub use crate::offered::{OfferKind, OfferUse, OfferedReport};
 pub use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, OfferedCommandUse};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
@@ -55,4 +59,5 @@ pub use crate::sent_back::{GateFailure, SentBack, SentBackExample, sent_back};
 pub use crate::shared_fixes::{
     Carried, LINES_IN_WORDS, MIN_SHARED_LINES, SharedFix, SharedFixes, shared_by, shared_fixes,
 };
+pub use crate::spent::{AttemptSpent, Part, Parts, StillRunning, UnitSpent, unit_spent};
 pub use crate::unit_work::{Checkout, NamedUnit, Unread, is_in_flight};
