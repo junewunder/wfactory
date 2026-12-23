@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tracing_subscriber::layer::SubscriberExt;
 
 type ToolCall = (String, Value);
+type Offer = (&'static str, &'static str);
 
 fn bash(command: &str) -> ToolCall {
     (String::from("Bash"), json!({"command": command}))
@@ -39,7 +40,42 @@ impl Fixture {
         Fixture { root, state_dir }
     }
 
+    fn offered(self, unit: i64, job: i64, checks: &[Offer], jobs: &[Offer]) -> Fixture {
+        let named = |commands: &[Offer]| -> Vec<Value> {
+            commands
+                .iter()
+                .map(|(name, command)| {
+                    json!({"name": name, "command": command.split(' ').collect::<Vec<_>>()})
+                })
+                .collect()
+        };
+        let input = json!({"may_run": named(checks), "may_start": named(jobs)});
+        let store = rusqlite::Connection::open(self.state_dir.join(wf::DATABASE_FILE)).unwrap();
+        store
+            .execute(
+                "INSERT OR IGNORE INTO effect (id, unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, 1, ?1, 'session', ?3, 0)",
+                rusqlite::params![job, unit, input.to_string()],
+            )
+            .unwrap();
+        store
+            .execute(
+                "UPDATE effect SET result = ?2, ended_at = 1 WHERE id = ?1 AND ended_at IS NULL",
+                rusqlite::params![job, json!({"said": "silent", "job": job}).to_string()],
+            )
+            .unwrap();
+        self
+    }
+
     fn log(self, sessions: &[(i64, i64, Vec<ToolCall>)]) -> Fixture {
+        sessions
+            .iter()
+            .fold(self, |fixture, (unit, job, _)| {
+                fixture.offered(*unit, *job, &[], &[])
+            })
+            .log_with_offers_as_they_are(sessions)
+    }
+
+    fn log_with_offers_as_they_are(self, sessions: &[(i64, i64, Vec<ToolCall>)]) -> Fixture {
         self.writes(|| {
             for (unit, job, calls) in sessions {
                 let transcript: Vec<String> = calls
@@ -272,7 +308,10 @@ impl Fixture {
 
     fn log_partial(self, spelled: Spelled, sessions: &[Partial]) -> Fixture {
         let state = self.state_dir.clone();
-        self.writes(|| {
+        let offered = sessions.iter().fold(self, |fixture, session| {
+            fixture.offered(session.unit, session.job, &[], &[])
+        });
+        offered.writes(|| {
             for session in sessions {
                 let (unit, task) = match spelled {
                     Spelled::Unit => (Some(session.unit), None),
@@ -1112,4 +1151,160 @@ fn an_input_cut_after_the_first_edit_leaves_the_detour_judged() {
         vec![read_inputs(), read_inputs(), edit()],
     ]);
     assert_eq!(reread(&found).unwrap().coverage.sessions_judged, 2);
+}
+
+const PULL_REQUEST: Offer = ("pull_request", "cargo test -p lane --test pull_request");
+const ANY_TEST: Offer = ("test", "cargo test");
+const GATE: Offer = ("gate", "cargo xtask check");
+const IN_SHELL: &str = "detour:offered-command-in-shell";
+
+fn start(name: &str) -> ToolCall {
+    served(lane::START_JOB_TOOL, json!({"name": name}))
+}
+
+fn shell_calls_of(found: &FrictionList) -> Vec<(&str, usize)> {
+    found
+        .offered_commands
+        .iter()
+        .map(|used| (used.name.as_str(), used.shell_calls))
+        .collect()
+}
+
+fn one_session(checks: &[Offer], jobs: &[Offer], calls: Vec<ToolCall>) -> FrictionList {
+    let found = Fixture::with_units(&["one"])
+        .offered(1, 10, checks, jobs)
+        .log_with_offers_as_they_are(&[(1, 10, calls)])
+        .found();
+    assert_eq!(found.coverage.sessions_judged, 1, "{found:#?}");
+    found
+}
+
+#[test]
+fn an_offered_job_run_in_the_shell_with_a_filter_counts_only_where_it_was_offered() {
+    let command = "cargo test -p lane --test pull_request opens_one -- --nocapture";
+    let sessions = [
+        (1, 10, vec![bash(command); 2]),
+        (2, 11, vec![bash(command); 2]),
+    ];
+    let found = Fixture::with_units(&["one", "two"])
+        .offered(1, 10, &[], &[PULL_REQUEST])
+        .offered(2, 11, &[GATE], &[])
+        .log_with_offers_as_they_are(&sessions)
+        .found();
+    let detour = found.named(IN_SHELL).unwrap();
+    assert_eq!(
+        (detour.kind, detour.sessions, detour.calls),
+        (Kind::Detour, 1, 2)
+    );
+    assert_eq!(detour.coverage.sessions_judged, 2);
+    assert_eq!(shell_calls_of(&found), [("pull_request", 2), ("gate", 0)]);
+}
+
+#[test]
+fn another_target_of_the_same_program_and_subcommand_is_not_the_offered_command() {
+    for other in [
+        "cargo test -p lane --test check_runs",
+        "cargo test -p lane",
+        "echo cargo test -p lane --test pull_request",
+        "echo 'cargo test -p lane --test pull_request'",
+    ] {
+        let found = one_session(&[], &[PULL_REQUEST], vec![bash(other); 2]);
+        assert_eq!(found.named(IN_SHELL), None, "{other}");
+        assert_eq!(shell_calls_of(&found), [("pull_request", 0)], "{other}");
+    }
+}
+
+#[test]
+fn what_stands_before_or_around_an_offered_command_does_not_hide_it() {
+    for command in [
+        "RUST_LOG=debug {}",
+        "cd /w/t1 && {}",
+        "cd /w/t1 && RUST_LOG=debug {} 2>&1 | tail -n 5",
+        "time {}",
+        "if {}; then echo passed; fi",
+        "time RUST_BACKTRACE=1 {}",
+        "if RUST_LOG=debug {}; then echo passed; fi",
+        "if ! RUST_LOG=debug RUST_BACKTRACE=1 {}; then echo failed; fi",
+        "for n in 1 2 3; do RUST_LOG=debug {}; done",
+        "{ RUST_LOG=debug {}; }",
+        "(cd /w/t1; {})",
+        "said=$({} 2>&1); echo $said",
+        "{} && {}",
+    ] {
+        let command = command.replace("{}", PULL_REQUEST.1);
+        let found = one_session(&[], &[PULL_REQUEST], vec![bash(&command); 2]);
+        assert_eq!(found.named(IN_SHELL).unwrap().calls, 2, "{command}");
+        assert_eq!(shell_calls_of(&found), [("pull_request", 2)], "{command}");
+    }
+}
+
+#[test]
+fn a_session_whose_offer_is_unknown_is_not_judged() {
+    let command = bash(PULL_REQUEST.1);
+    let found = Fixture::with_units(&["one", "two"])
+        .offered(1, 10, &[], &[PULL_REQUEST])
+        .log_with_offers_as_they_are(&[
+            (1, 10, vec![command.clone(); 2]),
+            (2, 11, vec![command; 2]),
+        ])
+        .found();
+    let unknown = [NotJudged {
+        reason: Reason::OfferUnknown,
+        sessions: 1,
+    }];
+    let detour = found.named(IN_SHELL).unwrap();
+    assert_eq!((detour.sessions, detour.coverage.sessions_judged), (1, 1));
+    assert_eq!(detour.coverage.not_judged, unknown);
+    assert_eq!(found.offered_commands[0].sessions_offered, 1);
+    let recurring = titled(&found, Kind::Command, "cargo test -p <arg> --test <arg>");
+    assert_eq!(
+        recurring.coverage.sessions_judged, 2,
+        "Only a count that reads the offer leaves the session out"
+    );
+    assert_eq!(found.unjudged.len(), 1);
+    assert_eq!(found.unjudged[0].job, Some(11));
+    assert_eq!(found.unjudged[0].not_judged_by, [Kind::Detour]);
+}
+
+#[test]
+fn each_offered_name_counts_the_sessions_that_ran_it_asked_for_it_and_did_both() {
+    let gate = || served(lane::RUN_CHECK_TOOL, json!({"check": "gate"}));
+    let sessions = [
+        (1, 10, vec![bash(PULL_REQUEST.1), bash(PULL_REQUEST.1)]),
+        (1, 11, vec![start("pull_request"), gate(), gate()]),
+        (
+            1,
+            12,
+            vec![start("pull_request"), bash(PULL_REQUEST.1), start("other")],
+        ),
+        (1, 13, vec![bash("ls")]),
+    ];
+    let offered = (10..14).fold(Fixture::with_units(&["one"]), |fixture, job| {
+        fixture.offered(1, job, &[GATE], &[PULL_REQUEST])
+    });
+    let found = offered.log_with_offers_as_they_are(&sessions).found();
+    let human = found.human();
+    assert!(
+        human.contains(
+            "
+IN SHELL  SHELL CALLS  ASKED FOR  BOTH  ASKED WITH  OFFERED
+2 of 4    3            2 of 4     1     start_job   pull_request
+0 of 4    0            1 of 4     0     run_check   gate"
+        ),
+        "{human}"
+    );
+}
+
+#[test]
+fn a_command_that_begins_with_two_offered_commands_counts_under_the_longer() {
+    let found = one_session(
+        &[],
+        &[ANY_TEST, PULL_REQUEST],
+        vec![
+            bash(PULL_REQUEST.1),
+            bash("cargo test -p lane --test check_runs"),
+            bash("cargo test -p lane --test pull_request one"),
+        ],
+    );
+    assert_eq!(shell_calls_of(&found), [("pull_request", 2), ("test", 1)]);
 }
