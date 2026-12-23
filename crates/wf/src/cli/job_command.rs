@@ -56,7 +56,7 @@ pub enum JobCommand {
     Stop {
         #[arg(help = "The job's id")]
         id: i64,
-        #[arg(long, default_value = "", help = "Why it is stopped")]
+        #[arg(long, alias = "why", default_value = "", help = "Why it is stopped")]
         note: String,
     },
     #[command(

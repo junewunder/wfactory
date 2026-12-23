@@ -49,12 +49,12 @@ pub fn execute(
         Command::Job(job) => {
             return crate::job::execute(job, state_dir, clock, memory_reserve, out);
         }
-        Command::Checks { at } => {
+        Command::Checks(asked) => {
             let root = crate::logging::git_toplevel().context(
                 "checks reads commits from the factory's checkout, and this directory is not in a git checkout: run it from the checkout the lanes work",
             )?;
-            let rev = match at {
-                Some(rev) => rev.clone(),
+            let rev = match asked.commit() {
+                Some(rev) => rev.to_owned(),
                 None => crate::checks::default_at(&root, factory.branch)?,
             };
             let mut store = open_store(state_dir, now)?;

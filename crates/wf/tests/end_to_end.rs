@@ -354,6 +354,9 @@ fn tracker_verbs_live_under_tracker_only() {
             "{verb}: {stderr}"
         );
     }
+    let refused = failing(temp.path(), &["show", "1"]);
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(stderr.contains("`wf tracker show`"), "{stderr}");
     wf(temp.path(), &["tracker", "add", "x"]);
     let commands = wf_json(
         temp.path(),

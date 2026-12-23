@@ -75,7 +75,12 @@ pub struct UpArgs {
         help = "Move the open run back to the wf build it was on before its last move, and to the store as it stood then, which status names. It stops the lanes, landers and every session started since, brings the kept store up to date from the branches, pull requests, issues and the store it replaces, and starts the lanes on the kept wf build. A unit that landed since is done, and one with work on its branch or a pull request goes on from there or is left stuck for you with the reason. The run keeps the lanes, stop time and settings it has now. The store it replaces is set aside in set-aside in the state directory. Cut off partway, run it again to finish. With --dry-run it changes nothing and lists each unit that changed since and what becomes of it"
     )]
     pub back: bool,
-    #[arg(long, default_value = "", help = "Why the run starts or changes")]
+    #[arg(
+        long,
+        alias = "why",
+        default_value = "",
+        help = "Why the run starts or changes"
+    )]
     pub note: String,
 }
 
@@ -93,7 +98,7 @@ pub struct GrantArgs {
         help = "What to allow: drop, later-stop or wider-run"
     )]
     pub action: Option<tracker::Grantable>,
-    #[arg(long, value_name = "WHY", help = "Why you allow it")]
+    #[arg(long, alias = "why", value_name = "WHY", help = "Why you allow it")]
     pub note: Option<String>,
     #[arg(
         long,
@@ -110,7 +115,7 @@ pub struct DownArgs {
         help = "Skip the grace period: stop sessions still running at once"
     )]
     pub now: bool,
-    #[arg(long, default_value = "", help = "Why the run stops")]
+    #[arg(long, alias = "why", default_value = "", help = "Why the run stops")]
     pub note: String,
 }
 

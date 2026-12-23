@@ -1867,6 +1867,12 @@ Passing the time into each query instead would give two sets of conditions to ke
 A need and a draft pull request that failed to close keep no time, and a probe keeps only its latest check.
 The first two are read as they are now, less what cannot have been there yet, and an earlier check is lost, so the reading names what may be wrong.
 
+### A wrong word is answered after the parse, and only if someone was seen to try it
+
+The table of guesses is read once no command has answered to the word, so a factory's own `show` or `queue` runs as if the table were not there.
+Hidden subcommands would have taken those names from every factory.
+Each second name is one more thing to keep true, so a spelling gets in when session transcripts show it was tried, not because it might be.
+
 ### Attention is counted over accepted issues, those corrected first among them
 
 Most corrections come after an issue lands.

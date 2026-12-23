@@ -60,7 +60,7 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         }
         TrackerCommand::Label { id, changes } => label(UnitId(*id), changes, call),
         TrackerCommand::Prioritize { id, priority, .. } => prioritize(UnitId(*id), *priority, call),
-        TrackerCommand::List { state, labels } => list(*state, labels, call),
+        TrackerCommand::List { state, labels, .. } => list(*state, labels, call),
         TrackerCommand::Show { id } => show(UnitId(*id), call),
         TrackerCommand::Need { id, on } => need(UnitId(*id), on, call),
         TrackerCommand::Unneed { id, on } => unneed(UnitId(*id), on, call),

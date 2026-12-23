@@ -83,7 +83,12 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(allow_negative_numbers = true, help = "The new priority")]
         priority: i64,
-        #[arg(long, default_value = "", help = "Why it moves in the queue")]
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why it moves in the queue"
+        )]
         note: String,
     },
     #[command(
@@ -126,7 +131,7 @@ pub enum TrackerCommand {
         question: QuestionRef,
         #[arg(help = "The key of the option chosen, when the question offers options")]
         key: Option<String>,
-        #[arg(long, help = "Why this answer")]
+        #[arg(long, alias = "why", help = "Why this answer")]
         note: String,
     },
     #[command(
@@ -138,7 +143,7 @@ pub enum TrackerCommand {
             help = "The question: its name or id, with or without q:"
         )]
         question: QuestionRef,
-        #[arg(long, help = "Why it is withdrawn")]
+        #[arg(long, alias = "why", help = "Why it is withdrawn")]
         note: String,
     },
     #[command(
@@ -154,6 +159,8 @@ pub enum TrackerCommand {
             help = "Only units carrying this label; repeat to list units carrying any of them"
         )]
         labels: Vec<String>,
+        #[arg(long, hide = true, conflicts_with = "state")]
+        all: bool,
     },
     #[command(about = "Show one unit and every transition it went through")]
     Show {
@@ -216,6 +223,7 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(
             long,
+            alias = "why",
             default_value = "",
             help = "Why it goes back and what to do differently: Cx::previous_attempt gives it to the next attempt's program"
         )]
@@ -233,7 +241,12 @@ pub enum TrackerCommand {
             help = "What was tried, such as \"restarted the proxy\""
         )]
         text: String,
-        #[arg(long, default_value = "", help = "Why you recorded what was tried")]
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why you recorded what was tried"
+        )]
         note: String,
     },
     #[command(
@@ -244,6 +257,7 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(
             long,
+            alias = "why",
             default_value = "",
             help = "Why it waits: Cx::previous_attempt gives it to the next attempt's program"
         )]
@@ -258,6 +272,7 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(
             long,
+            alias = "why",
             default_value = "",
             help = "Why it is recalled: Cx::previous_attempt gives it to the next attempt's program"
         )]
@@ -269,6 +284,7 @@ pub enum TrackerCommand {
         id: i64,
         #[arg(
             long,
+            alias = "why",
             default_value = "",
             help = "Why it goes back and what to do differently: Cx::previous_attempt gives it to the next attempt's program"
         )]
@@ -278,7 +294,7 @@ pub enum TrackerCommand {
     Drop {
         #[arg(help = "The unit's id")]
         id: i64,
-        #[arg(long, default_value = "", help = "Why it is dropped")]
+        #[arg(long, alias = "why", default_value = "", help = "Why it is dropped")]
         note: String,
     },
 }

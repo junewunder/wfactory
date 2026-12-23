@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -25,7 +26,7 @@ impl Factory {
             self.name,
             kinds.join(", ")
         );
-        let mut command = FactoryCli::command().name(self.name.clone()).about(about);
+        let command = FactoryCli::command().name(self.name.clone()).about(about);
         if let Err(refused) =
             crate::schedule::check_own_names(&command, &self.commands, &self.scheduled)
                 .and_then(|()| crate::schedule::check_own_help(&self.commands))
@@ -52,10 +53,10 @@ impl Factory {
         }
         self.scheduled
             .extend(crate::schedule::probes_function(&self.probes));
-        for own in &self.commands {
-            command = command.subcommand(own.command.clone());
-        }
-        let matches = command.get_matches();
+        let matches = match self.asked(command, std::env::args_os()) {
+            Ok(matches) => matches,
+            Err(error) => error.exit(),
+        };
         if let Some((name, sub)) = matches.subcommand()
             && let Some(own) = self
                 .commands
@@ -179,6 +180,15 @@ impl Factory {
             }),
         };
         crate::exit_code(ran)
+    }
+
+    pub(super) fn asked(
+        &self,
+        command: clap::Command,
+        words: impl IntoIterator<Item = OsString>,
+    ) -> Result<clap::ArgMatches, clap::Error> {
+        let own = self.commands.iter().map(|own| own.command.clone());
+        crate::meant::matches(command.subcommands(own), words)
     }
 
     fn own_command(
