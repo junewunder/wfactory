@@ -1873,7 +1873,12 @@ The transitions and questions are read from the store itself, so their ids need 
 
 ### An experiment changed when its record was written in this checkout
 
-A goal can stand still while an experiment refutes the idea behind it, and `--since` would then count that goal as unchanged and hide the result. A record holds no time of its own, and the time of its commit can lie before the cursor when the branch lands after it. The file's own time says when this checkout got it. A fresh checkout tells every experiment again, which is better than one never told. A result does not move the owner's view of its goal, so the one line of a goal already seen names each experiment with its outcome. Without that, `--since` would show the goal and not say why.
+A goal can stand still while an experiment refutes the idea behind it, and `--since` would then count that goal as unchanged and hide the result.
+A record holds no time of its own, and the time of its commit can lie before the cursor when the branch lands after it.
+The file's own time says when this checkout got it.
+A fresh checkout tells every experiment again, which is better than one never told.
+A result does not move the owner's view of its goal, so the one line of a goal already seen names each experiment with its outcome.
+Without that, `--since` would show the goal and not say why.
 
 ### Text the report quotes keeps one line and no path of the machine
 
