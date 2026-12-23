@@ -1,7 +1,11 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod stand_in;
+
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+
+pub use stand_in::{RUNTIME_DIR_ENV, StandIn};
 
 pub const OWNER_ENV: &str = "WF_TEST_OWNER";
 pub const SERVICES_ENV: &str = "WF_TEST_SERVICES";

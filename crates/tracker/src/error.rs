@@ -44,6 +44,11 @@ pub enum Error {
         value: String,
         why: serde_json::Error,
     },
+    #[error("line {line}: {fault}")]
+    InPlan {
+        line: usize,
+        fault: Box<crate::PlanFault>,
+    },
     #[error("unit {0}: no such unit")]
     NoSuchUnit(UnitId),
     #[error("{table}.{column} holds {value}, which is not a time")]

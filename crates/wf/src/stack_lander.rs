@@ -233,10 +233,24 @@ pub fn land(
     args: &StackLanderArgs,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
+    let ended = land_until_told(lander, gate, args, out);
+    if !args.once {
+        lander.ends();
+    }
+    ended
+}
+
+fn land_until_told(
+    lander: &mut StackLander,
+    gate: &mut GateJobs<'_>,
+    args: &StackLanderArgs,
+    out: Output,
+) -> anyhow::Result<ExitCode> {
     gate.stop_every_gate(LEFT_BY_AN_EARLIER_LANDER)?;
     let mut said = StackRound::default();
     loop {
         let round = gate.round(lander);
+        let until = round.as_ref().ok().and_then(|_| lander.waits_until());
         let again = match round {
             Ok(round) => {
                 if !round.did_nothing() && round != said {
@@ -252,7 +266,7 @@ pub fn land(
                 false
             }
         };
-        let wait = if again {
+        let mut wait = if again {
             SignedDuration::ZERO
         } else {
             args.idle
@@ -266,10 +280,20 @@ pub fn land(
         if args.once {
             return Ok(ExitCode::SUCCESS);
         }
-        if gate.told_to_stop_within(wait)?
-            && let Some(signal) = gate.ended
-        {
-            return Ok(ended_by_signal(signal));
+        loop {
+            if gate.told_to_stop_within(wait)?
+                && let Some(signal) = gate.ended
+            {
+                return Ok(ended_by_signal(signal));
+            }
+            let left = until.map(|until| until.duration_since((gate.clock)()));
+            let Some(left) = left.filter(|left| left.is_positive()) else {
+                break;
+            };
+            if let Some(why) = gate.let_go()? {
+                return Ok(ended_between_gates(why));
+            }
+            wait = args.idle.min(left);
         }
     }
 }

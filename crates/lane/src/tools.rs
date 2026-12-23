@@ -449,7 +449,7 @@ impl CheckRun {
                 output.display()
             ),
             CheckRun::WaitingForRoom { check, no_room } => format!(
-                "the check {check} has not started: it waits for memory, {no_room}. Call run_check with the same check to keep waiting. A check that is also in the gate is run there after you submit, where waiting costs this session nothing."
+                "the check {check} has not started: {no_room}. Call run_check with the same check to keep waiting. A check that is also in the gate is run there after you submit, where waiting costs this session nothing."
             ),
             CheckRun::WaitingForKept { check, job, kept } => format!(
                 "the check {check} has not started: job {job} still writes its kept folder {}, and files are dated against that folder only once no run is writing it. Call run_check with the same check to keep waiting.",

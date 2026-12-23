@@ -711,6 +711,9 @@ fn one_the_gate_gives_no_verdict_on_is_set_apart_and_the_rest_land() {
         };
         let mut lander = stacks.lander();
         let round = lander.round(&mut { gate }).unwrap();
+        assert!(round.landed.is_empty(), "{round:?}");
+        assert_eq!(stacks.gates(), 1, "the stack stays whole");
+        let round = lander.round(&mut { gate }).unwrap();
         assert_eq!(round.without_a_verdict[&heavy], "killed for memory");
         assert_eq!(round.no_verdict, None);
         for number in (1..=8).filter(|number| *number != heavy) {
@@ -726,6 +729,191 @@ fn one_the_gate_gives_no_verdict_on_is_set_apart_and_the_rest_land() {
         let round = lander.round(&mut { gate }).unwrap();
         assert_eq!(round.landed[0].pull_requests, [9], "{round:?}");
         assert_eq!(stacks.gates(), gates + 1);
+    }
+}
+
+fn no_verdict() -> Gated {
+    Gated::NoVerdict {
+        why: String::from("killed for memory"),
+    }
+}
+
+impl Stacks {
+    fn round_without_a_verdict_when(
+        &self,
+        lander: &mut StackLander,
+        silent: impl Fn(&ToGate<'_>) -> bool,
+    ) -> StackRound {
+        lander
+            .round(&mut |asked: &ToGate<'_>| {
+                let gated = self.gate(asked);
+                Ok::<_, lane::Error>(if silent(asked) { no_verdict() } else { gated })
+            })
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_stack_whose_check_gives_no_verdict_once_is_checked_again_whole_and_lands_in_one_push() {
+    let stacks = Stacks::new();
+    for number in 1..=4 {
+        assert_eq!(stacks.finishes(&format!("part-{number}.txt")), number);
+    }
+    let mut lander = stacks.lander();
+    let round = stacks.round_without_a_verdict_when(&mut lander, |_| true);
+    assert_eq!(round.no_verdict.as_deref(), Some("killed for memory"));
+    assert!(
+        round.landed.is_empty() && !round.look_again_now(),
+        "{round:?}"
+    );
+    assert_eq!(stacks.gates(), 1, "no half is checked");
+    assert_eq!(stacks.finishes("part-5.txt"), 5);
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(stacks.gates(), 2);
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(round.landed[0].pull_requests, [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn a_check_that_never_gives_a_verdict_waits_longer_each_time_and_lands_the_whole_stack_once_it_does()
+ {
+    let stacks = Stacks::new();
+    let clock = Rc::new(Cell::new(jiff::Timestamp::UNIX_EPOCH));
+    let read = Rc::clone(&clock);
+    let mut lander = stacks.lander().reads_clock_with(move || read.get());
+    stacks.finishes("first.txt");
+    stacks.round_of(&mut lander);
+    stacks.assert_merged(1);
+    for file in ["two.txt", "three.txt", "four.txt"] {
+        stacks.finishes(file);
+    }
+    let mut waited = Vec::new();
+    let mut gates = Vec::new();
+    for _ in 0..4 {
+        let before = stacks.gates();
+        let round = stacks.round_without_a_verdict_when(&mut lander, |_| true);
+        assert_eq!(round.no_verdict.as_deref(), Some("killed for memory"));
+        assert!(round.without_a_verdict.is_empty(), "{round:?}");
+        gates.push(stacks.gates() - before);
+        let until = lander.waits_until();
+        waited.push(until.map(|until| until.duration_since(clock.get()).as_mins()));
+        clock.set(until.unwrap_or(clock.get()));
+    }
+    assert_eq!(
+        gates,
+        [1, 2, 1, 1],
+        "the branch passed before, and is checked all the same"
+    );
+    assert_eq!(waited, [None, Some(10), Some(20), Some(40)]);
+    let shown = lane::stack_check(&stacks.harness.state_dir);
+    assert_eq!(
+        shown.cannot_run().unwrap().since,
+        jiff::Timestamp::UNIX_EPOCH
+    );
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed[0].pull_requests, [2, 3, 4], "{round:?}");
+    assert_eq!(lander.waits_until(), None);
+    let shown = lane::stack_check(&stacks.harness.state_dir);
+    assert_eq!(shown.cannot_run(), None);
+}
+
+#[test]
+fn a_lander_started_anew_for_each_round_still_finds_the_one_that_gets_no_verdict() {
+    let stacks = Stacks::new();
+    stacks.finishes_eight(Some(3));
+    let heavy = |asked: &ToGate<'_>| holds_bad(asked.tree);
+    let round = stacks.round_without_a_verdict_when(&mut stacks.lander(), heavy);
+    assert!(round.landed.is_empty(), "{round:?}");
+    let round = stacks.round_without_a_verdict_when(&mut stacks.lander(), heavy);
+    assert_eq!(round.without_a_verdict[&3], "killed for memory");
+    for number in (1..=8).filter(|number| *number != 3) {
+        stacks.assert_merged(number);
+    }
+    stacks.assert_left(3);
+}
+
+#[test]
+fn what_is_left_without_a_verdict_waits_though_others_of_the_round_landed() {
+    let stacks = Stacks::new();
+    stacks.finishes_eight(Some(3));
+    let mut lander = stacks.lander();
+    let left = [4, 5, 6, 7, 8];
+    let round =
+        stacks.round_without_a_verdict_when(&mut lander, |asked| asked.pull_requests == left);
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(round.landed[0].pull_requests, [1, 2]);
+    assert_eq!(round.sent_back, [3]);
+    assert_eq!(round.no_verdict.as_deref(), Some("killed for memory"));
+    assert!(!round.look_again_now(), "{round:?}");
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed[0].pull_requests, left, "{round:?}");
+}
+
+#[test]
+fn one_alone_without_a_verdict_is_set_apart_only_while_the_branch_gets_one() {
+    let stacks = Stacks::new();
+    stacks.finishes("first.txt");
+    let mut lander = stacks.lander();
+    stacks.round_of(&mut lander);
+    stacks.finishes(BAD);
+    let round = stacks.round_without_a_verdict_when(&mut lander, |_| true);
+    assert!(round.without_a_verdict.is_empty(), "{round:?}");
+    assert!(round.no_verdict.is_some(), "{round:?}");
+    let heavy = |asked: &ToGate<'_>| holds_bad(asked.tree);
+    let round = stacks.round_without_a_verdict_when(&mut lander, heavy);
+    assert_eq!(round.without_a_verdict[&2], "killed for memory");
+    assert_eq!(round.no_verdict, None);
+    stacks.finishes("third.txt");
+    let round = stacks.round_without_a_verdict_when(&mut lander, heavy);
+    assert_eq!(round.landed[0].pull_requests, [3], "{round:?}");
+}
+
+const MENDS: &str = "mends.txt";
+const HEAVY: &str = "heavy.txt";
+
+#[test]
+fn one_that_mends_a_broken_branch_lands_beside_one_that_fails_and_one_without_a_verdict() {
+    let stacks = Stacks::new();
+    let fails = |tree: &Path| !tree.join(MENDS).exists() || holds_bad(tree);
+    stacks.fails.set(fails);
+    for file in [BAD, MENDS, HEAVY] {
+        stacks.finishes(file);
+    }
+    let heavy = |asked: &ToGate<'_>| !fails(asked.tree) && asked.tree.join(HEAVY).exists();
+    let mut lander = stacks.lander();
+    let round = stacks.round_without_a_verdict_when(&mut lander, heavy);
+    assert_eq!(round.fail_with_the_branch, [1], "{round:?}");
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(round.landed[0].pull_requests, [2]);
+    assert_eq!(round.without_a_verdict[&3], "killed for memory");
+    stacks.assert_merged(2);
+    let round = stacks.round_without_a_verdict_when(&mut lander, heavy);
+    assert_eq!(round.sent_back, [1], "{round:?}");
+    stacks.assert_left(3);
+}
+
+#[test]
+fn only_a_check_of_the_branch_in_this_round_splits_what_first_gets_no_verdict_after_a_failure() {
+    for passed_in_an_earlier_round in [false, true] {
+        let stacks = Stacks::new();
+        let mut lander = stacks.lander();
+        if passed_in_an_earlier_round {
+            stacks.finishes("first.txt");
+            stacks.round_of(&mut lander);
+        }
+        let [bad, light, heavy] = [BAD, "light.txt", HEAVY].map(|file| stacks.finishes(file));
+        let round = stacks.round_without_a_verdict_when(&mut lander, |asked| {
+            !holds_bad(asked.tree) && asked.tree.join(HEAVY).exists()
+        });
+        assert_eq!(round.sent_back, [bad], "{round:?}");
+        if passed_in_an_earlier_round {
+            assert_eq!(round.no_verdict.as_deref(), Some("killed for memory"));
+            stacks.assert_left(light);
+        } else {
+            assert_eq!(round.without_a_verdict[&heavy], "killed for memory");
+            stacks.assert_merged(light);
+        }
+        stacks.assert_left(heavy);
     }
 }
 
@@ -1036,7 +1224,7 @@ fn a_long_gate_says_again_what_it_checks_before_what_it_said_runs_out() {
     let head = stacks.gh.head_of(1);
     let now = Rc::new(Cell::new(jiff::Timestamp::UNIX_EPOCH));
     let reads = now.clone();
-    let mut lander = stacks.lander().reads_time_with(move || reads.get());
+    let mut lander = stacks.lander().reads_clock_with(move || reads.get());
     let said_until = |at: jiff::Timestamp| [(head.clone(), (at + BEING_CHECKED_FOR).as_second())];
     lander
         .round(&mut |asked: &ToGate<'_>| {

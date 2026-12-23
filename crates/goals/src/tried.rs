@@ -113,10 +113,11 @@ impl StillAsked {
         format!("experiment {}: {}", self.state, self.experiment)
     }
 
+    pub(crate) fn said(&self) -> String {
+        format!("experiment {}. {}", self.state, self.question)
+    }
+
     pub(crate) fn words(&self) -> String {
-        format!(
-            "- {}: experiment {}. {}",
-            self.experiment, self.state, self.question
-        )
+        format!("- {}: {}", self.experiment, self.said())
     }
 }

@@ -1,10 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Jobs, Policy, Request};
@@ -216,7 +218,7 @@ fn a_gate_waits_until_the_machine_has_the_memory_its_check_names() {
     assert_eq!(fixture.os.starts().len(), 1);
 }
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(dir: &Path, args: &[&str]) -> String {
     let ran = std::process::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
         .args(["-c", "commit.gpgsign=false"])
@@ -225,6 +227,7 @@ fn git(dir: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(ran.status.success(), "git {args:?}: {ran:?}");
+    String::from_utf8(ran.stdout).unwrap()
 }
 
 fn waiting_unit_that_built(fixture: &Fixture, repo: &Path, at: Timestamp) -> PathBuf {
@@ -693,5 +696,117 @@ fn the_command_the_keeper_starts_asks_the_run_it_names() {
         ended.unwrap(),
         ExitCode::from(os::LOOK_AGAIN_EXIT),
         "the run is on another wf build than this one"
+    );
+}
+
+const HOUR: i64 = 3600;
+const STEP: i64 = 10;
+
+fn lander_of_finished(fixture: &Fixture, count: u64) -> StackLander {
+    let (repo, origin) = (fixture.path("repo"), fixture.path("origin"));
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    let origin = origin.to_str().unwrap();
+    git(&repo, &["clone", "-q", "--bare", ".", origin]);
+    git(&repo, &["remote", "add", "origin", origin]);
+    let open: Vec<serde_json::Value> = (1..=count)
+        .map(|number| {
+            let branch = format!("wf/part-{number}");
+            git(&repo, &["checkout", "-q", "-b", &branch, "main"]);
+            std::fs::write(repo.join(format!("part-{number}.txt")), "text").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", &branch]);
+            git(&repo, &["push", "-q", "origin", &branch]);
+            serde_json::json!({
+                "number": number,
+                "title": branch,
+                "state": "OPEN",
+                "isDraft": false,
+                "isCrossRepository": false,
+                "headRefName": branch,
+                "headRefOid": git(&repo, &["rev-parse", "HEAD"]).trim(),
+                "statusCheckRollup": [{ "context": "gate", "state": "SUCCESS" }],
+            })
+        })
+        .collect();
+    let listed = fixture.path("listed.json");
+    std::fs::write(&listed, serde_json::Value::from(open).to_string()).unwrap();
+    let gh = fixture.path("gh");
+    let says = format!(
+        "#!/bin/sh\nif [ \"$1\" = pr ]; then cat '{}'; fi\n",
+        listed.display()
+    );
+    os::write_program(&gh, says).unwrap();
+    StackLander::new(
+        lane::Gh {
+            program: gh,
+            ..lane::Gh::default()
+        },
+        lane::Repo::new(&repo),
+        fixture.dir.path(),
+        "gate",
+    )
+}
+
+fn stack_check_faults(fixture: &Fixture, now: Timestamp) -> Vec<crate::status::Fault> {
+    let landers = crate::status::Landers {
+        branch: "main",
+        scopes: None,
+    };
+    let mut store = fixture.store();
+    let shown = crate::status::status(&mut store, &fixture.os, now, None, &landers, None);
+    let mut faults = shown.unwrap().faults;
+    faults.retain(|fault| fault.key == "stack_check");
+    faults
+}
+
+#[test]
+fn a_check_that_never_gives_a_verdict_starts_a_handful_of_times_in_an_hour_and_status_says_why() {
+    let fixture = Fixture::new();
+    let seconds = Arc::new(AtomicI64::new(0));
+    let started: Arc<Mutex<Vec<i64>>> = Arc::default();
+    let (at_start, starts) = (Arc::clone(&seconds), Arc::clone(&started));
+    fixture.os.on_start(move |_| {
+        starts.lock().unwrap().push(at_start.load(Ordering::SeqCst));
+        vec![ended(How::OutOfMemory)]
+    });
+    let at = |second| Timestamp::from_second(second).unwrap();
+    let shown = RefCell::new(None);
+    let clock = || {
+        let now = seconds.fetch_add(STEP, Ordering::SeqCst) + STEP;
+        if now >= HOUR && shown.borrow().is_none() {
+            *shown.borrow_mut() = Some(stack_check_faults(&fixture, at(now)));
+            fixture.signals.send(TERM).unwrap();
+        }
+        at(now)
+    };
+    let read = Arc::clone(&seconds);
+    let mut lander = lander_of_finished(&fixture, 3)
+        .reads_clock_with(move || Timestamp::from_second(read.load(Ordering::SeqCst)).unwrap());
+    let ended = land(
+        &mut lander,
+        &mut fixture.jobs(&mut fixture.store(), &clock),
+        &StackLanderArgs {
+            once: false,
+            idle: MOMENT,
+            most: 16,
+            run: None,
+        },
+        Output { json: false },
+    );
+    assert_eq!(ended.unwrap(), ExitCode::from(143));
+    let started = started.lock().unwrap().clone();
+    assert_eq!(started.len(), 5, "{started:?}");
+    let waits: Vec<i64> = started[2..].windows(2).map(|two| two[1] - two[0]).collect();
+    assert!(waits[0] >= 600 && waits[1] >= 1200, "{waits:?}");
+    let faults = shown.into_inner().unwrap();
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert!(faults[0].since >= at(started[2]) && faults[0].since < at(started[3]));
+    assert!(faults[0].reason.contains("memory"), "{}", faults[0].reason);
+    assert_eq!(
+        stack_check_faults(&fixture, at(2 * HOUR)),
+        [],
+        "a stack lander that ended is not one whose check cannot run"
     );
 }

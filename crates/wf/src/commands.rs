@@ -33,6 +33,7 @@ pub struct FactoryKnows<'a> {
     pub probes: Option<&'a [String]>,
     pub drafts: Option<&'a lane::Drafts>,
     pub issue_kinds: &'a [String],
+    pub kinds: Option<&'a [String]>,
 }
 
 pub fn execute(

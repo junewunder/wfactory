@@ -113,7 +113,13 @@ impl<'a> Jobs<'a> {
         self.room_read.set(Some(began.elapsed()));
         let (services, unseen) = match promised {
             Ok(services) => (services, None),
-            Err(unreachable) => (Vec::new(), Some(unreachable.why)),
+            Err(unreachable) => (
+                Vec::new(),
+                Some(format!(
+                    "the service manager did not answer: {}",
+                    unreachable.why
+                )),
+            ),
         };
         let mut promised = Vec::new();
         for service in &services {

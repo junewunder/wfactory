@@ -24,6 +24,12 @@ pub struct Name {
     id: String,
 }
 
+impl Name {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+}
+
 pub(crate) fn titled(title: Option<&FreeText>, id: &str) -> String {
     let title = title.map_or(BY_ANOTHER_ACCOUNT, FreeText::as_str);
     format!("{title} ({id})")

@@ -1024,6 +1024,9 @@ fn a_landed_issue_shows_what_to_try_and_where_it_departs_from_the_request() {
         parts[3].trim(),
         "What remains uncertain\n- Release on Fridays (#1): proposed\n- Sign the archive (#2): narrower than asked. Left out: the key of Upload the archive (#3)\n- Upload the archive (#3): wider than asked. Added: a progress bar"
     );
+    let digest = report.digest("factory").text;
+    let line = "- Release on Fridays (#1): 3 of 4 issues landed, 1 active. Uncertain: Sign the archive (#2): narrower than asked. Left out: the key of Upload the archive (#3)";
+    assert!(digest.lines().any(|said| said == line), "{digest}");
 
     let shown = can_do(&report);
     assert_eq!(
@@ -1373,6 +1376,235 @@ fn with_nothing_open_the_first_line_says_nothing_needs_the_owner_and_the_goals_f
         json_of(&report)["needs_the_owner"],
         json!({"questions": [], "stuck": []})
     );
+}
+
+const DIGEST_BOUND: usize = 4000;
+
+fn many_goals(count: u64) -> Vec<Listed> {
+    (1..=count)
+        .map(|number| {
+            let title = format!("Größer {}", "wider ".repeat(number as usize % 7));
+            issue(number, title.trim_end(), None, None)
+        })
+        .collect()
+}
+
+fn goal_lines(goals: &[Listed]) -> Vec<String> {
+    goals
+        .iter()
+        .map(|goal| {
+            format!(
+                "- {} (#{}): 0 of 1 issue landed, 0 active. Uncertain: proposed",
+                goal.title.as_ref().unwrap(),
+                goal.number
+            )
+        })
+        .collect()
+}
+
+impl World {
+    fn of_many_goals(count: u64) -> World {
+        let mut world = World::with(many_goals(count));
+        world.listing.limit = 1000;
+        world
+    }
+
+    fn offers(&self, title: &str, options: &[QuestionOption]) {
+        let question = NewQuestion {
+            title,
+            options,
+            ..NewQuestion::default()
+        };
+        Tracker::new(&mut self.store())
+            .add_question(&question, now())
+            .unwrap();
+    }
+}
+
+fn day_options() -> [QuestionOption; 2] {
+    [
+        option("friday", "On Friday", "It goes out with the release"),
+        option("monday", "On Monday", "It waits"),
+    ]
+}
+
+#[test]
+fn a_digest_of_two_hundred_goals_drops_whole_goals_from_the_end_and_counts_them() {
+    let world = World::of_many_goals(200);
+    world.offers("Which day?", &day_options());
+    world.offers("What may it cost?", &[]);
+    let digest = world.reports(&holds_the_upload).digest("factory");
+    let text = &digest.text;
+    assert!(text.chars().count() <= DIGEST_BOUND, "{text}");
+    assert!(
+        text.starts_with(
+            r#"Needs the owner: 2 open questions
+- Which day? (q:1)
+  friday: On Friday
+  monday: On Monday
+  `factory tracker answer q:1 OPTION --note "Chosen"`
+- What may it cost? (q:2)
+  `factory tracker answer q:2 --note ""`
+
+Goals of o/r"#
+        ),
+        "{text}"
+    );
+
+    let whole = goal_lines(&world.listing.issues);
+    let shown: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("- Größer"))
+        .collect();
+    assert_eq!(shown, whole[..shown.len()], "Each line is whole");
+    let left_out = 200 - shown.len();
+    assert_eq!(digest.goals_left_out, left_out);
+    let last = format!("Left out: {left_out} goals. `factory goals report` shows everything");
+    assert_eq!(text.lines().last(), Some(last.as_str()));
+    let next = &whole[shown.len()];
+    assert!(
+        text.chars().count() + next.chars().count() + 1 > DIGEST_BOUND,
+        "There was room for {next:?}: {text}"
+    );
+}
+
+#[test]
+fn a_digest_of_forty_questions_drops_their_options_and_keeps_every_title_and_command() {
+    let world = World::of_many_goals(3);
+    for number in 1..=40 {
+        world.offers(&format!("Which day for {number}?"), &day_options());
+    }
+    let digest = world.reports(&holds_the_upload).digest("factory");
+    let text = &digest.text;
+    assert!(text.chars().count() <= DIGEST_BOUND, "{text}");
+    for number in 1..=40 {
+        let asked = format!(
+            "- Which day for {number}? (q:{number})\n  `factory tracker answer q:{number} OPTION --note \"Chosen\"`\n"
+        );
+        assert!(text.contains(&asked), "{asked:?}: {text}");
+    }
+    for gone in ["On Friday", "friday", "On Monday", "monday"] {
+        assert!(!text.contains(gone), "{gone:?}: {text}");
+    }
+    assert!(digest.options_left_out);
+    let last = text.lines().last().unwrap();
+    assert!(
+        last.starts_with("Left out: the options of 40 questions"),
+        "{last}"
+    );
+}
+
+#[test]
+fn questions_that_pass_the_bound_by_themselves_are_all_in_the_digest() {
+    let world = World::of_many_goals(3);
+    let stuck = world.works_on(1, "Stray");
+    world.sticks(stuck, "it strayed");
+    for number in 1..=90 {
+        world.offers(&format!("Which day for {number}?"), &day_options());
+    }
+    let digest = world.reports(&holds_the_upload).digest("factory");
+    assert_eq!(digest.text.matches("- Which day for ").count(), 90);
+    assert_eq!(digest.text.matches("`factory tracker answer ").count(), 90);
+    assert_eq!(
+        digest.text.lines().last(),
+        Some(
+            "Left out: the options of 90 questions, 1 stuck unit, 3 goals. `factory goals report` shows everything"
+        )
+    );
+}
+
+#[test]
+fn stuck_units_past_the_bound_are_counted_and_no_question_loses_its_options_for_them() {
+    let world = World::of_many_goals(60);
+    world.offers("Which day?", &day_options());
+    for number in 1..=60 {
+        let unit = world.works_on(number, &format!("Work {number}"));
+        world.sticks(unit, &"it failed again ".repeat(8));
+    }
+    let digest = world.reports(&holds_the_upload).digest("factory");
+    let text = &digest.text;
+    assert!(text.chars().count() <= DIGEST_BOUND, "{text}");
+    assert!(text.contains("  friday: On Friday\n"), "{text}");
+    let shown = text.matches(": stuck. ").count();
+    assert_eq!(text.matches("`factory tracker requeue ").count(), shown);
+    assert!(0 < shown && shown < 60, "{text}");
+    assert_eq!(
+        (digest.stuck_left_out, digest.goals_left_out),
+        (60 - shown, 60)
+    );
+    let last = format!(
+        "Left out: {} stuck units, 60 goals. `factory goals report` shows everything",
+        60 - shown
+    );
+    assert_eq!(text.lines().last(), Some(last.as_str()));
+}
+
+#[test]
+fn a_digest_with_room_for_every_goal_has_a_line_for_each_and_counts_none_left_out() {
+    let friday = Some((1, "Release on Fridays"));
+    let world = World::with(vec![
+        issue(1, "Release on Fridays", Some("Users wait."), None),
+        issue(2, "Sign the archive", None, friday),
+        issue(3, "Upload the archive", None, friday),
+        issue(4, "Announce it", None, friday),
+        issue(5, "Tidy up", None, None),
+        issue(6, "Paint it", None, None),
+    ]);
+    world.lands(2, "Sign the archive", 12);
+    world.lands(3, "Upload the archive", 13);
+    world.lands(6, "Paint it", 16);
+    let announced = world.works_on(4, "Announce it");
+    world.sticks(announced, "it failed\nthe whole log follows");
+    let digest = world
+        .reports(&|commit| match commit {
+            "landed-2" => Holds::CannotTell {
+                why: String::from("the copy is gone"),
+            },
+            _ => Holds::Held,
+        })
+        .digest("factory");
+    assert_eq!(
+        digest.text,
+        format!(
+            "Needs the owner: 1 stuck unit
+- Announce it (unit {announced}): stuck. it failed
+  `factory tracker requeue {announced}`
+
+Goals of o/r, by the issue list read at {}
+- Release on Fridays (#1): 2 of 4 issues landed, 1 active, 1 may be active. Uncertain: Sign the archive (#2): unknown, though landed-2 is on origin/main
+- Tidy up (#5): 0 of 1 issue landed, 0 active. Uncertain: proposed
+- Paint it (#6): 1 of 1 issue landed, 1 active. Nothing uncertain",
+            now()
+        )
+    );
+    assert_eq!((digest.stuck_left_out, digest.goals_left_out), (0, 0));
+    assert!(!digest.options_left_out);
+}
+
+#[test]
+fn a_digest_keeps_the_goals_the_owner_corrected_and_drops_the_ones_they_have_seen_first() {
+    let world = World::of_many_goals(200);
+    world.is_seen(1);
+    world.is_corrected(200, "Not that wide", None);
+    let digest = world.reports(&holds_the_upload).digest("factory");
+    let whole = goal_lines(&world.listing.issues);
+    let shown: Vec<&str> = digest
+        .text
+        .lines()
+        .filter(|line| line.starts_with("- Größer"))
+        .collect();
+    assert_eq!(shown[..2], [whole[199].as_str(), &whole[1]]);
+    assert!(!shown.contains(&whole[0].as_str()), "{}", digest.text);
+    assert_eq!(digest.goals_left_out, 200 - shown.len());
+}
+
+#[test]
+fn an_open_experiment_is_the_first_uncertain_point_of_a_goal_with_no_other_issue() {
+    let world = World::of_two_goals();
+    world.tries("Broom", "#9", "Does it reach the corners?");
+    let digest = world.reports(&holds_the_upload).digest("factory");
+    let line = "- Tidy up (#9): 0 of 1 issue landed, 0 active. Uncertain: Broom (E-001): experiment open. Does it reach the corners?";
+    assert_eq!(digest.text.lines().last(), Some(line));
 }
 
 const OF_NO_GOAL: &str = "Experiments that name no goal in the list";
