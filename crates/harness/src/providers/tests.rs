@@ -23,6 +23,7 @@ use super::{CodexShare, DEFAULT_SHARE, MODEL, Provider, SHARE};
 use crate::arm::Arm;
 use crate::intake::tests::{WHY_IT_WAS_ASKED, parent_answer, raw_answer};
 use crate::red_base::RedBase;
+use crate::worker;
 use support::{Harness, Reading, Readings, SessionPlan, exited};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
@@ -203,6 +204,12 @@ impl Factory {
             String::from("codex"),
             Arc::new(lane::Codex::new("test-model")),
         );
+        for tool in worker::hideable_tools() {
+            setup.named_workers.insert(
+                worker::name_without(tool),
+                Arc::new(worker::without(tool, harness.worker.clone())),
+            );
+        }
         lane::work(
             &mut setup,
             &Programs::new().with(crate::KIND, maintain),

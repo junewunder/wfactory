@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use wf::{Cause, Cx, Factory, Gh, Outcome, RunCheck, Script, Stop, Unit};
+use wf::{Cause, Cx, Factory, Gh, Outcome, RunCheck, Stop, Unit};
 
 use crate::arm;
 use crate::intake::Assignment;
@@ -66,10 +66,10 @@ impl Trial {
             .owner_check(check())
             .program(KIND, work);
         offered_to_sessions(match self.worker {
-            Some(program) => factory.env(TRIAL_WORKER, &program).worker(Script {
-                command: vec![program],
-            }),
-            None => factory.requires("claude").worker(worker::claude()),
+            Some(program) => {
+                worker::register_stand_in(factory.env(TRIAL_WORKER, &program), program)
+            }
+            None => worker::register(factory.requires("claude")),
         })
     }
 }

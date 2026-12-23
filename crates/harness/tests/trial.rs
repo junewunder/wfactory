@@ -193,7 +193,12 @@ fn a_trial_unit_may_name_its_arm_and_an_unknown_one_starts_no_session() {
         let unit = worked_on(&world, &payload);
         (unit.to_string(), world.prompts().len())
     };
-    for arm in ["current", "minimal", "current+no-job-build"] {
+    for arm in [
+        "current",
+        "minimal",
+        "current+no-job-build",
+        "current+no-tool-read_inputs",
+    ] {
         let (ended, sessions) = naming(arm);
         assert!(ended.contains("finished: handed in "), "{arm}: {ended}");
         assert_eq!(sessions, 2, "{arm}");
@@ -201,6 +206,31 @@ fn a_trial_unit_may_name_its_arm_and_an_unknown_one_starts_no_session() {
     let (ended, sessions) = naming("curent");
     assert!(ended.contains("Its arms: current"), "{ended}");
     assert_eq!(sessions, 0);
+}
+
+#[test]
+fn a_trial_with_no_stand_in_hides_the_tool_its_arm_names_from_claude() {
+    let world = World::new();
+    world.claude_records_its_calls();
+    let payload = json!({
+        "assignment": world.freezes_an_issue(),
+        "arm": "current+no-tool-read_inputs",
+    });
+    let add = [
+        "tracker",
+        "add",
+        "Say hello",
+        "--kind",
+        "trial",
+        "--payload",
+        &payload.to_string(),
+    ];
+    for args in [&add[..], &["lane", "--name", "t", "--until-empty"]] {
+        let mut command = world.trial(args);
+        command.env_remove("WFACTORY_TRIAL_WORKER");
+        succeeds(command);
+    }
+    support::only_the_work_session_lacks(&world.claude_calls(), "read_inputs");
 }
 
 #[test]

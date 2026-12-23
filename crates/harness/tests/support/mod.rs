@@ -281,6 +281,17 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
         self.lines("saw")
     }
 
+    pub fn claude_records_its_calls(&self) {
+        self.installs(
+            "claude",
+            &format!("{}\n{}", self.records("claude $*"), self.worker()),
+        );
+    }
+
+    pub fn claude_calls(&self) -> Vec<String> {
+        self.calls_of("claude")
+    }
+
     pub fn worker_first(&self, script: &str) {
         self.installs(
             "worker",
@@ -329,6 +340,15 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
         command.env("WFACTORY_TRIAL", "on");
         command
     }
+}
+
+pub fn only_the_work_session_lacks(claude_calls: &[String], tool: &str) {
+    let hides = format!(" --disallowedTools mcp__wf__{tool} --");
+    let [work, review] = claude_calls else {
+        panic!("not one work session and one review: {claude_calls:#?}");
+    };
+    assert!(work.contains(&hides), "{work}");
+    assert!(!review.contains("--disallowedTools"), "{review}");
 }
 
 pub fn succeeds(mut command: Command) -> Output {

@@ -104,11 +104,10 @@ fn factory_asked_for() -> Result<Factory, String> {
 }
 
 fn usual_factory() -> Result<Factory, String> {
-    let factory = Factory::new("wfactory")
+    let factory = worker::register(Factory::new("wfactory"))
         .gh(github())
         .built_from(MANIFEST, BINARY)
         .requires("claude")
-        .worker(worker::claude())
         .max_sessions(MAX_SESSIONS)
         .ground_rules(rules::text())
         .owner_check(check())
