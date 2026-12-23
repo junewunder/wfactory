@@ -215,7 +215,7 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
 #[test]
 fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
     type Edit = fn(&mut Arm);
-    let edits: [(Edit, &[&str]); 11] = [
+    let edits: [(Edit, &[&str]); 12] = [
         (|arm| arm.name = "renamed".to_owned(), &[]),
         (|arm| drop(arm.jobs.remove(1)), &["job build"]),
         (
@@ -233,6 +233,10 @@ fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
         (
             |arm| arm.guides = Guides::all_at(Moment::Cue),
             &["guide machine-first"],
+        ),
+        (
+            |arm| arm.plan_first = Some(PlanFirst::offered()),
+            &["tool plan"],
         ),
         (|arm| arm.first_inputs.work.clear(), &["first inputs"]),
         (

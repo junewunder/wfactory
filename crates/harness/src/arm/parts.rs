@@ -1,4 +1,5 @@
 use crate::arm::Arm;
+use crate::plan_first;
 
 impl Arm {
     pub fn parts_that_differ(&self, other: &Arm) -> Vec<String> {
@@ -12,6 +13,7 @@ impl Arm {
             first_inputs,
             wording,
             guides,
+            plan_first,
         } = self;
         let mut parts = each_that_differs(
             "job",
@@ -27,6 +29,11 @@ impl Arm {
             "guide",
             guides.given().map(|placed| (placed.guide.name, placed)),
             other.guides.given().map(|it| (it.guide.name, it)),
+        ));
+        parts.extend(each_that_differs(
+            "tool",
+            plan_first.iter().map(|plan| (plan_first::TOOL, plan)),
+            other.plan_first.iter().map(|it| (plan_first::TOOL, it)),
         ));
         parts.extend(
             [
