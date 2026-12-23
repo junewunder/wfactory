@@ -9,7 +9,10 @@ mod names;
 mod owner_needs;
 mod owner_view;
 mod progress;
+mod records;
 mod report;
+mod run_summary;
+mod told;
 mod tried;
 mod work;
 
@@ -28,8 +31,13 @@ pub use crate::progress::{
     Demonstrated, Fact, Furthest, InTheRun, Landed, Progress, Proposed, Sources, landed_on,
 };
 pub use crate::report::{
-    Asked, Evidence, GoalReport, Known, Merged, NotShown, Passed, Report, Stuck, Uncertain, Unsure,
-    Works, report,
+    Asked, Compared, Departure, Evidence, GoalReport, Known, Merged, NotShown, Passed, Recorded,
+    Report, Stuck, Uncertain, Unsure, Works, report,
 };
+pub use crate::run_summary::{
+    LandedForGoal, LandedInRun, RUN_SUMMARIES_DIR, RunSummary, StillOpen, last_run_summary,
+    run_summary, summarize_run,
+};
+pub use crate::told::{Scope, TOLD_OWNER, Told};
 pub use crate::tried::{Experiments, StillAsked, Tried};
 pub use crate::work::{PullRequest, UnitWork, Work};
