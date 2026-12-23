@@ -361,10 +361,8 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         }
         let landed = matches!(settled.ended, Ok(Outcome::Landed(_))) && settled.wrote.is_ok();
         if landed && removed.is_ok() {
-            let deleted = unit_branch(setup.store, unit.id).and_then(|branch| {
-                git.run(&setup.repo.root, &["branch", "-q", "-D", &branch])
-                    .map_err(Error::from)
-            });
+            let deleted = unit_branch(setup.store, unit.id)
+                .and_then(|branch| delete_branch_unless_gone(&git, &setup.repo.root, &branch));
             if let Err(error) = deleted {
                 tracing::warn!(
                     name: "run.branch_kept",
@@ -391,6 +389,25 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         "run.ended"
     );
     settled
+}
+
+const REF_DOES_NOT_EXIST: i32 = 2;
+
+fn delete_branch_unless_gone(
+    git: &Git<'_>,
+    root: &std::path::Path,
+    branch: &str,
+) -> Result<(), Error> {
+    let Err(refused) = git.run(root, &["branch", "-q", "-D", branch]) else {
+        return Ok(());
+    };
+    let name = format!("refs/heads/{branch}");
+    let looked_up = git.ran(root, &["show-ref", "--exists", &name])?;
+    if looked_up.code == Some(REF_DOES_NOT_EXIST) {
+        Ok(())
+    } else {
+        Err(refused.into())
+    }
 }
 
 fn hand_back_for_another_build(

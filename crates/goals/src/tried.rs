@@ -96,6 +96,10 @@ impl Experiments {
 }
 
 impl Tried {
+    pub(crate) fn by_name(&self) -> String {
+        format!("experiment {}: {}", self.outcome, self.experiment)
+    }
+
     pub(crate) fn words(&self) -> String {
         format!(
             "- {}: experiment {}. {}",
@@ -105,6 +109,10 @@ impl Tried {
 }
 
 impl StillAsked {
+    pub(crate) fn by_name(&self) -> String {
+        format!("experiment {}: {}", self.state, self.experiment)
+    }
+
     pub(crate) fn words(&self) -> String {
         format!(
             "- {}: experiment {}. {}",

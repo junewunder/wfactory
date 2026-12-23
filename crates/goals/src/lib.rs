@@ -33,8 +33,8 @@ pub use crate::progress::{
     Demonstrated, Fact, Furthest, InTheRun, Landed, Progress, Proposed, Sources, landed_on,
 };
 pub use crate::report::{
-    Asked, Compared, Departure, Evidence, GoalReport, Known, Merged, NotShown, Passed, Recorded,
-    Report, Stuck, Uncertain, Unsure, Works, report,
+    Answered, Asked, Compared, Departure, Evidence, GoalReport, Group, Known, Merged, NotShown,
+    Passed, Recorded, Report, Stuck, Uncertain, Unsure, Works, report,
 };
 pub use crate::run_summary::{
     LandedForGoal, LandedInRun, RUN_SUMMARIES_DIR, RunSummary, StillOpen, last_run_summary,

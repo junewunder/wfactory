@@ -41,6 +41,7 @@ gh api --silent -X POST "repos/$1/statuses/$head" -f state=success -f context=wf
             .map(String::from)
             .into(),
         time_limit: SignedDuration::from_mins(3),
+        slots: Vec::new(),
         ..check()
     }
 }

@@ -21,6 +21,10 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
                                            print the record of every wait of ROOT, one JSON object a line, oldest
                                            first; --since leaves out the waits that ended before an ISO time
                                            (local unless it names an offset)
+  python3 bridge.py report ROOT FACTORY    print the facts of the daily report and change nothing: "All is well." or
+                                           what is not, when the last wait on record ended, and each machine's run.
+                                           overseer_start and overseer_take_over return a ready schedule_task call
+                                           whose thread runs this once a day
   python3 bridge.py replay FACTORY STATE-COPY --from TIME --to TIME
                                            print the wakes one factory's news would have given an overseer
                                            between two past ISO times, had each wait begun as the one before
@@ -58,7 +62,7 @@ Each factory listed for a root is another machine of its runs: its command is an
 factory arguments are appended, often bridge.py remote HOST DIR PROG.
 """
 import datetime as dt, queue, threading
-import argparse, fcntl, hashlib, json, os, pathlib, secrets, shlex, shutil, signal, socket, subprocess, sys, time, urllib.parse
+import argparse, fcntl, hashlib, itertools, json, os, pathlib, secrets, shlex, shutil, signal, socket, subprocess, sys, time, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from mmap import ACCESS_READ, mmap
@@ -70,6 +74,7 @@ ROOT = FACTORY = NAME = BASE = None
 OVERSEER = None
 FAULTS_EVERY = 5*60
 WAIT_MINUTES = (30, 60, 120, 240)
+DAILY_REPORT_AT = '09:00'
 BACKSTOP_EVERY = 60*60
 
 
@@ -171,7 +176,7 @@ def machine_view(name, command, local=None):
     except Exception as e:
         return {'machine': host(name, command), 'error': str(e)[-400:]}
     lanes = [{k: l.get(k) for k in ('lane', 'unit', 'step', 'since', 'running', 'left_down')} for l in s.get('lanes') or []]
-    return dict(machine=host(name, command), run=s.get('run'), active=active(s), counts=s.get('counts'), lanes=lanes,
+    return dict(machine=host(name, command), run=s.get('run'), active=active(s), attended=s.get('attended'), counts=s.get('counts'), lanes=lanes,
                 needs_the_owner=s.get('needs_the_owner'), waits=s.get('waits'),
                 broken_branch=s.get('broken_branch'), github=s.get('github'), faults=s.get('faults'))
 
@@ -223,17 +228,31 @@ def attend():
     return missed
 
 
-def overseer_command(verb):
-    return shlex.join([sys.executable, str(Path(__file__).resolve()), verb, str(ROOT), FACTORY, '--attended-by', OVERSEER])
+def own_command(verb, *args):
+    return shlex.join([sys.executable, str(Path(__file__).resolve()), verb, str(ROOT), FACTORY, *args])
 
 
 def wait_command():
-    return overseer_command('wait')
+    return own_command('wait', '--attended-by', OVERSEER)
+
+
+def daily_report():
+    """The call that schedules the daily report. Its title is the same for every overseer of ROOT, so a later one finds the task."""
+    prompt = (f'Write the daily report on the factory run in {ROOT} for its owner, who may be away and '
+              f'read it on a phone. Run this command once, in the foreground:\n\n{own_command("report")}\n\n'
+              'Your reply is the report, in at most ten short lines. Start with "All is well" or with what is not, what needs the owner first. '
+              'Name each unit and question by what it is about, with its number after it in parentheses. Always say when the overseer\'s last wait ended. '
+              'If a run is unattended, say that its overseer has stopped, and that asking a new thread to take over as the overseer starts another. '
+              'If the command fails, that is what is not well: give its error.\n\n'
+              'Change nothing: do not take over, act, answer a question or start anything. Ask nothing with a dialog and leave nothing running '
+              'in the background, since either keeps this thread from finishing. End your turn once the report is written.')
+    return dict(tool='schedule_task', arguments=dict(title=f'Daily report: {ROOT.name} factory', prompt=prompt, bindToCurrentThread=False,
+                                                     schedule=dict(type='fixed_time', timeOfDay=DAILY_REPORT_AT)))
 
 
 def backstop():
     """The T3 schedule_task call that wakes this thread again after a turn that failed before it started the next wait."""
-    prompt = (f'Backstop for {OVERSEER}, the overseer of the factory run in {ROOT}. Run this first:\n\n{overseer_command("waiting")}\n\n'
+    prompt = (f'Backstop for {OVERSEER}, the overseer of the factory run in {ROOT}. Run this first:\n\n{own_command("waiting", "--attended-by", OVERSEER)}\n\n'
               'If it prints "waiting:", do nothing: run no other command, report nothing and end the turn.\n'
               'If it prints "superseded:", do what that line says and nothing else.\n'
               'If it prints "not waiting:", an earlier turn ended before it started the next wait. Handle the news it prints as step 4 of the '
@@ -349,24 +368,35 @@ def wait_minutes(recent, overseer=None):
     return WAIT_MINUTES[quiet]
 
 
+def newest_wakes():
+    """Every whole line of the append-only record, read from its end under the lock."""
+    with exclusive(), (BASE/'wakes.jsonl').open('rb') as f, mmap(f.fileno(), 0, access=ACCESS_READ) as log:
+        end = len(log)
+        while end:
+            start = log.rfind(b'\n', 0, end - 1) + 1
+            line, end = log[start:end], start
+            try:
+                wake = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(wake, dict):
+                yield wake
+
+
 def recent_wakes():
-    """Read from the end of the append-only record, stopping once the limit would be capped."""
-    recent = []
+    """Only as many as it takes for the limit to be capped."""
     try:
-        with exclusive(), (BASE/'wakes.jsonl').open('rb') as f, mmap(f.fileno(), 0, access=ACCESS_READ) as log:
-            end = len(log)
-            while end and len(recent) < len(WAIT_MINUTES) - 1:
-                start = log.rfind(b'\n', 0, end - 1) + 1
-                line, end = log[start:end], start
-                try:
-                    wake = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(wake, dict):
-                    recent.append(wake)
+        return list(itertools.islice(newest_wakes(), len(WAIT_MINUTES) - 1))[::-1]
     except (OSError, ValueError):
         return []
-    return recent[::-1]
+
+
+def last_wait():
+    """The newest wait on record, past those of replaced overseers, which say nothing about the current one."""
+    try:
+        return next((w for w in newest_wakes() if w.get('ended') and w.get('ended_by') != 'superseded'), None)
+    except (OSError, ValueError):
+        return None
 
 
 def wait_lock(overseer):
@@ -483,8 +513,9 @@ def handoff(s, *, retired):
     not_attended = attend()
     unreachable = mark_now()
     result = dict(guide=guide(), project_notes=notes.read_text() if notes.exists() else None,
-                  run=s.get('run'), machines=views(s), wait_command=wait_command(), backstop=backstop(),
+                  run=s.get('run'), machines=views(s), wait_command=wait_command(), backstop=backstop(), daily_report=daily_report(),
                   next='Follow the guide as your job: orient from the notes and machines, report once to the owner, '
+                       'make the daily_report call, which updates the scheduled task of its title if there is one, as the guide says, '
                        'call the tool in backstop with its arguments, then run wait_command in the background so its exit wakes you, '
                        'and handle what it prints.')
     if retired:
@@ -568,9 +599,9 @@ def tool(name, description, fields=None, required=None):
 count = {'type': 'integer', 'minimum': 1, 'maximum': 1000}
 string = {'type': 'string', 'minLength': 1}
 tools = [
-    tool('overseer_start', 'Use when the owner asks, in any words, for you to be the overseer and start the factory. Runs the factory\'s up when no run is open (one lane for 8h unless given lanes, until, or only labels); attaches to an open run without changing it. Returns the guide, the project notes, every machine\'s status, the wait command and the backstop, a ready schedule_task call: follow the guide as your job from then on.',
+    tool('overseer_start', 'Use when the owner asks, in any words, for you to be the overseer and start the factory. Runs the factory\'s up when no run is open (one lane for 8h unless given lanes, until, or only labels); attaches to an open run without changing it. Returns the guide, the project notes, every machine\'s status, the wait command and two ready schedule_task calls, the backstop and the daily report: follow the guide as your job from then on.',
          dict(lanes=count, until=string, only={'type': 'array', 'items': string, 'minItems': 1})),
-    tool('overseer_take_over', 'Use when the owner asks, in any words, for you to take over as the overseer or to oversee a run that is already going. Attaches to the open run only, and errors without starting anything when none is open. Returns the guide, the project notes, every machine\'s status, the wait command and the backstop, a ready schedule_task call: follow the guide as your job from then on.'),
+    tool('overseer_take_over', 'Use when the owner asks, in any words, for you to take over as the overseer or to oversee a run that is already going. Attaches to the open run only, and errors without starting anything when none is open. Returns the guide, the project notes, every machine\'s status, the wait command and two ready schedule_task calls, the backstop and the daily report: follow the guide as your job from then on.'),
     tool('overseer_status', 'Every machine\'s run, lanes, counts and what waits on the owner, for check-ins. Changes nothing.'),
     tool('overseer_stop', 'Only on an explicit owner request to stop the factory: runs the factory\'s down, which drains the current run.'),
     tool('overseer_act', f'Run a factory command as the attached overseer on machine (default local) and return its output. Give args as one string per argument, e.g. ["tracker", "requeue", "32"], and the reason in why. The bridge supplies --by and --note. Choose one of {ACTION_NAMES}. {WAIT_IN_SHELL}',
@@ -609,7 +640,7 @@ def call(name, a):
 
 INSTRUCTIONS = ('When the owner asks you, in any words, to be the overseer, to start the factory and oversee it, call overseer_start. '
                 'When they ask you to take over as the overseer, or to oversee a run already going, call overseer_take_over; it never starts a run. '
-                'Either returns a guide: from then on it is your job in this thread. Follow it: orient, report once, schedule its backstop, then run its wait_command '
+                'Either returns a guide: from then on it is your job in this thread. Follow it: orient, report once, schedule its daily report and backstop, then run its wait_command '
                 'in the background so its exit wakes you, handle what it prints, and run it again. overseer_status is for check-ins; '
                 'overseer_stop only when the owner explicitly asks to stop the factory. Use overseer_act for factory commands on the owner\'s behalf.')
 
@@ -678,6 +709,64 @@ def describe(item):
         mark = f' stuck again after {again["actor"]} requeued it at {again["at"]}' if again else ''
         lines.append(f'      - {titled(u)}{mark}: {u.get("why", "")}')
     return '\n'.join(lines)
+
+
+def brief(text):
+    return next(iter(str(text or '').strip().splitlines()), '')[:300]
+
+
+def ago(at):
+    minutes = int((dt.datetime.now(dt.timezone.utc) - instant(at)).total_seconds() // 60)
+    return f'{local_time(at)}, {minutes // 60}h {minutes % 60}m ago'
+
+
+def owner_waits(view):
+    """The waits only the owner can end, without what is listed already: every open question, and each stuck unit."""
+    listed = tuple(f'unit {u["unit"]} ' for u in (view.get('needs_the_owner') or {}).get('stuck') or [])
+    for wait in (view.get('waits') or {}).get('waiting') or []:
+        on = [thing for thing in wait['on'] if not thing.startswith(('q:', *listed))]
+        if wait['only_the_owner_moves'] and on:
+            yield f'only the owner can move {titled(wait)}, waiting since {ago(wait["since"])}: {"; ".join(map(brief, on))}'
+
+
+def not_well(view):
+    """What the owner should hear of one machine, what needs them first."""
+    if view.get('error'):
+        return [('cannot be reached: ' if view.get('unreachable') else 'its status cannot be read: ') + view['error']]
+    needs, attended = view.get('needs_the_owner') or {}, view.get('attended') or {}
+    found = [f'a question waits on the owner: {q["title"]} ({q["question"]}), asked {ago(q["asked_at"])}' for q in needs.get('questions') or []]
+    found += owner_waits(view)
+    if view['active'] and not attended:
+        found.append('unattended: no overseer has attended this run')
+    elif view['active'] and attended.get('unattended_since'):
+        found.append(f'unattended since {ago(attended["unattended_since"])}; {attended["by"]} was the last to attend it')
+    found += [f'fault {f["key"]} since {ago(f["since"])}: {brief(f["reason"])}' for f in view.get('faults') or []]
+    found += [f'the branch is broken at {b["commit"][:12]} since {ago(b["since"])}: {", ".join(b.get("failing") or []) or "no check named"}'
+              for b in view.get('broken_branch') or []]
+    return found + [f'stuck since {ago(u["since"])}: {titled(u)}: {brief(u.get("why"))}' for u in needs.get('stuck') or []]
+
+
+def run_line(view):
+    run = view.get('run')
+    if not run:
+        return 'no run is open'
+    counts = ', '.join(f'{count} {state}' for state, count in (view.get('counts') or {}).items() if count)
+    return f'run {run["id"]} is {"open" if view["active"] else "over or draining"}' + (f': {counts}' if counts else '')
+
+
+def report():
+    """Print the facts of the daily report. The last wait is told even when all is well, since a dead overseer reports nothing itself."""
+    seen = views()
+    problems = [f'{name} ({view["machine"]}): {problem}' for name, view in seen.items() for problem in not_well(view)]
+    print('\n  - '.join(['Not well:', *problems]) if problems else 'All is well.')
+    if wait := last_wait():
+        print(f'The overseer\'s last wait on record ended {ago(wait["ended"])} (by {wait.get("ended_by")}, as {wait.get("overseer") or "no name"}). '
+              f'A wait lasts at most {WAIT_MINUTES[-1] // 60} hours unless told otherwise.')
+    else:
+        print('No wait of an overseer is on record.')
+    for name, view in seen.items():
+        if not view.get('error'):
+            print(f'{name} ({view["machine"]}): {run_line(view)}')
 
 
 def kill(p):
@@ -989,6 +1078,13 @@ if __name__ == '__main__':
         a = parser.parse_args(argv[1:])
         setup(a.root, a.factory)
         wakes(a.since)
+    elif argv[0] == 'report':
+        parser = argparse.ArgumentParser(prog='bridge.py report')
+        parser.add_argument('root')
+        parser.add_argument('factory')
+        a = parser.parse_args(argv[1:])
+        setup(a.root, a.factory)
+        report()
     elif argv[0] == 'replay':
         parser = argparse.ArgumentParser(prog='bridge.py replay')
         parser.add_argument('factory')

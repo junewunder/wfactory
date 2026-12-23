@@ -4,6 +4,8 @@ use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 
+use crate::kept_digests::KeptDigests;
+
 pub const RUNNING_IMAGE: &str = "/proc/self/exe";
 pub const BUILD_HEX_DIGITS: usize = 64;
 pub const BUILD_SHOWN_DIGITS: usize = 12;
@@ -36,10 +38,14 @@ impl Build {
             why: error.to_string(),
         };
         let mut file = std::fs::File::open(path).map_err(unread)?;
+        Build::read_whole(&mut file).map_err(unread)
+    }
+
+    pub(crate) fn read_whole(file: &mut impl Read) -> std::io::Result<Build> {
         let mut hasher = Sha256::new();
         let mut buffer = vec![0u8; 1 << 16];
         loop {
-            let read = file.read(&mut buffer).map_err(unread)?;
+            let read = file.read(&mut buffer)?;
             if read == 0 {
                 break;
             }
@@ -103,15 +109,16 @@ impl std::fmt::Display for Build {
 }
 
 fn read_running() -> Result<Build, BuildUnread> {
+    let kept = KeptDigests::of_this_user();
     let image = Path::new(RUNNING_IMAGE);
     if image.exists() {
-        return Build::of_file(image);
+        return kept.build_of(image);
     }
     let path = crate::executable().map_err(|error| BuildUnread {
         path: image.to_path_buf(),
         why: format!("there is no {RUNNING_IMAGE} here, and {error}"),
     })?;
-    Build::of_file(&path)
+    kept.build_of(&path)
 }
 
 #[cfg(test)]

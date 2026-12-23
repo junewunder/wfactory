@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use cost::Usage;
 use experiments::{Closing, Design, Id, New, Records};
 use goals::{
-    Demonstrated, Fact, LISTING_FILE, Landed, Listed, Listing, OnRecord, Parent, Places, Report,
-    Sources, TOLD_OWNER, report,
+    Demonstrated, Fact, LISTING_FILE, Landed, Listed, Listing, MistakeName, OnRecord, Parent,
+    Places, Remark, Report, Sources, TOLD_OWNER, report,
 };
 use lane::{OBSERVE_STEP, Said, SessionEnded, Transcript};
 use regex::Regex;
@@ -242,6 +242,36 @@ impl World {
         );
     }
 
+    fn lands_and_is_done(&self, number: u64, title: &str, pull_request: u64) {
+        let unit = self.lands(number, title, pull_request);
+        Tracker::new(&mut self.store())
+            .finish(unit, 1, "it landed", now())
+            .unwrap();
+    }
+
+    fn is_seen(&self, goal: u64) {
+        goals::see(&self.state_dir(), &self.listing, &[goal].into(), now()).unwrap();
+    }
+
+    fn is_corrected(&self, goal: u64, misunderstood: &str, wanted: Option<&str>) {
+        let remark = Remark {
+            misunderstood: misunderstood.to_owned(),
+            wanted: wanted.map(str::to_owned),
+            issue: None,
+            mistake: None,
+        };
+        goals::correct(
+            &self.state_dir(),
+            &self.listing,
+            goal,
+            &[].into(),
+            remark,
+            MistakeName::InUse,
+            now(),
+        )
+        .unwrap();
+    }
+
     fn files(&self, parent: UnitId, child: UnitId) {
         self.journals(
             parent,
@@ -447,8 +477,10 @@ fn each_goal_holds_its_five_parts_in_order_in_words_and_json() {
             .keys()
             .map(String::as_str)
             .collect();
+        let (owner, rest) = keys.split_at(3);
+        assert_eq!(owner, ["view", "group", "corrections"]);
         let parts = PARTS.iter().map(|(_, key)| *key);
-        assert_eq!(keys, parts.chain(["usage"]).collect::<Vec<_>>());
+        assert_eq!(rest, parts.chain(["usage"]).collect::<Vec<_>>());
     }
     let first = &shown["goals"][0];
     assert_eq!(
@@ -772,6 +804,185 @@ fn a_question_or_a_stuck_unit_of_a_filed_child_counts_as_the_goals() {
     assert!(whole.as_str().unwrap().ends_with("word end"), "{whole}");
 }
 
+fn the_goals_of(words: &str) -> &str {
+    let (_, from_the_goals) = words.split_once("\nGoals of ").unwrap();
+    let (goals, _) = from_the_goals.rsplit_once("\n\n--------\n").unwrap();
+    goals.split_once('\n').unwrap().1
+}
+
+#[test]
+fn goals_stand_in_three_groups_by_what_the_owner_made_of_them() {
+    let mut world = World::of_two_goals();
+    let never = issue(7, "Mend the gate", Some("It creaks."), None);
+    world.listing.issues.push(never);
+    world.lands_and_is_done(2, "Sign the archive", 12);
+    world.lands_and_is_done(3, "Upload the archive", 13);
+    world.is_seen(1);
+    world.is_corrected(
+        9,
+        "\nDust is  not the point, #2 is\nand more",
+        Some("Fewer files\nand more"),
+    );
+
+    let report = world.reports(&holds_the_upload);
+    assert_eq!(
+        the_goals_of(&report.human()),
+        "
+== Goals you corrected ==
+
+--------
+
+Tidy up (#9)
+
+What was misunderstood
+Dust is not the point, Sign the archive (#2) is
+
+What you wanted
+Fewer files
+
+What landed since
+Nothing has landed since
+
+== Goals you have not seen yet ==
+
+--------
+
+What you asked for
+Mend the gate (#7)
+It creaks.
+
+What you can do now
+Nothing yet
+
+How we know
+Nothing to show yet
+
+What remains uncertain
+- Mend the gate (#7): proposed
+
+Decision needed
+None
+
+== Goals you have seen ==
+- Release on Fridays (#1): 2 landed, 1 of them active"
+    );
+    let shown = json_of(&report);
+    let told = |goal: usize, field: &str| shown["goals"][goal][field].clone();
+    assert_eq!(
+        [0, 1, 2].map(|goal| (told(goal, "view"), told(goal, "group"))),
+        ["corrected", "not_seen", "seen"].map(|name| (json!(name), json!(name)))
+    );
+    assert_eq!(
+        told(0, "corrections"),
+        json!([{
+            "at": now().to_string(),
+            "misunderstood": "Dust is not the point, Sign the archive (#2) is",
+            "wanted": "Fewer files",
+            "landed_since": []
+        }])
+    );
+    assert_eq!(
+        told(2, "how_we_know")["issues"].as_array().unwrap().len(),
+        2
+    );
+}
+
+#[test]
+fn a_correction_names_only_what_landed_after_it_and_stays_first_once_something_has() {
+    let world = World::of_two_goals();
+    world.lands_and_is_done(2, "Sign the archive", 12);
+    world.is_corrected(1, "Not Fridays", None);
+    world.lands_and_is_done(3, "Upload the archive", 13);
+    world.is_corrected(1, "Not Mondays", None);
+    let report = world.reports(&holds_the_upload);
+    let words = report.human();
+    assert!(
+        the_goals_of(&words).starts_with(
+            "
+== Goals you corrected ==
+
+--------
+
+Release on Fridays (#1)
+
+What was misunderstood
+Not Fridays
+
+What you wanted
+Not said
+
+What landed since
+- Upload the archive (#3): active, the run has it
+  Try: nothing recorded
+
+What was misunderstood
+Not Mondays
+
+What you wanted
+Not said
+
+What landed since
+Nothing has landed since
+
+== Goals you have not seen yet =="
+        ),
+        "{words}"
+    );
+
+    world.lands_and_is_done(4, "Announce it", 14);
+    let shown = json_of(&world.reports(&holds_the_upload));
+    let goal = &shown["goals"][0];
+    assert_eq!(
+        (&goal["view"], &goal["group"]),
+        (&json!("not_seen"), &json!("corrected"))
+    );
+    let landed = |nth: usize| -> Vec<Value> {
+        let landed = goal["corrections"][nth]["landed_since"].as_array().unwrap();
+        landed
+            .iter()
+            .map(|works| works["issue"]["id"].clone())
+            .collect()
+    };
+    assert_eq!(landed(0), [json!("#3"), json!("#4")]);
+    assert_eq!(landed(1), [json!("#4")]);
+
+    world.is_seen(1);
+    let shown = json_of(&world.reports(&holds_the_upload));
+    assert_eq!(shown["goals"][1]["group"], json!("seen"));
+    assert_eq!(shown["goals"][1]["corrections"], json!([]));
+}
+
+#[test]
+fn a_goal_not_shown_in_full_still_names_what_is_open_and_what_nothing_can_tell() {
+    let world = World::of_two_goals();
+    world.lands_and_is_done(2, "Sign the archive", 12);
+    let announced = world.works_on(4, "Announce it");
+    world.asks(announced, Some("release-day"), "Which day?");
+    world.sticks(announced, "it failed");
+    let tidied = world.works_on(9, "Tidy up");
+    world.asks(tidied, None, "Which room?");
+    world.is_seen(1);
+    world.is_corrected(9, "Dust is not the point", None);
+
+    let words = world
+        .reports(&|_| Holds::CannotTell {
+            why: String::from("no run is open"),
+        })
+        .human();
+    assert!(
+        words.contains("\nWhat still waits on you\n- decision needed: Which room? (q:2)\n"),
+        "{words}"
+    );
+    let seen = format!(
+        "- Release on Fridays (#1): 1 landed, 0 of them active; state unknown for 1; decision needed: Which day? (q:release-day); stuck: Announce it (unit {announced})"
+    );
+    assert_eq!(
+        the_goals_of(&words).lines().last(),
+        Some(seen.as_str()),
+        "{words}"
+    );
+}
+
 fn told(command: &str, scope: &Value) -> Value {
     json!({"try": command, "shows": format!("It shows {command}."), "scope": scope})
 }
@@ -846,6 +1057,61 @@ fn a_landed_issue_shows_what_to_try_and_where_it_departs_from_the_request() {
                 "added": "a progress bar"
             }
         ])
+    );
+}
+
+#[test]
+fn what_landed_since_a_correction_says_what_to_try_and_all_the_goal_does_not_show_elsewhere() {
+    let world = World::of_two_goals();
+    world.is_corrected(1, "Not Fridays", None);
+    let narrower = json!({"narrower": {"left_out": "the key"}});
+    let recordings = [
+        (2, "Sign the archive", told("sign", &narrower)),
+        (3, "Upload the archive", told("upload", &json!("as_asked"))),
+        (4, "Announce it", json!("quoted transcript")),
+    ];
+    for (number, title, recording) in recordings {
+        let unit = world.works_on(number, title);
+        world.observes(unit, 1, TOLD_OWNER, &recording);
+        world.journals_landing(unit, 1, &format!("landed-{number}"));
+        Tracker::new(&mut world.store())
+            .finish(unit, 1, "it landed", now())
+            .unwrap();
+    }
+    let report = world.reports(&|commit| match commit {
+        "landed-4" => Holds::CannotTell {
+            why: String::from("no run is open"),
+        },
+        other => holds_the_upload(other),
+    });
+    let words = report.human();
+    let unreadable = "the journal holds a reading of a shape this program does not read";
+    let expected = format!(
+        "
+What landed since
+- Sign the archive (#2): landed, the run does not have it yet
+  Try: sign
+  Shows: It shows sign.
+  Scope: narrower than asked. Left out: the key
+- Upload the archive (#3): active, the run has it
+  Try: upload
+  Shows: It shows upload.
+- Announce what Sign the archive (#2) signed (#4): recorded as landed, but its state now is unknown
+  Try: cannot tell. {unreadable}"
+    );
+    assert!(words.contains(&expected), "{words}");
+    let goal = &json_of(&report)["goals"][0];
+    let since = &goal["corrections"][0]["landed_since"];
+    assert_eq!(since[0], goal["what_you_can_do_now"][0]);
+    assert_eq!(since[0]["recorded"]["scope"], "narrower");
+    assert_eq!(since[2].get("recorded"), Some(&Value::Null));
+    let unknown = goal["what_remains_uncertain"]["unknown"]
+        .as_array()
+        .unwrap();
+    assert!(
+        unknown.iter().any(|unsure| unsure["about"]["id"] == "#4"
+            && unsure["what"] == "what its session recorded to try"),
+        "{unknown:?}"
     );
 }
 
@@ -1022,6 +1288,8 @@ fn what_waits_on_the_owner_stands_before_the_first_goal_with_all_it_takes_to_dec
     factory tracker requeue {signed}
 
 Goals of o/r, by the issue list read at {}
+
+== Goals you have not seen yet ==
 "#,
         now()
     );
@@ -1097,7 +1365,7 @@ fn with_nothing_open_the_first_line_says_nothing_needs_the_owner_and_the_goals_f
     let report = world.reports(&holds_the_upload);
     let words = report.human();
     let expected = format!(
-        "Nothing needs the owner: no question is open and no unit is stuck\n\nGoals of o/r, by the issue list read at {}\n\n--------\n",
+        "Nothing needs the owner: no question is open and no unit is stuck\n\nGoals of o/r, by the issue list read at {}\n\n== Goals you have not seen yet ==\n\n--------\n",
         now()
     );
     assert!(words.starts_with(&expected), "{words}");
@@ -1371,6 +1639,32 @@ fn a_goals_usage_is_the_sum_over_every_attempt_of_its_units_landed_or_handed_bac
 }
 
 #[test]
+fn a_corrected_goal_ends_with_its_tokens_and_a_seen_one_keeps_to_one_line_with_them_in_json() {
+    let world = World::of_two_goals();
+    let announced = world.works_on(4, "Announce it");
+    world.has_a_session(announced, 1, Some([1, 20, 300]));
+    let tidied = world.works_on(9, "Tidy up");
+    world.has_a_session(tidied, 1, Some([2, 30, 400]));
+    world.is_seen(1);
+    world.is_corrected(9, "Dust is not the point", None);
+
+    let report = world.reports(&holds_the_upload);
+    let words = report.human();
+    let ending = "
+What landed since
+Nothing has landed since
+
+Tokens used: 2 in, 30 cached, 400 out (1 of 1 session reported)
+
+== Goals you have seen ==
+- Release on Fridays (#1): 0 landed, 0 of them active";
+    assert!(the_goals_of(&words).ends_with(ending), "{words}");
+    let shown = json_of(&report);
+    let input = [0, 1].map(|goal| shown["goals"][goal]["usage"]["input_tokens"].clone());
+    assert_eq!(input, [json!(2), json!(1)]);
+}
+
+#[test]
 fn a_session_without_usage_is_counted_as_not_reported_and_never_as_zero_tokens() {
     let world = World::of_two_goals();
     let signed = world.works_on(2, "Sign the archive");
@@ -1581,6 +1875,31 @@ fn a_renewed_claim_leaves_its_goal_unchanged_until_the_unit_really_moves() {
 }
 
 #[test]
+fn a_correction_after_the_cursor_shows_its_goal_and_the_groups_keep_their_order() {
+    let world = World::of_two_goals();
+    let seen_before = world.works_on(4, "Announce it");
+    world.is_seen(1);
+    let cursor = world.cursor();
+    world.is_corrected(9, "Dust is not the point", None);
+    let corrected = world.since(cursor);
+    assert_eq!(shown(&corrected), ["Tidy up (#9)"]);
+    assert_eq!(unchanged(&corrected), 1);
+    let words = corrected.human();
+    assert!(
+        words.contains("\nWhat was misunderstood\nDust is not the point\n"),
+        "{words}"
+    );
+    assert_eq!(shown(&world.since(corrected.cursor)).len(), 0);
+
+    world.sticks(seen_before, "it failed");
+    let both = world.since(cursor);
+    assert_eq!(shown(&both), ["Tidy up (#9)", "Release on Fridays (#1)"]);
+
+    world.is_seen(9);
+    assert_eq!(shown(&world.since(cursor)), ["Release on Fridays (#1)"]);
+}
+
+#[test]
 fn tokens_used_after_the_cursor_show_no_goal_until_its_unit_moves_and_then_all_are_summed() {
     let world = World::of_two_goals();
     let announced = world.works_on(4, "Announce it");
@@ -1665,6 +1984,47 @@ fn an_experiment_closed_after_the_cursor_shows_its_goal_and_the_others_stay_out(
     let words = world.since(cursor).human();
     let group = format!("{OF_NO_GOAL}\n- Stray (E-003): experiment open. Whose is it?");
     assert_eq!(goals_in(&words)[1].trim(), group);
+}
+
+#[test]
+fn a_goal_not_shown_in_full_still_tells_its_experiments() {
+    let world = World::of_two_goals();
+    let checklist = world.tries("Checklist", "#1", "Does it help?");
+    world.tries("Two readers", "#1", "Do two find more?");
+    let broom = world.tries("Broom", "#9", "Does it sweep?");
+    world.tries("Mop", "#9", "Does it dry?");
+    for nth in 1..=4 {
+        world.was_written(format!("E-00{nth}").parse().unwrap(), later(-60));
+    }
+    world.is_seen(1);
+    world.is_corrected(9, "Dust is not the point", None);
+    let cursor = world.cursor();
+
+    world.closes(checklist, "refuted", &["It slowed us"]);
+    world.was_written(checklist, later(60));
+    world.closes(broom, "refuted", &["It raised dust"]);
+    world.was_written(broom, later(60));
+    let words = world.since(cursor).human();
+    let of_the_seen = "
+== Goals you have seen ==
+- Release on Fridays (#1): 0 landed, 0 of them active; experiment refuted: Checklist (E-001); experiment open: Two readers (E-002)
+";
+    assert!(words.contains(of_the_seen), "{words}");
+    let of_the_corrected = "
+Its experiments
+- Broom (E-003): experiment refuted. It raised dust
+- Mop (E-004): experiment open. Does it dry?
+";
+    assert!(words.contains(of_the_corrected), "{words}");
+
+    std::fs::write(world.experiments().path(checklist), "id = ").unwrap();
+    let words = world.since(cursor).human();
+    for told in [
+        "- Release on Fridays (#1): 0 landed, 0 of them active; cannot tell which experiments it has",
+        "\nIts experiments\n- Tidy up (#9): cannot tell which experiments it has. experiments/E-001.toml is not",
+    ] {
+        assert!(words.contains(told), "{told}: {words}");
+    }
 }
 
 #[test]

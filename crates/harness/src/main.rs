@@ -8,6 +8,8 @@ mod defect_reports;
 mod effort;
 mod experiment;
 mod flaky_tests;
+#[cfg(test)]
+mod full_check_slot;
 mod gate_time;
 mod goal_commands;
 mod guide;
@@ -82,6 +84,7 @@ const KIND: &str = "issue";
 const PREVIOUS: &str = "previous.json";
 const GATE_TIME_LIMIT: SignedDuration = SignedDuration::from_mins(30);
 const GATE_STATUS: &str = "wfactory/xtask";
+const FULL_CHECK_SLOT: &str = "full-check";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
 const PROOF_NO_VERDICT: u8 = 75;
@@ -227,6 +230,7 @@ fn cargo_jobs() -> Vec<Run> {
             .chain(args.split_whitespace())
             .map(String::from)
             .collect(),
+        slots: Vec::new(),
         ..Run::from(&check())
     })
     .collect()
@@ -286,6 +290,7 @@ fn stack_gate() -> RunCheck {
             .into(),
         memory_max: Some(STACK_GATE_MEMORY),
         memory_needed: Some(STACK_GATE_MEMORY),
+        slots: Vec::new(),
         ..check()
     }
 }
@@ -297,7 +302,7 @@ fn check() -> RunCheck {
         time_limit: GATE_TIME_LIMIT,
         memory_max: None,
         memory_needed: None,
-        slots: Vec::new(),
+        slots: vec![String::from(FULL_CHECK_SLOT)],
         keyed: None,
         red_at_base: None,
     }
