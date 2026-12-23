@@ -896,6 +896,13 @@ The clock is moved under Python, where every way to read the time ends, because 
 A Python that keeps the real time would record the date as behaviour, so each run first checks its clock.
 When an unstable function gives only exceptions twice alike, those are dropped too: a port that always raises would pass on them.
 
+### A recording names whole files where a call is not plainly one function
+
+A missing name makes an old recording look current, while one too many only costs recording again.
+Working out what `import *` brings meant copying Python's rules for names, and each version missed a case.
+So a star import on the way, a module passed around as a value, or a name looked up by its text takes whole files instead.
+The cost: in a library whose package uses `import *`, almost any edit asks for every recording again.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree

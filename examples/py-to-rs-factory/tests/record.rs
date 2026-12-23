@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use py_to_rs_factory::{FUNCTIONS, GENERATOR, Kind, Recording, draw, write_library, written_input};
+use py_to_rs_factory::{
+    Bench, FUNCTIONS, GENERATOR, Kind, Recording, draw, write_library, written_input,
+};
 use sha2::{Digest, Sha256};
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_py-to-rs-factory");
@@ -437,17 +439,11 @@ fn an_import_inside_a_definition_is_followed_however_it_is_written() {
         "    import kit.numbers as sums\n    return sums.double(given)\n",
         "    def inner():\n        from .numbers import double\n        return double(given)\n    return inner()\n",
         "    class Held:\n        from .numbers import double\n    return Held.double(given)\n",
-        "    global double\n    from .numbers import double\n    return double(given)\n",
     ];
     for body in bodies {
         let asked = format!("def asked(given: int):\n{body}");
         asked_calls(&Desk::empty(), &asked, &numbers);
     }
-    asked_calls(
-        &Desk::empty(),
-        "double = None\n\ndef load():\n    global double\n    from .numbers import double\n\ndef asked(given: int):\n    load()\n    return double(given)\n",
-        &["kit.asked:load", "kit.numbers:add", "kit.numbers:double"],
-    );
 }
 
 #[test]
@@ -467,125 +463,292 @@ fn a_package_that_imports_its_own_submodule_is_followed_into_it() {
     }
 }
 
-const ASKED_THROUGH_THE_PACKAGE: [&str; 5] = [
-    "from kit import double\n\ndef asked(given: int):\n    return double(given)\n",
-    "import kit\n\ndef asked(given: int):\n    return kit.double(given)\n",
-    "from kit import *\n\ndef asked(given: int):\n    return double(given)\n",
-    "def asked(given: int):\n    from kit import double\n    return double(given)\n",
-    "def asked(given: int):\n    import kit\n    return kit.double(given)\n",
+type Header = (String, BTreeMap<String, String>);
+
+fn header(files: &[(&str, &str)]) -> Header {
+    let desk = Desk::empty();
+    for (name, contents) in [("numbers.py", NUMBERS), ("texts.py", TEXTS)]
+        .iter()
+        .chain(files)
+    {
+        desk.write(&format!("src/kit/{name}"), contents);
+    }
+    let library = Bench::default().describe(&desk.path("src")).unwrap();
+    let asked = library
+        .functions
+        .into_iter()
+        .find(|function| function.original() == "kit.asked:asked")
+        .unwrap();
+    (asked.source, asked.calls)
+}
+
+const STAR: &str = "from .numbers import *\n";
+const ASKED_WITH_A_STAR_ON_THE_WAY: [(&str, &str); 9] = [
+    (
+        STAR,
+        "from kit import double\n\ndef asked(given: int):\n    return double(given)\n",
+    ),
+    (
+        STAR,
+        "import kit\n\ndef asked(given: int):\n    return kit.double(given)\n",
+    ),
+    (
+        STAR,
+        "def asked(given: int):\n    from kit import double\n    return double(given)\n",
+    ),
+    (
+        STAR,
+        "from . import numbers\n\ndef asked(given: int):\n    return numbers.double(given)\n",
+    ),
+    (
+        "from .between import *\n",
+        "from kit import *\n\ndef asked(given: int):\n    return double(given)\n",
+    ),
+    (
+        "try:\n    from .numbers import *\nexcept ImportError:\n    pass\n",
+        "from kit import double\n\ndef asked(given: int):\n    return double(given)\n",
+    ),
+    (
+        "double = None\nfrom .numbers import *\n",
+        "from kit import double\n\ndef asked(given: int):\n    return double(given)\n",
+    ),
+    (
+        "from math import *\n",
+        "from kit import floor\n\ndef asked(given: int):\n    return floor(given)\n",
+    ),
+    (
+        "",
+        "from .between import *\n\ndef asked(given: int):\n    return double(given)\n",
+    ),
 ];
 
 #[test]
-fn a_name_from_a_star_import_is_followed_to_the_module_that_defines_it() {
-    let numbers = ["kit.numbers:add", "kit.numbers:double"];
-    asked_calls(
-        &Desk::empty(),
-        "from .numbers import *\n\ndef asked(given: int):\n    return double(given)\n",
-        &numbers,
-    );
-    let packages = [
-        "from .numbers import *\n",
-        "from .texts import *\nfrom .numbers import *\n",
-        "from .between import *\n",
-        "try:\n    from .numbers import *\nexcept ImportError:\n    pass\n",
-        "double = None\nfrom .numbers import *\n",
-    ];
-    std::thread::scope(|scope| {
-        for package in packages {
-            for asked in ASKED_THROUGH_THE_PACKAGE {
-                scope.spawn(move || {
-                    let desk = Desk::empty();
-                    desk.write("src/kit/__init__.py", package);
-                    desk.write(
-                        "src/kit/between.py",
-                        "from .numbers import *\nfrom .between import *\n",
-                    );
-                    asked_calls(&desk, asked, &numbers);
-                });
-            }
-        }
-    });
-}
-
-#[test]
-fn a_function_named_like_its_module_is_followed_through_a_star_import() {
-    for asked in ASKED_THROUGH_THE_PACKAGE {
-        let desk = Desk::empty();
-        desk.write("src/kit/__init__.py", "from .double import *\n");
-        desk.write(
-            "src/kit/double.py",
-            "from .numbers import add\n\ndef double(given):\n    return add(given, given)\n",
+fn a_star_import_on_the_way_takes_whole_files_and_works_no_name_out() {
+    for (package, asked) in ASKED_WITH_A_STAR_ON_THE_WAY {
+        let files = |numbers| {
+            header(&[
+                ("__init__.py", package),
+                (
+                    "between.py",
+                    "from .numbers import *\nfrom .between import *\n",
+                ),
+                ("numbers.py", numbers),
+                ("asked.py", asked),
+            ])
+        };
+        let (_, before) = files(NUMBERS);
+        let (_, after) = files(&format!("{NUMBERS}\nUNUSED = 1\n"));
+        assert_ne!(
+            before["kit.numbers"], after["kit.numbers"],
+            "{package}{asked}"
         );
-        asked_calls(&desk, asked, &["kit.double:double", "kit.numbers:add"]);
     }
 }
 
 #[test]
-fn a_module_used_whole_brings_what_it_imports() {
-    let asked =
-        "import kit\n\ndef asked(given: int):\n    held = kit\n    return held.double(given)\n";
-    for (package, calls) in [
-        (
-            "from .numbers import *\n",
-            &["kit", "kit.numbers", "kit.numbers:add"][..],
-        ),
-        (
-            "from .numbers import double\n",
-            &["kit", "kit.numbers:add", "kit.numbers:double"],
-        ),
-    ] {
-        let desk = Desk::empty();
-        desk.write("src/kit/__init__.py", package);
-        asked_calls(&desk, asked, calls);
-    }
-}
-
-#[test]
-fn a_name_no_star_import_in_the_library_brings_takes_the_module_whole() {
+fn a_package_with_a_star_import_brings_all_its_submodules_and_what_those_import() {
     let desk = Desk::empty();
     desk.write("src/kit/__init__.py", "from math import *\n");
+    desk.write("src/kit/deep/er.py", "import other\n");
+    desk.write("src/other.py", "from far.away import thing\n");
+    desk.write("src/far/away.py", "thing = 1\n");
+    desk.write("src/unrelated.py", "thing = 1\n");
     asked_calls(
         &desk,
         "from kit import floor\n\ndef asked(given: int):\n    return floor(given)\n",
-        &["kit"],
+        &[
+            "far.away",
+            "kit",
+            "kit.asked",
+            "kit.deep",
+            "kit.deep.er",
+            "kit.numbers",
+            "kit.texts",
+            "other",
+        ],
     );
 }
 
 #[test]
-fn an_edit_to_which_star_import_brings_a_name_changes_the_digest() {
-    let source = |package: &str, other: &str| {
-        let desk = Desk::empty();
-        desk.write("src/kit/__init__.py", package);
-        desk.write("src/kit/other.py", other);
-        asked_calls(
-            &desk,
-            "from kit import double\n\ndef asked(given: int):\n    return double(given)\n",
-            &["kit.numbers:add", "kit.numbers:double", "kit.other:double"],
-        );
-        desk.recording("kit.asked:asked").source
+fn a_submodule_that_binds_its_own_name_is_not_hidden_by_a_star_import_of_it() {
+    let submodules = [
+        ("_cache", "_cache = {}\n"),
+        (
+            "slug",
+            "__all__ = ['other']\n\ndef slug(given):\n    return given\n",
+        ),
+    ];
+    for (name, binds) in submodules {
+        for asked in [
+            format!(
+                "from . import {name}\n\ndef asked(given: int):\n    return {name}.cached(given)\n"
+            ),
+            format!("import kit\n\ndef asked(given: int):\n    return kit.{name}.cached(given)\n"),
+        ] {
+            let with = |cached: &str| {
+                header(&[
+                    ("__init__.py", &format!("from .{name} import *\n")),
+                    (
+                        &format!("{name}.py"),
+                        &format!("{binds}\ndef cached(given):\n    return {cached}\n"),
+                    ),
+                    ("asked.py", &asked),
+                ])
+            };
+            assert_ne!(with("given + 1"), with("given + 2"), "{asked}");
+        }
+    }
+}
+
+#[test]
+fn an_edit_to_a_called_function_changes_the_header_when_the_call_is_not_plainly_one_function() {
+    let calls = "\ndef asked(given: int):\n    return double(given)\n";
+    let layouts = [
+        (
+            "",
+            String::from(
+                "import kit.numbers\n\ndef asked(given: int):\n    held = kit\n    return held.numbers.double(given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "from . import numbers\n\ndef asked(given: int):\n    return getattr(numbers, 'double')(given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "import importlib\n\ndef asked(given: int):\n    return importlib.import_module('kit.numbers').double(given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "import sys\nimport kit.numbers\n\ndef asked(given: int):\n    return sys.modules['kit.numbers'].double(given)\n",
+            ),
+        ),
+        (
+            "",
+            format!(
+                "try:\n    from .missing import double\nexcept ImportError:\n    from .numbers import double\n{calls}"
+            ),
+        ),
+        (
+            "",
+            format!("from . import numbers\nif numbers:\n    double = numbers.double\n{calls}"),
+        ),
+        (
+            "",
+            format!("from .numbers import double as other\nheld = (double := other)\n{calls}"),
+        ),
+        (
+            "",
+            String::from(
+                "numbers = None\n\ndef load():\n    global numbers\n    from . import numbers\n    numbers.add(1, 1)\n\ndef asked(given: int):\n    load()\n    return numbers.double(given)\n",
+            ),
+        ),
+        (
+            "",
+            format!(
+                "from . import numbers\ndouble = None\n\ndef load():\n    global double\n    double = numbers.double\n\nREADY = load()\n{calls}"
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "KNOWN = {}\n\ndef known(function):\n    KNOWN[function.__name__] = function\n    return function\n\n@known\ndef twice(given):\n    from .numbers import double\n    return double(given)\n\ndef asked(given: int):\n    return KNOWN['twice'](given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "KNOWN = []\n\nclass Base:\n    def __init_subclass__(cls):\n        KNOWN.append(cls)\n\nclass Twice(Base):\n    from .numbers import double\n\ndef asked(given: int):\n    return KNOWN[0].double(given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "from .numbers import double\n\nclass Held:\n    double = double\n\ndef asked(given: int):\n    return Held.double(given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "from .numbers import double as _Held__double\n\nclass Held:\n    def go(self, given):\n        return __double(given)\n\ndef asked(given: int):\n    return Held().go(given)\n",
+            ),
+        ),
+        (
+            "",
+            String::from(
+                "from . import patch, texts\n\ndef asked(given: int):\n    return texts.show(given)\n",
+            ),
+        ),
+        (
+            "def __getattr__(name):\n    from . import numbers\n    return getattr(numbers, name)\n",
+            format!("from kit import double\n{calls}"),
+        ),
+        (
+            "from . import numbers as texts\n",
+            String::from(
+                "import kit.texts as held\n\ndef asked(given: int):\n    return held.double(given)\n",
+            ),
+        ),
+    ];
+    for (package, asked) in &layouts {
+        let with = |numbers: &str| {
+            header(&[
+                ("__init__.py", package),
+                (
+                    "patch.py",
+                    "from . import numbers, texts\n\ntexts.show = numbers.double\n",
+                ),
+                ("numbers.py", numbers),
+                ("asked.py", asked),
+            ])
+        };
+        let edited = NUMBERS.replace("one + other", "other + one");
+        assert_eq!(with(NUMBERS), with(NUMBERS), "{asked}");
+        assert_ne!(with(NUMBERS), with(&edited), "{package}{asked}");
+    }
+}
+
+#[test]
+fn the_order_of_what_a_module_does_when_it_is_loaded_changes_the_header() {
+    let with = |first: &str, second: &str| {
+        header(&[(
+            "asked.py",
+            &format!(
+                "from . import texts\n\ntexts.show = {first}\ntexts.show = {second}\n\ndef asked(given: int):\n    return texts.show(given)\n"
+            ),
+        )])
     };
-    let package = "from .numbers import *\nfrom .other import *\n";
-    let other = "__all__ = ['double']\n\ndef double(given):\n    return given\n";
-    let before = source(package, other);
-    assert_eq!(before, source(package, other));
-    assert_ne!(
-        before,
-        source("from .other import *\nfrom .numbers import *\n", other)
+    assert_ne!(with("int", "str"), with("str", "int"));
+}
+
+#[test]
+fn a_package_that_is_imported_more_than_once_is_still_followed_to_the_single_function() {
+    asked_calls(
+        &Desk::empty(),
+        "import kit.numbers\nimport kit.texts\nimport kit.numbers as sums\n\nCOUNT: int = 3\n\ndef asked(given: int):\n    return kit.texts.show(given) + str(sums.add(given, COUNT)) + __name__\n",
+        &["kit.numbers:add", "kit.texts:show"],
     );
-    assert_ne!(before, source(package, &other.replace("['double']", "[]")));
 }
 
 #[test]
 fn modules_that_import_one_name_from_each_other_can_be_recorded() {
-    let desk = Desk::empty();
-    desk.write(
-        "src/kit/other.py",
-        "try:\n    from .asked import shared\nexcept ImportError:\n    shared = None\n",
-    );
+    let (_, calls) = header(&[
+        ("other.py", "from .asked import shared\n"),
+        (
+            "asked.py",
+            "from .other import shared\n\ndef asked(given: int):\n    return shared or given\n",
+        ),
+    ]);
+    assert_eq!(calls, BTreeMap::new());
     asked_calls(
-        &desk,
-        "from .other import shared\n\ndef asked(given: int):\n    return shared or given\n",
-        &[],
+        &Desk::empty(),
+        "try:\n    from .asked import shared\nexcept ImportError:\n    shared = None\n\ndef asked(given: int):\n    return shared or given\n",
+        &["kit.asked"],
     );
 }
 
