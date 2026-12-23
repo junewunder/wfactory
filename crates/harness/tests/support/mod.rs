@@ -3,6 +3,7 @@
 pub mod github;
 pub mod runner;
 pub mod synthetic_case;
+pub mod trial_case;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
