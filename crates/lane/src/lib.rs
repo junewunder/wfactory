@@ -9,6 +9,8 @@ mod brings_back;
 mod build;
 mod cache_entry;
 mod check;
+mod check_again;
+mod claim_hold;
 mod claude;
 mod claude_calls;
 mod clock;
@@ -61,9 +63,11 @@ mod script;
 mod session;
 mod session_build;
 mod session_jobs;
+mod session_time;
 mod settle;
 mod sign_in;
 mod since_pass;
+mod stack_check;
 mod stack_lander;
 mod stale_lock;
 mod start;
@@ -107,6 +111,14 @@ pub use crate::check::{
     NO_CHECKS, NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,
     outside_what_it_may_change, verdict_of,
 };
+pub use crate::check_again::{
+    CHECK_PAUSE_STEP, DEFAULT_CHECKS_RUN_AGAIN, FIRST_CHECK_PAUSE, LONGEST_CHECK_PAUSE,
+    check_pause_after, no_verdict_in,
+};
+pub use crate::claim_hold::{
+    CLAIM_HOLD_DIR, ClaimHold, ClaimsHeld, HELD_RELOOK, LAST_LOOK_TAKES, THE_MOVE_TAKES,
+    claims_held, last_claim_hold,
+};
 pub use crate::claude::{
     BASH_COMMAND_CHARS, CLAUDE_SIGN_IN_ENV, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript,
     LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS,
@@ -142,20 +154,21 @@ pub use crate::github::{
 pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_off::HandedOff;
 pub use crate::issue_queue::{
-    HoldsFn, IssueListing, IssueQueue, ListedIssues, TITLE_LEFT_OUT, TITLE_UNKNOWN, in_lane_order,
-    issue_order,
+    HoldsFn, IssueListing, IssueQueue, ListedIssues, OpenPullRequest, TITLE_LEFT_OUT,
+    TITLE_UNKNOWN, in_lane_order, issue_order,
 };
 pub use crate::issues::{
     Assignee, BRANCH_HELD_ELSEWHERE_EVENT, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX,
     HELD_ELSEWHERE_EVENT, HELD_ELSEWHERE_RELOOK, ISSUE_COMMAND_LIMIT, ISSUE_FIELDS,
-    ISSUE_LIST_LIMIT, ISSUE_TAKEN_EVENT, Issue, IssueLabel, IssueRef, Issues, Listing,
-    issue_in_output, issue_key, issue_of_key, parse_issue,
+    ISSUE_LIST_LIMIT, ISSUE_PAGES_LIMIT, ISSUE_TAKEN_EVENT, Issue, IssueLabel, IssueRef, Issues,
+    Listing, issue_in_output, issue_key, issue_of_key, parse_issue,
 };
 pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
     LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member, MemberTag,
-    STACK_GATE_TAG, STOPPED_AT_STOP_TIME, stack_gate_job_tag, stack_gate_tag, unit_scopes_to_land,
+    STACK_GATE_TAG, STOPPED_AT_STOP_TIME, lanes_left_from_before_the_move, stack_gate_job_tag,
+    stack_gate_tag, unit_scopes_to_land,
 };
 pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
@@ -185,11 +198,10 @@ pub use crate::pull_request::{
     AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,
     CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING, FailedCheck, Gh, MergeMethod, MergedFiles,
     Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS,
-    PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_PUSH_STEP, PULL_REQUEST_SYNC_STEP,
-    PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS,
-    STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed,
-    ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said,
-    pull_request_probes, still_reports_earlier_head,
+    PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_PUSH_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest,
+    RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE,
+    STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving, parse_pr_arg,
+    pr_arg, pr_asker, pr_ref, pr_said, pull_request_probes, still_reports_earlier_head,
 };
 pub use crate::pull_request::{MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
@@ -213,9 +225,14 @@ pub use crate::session::{
 };
 pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
+pub use crate::session_time::{session_past_its_limit, whole_session_limit};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
 pub use crate::since_pass::SincePass;
+pub use crate::stack_check::{
+    CannotRun, FIRST_STACK_CHECK_WAIT, LONGEST_STACK_CHECK_WAIT, STACK_CHECK_FILE, StackCheck,
+    stack_check,
+};
 pub use crate::stack_lander::{
     DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, Gated, STACK_LANDER_DIR, STACK_LANDER_STATUS,
     STACK_LANDER_TREE, StackLanded, StackLander, StackRound, ToGate, fence_around,
@@ -322,6 +339,7 @@ pub struct Settings {
     pub max_sessions: Option<u32>,
     pub max_refusals: u32,
     pub max_put_backs: u32,
+    pub checks_run_again: u32,
     pub queue_cap: u32,
     pub tools_command: Option<Vec<String>>,
     pub submit_grace: SignedDuration,
@@ -356,6 +374,7 @@ impl Settings {
             max_sessions: None,
             max_refusals: tracker::DEFAULT_MAX_REFUSALS,
             max_put_backs: tracker::DEFAULT_MAX_PUT_BACKS,
+            checks_run_again: DEFAULT_CHECKS_RUN_AGAIN,
             queue_cap: tracker::DEFAULT_QUEUE_CAP,
             tools_command: None,
             submit_grace: DEFAULT_SUBMIT_GRACE,

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use experiments::Record;
 use machines::unit::State;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -142,6 +143,7 @@ pub fn summarize_run(
     places: &Places,
     listing: Result<Listing, String>,
     sources: &Sources<'_>,
+    experiments: &[Record],
     now: Timestamp,
 ) -> anyhow::Result<RunSummary> {
     let (listing, goals_unknown) = match listing {
@@ -162,7 +164,8 @@ pub fn summarize_run(
         questions,
         names,
         goals,
-    } = Records::read(opened(state_dir)?, &listing, places)?;
+        ..
+    } = Records::read(opened(state_dir)?, &listing, experiments, places)?;
     let conn = store.sql()?;
     let run = tracker::open_run_in(conn)?.context("no run is open to write a summary of")?;
     let landings = Landings {

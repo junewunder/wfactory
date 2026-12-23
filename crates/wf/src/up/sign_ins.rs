@@ -1,0 +1,63 @@
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+use serde::Serialize;
+
+pub const SIGN_IN_WARNED_AHEAD: SignedDuration = SignedDuration::from_hours(7 * 24);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SignInLine {
+    pub provider: lane::Plan,
+    pub signed_in: bool,
+    pub ends_at: Option<Timestamp>,
+    pub says: String,
+}
+
+impl SignInLine {
+    pub fn of(
+        provider: lane::Plan,
+        sign_in: lane::WorkerSignIn,
+        stop: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Option<SignInLine> {
+        let name = provider.name();
+        let found = if sign_in.signed_in {
+            let ends_at = sign_in.ends_at?;
+            let week = now
+                .saturating_add(SIGN_IN_WARNED_AHEAD)
+                .unwrap_or(Timestamp::MAX);
+            if ends_at >= stop.unwrap_or(week) {
+                return None;
+            }
+            let before = match stop {
+                _ if ends_at <= now => "so its lanes may start no session",
+                Some(_) => "before the run stops",
+                None => "within a week, and the run has no stop time",
+            };
+            format!(
+                "the sign-in of {name} ends at {}, {before}",
+                local_time(ends_at)
+            )
+        } else {
+            format!("{name} is not signed in where the lanes run, so its lanes will pause")
+        };
+        Some(SignInLine {
+            provider,
+            signed_in: sign_in.signed_in,
+            ends_at: sign_in.ends_at,
+            says: format!("warning: {found}: {}", provider.how_to_sign_in()),
+        })
+    }
+}
+
+pub(crate) fn local_time(at: Timestamp) -> String {
+    at.to_zoned_datetime(TimeZone::system())
+        .strftime("%Y-%m-%d %H:%M %Z")
+        .to_string()
+}
+
+pub(super) fn sign_in_lines(sign_ins: &[SignInLine]) -> String {
+    sign_ins
+        .iter()
+        .map(|line| format!("\n{}", line.says))
+        .collect()
+}

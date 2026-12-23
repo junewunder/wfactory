@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod digest;
 mod free_text;
 mod gate_passes;
 mod grouped;
@@ -14,8 +15,11 @@ mod report;
 mod run_summary;
 mod since;
 mod told;
+mod tried;
+mod usage;
 mod work;
 
+pub use crate::digest::Digest;
 pub use crate::free_text::{FreeText, Places};
 pub use crate::gate_passes::GatePasses;
 pub use crate::grouped::{Goal, GoalIssue, Goals, goal_in_the_same_repo};
@@ -31,8 +35,8 @@ pub use crate::progress::{
     Demonstrated, Fact, Furthest, InTheRun, Landed, Progress, Proposed, Sources, landed_on,
 };
 pub use crate::report::{
-    Asked, Compared, Departure, Evidence, GoalReport, Merged, NotShown, Passed, Recorded, Report,
-    Stuck, Uncertain, Unsure, Works, report,
+    Answered, Asked, Compared, Departure, Evidence, GoalReport, Group, Known, Merged, NotShown,
+    Passed, Recorded, Report, Stuck, Uncertain, Unsure, Works, report,
 };
 pub use crate::run_summary::{
     LandedForGoal, LandedInRun, RUN_SUMMARIES_DIR, RunSummary, StillOpen, last_run_summary,
@@ -40,4 +44,5 @@ pub use crate::run_summary::{
 };
 pub use crate::since::Unchanged;
 pub use crate::told::{Scope, TOLD_OWNER, Told};
+pub use crate::tried::{Experiments, OnRecord, StillAsked, Tried};
 pub use crate::work::{PullRequest, UnitWork, Work};

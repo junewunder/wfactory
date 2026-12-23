@@ -47,6 +47,10 @@ pub struct ToRequeue {
     pub command: String,
 }
 
+pub(crate) fn answer_command(factory: &str, reference: &str) -> String {
+    format!("{factory} tracker answer {reference}")
+}
+
 pub(crate) fn with_those_that_filed_it(
     conn: &Connection,
     unit: UnitId,
@@ -66,6 +70,16 @@ pub(crate) fn worked_by(goals: &Goals, unit: UnitId) -> Option<(&Goal, &GoalIssu
         .iter()
         .flat_map(|goal| goal.issues.iter().map(move |issue| (goal, issue)))
         .find(|(_, issue)| issue.units.iter().any(|work| work.unit == unit))
+}
+
+pub(crate) fn served_by<'g>(
+    conn: &Connection,
+    goals: &'g Goals,
+    unit: UnitId,
+) -> Result<Option<(&'g Goal, &'g GoalIssue)>, tracker::Error> {
+    Ok(with_those_that_filed_it(conn, unit)?
+        .into_iter()
+        .find_map(|unit| worked_by(goals, unit)))
 }
 
 pub(crate) struct Asking<'a> {
@@ -94,7 +108,7 @@ impl Asking<'_> {
 
     fn open(&self, question: &Question, graph: &WaitGraph) -> Result<OpenQuestion, tracker::Error> {
         let asked_by = question.asked_by.map(|asked| asked.unit);
-        let answer = format!("{} tracker answer {}", self.factory, question.reference());
+        let answer = answer_command(self.factory, &question.reference().to_string());
         Ok(OpenQuestion {
             question: self.names.question(question),
             belongs_to: match asked_by {
@@ -116,9 +130,7 @@ impl Asking<'_> {
     }
 
     fn belongs_to(&self, unit: UnitId) -> Result<Option<BelongsTo>, tracker::Error> {
-        let found = with_those_that_filed_it(self.conn, unit)?
-            .into_iter()
-            .find_map(|unit| worked_by(self.goals, unit));
+        let found = served_by(self.conn, self.goals, unit)?;
         Ok(found.map(|(goal, issue)| BelongsTo {
             goal: self
                 .names
@@ -152,7 +164,7 @@ impl Asking<'_> {
     }
 }
 
-fn counted(count: usize, one: &str) -> Option<String> {
+pub(crate) fn counted(count: usize, one: &str) -> Option<String> {
     match count {
         0 => None,
         1 => Some(format!("1 {one}")),
@@ -206,7 +218,7 @@ impl ToRequeue {
 }
 
 impl NeedsTheOwner {
-    pub(crate) fn lines(&self) -> Vec<String> {
+    pub(crate) fn heading(&self) -> String {
         let counts: Vec<String> = [
             counted(self.questions.len(), "open question"),
             counted(self.stuck.len(), "stuck unit"),
@@ -215,9 +227,13 @@ impl NeedsTheOwner {
         .flatten()
         .collect();
         if counts.is_empty() {
-            return vec![NOTHING.to_owned()];
+            return NOTHING.to_owned();
         }
-        let mut lines = vec![format!("Needs the owner: {}", counts.join(" and "))];
+        format!("Needs the owner: {}", counts.join(" and "))
+    }
+
+    pub(crate) fn lines(&self) -> Vec<String> {
+        let mut lines = vec![self.heading()];
         lines.extend(self.questions.iter().flat_map(OpenQuestion::lines));
         lines.extend(self.stuck.iter().flat_map(ToRequeue::lines));
         lines

@@ -1,0 +1,98 @@
+use clap::Args;
+use jiff::SignedDuration;
+
+use super::parsers::{parse_cursor, parse_overseer};
+
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    #[arg(long, value_parser = crate::status::parse_since, help = "Show what landed since this time: a date and time such as 2026-12-10T07:30, or a length such as 8h for that long ago; the open run's start, or the last run's, unless given")]
+    pub since: Option<crate::status::Since>,
+    #[arg(
+        long,
+        help = "Measure now how much disk the factory keeps, and keep the reading for later calls of status to show with its age; this looks at every file it keeps, so it takes longer the more there are"
+    )]
+    pub disk: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct NewsArgs {
+    #[arg(long, value_parser = parse_cursor, help = "The cursor the last news printed; news since the open run's start, or since the beginning with no run open, unless given")]
+    pub after: Option<tracker::Cursor>,
+    #[arg(long, value_name = "TIME", value_parser = crate::status::parse_news_since, conflicts_with = "after", help = "Show the news since this time in place of a cursor: a date and time such as 2026-12-10T07:30, or a length such as 8h for that long ago")]
+    pub since: Option<crate::status::Since>,
+    #[arg(long, value_parser = crate::status::parse_wait, help = "Block up to this long, such as 30m, until something in the wake tier happens; return at once if something already has")]
+    pub wait: Option<SignedDuration>,
+    #[arg(long, value_name = "TIME", value_parser = crate::status::parse_upto, conflicts_with = "wait", help = "Show the news a reader would have been given at this time: a date and time such as 2026-12-10T07:30, or a length such as 8h for that long ago; without --after or --since, since the start of the run open then")]
+    pub upto: Option<crate::status::Since>,
+    #[arg(long, value_name = "NAME", requires = "wait", value_parser = parse_overseer, help = "Wait as the run's overseer, the name given to `attend`, so status says until when you wait; returns at once, with superseded_by and no items, when another name attends")]
+    pub attended_by: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ChecksAsked {
+    #[arg(
+        long,
+        help = "The commit to look at: a branch, tag or commit id; defaults to the branch a factory lands on, such as origin/main, as last fetched (lanes fetch it); plain wf defaults to the upstream of the checked-out branch, else HEAD"
+    )]
+    at: Option<String>,
+    #[arg(value_name = "COMMIT", hide = true, conflicts_with = "at")]
+    commit: Option<String>,
+}
+
+impl ChecksAsked {
+    pub fn commit(&self) -> Option<&str> {
+        self.at.as_deref().or(self.commit.as_deref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn news_reads_up_to_a_time_or_waits_but_not_both() {
+        use clap::Parser;
+
+        use crate::cli::{FactoryCli, FactoryCommand};
+        let cli = FactoryCli::try_parse_from(["toy", "news", "--upto", "8h"]).unwrap();
+        assert!(
+            matches!(
+                cli.command,
+                FactoryCommand::News(super::NewsArgs { upto: Some(_), .. })
+            ),
+            "{cli:?}"
+        );
+        let refused = FactoryCli::try_parse_from(["toy", "news", "--upto", "8h", "--wait", "30m"])
+            .unwrap_err();
+        assert_eq!(refused.kind(), clap::error::ErrorKind::ArgumentConflict);
+        let unread = FactoryCli::try_parse_from(["toy", "news", "--upto", "soon"]).unwrap_err();
+        assert!(
+            unread.to_string().contains("not a time to read news up to"),
+            "{unread}"
+        );
+    }
+
+    #[test]
+    fn an_overseer_waits_by_a_name_of_one_line_and_only_with_wait() {
+        use clap::Parser;
+
+        use crate::cli::FactoryCli;
+
+        let parses =
+            |words: &[&str]| FactoryCli::try_parse_from(["toy"].iter().chain(words)).is_ok();
+        assert!(parses(&["attend", "thread-7"]));
+        assert!(parses(&[
+            "news",
+            "--wait",
+            "30m",
+            "--attended-by",
+            "thread-7"
+        ]));
+        assert!(!parses(&["news", "--attended-by", "thread-7"]));
+        for name in ["", " ", "two\nlines"] {
+            assert!(!parses(&["attend", name]), "{name:?}");
+            assert!(
+                !parses(&["news", "--wait", "30m", "--attended-by", name]),
+                "{name:?}"
+            );
+        }
+    }
+}

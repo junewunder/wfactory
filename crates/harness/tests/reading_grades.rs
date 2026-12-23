@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use support::github::GitHub;
-use support::runner::{Runner, wait_until};
+use support::runner::Runner;
 use support::{answers, succeeds};
 
 const LANE: [&str; 6] = ["lane", "--name", "r", "--kind", "readings", "--until-empty"];
@@ -225,8 +225,8 @@ fi"#,
     uninterrupted.is_graded();
     let world = &killed.github.world;
     succeeds(killed.github.runs(&GRADE));
-    let lane = Runner::starts(killed.github.runs(&LANE));
-    wait_until("the second grader began", || world.at("second").exists());
+    let mut lane = Runner::starts(killed.github.runs(&LANE));
+    lane.wait_until("the second grader began", || world.at("second").exists());
     lane.dies_with_its_lane();
     let readings = killed.kept("reader-");
     for name in readings.keys() {

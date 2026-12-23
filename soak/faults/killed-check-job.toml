@@ -1,9 +1,13 @@
 fault = "A check job is killed"
-promises = ["only-checked-work-lands", "a-check-runs-once"]
+promises = ["only-checked-work-lands", "a-check-runs-once", "a-check-that-could-not-run-runs-again"]
 recovers = "alone"
 rig_fault = "kill-check-job"
-why = "Signal 9 gives the check no verdict. The toy hands the unit back for another attempt, or the lander puts the candidate back to try landing again."
+why = "Signal 9 gives the check no verdict. It is run again on the same commit after a pause of a minute, and costs neither an attempt nor a put-back. Only when no try gives a verdict, or the factory sets `Factory::checks_run_again` to 0, does the toy hand the unit back for another attempt, or the lander put the candidate back to try landing again."
 
 [[tests]]
 file = "crates/lane/src/check.rs"
 function = "every_ending_has_one_verdict"
+
+[[tests]]
+file = "crates/lane/tests/check_again.rs"
+function = "a_killed_check_is_run_again_in_the_same_attempt"

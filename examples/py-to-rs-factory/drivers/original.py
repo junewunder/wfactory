@@ -1,0 +1,59 @@
+import importlib
+import os
+import re
+import sys
+
+
+def escaped(text):
+    return "".join(
+        letter if " " <= letter <= "~" and letter != "\\" else f"\\u{{{ord(letter):x}}}"
+        for letter in text
+    )
+
+
+def read(written):
+    kind, _, rest = written.partition(" ")
+    if kind == "text":
+        return re.sub(r"\\u\{([0-9a-f]+)\}", lambda code: chr(int(code[1], 16)), rest[1:-1])
+    if kind == "whole":
+        return int(rest)
+    if kind == "real":
+        return float(rest)
+    if kind == "truth":
+        return rest == "true"
+    return None
+
+
+def said(answer):
+    if answer is None:
+        return "nothing"
+    if isinstance(answer, bool):
+        return "truth true" if answer else "truth false"
+    if isinstance(answer, str):
+        return f'text "{escaped(answer)}"'
+    if isinstance(answer, int):
+        return "whole " + int.__repr__(answer)
+    if isinstance(answer, float):
+        return "real " + float.__repr__(answer)
+    raise TypeError(f"compare has no way to write down {answer!r}")
+
+
+def answer_each_input(original, channel):
+    with open(channel, "w", encoding="ascii", closefd=False) as answers:
+        print("ready", file=answers, flush=True)
+        for line in open(channel, encoding="ascii", closefd=False):
+            given = [read(value) for value in line.removesuffix("\n").split("\t")]
+            try:
+                answer = original(*given)
+            except BaseException as error:
+                written = "raises " + escaped(type(error).__name__)
+            else:
+                written = said(answer)
+            print(written, file=answers, flush=True)
+
+
+channel = os.dup(0)
+os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+library, module, function = sys.argv[1:]
+sys.path.insert(0, library)
+answer_each_input(getattr(importlib.import_module(module), function), channel)
