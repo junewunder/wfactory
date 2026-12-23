@@ -254,6 +254,7 @@ mod tests {
         let mut injector = Injector::new(
             &plan,
             &run,
+            crate::injector::tests::remote(fixture.dir.path()),
             |_| Some("two"),
             fixture.store.read_only().unwrap(),
             &|| Timestamp::UNIX_EPOCH,

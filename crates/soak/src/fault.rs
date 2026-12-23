@@ -7,6 +7,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use tracker::UnitId;
 
+use crate::Remote;
 use crate::kill::Target;
 use crate::on_disk::{self, LOCKS_THE_BRANCH_IN, LOCKS_THE_INDEX_IN};
 use crate::plan::StepOpen;
@@ -21,11 +22,13 @@ pub struct Run<'a> {
 }
 
 pub struct Struck<'a> {
+    pub number: usize,
+    pub remote: &'a mut Remote,
     pub run: &'a Run<'a>,
     pub function: &'a str,
     pub trigger: StepOpen,
     pub attempt: Option<u32>,
-    pub lock: Option<Connection>,
+    pub lock: &'a mut Option<Connection>,
 }
 
 impl Struck<'_> {
@@ -67,7 +70,7 @@ impl Struck<'_> {
     fn lock_the_store(&mut self, begin: &str) -> anyhow::Result<()> {
         let store = self.connect()?;
         store.execute_batch(begin)?;
-        self.lock = Some(store);
+        *self.lock = Some(store);
         Ok(())
     }
 
@@ -100,12 +103,21 @@ pub fn does_to_a_run_in<T>(
         database: root.join("state.db"),
         up: &|| anyhow::bail!("this run has no toy to bring up"),
     };
-    does(&mut struck(&run, function))
+    let fixture = tempfile::tempdir()?;
+    let mut remote = crate::injector::tests::remote(fixture.path());
+    does(&mut struck(&run, function, &mut remote, &mut None))
 }
 
 #[cfg(test)]
-fn struck<'a>(run: &'a Run<'a>, function: &'a str) -> Struck<'a> {
+fn struck<'a>(
+    run: &'a Run<'a>,
+    function: &'a str,
+    remote: &'a mut Remote,
+    lock: &'a mut Option<Connection>,
+) -> Struck<'a> {
     Struck {
+        number: 1,
+        remote,
         run,
         function,
         trigger: StepOpen {
@@ -113,7 +125,7 @@ fn struck<'a>(run: &'a Run<'a>, function: &'a str) -> Struck<'a> {
             step: "session",
         },
         attempt: None,
-        lock: None,
+        lock,
     }
 }
 
@@ -153,6 +165,8 @@ impl Fault {
         Ok(record.recovers_within)
     }
 }
+
+pub const REMOTE_AWAY: &str = "remote-away";
 
 const fn kill(
     name: &'static str,
@@ -194,7 +208,7 @@ pub static FAULTS: &[Fault] = &[
         undo: Some(Undo {
             after: LOCKED_FOR,
             does: |struck| {
-                struck.lock = None;
+                *struck.lock = None;
                 Ok(())
             },
         }),
@@ -214,6 +228,36 @@ pub static FAULTS: &[Fault] = &[
                 (struck.run.up)()
             },
         }),
+    },
+    Fault {
+        name: REMOTE_AWAY,
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/remote-away.toml"),
+        inject: Inject::Do(|struck| {
+            struck.remote.take_away()?;
+            if let Err(error) = struck.raises(REMOTE_AWAY) {
+                struck.remote.put_back()?;
+                return Err(error);
+            }
+            Ok(Injection::Done)
+        }),
+        undo: Some(Undo {
+            after: Duration::from_secs(1),
+            does: |struck| {
+                struck.remote.put_back()?;
+                struck.lowers(REMOTE_AWAY)
+            },
+        }),
+    },
+    Fault {
+        name: "remote-rewound",
+        while_open: &["session"],
+        record: include_str!("../../../soak/faults/remote-rewound.toml"),
+        inject: Inject::Do(|struck| {
+            struck.remote.rewind(struck.number)?;
+            Ok(Injection::Done)
+        }),
+        undo: None,
     },
     Fault {
         name: "tree-deleted",
@@ -547,7 +591,9 @@ mod tests {
         assert!(fault.undo.unwrap().after > os::SQLITE_BUSY_FOR);
         let (inject, undo) = injects_and_undoes(&fault);
         let run = fixture.run(&|| panic!("a held lock needs no up"));
-        let mut struck = struck(&run, "clamp");
+        let mut remote = crate::injector::tests::remote(run.root);
+        let mut lock = None;
+        let mut struck = struck(&run, "clamp", &mut remote, &mut lock);
         assert!(fixture.second_writer_begins().is_ok());
         assert_eq!(inject(&mut struck).unwrap(), Injection::Done);
         let refused = fixture.second_writer_begins();
@@ -562,7 +608,9 @@ mod tests {
     fn a_fault_that_holds_only_a_read_transaction_lets_a_second_writer_write() {
         let fixture = Fixture::new();
         let run = fixture.run(&|| Ok(()));
-        let mut struck = struck(&run, "clamp");
+        let mut remote = crate::injector::tests::remote(run.root);
+        let mut lock = None;
+        let mut struck = struck(&run, "clamp", &mut remote, &mut lock);
         struck
             .lock_the_store("BEGIN; SELECT count(*) FROM unit")
             .unwrap();
@@ -582,7 +630,9 @@ mod tests {
             Ok(())
         };
         let run = fixture.run(&up);
-        let mut struck = struck(&run, "clamp");
+        let mut remote = crate::injector::tests::remote(run.root);
+        let mut lock = None;
+        let mut struck = struck(&run, "clamp", &mut remote, &mut lock);
         let before = fixture.rows();
         assert!(before.iter().any(|(table, _)| table == "unit"));
         assert_eq!(inject(&mut struck).unwrap(), Injection::Done);
