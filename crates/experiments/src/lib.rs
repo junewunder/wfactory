@@ -15,6 +15,8 @@ mod goal;
 mod id;
 mod lineage;
 mod look_backs;
+mod migration;
+mod migrations;
 mod plan;
 mod problem;
 mod record;
@@ -22,6 +24,7 @@ mod records;
 mod retirement;
 mod retirements;
 mod rules;
+mod slug;
 mod text;
 mod trial;
 mod trials;
@@ -44,12 +47,15 @@ pub use crate::look_backs::{
     ArmSessions, FEWEST_JUDGED_SESSIONS, LOOK_BACKS_DIRECTORY, LookBack, LookBackError, LookBacks,
     LookedBack,
 };
+pub use crate::migration::{Implementation, Migration, Route, RouteSide};
+pub use crate::migrations::{MIGRATIONS_DIRECTORY, Migrated, Migrations};
 pub use crate::plan::{PlanError, PlannedTrial, Side};
 pub use crate::problem::{Problem, Problems};
 pub use crate::record::{Arms, Outcome, Parent, Record, Relation};
 pub use crate::records::{DIRECTORY, Error, New, Records, Targeted};
 pub use crate::retirement::{Retirement, Retires};
 pub use crate::retirements::{NewRetirement, RETIREMENTS_DIRECTORY, Retired, Retirements};
+pub use crate::slug::{BadSlug, Slug};
 pub use crate::text::{FINDING_MAX_WORDS, MAX_FINDINGS};
 pub use crate::trial::{Arm, Ending, FrictionCount, Slot, Trial, Usage, Verdict, Worker};
 pub use crate::trials::{TRIALS_DIRECTORY, TrialError, Trials};

@@ -16,6 +16,7 @@ mod judge_changes;
 mod landings;
 mod lists;
 mod lock;
+mod migration;
 mod model_changes;
 mod no_change;
 mod observed;
@@ -159,6 +160,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = guide::used::register(factory);
     factory = mining::register(factory, &owner_job_names());
     factory = experiment::register(factory);
+    factory = migration::register(factory);
     factory = trial_run::register(factory);
     factory = cost::register(factory);
     factory = carried::register(factory);

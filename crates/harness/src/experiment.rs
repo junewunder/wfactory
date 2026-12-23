@@ -150,6 +150,6 @@ fn with_sessions(mut shown: Value, sessions: SessionCount) -> Value {
     shown
 }
 
-fn named(record: &Record) -> Value {
+pub fn named(record: &Record) -> Value {
     json!({ "id": record.id(), "title": record.title() })
 }
