@@ -28,6 +28,7 @@ mod plan_first;
 mod propose;
 mod providers;
 mod readiness_command;
+mod readings;
 mod red_base;
 mod red_tip;
 mod retired;
@@ -168,6 +169,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = overlap::register(factory);
     factory = propose::register(factory);
     factory = readiness_command::register(factory);
+    factory = readings::register(factory);
     factory = culprit::register(factory);
     factory = landings::register(factory);
     factory = gate_time::register(factory);
