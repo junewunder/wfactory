@@ -584,6 +584,10 @@ uncertain = "why"
 next = "repeat"
 sessions_used = 13
 
+[usage]
+trials = 10
+trials_without_usage = 10
+
 [[trial_counts]]
 arm = "plain"
 trials = 4

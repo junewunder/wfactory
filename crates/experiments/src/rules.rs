@@ -143,17 +143,31 @@ impl Tree<'_> {
     fn wrong_trial_counts(&self) -> Vec<Problem> {
         let mut wrong = Vec::new();
         for (&id, record) in self.records {
-            for counts in record.trial_counts.iter().chain(
-                record
-                    .earlier_closings
-                    .iter()
-                    .flat_map(|earlier| &earlier.trial_counts),
-            ) {
-                if !counts.adds_up() {
-                    wrong.push(Problem::WrongTrialCount {
-                        path: self.at.path(id),
-                        counts: counts.clone(),
-                    });
+            let current = (&record.trial_counts, record.usage);
+            let earlier = record
+                .earlier_closings
+                .iter()
+                .map(|closing| (&closing.trial_counts, closing.usage));
+            for (arms, usage) in std::iter::once(current).chain(earlier) {
+                for counts in arms {
+                    if !counts.adds_up() {
+                        wrong.push(Problem::WrongTrialCount {
+                            path: self.at.path(id),
+                            counts: counts.clone(),
+                        });
+                    }
+                }
+                if let Some(usage) = usage
+                    && !arms.is_empty()
+                {
+                    let total: u128 = arms.iter().map(|arm| arm.trials as u128).sum();
+                    if total != usage.trials as u128 {
+                        wrong.push(Problem::WrongUsageTotal {
+                            path: self.at.path(id),
+                            trials: usage.trials,
+                            total,
+                        });
+                    }
                 }
             }
         }
@@ -261,19 +275,32 @@ fn unwritten(record: &Record) -> Vec<&'static str> {
         blank(&record.uncertain),
         blank(&record.next),
     ]);
-    check_pair(
+    missing_counts(
         &mut missing,
         record.trial_counts.is_empty(),
         record.sessions_used,
+        record.usage,
     );
     missing
 }
 
-fn check_pair(missing: &mut Vec<&'static str>, empty: bool, sessions: Option<usize>) {
-    match (empty, sessions) {
-        (true, Some(_)) => missing.push("trial_counts"),
-        (false, None) => missing.push("sessions_used"),
-        _ => {}
+fn missing_counts(
+    missing: &mut Vec<&'static str>,
+    empty: bool,
+    sessions: Option<usize>,
+    usage: Option<crate::UsageCount>,
+) {
+    if empty && sessions.is_none() && usage.is_none() {
+        return;
+    }
+    if empty {
+        missing.push("trial_counts");
+    }
+    if sessions.is_none() {
+        missing.push("sessions_used");
+    }
+    if usage.is_none() {
+        missing.push("usage");
     }
 }
 
@@ -288,10 +315,11 @@ fn blank_in(earlier: &EarlierClosing) -> Vec<&'static str> {
     .into_iter()
     .filter_map(|(name, is)| is.then_some(name))
     .collect();
-    check_pair(
+    missing_counts(
         &mut missing,
         earlier.trial_counts.is_empty(),
         earlier.sessions_used,
+        earlier.usage,
     );
     missing
 }

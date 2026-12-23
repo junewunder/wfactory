@@ -49,6 +49,20 @@ learned = ["it seemed to help"]
 uncertain = "whether it lasts"
 next = "wait"
 reopening_evidence = "it wore off"
+sessions_used = 2
+
+[[earlier_closings.trial_counts]]
+arm = "original"
+trials = 1
+passes = 1
+fails = 0
+no_verdict = 0
+sessions = 2
+
+[earlier_closings.usage]
+trials = 1
+trials_without_usage = 0
+input_tokens = 17
 
 [parent]
 id = "E-002"
@@ -238,6 +252,7 @@ fn every_key_is_read_and_written_back_as_it_was() {
 #[test]
 fn an_unknown_key_is_refused_wherever_it_stands_with_the_file_and_the_keys_there_are() {
     for (known, unknown, offered) in [
+        ("passes", "pass", "`passes`"),
         ("stop_rule", "stop_rul", "`stop_rule`"),
         ("relation", "relashun", "`relation`"),
         ("repeats", "repeat", "`repeats`"),

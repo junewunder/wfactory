@@ -252,23 +252,48 @@ sessions = 2
             ],
         );
     }
-    for (present, missing) in [
-        (counts, "sessions_used"),
-        ("sessions_used = 2\n", "trial_counts"),
+    let usage = "[usage]\ntrials = 1\ntrials_without_usage = 0\ninput_tokens = 17\n";
+    let sessions = "sessions_used = 2\n";
+    for (present, message) in [
+        (format!("{counts}{usage}"), "without its sessions_used:"),
+        (format!("{sessions}{usage}"), "without its trial_counts:"),
+        (format!("{sessions}{counts}"), "without its usage:"),
+        (usage.to_owned(), "without its trial_counts, sessions_used:"),
+        (
+            format!(
+                "{sessions}{counts}{}",
+                usage.replace("trials = 1", "trials = 9")
+            ),
+            "usage.trials = 9, but the trial total across arms is 1",
+        ),
+        (
+            format!(
+                "{sessions}{counts}{}",
+                usage.replace("input_tokens", "input_token")
+            ),
+            "unknown field `input_token`",
+        ),
     ] {
         let closing = format!("{CONCLUSION}{present}");
-        refused(
-            &[("E-001", with_status("E-001", "One", "closed", &closing))],
-            "E-001",
-            &[&format!("closed without its {missing}:")],
+        let earlier = format!(
+            "[[earlier_closings]]\nreopening_evidence = \"new results\"\n{}",
+            closing
+                .replace("[trial_counts]", "[earlier_closings.trial_counts]")
+                .replace("[usage]", "[earlier_closings.usage]")
         );
+        for record in [
+            with_status("E-001", "One", "closed", &closing),
+            open("E-001", "One", &earlier),
+        ] {
+            refused(&[("E-001", record)], "E-001", &[message]);
+        }
     }
     for (arm, says) in [
         ("/made/up", "path outside the repo in trial_counts"),
         (words(11).as_str(), "11 words in trial_counts"),
     ] {
         let closing = format!(
-            "{CONCLUSION}sessions_used = 2\n{}",
+            "{CONCLUSION}{sessions}{}{usage}",
             counts.replace("plain", arm)
         );
         refused(

@@ -37,6 +37,7 @@ impl Trials {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UsageCount {
     pub trials: usize,
     pub trials_without_usage: usize,
