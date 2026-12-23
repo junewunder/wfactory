@@ -141,6 +141,14 @@ pub enum FactoryCommand {
     )]
     Install,
     #[command(
+        about = "Say what the factory offers: its kinds of unit, checks, jobs, tools, scheduled functions, workers and limits, how work lands and what it needs",
+        after_help = "Read from the factory's own code, so it needs no state and makes none. A value the factory leaves alone is called wf's default. Environment variables are named without their values: where a command holds one's value, it shows $NAME, and a file that looks like it holds secrets is named without its path. With --json it prints one object with every group, or the one asked for."
+    )]
+    Describe {
+        #[arg(value_enum, value_name = "GROUP", help = "Show this group alone")]
+        group: Option<crate::describe::Group>,
+    },
+    #[command(
         subcommand,
         about = "The factory's scheduled functions: list them with when each last ran, or run one now"
     )]

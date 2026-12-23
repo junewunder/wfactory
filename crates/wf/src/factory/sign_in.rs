@@ -48,7 +48,7 @@ impl Factory {
         let mut lanes_env = services_env();
         lanes_env.retain(|name, _| lane::CLAUDE_SIGN_IN_ENV.contains(&name.as_str()));
         lanes_env.extend(self.passed_env());
-        let workers = std::iter::once(&self.worker).chain(self.named_workers.values());
+        let workers = std::iter::once(&*self.worker).chain(self.named_workers.values());
         let by_plan: BTreeMap<lane::Plan, _> = workers
             .filter_map(|worker| Some((worker.plan()?, worker)))
             .collect();

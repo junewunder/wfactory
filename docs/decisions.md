@@ -330,6 +330,18 @@ Regular expressions are left out: a dialect git does not read, such as `\d`, fin
 The search runs at the record's commit, as quotes are read there: a record says what was true then, and whether it still is, is another question.
 A program cannot tell that a sentence filed as observed or inferred claims an absence, nor that an inference follows, so a reader still judges those.
 
+### A default is wf's because the factory never set it, not because the values match
+
+`describe` says who chose each value.
+A factory that sets a limit to the value wf has today keeps it when wf's default moves, so comparing the two would tell its operator the wrong thing.
+So the setter records who chose.
+
+### `describe` opens neither the state nor the log
+
+It answers from the factory's own code, so it has to work in a fresh clone, where every other command would make the state directory first.
+So a call of it is not in the log.
+What a program names only as it runs, such as its gate, is not in that code's `Factory` value, and the answer says so rather than guess from past units.
+
 ## Storage and logging
 
 ### One SQLite file holds the state

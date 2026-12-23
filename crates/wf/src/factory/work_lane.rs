@@ -66,7 +66,7 @@ impl Factory {
             store: &mut store,
             os: &os,
             clock: &clock,
-            worker: &*self.worker,
+            worker: &**self.worker,
             named_workers: self.named_workers.clone(),
             repo,
             state_dir: state_dir.to_path_buf(),
@@ -123,14 +123,14 @@ impl Factory {
                     && !ran_scheduled
                     && lane::claims_held(state_dir, clock.now()).is_some()
                 {
-                    clock.sleep(args.idle.unwrap_or(self.idle).min(lane::HELD_RELOOK));
+                    clock.sleep(args.idle.unwrap_or(*self.idle).min(lane::HELD_RELOOK));
                     continue;
                 }
                 if args.once || (settled.is_empty() && !ran_scheduled && args.until_empty) {
                     return Ok(ExitCode::SUCCESS);
                 }
                 if settled.is_empty() && !ran_scheduled {
-                    clock.sleep(args.idle.unwrap_or(self.idle));
+                    clock.sleep(args.idle.unwrap_or(*self.idle));
                 }
             }
         };

@@ -52,6 +52,10 @@ impl Resolver {
         &self.name
     }
 
+    pub fn patterns(&self) -> &[String] {
+        self.settles.patterns()
+    }
+
     pub fn settles(&self, path: &str) -> bool {
         self.settles.matches(path)
     }

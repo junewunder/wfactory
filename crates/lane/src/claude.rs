@@ -228,6 +228,15 @@ impl Worker for ClaudeCode {
     fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
         Some(self.mode_for(choice))
     }
+    fn sets_without_showing(&self) -> Vec<&'static str> {
+        [
+            (self.settings.is_some(), "settings"),
+            (!self.extra_args.is_empty(), "extra arguments"),
+        ]
+        .into_iter()
+        .filter_map(|(set, name)| set.then_some(name))
+        .collect()
+    }
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
         let model = self.model_for(&env.choice);
         let mode = self.mode_for(&env.choice);

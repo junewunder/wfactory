@@ -1,0 +1,134 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::Value;
+
+const SOURCE: &str = include_str!("../src/main.rs");
+
+fn repository() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let made = Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    dir
+}
+
+fn toy(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_toy"))
+        .args(args)
+        .current_dir(dir)
+        .env_remove("WF_STATE_DIR")
+        .env_remove(toy::SCOPES_ENV)
+        .env_remove("TOY_WORKER")
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn json(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Value {
+    serde_json::from_str(&toy(dir, args, env)).unwrap()
+}
+
+fn names(said: &Value, group: &str, name: &str) -> BTreeSet<String> {
+    said[group]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one[name].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn calls_in_the_source(method: &str) -> usize {
+    SOURCE.matches(&format!(".{method}(")).count()
+}
+
+#[test]
+fn describe_says_everything_the_toy_declares() {
+    let dir = repository();
+    let scoped = [(toy::SCOPES_ENV, "1")];
+    let said = json(dir.path(), &["describe", "--json"], &scoped);
+    let human = toy(dir.path(), &["describe"], &scoped);
+
+    let kinds = names(&said, "kinds", "kind");
+    assert_eq!(kinds.len(), calls_in_the_source("program"), "{kinds:?}");
+    let help = toy(dir.path(), &["--help"], &scoped);
+    let (_, named) = help
+        .lines()
+        .next()
+        .unwrap()
+        .split_once("working units of kind ")
+        .unwrap();
+    assert_eq!(kinds, named.split(", ").map(str::to_owned).collect());
+
+    let functions = names(&said, "functions", "name");
+    assert_eq!(functions.len(), calls_in_the_source("every"));
+    assert!(functions.contains(toy::FILE_UNWRITTEN));
+
+    let checks = names(&said, "checks", "check");
+    let written: BTreeSet<String> = toy::every_function()
+        .map(|function| format!("{} tests if written", function.name))
+        .chain([toy::COMPILES_CHECK.to_owned()])
+        .collect();
+    assert_eq!(checks, written);
+
+    for method in ["owner_check", "owner_job", "job_target", "tool"] {
+        assert_eq!(
+            calls_in_the_source(method),
+            0,
+            "the toy now calls {method}: say here that describe lists what it declares"
+        );
+    }
+    assert_eq!(said["jobs"], serde_json::json!([]));
+    let tools = said["tools"]["list"].as_array().unwrap();
+    assert!(tools.iter().all(|tool| tool["chosen_by"] == "wf"));
+
+    for name in kinds.iter().chain(&functions).chain(&checks) {
+        assert!(human.contains(name.as_str()), "{name} not in {human}");
+    }
+}
+
+#[test]
+fn describe_names_the_toys_environment_without_a_value_even_inside_a_command() {
+    let dir = repository();
+    let tests = "/opt/made-up/landing-tests";
+    let env = [(toy::SCOPES_ENV, "1"), ("TOY_LANDING_TESTS", tests)];
+    for args in [&["describe"][..], &["describe", "--json"]] {
+        let said = toy(dir.path(), args, &env);
+        assert!(!said.contains(tests), "{said}");
+        assert!(said.contains("$TOY_LANDING_TESTS clamp"), "{said}");
+    }
+}
+
+#[test]
+fn describe_works_where_there_is_no_state_and_makes_none() {
+    let dir = repository();
+    let outside = tempfile::tempdir().unwrap();
+    let named = dir.path().join("named-state");
+    for (at, args) in [
+        (dir.path(), &["describe"][..]),
+        (dir.path(), &["describe", "checks", "--json"]),
+        (
+            dir.path(),
+            &["--state-dir", named.to_str().unwrap(), "describe"],
+        ),
+        (outside.path(), &["describe"]),
+    ] {
+        assert!(!toy(at, args, &[]).is_empty());
+    }
+    let left = |dir: &Path| -> Vec<_> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect()
+    };
+    assert_eq!(left(dir.path()), [".git"]);
+    assert!(left(outside.path()).is_empty());
+}

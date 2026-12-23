@@ -217,7 +217,7 @@ impl Factory {
         let repo = self.repo(root);
         let state_dir = state_dir.to_path_buf();
         let settings = Settings {
-            lease_ttl: self.owner_lease,
+            lease_ttl: *self.owner_lease,
             tools_command: self
                 .session_tools
                 .then(|| vec![exe.clone(), String::from("mcp")]),
@@ -344,8 +344,8 @@ impl Factory {
         let taking = has_programs.then(|| crate::owner_take::Taking {
             held_while_paused: self.held_while_paused(holder.as_deref()),
             holder,
-            lease: self.owner_lease,
-            max_attempts: self.max_attempts,
+            lease: *self.owner_lease,
+            max_attempts: *self.max_attempts,
             handover: std::sync::Arc::new(lane::Handover::new()),
             program: None,
             no_program: None,
@@ -369,7 +369,7 @@ impl Factory {
         let plan = self
             .worker
             .plan()
-            .filter(|_| self.holds_takes_while_paused)?;
+            .filter(|_| *self.holds_takes_while_paused)?;
         Some(crate::owner_take::LanesPlan {
             plan,
             settings: self.settings(holder?, Vec::new()),
