@@ -1,0 +1,9 @@
+fault = "A session job is killed before it submits"
+promises = ["a-crash-loses-nothing", "an-unlanded-attempt-keeps-its-cause"]
+recovers = "alone"
+rig_fault = "kill-session-job"
+why = "The lane keeps the work and records Said::Lost with signal 9. The toy hands the unit back for another attempt."
+
+[[tests]]
+file = "crates/lane/tests/session.rs"
+function = "a_session_that_ends_any_other_way_without_submitting_is_lost_and_says_how"

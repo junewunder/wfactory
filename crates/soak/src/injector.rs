@@ -8,7 +8,8 @@ use machines::fault::{Event, State};
 use machines::{Machine, step};
 use rusqlite::Connection;
 
-use crate::fault::{Does, Struck, Undo};
+use crate::fault::{Inject, Struck, Undo};
+use crate::kill::Kills;
 use crate::plan::{Plan, Planned};
 use crate::recovery::{Recovery, Stood, Strike};
 use crate::rig::Looks;
@@ -28,6 +29,7 @@ pub struct Injector<'a> {
     turns: Vec<Turn<'a>>,
     store: Connection,
     looks: Looks,
+    kills: Kills<'a>,
 }
 
 impl<'a> Injector<'a> {
@@ -37,6 +39,7 @@ impl<'a> Injector<'a> {
         function_of: impl Fn(i64) -> Option<&'a str>,
         store: Connection,
         wall: &'a dyn Fn() -> Timestamp,
+        kills: Kills<'a>,
     ) -> anyhow::Result<Injector<'a>> {
         let turns: Vec<Turn<'_>> = plan
             .faults
@@ -66,7 +69,15 @@ impl<'a> Injector<'a> {
             turns,
             store,
             looks,
+            kills,
         })
+    }
+
+    pub fn watching_for_kill(&self) -> bool {
+        self.turns
+            .iter()
+            .find(|turn| !turn.state.is_final())
+            .is_some_and(|turn| matches!(turn.planned.fault.inject, Inject::Kill(_)))
     }
 
     pub fn look(&mut self, now: Instant, out: &mut dyn Write) -> anyhow::Result<()> {
@@ -81,10 +92,30 @@ impl<'a> Injector<'a> {
                 _ => Ok(()),
             };
         }
-        if !turn.planned.trigger.is_met(&self.store)? {
-            return self.looks.one_more();
+        let trigger = turn.planned.trigger;
+        match turn.planned.fault.inject {
+            Inject::Do(does) => {
+                if !trigger.is_met(&self.store)? {
+                    return self.looks.one_more();
+                }
+                turn.injects(|struck| Ok(does(struck)?), out)?;
+            }
+            Inject::Kill(target) => {
+                let Some(mut command) = self.kills.ready(&mut self.store, trigger, target)? else {
+                    return self.looks.one_more();
+                };
+                let _span = tracing::info_span!(
+                    "soak.kill",
+                    fault = turn.number,
+                    unit = trigger.unit,
+                    step = trigger.step,
+                    ?target,
+                    ?command
+                )
+                .entered();
+                turn.injects(|_| (self.kills.run)(&mut command), out)?;
+            }
         }
-        turn.injects(out)?;
         turn.injected_at = Some(now);
         if self.turns.iter().all(|turn| turn.state != State::Planned) {
             self.looks.end()?;
@@ -124,13 +155,17 @@ impl Turn<'_> {
         }
     }
 
-    fn injects(&mut self, out: &mut dyn Write) -> anyhow::Result<()> {
+    fn injects(
+        &mut self,
+        inject: impl FnOnce(&Struck<'_>) -> anyhow::Result<()>,
+        out: &mut dyn Write,
+    ) -> anyhow::Result<()> {
         let fault = self.planned.fault;
         let (event, said) = match fault.undo {
             Some(_) => (Event::Inject, "injected"),
             None => (Event::Strike, "injected, with nothing to undo"),
         };
-        let injected = self.does(event, fault.inject)?;
+        let injected = self.does(event, inject)?;
         self.stood = Some(Stood {
             injected,
             undone: None,
@@ -139,7 +174,7 @@ impl Turn<'_> {
     }
 
     fn undoes(&mut self, undo: &Undo, out: &mut dyn Write) -> anyhow::Result<()> {
-        let undone = self.does(Event::Undo, undo.does)?;
+        let undone = self.does(Event::Undo, |struck| Ok((undo.does)(struck)?))?;
         if let Some(stood) = &mut self.stood {
             stood.undone = Some(undone);
         }
@@ -148,14 +183,21 @@ impl Turn<'_> {
 
     fn gives_up(&mut self, out: &mut dyn Write) -> anyhow::Result<()> {
         self.state = step(self.state, Event::GiveUp)?;
-        let why = format!(
-            "never injected, as the run never saw that {}",
-            self.planned.trigger
-        );
+        let trigger = self.planned.trigger;
+        let why = match self.planned.fault.inject {
+            Inject::Do(_) => format!("never injected, as the run never saw that {trigger}"),
+            Inject::Kill(_) => {
+                format!("never injected, as the run never saw the target live while {trigger}")
+            }
+        };
         self.says(&why, out)
     }
 
-    fn does(&mut self, event: Event, does: Does) -> anyhow::Result<Timestamp> {
+    fn does(
+        &mut self,
+        event: Event,
+        does: impl FnOnce(&Struck<'_>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Timestamp> {
         let to = step(self.state, event)?;
         let began = (self.wall)();
         does(&self.struck)
@@ -185,7 +227,7 @@ mod tests {
         name: "mark",
         while_open: &["session"],
         record: "",
-        inject: |struck| std::fs::write(struck.root.join(struck.function), ""),
+        inject: Inject::Do(|struck| std::fs::write(struck.root.join(struck.function), "")),
         undo: Some(Undo {
             after: Duration::from_secs(2),
             does: |struck| std::fs::remove_file(struck.root.join(struck.function)),
@@ -196,9 +238,17 @@ mod tests {
         name: "kill",
         while_open: &["session"],
         record: "recovers_within = \"5s\"",
-        inject: |struck| std::fs::write(struck.root.join(struck.function), ""),
+        inject: Inject::Do(|struck| std::fs::write(struck.root.join(struck.function), "")),
         undo: None,
     };
+
+    fn no_kills(os: &os::Scripted) -> Kills<'_> {
+        Kills {
+            jobs: "wf-00000001-",
+            os,
+            run: &|_| panic!("no service to kill"),
+        }
+    }
 
     fn wall() -> Timestamp {
         Timestamp::from_second(1_800_000_000).unwrap()
@@ -237,9 +287,11 @@ mod tests {
     fn faults_stand_one_at_a_time_for_their_length_and_in_the_order_of_the_plan() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let plan = Plan::draw(1, &[&LEAVES_A_MARK, &LEAVES_A_MARK], &[1, 2]).unwrap();
+        let plan = Plan::draw(1, &[LEAVES_A_MARK, LEAVES_A_MARK], &[1, 2]).unwrap();
         let store = store_with_two_open_sessions(root);
-        let mut injector = Injector::new(&plan, root, function_of, store, &wall).unwrap();
+        let os = os::Scripted::new();
+        let mut injector =
+            Injector::new(&plan, root, function_of, store, &wall, no_kills(&os)).unwrap();
         let (start, mut out) = (beginning(), Vec::new());
         let mut standing_after = |seconds| {
             let now = start + Duration::from_secs(seconds);
@@ -261,9 +313,11 @@ mod tests {
     fn a_run_that_ends_undoes_the_fault_that_stands_and_says_which_was_never_met() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let plan = Plan::draw(1, &[&LEAVES_A_MARK, &LEAVES_A_MARK], &[2, 3]).unwrap();
+        let plan = Plan::draw(1, &[LEAVES_A_MARK, LEAVES_A_MARK], &[2, 3]).unwrap();
         let store = store_with_two_open_sessions(root);
-        let mut injector = Injector::new(&plan, root, function_of, store, &wall).unwrap();
+        let os = os::Scripted::new();
+        let mut injector =
+            Injector::new(&plan, root, function_of, store, &wall, no_kills(&os)).unwrap();
         let mut out = Vec::new();
         injector.look(beginning(), &mut out).unwrap();
         assert!(root.join("two").exists());
@@ -279,9 +333,11 @@ mod tests {
     fn a_fault_with_nothing_to_undo_is_over_at_once_and_is_measured_from_its_injection() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let plan = Plan::draw(1, &[&KILLS, &KILLS], &[1, 3]).unwrap();
+        let plan = Plan::draw(1, &[KILLS, KILLS], &[1, 3]).unwrap();
         let store = store_with_two_open_sessions(root);
-        let mut injector = Injector::new(&plan, root, function_of, store, &wall).unwrap();
+        let os = os::Scripted::new();
+        let mut injector =
+            Injector::new(&plan, root, function_of, store, &wall, no_kills(&os)).unwrap();
         let mut out = Vec::new();
         injector.look(beginning(), &mut out).unwrap();
         injector.end(&mut out).unwrap();
