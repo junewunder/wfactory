@@ -156,7 +156,7 @@ impl Overlap {
                     0 => String::new(),
                     more => format!(" and {more} more"),
                 };
-                format!("{}, which is changing {shown}{more}", unit.words())
+                format!("{}, which is changing {shown}{more}", unit.human())
             })
             .collect();
         units.join("; ")

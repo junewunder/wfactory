@@ -4,6 +4,7 @@ use wf::UnitId;
 use crate::propose::source_keys;
 
 const MARK_OPENS: &str = "<!-- written by wfactory unit ";
+const MARK_NAMES_PIECE: &str = ", piece ";
 const MARK_CLOSES: &str = " -->";
 const OWNER: &str = "OWNER";
 
@@ -31,13 +32,28 @@ pub fn marked(text: &str, unit: UnitId) -> String {
     format!("{MARK_OPENS}{unit}{MARK_CLOSES}\n\n{text}")
 }
 
+pub fn marked_as_piece(text: &str, unit: UnitId, piece: &str) -> String {
+    format!("{MARK_OPENS}{unit}{MARK_NAMES_PIECE}{piece}{MARK_CLOSES}\n\n{text}")
+}
+
 pub fn marked_by(text: &str) -> Option<UnitId> {
+    mark(text).map(|(unit, _)| unit)
+}
+
+pub fn piece_marked(text: &str) -> Option<&str> {
+    mark(text)?.1
+}
+
+fn mark(text: &str) -> Option<(UnitId, Option<&str>)> {
     text.lines().find_map(|line| {
-        line.trim_end()
+        let inside = line
+            .trim_end()
             .strip_prefix(MARK_OPENS)?
-            .strip_suffix(MARK_CLOSES)?
-            .parse()
-            .ok()
-            .map(UnitId)
+            .strip_suffix(MARK_CLOSES)?;
+        let (unit, piece) = match inside.split_once(MARK_NAMES_PIECE) {
+            Some((unit, piece)) => (unit, Some(piece)),
+            None => (inside, None),
+        };
+        Some((UnitId(unit.parse().ok()?), piece))
     })
 }

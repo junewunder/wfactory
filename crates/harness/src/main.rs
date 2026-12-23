@@ -29,6 +29,7 @@ mod red_base;
 mod red_tip;
 mod rules;
 mod tell_owner;
+mod test_proofs;
 mod test_target;
 mod trial;
 mod trial_run;

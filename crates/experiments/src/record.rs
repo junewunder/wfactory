@@ -4,6 +4,8 @@ use machines::experiment::State;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumIter, EnumString, IntoEnumIterator};
 
+use crate::files::Filed;
+use crate::id::OfExperiments;
 use crate::problem::ways_to_change_design;
 use crate::{EarlierClosing, Goal, Id};
 
@@ -101,6 +103,14 @@ pub struct Arms {
     pub max_cases_flipped_to_fail: Option<u32>,
 }
 
+impl Filed for Record {
+    type Kind = OfExperiments;
+
+    fn id(&self) -> Id {
+        self.id
+    }
+}
+
 impl Record {
     pub fn id(&self) -> Id {
         self.id
@@ -112,6 +122,13 @@ impl Record {
 
     pub fn title(&self) -> String {
         format!("{} ({})", self.name, self.id)
+    }
+
+    pub fn standing(&self) -> String {
+        match (self.status, self.outcome) {
+            (State::Closed, Some(outcome)) => format!("{} as {outcome}", State::Closed),
+            (status, _) => status.to_string(),
+        }
     }
 
     #[must_use]

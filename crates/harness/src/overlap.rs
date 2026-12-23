@@ -3,14 +3,14 @@ mod hold;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
-use std::path::{Path, PathBuf};
 
+use mining::{Checkout, NamedUnit, Unread, is_in_flight};
 use serde::Serialize;
 use store::Store;
-use wf::anyhow::{self, Context, bail};
+use wf::anyhow;
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::{
-    DATABASE_FILE, Factory, Hand, Issue, Issues, NOT_THE_FACTORYS_WORDS, Unit, UnitId, UnitState,
+    DATABASE_FILE, Factory, Hand, Issue, Issues, NOT_THE_FACTORYS_WORDS, Unit, UnitState,
     issue_key, json,
 };
 
@@ -82,17 +82,6 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     hand.show(&report.words(), &json!(report))
 }
 
-fn is_in_flight(unit: &Unit) -> bool {
-    matches!(
-        unit.state,
-        UnitState::Claimed
-            | UnitState::Waiting
-            | UnitState::ReadyToLand
-            | UnitState::Landing
-            | UnitState::Recalling
-    )
-}
-
 struct InFlight {
     changed: Vec<(NamedUnit, BTreeSet<String>)>,
     unread: Vec<Unread>,
@@ -105,10 +94,7 @@ impl InFlight {
             unread: Vec::new(),
         };
         for unit in units.iter().filter(|unit| is_in_flight(unit)) {
-            let named = NamedUnit {
-                title: unit.title.clone(),
-                unit: unit.id,
-            };
+            let named = NamedUnit::of(unit);
             match checkout.changed_by(store, unit) {
                 Ok(files) => in_flight.changed.push((named, files)),
                 Err(why) => in_flight.unread.push(Unread {
@@ -119,12 +105,6 @@ impl InFlight {
         }
         in_flight
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct NamedUnit {
-    title: String,
-    unit: UnitId,
 }
 
 #[derive(Debug, Serialize)]
@@ -145,13 +125,6 @@ struct Demand {
     path: String,
     issues: usize,
     units: usize,
-}
-
-#[derive(Debug, Serialize)]
-struct Unread {
-    #[serde(flatten)]
-    unit: NamedUnit,
-    why: String,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -225,7 +198,7 @@ impl Report {
         for issue in &self.issues {
             lines.push(format!("{} (#{})", issue.title, issue.number));
             for file in &issue.files {
-                let units: Vec<String> = file.units.iter().map(NamedUnit::words).collect();
+                let units: Vec<String> = file.units.iter().map(NamedUnit::human).collect();
                 lines.push(format!("  - {}: {}", file.path, units.join(", ")));
             }
         }
@@ -241,13 +214,7 @@ impl Report {
                 lane::ISSUE_LIST_LIMIT
             ));
         }
-        for unread in &self.unread {
-            lines.push(format!(
-                "Not compared: {}, since its changes could not be read: {}",
-                unread.unit.words(),
-                unread.why
-            ));
-        }
+        lines.extend(self.unread.iter().map(Unread::human));
         if !self.most_in_demand.is_empty() {
             lines.push(String::from("Files most in demand"));
         }
@@ -263,12 +230,6 @@ impl Report {
             lines.push(hold::SWITCHED_ON.to_owned());
         }
         lines.join("\n")
-    }
-}
-
-impl NamedUnit {
-    fn words(&self) -> String {
-        format!("{} (unit {})", self.title, self.unit)
     }
 }
 
@@ -304,145 +265,6 @@ fn files_named_in<'t>(body: &str, at_tip: &'t BTreeSet<String>) -> BTreeSet<&'t 
         );
     }
     named
-}
-
-struct Checkout {
-    root: PathBuf,
-    state_dir: PathBuf,
-    remote: String,
-    tip: String,
-}
-
-impl Checkout {
-    fn at(root: &Path, state_dir: &Path) -> anyhow::Result<Checkout> {
-        let repo = lane::Repo::new(root);
-        let tracking = format!("refs/remotes/{}/{}", repo.remote, repo.branch);
-        let tip = commit_at(root, &tracking)?.with_context(|| {
-            format!(
-                "{tracking} is not in {}: run git fetch {}",
-                root.display(),
-                repo.remote
-            )
-        })?;
-        Ok(Checkout {
-            root: repo.root,
-            state_dir: std::path::absolute(state_dir)?,
-            remote: repo.remote,
-            tip,
-        })
-    }
-
-    fn files_at_tip(&self) -> anyhow::Result<BTreeSet<String>> {
-        files(
-            &self.root,
-            &[
-                "ls-tree",
-                "-r",
-                "-z",
-                "--name-only",
-                "--full-tree",
-                &self.tip,
-            ],
-        )
-    }
-
-    fn changed_by(&self, store: &Store, unit: &Unit) -> anyhow::Result<BTreeSet<String>> {
-        let tree = lane::work_tree(&self.state_dir, unit.id, unit.attempt);
-        if is_work_tree(&tree) {
-            let head = commit_at(&tree, "HEAD")?.context("its work tree has no commit")?;
-            let merging = commit_at(&tree, "MERGE_HEAD")?;
-            let untracked = files(&tree, &["ls-files", "-z", "--others", "--exclude-standard"])?;
-            return self.changed_since_each_start(unit, &head, merging, |start| {
-                let mut changed =
-                    files(&tree, &["diff", "--name-only", "--no-renames", "-z", start])?;
-                changed.extend(untracked.iter().cloned());
-                Ok(changed)
-            });
-        }
-        let branch = lane::unit_branch(store, unit.id)?;
-        for name in [
-            lane::candidate_ref(unit.id, unit.attempt),
-            format!("refs/heads/{branch}"),
-            format!("refs/remotes/{}/{branch}", self.remote),
-        ] {
-            if let Some(head) = commit_at(&self.root, &name)? {
-                return self.changed_since_each_start(unit, &head, None, |start| {
-                    files(
-                        &self.root,
-                        &["diff", "--name-only", "--no-renames", "-z", start, &head],
-                    )
-                });
-            }
-        }
-        Ok(BTreeSet::new())
-    }
-
-    fn changed_since_each_start(
-        &self,
-        unit: &Unit,
-        head: &str,
-        merging: Option<String>,
-        changed_since: impl Fn(&str) -> anyhow::Result<BTreeSet<String>>,
-    ) -> anyhow::Result<BTreeSet<String>> {
-        let met_the_default_branch = git(&self.root, &["merge-base", &self.tip, head])?;
-        let mut changed = changed_since(met_the_default_branch.trim())?;
-        let started_from = commit_at(&self.root, &lane::start_ref(unit.id))?;
-        for start in [started_from, merging].into_iter().flatten() {
-            let since = changed_since(&start)?;
-            changed.retain(|file| since.contains(file));
-        }
-        Ok(changed)
-    }
-}
-
-fn is_work_tree(tree: &Path) -> bool {
-    let (Ok(top), Ok(tree)) = (
-        git(tree, &["rev-parse", "--show-toplevel"]),
-        tree.canonicalize(),
-    ) else {
-        return false;
-    };
-    Path::new(top.trim_end())
-        .canonicalize()
-        .is_ok_and(|top| top == tree)
-}
-
-fn commit_at(dir: &Path, name: &str) -> anyhow::Result<Option<String>> {
-    let commit = format!("{name}^{{commit}}");
-    let ran = ran(dir, &["rev-parse", "--verify", "--quiet", &commit])?;
-    Ok(ran
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&ran.stdout).trim().to_owned()))
-}
-
-fn files(dir: &Path, args: &[&str]) -> anyhow::Result<BTreeSet<String>> {
-    Ok(git(dir, args)?
-        .split_terminator('\0')
-        .map(String::from)
-        .collect())
-}
-
-fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let ran = ran(dir, args)?;
-    if !ran.status.success() {
-        bail!(
-            "git {} in {} failed: {}",
-            args.join(" "),
-            dir.display(),
-            String::from_utf8_lossy(&ran.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&ran.stdout).into_owned())
-}
-
-fn ran(dir: &Path, args: &[&str]) -> anyhow::Result<std::process::Output> {
-    std::process::Command::new("git")
-        .current_dir(dir)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(args)
-        .output()
-        .with_context(|| format!("cannot run git in {}", dir.display()))
 }
 
 #[cfg(test)]

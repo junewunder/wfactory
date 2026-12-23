@@ -12,6 +12,7 @@ mod list;
 mod manifest;
 mod materialize;
 mod named_results;
+mod owner_choice;
 mod pack;
 mod relay;
 mod removal;
