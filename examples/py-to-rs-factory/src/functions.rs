@@ -25,6 +25,7 @@ pub enum Reason {
     BindsUnreadNames { line: usize, written: String },
     NoSource { file: String },
     ChangedWhileRunning { by: String, line: usize },
+    ChangesItsDefault { parameter: String, line: usize },
     ReadsTheClock { what: String, line: usize },
     DrawsAtRandom { what: String, line: usize },
     Outside { what: String, line: usize },
@@ -80,6 +81,10 @@ impl fmt::Display for Reason {
             Reason::ChangedWhileRunning { by, line } => {
                 write!(f, "line {line} of {by} changes it while the program runs")
             }
+            Reason::ChangesItsDefault { parameter, line } => write!(
+                f,
+                "line {line} can change the default of {parameter}, which Python makes once and keeps from call to call"
+            ),
             Reason::ReadsTheClock { what, line } => {
                 write!(f, "it reads the clock with {what} at line {line}")
             }

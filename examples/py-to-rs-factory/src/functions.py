@@ -6,13 +6,14 @@ import decimal
 import fractions
 import hashlib
 import importlib.machinery
+import inspect
 import json
 import os
 import re
 import struct
 import sys
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 Definition = (ast.FunctionDef, ast.AsyncFunctionDef)
 Comprehension = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -42,7 +43,8 @@ READS_THE_CLOCK = {
 DRAWS_AT_RANDOM = {"random", "secrets", "uuid", "os.urandom"}
 HIDES_WHAT_IT_CALLS = {
     f"builtins.{name}"
-    for name in "__import__ compile eval exec getattr globals locals vars".split()
+    for name in "__import__ compile eval exec getattr globals locals object.__getattribute__ "
+    "vars".split()
 } | {"importlib", "operator.attrgetter", "operator.methodcaller", "sys.modules"}
 BINDS_NAMES_ANYWHERE = {"builtins.exec", "builtins.globals", "sys.modules"}
 BINDS_NAMES_IN_A_MODULE = {
@@ -50,6 +52,10 @@ BINDS_NAMES_IN_A_MODULE = {
 }
 NEEDS_THE_CLOCK_OR_ZONE = {
     "astimezone", "ctime", "fromtimestamp", "now", "timestamp", "today", "utcnow",
+}
+HIDES_WHAT_IT_RUNS = {
+    "__getattribute__", "__init_subclass__", "__new__", "__reduce__", "__reduce_ex__",
+    "__subclasshook__",
 }
 KNOWN_METHODS = {
     name
@@ -61,12 +67,14 @@ KNOWN_METHODS = {
         type(hashlib.sha256()),
     )
     for name in dir(known)
-} - NEEDS_THE_CLOCK_OR_ZONE
+    if inspect.isroutine(getattr(known, name))
+} - NEEDS_THE_CLOCK_OR_ZONE - HIDES_WHAT_IT_RUNS
 CHANGES_ITS_OBJECT = set(
-    "add append appendleft clear difference_update discard extend extendleft insert "
-    "intersection_update move_to_end pop popitem popleft remove reverse rotate setdefault sort "
-    "subtract symmetric_difference_update update __delattr__ __delitem__ __iadd__ __iand__ "
-    "__imul__ __ior__ __isub__ __ixor__ __next__ __setattr__ __setitem__".split()
+    "add add_note append appendleft clear difference_update discard extend extendleft insert "
+    "intersection_update move_to_end pop popitem popleft remove resize reverse rotate setdefault "
+    "sort subtract symmetric_difference_update take_bytes update with_traceback __delattr__ "
+    "__delitem__ __iadd__ __iand__ __imul__ __init__ __ior__ __isub__ __ixor__ __next__ "
+    "__setattr__ __setitem__ __setstate__".split()
 )
 CHANGES_AN_ARGUMENT = {
     **{f"builtins.{name}": (0, None) for name in "delattr next setattr".split()},
@@ -84,8 +92,10 @@ CHANGES_AN_ARGUMENT = {
     },
     "functools.update_wrapper": (0, "wrapper"),
     "random.shuffle": (0, "x"),
+    "struct.Struct.pack_into": (1, None),
     "struct.pack_into": (1, None),
 }
+A_METHOD_CHANGES_AN_ARGUMENT = {"pack_into": (0, None)}
 CALLS_AN_ARGUMENT = {
     **{f"builtins.{name}": (0,) for name in "filter map".split()},
     **{f"builtins.{name}": ("key",) for name in "list.sort max min sorted".split()},
@@ -97,30 +107,60 @@ CALLS_AN_ARGUMENT = {
     **{
         f"itertools.{name}": (0,) for name in "dropwhile filterfalse starmap takewhile".split()
     },
-    **{f"json.{name}": ("cls", "default") for name in "dump dumps".split()},
+    **{f"json.{name}": ("cls", "default") for name in "JSONEncoder dump dumps".split()},
     **{
         f"json.{name}": tuple(
-            "cls object_hook object_pairs_hook parse_constant parse_float parse_int".split()
+            "array_hook cls object_hook object_pairs_hook parse_constant parse_float "
+            "parse_int".split()
         )
-        for name in "load loads".split()
+        for name in "JSONDecoder load loads".split()
     },
+    **{f"re.{name}": (1, "repl") for name in "Pattern.sub Pattern.subn sub subn".split()},
     "collections.defaultdict": (0,),
+    "dataclasses.asdict": ("dict_factory",),
+    "dataclasses.astuple": ("tuple_factory",),
     "dataclasses.field": ("default_factory",),
+    "dataclasses.make_dataclass": ("decorator",),
+    "difflib.Differ": (0, 1, "linejunk", "charjunk"),
+    "difflib.HtmlDiff": (2, 3, "linejunk", "charjunk"),
     "difflib.SequenceMatcher": (0, "isjunk"),
+    "difflib.diff_bytes": (0, "dfunc"),
     "difflib.ndiff": (2, 3, "linejunk", "charjunk"),
     "functools.cmp_to_key": (0, "mycmp"),
     "functools.partial": (0,),
     "functools.partialmethod": (0,),
     "functools.reduce": (0,),
+    "hashlib.file_digest": (1,),
     "heapq.merge": ("key",),
     "itertools.accumulate": (1, "func"),
     "itertools.groupby": (1, "key"),
     "operator.call": (0,),
+    "textwrap.indent": (2, "predicate"),
+    "urllib.parse.urlencode": (5, "quote_via"),
 }
+A_METHOD_CALLS_AN_ARGUMENT = {"sort": ("key",), "sub": (0, "repl"), "subn": (0, "repl")}
 MAKES_A_FUNCTION = {"functools.cmp_to_key", "functools.partial", "operator.itemgetter"}
 USED_UP_BY_READING = {
     f"builtins.{name}" for name in "enumerate filter iter map reversed zip".split()
 } | {"heapq.merge", "itertools", "re.finditer"}
+A_METHOD_IS_USED_UP_BY_READING = {"elements", "finditer", "iter_unpack", "__iter__", "__reversed__"}
+GIVES_TEXT = {
+    f"builtins.{name}" for name in "ascii bin bytes chr format hex oct repr str".split()
+} | {"html.escape", "html.unescape", "json.dumps", "re.escape", "re.sub"} | {
+    f"textwrap.{name}" for name in "dedent fill indent shorten".split()
+}
+A_METHOD_GIVES_TEXT = set(
+    "capitalize casefold center decode encode expand expandtabs format format_map group hex "
+    "hexdigest isoformat join ljust lower lstrip removeprefix removesuffix replace rjust rstrip "
+    "strftime strip sub swapcase title translate upper zfill".split()
+)
+GIVES_A_VALUE_THAT_NEVER_CHANGES = GIVES_TEXT | {
+    f"builtins.{name}"
+    for name in "abs bool complex float frozenset hash int len ord pow range round tuple".split()
+} | {
+    "datetime.date", "datetime.datetime", "datetime.time", "datetime.timedelta",
+    "decimal.Decimal", "fractions.Fraction", "re.compile",
+}
 SET_BY_PYTHON = {"__name__", "__doc__", "__package__", "__debug__"}
 
 
@@ -142,9 +182,17 @@ class Outside:
 
 
 @dataclass(frozen=True)
+class MadeOnce:
+    parameter: str
+    is_used_up_by_reading: bool
+
+
+@dataclass(frozen=True)
 class Local:
     rest: tuple = ()
     body_is_read: bool = False
+    value: ast.AST | None = None
+    default: MadeOnce | InLibrary | None = None
 
 
 @dataclass(frozen=True)
@@ -433,8 +481,8 @@ class Library:
                 return InLibrary(module, bound, (*rest, name))
             case Outside(path):
                 return Outside(f"{path}.{name}")
-            case Local(rest, body_is_read):
-                return Local((*rest, name), body_is_read)
+            case Local(rest):
+                return replace(found, rest=(*rest, name), value=None)
         return found
 
     def lookup(self, module, name):
@@ -525,6 +573,7 @@ class Scope:
         self.of_module = set()
         self.first = None
         self.methods = set()
+        self.defaults = {}
         if arguments:
             every = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
             self.first = every[0].arg if every else None
@@ -532,7 +581,7 @@ class Scope:
                 if given:
                     self.add(given.arg, None)
         outer = set()
-        lambdas = {}
+        assigned = {}
         for node in own_nodes(body):
             if isinstance(node, Definition):
                 self.add(node.name, node)
@@ -547,14 +596,18 @@ class Scope:
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 for name, binding in imports(node, module):
                     self.add(name, binding)
-            elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda):
-                for target in node.targets:
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                     if isinstance(target, ast.Name):
-                        lambdas[target.id] = node.value
+                        assigned[target.id] = node.value
         stores = collections.Counter(name for node in body for name in stored_names(node))
         for name, times in stores.items():
             for _ in range(times):
-                self.add(name, lambdas.get(name) if times == 1 else None)
+                self.add(name, assigned.get(name) if times == 1 else None)
+        for node in (inner for root in body for inner in ast.walk(root)):
+            for name in node.names if isinstance(node, ast.Nonlocal) else ():
+                if name in self.names:
+                    self.add(name, None)
         for name in self.of_module | outer:
             self.names.pop(name, None)
 
@@ -573,6 +626,7 @@ class Reader(ast.NodeVisitor):
         self.not_understood = {}
         self.raises = []
         self.changes = {}
+        self.changed_defaults = {}
         self.binds_names = {}
 
     def resolve(self, name):
@@ -586,7 +640,12 @@ class Reader(ast.NodeVisitor):
                 if len(bound) == 1 and isinstance(bound[0], Binding):
                     return self.library.imported(bound[0])
                 only = bound[0] if len(bound) == 1 else None
-                return Local(body_is_read=isinstance(only, (*Definition, ast.Lambda)))
+                is_defined = isinstance(only, Definition) and not only.decorator_list
+                return Local(
+                    body_is_read=is_defined or isinstance(only, ast.Lambda),
+                    value=only if isinstance(only, ast.expr) else None,
+                    default=scope.defaults.get(name),
+                )
         return self.library.in_module(self.module, name)
 
     def at(self, path):
@@ -603,6 +662,14 @@ class Reader(ast.NodeVisitor):
         self.need(found, False)
         self.changes.setdefault((found.module, found.name), line)
 
+    def change_held(self, found, line):
+        if isinstance(found, Local):
+            found = found.default
+        if isinstance(found, MadeOnce):
+            self.changed_defaults.setdefault(found.parameter, line)
+        elif isinstance(found, InLibrary) and self.depth:
+            self.change(found, line)
+
     def unclear(self, node):
         self.not_understood.setdefault((node.lineno, written(node)))
 
@@ -611,19 +678,23 @@ class Reader(ast.NodeVisitor):
         match found:
             case InLibrary(module, name, rest):
                 self.need(found, call is not None and not rest)
-                if self.depth and self.is_used_up_by_reading(module, name):
-                    self.change(found, node.lineno)
+                if self.is_used_up_by_reading(found):
+                    self.change_held(found, node.lineno)
                 if rest and not self.is_class(module, name):
                     if call:
                         self.method(rest[-1], call, found)
-                    elif self.depth and rest[-1] in CHANGES_ITS_OBJECT:
-                        self.change(found, node.lineno)
+                    elif rest[-1] in CHANGES_ITS_OBJECT:
+                        self.change_held(found, node.lineno)
             case InModule():
                 if call:
                     self.unclear(call)
             case Outside(path):
                 self.leave(path, node, call)
             case Local(rest, body_is_read):
+                if self.is_used_up_by_reading(found.default) or (
+                    rest and not call and rest[-1] in CHANGES_ITS_OBJECT
+                ):
+                    self.change_held(found, node.lineno)
                 if call and rest:
                     if not self.is_own_method(node):
                         self.method(rest[-1], call, found)
@@ -650,17 +721,70 @@ class Reader(ast.NodeVisitor):
             for binding in self.library.modules[module].bindings.get(name, [])
         )
 
-    def is_used_up_by_reading(self, module, name):
-        home = self.library.modules[module]
-        for binding in home.bindings.get(name, []):
+    def values(self, found):
+        home = self.library.modules[found.module]
+        for binding in home.bindings.get(found.name, []):
             value = getattr(binding.node, "value", None)
-            if isinstance(value, ast.GeneratorExp):
-                return True
-            if isinstance(value, ast.Call):
-                made_by = Reader(self.library, home).outside_path(value.func)
-                if made_by and within(made_by, USED_UP_BY_READING):
-                    return True
+            if isinstance(value, ast.expr):
+                yield Reader(self.library, home), value
+
+    def is_used_up_by_reading(self, found):
+        if isinstance(found, MadeOnce):
+            return found.is_used_up_by_reading
+        return isinstance(found, InLibrary) and any(
+            home.gives_an_iterator(value) for home, value in self.values(found)
+        )
+
+    def gives_an_iterator(self, value):
+        if not isinstance(value, ast.Call):
+            return isinstance(value, ast.GeneratorExp)
+        path = self.outside_path(value.func)
+        if path:
+            return within(path, USED_UP_BY_READING)
+        return self.is_method(value.func) and value.func.attr in A_METHOD_IS_USED_UP_BY_READING
+
+    def can_change(self, value):
+        return any(
+            isinstance(node, (ast.List, ast.Dict, ast.Set, *Comprehension))
+            or (
+                isinstance(node, ast.Call)
+                and self.outside_path(node.func) not in GIVES_A_VALUE_THAT_NEVER_CHANGES
+            )
+            for node in ast.walk(value)
+        )
+
+    def is_text(self, node, seen=()):
+        if node in seen:
+            return False
+        seen = (*seen, node)
+        if isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp)):
+            return True
+        if isinstance(node, ast.IfExp):
+            return self.is_text(node.body, seen) and self.is_text(node.orelse, seen)
+        if isinstance(node, ast.BoolOp):
+            return all(self.is_text(value, seen) for value in node.values)
+        if isinstance(node, ast.Subscript):
+            return isinstance(node.slice, ast.Slice)
+        if isinstance(node, ast.Call):
+            path = self.outside_path(node.func)
+            if path:
+                return path in GIVES_TEXT
+            return (
+                self.is_method(node.func)
+                and node.func.attr in A_METHOD_GIVES_TEXT - self.library.methods
+            )
+        match self.at(dotted(node)) if dotted(node) else None:
+            case Local(value=ast.expr() as value):
+                return self.is_text(value, seen)
+            case InLibrary(rest=()) as found:
+                given = list(self.values(found))
+                return len(given) == 1 and given[0][0].is_text(given[0][1], seen)
         return False
+
+    def is_method(self, called):
+        if not isinstance(called, ast.Attribute):
+            return False
+        return not dotted(called) or bool(getattr(self.at(dotted(called)), "rest", ()))
 
     def outside_path(self, node):
         path = dotted(node)
@@ -692,16 +816,13 @@ class Reader(ast.NodeVisitor):
     def method(self, name, call, receiver=None):
         if name in self.library.methods or name not in KNOWN_METHODS:
             self.unclear(call)
-        elif isinstance(receiver, InLibrary) and name in CHANGES_ITS_OBJECT and self.depth:
-            self.change(receiver, call.lineno)
+        elif name in CHANGES_ITS_OBJECT:
+            self.change_held(receiver, call.lineno)
 
     def visit_Call(self, node):
         self.calls(node.func, node)
-        path = self.outside_path(node.func)
-        if path is None and isinstance(node.func, ast.Attribute) and node.func.attr == "sort":
-            path = "builtins.list.sort"
-        self.change_arguments(path, node)
-        handed_on = self.called_arguments(path, node.args, node.keywords, node)
+        self.change_arguments(node)
+        handed_on = self.called_arguments(node.func, node.args, node.keywords, node)
         for given in (*node.args, *node.keywords):
             value = given.value if isinstance(given, ast.keyword) else given
             if any(value is called for called in handed_on):
@@ -726,8 +847,23 @@ class Reader(ast.NodeVisitor):
             else:
                 self.visit(called)
 
-    def called_arguments(self, path, args, keywords, call):
-        places = CALLS_AN_ARGUMENT.get(path, ())
+    def called_places(self, called):
+        path = self.outside_path(called)
+        if path:
+            return CALLS_AN_ARGUMENT.get(path, ())
+        return A_METHOD_CALLS_AN_ARGUMENT.get(called.attr, ()) if self.is_method(called) else ()
+
+    def may_call_a_later_argument(self, called, args=(), keywords=()):
+        places = self.called_places(called)
+        by_order = [place for place in places if isinstance(place, int)]
+        return bool(by_order) and not (
+            any(place < len(args) for place in by_order)
+            or any(given.arg in places for given in keywords)
+        )
+
+    def called_arguments(self, function, args, keywords, call):
+        path = self.outside_path(function)
+        places = self.called_places(function)
         if path == "builtins.iter" and len(args) == 2:
             places = (0,)
         called = []
@@ -741,8 +877,9 @@ class Reader(ast.NodeVisitor):
                 if any(given.arg is None for given in keywords):
                     self.unclear(call)
         if path == "functools.partial" and args:
-            filled = self.outside_path(args[0])
-            called.extend(self.called_arguments(filled, args[1:], keywords, call))
+            called.extend(self.called_arguments(args[0], args[1:], keywords, call))
+            if self.may_call_a_later_argument(args[0], args[1:], keywords):
+                self.unclear(call)
         return [given for given in called if not isinstance(given, ast.Starred)]
 
     def handed_on(self, given, call):
@@ -755,11 +892,24 @@ class Reader(ast.NodeVisitor):
                 self.handed_on(value, call)
         elif isinstance(given, ast.Call) and self.outside_path(given.func) in MAKES_A_FUNCTION:
             self.visit(given)
-        elif not isinstance(given, ast.Constant):
+        elif self.is_text(given):
+            self.visit(given)
+        else:
             self.calls(given, call)
+            if not self.is_filled_by(given, call) and self.may_call_a_later_argument(given):
+                self.unclear(call)
 
-    def change_arguments(self, path, call):
-        changed = changed_argument(path)
+    def is_filled_by(self, given, call):
+        return (
+            isinstance(call, ast.Call)
+            and self.outside_path(call.func) == "functools.partial"
+            and given is call.args[0]
+        )
+
+    def change_arguments(self, call):
+        changed = changed_argument(self.outside_path(call.func))
+        if self.is_method(call.func):
+            changed = changed or A_METHOD_CHANGES_AN_ARGUMENT.get(call.func.attr)
         if changed:
             place, named = changed
             for given in call.args[place : place + 1]:
@@ -776,6 +926,8 @@ class Reader(ast.NodeVisitor):
                         self.changed_through(node, True)
 
     def holds_a_value(self, found):
+        if isinstance(found, Local):
+            return found.default is not None
         return isinstance(found, InLibrary) and any(
             binding.kind == "value" and not isinstance(binding.value, ast.Lambda)
             for binding in self.library.modules[found.module].bindings.get(found.name, [])
@@ -818,14 +970,25 @@ class Reader(ast.NodeVisitor):
     def changed_through(self, node, is_changed):
         while isinstance(node, (ast.Subscript, ast.Attribute)) and not dotted(node):
             node = node.value
-        if is_changed and self.depth and dotted(node):
-            found = self.at(dotted(node))
-            if isinstance(found, InLibrary):
-                self.change(found, node.lineno)
+        if is_changed and dotted(node):
+            self.change_held(self.at(dotted(node)), node.lineno)
+
+    def visit_AugAssign(self, node):
+        if isinstance(node.target, ast.Name):
+            found = self.resolve(node.target.id)
+            if isinstance(found, Local):
+                self.change_held(found, node.lineno)
+        self.generic_visit(node)
+
+    def apply(self, node):
+        for applied in (*node.decorator_list, *getattr(node, "bases", ())):
+            if self.depth:
+                self.handed_on(applied, applied)
+            else:
+                self.visit(applied)
 
     def visit_FunctionDef(self, node):
-        for decorator in node.decorator_list:
-            self.visit(decorator)
+        self.apply(node)
         self.enter(node.args, node.body)
 
     visit_AsyncFunctionDef = visit_FunctionDef
@@ -837,9 +1000,33 @@ class Reader(ast.NodeVisitor):
         for default in (*arguments.defaults, *arguments.kw_defaults):
             if default:
                 self.visit(default)
+        scope = Scope(self.module, body, arguments)
+        scope.defaults = self.kept_defaults(arguments, scope)
         self.depth += 1
-        self.inside(Scope(self.module, body, arguments), body)
+        self.inside(scope, body)
         self.depth -= 1
+
+    def kept_defaults(self, arguments, scope):
+        by_order = [*arguments.posonlyargs, *arguments.args]
+        by_order = by_order[len(by_order) - len(arguments.defaults) :]
+        kept = {}
+        for given, default in (
+            *zip(by_order, arguments.defaults),
+            *zip(arguments.kwonlyargs, arguments.kw_defaults),
+        ):
+            found = self.at(dotted(default)) if default and dotted(default) else None
+            if isinstance(found, Local):
+                found = found.default
+            if isinstance(found, MadeOnce):
+                kept[given.arg] = found
+            elif isinstance(found, InLibrary):
+                if len(scope.names[given.arg]) == 1 and any(
+                    home.can_change(value) for home, value in self.values(found)
+                ):
+                    kept[given.arg] = found
+            elif default and not self.depth and self.can_change(default):
+                kept[given.arg] = MadeOnce(given.arg, self.gives_an_iterator(default))
+        return kept
 
     def inside(self, scope, nodes):
         self.scopes.append(scope)
@@ -848,8 +1035,12 @@ class Reader(ast.NodeVisitor):
         self.scopes.pop()
 
     def visit_ClassDef(self, node):
-        for outer in (*node.decorator_list, *node.bases, *node.keywords):
-            self.visit(outer)
+        self.apply(node)
+        for given in node.keywords:
+            if self.depth and given.arg == "metaclass":
+                self.handed_on(given.value, given.value)
+            else:
+                self.visit(given)
         self.inside(Scope(self.module, node.body, is_class=True), node.body)
 
     def comprehend(self, node):
@@ -1092,6 +1283,10 @@ class Lister:
         changed = self.changed.get((module_name, name))
         if changed:
             reasons.append({"why": "changed_while_running", **changed})
+        reasons.extend(
+            {"why": "changes_its_default", "parameter": parameter, "line": line}
+            for parameter, line in reader.changed_defaults.items()
+        )
         reasons.extend(
             {"why": why, "what": what, "line": line} for why, what, line in reader.outside
         )

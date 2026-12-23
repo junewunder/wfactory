@@ -208,6 +208,9 @@ fn a_call_that_cannot_be_resolved_is_listed_as_not_understood() {
          def method(shelf): return shelf.fit()\n\
          def undefined(x): return missing(x)\n\
          def shadowed(by_name, x): return by_name(x)\n\
+         def same_kind(x, y): return x.__class__(y)\n\
+         def made_by(x, y): return x.default_factory(y)\n\
+         def reached(x, name): return x.__getattribute__(name)\n\
          def text(x): return x.strip().lower()\n",
     )]);
     let listed = source.listed();
@@ -218,6 +221,9 @@ fn a_call_that_cannot_be_resolved_is_listed_as_not_understood() {
         ("method", "shelf.fit()"),
         ("undefined", "missing(x)"),
         ("shadowed", "by_name(x)"),
+        ("same_kind", "x.__class__(y)"),
+        ("made_by", "x.default_factory(y)"),
+        ("reached", "x.__getattribute__(name)"),
     ] {
         let name = format!("calls.{name}");
         assert_eq!(listed.whys(&name), ["not_understood"], "{name}");
@@ -471,6 +477,181 @@ fn a_function_handed_on_to_be_called_is_understood_only_when_its_body_is_read() 
 }
 
 #[test]
+fn a_replacement_is_understood_only_when_it_is_text_or_its_body_is_read() {
+    let listed = Source::of(&[(
+        "swap.py",
+        "import functools, re\nPATTERN = re.compile('[aeiou]')\nBLANK = ' ' * 2\n\
+         TABLE = {'a': len}\ndef upper(found): return found.group().upper()\n\
+         def swapped(call, text): return re.sub('a', call, text)\n\
+         def counted(call, text): return re.subn('a', repl=call, string=text)\n\
+         def by_pattern(call, text): return PATTERN.sub(call, text)\n\
+         def by_class(call, text): return re.Pattern.sub(PATTERN, call, text)\n\
+         def compiled(call, text): return re.compile('a').subn(repl=call, string=text)\n\
+         def by_table(name, text): return re.sub('a', TABLE[name], text)\n\
+         def either(call, text): return re.sub('a', call or '-', text)\n\
+         def filled(call, texts): return list(map(functools.partial(PATTERN.sub, call), texts))\n\
+         def handed(calls, texts): return list(map(PATTERN.sub, calls, texts))\n\
+         def left(calls, texts): return list(map(functools.partial(re.sub, 'a'), calls, texts))\n\
+         def nested(calls, xs): return list(map(map, calls, xs))\n\
+         def rebound(call, text):\n    new = '-'\n    def swap():\n        nonlocal new\n        new = call\n    swap()\n    return re.sub('a', new, text)\n\
+         def constant(text): return re.sub('a', '-', text)\n\
+         def shown(x, text): return PATTERN.sub(f'<{x}>', text)\n\
+         def joined(x, text): return PATTERN.sub('<' + x + '>', text)\n\
+         def cleaned(x, text): return re.sub('a', x.strip() if x else str(x), text)\n\
+         def named(text): return re.sub('a', BLANK, text)\n\
+         def local(x, text):\n    new = re.escape(x)\n    return re.sub('a', new, text)\n\
+         def by_lambda(text): return PATTERN.sub(lambda found: found.group() * 2, text)\n\
+         def by_name(text): return PATTERN.sub(upper, text)\n\
+         def filled_text(texts): return list(map(functools.partial(PATTERN.sub, ''), texts))\n",
+    )])
+    .listed();
+    for (name, call) in [
+        ("swapped", "re.sub('a', call, text)"),
+        ("counted", "re.subn('a', repl=call, string=text)"),
+        ("by_pattern", "PATTERN.sub(call, text)"),
+        ("by_class", "re.Pattern.sub(PATTERN, call, text)"),
+        ("compiled", "re.compile('a').subn(repl=call, string=text)"),
+        ("by_table", "re.sub('a', TABLE[name], text)"),
+        ("either", "re.sub('a', call or '-', text)"),
+        ("filled", "functools.partial(PATTERN.sub, call)"),
+        ("handed", "map(PATTERN.sub, calls, texts)"),
+        ("left", "functools.partial(re.sub, 'a')"),
+        ("nested", "map(map, calls, xs)"),
+        ("rebound", "re.sub('a', new, text)"),
+    ] {
+        let name = format!("swap.{name}");
+        assert_eq!(listed.whys(&name), ["not_understood"], "{name}");
+        assert_eq!(listed.get(&name)["reasons"][0]["written"], call);
+    }
+    for name in [
+        "constant",
+        "shown",
+        "joined",
+        "cleaned",
+        "named",
+        "local",
+        "by_lambda",
+        "by_name",
+        "filled_text",
+    ] {
+        let name = format!("swap.{name}");
+        assert!(listed.whys(&name).is_empty(), "{}", listed.get(&name));
+    }
+    assert_eq!(
+        listed.get("swap.by_name")["calls"],
+        json!(["swap.upper"]),
+        "a replacement whose body is read is called"
+    );
+}
+
+#[test]
+fn a_decorator_on_an_inner_definition_is_a_call() {
+    let listed = Source::of(&[(
+        "wraps.py",
+        "import functools\ndef rank(f): return f\n\
+         def outer(wrap, x):\n    @wrap\n    def inner(y): return y\n    return inner(x)\n\
+         def unused(wrap, x):\n    @wrap\n    def inner(y): return y\n    return x\n\
+         def made(wrap, x):\n    @wrap(1)\n    def inner(y): return y\n    return x\n\
+         def shaped(wrap, x):\n    @wrap\n    class Inner: pass\n    return x\n\
+         def based(base, x):\n    class Inner(base): pass\n    return x\n\
+         def known(x):\n    @rank\n    def inner(y): return y\n    return inner(x)\n\
+         def plain(x):\n    def inner(y): return y\n    return inner(x)\n",
+    )])
+    .listed();
+    for (name, calls) in [
+        ("outer", &["wrap", "inner(x)"] as &[&str]),
+        ("unused", &["wrap"]),
+        ("made", &["wrap(1)"]),
+        ("shaped", &["wrap"]),
+        ("based", &["base"]),
+        ("known", &["inner(x)"]),
+    ] {
+        let name = format!("wraps.{name}");
+        let written: Vec<&str> = listed.get(&name)["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|reason| reason["written"].as_str().unwrap())
+            .collect();
+        assert!(
+            listed
+                .whys(&name)
+                .iter()
+                .all(|why| *why == "not_understood"),
+            "{name}"
+        );
+        assert_eq!(written, calls, "{name}");
+    }
+    assert_eq!(listed.get("wraps.known")["calls"], json!(["wraps.rank"]));
+    assert!(listed.whys("wraps.plain").is_empty());
+}
+
+#[test]
+fn a_default_that_a_function_changes_or_uses_up_is_not_settled() {
+    let source = |function: &str| {
+        format!(
+            "import functools, heapq, itertools\nfrom decimal import Decimal\n\
+             SEEN = []\nNAMES = ('a', 'b')\n{function}\n"
+        )
+    };
+    for function in [
+        "def f(numbers=itertools.count()): return next(numbers)",
+        "def f(x, numbers=itertools.count()): return list(zip(x, numbers))",
+        "def f(numbers=(n for n in 'ab')): return list(numbers)",
+        "def f(x, numbers=NAMES, seen=[]): seen.append(x); return len(seen)",
+        "def f(x, *, seen={}): seen[x] = 1; return len(seen)",
+        "def f(x, seen={'n': 0}): seen['n'] += x; return seen['n']",
+        "def f(x, seen=[]): seen += [x]; return len(seen)",
+        "def f(x, seen=([], 0)): seen[0].append(x); return len(seen[0])",
+        "def f(x, seen=[n for n in 'ab']): heapq.heappush(seen, x); return seen[0]",
+        "def f(xs, seen=dict()): return list(map(seen.setdefault, xs))",
+        "def f(xs, seen=[]): return list(map(functools.partial(heapq.heappush, seen), xs))",
+        "def f(x, seen=[]):\n    def add(): seen.append(x)\n    add()\n    return len(seen)",
+        "def f(x, seen=[]):\n    def add(to=seen): to.append(x)\n    add()\n    return len(seen)",
+        "f = lambda x, seen=[]: seen.append(x) or len(seen)",
+    ] {
+        let source = Source::of(&[("state.py", &source(function))]);
+        let listed = source.listed();
+        assert_eq!(
+            listed.whys("state.f"),
+            ["changes_its_default"],
+            "{function}"
+        );
+        let words = said(source.run(&["functions"]));
+        assert!(words.contains("which Python makes once"), "{words}");
+    }
+    let listed = Source::of(&[(
+        "state.py",
+        &source("def f(x, seen=SEEN): seen.append(x)\ndef read(): return SEEN"),
+    )])
+    .listed();
+    assert_eq!(
+        listed.whys("state.SEEN"),
+        ["value", "changed_while_running"]
+    );
+    assert_eq!(listed.whys("state.f"), ["reads_unsettled"]);
+    assert_eq!(listed.whys("state.read"), ["reads_unsettled"]);
+    for function in [
+        "def f(x, seen=[1, 2]): return x in seen and len(seen)",
+        "def f(x, seen={'a': 1}): return seen.get(x, 0) + seen['a']",
+        "def f(x, seen=[1]): seen = seen + [x]; return seen",
+        "def f(x, total=Decimal('0')): total += x; return total",
+        "def f(x, count=0): count += x; return count",
+        "def f(x, names=NAMES): names = list(names); names.append(x); return names",
+        "def f(x, seen=None):\n    seen = [] if seen is None else seen\n    seen.append(x)\n    return seen",
+        "def f(x):\n    def add(y, seen=[]): seen.append(y); return len(seen)\n    return add(x)",
+    ] {
+        let listed = Source::of(&[("state.py", &source(function))]).listed();
+        assert!(
+            listed.whys("state.f").is_empty(),
+            "{}",
+            listed.get("state.f")
+        );
+        assert_eq!(listed.whys("state.NAMES"), ["value"], "{function}");
+    }
+}
+
+#[test]
 fn a_library_value_changed_or_used_up_by_a_call_is_not_settled() {
     let source = |value: &str, change: &str| {
         format!(
@@ -504,6 +685,11 @@ fn a_library_value_changed_or_used_up_by_a_call_is_not_settled() {
         ),
         ("bytearray(4)", "struct.pack_into('b', VALUE, 0, x)"),
         ("[]", "random.shuffle(VALUE)"),
+        ("bytearray(4)", "struct.Struct('b').pack_into(VALUE, 0, x)"),
+        (
+            "re.compile('a').finditer('aa')",
+            "return [found for found in VALUE]",
+        ),
     ] {
         let listed = Source::of(&[("state.py", &source(value, change))]).listed();
         assert_eq!(
