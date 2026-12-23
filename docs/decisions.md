@@ -40,6 +40,10 @@ Otherwise a rerun could inject them in another order. The units they strike rise
 
 Injected later, it would be two single faults the report calls a pair. So both strike one unit at one step when they can, and a fault that reaches the whole run joins a kill at the kill's step. Two that share no step strike neighbouring units, which lanes work at about the same time, and may miss. A kill has no undo, so it counts as active for the 5 seconds systemd waits before it starts a killed keeper again. The next pair waits for that too, or three would be active. A recovery is timed from the end of both, as one fault may rightly hold up the other's recovery.
 
+### Two soak faults that share a step strike in one look, the kill first
+
+An open step is not enough for a kill: the lane records and starts the job later, and a locked store or a refused start would keep it from ever doing so. The first fault would then always stop the second. So neither strikes until one look at the store finds both ready, and then both do. The kill goes first, because a worker leaves within milliseconds of a flag that fails it.
+
 ### A soak's cap on pairs follows from the faults named, and an exclusion is written on one side
 
 A fixed cap would be too many for a store locked for 40 seconds and too few for kills. So the cap is how many of the longest pair fit in the run, each with 10 seconds to recover. A record lists the faults its own is never paired with. A moved store cannot be written under a lock, starts nothing, and has already ended its keeper, lanes and landers. The kill of a lane with its job already is a pair of kills.

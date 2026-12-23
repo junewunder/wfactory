@@ -67,15 +67,19 @@ pub struct Planned {
 
 impl fmt::Display for Planned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.fault.name)?;
-        if let Some(undo) = &self.fault.undo {
-            write!(f, " for {:?}", undo.after)?;
-        }
-        write!(f, " once {}", self.trigger)
+        write!(f, "{} once {}", self.stands(), self.trigger)
     }
 }
 
 impl Planned {
+    fn stands(&self) -> String {
+        let name = self.fault.name;
+        self.fault.undo.map_or_else(
+            || name.to_owned(),
+            |undo| format!("{name} for {:?}", undo.after),
+        )
+    }
+
     pub fn on(unit: i64, fault: Fault, random: &mut Random) -> anyhow::Result<Planned> {
         let step = random
             .pick(fault.while_open)
@@ -93,12 +97,28 @@ pub struct Entry {
     pub second: Option<Planned>,
 }
 
+impl Entry {
+    pub fn shares_its_step(&self) -> bool {
+        let Entry { first, second } = self;
+        second.as_ref().is_some_and(|second| {
+            first.trigger == second.trigger
+                && first
+                    .fault
+                    .steps_shared_with(&second.fault)
+                    .contains(&first.trigger.step)
+        })
+    }
+}
+
 impl fmt::Display for Entry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Entry { first, second } = self;
         write!(f, "{first}")?;
         match (second, first.fault.undo) {
             (None, _) => Ok(()),
+            (Some(second), _) if self.shares_its_step() => {
+                write!(f, ", and in the same look {}", second.stands())
+            }
             (Some(second), Some(_)) => write!(f, ", and before its undo {second}"),
             (Some(second), None) => {
                 write!(f, ", and within {:?} {second}", first.fault.active_for())

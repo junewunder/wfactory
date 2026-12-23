@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::process::Command;
 use std::time::Instant;
 
 use anyhow::Context;
@@ -7,8 +8,8 @@ use machines::fault::{Event, State};
 use machines::{Machine, step};
 use rusqlite::Connection;
 
-use crate::fault::{Inject, Run, Struck, Undo};
-use crate::kill::Kills;
+use crate::fault::{Does, Inject, Run, Struck, Undo};
+use crate::kill::{Kills, Target};
 use crate::plan::{Entry, Half, Number, Plan, Planned};
 use crate::recovery::{Recovery, Stood, Strike};
 use crate::rig::Looks;
@@ -41,6 +42,12 @@ impl Awaits {
 struct Round<'a> {
     first: Turn<'a>,
     second: Option<Turn<'a>>,
+    strikes_in_one_look: bool,
+}
+
+enum Blow {
+    Do(Does),
+    Kill { target: Target, command: Command },
 }
 
 pub struct Injector<'a> {
@@ -81,7 +88,8 @@ impl<'a> Injector<'a> {
         };
         let rounds: Vec<Round<'_>> = (1..)
             .zip(&plan.entries)
-            .map(|(entry, Entry { first, second })| {
+            .map(|(entry, planned)| {
+                let Entry { first, second } = planned;
                 let half = |half| Number {
                     entry,
                     half: second.is_some().then_some(half),
@@ -92,6 +100,7 @@ impl<'a> Injector<'a> {
                         .as_ref()
                         .map(|second| turn(half(Half::Second), second))
                         .transpose()?,
+                    strikes_in_one_look: planned.shares_its_step(),
                 })
             })
             .collect::<anyhow::Result<_>>()?;
@@ -129,14 +138,8 @@ impl<'a> Injector<'a> {
         for turn in round.turns_mut() {
             turn.undoes_once_past(now, out)?;
         }
-        for turn in round.turns_mut() {
-            if turn.state != State::Planned {
-                continue;
-            }
-            if !turn.strikes_if_met(&mut self.store, &self.kills, out)? {
-                return self.looks.one_more();
-            }
-            turn.injected_at = Some(now);
+        if !round.strikes_what_is_ready(now, &mut self.store, &self.kills, out)? {
+            return self.looks.one_more();
         }
         self.looks_no_more_once_none_is_planned()
     }
@@ -159,13 +162,20 @@ impl<'a> Injector<'a> {
     }
 
     pub fn end(&mut self, out: &mut dyn Write) -> anyhow::Result<()> {
-        for turn in self.rounds.iter_mut().flat_map(Round::turns_mut) {
-            if turn.state == State::Planned {
-                turn.gives_up("", out)?;
-            } else if turn.state == State::Injected
-                && let Some(undo) = &turn.planned.fault.undo
-            {
-                turn.undoes(undo, out)?;
+        for round in &mut self.rounds {
+            let when = if round.strikes_in_one_look {
+                " with both faults of its pair ready to strike"
+            } else {
+                ""
+            };
+            for turn in round.turns_mut() {
+                if turn.state == State::Planned {
+                    turn.gives_up(when, out)?;
+                } else if turn.state == State::Injected
+                    && let Some(undo) = &turn.planned.fault.undo
+                {
+                    turn.undoes(undo, out)?;
+                }
             }
         }
         Ok(())
@@ -188,6 +198,31 @@ impl<'a> Round<'a> {
     fn is_over(&self, now: Instant) -> bool {
         let still_active = |turn: &Turn<'_>| turn.injected_at.is_some() && !turn.is_past(now);
         self.has_struck() && (self.second.is_none() || !self.turns().any(still_active))
+    }
+
+    fn strikes_what_is_ready(
+        &mut self,
+        now: Instant,
+        store: &mut Connection,
+        kills: &Kills<'_>,
+        out: &mut dyn Write,
+    ) -> anyhow::Result<bool> {
+        let in_one_look = self.strikes_in_one_look;
+        let mut ready = Vec::new();
+        for turn in self.turns_mut().filter(|turn| turn.state == State::Planned) {
+            let Some(blow) = turn.readies(store, kills)? else {
+                return Ok(false);
+            };
+            if in_one_look {
+                ready.push((turn, blow));
+            } else {
+                turn.strikes(blow, now, kills, out)?;
+            }
+        }
+        for (turn, blow) in ready {
+            turn.strikes(blow, now, kills, out)?;
+        }
+        Ok(true)
     }
 
     fn gives_up_a_second_too_late(
@@ -230,24 +265,30 @@ impl Turn<'_> {
         }
     }
 
-    fn strikes_if_met(
+    fn readies(&self, store: &mut Connection, kills: &Kills<'_>) -> anyhow::Result<Option<Blow>> {
+        let trigger = self.planned.trigger;
+        Ok(match self.planned.fault.inject {
+            Inject::Do(does) => trigger.is_met(store)?.then_some(Blow::Do(does)),
+            Inject::Kill(target) => kills
+                .ready(store, trigger, target)?
+                .map(|command| Blow::Kill { target, command }),
+        })
+    }
+
+    fn strikes(
         &mut self,
-        store: &mut Connection,
+        blow: Blow,
+        now: Instant,
         kills: &Kills<'_>,
         out: &mut dyn Write,
-    ) -> anyhow::Result<bool> {
-        let trigger = self.planned.trigger;
-        match self.planned.fault.inject {
-            Inject::Do(does) => {
-                if !trigger.is_met(store)? {
-                    return Ok(false);
-                }
-                self.injects(does, out)?;
-            }
-            Inject::Kill(target) => {
-                let Some(mut command) = kills.ready(store, trigger, target)? else {
-                    return Ok(false);
-                };
+    ) -> anyhow::Result<()> {
+        match blow {
+            Blow::Do(does) => self.injects(does, out)?,
+            Blow::Kill {
+                target,
+                mut command,
+            } => {
+                let trigger = self.planned.trigger;
                 let _span = tracing::info_span!(
                     "soak.kill",
                     fault = %self.number,
@@ -260,7 +301,8 @@ impl Turn<'_> {
                 self.injects(|_| (kills.run)(&mut command), out)?;
             }
         }
-        Ok(true)
+        self.injected_at = Some(now);
+        Ok(())
     }
 
     fn strike(&self, pair_over: Option<Timestamp>) -> Strike {
@@ -340,13 +382,17 @@ impl Turn<'_> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::collections::BTreeSet;
+    use std::ffi::OsStr;
     use std::path::Path;
     use std::time::Duration;
 
     use super::*;
-    use crate::fault::{Fault, Reach};
+    use crate::fault::{FAULTS, Fault, Reach};
     use crate::pairs::{Candidates, overlap};
     use crate::plan::StepOpen;
+    use crate::rig::WORKER_FAILS;
+    use crate::service_manager::STARTS_REFUSED;
 
     static LEAVES_A_MARK: Fault = Fault {
         name: "mark",
@@ -527,6 +573,166 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn store_with_a_step_open_and_no_job_yet(root: &Path, step: &str, landing: bool) -> Connection {
+        let store = store::Store::open(&root.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let sql = store.sql().unwrap();
+        sql.execute_batch(
+            "INSERT INTO run (id, started_at, upped_at, lanes, grace_ms) VALUES (1, 1, 1, 1, 0);
+             INSERT INTO unit (id, title, state, attempt, holder, lease_until, created_at)
+             VALUES (1, 'One', 'claimed', 1, 'lane-1', 9000, 1);
+             INSERT INTO job (id, name, tag, state, spec, launched_at)
+             VALUES (1, 'wf-00000001-1', 'run1.m0.n1', 'running', '{}', 1),
+                    (2, 'wf-00000001-2', 'run1.m1.n1', 'running', '{}', 1);",
+        )
+        .unwrap();
+        sql.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+             VALUES (1, 1, 0, ?1, '{}', 1)",
+            [step],
+        )
+        .unwrap();
+        if landing {
+            sql.execute_batch(
+                "INSERT INTO candidate (id, unit, attempt, commit_sha, base, handed_at, checked, checks)
+                 VALUES (1, 1, 1, 'head', 'base', 2, '{}', '[]');
+                 UPDATE unit SET state = 'landing', candidate = 1, holder = NULL, lease_until = NULL;",
+            )
+            .unwrap();
+        }
+        store.read_only().unwrap()
+    }
+
+    fn starts_the_steps_job(root: &Path, writer: &Connection) -> bool {
+        let version: i64 = writer
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        version == store::SCHEMA_VERSION
+            && ![STARTS_REFUSED, WORKER_FAILS]
+                .iter()
+                .any(|flag| root.join(flag).exists())
+            && writer
+                .execute(
+                    "INSERT INTO job (id, name, tag, state, spec, launched_at)
+                     VALUES (3, 'wf-00000001-3', 't1.a1.s0', 'running', '{}', 2)",
+                    [],
+                )
+                .is_ok()
+    }
+
+    fn strikes_of_a_pair_whose_job_starts_after_its_step_opens(plan: &Plan) -> [Option<Stood>; 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("held")).unwrap();
+        let entry = &plan.entries[0];
+        let landing = [&entry.first, entry.second.as_ref().unwrap()]
+            .iter()
+            .any(|planned| planned.fault.name == "kill-lander");
+        let store = store_with_a_step_open_and_no_job_yet(root, entry.first.trigger.step, landing);
+        let mut writer = Connection::open(root.join("state.db")).unwrap();
+        writer.busy_handler(Some(|_| false)).unwrap();
+        let os = os::Scripted::new();
+        for name in [
+            "wf-keeper-00000001",
+            "wf-00000001-1",
+            "wf-00000001-2",
+            "wf-00000001-3",
+        ] {
+            let live = os::Observed::Running {
+                pid: 123,
+                memory_in_use: None,
+            };
+            os.set(&os::JobName::new(name).unwrap(), live);
+        }
+        let killed = Cell::new(false);
+        let kills = Kills {
+            jobs: "wf-00000001-",
+            os: &os,
+            run: &|command| {
+                let of_the_keeper = |arg: &OsStr| arg == "wf-keeper-00000001.service";
+                killed.set(killed.get() || !command.get_args().any(of_the_keeper));
+                Ok(())
+            },
+        };
+        let run = Run {
+            up: &|| Ok(()),
+            ..run_in(root)
+        };
+        let passed = Cell::new(0);
+        let wall = || wall() + SignedDuration::from_secs(passed.get());
+        let mut injector = Injector::new(plan, &run, function_of, store, &wall, kills).unwrap();
+        let (start, mut has_job) = (beginning(), false);
+        for second in 0..60 {
+            passed.set(second);
+            if second > 0 && !has_job && !killed.get() {
+                has_job = starts_the_steps_job(root, &writer);
+            }
+            let now = start + Duration::from_secs(second.unsigned_abs());
+            injector.look(now, &mut Vec::new()).unwrap();
+        }
+        let round = &injector.rounds[0];
+        [round.first.stood, round.second.as_ref().unwrap().stood]
+    }
+
+    #[test]
+    fn a_kill_of_a_steps_job_overlaps_every_fault_it_shares_the_step_with_though_the_job_starts_later()
+     {
+        let candidates = Candidates::among(FAULTS).unwrap();
+        let mut laid_out = BTreeSet::new();
+        let mut paired = BTreeSet::new();
+        for seed in 0..1000 {
+            let plan = Plan::draw_pairs(seed, 1, candidates.clone(), &[1]).unwrap();
+            let entry = &plan.entries[0];
+            let names = [
+                entry.first.fault.name,
+                entry.second.as_ref().unwrap().fault.name,
+            ];
+            let kills_a_job = names
+                .iter()
+                .any(|name| name.starts_with("kill-") && name.ends_with("-job"));
+            if !kills_a_job || !entry.shares_its_step() || !laid_out.insert(entry.to_string()) {
+                continue;
+            }
+            paired.extend(names);
+            let [Some(first), Some(second)] =
+                strikes_of_a_pair_whose_job_starts_after_its_step_opens(&plan)
+            else {
+                panic!("one of the two never struck: {plan}");
+            };
+            assert!(overlap(&first, &second).unwrap().is_some(), "{plan}");
+            assert_eq!(first.injected, second.injected, "{plan}");
+        }
+        assert_eq!(
+            paired,
+            FAULTS
+                .iter()
+                .map(|fault| fault.name)
+                .collect::<BTreeSet<_>>(),
+            "every fault of the rig meets the kill of a job"
+        );
+    }
+
+    #[test]
+    fn a_pair_whose_job_never_starts_strikes_with_neither_fault_and_says_both_were_awaited() {
+        let kill = crate::fault::named("kill-session-job@session").unwrap();
+        let plan = pairs_of(1, 1, &[kill, LEAVES_A_MARK], &[1]);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let store = store_with_a_step_open_and_no_job_yet(root, "session", false);
+        let os = os::Scripted::new();
+        let run = run_in(root);
+        let mut injector =
+            Injector::new(&plan, &run, function_of, store, &wall, no_kills(&os)).unwrap();
+        let mut out = Vec::new();
+        injector.look(beginning(), &mut out).unwrap();
+        assert_eq!(injector.awaits(), Awaits::ItsStep);
+        injector.end(&mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "fault 1a, kill-session-job: never injected, as the run never saw the target live while unit 1 has its session step open with both faults of its pair ready to strike\n\
+             fault 1b, mark: never injected, as the run never saw that unit 1 has its session step open with both faults of its pair ready to strike\n"
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@ use anyhow::ensure;
 use jiff::Timestamp;
 
 use crate::breach::Breach;
-use crate::fault::Fault;
+use crate::fault::{Fault, Inject};
 use crate::plan::{Entry, Planned, StepOpen};
 use crate::random::Random;
 use crate::recovery::{Recovery, Stood, Strike, last_before};
@@ -68,6 +68,7 @@ impl Candidates {
                 let shared = first.steps_shared_with(&second);
                 let (first, second) = match random.pick(&shared) {
                     Some(step) => {
+                        let (first, second) = kill_first(first, second);
                         let trigger = StepOpen { unit: *unit, step };
                         let at_once = |fault| Planned { fault, trigger };
                         (at_once(first), at_once(second))
@@ -83,6 +84,13 @@ impl Candidates {
                 })
             })
             .collect()
+    }
+}
+
+fn kill_first(one: Fault, two: Fault) -> (Fault, Fault) {
+    match (one.inject, two.inject) {
+        (Inject::Do(_), Inject::Kill(_)) => (two, one),
+        _ => (one, two),
     }
 }
 
@@ -205,7 +213,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::fault::{FAULTS, Inject, Reach, Undo, named};
+    use crate::fault::{FAULTS, Reach, Undo, named};
     use crate::plan::{Half, Number, Plan};
 
     const fn made_up(name: &'static str, record: &'static str) -> Fault {
@@ -273,8 +281,8 @@ mod tests {
             drawn(7, 3, &faults).to_string(),
             "pairs of faults planned from seed 7, one pair at a time:\n  \
              1. kill-lander once unit 3 has its push step open, and within 5s kill-lane once unit 4 has its session step open\n  \
-             2. kill-lane once unit 4 has its session step open, and within 5s store-locked for 40s once unit 4 has its session step open\n  \
-             3. store-locked for 40s once unit 5 has its push step open, and before its undo kill-lander once unit 5 has its push step open\n"
+             2. kill-lane once unit 4 has its session step open, and in the same look store-locked for 40s\n  \
+             3. kill-lander once unit 5 has its push step open, and in the same look store-locked for 40s\n"
         );
     }
 
@@ -325,6 +333,38 @@ mod tests {
                     "seed {seed}: {pair:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_kill_that_shares_its_step_strikes_before_a_fault_that_could_end_or_prevent_its_target() {
+        let candidates = Candidates::among(FAULTS).unwrap();
+        let mut met = BTreeSet::new();
+        for seed in 0..1000 {
+            for entry in drawn_from(&candidates, seed, 5).entries {
+                if !entry.shares_its_step() {
+                    continue;
+                }
+                let second = entry.second.unwrap().fault;
+                let kills = [entry.first.fault, second]
+                    .map(|fault| matches!(fault.inject, Inject::Kill(_)));
+                assert_ne!(
+                    kills,
+                    [false, true],
+                    "seed {seed}: {} strikes before {}",
+                    entry.first.fault.name,
+                    second.name
+                );
+                met.insert([entry.first.fault.name, second.name]);
+            }
+        }
+        for flag in [
+            "store-locked",
+            "store-moved",
+            "starts-refused",
+            "worker-fails",
+        ] {
+            assert!(met.contains(&["kill-session-job", flag]), "{flag}: {met:?}");
         }
     }
 

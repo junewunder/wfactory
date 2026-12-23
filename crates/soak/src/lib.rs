@@ -94,7 +94,7 @@ pub struct Options {
         value_name = "N",
         requires = "faults",
         value_parser = clap::value_parser!(u32).range(1..),
-        help = "Inject N pairs drawn from --faults instead of each fault alone. The second fault of a pair is injected before the undo of the first, or within a few seconds of a kill, or not at all. No pair holds one fault twice or two that a never_paired_with in soak/faults keeps apart. N may be no more than fit in --for at the longest a pair of these faults can stand, with time for each to recover"
+        help = "Inject N pairs drawn from --faults instead of each fault alone. Two faults that can strike at one step wait until both can, a kill for its target to run, and are injected in the same look at the store. The second fault of any other pair is injected before the undo of the first, or within a few seconds of a kill, or not at all. No pair holds one fault twice or two that a never_paired_with in soak/faults keeps apart. N may be no more than fit in --for at the longest a pair of these faults can stand, with time for each to recover"
     )]
     pub pairs: Option<u32>,
     #[arg(
