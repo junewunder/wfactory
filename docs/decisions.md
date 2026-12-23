@@ -321,6 +321,15 @@ A base that does not build counts as failing, since a new test often calls what 
 Sealing does not ask what the case is opened for.
 It judges no harness, and logging it as an evaluation would mark a held-out case as used.
 
+### An investigation's claim of absence is its own kind, and cites a search a program can run again
+
+Nobody can quote what is not there, so the proof is a search that finds nothing.
+A search with a mistyped folder finds nothing too, so each place it names must hold a file at the commit.
+A symbolic link holds none, as git does not follow it.
+Regular expressions are left out: a dialect git does not read, such as `\d`, finds nothing without an error.
+The search runs at the record's commit, as quotes are read there: a record says what was true then, and whether it still is, is another question.
+A program cannot tell that a sentence filed as observed or inferred claims an absence, nor that an inference follows, so a reader still judges those.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
