@@ -454,7 +454,7 @@ fn measures_carry_the_same_counts_in_words_and_json_and_take_a_time_or_a_length(
         .finish(wf::UnitId(unit), 2, "it landed", now)
         .unwrap();
     let unseen = checkout.says(&["goals", "measures"]);
-    assert_eq!(unseen.matches(": unknown, with no ").count(), 2, "{unseen}");
+    assert_eq!(unseen.matches(": unknown, with no ").count(), 4, "{unseen}");
     checkout.says(&["goals", "seen", "4"]);
 
     let verified = |args: &[&str]| -> Value {
@@ -475,4 +475,55 @@ fn measures_carry_the_same_counts_in_words_and_json_and_take_a_time_or_a_length(
     checkout.says(&["goals", "measures", "--since", "7d"]);
     let refused = checkout.refuses(&["goals", "measures", "--since", "lately"]);
     assert!(refused.contains("2026-12-10T07:30"), "{refused}");
+}
+
+#[test]
+fn measures_count_the_gates_the_harness_runs_and_read_the_same_without_the_log() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let unit = checkout.lands_on_the_second_attempt(4);
+    let store = checkout.store();
+    let sql = store.sql().unwrap();
+    for (seq, kind, input, result) in [
+        (
+            2,
+            "check",
+            json!({"name": "xtask_check", "commit": "a"}),
+            json!({"check": "xtask_check", "verdict": "pass"}),
+        ),
+        (
+            3,
+            "review",
+            json!({"commit": "a"}),
+            json!({"reviewed": "fix", "findings": "It misses a case"}),
+        ),
+    ] {
+        sql.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 2, ?2, ?3, ?4, 0)",
+            rusqlite::params![unit, seq, kind, input.to_string()],
+        )
+        .unwrap();
+        sql.execute(
+            "UPDATE effect SET result = ?2, ended_at = 0 WHERE id = ?1",
+            rusqlite::params![sql.last_insert_rowid(), result.to_string()],
+        )
+        .unwrap();
+    }
+    let measured = || -> Value {
+        let shown = checkout.says(&["goals", "measures", "--json"]);
+        serde_json::from_str::<Value>(&shown).unwrap()["measures"].clone()
+    };
+    let with_the_log = measured();
+    let judged = &with_the_log[2];
+    assert_eq!(
+        json!([judged["counted"], judged["over"], judged["recent"]]),
+        json!([1, 1, [{"title": "Sign the archive", "unit": unit}]])
+    );
+    let log = checkout.at().join("state/log.db");
+    assert!(log.is_file(), "no log at {}", log.display());
+    std::fs::remove_file(&log).unwrap();
+    for beside in ["log.db-wal", "log.db-shm"] {
+        let _ = std::fs::remove_file(checkout.at().join("state").join(beside));
+    }
+    assert_eq!(measured(), with_the_log);
 }

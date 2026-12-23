@@ -53,6 +53,13 @@ impl Field {
         }
     }
 
+    pub(crate) fn known(&self) -> Option<&Value> {
+        match self {
+            Field::Known(value) => Some(value),
+            Field::Unknown(_) => None,
+        }
+    }
+
     fn in_words(&self) -> String {
         match self {
             Field::Known(Value::String(text)) => text.clone(),
@@ -97,6 +104,13 @@ impl Given {
                 None => Field::unknown(NO_BUILD),
             },
         })
+    }
+
+    pub(crate) fn read(path: &Path) -> anyhow::Result<Given> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        serde_json::from_str(&text)
+            .with_context(|| format!("{} does not say what a session was given", path.display()))
     }
 
     pub(crate) fn write(&self, path: &Path) -> anyhow::Result<()> {

@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod gate_passes;
 mod grouped;
 mod listing;
 mod measures;
@@ -8,7 +9,7 @@ mod work;
 
 pub use crate::grouped::{Goal, GoalIssue, Goals, goal_in_the_same_repo};
 pub use crate::listing::{LISTING_FILE, Listed, Listing, Parent};
-pub use crate::measures::{Counted, Measure, Measures, Unknown, measures};
+pub use crate::measures::{Counted, Measure, Measures, Named, Unknown, measures};
 pub use crate::owner_view::{
     Correction, OnGoal, Remark, Seen, ViewError, correct, open_corrections, record_changes, see,
 };

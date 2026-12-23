@@ -62,6 +62,12 @@ A squash merge or a rebase makes a new commit, so the commit a session handed in
 
 When the parent's text came from an account the factory does not read, the journal says there is a parent but not which. Falling back to the issue's own key could put siblings on both sides of the split, so the cut asks for the goal instead.
 
+### A case's fingerprint names what was asked, not where or when
+
+Results are compared across machines, so the fingerprint covers only what decides the work and its judging. Commit ids stay out because the tree says what the work started from. The copy of the sent prompt stays out because it holds paths of the machine that sent it. The reason a field is unknown stays out, so rewording it moves no case.
+
+Only `--record` accepts a difference: a fingerprint renewed in passing would agree with every edit. A case's repository is a trial's to change, so it is rebuilt without asking. An edited assignment is refused, because someone should learn that a session wrote there.
+
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
 A worker can edit any file it can reach, so a check in its tree judges the work by files the work wrote. The sealed files come from the factory's repository and replace whatever the candidate has at their paths, a symbolic link included: writing through one would put sealed bytes where the candidate chose. The checkout is outside both repositories, or a tool looking upward would find the answer. A check that could not be set up gives no verdict, never a fail, because a comparison of harnesses would count it against the work.
@@ -141,6 +147,10 @@ A trial's sessions are the dear part, and its own factory loses none when the ru
 ### An experiment's trials run in rounds, in an order drawn from its id
 
 Usage windows and the machine's load drift during a run, so the two arms of a case run back to back and a coin per pair says which goes first. Every case runs once before any is repeated, so an experiment its stop rule ends early has still tried its cases about equally often. Each draw is a hash of the seed, the repeat and the case, not a step of a generator: a program that replays gets the same order from any build, and raising the repeats or adding a case leaves the other pairs in the order they had.
+
+### Two arms are compared case by case, and a noisy case counts for neither
+
+Two pass rates can agree while cases moved both ways, so the comparison names each case that flipped. A case the baseline both passed and failed would have flipped with no change made; taking the majority of its repeats would report that as an effect. The arm with the change has to pass every repeat, because a case it passes only sometimes is not one it fixed. Below five clean cases one lucky case could decide the direction, so none is given. An arm that changed between trials is two arms, and the comparison is refused, since choosing one would quietly drop trials.
 
 ### Logging is `tracing`, stored in SQLite
 
@@ -295,6 +305,10 @@ Nine test files had a job of their own and over a hundred had none, so a session
 ### A guide is called for by the issue's own words, and left out of what is read first
 
 A guide's words are looked for in the title, the body and the discussion. The parent's text and the titles of linked issues describe other work, so a word there would offer the guide to sessions that have no use for it. The guide's file stays out of `read_first`, because `read_inputs` returns all of that at once, and then the log could not tell a session that chose to open the guide from one that did not. A guide an arm never offers is left out of the arm's fingerprint, so adding one does not start that arm's repeats over.
+
+### An arm's name is all there is to it
+
+A candidate is built from the name an experiment's record or a unit's payload holds, so there is no list of candidates to keep, and a name cannot stand for more changes than it says. A change that would change nothing is refused, and changes stand in alphabetical order, because trials are counted by name and fingerprint and a second name for one arm would split its repeats. The words are joined with `+` and hold only letters, digits, dashes and underscores, since a trial's directory is named after its arm and builds run in it. `minimal` keeps the wording around the rules, because a different wording would be one more difference no name declares.
 
 ## Jobs, memory and systemd
 
@@ -583,3 +597,7 @@ A client waits about 30 seconds for its MCP server, and building the factory aft
 ### Attention is counted over accepted issues, those corrected first among them
 
 Most corrections come after an issue lands. If an issue corrected before the owner saw it again did not count as accepted, its correction would count nowhere and the cost would look lower than it was. So an accepted issue is one whose goal the owner has seen since it landed, and whether it was corrected first is the other measure's question.
+
+### A gate pass is paired with its review by the order of an attempt's steps
+
+A failed gate may run again at the merge base under the same check name, and that run can pass. Counting it would give the change a pass it never had. A gate that fails only as the base does is recorded as failed, yet the work goes on to review. Leaving it out would hide what its reviewer found. The verdict alone tells neither apart, but the steps around it do.

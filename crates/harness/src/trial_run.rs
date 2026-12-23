@@ -49,7 +49,7 @@ struct Run {
         help = "The case's id: the name of its file in cases/ without .toml"
     )]
     case: String,
-    #[arg(long, help = "The arm its sessions run under")]
+    #[arg(long, help = format!("The arm its sessions run under: {}", arm::how_to_name()))]
     arm: String,
     #[arg(
         long,
@@ -135,7 +135,7 @@ impl Run {
             ending,
             verdict,
         } = self
-            .score(root, worked, &slot.arm, purpose)
+            .score(root, hand.state_dir(), worked, &slot.arm, purpose)
             .with_context(|| {
                 format!(
                     "no trial is recorded, since how it ended cannot be read in {}",
@@ -227,7 +227,14 @@ impl Run {
         Ok((started, Resumed::Ended(trial.run(started)?)))
     }
 
-    fn score(&self, root: &Path, worked: Resumed, asked: &Arm, purpose: Use) -> Result<Scored> {
+    fn score(
+        &self,
+        root: &Path,
+        state_dir: &Path,
+        worked: Resumed,
+        asked: &Arm,
+        purpose: Use,
+    ) -> Result<Scored> {
         let ended = match worked {
             Resumed::Ended(ended) => ended,
             Resumed::CannotResume { why, state_dir } => {
@@ -250,7 +257,7 @@ impl Run {
         let verdict = match &ended.handed_in {
             Some(commit) => {
                 told.facts.insert(HANDED_IN.into(), json!(commit));
-                let judged = self.sealed_check(root, &ended.repo, commit, purpose);
+                let judged = self.sealed_check(root, state_dir, &ended.repo, commit, purpose);
                 if let Judged::Fail { why, .. } = &judged {
                     told.facts.insert("sealed_check".into(), json!(why));
                 }
@@ -296,16 +303,7 @@ impl Run {
     }
 
     fn slot(&self) -> Result<Slot> {
-        let arm = arm::arms()
-            .into_iter()
-            .find(|arm| arm.name == self.arm)
-            .with_context(|| {
-                format!(
-                    "this factory has no arm {:?}: name one of its arms: {}",
-                    self.arm,
-                    arm::known()
-                )
-            })?;
+        let arm = arm::named(Some(self.arm.clone())).map_err(wf::anyhow::Error::msg)?;
         Ok(Slot {
             case: self.case.clone(),
             arm: Arm {
@@ -327,12 +325,19 @@ impl Run {
         })
     }
 
-    fn sealed_check(&self, root: &Path, repo: &Path, commit: &str, purpose: Use) -> Judged {
+    fn sealed_check(
+        &self,
+        root: &Path,
+        state_dir: &Path,
+        repo: &Path,
+        commit: &str,
+        purpose: Use,
+    ) -> Judged {
         let candidate = Candidate {
             repo,
             revision: commit,
         };
-        cases::check(root, &self.case, &candidate, purpose).map_or_else(
+        cases::check(root, state_dir, &self.case, &candidate, purpose).map_or_else(
             |error| Judged::NoVerdict {
                 why: format!("{error:#}"),
             },

@@ -889,3 +889,82 @@ fn a_replaced_experiment_names_its_replacement_from_the_new_records_file_alone()
     let said = checkout.says(at, &["experiment", "show", "E-001"]);
     assert_eq!(said.lines().next(), Some(first_line), "{said}");
 }
+
+#[test]
+fn a_comparison_prints_each_case_by_title_and_id_and_says_when_there_are_too_few() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    std::fs::create_dir(at.join("cases")).unwrap();
+    let flips = ["one", "two", "three", "four"];
+    let mut design = vec!["--baseline-arm", "plain", "--changed-arm", "reminded"];
+    design.extend(["--repeats", "2"]);
+    for case in flips.iter().chain(&["noisy"]) {
+        let base = "0".repeat(40);
+        std::fs::write(
+            at.join(format!("cases/{case}.toml")),
+            format!(
+                "title = \"Made-up {case}\"\nunit = \"o/r#1\"\ngoal = \"github:o/r#1\"\nattempt = 1\nbase = \"{base}\"\nsplit = \"development\"\n"
+            ),
+        )
+        .unwrap();
+        design.extend(["--case", case]);
+    }
+    checkout.says(at, &[&START[..], &design].concat());
+    let adds = |case: &str, arm: &str, verdicts: [&str; 2]| {
+        for (verdict, repeat) in verdicts.into_iter().zip(1..) {
+            let added = checkout.adds_trial(
+                at,
+                &json!({
+                    "experiment": "E-001",
+                    "case": case,
+                    "arm": {"name": arm, "fingerprint": "made-up-print"},
+                    "repeat": repeat,
+                    "worker": {"name": "made-up-worker"},
+                    "factory_build": "made-up-build",
+                    "sessions": [],
+                    "started": "2026-01-01T10:00:00Z",
+                    "ended": "2026-01-01T10:30:00Z",
+                    "ending": {"how": "finished"},
+                    "verdict": {"is": verdict},
+                    "evidence": "/made-up/evidence",
+                }),
+            );
+            assert!(added.status.success(), "{added:?}");
+        }
+    };
+    for case in flips {
+        adds(case, "plain", ["fail", "fail"]);
+        adds(case, "reminded", ["pass", "pass"]);
+    }
+    adds("noisy", "plain", ["pass", "fail"]);
+
+    let compare = ["experiment", "compare", "E-001"];
+    let said = checkout.says(at, &compare);
+    assert_eq!(
+        said,
+        "Made-up reminder (E-001)\n\
+         both pass: 0\n\
+         both fail: 0\n\
+         flipped to pass: 4\n\
+         \x20 Made-up one (one)  baseline: fail; fail  changed: pass; pass\n\
+         \x20 Made-up two (two)  baseline: fail; fail  changed: pass; pass\n\
+         \x20 Made-up three (three)  baseline: fail; fail  changed: pass; pass\n\
+         \x20 Made-up four (four)  baseline: fail; fail  changed: pass; pass\n\
+         flipped to fail: 0\n\
+         no verdict: 0\n\
+         noisy, counted nowhere:\n\
+         \x20 Made-up noisy (noisy)  baseline: pass; fail  changed: missing; missing\n\
+         too few cases to say: 4 clean, and it takes at least 5\n"
+    );
+    assert_eq!(checkout.says(at, &compare), said);
+    let shown = checkout.json(at, &compare);
+    assert_eq!(shown["cases"].as_array().unwrap().len(), 4);
+    assert_eq!(shown["cases"][0]["answer"], "flipped_to_pass");
+    assert_eq!(shown["counts"]["flipped_to_pass"], 4);
+    assert_eq!(shown["noisy"][0]["title"], "Made-up noisy (noisy)");
+    assert_eq!(
+        shown["summary"],
+        json!({"is": "too_few_cases", "clean": 4, "fewest": 5})
+    );
+}

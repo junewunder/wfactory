@@ -31,7 +31,7 @@ pub(crate) struct ReviewStep {
     pub commit: String,
 }
 
-pub(crate) const REVIEW_STEP: &str = "review";
+pub const REVIEW_STEP: &str = "review";
 
 impl ReviewStep {
     pub fn as_ask(&self) -> Ask {

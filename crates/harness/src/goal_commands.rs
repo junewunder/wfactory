@@ -37,15 +37,15 @@ enum GoalCommand {
     )]
     Correct(Correct),
     #[command(
-        about = "Show how much of what landed the owner accepted without correction, and how much of the owner's attention each accepted issue took",
-        after_help = "Each measure is a count over a count, then its parts, then what is unknown and why. What is unknown is in neither count. With nothing to count over, the measure is unknown, never zero.\n\nOutcomes verified without correction: an issue counts once, however many of its units landed. It is verified when each of those landings was followed by goals seen with no goals correct in between, and judged but not verified when any was corrected first. Until then it is unknown.\n\nOwner attention per accepted result: an issue is accepted once its goal was seen after each of its landings, corrected first or not. Counted are the questions the units of those issues asked, their pull requests that only the owner could merge, and the corrections of their goals. A correction extended to more goals counts once. With --since, only corrections made since then count.\n\nThe issues and their goals are those of the list the last refresh kept. With --json it prints one object with the fields repo, read_at, since and measures. Each measure has name, counted, over (a number), over_what, relation (of or over), parts and unknown. counted is the sum of the parts, or null when nothing is judged. Each of parts and unknown has count and what or why."
+        about = "Show how much of what landed the owner accepted without correction, how much of the owner's attention each accepted issue took, and how often a reviewer or the owner found work that passed the gate short of the goal",
+        after_help = "Each measure is a count over a count, then its parts, then the most recent cases where it names them, then what is unknown and why. What is unknown is in neither count. With nothing to count over, the measure is unknown, never zero.\n\nOutcomes verified without correction: an issue counts once, however many of its units landed. It is verified when each of those landings was followed by goals seen with no goals correct in between, and judged but not verified when any was corrected first. Until then it is unknown.\n\nOwner attention per accepted result: an issue is accepted once its goal was seen after each of its landings, corrected first or not. Counted are the questions the units of those issues asked, their pull requests that only the owner could merge, and the corrections of their goals. A correction extended to more goals counts once. With --since, only corrections made since then count.\n\nGate passes a reviewer found short of the goal: each pass of the gate counts by itself, so a unit sent back once and then passed counts 1 of 2. A pass belongs to the review of the same commit that follows it in the same attempt. It is unknown when that review gave no verdict or none has ended, such as when a pushed pull request is gated again. A gate that fails as the merge base does counts as a pass once a review follows. With --since, only passes since then count, landed or not.\n\nLanded issues the owner found short of the goal: the issues the first measure judged, counting those corrected first. Both name the three most recent they count, each by the title of its unit.\n\nThe issues and their goals are those of the list the last refresh kept. With --json it prints one object with the fields repo, read_at, since and measures. Each measure has name, counted, over (a number), over_what, relation (of or over), parts, unknown and recent. counted is the sum of the parts, or null when nothing is judged. Each of parts and unknown has count and what or why. Each of recent, empty where the measure names none, has title and unit."
     )]
     Measures {
         #[arg(
             long,
             value_name = "TIME",
             value_parser = parse_since,
-            help = "Only issues landed since this time: a date and time such as 2026-12-10T07:30, or a length such as 8h or 7d for that long ago (each day is 24 hours)"
+            help = "Only issues landed and gate passes since this time: a date and time such as 2026-12-10T07:30, or a length such as 8h or 7d for that long ago (each day is 24 hours)"
         )]
         since: Option<Since>,
     },
@@ -210,6 +210,6 @@ fn list(hand: &Hand<'_>) -> anyhow::Result<()> {
 
 fn measures(hand: &Hand<'_>, since: Option<Since>) -> anyhow::Result<()> {
     let since = since.map(|since| since.before(hand.now())).transpose()?;
-    let measures = goals::measures(hand.state_dir(), &kept(hand)?, since)?;
+    let measures = goals::measures(hand.state_dir(), &kept(hand)?, &crate::check().name, since)?;
     hand.show(&measures.human(), &serde_json::to_value(&measures)?)
 }
