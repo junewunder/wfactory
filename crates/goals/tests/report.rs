@@ -1,6 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use goals::{Demonstrated, Fact, Landed, Listed, Listing, Parent, Places, Report, Sources, report};
+use goals::{
+    Demonstrated, Fact, Landed, Listed, Listing, Parent, Places, Report, Sources, TOLD_OWNER,
+    report,
+};
+use lane::OBSERVE_STEP;
 use regex::Regex;
 use store::Store;
 use tracker::{
@@ -110,23 +114,45 @@ impl World {
         Tracker::new(&mut store)
             .fence_opened(unit, 1, &opened)
             .unwrap();
-        let landed = format!("landed-{number}");
+        drop(store);
+        self.journals_landing(unit, 1, &format!("landed-{number}"));
+        unit
+    }
+
+    fn journals(&self, unit: UnitId, attempt: u32, kind: &str, input: &Value, result: &Value) {
+        let store = self.store();
         let sql = store.sql().unwrap();
         sql.execute(
-            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 1, ?2, ?3, 0)",
-            rusqlite::params![
-                unit.0,
-                PULL_REQUEST_LANDED_STEP,
-                json!({"commit": landed}).to_string()
-            ],
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+             VALUES (?1, ?2, (SELECT count(*) + 1 FROM effect WHERE unit = ?1 AND attempt = ?2), ?3, ?4, 0)",
+            rusqlite::params![unit.0, attempt, kind, input.to_string()],
         )
         .unwrap();
         sql.execute(
-            "UPDATE effect SET result = ?2, ended_at = 0 WHERE unit = ?1",
-            rusqlite::params![unit.0, json!(landed).to_string()],
+            "UPDATE effect SET result = ?2, ended_at = 0 WHERE id = ?1",
+            rusqlite::params![sql.last_insert_rowid(), result.to_string()],
         )
         .unwrap();
-        unit
+    }
+
+    fn journals_landing(&self, unit: UnitId, attempt: u32, commit: &str) {
+        self.journals(
+            unit,
+            attempt,
+            PULL_REQUEST_LANDED_STEP,
+            &json!({"commit": commit}),
+            &json!(commit),
+        );
+    }
+
+    fn observes(&self, unit: UnitId, attempt: u32, name: &str, value: &Value) {
+        self.journals(
+            unit,
+            attempt,
+            OBSERVE_STEP,
+            &json!({"name": name}),
+            &json!({"observed": "value", "value": value}),
+        );
     }
 
     fn sticks(&self, unit: UnitId, why: &str) {
@@ -232,7 +258,7 @@ fn each_goal_holds_its_five_parts_in_order_in_words_and_json() {
     );
     assert_eq!(
         first[1].trim(),
-        "What you can do now\n- Sign the archive (#2): landed, the run does not have it yet\n- Upload the archive (#3): active, the run has it"
+        "What you can do now\n- Sign the archive (#2): landed, the run does not have it yet\n  Try: nothing recorded\n- Upload the archive (#3): active, the run has it\n  Try: nothing recorded"
     );
     assert_eq!(
         first[2].trim(),
@@ -552,20 +578,13 @@ fn a_question_or_a_stuck_unit_of_a_filed_child_counts_as_the_goals() {
     let parent = world.works_on(4, "Announce it");
     let stray = world.works_on(50, "Stray");
     let child = world.works_on(51, "Draft the text");
-    let store = world.store();
-    let sql = store.sql().unwrap();
-    sql.execute(
-        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 1, ?2, ?3, 0)",
-        rusqlite::params![parent.0, ADD_UNIT_STEP, json!({"key": "text"}).to_string()],
-    )
-    .unwrap();
-    let filed = json!({"unit": child, "filed": true});
-    sql.execute(
-        "UPDATE effect SET result = ?2, ended_at = 0 WHERE unit = ?1",
-        rusqlite::params![parent.0, filed.to_string()],
-    )
-    .unwrap();
-    drop(store);
+    world.journals(
+        parent,
+        1,
+        ADD_UNIT_STEP,
+        &json!({"key": "text"}),
+        &json!({"unit": child, "filed": true}),
+    );
     world.asks(child, None, "Which tone?");
     world.asks(stray, None, "Which stray?");
     world.sticks(child, &format!("{} end", "word ".repeat(90)));
@@ -594,6 +613,191 @@ fn a_question_or_a_stuck_unit_of_a_filed_child_counts_as_the_goals() {
     assert!(line.len() < 300 && line.ends_with("word…"), "{line}");
     let whole = &json_of(&report)["goals"][0]["what_remains_uncertain"]["stuck"][0]["why"];
     assert!(whole.as_str().unwrap().ends_with("word end"), "{whole}");
+}
+
+fn told(command: &str, scope: &Value) -> Value {
+    json!({"try": command, "shows": format!("It shows {command}."), "scope": scope})
+}
+
+fn can_do(report: &Report) -> Value {
+    json_of(report)["goals"][0]["what_you_can_do_now"].clone()
+}
+
+#[test]
+fn a_landed_issue_shows_what_to_try_and_where_it_departs_from_the_request() {
+    let world = World::of_two_goals();
+    let signed = world.works_on(2, "Sign the archive");
+    let narrower = json!({"narrower": {"left_out": "the key of #3"}});
+    world.observes(signed, 1, TOLD_OWNER, &told("sign --draft", &narrower));
+    world.observes(signed, 1, TOLD_OWNER, &told("sign '#3'  --all", &narrower));
+    world.observes(signed, 1, "changed", &json!(["src/lib.rs"]));
+    world.journals_landing(signed, 1, "landed-2");
+    let uploaded = world.works_on(3, "Upload the archive");
+    let wider = json!({"wider": {"added": "a progress bar"}});
+    world.observes(uploaded, 1, TOLD_OWNER, &told("upload", &wider));
+    world.journals_landing(uploaded, 1, "landed-3");
+    let announced = world.works_on(4, "Announce it");
+    world.observes(
+        announced,
+        1,
+        TOLD_OWNER,
+        &told("announce", &json!("as_asked")),
+    );
+    world.journals_landing(announced, 1, "landed-4");
+    let report = world.reports(&holds_the_upload);
+
+    let words = report.human();
+    let parts = parts_of(goals_in(&words)[0]);
+    assert_eq!(
+        parts[1].trim(),
+        "What you can do now\n- Sign the archive (#2): landed, the run does not have it yet\n  Try: sign '#3'  --all\n  Shows: It shows sign 'Upload the archive (#3)' --all.\n- Upload the archive (#3): active, the run has it\n  Try: upload\n  Shows: It shows upload.\n- Announce what Sign the archive (#2) signed (#4): landed, the run does not have it yet\n  Try: announce\n  Shows: It shows announce."
+    );
+    assert_eq!(
+        parts[3].trim(),
+        "What remains uncertain\n- Release on Fridays (#1): proposed\n- Sign the archive (#2): narrower than asked. Left out: the key of Upload the archive (#3)\n- Upload the archive (#3): wider than asked. Added: a progress bar"
+    );
+    let digest = report.digest("factory").text;
+    let line = "- Release on Fridays (#1): 3 of 4 issues landed, 1 active. Uncertain: Sign the archive (#2): narrower than asked. Left out: the key of Upload the archive (#3)";
+    assert!(digest.lines().any(|said| said == line), "{digest}");
+
+    let shown = can_do(&report);
+    assert_eq!(
+        shown[0]["recorded"],
+        json!({
+            "try": "sign '#3'  --all",
+            "shows": "It shows sign 'Upload the archive (#3)' --all.",
+            "scope": "narrower",
+            "left_out": "the key of Upload the archive (#3)"
+        })
+    );
+    assert_eq!(
+        shown[1]["recorded"],
+        json!({"try": "upload", "shows": "It shows upload.", "scope": "wider", "added": "a progress bar"})
+    );
+    assert_eq!(
+        shown[2]["recorded"],
+        json!({"try": "announce", "shows": "It shows announce.", "scope": "as_asked"})
+    );
+    assert_eq!(
+        json_of(&report)["goals"][0]["what_remains_uncertain"]["not_as_asked"],
+        json!([
+            {
+                "issue": {"title": "Sign the archive", "id": "#2"},
+                "scope": "narrower",
+                "left_out": "the key of Upload the archive (#3)"
+            },
+            {
+                "issue": {"title": "Upload the archive", "id": "#3"},
+                "scope": "wider",
+                "added": "a progress bar"
+            }
+        ])
+    );
+}
+
+#[test]
+fn a_recording_shows_one_line_and_no_path_of_the_machine() {
+    let world = World::of_two_goals();
+    let signed = world.works_on(2, "Sign the archive");
+    let tree = world.dir.path().join(format!("work/unit-{signed}-a1"));
+    let line = |what: &str| {
+        format!(
+            "{what}  {}/src/a.rs /home/ada/{what}\nsecond line",
+            tree.display()
+        )
+    };
+    let recorded = json!({
+        "try": line("sign"),
+        "shows": line("signed"),
+        "scope": {"narrower": {"left_out": line("key")}}
+    });
+    world.observes(signed, 1, TOLD_OWNER, &recorded);
+    world.journals_landing(signed, 1, "landed-2");
+    let report = world.reports(&holds_the_upload);
+    assert_eq!(
+        can_do(&report)[0]["recorded"],
+        json!({
+            "try": "sign  src/a.rs [path outside the checkout]",
+            "shows": "signed src/a.rs [path outside the checkout]",
+            "scope": "narrower",
+            "left_out": "key src/a.rs [path outside the checkout]"
+        })
+    );
+    for said in [report.human(), json_of(&report).to_string()] {
+        for hidden in ["/home/", "second line", &tree.display().to_string()] {
+            assert!(!said.contains(hidden), "{hidden:?}: {said}");
+        }
+    }
+}
+
+#[test]
+fn only_the_attempt_that_landed_says_what_to_try() {
+    let narrower = json!({"narrower": {"left_out": "the key"}});
+    let handed_back = told("sign --draft", &narrower);
+    for recorded_by_the_second in [None, Some(Value::Null)] {
+        let world = World::of_two_goals();
+        let signed = world.works_on(2, "Sign the archive");
+        world.observes(signed, 1, TOLD_OWNER, &handed_back);
+        if let Some(nothing) = &recorded_by_the_second {
+            world.observes(signed, 2, TOLD_OWNER, nothing);
+        }
+        world.journals_landing(signed, 2, "landed-2");
+        let report = world.reports(&holds_the_upload);
+        let words = report.human();
+        assert!(
+            words.contains("does not have it yet\n  Try: nothing recorded\n"),
+            "{words}"
+        );
+        assert!(!words.contains("sign --draft"), "{words}");
+        assert!(!words.contains("narrower"), "{words}");
+        assert_eq!(can_do(&report)[0].get("recorded"), Some(&Value::Null));
+    }
+
+    let world = World::of_two_goals();
+    let signed = world.works_on(2, "Sign the archive");
+    world.journals_landing(signed, 1, "landed-2");
+    world.observes(signed, 2, TOLD_OWNER, &handed_back);
+    let words = world.reports(&holds_the_upload).human();
+    assert!(words.contains("  Try: nothing recorded\n"), "{words}");
+    assert!(!words.contains("sign --draft"), "{words}");
+}
+
+#[test]
+fn an_issue_that_has_not_landed_shows_no_command() {
+    let world = World::of_two_goals();
+    let signed = world.works_on(2, "Sign the archive");
+    let narrower = json!({"narrower": {"left_out": "the key"}});
+    world.observes(signed, 1, TOLD_OWNER, &told("sign --draft", &narrower));
+    let report = world.reports(&holds_the_upload);
+    let (words, shown) = (report.human(), json_of(&report).to_string());
+    for said in [&words, &shown] {
+        assert!(!said.contains("sign --draft"), "{said}");
+        assert!(!said.contains("the key"), "{said}");
+    }
+    assert!(words.contains("- Sign the archive (#2): demonstrated, not landed"));
+}
+
+#[test]
+fn a_recording_that_cannot_be_read_is_uncertain_and_not_called_missing() {
+    let world = World::of_two_goals();
+    let signed = world.works_on(2, "Sign the archive");
+    world.observes(signed, 1, TOLD_OWNER, &json!("quoted transcript"));
+    world.journals_landing(signed, 1, "landed-2");
+    let report = world.reports(&holds_the_upload);
+    let words = report.human();
+    let parts = parts_of(goals_in(&words)[0]);
+    assert!(
+        parts[1].contains("  Try: cannot tell, see What remains uncertain"),
+        "{words}"
+    );
+    assert!(
+        parts[3].contains(
+            "- Sign the archive (#2): cannot tell what its session recorded to try. the journal holds a reading of a shape this program does not read"
+        ),
+        "{words}"
+    );
+    assert!(!words.contains("quoted transcript"), "{words}");
+    assert_eq!(can_do(&report)[0].get("recorded"), Some(&Value::Null));
 }
 
 fn option(key: &str, label: &str, changes: &str) -> QuestionOption {

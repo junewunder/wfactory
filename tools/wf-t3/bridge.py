@@ -7,8 +7,9 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
                                            or a new fault (including an unreachable machine), or N minutes
                                            pass. The default doubles from 30 minutes up to 4 hours after
                                            each time wake, even with summary items. Print what happened
-                                           by machine, including which faults cleared, ending with
-                                           "woke: news" or "woke: time". Always exit 0.
+                                           by machine, including which faults cleared, then
+                                           "woke: news" or "woke: time". The last line is always the
+                                           guide's path and when to read it again. Always exit 0.
                                            With NAME, wait as that overseer: once the local factory says
                                            another attends, print the superseded line and move no cursor
   python3 bridge.py waiting ROOT FACTORY --attended-by NAME
@@ -265,10 +266,21 @@ def guide_path():
     return next((p for p in (HERE/'overseer.md', HERE.parent.parent/'docs'/'overseer.md') if p.exists()), None)
 
 
+def guide_missing():
+    return f'No overseer guide beside the bridge ({HERE/"overseer.md"}): run bridge.py install from the wfactory repo.'
+
+
 def guide():
     if guide_path():
         return guide_path().read_text()
-    raise RuntimeError(f'No overseer guide beside the bridge ({HERE/"overseer.md"}): run bridge.py install from the wfactory repo.')
+    raise RuntimeError(guide_missing())
+
+
+def guide_line():
+    """The last line of every wait, since a compacted thread keeps only a summary of the guide it was handed once."""
+    if path := guide_path():
+        return f'guide: {path} is the overseer\'s guide. If it is not in this conversation word for word, read it again before you act.'
+    return f'guide: {guide_missing()}'
 
 
 def news_now(command):
@@ -304,7 +316,8 @@ def now():
 
 
 def end(record, ended_by, text):
-    """Settle what ended a wait and print it."""
+    """Settle what ended a wait and print it, with the guide's line last."""
+    text = f'{text}\n{guide_line()}'
     record.update(ended=now(), ended_by=ended_by, text='\n'.join(t for t in (record['text'], text) if t))
     print(text, flush=True)
 
@@ -867,7 +880,7 @@ def replayed_text(command, items):
     for tier in ('wake', 'summary'):
         if chosen := in_tier(items, tier == 'wake'):
             lines += [f'  {tier}:', *map(describe, chosen)]
-    return '\n'.join(lines + ['woke: news' if in_tier(items, True) else 'woke: time'])
+    return '\n'.join(lines + ['woke: news' if in_tier(items, True) else 'woke: time', guide_line()])
 
 
 def first_wake(read_to, clock, limit):

@@ -4,10 +4,11 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use jiff::{SignedDuration, Timestamp};
+use rusqlite::Connection;
 use store::Store;
 use tracker::{
     AskedBy, FencePullRequest, NewFence, NewQuestion, Outside, PULL_REQUEST_LANDED_STEP,
-    QuestionOption, Runs, Tracker, Up,
+    QuestionOption, Runs, StopTime, Tracker, Up,
 };
 use wf::{Value, json};
 
@@ -1151,4 +1152,82 @@ fn the_command_the_digest_prints_answers_only_once_an_option_stands_in_it() {
     assert!(chosen.status.success(), "{chosen:?}");
     let words = checkout.says(&["goals", "digest"]);
     assert!(words.starts_with("Nothing needs the owner"), "{words}");
+}
+
+#[test]
+fn a_run_that_ends_leaves_its_summary_without_a_gh_call() {
+    let checkout = Checkout::new();
+    let none_yet = checkout.says(&["goals", "run-summary"]);
+    assert!(none_yet.contains("No run has ended yet"), "{none_yet}");
+    assert_eq!(
+        checkout
+            .says(&["goals", "run-summary", "--json"])
+            .trim_end(),
+        "null"
+    );
+    checkout.says(&["goals", "refresh"]);
+    let built = checkout.commits("built");
+    let merged = checkout.commits("merged");
+    checkout.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let at = |second| Timestamp::from_second(second).unwrap();
+    let lands = |number, commit: &str, second| {
+        let candidate = Outside::new(&wf::issue_key("o/r", number), "Work", "issue");
+        let claim = Tracker::new(&mut checkout.store())
+            .claim_outside(
+                "lane",
+                SignedDuration::from_mins(5),
+                at(second),
+                &[candidate],
+            )
+            .unwrap()
+            .unwrap();
+        checkout.merges(claim.unit.id.0, commit);
+        Tracker::new(&mut checkout.store())
+            .finish(claim.unit.id, 1, "it landed", at(second))
+            .unwrap();
+    };
+    lands(4, &built, 50);
+    let up = Up {
+        lanes: Some(1),
+        until: StopTime::At(at(200)),
+        ..Up::default()
+    };
+    let run = Runs::new(&mut checkout.store()).up(&up, at(100)).unwrap();
+    lands(2, &built, 120);
+    lands(3, &merged, 130);
+    let build = os::Build::of_file(Path::new(env!("CARGO_BIN_EXE_wfactory"))).unwrap();
+    let copy = checkout.at().join("state/run").join(build.hex());
+    let script = format!("#!/bin/sh\necho 'wfactory wfactory {built} (store schema 7)'\n");
+    os::write_program(copy.join("wfactory"), script).unwrap();
+    let calls = checkout.at().join("bin/calls");
+    let before = std::fs::read_to_string(&calls).unwrap();
+
+    let kept = checkout.runs(&["keep"]);
+    let closed = Some(i32::from(os::LOOK_AGAIN_EXIT));
+    assert_eq!(kept.status.code(), closed, "{kept:?}");
+
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), before);
+    let words = checkout.says(&["goals", "run-summary"]);
+    for line in [
+        "Nothing needs the owner: no question is open and no unit is stuck",
+        "Landed during the run: 2",
+        "- Sign the archive (#2): active, the run had it",
+        "- Tidy up (#3): landed, the run did not have it",
+    ] {
+        assert!(words.lines().any(|said| said == line), "{line:?}: {words}");
+    }
+    assert!(!words.contains("(#4)"), "{words}");
+    let id = run.run.id.to_string();
+    let by_id = checkout.says(&["goals", "run-summary", "--run", &id, "--json"]);
+    let shown: Value = serde_json::from_str(&by_id).unwrap();
+    assert_eq!(shown["run"], json!(run.run.id));
+    let log = Connection::open(wf::log_path(&checkout.at().join("state"))).unwrap();
+    let logged: i64 = log
+        .query_row(
+            "SELECT count(*) FROM event WHERE name = 'goals.run_summarized'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(logged, 1);
 }

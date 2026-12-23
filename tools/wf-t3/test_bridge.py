@@ -97,6 +97,10 @@ esac
 """
 
 
+def guide_line(folder):
+    return f"guide: {folder/'overseer.md'} is the overseer's guide. If it is not in this conversation word for word, read it again before you act.\n"
+
+
 def program(path, text):
     path.write_text(text)
     path.chmod(0o700)
@@ -179,6 +183,7 @@ def replays():
             (root/'told').write_text(json.dumps(dict(cursor='x', woke=wake['ended_by'] == 'news', items=wake['machines']['local']['items'])))
             waited = subprocess.run([sys.executable, str(root/'bridge.py'), 'wait', str(root), str(root/'told-factory')], capture_output=True, text=True, timeout=60)
             assert waited.stdout == wake['text'] + '\n', f'a replay tells what wait prints: {waited.stdout!r} is not {wake["text"]!r}'
+            assert 'run bridge.py install' in waited.stdout.splitlines()[-1], 'a wait with no guide beside it says how to get one: ' + waited.stdout
             recorded = json.loads(next(root.glob('wf-oversee-*/wakes.jsonl')).read_text().splitlines()[-1])
             assert recorded.keys() == wake.keys() and recorded['machines']['local'].keys() == wake['machines']['local'].keys(), 'a replay keeps the format of the record'
 
@@ -247,6 +252,16 @@ with tempfile.TemporaryDirectory() as tmp:
         path.unlink()
         return args
 
+    guided = set()
+
+    def before_guide(out):
+        """What a wait printed before its last line, which must name the guide."""
+        assert out.endswith('\n' + guide_line(root)) and out.count('guide: ') == 1, 'every wait ends with one line that names the guide: ' + out
+        last = json.loads(state('wakes.jsonl').read_text().splitlines()[-1])
+        assert last['text'] + '\n' == out, 'the record holds what the wait printed'
+        guided.add(last['ended_by'])
+        return out.removesuffix(guide_line(root))
+
     def wait(local, other, *extra, minutes=1, timeout=200):
         (root/'mode').write_text(local)
         (root/'other'/'mode').write_text(other)
@@ -254,7 +269,7 @@ with tempfile.TemporaryDirectory() as tmp:
         limit = [] if minutes is None else ['--minutes', str(minutes)]
         done = subprocess.run(bridge + ['wait', str(root), str(root/'factory'), *limit, *extra], capture_output=True, text=True, timeout=timeout)
         assert done.returncode == 0, done
-        return done.stdout, time.monotonic() - began
+        return before_guide(done.stdout), time.monotonic() - began
 
     def wait_check(name):
         done = subprocess.run(bridge + ['waiting', str(root), str(root/'factory'), '--attended-by', name], capture_output=True, text=True, timeout=60)
@@ -388,7 +403,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (stuck['kind'], stuck['unit'], stuck['at']) == ('unit_stuck', 32, '2026-12-19T01:58:30.493Z')
         assert first['other'] == dict(host='fakehost', state='stopped', cursor_before='other-0', cursor_after='other-0', items=[], new_faults=[], cleared_faults=[])
         assert second['other']['state'] == 'news' and second['other']['items'] == []
-        assert record[2]['text'] + '\n' == out and record[2]['overseer'] is None
+        assert record[2]['text'] + '\n' == out + guide_line(root) and record[2]['overseer'] is None
         assert wakes('--since', record[1]['ended']) == record[1:] and wakes('--since', '2999-01-01') == []
         local = datetime.datetime.fromisoformat(record[2]['ended']).astimezone().replace(tzinfo=None).isoformat()
         assert wakes('--since', local) == record[2:], 'a time without an offset is local'
@@ -428,7 +443,7 @@ with tempfile.TemporaryDirectory() as tmp:
         out, _ = wait('quiet', 'quiet')
         assert out.startswith('wait failed: ') and out.endswith('\nwoke: time\n'), out
         failed = wakes()[-1]
-        assert failed['ended_by'] == 'failed' and failed['error'] in out and failed['text'] + '\n' == out, failed
+        assert failed['ended_by'] == 'failed' and failed['error'] in out, failed
         state('cursors.json').write_text(good)
 
         before = cursors()
@@ -436,7 +451,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert out.startswith('superseded:') and attends() in out and took < 30, 'a wait command from before names is superseded: ' + out
         assert cursors() == before, 'a superseded wait moves no cursor'
         late = wakes()[-1]
-        assert late['ended_by'] == 'superseded' and late['overseer'] is None and late['text'] + '\n' == out, late
+        assert late['ended_by'] == 'superseded' and late['overseer'] is None, late
         assert {name: m['cursor_after'] for name, m in late['machines'].items()} == before
         assert {m['state'] for m in late['machines'].values()} == {'not_asked'}
 
@@ -491,13 +506,13 @@ with tempfile.TemporaryDirectory() as tmp:
         for mode in (root/'mode', root/'other'/'mode'):
             mode.write_text('sleep')
         began = time.monotonic()
-        out = inside('bridge.FAULTS_EVERY = 1; bridge.wait(1)')
+        out = before_guide(inside('bridge.FAULTS_EVERY = 1; bridge.wait(1)'))
         assert time.monotonic() - began < 30 and 'low_disk' in out and out.splitlines()[-1] == 'woke: news', 'a fault ends a wait that has no news: ' + out
 
         (root/'other'/'mode').write_text('disconnect')
         before = cursors()
         began = time.monotonic()
-        out = inside('bridge.FAULTS_EVERY = .5; bridge.wait(240)')
+        out = before_guide(inside('bridge.FAULTS_EVERY = .5; bridge.wait(240)'))
         assert time.monotonic() - began < 10 and 'fault unreachable:other · ssh: connection lost' in out, out
         assert wakes()[-1]['ended_by'] == 'fault' and told()['other'] == ['low_disk', 'unreachable:other'], out
         (root/'other'/'disconnected').unlink()
@@ -554,10 +569,10 @@ with tempfile.TemporaryDirectory() as tmp:
         assert str(root/'factory') in out and 'has moved' in out and 'register the bridge again with the new path' in out.lower(), out
         assert wakes()[-1]['ended_by'] == 'fault' and cursors() == before
         assert told()['local'] == ['low_disk', 'unreachable:local'] and 'cleared' not in out, 'a missing binary cannot clear a factory fault'
-        out = inside('from unittest.mock import patch\n'
+        out = before_guide(inside('from unittest.mock import patch\n'
                      'with patch("time.sleep") as sleep: bridge.wait()\n'
                      'sleep.assert_called_once()\n'
-                     'assert 1700 < sleep.call_args.args[0] <= 1800, "a new fault resets the limit to 30 minutes"')
+                     'assert 1700 < sleep.call_args.args[0] <= 1800, "a new fault resets the limit to 30 minutes"'))
         assert out.endswith('woke: time\n') and 'unreachable' not in out and 'has moved' not in out, 'wait out the limit when the only machine is still down: ' + out
         program(root/'factory', FACTORY)
         (root/'config.json').write_text(json.dumps(settings))
@@ -571,7 +586,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (root/'mode').write_text('move')
         (root/'other'/'mode').write_text('sleep')
         began = time.monotonic()
-        out = inside('bridge.FAULTS_EVERY = .5; bridge.wait(240)')
+        out = before_guide(inside('bridge.FAULTS_EVERY = .5; bridge.wait(240)'))
         assert time.monotonic() - began < 10 and 'fault unreachable:local' in out, out
         assert str(root/'factory') in out and 'has moved' in out and 'register the bridge again with the new path' in out.lower(), 'give the fix on the first status failure during a wait: ' + out
         (root/'moved').rename(root/'factory')
@@ -625,7 +640,7 @@ with tempfile.TemporaryDirectory() as tmp:
         old = attends()
         missed, _ = wait('wake', 'sleep', '--attended-by', old)
         lost = wait_check(old)
-        assert lost.startswith('not waiting:') and lost.endswith(':\n' + missed), 'news whose turn failed is told again: ' + lost
+        assert lost.startswith('not waiting:') and lost.endswith(':\n' + missed + guide_line(root)), 'news whose turn failed is told again: ' + lost
         killed = begin_wait(old)
         killed.kill()
         killed.communicate(timeout=30)
@@ -647,6 +662,8 @@ with tempfile.TemporaryDirectory() as tmp:
         finally:
             older.send_signal(signal.SIGCONT)
             assert older.communicate(timeout=30)[0].startswith('superseded:')
+
+        assert guided == {'news', 'fault', 'time', 'failed', 'superseded'}, f'the guide\'s line must be seen after each way a wait ends, not only {guided}'
 
         fresh = subprocess.Popen(bridge + [str(root), str(root/'factory')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         try:

@@ -419,7 +419,7 @@ fn asked_to_show(matches: &ArgMatches) -> Option<&String> {
     }
 }
 
-fn since(asked: &ArgMatches, now: Timestamp) -> anyhow::Result<Option<Timestamp>> {
+pub(crate) fn since(asked: &ArgMatches, now: Timestamp) -> anyhow::Result<Option<Timestamp>> {
     asked
         .get_one::<SignedDuration>("since")
         .map(|ago| {
