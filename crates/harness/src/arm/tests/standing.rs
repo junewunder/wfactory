@@ -195,6 +195,7 @@ fn every_arm_keeps_the_limits_permissions_gate_review_and_pull_request_settings(
                 unit: UnitId(1),
                 title: "change".into(),
                 report: "report".into(),
+                usage: None,
             },
             &Observed::begin(&check(), Path::new("/made/up/tree")),
             &at.repo,

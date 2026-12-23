@@ -4,8 +4,8 @@ mod support;
 
 use cost::Usage;
 use support::{
-    Factory, Ran, Reported, Review, ReviewWithoutReviewer, Session, SessionInFlight, Unreported,
-    WithoutCached, at, log_ended, used,
+    Factory, Partial, Ran, Reported, Review, ReviewWithoutReviewer, Session, SessionInFlight,
+    Unreported, WithoutCached, at, log_ended, used,
 };
 use tracker::{Runs, UnitId};
 
@@ -115,6 +115,27 @@ fn a_session_that_reported_no_usage_is_unknown_and_its_totals_say_so() {
 }
 
 #[test]
+fn a_stopped_sessions_partial_totals_are_lower_bounds_even_with_all_three_token_fields() {
+    let mut factory = Factory::new();
+    let unit = factory.adds("Greet the world");
+    factory.attempts(unit, 1, &[Session(Partial(10, 20, 30))]);
+    let figures = cost::unit_usage(factory.dir.path(), unit).unwrap();
+    assert_eq!(figures, factory.units(None).in_flight.units[0].figures);
+    assert_eq!(
+        figures.total,
+        Usage {
+            usage_unknown: 1,
+            ..used(1, 10, 20, 30)
+        },
+        "Keep the tokens a stopped session reported and count its incomplete usage as unknown"
+    );
+    assert_eq!(
+        figures.total.in_words(figures.total.input_tokens),
+        "at least 10"
+    );
+}
+
+#[test]
 fn a_unit_whose_sessions_reported_nothing_shows_unknown_and_never_zero_tokens() {
     let mut factory = Factory::new();
     let unit = factory.adds("Greet the world");
@@ -216,6 +237,45 @@ fn an_attempt_that_did_not_count_is_shown_apart_and_its_usage_kept() {
         (1, 1)
     );
     assert_eq!(figures.total, used(2, 3, 3, 3));
+}
+
+#[test]
+fn one_units_usage_includes_its_handed_back_attempt_and_matches_its_row_alone() {
+    let mut factory = Factory::new();
+    lands_on_its_third_attempt(&mut factory);
+    let unit = factory.adds("Greet again");
+    let first = factory.attempts(unit, 101, &[Session(Reported(1000, 2000, 3000))]);
+    Runs::new(&mut factory.store)
+        .do_not_count(unit, first, "the provider was out", at(102))
+        .unwrap();
+    factory
+        .tracker()
+        .release(unit, first, "try later", at(103))
+        .unwrap();
+    factory.attempts(
+        unit,
+        104,
+        &[
+            Session(Reported(100, 200, 300)),
+            Ran("check"),
+            Session(Reported(10, 20, 30)),
+            Review(Reported(1, 2, 3)),
+        ],
+    );
+    let figures = cost::unit_usage(factory.dir.path(), unit).unwrap();
+    assert_eq!(figures, factory.units(None).in_flight.units[0].figures);
+    assert_eq!(
+        (figures.attempts_counted, figures.attempts_not_counted),
+        (1, 1)
+    );
+    assert_eq!(figures.implementation, used(2, 1100, 2200, 3300));
+    assert_eq!(figures.repair, used(1, 10, 20, 30));
+    assert_eq!(figures.review, used(1, 1, 2, 3));
+    assert_eq!(
+        figures.total,
+        used(4, 1111, 2222, 3333),
+        "Include every attempt of this unit and no other unit"
+    );
 }
 
 #[test]

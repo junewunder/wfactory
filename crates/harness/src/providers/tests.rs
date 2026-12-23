@@ -6,6 +6,7 @@ mod guides;
 #[path = "../../../lane/tests/support/mod.rs"]
 pub(crate) mod support;
 mod told;
+mod usage;
 mod words;
 
 use std::cell::{Cell, RefCell};
@@ -176,6 +177,10 @@ impl Factory {
     }
 
     fn work(&self) -> Vec<Settled> {
+        self.work_in(Mode::UntilEmpty)
+    }
+
+    fn work_in(&self, mode: Mode) -> Vec<Settled> {
         let harness = &self.harness;
         let probes = lane::pull_request_probes(&self.gh, &lane::Repo::new(&harness.root), EVERY);
         let clock = harness.clock.clone();
@@ -201,7 +206,7 @@ impl Factory {
         lane::work(
             &mut setup,
             &Programs::new().with(crate::KIND, maintain),
-            Mode::UntilEmpty,
+            mode,
         )
         .unwrap()
     }
@@ -382,7 +387,14 @@ fn the_pull_request_shows_each_round_the_harness_observed_beneath_the_workers_re
         .session(finds())
         .session(SessionPlan::done("hello, world!"))
         .session(passes());
-    let settled = factory.work();
+    let (settled, logged) = support::captured(|| factory.work());
+    assert!(
+        logged
+            .named("observe.failed")
+            .iter()
+            .any(|event| event["observed"] == crate::unit_usage::OBSERVED),
+        "Log the missing usage log and open with the original report and observations"
+    );
     let heads = heads.lock().unwrap();
     let [first, second, third] = &heads[..] else {
         panic!("three rounds each run the gate once: {heads:?}");
@@ -638,11 +650,12 @@ fn with_no_codex_model_claude_does_every_step_and_no_plan_is_read() {
         .harness
         .sql()
         .query_row(
-            "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') NOT IN (?1, ?2, ?3)",
+            "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') NOT IN (?1, ?2, ?3, ?4)",
             [
                 crate::tell_owner::OBSERVED,
                 crate::judge_changes::OBSERVED,
                 crate::no_change::OBSERVED,
+                crate::unit_usage::OBSERVED,
             ],
             |row| row.get(0),
         )

@@ -694,6 +694,10 @@ impl<'a> Cx<'a> {
         self.repo
     }
 
+    pub fn state_dir(&self) -> &'a std::path::Path {
+        self.state_dir
+    }
+
     fn git(&self) -> git::Git<'_> {
         git::Git::limited_to(self.settings.git_limit).in_trees_of(
             self.store,
