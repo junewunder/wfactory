@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> not_held
+    not_held --> held_for_quiet: hold
+    held_for_quiet --> not_held: give_up
+    held_for_quiet --> held_for_the_move: begin_the_move
+    held_for_the_move --> not_held: let_go
