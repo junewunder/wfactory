@@ -127,6 +127,67 @@ fn a_cause_that_leads_or_is_said_again_elsewhere_is_not_kept_apart() {
 }
 
 #[test]
+fn a_cause_before_what_was_observed_is_not_kept_apart() {
+    for (body, evidence) in [
+        (
+            "## To reproduce\n\nRun `greet`.\n\n## Suspected cause\n\nThe cache is stale.\n\n## Observed\n\nNo name.\n\n## Expected\n\nA greeting.",
+            "## Suspected cause",
+        ),
+        (
+            "## Expected\n\nA greeting.\n\n## Cause\n\nThe cache is stale.\n\n## Observed\n\n```\nno name\n```",
+            "## Cause",
+        ),
+        (
+            "## Cause\n\nThe cache is stale.\n\n## Expected\n\nA greeting.",
+            "## Cause",
+        ),
+    ] {
+        assert_reads("cause-apart", body, Answer::No, &[evidence]);
+    }
+    for body in [
+        "## Expected\n\nA greeting.\n\n## Cause\n\nThe cache is stale.",
+        "## Cause\n\n## Observed\n\nNo name.\n\n## Cause\n\nThe cache is stale.",
+    ] {
+        assert_reads("cause-apart", body, Answer::Yes, &["## Cause"]);
+    }
+}
+
+#[test]
+fn one_sentence_of_the_cause_said_again_is_not_kept_apart() {
+    let title = "The cache is stale";
+    for cause in [
+        "The cache is stale. `load` never clears it.",
+        "`load` never clears it. The cache is stale.",
+        "`load. all` is wrong! The cache\nis stale. It is never cleared.",
+        "**The cache is stale.** `load` never clears it.",
+        "- The cache is stale.",
+        "1. `load` never clears it.\n2. The cache is stale. It grows.",
+        "> - [ ] The cache is stale.",
+    ] {
+        let body = APART.replace("The cache is stale.", cause);
+        assert_eq!(
+            read(&defect(title, &body), "cause-apart"),
+            (Answer::No, vec![title.to_owned()]),
+            "{body}"
+        );
+        assert_reads("cause-apart", &body, Answer::Yes, &["## Suspected cause"]);
+        let again = "A greeting. The cache is stale.";
+        assert_reads(
+            "cause-apart",
+            &body.replace("A greeting.", again),
+            Answer::No,
+            &[again],
+        );
+    }
+}
+
+#[test]
+fn one_word_among_the_sentences_of_a_cause_may_be_said_elsewhere() {
+    let body = APART.replace("The cache is stale.", "Greeting? The cache is stale.");
+    assert_reads("cause-apart", &body, Answer::Yes, &["## Suspected cause"]);
+}
+
+#[test]
 fn whether_a_cause_is_stated_outside_its_heading_is_unknown() {
     let (without, _) = APART.split_once("## Suspected cause").unwrap();
     assert_reads("cause-apart", without, Answer::Unknown, &[]);

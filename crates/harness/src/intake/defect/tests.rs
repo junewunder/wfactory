@@ -107,7 +107,15 @@ fn a_rendering_that_leads_with_the_cause_or_is_titled_by_it_does_not_keep_it_apa
         title: CAUSE.to_owned(),
         body: right.body.clone(),
     };
-    for wrong in [leads, titled] {
+    let longer = json!(format!("{CAUSE} `load` never clears it."));
+    let titled_by_its_first_sentence = DefectIssue {
+        title: CAUSE.to_owned(),
+        body: check(changed("/suspectedCause", longer))
+            .unwrap()
+            .render()
+            .body,
+    };
+    for wrong in [leads, titled, titled_by_its_first_sentence] {
         assert_eq!(answers(&wrong), [Answer::Yes, Answer::No], "{wrong:?}");
     }
 }

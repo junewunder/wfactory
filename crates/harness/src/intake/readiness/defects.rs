@@ -1,10 +1,10 @@
 use super::general::quoted;
 use super::markdown::{
-    Section, on_one_line, outside_sections, paragraphs, phrase_starts, sections,
-    with_labels_on_their_own_line, without_html_comments,
+    Section, item, on_one_line, outside_sections, paragraphs, phrase_starts, sections,
+    with_code_masked, with_labels_on_their_own_line, without_html_comments,
 };
 use super::phrases::{PHRASES, says_any};
-use super::prerequisites::SENTENCE_MARKS;
+use super::prerequisites::{SENTENCE_MARKS, sentence_at};
 use super::{Answer, AskedOf, Question, Reading};
 use crate::intake::Assignment;
 
@@ -68,16 +68,11 @@ fn cause_apart(record: &Assignment) -> Reading {
     let says_something = |section: &Section<'_>| !section.is_blank();
     let mut causes = sections(&body, PHRASES.cause_titles);
     causes.retain(says_something);
-    let leading = sections(&body, &parts_and_causes())
-        .into_iter()
-        .find(says_something)
-        .filter(|first| causes.iter().any(|cause| cause.title == first.title))
-        .map(|first| first.title.to_owned());
+    let too_early = causes_before_the_observation(&body);
     let stated: Vec<String> = causes
         .iter()
         .flat_map(|cause| paragraphs(&cause.text))
-        .map(|text| compared(&text))
-        .filter(|cause| !cause.is_empty())
+        .flat_map(|paragraph| statements(&paragraph))
         .collect();
     let elsewhere: Vec<String> = std::iter::once(record.title.clone())
         .chain(
@@ -92,7 +87,7 @@ fn cause_apart(record: &Assignment) -> Reading {
             .iter()
             .any(|cause| !phrase_starts(&text, cause).is_empty())
     };
-    let mixed: Vec<String> = leading
+    let mixed: Vec<String> = too_early
         .into_iter()
         .chain(elsewhere.iter().filter(says_it_again).cloned())
         .collect();
@@ -120,8 +115,52 @@ fn cause_apart(record: &Assignment) -> Reading {
     }
 }
 
+fn causes_before_the_observation(body: &str) -> Vec<String> {
+    let titled = |titles: &[&str]| -> Vec<&str> {
+        let found = sections(body, titles);
+        found.iter().map(|section| section.title).collect()
+    };
+    let observed = titled(PHRASES.observed_titles);
+    let causes = titled(PHRASES.cause_titles);
+    let mut in_order = sections(body, &parts_and_causes());
+    in_order.retain(|section| !section.is_blank());
+    let first_observed = in_order
+        .iter()
+        .position(|section| observed.contains(&section.title));
+    let only_the_leading_one = 1;
+    in_order
+        .iter()
+        .take(first_observed.unwrap_or(only_the_leading_one))
+        .filter(|section| causes.contains(&section.title))
+        .map(|section| section.title.to_owned())
+        .collect()
+}
+
+fn statements(paragraph: &str) -> Vec<String> {
+    let text = without_emphasis(item(paragraph).unwrap_or(paragraph));
+    let prose = with_code_masked(&text);
+    let mut statements = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let sentence = sentence_at(&prose, at);
+        at = sentence.end;
+        statements.push(compared(&text[sentence]));
+    }
+    let is_one_sentence = statements.len() == 1;
+    statements.retain(|statement| {
+        let is_one_word = !statement.contains(' ');
+        !statement.is_empty() && (is_one_sentence || !is_one_word)
+    });
+    statements
+}
+
+fn without_emphasis(text: &str) -> String {
+    text.replace('*', "")
+}
+
 fn compared(text: &str) -> String {
-    text.split_whitespace()
+    without_emphasis(text)
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .trim_end_matches(SENTENCE_MARKS)
