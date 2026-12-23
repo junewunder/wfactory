@@ -9,6 +9,7 @@ use crate::check::OWNER_MAY_RUN;
 use crate::git::{self, FileAt};
 use crate::given::Given;
 use crate::journal::Assignment;
+use crate::owner_choice::OwnerChoice;
 use crate::{ASSIGNMENT_DIR, CASES_DIR};
 
 const BASE_DIR: &str = "base";
@@ -18,14 +19,24 @@ const SEALED_DIR: &str = "sealed";
 pub(crate) struct Synthetic {
     id: String,
     gate: Option<Vec<String>>,
+    owner_choice: Option<OwnerChoice>,
 }
 
 impl Synthetic {
-    pub(crate) fn called(id: &str, gate: Option<Vec<String>>) -> Synthetic {
+    pub(crate) fn called(
+        id: &str,
+        gate: Option<Vec<String>>,
+        owner_choice: Option<OwnerChoice>,
+    ) -> Synthetic {
         Synthetic {
             id: id.to_owned(),
             gate,
+            owner_choice,
         }
+    }
+
+    pub(crate) fn owner_choice(&self) -> Option<&OwnerChoice> {
+        self.owner_choice.as_ref()
     }
 
     pub(crate) fn gate(&self) -> Option<&[String]> {
