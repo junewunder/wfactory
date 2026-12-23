@@ -1,12 +1,12 @@
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use store::Store;
-use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Stands, UnitId};
+use tracker::{
+    On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, PULL_REQUEST_SYNC_STEP, Stands, UnitId,
+};
 
 use crate::Error;
-use crate::pull_request::{
-    PR_PROBE, PULL_REQUEST_PUSH_STEP, PULL_REQUEST_SYNC_STEP, PrSaid, STACK_LANDER_PR_PROBE,
-};
+use crate::pull_request::{PR_PROBE, PULL_REQUEST_PUSH_STEP, PrSaid, STACK_LANDER_PR_PROBE};
 
 pub const LANDING_LIMIT: SignedDuration = SignedDuration::from_mins(45);
 

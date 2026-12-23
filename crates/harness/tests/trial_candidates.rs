@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::json;
-use support::runner::{Runner, wait_until};
+use support::runner::Runner;
 use support::synthetic_case::SEALED;
 use support::trial_case::{ARMS, Case, GREETS_THE_WORLD, files_in};
 use support::{answers, git};
@@ -264,8 +264,8 @@ fn a_runner_that_died_while_its_candidate_was_built_waits_for_that_build() {
         "",
     );
     let run = || proposed.case.runs(&["--candidate", PROPOSED]);
-    let runner = Runner::starts(run());
-    wait_until("the build started", || !proposed.built().is_empty());
+    let mut runner = Runner::starts(run());
+    runner.wait_until("the build started", || !proposed.built().is_empty());
     runner.dies_with_its_lane();
 
     let again = run();
@@ -296,9 +296,8 @@ fn a_candidates_tree_is_added_and_removed_only_while_no_lane_holds_the_trees_loc
     let lock = state_dir.join(lane::TREES_LOCK);
 
     let adding = lane::hold_trees(&state_dir).unwrap();
-    let asked = proposed.case.runs(&["--candidate", PROPOSED]);
-    let ran = std::thread::spawn(move || answers(asked));
-    wait_until("the tree was added or waited for", || {
+    let mut runner = Runner::starts(proposed.case.runs(&["--candidate", PROPOSED]));
+    runner.wait_until("the tree was added or waited for", || {
         tree.exists() || is_waited_for(&lock)
     });
     assert!(
@@ -306,11 +305,11 @@ fn a_candidates_tree_is_added_and_removed_only_while_no_lane_holds_the_trees_loc
         "hold the trees lock around git worktree add: git fails to list work trees while another git changes them"
     );
     drop(adding);
-    wait_until("the build started", || !proposed.built().is_empty());
+    runner.wait_until("the build started", || !proposed.built().is_empty());
 
     let removing = lane::hold_trees(&state_dir).unwrap();
     std::fs::write(&go, "").unwrap();
-    wait_until("the tree was removed or waited for", || {
+    runner.wait_until("the tree was removed or waited for", || {
         !tree.exists() || is_waited_for(&lock)
     });
     assert!(
@@ -318,7 +317,7 @@ fn a_candidates_tree_is_added_and_removed_only_while_no_lane_holds_the_trees_loc
         "hold the trees lock around git worktree prune: git fails to list work trees while another git removes one"
     );
     drop(removing);
-    let trial = ran.join().unwrap()["trial"].take();
+    let trial = runner.answers()["trial"].take();
     assert_eq!(trial["ending"]["how"], "handed_in", "{trial:#}");
     assert_eq!(files_in(&kept), [kept.join("wfactory")]);
 }

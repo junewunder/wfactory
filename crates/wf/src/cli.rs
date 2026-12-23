@@ -166,7 +166,7 @@ pub enum FactoryCommand {
     },
     #[command(
         about = "Show what happened since a cursor, in two tiers, and with --wait block until something wakes whoever reads it",
-        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck (units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read), a unit stuck again for the cause it had before its latest requeue (in place of a unit stuck; in an incident, its unit is marked instead), the branch broken, a lane left down, the run ended (with each unit it left waiting and on what, and how many it left ready to land, stuck and queued), landing stalled (told once, by a run without a stack lander of its own, when finished pull requests have waited 45 minutes for one with none landed, and again only if it stalls again after one landed or none waited), and every unit left waiting on the owner. Summary: units landed (by the lander or through their pull request), finished, refused or handed back, the branch mended, a session the usage limit ended, a session that has waited 30 minutes, lanes paused for their provider's usage or outage (lanes that paused since the last read until the same time for the same reason share one item) or because their worker's program is missing (told once for as long as it stays missing, in place of the units it handed back; when no lane has paused for it, the first unit handed back tells it), a requeue that worked (told once, at the unit's first hand-off, finish or landing after it, unless it got stuck first), and a test that passed only when run again alone in a passing gate (from a factory that keeps them, each test at most once a day). A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news unless the state moved; a lane left down, the run's end, a pause and a flaky test are told once they are 5 seconds old.\n\nWith --upto, the state is read as it stood at that time: a question answered or withdrawn since counts as open, and a branch mended since as broken. A question or a break that began and ended between two readings is told by neither. What cannot be read as of then is listed last, or in the not_as_of field with --json, each with what: lane_left_down (with run, lane, at and why), a lane left down at that time and brought back since, probe_check (with unit, probe, arg and checked_at), whether a probe that a session told as waiting 30 minutes waits on had been checked by then, and what it said, since a probe keeps only its latest check and that came later, at checked_at, units_waiting, what each unit needs, read from the needs there are now, so how many units wait on a blocker may have differed, and draft_close (with units, those queued then after an earlier claim), whether a draft pull request that failed to close kept a unit from being claimed. A need or a failed close that came or went since can also add or hide the news that every unit left waits on the owner.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane, commit, lanes, until, cause, test, job and requeued (the requeue's actor, at and note) where they apply. In place of unit and title, an incident's item has incident (its id, the same at every read), cause, units (each with unit, title and why, and stuck_again, the requeue it is stuck again after, if it is) and held_before (how many other units it held before). A wait ended because another overseer attends has superseded_by, their name, no items, and the cursor it was given."
+        after_help = "Wake: a question asked (told once, with how many units wait on it), a unit stuck (units stuck for one machine-wide cause, each within 30 minutes of the one before, are one incident, and share an item that names those stuck since the last read), a unit stuck again for the cause it had before its latest requeue (in place of a unit stuck; in an incident, its unit is marked instead), the branch broken, a lane left down, the run ended (with each unit it left waiting and on what, and how many it left ready to land, stuck and queued), landing stalled (told once, by a run without a stack lander of its own, when finished pull requests have waited 45 minutes for one with none landed, and again only if it stalls again after one landed or none waited), every unit left waiting on the owner, and a finished pull request that conflicts with its base branch for the second time (told once per pull request, with the files in conflict both times, or those of either time if none were in both). Summary: units landed (by the lander or through their pull request), finished, refused or handed back, the branch mended, a session the usage limit ended, a session that has waited 30 minutes, lanes paused for their provider's usage or outage (lanes that paused since the last read until the same time for the same reason share one item) or because their worker's program is missing (told once for as long as it stays missing, in place of the units it handed back; when no lane has paused for it, the first unit handed back tells it), a requeue that worked (told once, at the unit's first hand-off, finish or landing after it, unless it got stuck first), and a test that passed only when run again alone in a passing gate (from a factory that keeps them, each test at most once a day). A factory can move a kind to the other tier. News is read from the state, never the log, so the same cursor gives the same news unless the state moved; a lane left down, the run's end, a pause, a flaky test and a pull request's second conflict are told once they are 5 seconds old.\n\nWith --upto, the state is read as it stood at that time: a question answered or withdrawn since counts as open, and a branch mended since as broken. A question or a break that began and ended between two readings is told by neither. What cannot be read as of then is listed last, or in the not_as_of field with --json, each with what: lane_left_down (with run, lane, at and why), a lane left down at that time and brought back since, probe_check (with unit, probe, arg and checked_at), whether a probe that a session told as waiting 30 minutes waits on had been checked by then, and what it said, since a probe keeps only its latest check and that came later, at checked_at, units_waiting, what each unit needs, read from the needs there are now, so how many units wait on a blocker may have differed, and draft_close (with units, those queued then after an earlier claim), whether a draft pull request that failed to close kept a unit from being claimed. A need or a failed close that came or went since can also add or hide the news that every unit left waits on the owner.\n\nThe last line, or the cursor field with --json, is the cursor to pass to the next news --after. With --json it prints one object with the fields after, cursor, woke and items; each item has kind, tier, at and says, and unit, title, question, waiting, run, lane, commit, lanes, until, cause, test, job, pull_request (its number), files (those in conflict) and requeued (the requeue's actor, at and note) where they apply. In place of unit and title, an incident's item has incident (its id, the same at every read), cause, units (each with unit, title and why, and stuck_again, the requeue it is stuck again after, if it is) and held_before (how many other units it held before). A wait ended because another overseer attends has superseded_by, their name, no items, and the cursor it was given."
     )]
     News(NewsArgs),
     #[command(
@@ -1604,6 +1604,63 @@ mod tests {
             );
             commands.extend(command.get_subcommands().cloned());
         }
+    }
+
+    #[test]
+    fn the_news_help_names_every_field_of_an_item() {
+        use clap::CommandFactory;
+        use jiff::Timestamp;
+
+        let at = Timestamp::UNIX_EPOCH;
+        let text = || Some(String::new());
+        let item = tracker::NewsItem {
+            kind: tracker::NewsKind::ConflictsAgain,
+            at,
+            unit: Some(tracker::UnitId(1)),
+            title: text(),
+            question: text(),
+            waiting: Some(1),
+            run: Some(tracker::RunId(1)),
+            lane: text(),
+            commit: text(),
+            lanes: Some(Vec::new()),
+            until: Some(at),
+            incident: Some(1),
+            cause: Some(tracker::Cause::Network),
+            units: Some(Vec::new()),
+            held_before: Some(1),
+            requeued: Some(tracker::Requeued {
+                actor: String::new(),
+                at,
+                note: String::new(),
+            }),
+            test: text(),
+            job: Some(jobs::JobId(1)),
+            pull_request: Some(1),
+            files: Some(Vec::new()),
+            says: String::new(),
+        };
+        let shown = serde_json::to_value(item).unwrap();
+        let command = super::FactoryCli::command();
+        let help = command
+            .find_subcommand("news")
+            .and_then(clap::Command::get_after_help)
+            .unwrap()
+            .to_string();
+        let (_, fields) = help.split_once("each item has").unwrap();
+        let named: Vec<&str> = fields
+            .split(|letter: char| !letter.is_ascii_alphanumeric() && letter != '_')
+            .collect();
+        let missing: Vec<&String> = shown
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|field| !named.contains(&field.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "Name each field of a news item after \"each item has\" in the help of news, where a script learns what the JSON holds: {missing:?} is missing"
+        );
     }
 
     fn without_help(command: &clap::Command, path: &str) -> Vec<String> {

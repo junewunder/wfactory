@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use support::runner::{Runner, wait_until};
+use support::runner::Runner;
 use support::trial_case::{CANNOT, Case, GREETS_THE_WORLD, files_in, logged};
 use support::{EDITED, answers, git, succeeds};
 
@@ -78,7 +78,7 @@ fn a_trial_whose_runner_died_goes_on_with_the_session_it_started_and_is_recorded
 #[test]
 fn a_second_runner_is_refused_by_the_name_of_the_first_and_changes_nothing() {
     let case = Case::new("development");
-    let first = case.starts_a_worker_that_waits();
+    let mut first = case.starts_a_worker_that_waits();
     let made = files_in(&case.worlds());
 
     let output = case.runs(&[]).output().unwrap();
@@ -94,7 +94,7 @@ fn a_second_runner_is_refused_by_the_name_of_the_first_and_changes_nothing() {
     assert!(case.kept_records().is_empty());
 
     case.lets_the_worker_go_on();
-    wait_until("the first runner recorded its trial", || {
+    first.wait_until("the first runner recorded its trial", || {
         !case.kept_records().is_empty()
     });
     assert_eq!(case.github.world.saw(), ["started"]);

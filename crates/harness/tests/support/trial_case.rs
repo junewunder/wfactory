@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tracing_subscriber::layer::SubscriberExt;
 
 use super::github::GitHub;
-use super::runner::{Runner, wait_until};
+use super::runner::Runner;
 use super::synthetic_case::{SEALED, adds_a_synthetic_case};
 use super::{EDITED, answers, git, succeeds};
 
@@ -213,8 +213,8 @@ impl Case {
 
     pub fn starts_a_worker_that_waits(&self) -> Runner {
         self.github.world.worker_first(WAITS);
-        let runner = Runner::starts(self.runs(&[]));
-        wait_until("a worker started", || !self.github.world.saw().is_empty());
+        let mut runner = Runner::starts(self.runs(&[]));
+        runner.wait_until("a worker started", || !self.github.world.saw().is_empty());
         runner
     }
 

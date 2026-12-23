@@ -32,6 +32,14 @@ struct Listed {
     number: u64,
     body: String,
     blocked: bool,
+    closed_by: Vec<serde_json::Value>,
+}
+
+fn open_pull_request(number: u64, branch: &str) -> serde_json::Value {
+    json!({
+        "number": number, "state": "OPEN", "headRefName": branch,
+        "isCrossRepository": false, "repository": {"nameWithOwner": REPO},
+    })
 }
 
 fn names(number: u64, files: &[&str]) -> Listed {
@@ -39,6 +47,7 @@ fn names(number: u64, files: &[&str]) -> Listed {
         number,
         body: format!("Change {}.", files.join(" and ")),
         blocked: false,
+        closed_by: Vec::new(),
     }
 }
 
@@ -76,6 +85,7 @@ impl World {
                 Vec::new()
             };
             record["blockedBy"] = json!({"totalCount": blockers.len(), "nodes": blockers});
+            record["closedByPullRequestsReferences"] = json!({"nodes": issue.closed_by});
             records.insert(format!("i{}", issue.number), record);
             rows.push(row);
         }
@@ -117,6 +127,25 @@ impl World {
             std::fs::write(tree.join(file), "changed\n").unwrap();
         }
         claim
+    }
+
+    fn pushed_elsewhere(&self, branch: &str, files: &[&str]) {
+        let other = self.harness.state_dir.join(branch);
+        let origin = support::git(&self.harness.root, &["remote", "get-url", "origin"]);
+        let at = other.to_str().unwrap();
+        support::git(&self.harness.root, &["clone", "-q", &origin, at]);
+        support::git(&other, &["switch", "-q", "-c", branch, "origin/main"]);
+        for file in files {
+            std::fs::write(other.join(file), "changed\n").unwrap();
+        }
+        let author = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+        let commit = ["commit", "-q", "-a", "-m", "change"];
+        support::git(&other, &[&author[..], &commit[..]].concat());
+        support::git(&other, &["push", "-q", "origin", branch]);
+    }
+
+    fn fetches(&self) {
+        support::git(&self.harness.root, &["fetch", "-q", "origin"]);
     }
 
     fn queued(&self, number: u64, labels: &[&str], priority: i64) -> UnitId {
@@ -365,10 +394,10 @@ fn when_the_issue_let_through_is_held_elsewhere_the_lane_takes_the_next_one() {
 #[test]
 fn a_reason_names_the_first_files_and_counts_the_rest() {
     let at_tip: BTreeSet<String> = (10..22).map(|number| format!("src/{number}.rs")).collect();
-    let unit = NamedUnit {
+    let unit = UnitSeen::Here(mining::NamedUnit {
         title: String::from("Move the sources"),
         unit: UnitId(7),
-    };
+    });
     let overlap = Overlap::of("All of src/.", &at_tip, &[(unit, at_tip.clone())]).unwrap();
     let why = overlap.reason();
     assert!(
@@ -376,4 +405,120 @@ fn a_reason_names_the_first_files_and_counts_the_rest() {
             && why.ends_with("src/19.rs and 2 more"),
         "{why}"
     );
+}
+
+fn taken_elsewhere(closed_by: Vec<serde_json::Value>) -> Listed {
+    Listed {
+        closed_by,
+        ..names(50, &["src/0.rs"])
+    }
+}
+
+#[test]
+fn an_issue_is_held_while_another_machines_open_pull_request_changes_its_files() {
+    let world = World::new(&[
+        taken_elsewhere(vec![open_pull_request(7, "elsewhere")]),
+        names(61, &["src/0.rs", "src/1.rs"]),
+        names(62, &["src/2.rs"]),
+    ]);
+    world.pushed_elsewhere("elsewhere", &["src/0.rs"]);
+    assert!(
+        world.held().is_empty(),
+        "a branch that is not fetched holds nothing back"
+    );
+    world.fetches();
+    assert_eq!(
+        world.held(),
+        BTreeMap::from([(
+            61,
+            String::from("pull request #7 for issue 50 (#50), which is changing src/0.rs")
+        )])
+    );
+    world.lists(&[names(61, &["src/0.rs"]), names(62, &["src/2.rs"])]);
+    assert!(world.held().is_empty(), "GitHub no longer lists it");
+    assert_eq!(world.takes(), Some(61));
+}
+
+#[test]
+fn only_an_open_pull_request_from_a_branch_of_this_repository_holds_an_issue_back() {
+    let with = |field: &str, value: serde_json::Value| {
+        let mut changed = open_pull_request(7, "elsewhere");
+        changed[field] = value;
+        changed
+    };
+    let world = World::new(&[]);
+    world.pushed_elsewhere("elsewhere", &["src/0.rs"]);
+    world.fetches();
+    for (closed_by, held) in [
+        (open_pull_request(7, "elsewhere"), true),
+        (with("state", json!("MERGED")), false),
+        (with("state", json!("CLOSED")), false),
+        (with("isCrossRepository", json!(true)), false),
+        (
+            with("repository", json!({"nameWithOwner": "o/other"})),
+            false,
+        ),
+        (serde_json::Value::Null, false),
+    ] {
+        world.lists(&[
+            taken_elsewhere(vec![closed_by.clone()]),
+            names(61, &["src/0.rs"]),
+            names(62, &["src/2.rs"]),
+        ]);
+        assert_eq!(world.held().contains_key(&61), held, "{closed_by}");
+    }
+}
+
+#[test]
+fn an_issue_another_machine_took_does_not_count_as_one_left_to_take() {
+    let world = World::new(&[
+        Listed {
+            closed_by: vec![open_pull_request(7, "elsewhere")],
+            ..names(50, &["src/9.rs"])
+        },
+        names(61, &["src/0.rs"]),
+        names(62, &["src/0.rs", "src/1.rs"]),
+    ]);
+    world.pushed_elsewhere("elsewhere", &["src/0.rs"]);
+    world.fetches();
+    let held = world.held();
+    assert!(held.keys().eq(&[61]), "{held:?}");
+}
+
+#[test]
+fn a_pull_request_of_this_machines_own_unit_holds_nothing_back_once_the_unit_is_let_go() {
+    let world = World::new(&[
+        taken_elsewhere(vec![open_pull_request(7, "own")]),
+        names(61, &["src/0.rs"]),
+        names(62, &["src/2.rs"]),
+    ]);
+    world.pushed_elsewhere("own", &["src/0.rs"]);
+    world.fetches();
+    let own = world.in_flight(50, &[]);
+    assert!(
+        world.held().is_empty(),
+        "the unit's own work tree says what it changes"
+    );
+    let now = world.harness.clock.now();
+    world
+        .tracked(|tracker| tracker.release(own.unit.id, own.attempt, "let go", now))
+        .unwrap();
+    assert!(
+        world.held().contains_key(&61),
+        "the unit here never opened pull request #7, so another machine did"
+    );
+    let store = world.harness.store();
+    let sql = store.sql().unwrap();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         VALUES (?1, ?2, 1, ?3, '{}', 0)",
+        (own.unit.id.0, own.attempt, tracker::PULL_REQUEST_STEP),
+    )
+    .unwrap();
+    sql.execute(
+        "UPDATE effect SET result = '{\"number\": 7}', ended_at = 0 WHERE id = ?1",
+        [sql.last_insert_rowid()],
+    )
+    .unwrap();
+    assert!(world.held().is_empty());
 }

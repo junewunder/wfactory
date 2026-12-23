@@ -5,7 +5,7 @@ mod support;
 use std::process::Command;
 
 use serde_json::{Value, json};
-use support::runner::{Runner, wait_until};
+use support::runner::Runner;
 use support::trial_case::{Case, PRINTS_NOTHING, bash_calls, files_in, logged, sessions};
 use support::{EDITED, answers, succeeds};
 
@@ -165,8 +165,8 @@ fn a_trial_that_lost_a_running_sessions_calls_counts_its_friction_as_unknown() {
         r#"while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done"#,
     );
     case.claude_calls_ten_tools(3);
-    let runner = Runner::starts(case.claude_under("current"));
-    wait_until("the answered session started", || {
+    let mut runner = Runner::starts(case.claude_under("current"));
+    runner.wait_until("the answered session started", || {
         case.github.world.saw().len() == 2
     });
     runner.dies_with_its_lane();

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::{Value, json};
-use support::runner::{Runner, wait_until};
+use support::runner::Runner;
 use support::trial_case::{CANNOT, Case, GREETS_THE_WORLD, WAITS, files_in, sessions};
 use support::{answers, succeeds};
 
@@ -93,8 +93,8 @@ fn a_trial_that_had_begun_goes_on_after_others_used_up_the_budget() {
     case.starts_an_experiment_of("E-001", "1", &["--case", "greet"]);
     let world = &case.github.world;
     world.worker_first(WAITS);
-    let runner = Runner::starts(case.runs_in_the_experiment("1"));
-    wait_until("a worker started", || !world.saw().is_empty());
+    let mut runner = Runner::starts(case.runs_in_the_experiment("1"));
+    runner.wait_until("a worker started", || !world.saw().is_empty());
     runner.dies_with_its_lane();
 
     let other = json!({

@@ -1036,13 +1036,6 @@ fn neither_the_report_nor_the_list_shows_a_transcript_or_a_path_of_the_machine()
         "Keep /home/ada/hall/c.log?\nsecond line",
         "It moves to /home/ada/hall/e.log\nsecond line",
     );
-    checkout.says(&[
-        "goals",
-        "correct",
-        "1",
-        "--misunderstood",
-        "Read /home/ada/hall/d.log\nsecond line",
-    ]);
     let main = "refs/remotes/origin/main";
     checkout.git(&["update-ref", main, &world.built]);
     std::fs::remove_file(world.copy()).unwrap();
@@ -1071,13 +1064,70 @@ fn neither_the_report_nor_the_list_shows_a_transcript_or_a_path_of_the_machine()
     let asked = format!("Keep {outside}?");
     let unfetched = "origin/main in the checkout does not hold";
     let corrected = format!("Read {outside}");
+    let wanted = format!("Write {outside}");
     let changes = format!("It moves to {outside}");
     let reported = [why.as_str(), &asked, &changes, unfetched, "is gone from"];
     says(&["goals", "report"], &reported);
     says(&["goals", "report", "--json"], &reported);
-    let listed = [corrected.as_str(), unfetched, "is gone from"];
+
+    checkout.says(&[
+        "goals",
+        "correct",
+        "1",
+        "--misunderstood",
+        "Read /home/ada/hall/d.log\nsecond line",
+        "--wanted",
+        "Write /home/ada/hall/f.log\nsecond line",
+    ]);
+    let answered = [corrected.as_str(), &wanted, &why, &asked, &changes];
+    says(&["goals", "report"], &answered);
+    says(&["goals", "report", "--json"], &answered);
+    let listed = [corrected.as_str(), &wanted, unfetched, "is gone from"];
     says(&["goals", "list"], &listed);
     says(&["goals", "list", "--json"], &listed);
+}
+
+#[test]
+fn printing_the_report_moves_no_view_and_only_goals_seen_does() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    checkout.says(&["goals", "correct", "4", "--misunderstood", "Not the dust"]);
+    let groups = || -> Vec<Value> {
+        let shown = checkout.says(&["goals", "report", "--json"]);
+        let shown: Value = serde_json::from_str(&shown).unwrap();
+        let goals = shown["goals"].as_array().unwrap().iter();
+        goals
+            .map(|goal| {
+                json!([
+                    goal["what_you_asked_for"]["goal"]["id"],
+                    goal["view"],
+                    goal["group"]
+                ])
+            })
+            .collect()
+    };
+    let before = [
+        json!(["#4", "corrected", "corrected"]),
+        json!(["#1", "not_seen", "not_seen"]),
+    ];
+    let words = checkout.says(&["goals", "report"]);
+    assert_eq!(checkout.says(&["goals", "report"]), words);
+    assert_eq!(groups(), before);
+    assert_eq!(groups(), before);
+    assert!(checkout.events(1).is_empty());
+    assert_eq!(checkout.events(4), ["correct"]);
+
+    checkout.says(&["goals", "seen", "1"]);
+    assert_eq!(
+        groups(),
+        [
+            json!(["#4", "corrected", "corrected"]),
+            json!(["#1", "seen", "seen"])
+        ]
+    );
+    let words = checkout.says(&["goals", "report"]);
+    let end = "\n== Goals you have seen ==\n- Release on Fridays (#1): 0 landed, 0 of them active\n\n--------\n\ncursor: ";
+    assert!(words.contains(end), "{words}");
 }
 
 #[test]

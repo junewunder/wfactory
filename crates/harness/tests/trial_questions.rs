@@ -3,7 +3,7 @@
 mod support;
 
 use serde_json::json;
-use support::runner::{Runner, wait_until};
+use support::runner::Runner;
 use support::trial_case::{ANSWER, Case, sessions};
 
 #[test]
@@ -39,8 +39,8 @@ fn a_runner_that_died_after_the_answer_goes_on_without_giving_it_again() {
         "echo 1 > first.txt",
         r#"while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done; asks"#,
     );
-    let runner = Runner::starts(case.runs(&[]));
-    wait_until("the answered session started", || {
+    let mut runner = Runner::starts(case.runs(&[]));
+    runner.wait_until("the answered session started", || {
         case.github.world.saw().len() == 2
     });
     runner.dies_with_its_lane();

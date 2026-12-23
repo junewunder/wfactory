@@ -444,6 +444,10 @@ A hook that always leaves one issue free can still idle a lane, if that issue th
 
 A path in an issue's text is a guess at what its change will touch, so holding on it can delay work that would never have met a conflict. The owner turns it on once the `overlap` list shows it is worth that. The switch is a file in the state directory, because an environment variable reaches running lanes only when they start again. A conflict round costs less than an idle lane, so when only overlapping issues are left the one with the smallest share goes ahead.
 
+### Another machine's work is known by its open pull request
+
+Machines share no state, so the hold sees a unit of another machine only once GitHub does. The open pull requests come with the queue's own listing query, and their files from the branch as last fetched. This asks GitHub nothing more, at the cost of a view as old as the last fetch. Work the other machine has not pushed yet holds nothing back, so two units started together can still meet.
+
 ### The harness never deletes work it has not committed
 
 In GBAA's first batch two sessions handed back with the code written, and the next attempts started from nothing, because the harness removed their work trees. A session that ends any way but done has its tree committed to the unit's branch, as does a tree that tidy or a new attempt removes after its claim ended, once no job of that attempt runs in it. The next attempt starts from that branch when there is no earlier candidate, and `cx.previous_attempt` tells the program how the earlier ones ended and what the owner wrote. The cost: the landed history keeps those commits.
@@ -690,6 +694,10 @@ A session trying its own branch's build once could end the run, and if that bran
 
 Since steps named the binary that began them and lanes began keeping builds, "build" meant both in what wf says to a person: "another build" could be the binary or a kept output. Chosen by the owner: the kept build keeps the plain word, because a factory's author declares and names it, and the binary is always "wf build" in status, `up`, the keeper's reasons, tool answers, hand-backs and errors. A message about a kept build names it, "the build out", so neither reading is left to guess. Identifiers, columns and log event names keep `build` for both.
 
+### A running executable's digest is kept for the user, and never for one changed that second
+
+Reading a debug build whole took most of what a short command cost. The digest is kept in the user's cache folder and not in a state directory, because the checks start one executable on many new states. The change time is what tells apart two contents of one file, as a program can put a modification time back but not a change time. Some filesystems count it in whole seconds, so an executable changed in the second it is read is read again at the next start. A copy that is verified is always read whole: its content is what is in question.
+
 ### A session begun by another build keeps the input it began with
 
 `up` onto a build that only changed a prompt handed back every session in flight, losing an hour of work each. The replay promises a program what its steps returned, and a session's result is what it said under the ask it started with, as its tools already read it from the journal. So a session another build began, whose job started or result is written, and whose journaled ask this build reads back exactly and differs only in its words, replays or resumes under that ask; the new words apply from the next step. Any other difference, or any other step, is still handed back.
@@ -920,6 +928,10 @@ A run can need attention precisely because no lane is making progress. Putting s
 
 Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a model loop the thread only steered. Threads that took over never knew their job or how to wake, and the watch's messages never reached the owner. So the thread the owner talks to is the overseer: it gets `docs/overseer.md` as its job and a wait command that wakes it. The watch's crate is removed, since each behaviour has a home. Lanes idle beside takeable work are a standing fault in `status`, with one wake each. Whether a requeue worked is in `news`. What was tried is shown on the stuck unit, so nothing need be tried twice. The journal is now `report decisions`.
 
+### What an owner who is away must see gets a thread of its own
+
+An overseer's own thread never finishes, so T3 Code never announces it, and a dialog there holds back every wake. So each decision gets a thread the owner can find by its title. Whether a phone hears of it is not wf's to promise: in the trial on 2026-12-23 both threads finished and the owner did not see both, and T3 Code turned out to have no link to its relay. So the overseer checks, and says when nothing can arrive. The daily report is a scheduled task because a dead overseer cannot report its own death. It leaves out superseded waits, since a replaced thread's leftover wait would make a dead overseer look alive.
+
 ### The overseer is the last to attend, not the last to wait
 
 A replaced overseer's thread often still has a wait to run. If the latest waiter counted, that wait would take the run back and leave two threads acting on it. So only `attend` names an overseer, and a wait by anyone else ends at once, with its news unread, even when some is pending. A run is called unattended only five minutes after a wait's end, because an overseer that woke needs time to act before it waits again.
@@ -960,6 +972,10 @@ A failed gate may run again at the merge base under the same check name, and tha
 
 A merge changes the branch, and the run keeps its own copy, so calling merged work active would tell the owner something works that the run does not have. With no run open, or a copy that is gone, `goals list` could still say landed. A reader would take that for not active, which nobody checked, so the issue is unknown and the landing stays in its evidence. An issue that landed twice is judged by its last landing, since a run that holds only the first lacks what the second one put right.
 
+### An open correction, not the view, puts a goal first in the report
+
+A landing after a correction moves the owner's view back to not seen, since there is something new to look at. Grouped by the view alone, a corrected goal would leave the first group at the moment it could show an answer. So a goal stays there until the owner has seen it, which closes its corrections.
+
 ### The report names ids inside the text it quotes
 
 The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end. What to try is the exception: it is mostly a command, and a title put inside a command would stop it from running. A path of the machine still goes: better a command to mend than a path others can read.
@@ -974,7 +990,7 @@ GitHub's changes reach `goals report` only through the list the last refresh kep
 
 ### Text the report quotes keeps one line and no path of the machine
 
-The report is to be posted where others read it, and a stuck unit's reason often ends in a gate's output or a review. No filter can tell which of those lines are safe, and the first usually says what went wrong. Any absolute path goes, since a list of known directories misses the next machine's. The words for a path outside the checkout are in square brackets because GitHub drops what looks like an HTML tag. The bound of 500 characters leaves most goals' first paragraph whole. The owner's corrections follow the same rules where `goals list` prints them, and sessions still read them whole.
+The report is to be posted where others read it, and a stuck unit's reason often ends in a gate's output or a review. No filter can tell which of those lines are safe, and the first usually says what went wrong. Any absolute path goes, since a list of known directories misses the next machine's. The words for a path outside the checkout are in square brackets because GitHub drops what looks like an HTML tag. The bound of 500 characters leaves most goals' first paragraph whole. The owner's corrections follow the same rules where `goals list` and `goals report` print them, and sessions still read them whole.
 
 ### The report prints a command for each option, not one for the question
 

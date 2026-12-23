@@ -36,6 +36,7 @@ struct Listed {
     title: &'static str,
     body: &'static str,
     author: &'static str,
+    pull_request: Option<(u64, &'static str)>,
 }
 
 fn listed(number: u64, title: &'static str, body: &'static str) -> Listed {
@@ -44,6 +45,7 @@ fn listed(number: u64, title: &'static str, body: &'static str) -> Listed {
         title,
         body,
         author: "keeper",
+        pull_request: None,
     }
 }
 
@@ -99,6 +101,15 @@ impl World {
             row["editor"] = Value::Null;
             row["lastEditedAt"] = Value::Null;
             row["blockedBy"] = json!({"totalCount": 0, "nodes": []});
+            if let Some((number, branch)) = issue.pull_request {
+                row["closedByPullRequestsReferences"] = json!({"nodes": [{
+                    "number": number,
+                    "state": "OPEN",
+                    "headRefName": branch,
+                    "isCrossRepository": false,
+                    "repository": {"nameWithOwner": "o/r"},
+                }]});
+            }
             records.insert(format!("i{}", issue.number), row);
         }
         let answer = json!({"data": {"viewer": keeper, "repository": records}});
@@ -335,4 +346,60 @@ fn status_says_which_unit_and_files_a_held_issue_waits_on_only_while_holding_is_
     assert!(said.contains("Holding is off"), "{said}");
     let off = status();
     assert!(!off.contains("o/r#1 waits on"), "{off}");
+}
+
+#[test]
+fn another_machines_pull_request_is_named_with_its_files_and_an_unread_branch_as_unread() {
+    let world = World::new(&[
+        Listed {
+            pull_request: Some((7, "elsewhere")),
+            ..listed(5, "Taken elsewhere", "Change `src/a.rs`.")
+        },
+        Listed {
+            pull_request: Some((8, "never-fetched")),
+            ..listed(6, "Pushed just now", "Change `src/b.rs`.")
+        },
+        listed(1, "Rename the part", "Change `src/a.rs`."),
+        listed(2, "Mend the other part", "Change `src/b.rs`."),
+    ]);
+    let repo = world.repo();
+    git(&repo, &["switch", "-q", "-c", "work"]);
+    edit(&repo, "src/a.rs");
+    let head = commit(&repo, "work of the other machine");
+    git(&repo, &["switch", "-q", "main"]);
+    git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/elsewhere", &head],
+    );
+
+    let report = world.report();
+    let elsewhere = json!({"title": "Taken elsewhere", "issue": 5, "pull_request": 7});
+    assert_eq!(
+        report["issues"],
+        json!([{"title": "Rename the part", "number": 1, "files": [
+            {"path": "src/a.rs", "units": [elsewhere]},
+        ]}])
+    );
+    assert_eq!(report["unread"][0]["pull_request"], 8);
+    assert_eq!(
+        std::fs::read_to_string(world.at("bin/calls")).unwrap(),
+        "issue list\napi graphql\n",
+        "the queue's own listing names the open pull requests"
+    );
+    let said = world.overlap(&[]);
+    assert!(
+        said.contains("Not compared: pull request #8 for Pushed just now (#6), since its changes could not be read: refs/remotes/origin/never-fetched is not in"),
+        "{said}"
+    );
+
+    world.overlap(&["--hold", "on"]);
+    world.says(&["schedule", "run", "issue-needs"]);
+    let status = world.says(&["status"]);
+    assert!(
+        status.contains(
+            "o/r#1 waits on pull request #7 for Taken elsewhere (#5), which is changing src/a.rs"
+        ),
+        "{status}"
+    );
+    assert!(!status.contains("o/r#2 waits on"), "{status}");
 }
