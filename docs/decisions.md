@@ -292,9 +292,11 @@ An issue taken on a broken branch meets failures before it has changed a line. O
 
 ### The search for the commit that broke the branch trusts the tip and counts every gate run
 
-A gate run can take half an hour, so the search spends none on what the owner already said: the tip is red. If that is wrong, the note may name the tip, and it says that the tip was not gated. A run with no verdict still counts, or a gate that keeps getting killed would hold the owner's session without end. The search then tries the nearest other commit, since the same one would often be killed again.
+A gate run can take half an hour, so none is spent on what the owner already said: the tip is red. If that is wrong, the note may name the tip, and says it was not gated. A run with no verdict still counts, or a gate that keeps getting killed would hold the owner's session without end.
 
-`cx.measure_at` checks the commit out in a step of its own. A program that moved the tree itself would, when replayed after a crash, check out an earlier commit under the gate still running there.
+A pass of the stack lander's gate counts too: most commits of the branch have no other record.
+
+`cx.measure_at` checks the commit out in a step of its own. A program that moved the tree itself would, replayed after a crash, check out an earlier commit under the gate still running.
 
 ### An attempt keeps the red-base mode it began with
 

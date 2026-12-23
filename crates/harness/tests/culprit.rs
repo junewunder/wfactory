@@ -98,6 +98,33 @@ impl Branch {
             .unwrap();
     }
 
+    fn records_a_stack_gate(&self, commit: &str, ending: &Value) {
+        answers(self.world.usual(&["--json", "tracker", "list"]));
+        let state = self.world.at("state");
+        let tag = format!("stack-lander:run1:{commit}:1");
+        let spec = json!({
+            "command": ["cargo", "--locked", "xtask", "check"],
+            "dir": self.world.repo(),
+            "output": state.join("stack-gate.out"),
+            "memory_max": null,
+            "stop_timeout": "PT10S",
+            "env_names": [],
+        });
+        rusqlite::Connection::open(state.join("state.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO job (name, tag, state, spec, launched_at, ended_at, ending)
+                 VALUES (?1, ?2, 'exited', ?3, 0, 5, ?4)",
+                rusqlite::params![
+                    format!("stack-gate-{}", &commit[..12]),
+                    tag,
+                    spec.to_string(),
+                    ending.to_string()
+                ],
+            )
+            .unwrap();
+    }
+
     fn finds(&self, args: &[&str]) -> Found {
         git(&self.world.repo(), &["push", "-q", "origin", "main"]);
         let queued = answers(
@@ -157,6 +184,29 @@ fn the_eleventh_of_sixteen_commits_is_named_after_at_most_five_gate_runs() {
         found.note
     );
     assert!(found.gated.len() <= 5, "{:?}", found.gated);
+}
+
+#[test]
+fn the_search_starts_at_the_stack_landers_passing_gate_and_gates_nothing_at_or_before_it() {
+    let branch = Branch::new(&gate());
+    branch.records_the_pass();
+    let commits = branch.sixteen_commits_failing_from_the_eleventh();
+    branch.records_a_stack_gate(&commits[7], &json!({"how": "exited", "code": 0}));
+    branch.records_a_stack_gate(&commits[8], &json!({"how": "out_of_memory"}));
+    let found = branch.finds(&[]);
+    assert!(
+        found.note.contains(&format!(
+            "The first commit that fails xtask_check is {}, found in {} gate runs.",
+            named("Change 11", &commits[10]),
+            found.gated.len()
+        )),
+        "{}",
+        found.note
+    );
+    assert!(found.gated.len() <= 3, "{:?}", found.gated);
+    for commit in &found.gated {
+        assert!(commits[8..].contains(commit), "{commit} was gated");
+    }
 }
 
 #[test]

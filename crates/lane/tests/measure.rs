@@ -2,12 +2,18 @@
 
 mod support;
 
-use lane::{Clock, Cx, Judged, MAY_CHANGE_CHECK, Measured};
+use std::time::Duration;
+
+use jiff::SignedDuration;
+use jobs::{Jobs, Request};
+use lane::{Clock, Cx, Judged, MAY_CHANGE_CHECK, Measured, RunCheck};
+use machines::Machine;
+use os::How;
 use support::{
     Harness, SessionPlan, exited, fix_and_gate_with, gate_within_greeting, landing_checks,
     push_elsewhere, remote_head, run_check,
 };
-use tracker::{CheckVerdict, CommitTree, Tracker, UnitId};
+use tracker::{CheckVerdict, CommitTree, RunId, Tracker, UnitId};
 
 type Row = (String, String, Option<String>, String, i64);
 
@@ -429,7 +435,7 @@ fn commits_since_a_pass_go_back_to_the_newest_ancestor_whose_latest_verdict_is_a
         let mut setup = harness.setup(&mut store, &harness.worker);
         let mut cx = Cx::new(&mut setup, &claim);
         let workspace = cx.workspace_at_tip().unwrap();
-        let since = cx.since_pass(&workspace, &suite).unwrap();
+        let since = cx.since_pass(&workspace, &suite, None).unwrap();
         cx.measure_at(&workspace, &commits[at], std::slice::from_ref(&suite))
             .unwrap();
         harness.clock.advance(jiff::SignedDuration::from_secs(1));
@@ -441,4 +447,85 @@ fn commits_since_a_pass_go_back_to_the_newest_ancestor_whose_latest_verdict_is_a
     assert_eq!(judges(2, 1), since(2));
     assert_eq!(judges(3, 0), since(0));
     assert_eq!(judges(1, 0), since(0), "the tip is taken as red");
+}
+
+#[test]
+fn the_latest_of_a_commits_check_and_stack_gate_verdicts_decides_whether_it_passed() {
+    let harness = Harness::new();
+    let commits = commits_elsewhere(&harness, 4);
+    let suite = run_check("suite", "suite");
+    let stack_gate = run_check("suite", "locked suite");
+    let stack_gated = |at: usize, run: Option<RunId>, command: &str, how: How| {
+        harness.clock.advance(SignedDuration::from_secs(1));
+        harness.check_ends(command, vec![support::ended(how)]);
+        let now = harness.clock.now();
+        let request = Request {
+            sandbox: None,
+            command: run_check("suite", command).command,
+            dir: harness.root.clone(),
+            env: Default::default(),
+            output_dir: harness.state_dir.join(lane::JOBS_DIR),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            stop_timeout: Duration::from_secs(1),
+            time_limit: None,
+            tag: Some(lane::stack_gate_job_tag(run, &commits[at], now)),
+        };
+        let mut store = harness.store();
+        let mut jobs = Jobs::new(&mut store, &*harness.os);
+        let id = jobs.launch(&request, "stack-lander", now).unwrap().id;
+        assert!(jobs.observe(id, now).unwrap().state.is_final());
+    };
+    let checked = |at: usize, code: i32| {
+        harness.clock.advance(SignedDuration::from_secs(1));
+        harness.check_ends("suite", vec![exited(code)]);
+        let claim = harness.claim("judge one commit");
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace_at_tip().unwrap();
+        cx.measure_at(&workspace, &commits[at], std::slice::from_ref(&suite))
+            .unwrap();
+    };
+    let since = |stack_gate: Option<&RunCheck>| {
+        let claim = harness.claim("search");
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace_at_tip().unwrap();
+        cx.since_pass(&workspace, &suite, stack_gate)
+            .unwrap()
+            .map(|since| (since.passed, since.oldest_first))
+    };
+    let from = |at: usize| Some((commits[at].clone(), commits[at + 1..].to_vec()));
+    let passes = How::Exited { code: 0 };
+
+    stack_gated(0, None, "locked suite", passes);
+    assert_eq!(since(Some(&stack_gate)), from(0), "gated by hand");
+    assert_eq!(since(None), None, "no stack gate was named");
+    stack_gated(1, None, "another suite", passes);
+    assert_eq!(since(Some(&stack_gate)), from(0), "another command");
+    stack_gated(2, Some(RunId(3)), "locked suite", passes);
+    assert_eq!(since(Some(&stack_gate)), from(2), "gated by a run's lander");
+    stack_gated(2, None, "locked suite", How::OutOfMemory);
+    assert_eq!(
+        since(Some(&stack_gate)),
+        from(2),
+        "a killed gate says nothing"
+    );
+    checked(2, 1);
+    assert_eq!(since(Some(&stack_gate)), from(0), "a later check failed");
+    stack_gated(2, None, "locked suite", passes);
+    assert_eq!(
+        since(Some(&stack_gate)),
+        from(2),
+        "a later stack gate passed"
+    );
+    stack_gated(2, None, "locked suite", How::Exited { code: 1 });
+    assert_eq!(
+        since(Some(&stack_gate)),
+        from(0),
+        "a later stack gate failed"
+    );
 }

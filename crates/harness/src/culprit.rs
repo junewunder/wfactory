@@ -34,7 +34,7 @@ fn command() -> Command {
     Culprit::augment_args(
         Command::new(COMMAND)
             .about("Queue a unit that names the commit which turned the default branch's gate red")
-            .after_help("No lane takes the unit: take it in an owner's session, which runs it there. It takes the branch's tip as red, goes back along first parents to the nearest commit recorded as passing the gate, and gates commits between the two, halving them each time. The unit's note names the first commit that fails, or the range still in doubt once the runs are spent. A run that gives no verdict counts as a run and says nothing about its commit."),
+            .after_help("No lane takes the unit: take it in an owner's session, which runs it there. It takes the branch's tip as red, goes back along first parents to the nearest commit recorded as passing the gate, in a unit's check or as the stack lander's gate, and gates commits between the two, halving them each time. The unit's note names the first commit that fails, or the range still in doubt once the runs are spent. A run that gives no verdict counts as a run and says nothing about its commit."),
     )
 }
 
@@ -60,11 +60,11 @@ fn find(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let Culprit { runs } = unit.payload()?;
     let gate = crate::check();
     let workspace = cx.workspace_at_tip()?;
-    let Some(since) = cx.since_pass(&workspace, &gate)? else {
+    let Some(since) = cx.since_pass(&workspace, &gate, Some(&crate::stack_gate()))? else {
         cx.name_cause(NO_PASS);
         return Ok(Outcome::Cant {
             why: format!(
-                "no first-parent ancestor of the tip {} is recorded as passing {}, so there is no commit to search from: gate one that should pass, then queue this again with {COMMAND}",
+                "no first-parent ancestor of the tip {} is recorded as passing {}, by a unit's check or by the stack lander's gate, so there is no commit to search from: gate one that should pass, then queue this again with {COMMAND}",
                 short(&workspace.head),
                 gate.name
             ),
