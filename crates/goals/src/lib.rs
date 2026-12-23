@@ -15,6 +15,7 @@ mod run_summary;
 mod since;
 mod told;
 mod tried;
+mod usage;
 mod work;
 
 pub use crate::free_text::{FreeText, Places};

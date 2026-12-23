@@ -980,6 +980,10 @@ The report is to be posted where others read it, and a stuck unit's reason often
 
 One command for a question has to name some option, and an owner who pastes it takes that option without having chosen it. So each option carries its own, ready to paste. A question without options has nothing to choose, so its command leaves the note empty, which `tracker answer` refuses: a placeholder pasted as it stands would settle the question with the placeholder.
 
+### A filed unit's tokens count for one goal, though its questions may show under two
+
+A question shown under the goal of the unit's own issue and under the goal of the unit that filed it helps whoever reads either. Tokens counted under both would make the goals add up to more than was spent. So a filed unit's sessions go to the goal of its own issue, and to its filer's only when it has none.
+
 ### A run's summary is written before it closes, and one that is missing is never replaced by an older one
 
 Whether a landing is active is asked of the open run's copy, and once the run has closed nothing can say. The questions and stuck units also change as the owner acts on them. So the summary is a file written at the end, and never worked out later from the store. When the last run left none, showing the one before it would tell the owner about the wrong night, so the command names the run that has none. An `up` that takes the run back at the last moment leaves a file for a run that goes on: the command passes over it, and the run's real end writes it again.

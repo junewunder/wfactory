@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use cost::Usage;
 use experiments::Record;
 use rusqlite::Connection;
 use serde::{Serialize, Serializer};
@@ -17,6 +18,7 @@ use crate::records::Records;
 use crate::since::{Moved, Unchanged};
 use crate::told::{Scope, Told, told_in};
 use crate::tried::{Experiments, OnRecord, StillAsked, Tried};
+use crate::usage::{self, UsageOfGoals};
 use crate::work::opened;
 
 const ASKED: &str = "What you asked for";
@@ -48,6 +50,7 @@ pub struct GoalReport {
     pub how_we_know: Known,
     pub what_remains_uncertain: Uncertain,
     pub decision_needed: Vec<Name>,
+    pub usage: Option<Usage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -283,6 +286,7 @@ struct Reading<'a> {
     listing: &'a Listing,
     names: Names<'a>,
     waiting: Waiting,
+    usage: UsageOfGoals,
     sources: &'a Sources<'a>,
     places: &'a Places,
     experiments: Result<&'a [Record], &'a str>,
@@ -295,6 +299,8 @@ impl Reading<'_> {
             .issues
             .iter()
             .any(|issue| issue.url == goal.url);
+        let worked_on = goal.issues.iter().any(|issue| !issue.units.is_empty());
+        let usage_unread = self.usage.why_unknown().filter(|_| worked_on);
         let cut = format!("the issue list stopped at {} issues", self.listing.limit);
         [
             (goal.title.is_none(), "what it asks for", TEXT_LEFT_OUT),
@@ -308,6 +314,11 @@ impl Reading<'_> {
                 self.experiments.is_err(),
                 "which experiments it has",
                 self.experiments.err().unwrap_or_default(),
+            ),
+            (
+                usage_unread.is_some(),
+                "what its sessions used",
+                usage_unread.unwrap_or_default(),
             ),
         ]
         .into_iter()
@@ -364,6 +375,7 @@ impl Reading<'_> {
                 unknown: self.unknowns_of_goal(goal, &name),
             },
             decision_needed: of_goal(&self.waiting.questions, &units),
+            usage: self.usage.of(goal),
             what_you_asked_for: Asked {
                 goal: name,
                 url: goal.url.clone(),
@@ -459,6 +471,7 @@ pub fn report(
     } = Records::read(store, listing, on_record, places)?;
     let conn = store.sql()?;
     let waiting = Waiting::read(conn, &questions, &names)?;
+    let usage = UsageOfGoals::read(state_dir, conn, &goals)?;
     let needs_the_owner = Asking {
         conn,
         factory,
@@ -472,6 +485,7 @@ pub fn report(
         listing,
         names,
         waiting,
+        usage,
         sources,
         places,
         experiments: experiments.map(|_| on_record),
@@ -662,12 +676,14 @@ impl GoalReport {
             .decision_needed
             .iter()
             .map(|asked| format!("- {asked}"));
+        let usage = self.usage.iter().map(usage::words);
         [
             part(ASKED, request, ""),
             part(CAN_DO, works.collect(), "Nothing yet"),
             part(EVIDENCE, self.how_we_know.lines(), "Nothing to show yet"),
             part(UNCERTAIN, self.what_remains_uncertain.lines(), "Nothing"),
             part(DECISIONS, decisions.collect(), "None"),
+            usage.flat_map(|line| [String::new(), line]).collect(),
         ]
         .concat()
     }

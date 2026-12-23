@@ -44,6 +44,14 @@ pub struct Units {
     pub ended_without_landing: Group,
 }
 
+impl Units {
+    pub fn each(&self) -> impl Iterator<Item = &UnitCost> {
+        [&self.landed, &self.in_flight, &self.ended_without_landing]
+            .into_iter()
+            .flat_map(|group| &group.units)
+    }
+}
+
 pub(crate) struct Row {
     pub unit: UnitId,
     pub title: String,
