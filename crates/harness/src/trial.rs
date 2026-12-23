@@ -6,8 +6,8 @@ use wf::{Cause, Cx, Factory, Gh, Outcome, RunCheck, Script, Stop, Unit};
 
 use crate::arm::{self, Arm};
 use crate::intake::Assignment;
-use crate::issue_work::Given;
 use crate::issue_work::rounds::{Rounds, rounds};
+use crate::issue_work::{Given, gathered_in};
 use crate::plan_first;
 use crate::red_base::RedBase;
 use crate::rules;
@@ -168,8 +168,8 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     };
     let workspace = cx.workspace()?;
     let issue = cx.gather(&workspace, ISSUE, |_| frozen(&assignment, &red_base))?;
-    let at = Assignment::read(&workspace.path.join(issue.relative_path()))
-        .and_then(|gathered| gathered.issue_ref())
+    let at = gathered_in(&workspace, &issue)?
+        .issue_ref()
         .map_err(|why| Stop::GatherFailed {
             name: ISSUE.into(),
             why,
