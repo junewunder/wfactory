@@ -7,11 +7,7 @@ use std::process::Command;
 use wf::{Value, json};
 
 const GATE: &str = "xtask_check";
-<<<<<<< HEAD
-const FOCUSED_JOBS: &str = "test, build, clippy, land_fifty, land_thirty, land_pairs";
-=======
 const FOCUSED_JOBS: &str = "test, build, clippy, land_fifty, land_ten, land_thirty";
->>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
 
 fn call(tool: &str, arguments: &Value) -> Value {
     json!({

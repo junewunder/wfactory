@@ -66,6 +66,7 @@ impl Plan {
 pub struct Script {
     pub(crate) base: BTreeMap<String, String>,
     changes: Vec<Change>,
+    repairs: BTreeMap<ChangeId, Edit>,
 }
 
 impl Script {
@@ -87,6 +88,7 @@ impl Script {
             random,
             names,
             base: BTreeMap::new(),
+            repairs: BTreeMap::new(),
         };
         writer.common_files();
         let mut written: Vec<_> = groups
@@ -101,6 +103,7 @@ impl Script {
         Script {
             base: writer.base,
             changes,
+            repairs: writer.repairs,
         }
     }
 
@@ -143,12 +146,20 @@ impl Script {
         }
         pair.iter().try_for_each(|change| change.apply(tree))
     }
+
+    pub fn repair(&self, tree: &Path, id: &ChangeId) -> Result<(), Error> {
+        self.repairs
+            .get(id)
+            .ok_or_else(|| Error::NoRepair { change: id.clone() })?
+            .apply(tree)
+    }
 }
 
 struct Writer {
     random: Random,
     names: Names,
     base: BTreeMap<String, String>,
+    repairs: BTreeMap<ChangeId, Edit>,
 }
 
 impl Writer {
@@ -299,14 +310,15 @@ impl Writer {
         } else {
             (other, one)
         };
-        let kind = |with: &ChangeId| Kind::Breaks {
-            with: with.clone(),
-            repair: Edit::ReplaceLine {
-                path: page_file(using),
-                old: uses(&old),
-                new: uses(&new),
-            },
+        let kind = |with: &ChangeId| Kind::Breaks { with: with.clone() };
+        let repair = Edit::ReplaceLine {
+            path: page_file(using),
+            old: uses(&old),
+            new: uses(&new),
         };
+        for id in [one, other] {
+            self.repairs.insert(id.clone(), repair.clone());
+        }
         let use_title = format!("Add a page that uses {old}");
         let rename = Change {
             id: renaming.clone(),

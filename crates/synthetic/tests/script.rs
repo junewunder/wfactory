@@ -106,7 +106,7 @@ impl World {
             .changes()
             .iter()
             .filter_map(|change| match &change.kind {
-                Kind::SameFile { with, .. } | Kind::Breaks { with, .. } => {
+                Kind::SameFile { with, .. } | Kind::Breaks { with } => {
                     Some((change, self.script.change(with).unwrap()))
                 }
                 Kind::Independent | Kind::Chained { .. } | Kind::Crowd { .. } => None,
@@ -224,7 +224,7 @@ fn a_breaking_pair_passes_alone_merges_cleanly_and_then_fails_until_it_is_repair
             let ran = world.check();
             assert!(!ran.passed, "{} and {} passed", one.id, other.id);
             assert!(ran.said.contains("which no file in terms/ defines"));
-            one.repair(world.tree()).unwrap();
+            world.script.repair(world.tree(), &one.id).unwrap();
             world.assert_passes("with a breaking pair repaired");
             world.back_to_base();
         }
@@ -353,8 +353,9 @@ fn repair_refuses_a_change_that_breaks_no_other() {
         independent: 1,
         ..Plan::default()
     });
-    let said = world.script.changes()[0]
-        .repair(world.tree())
+    let said = world
+        .script
+        .repair(world.tree(), &world.script.changes()[0].id)
         .unwrap_err()
         .to_string();
     assert!(said.contains("the script has no repair for c001"), "{said}");
@@ -377,7 +378,7 @@ fn only_the_named_pairs_and_chains_of_a_mixed_script_affect_each_other() {
         let mut merged: Vec<&ChangeId> = Vec::new();
         for change in world.script.changes() {
             let clashes = match &change.kind {
-                Kind::Breaks { with, .. }
+                Kind::Breaks { with }
                 | Kind::SameFile {
                     with,
                     meeting: Meeting::Conflicts,

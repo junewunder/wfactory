@@ -1,13 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-<<<<<<< HEAD
 use std::process::{Command, Output};
-use std::sync::Arc;
-use std::time::Duration;
-=======
-use std::process::Command;
 use std::sync::{Arc, Mutex};
->>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
+use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
@@ -82,7 +77,6 @@ pub struct Rounds {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-<<<<<<< HEAD
 pub struct StackGate {
     pub pull_requests: Vec<u64>,
     pub passed: bool,
@@ -99,12 +93,13 @@ pub struct Race {
     pub lanes: usize,
     pub lands_stacks: bool,
     pub shown_together: Vec<Vec<ChangeId>>,
-=======
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckRan {
     pub head: String,
     pub passed: bool,
     pub default_branch_after: String,
->>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
 }
 
 pub struct Landing {
@@ -114,11 +109,8 @@ pub struct Landing {
     pub repository: Repository,
     pub ended: BTreeMap<ChangeId, Ended>,
     pub asked: Vec<String>,
-<<<<<<< HEAD
     pub stacks: Stacks,
-=======
     pub checks: Vec<CheckRan>,
->>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
 }
 
 pub fn works_its_change(script: &Script, change: &Change, spec: &JobSpec) -> SessionPlan {
@@ -152,14 +144,13 @@ pub fn works_its_change(script: &Script, change: &Change, spec: &JobSpec) -> Ses
     }
 }
 
-<<<<<<< HEAD
 pub fn repairs_what_is_sent_back(
     without_a_repair: Vec<ChangeId>,
 ) -> impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static {
     move |script, change, spec| {
         let prompt = support::prompt_of(spec);
         let Some((_, found)) = prompt.split_once(STACK_FINDINGS) else {
-            return works_its_change(script, change, &spec.dir);
+            return works_its_change(script, change, spec);
         };
         if without_a_repair.contains(&change.id) {
             let refusal = found
@@ -171,18 +162,15 @@ pub fn repairs_what_is_sent_back(
                 &format!("the script has no repair: {refusal}"),
             );
         }
-        match change.repair(&spec.dir) {
+        match script.repair(&spec.dir, &change.id) {
             Ok(()) => SessionPlan::says(Submitted::Done, "repaired"),
             Err(error) => SessionPlan::says(Submitted::Cant, &error.to_string()),
         }
     }
 }
 
-pub fn keeps_only_its_own_side(_: &Script, change: &Change, tree: &Path) -> SessionPlan {
-=======
 pub fn keeps_only_its_own_side(_: &Script, change: &Change, spec: &JobSpec) -> SessionPlan {
     let tree = spec.dir.as_path();
->>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
     if merge_under_way(tree) {
         keeps_side_of_conflicts("--ours", tree);
     } else {
@@ -262,26 +250,19 @@ fn lands_with(
     }
 }
 
-<<<<<<< HEAD
-fn runs_the_check_in(tree: &Path) -> Output {
-    Command::new(CHECK[0])
-        .args(&CHECK[1..])
-        .current_dir(tree)
-=======
 fn tip_of_the_default_branch(origin: &Path) -> String {
     git(origin, &["rev-parse", synthetic::BRANCH])
 }
 
-fn runs_for_real(spec: &JobSpec, origin: &Path, checks: &Mutex<Vec<CheckRan>>) -> Vec<Observed> {
-    let ran = Command::new(&spec.command[0])
-        .args(&spec.command[1..])
-        .current_dir(&spec.dir)
->>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
+fn runs_the_check_in(tree: &Path) -> Output {
+    Command::new(CHECK[0])
+        .args(&CHECK[1..])
+        .current_dir(tree)
         .output()
         .unwrap()
 }
 
-fn runs_for_real(spec: &JobSpec) -> Vec<Observed> {
+fn runs_for_real(spec: &JobSpec, origin: &Path, checks: &Mutex<Vec<CheckRan>>) -> Vec<Observed> {
     let ran = runs_the_check_in(&spec.dir);
     std::fs::write(&spec.output, [ran.stdout, ran.stderr].concat()).unwrap();
     checks.lock().unwrap().push(CheckRan {
@@ -335,27 +316,13 @@ fn land_through(
     arrange_outside_pushes: impl FnOnce(&FakeGh),
     session: impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static,
 ) -> Landing {
-    land_in(
-        script,
-        &Race {
-            program,
-            lanes,
-            lands_stacks: false,
-            shown_together: Vec::new(),
-        },
-        move |script, change, spec| session(script, change, &spec.dir),
-    )
-}
-
-fn says_each_pass_to(gh: FakeGh) -> impl Fn(&JobSpec) -> Vec<Observed> + Send + Sync + 'static {
-    move |spec| {
-        let ran = runs_for_real(spec);
-        if ran == [exited(0)] {
-            let checked = git(&spec.dir, &["rev-parse", "HEAD"]);
-            gh.status(&checked, GATE_STATUS, "success");
-        }
-        ran
-    }
+    let race = Race {
+        program,
+        lanes,
+        lands_stacks: false,
+        shown_together: Vec::new(),
+    };
+    land_in(script, &race, arrange_outside_pushes, session)
 }
 
 fn notes_each_landing_among_the_calls(gh: &FakeGh) {
@@ -375,6 +342,7 @@ fn notes_each_landing_among_the_calls(gh: &FakeGh) {
 pub fn land_in(
     script: Script,
     race: &Race,
+    arrange_outside_pushes: impl FnOnce(&FakeGh),
     session: impl Fn(&Script, &Change, &JobSpec) -> SessionPlan + Send + Sync + 'static,
 ) -> Landing {
     let dir = tempfile::tempdir().unwrap();
@@ -383,25 +351,26 @@ pub fn land_in(
         Harness::with_repositories(dir, repository.remote.clone(), repository.clone.clone());
     let gh = FakeGh::new(&harness);
     std::fs::write(gh.state.join("checks"), PASSED).unwrap();
-<<<<<<< HEAD
-    if race.shown_together.is_empty() {
-        harness.check_does(&CHECK.join(" "), runs_for_real);
-    } else {
-        harness.check_does(&CHECK.join(" "), says_each_pass_to(gh.clone()));
+    arrange_outside_pushes(&gh);
+    let checks = Arc::new(Mutex::new(Vec::new()));
+    let (origin, checked) = (harness.origin.clone(), checks.clone());
+    let says_passes_to = (!race.shown_together.is_empty()).then(|| gh.clone());
+    if says_passes_to.is_some() {
         notes_each_landing_among_the_calls(&gh);
     }
+    harness.check_does(&CHECK.join(" "), move |spec| {
+        let ran = runs_for_real(spec, &origin, &checked);
+        if let Some(gh) = &says_passes_to
+            && ran == [exited(0)]
+        {
+            let head = git(&spec.dir, &["rev-parse", "HEAD"]);
+            gh.status(&head, GATE_STATUS, "success");
+        }
+        ran
+    });
 
     let script = Arc::new(script);
-    let units: BTreeMap<UnitId, ChangeId> = script
-        .changes()
-        .iter()
-        .map(|change| {
-            let unit = Tracker::new(&mut harness.store())
-                .add(&change.title, change.id.as_str(), KIND, harness.clock.now())
-                .unwrap();
-            (unit, change.id.clone())
-        })
-        .collect();
+    let units = queue(&harness, &script);
     for (at, together) in race.shown_together.iter().enumerate() {
         let branches: Vec<String> = units
             .iter()
@@ -410,17 +379,6 @@ pub fn land_in(
             .collect();
         gh.holds_until_all_are_green(&format!("together-{at}"), &branches);
     }
-=======
-    arrange_outside_pushes(&gh);
-    let checks = Arc::new(Mutex::new(Vec::new()));
-    let (origin, checked) = (harness.origin.clone(), checks.clone());
-    harness.check_does(&CHECK.join(" "), move |spec| {
-        runs_for_real(spec, &origin, &checked)
-    });
-
-    let script = Arc::new(script);
-    let units = queue(&harness, &script);
->>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
     let change_of = units.clone();
     let scripted = script.clone();
     harness.sessions_know_their_unit(move |unit, spec| {
@@ -480,8 +438,8 @@ pub fn land_in(
         repository,
         ended,
         asked,
-<<<<<<< HEAD
         stacks,
+        checks,
     }
 }
 
@@ -518,9 +476,6 @@ fn lands_stacks_while(harness: &Harness, gh: &FakeGh, lanes_work: impl Fn() -> b
         }
     }
     stacks
-=======
-        checks,
-    }
 }
 
 fn queue(harness: &Harness, script: &Script) -> BTreeMap<UnitId, ChangeId> {
@@ -541,7 +496,6 @@ fn queue(harness: &Harness, script: &Script) -> BTreeMap<UnitId, ChangeId> {
         .into_iter()
         .map(|(change, unit)| (unit, change.clone()))
         .collect()
->>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
 }
 
 fn works_until_empty(
@@ -582,9 +536,7 @@ pub fn pairs_of(script: &Script) -> Vec<[ChangeId; 2]> {
         .changes()
         .iter()
         .filter_map(|change| match &change.kind {
-            Kind::Breaks { with, .. } if change.id < *with => {
-                Some([change.id.clone(), with.clone()])
-            }
+            Kind::Breaks { with } if change.id < *with => Some([change.id.clone(), with.clone()]),
             _ => None,
         })
         .collect()

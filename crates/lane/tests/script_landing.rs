@@ -375,7 +375,12 @@ fn assert_the_second_of_each_pair_is_refused(script: Script, lanes: usize) {
         lanes,
         shown_together: pairs_of(&script).into_iter().map(Vec::from).collect(),
     };
-    let landing = land_in(script, &race, repairs_what_is_sent_back(unrepaired.clone()));
+    let landing = land_in(
+        script,
+        &race,
+        |_| (),
+        repairs_what_is_sent_back(unrepaired.clone()),
+    );
     landing.assert_both_of_each_pair_passed_before_either_landed();
     landing.assert_the_check_passes_at_every_commit();
     landing.assert_one_merge_per_done_change();
@@ -433,7 +438,7 @@ fn of_each_breaking_pair_on_two_lanes_the_first_lands_and_the_second_is_repaired
 }
 
 #[test]
-#[ignore = "lands four breaking pairs among eight other changes: start the job land_pairs"]
+#[ignore = "lands four breaking pairs among eight other changes: run cargo test -p lane --test script_landing -- --ignored four_breaking_pairs"]
 fn four_breaking_pairs_among_eight_changes_on_four_lanes_never_turn_the_default_branch_red() {
     assert_the_second_of_each_pair_is_refused(breaking(4, 8), 4);
 }
@@ -448,7 +453,7 @@ fn lanes_that_merge_as_checked_turn_the_default_branch_red_at_the_second_of_a_pa
         lanes: 2,
         shown_together: vec![everything],
     };
-    let landing = land_in(script, &race, repairs_what_is_sent_back(Vec::new()));
+    let landing = land_in(script, &race, |_| (), repairs_what_is_sent_back(Vec::new()));
     landing.assert_every_change_landed_once();
     landing.assert_both_of_each_pair_passed_before_either_landed();
     let commits = landing.commits_on_the_default_branch();

@@ -228,11 +228,7 @@ fn each_ask_logs_what_the_arm_gave() {
             "fingerprint": fingerprint,
             "worker": worker,
             "checks": "xtask_check",
-<<<<<<< HEAD
-            "jobs": "test,build,clippy,land_fifty,land_thirty,land_pairs",
-=======
             "jobs": "test,build,clippy,land_fifty,land_ten,land_thirty",
->>>>>>> bcf7a61a0eb1d8bca0c72f3935ee9780fa25c1c0
             "first_inputs": inputs,
             "first_inputs_bytes": bytes,
             "rules_bytes": rules::text().len(),
