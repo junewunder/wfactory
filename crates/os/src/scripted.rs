@@ -450,23 +450,25 @@ impl Os for Scripted {
             .started
             .values()
             .filter(|spec| spec.promises())
-            .filter(|spec| {
-                matches!(
-                    script.seen.get(&spec.name),
-                    Some(Observed::Starting | Observed::Running { .. } | Observed::Unknown { .. })
-                )
+            .filter_map(|spec| match script.seen.get(&spec.name)? {
+                Observed::NotStarted => Some((spec, false)),
+                Observed::Starting | Observed::Running { .. } | Observed::Unknown { .. } => {
+                    Some((spec, true))
+                }
+                Observed::Absent | Observed::Ended(_) => None,
             })
-            .map(|spec| Promised {
+            .map(|(spec, started)| Promised {
                 name: spec.name.clone(),
+                started,
                 memory_needed: spec.memory_needed,
                 slots: spec.slots.clone(),
-                held: script
-                    .held
-                    .get(&spec.name)
-                    .cloned()
-                    .unwrap_or_else(|| Memory::Unknown {
+                held: match script.held.get(&spec.name) {
+                    _ if !started => Memory::Known { bytes: 0 },
+                    Some(held) => held.clone(),
+                    None => Memory::Unknown {
                         why: format!("{NOT_SCRIPTED} what {} holds", spec.name),
-                    }),
+                    },
+                },
                 peak: script.peaks.get(&spec.name).copied(),
                 earlier_peak: spec.memory_needed.and(spec.memory_earlier_peak),
                 earlier_curve: spec.memory_needed.and(spec.memory_earlier_curve.clone()),

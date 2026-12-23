@@ -7,7 +7,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 
 use crate::promised::Gate;
-use crate::{JobName, JobSpec, Memory, Promised, Unreachable};
+use crate::{JobName, JobSpec, Promised, Unreachable};
 
 const RESERVED_AT: &str = "WF_RESERVED_AT";
 const RESERVATIONS: &str = "reserved";
@@ -85,7 +85,7 @@ fn parse(name: JobName, text: &str, launcher_gone: bool) -> Option<Reserved> {
         .find_map(|entry| entry.strip_prefix(RESERVED_AT)?.strip_prefix('='))?;
     Some(Reserved {
         at: Timestamp::from_millisecond(at.parse().ok()?).ok()?,
-        promised: Promised::from_env(name, &entries, Memory::Known { bytes: 0 }, None)?,
+        promised: Promised::not_started(name, &entries)?,
         launcher_gone,
     })
 }

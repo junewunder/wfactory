@@ -238,7 +238,7 @@ impl<'a> Jobs<'a> {
         match self.os.start(&spec) {
             Ok(()) => {
                 if let Some(reservation) = reservation {
-                    reservation.started();
+                    reservation.loaded();
                 }
                 self.launched_unless_it_ended_meanwhile(job.id)
             }

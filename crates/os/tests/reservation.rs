@@ -71,6 +71,7 @@ fn a_reservation_made_under_the_lock_is_read_back_whole_after_it_and_is_gone_onc
         Ok(vec![Reserved {
             promised: Promised {
                 name: spec().name,
+                started: false,
                 memory_needed: Some(123),
                 slots: spec().slots,
                 held: Memory::Known { bytes: 0 },

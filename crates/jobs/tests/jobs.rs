@@ -2039,6 +2039,7 @@ fn what_a_refusal_lacks_names_the_memory_the_full_slots_and_an_unreadable_machin
 fn a_unit_with_no_launch_time_holds_its_whole_need() {
     let service = Promised {
         name: JobName::new("wf-0bad0001-1").unwrap(),
+        started: true,
         memory_needed: Some(7 * GIB),
         slots: Vec::new(),
         held: Memory::Known { bytes: 500 * MIB },
@@ -2155,6 +2156,7 @@ const IN_USE: u64 = 737 * MIB;
 fn settled(id: u32) -> Promise {
     let service = Promised {
         name: JobName::new(format!("wf-0bad0001-{id}")).unwrap(),
+        started: true,
         memory_needed: Some(4 * GIB),
         slots: Vec::new(),
         held: Memory::Known { bytes: IN_USE },
@@ -2264,6 +2266,7 @@ fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps
     let using = |id: u32, peak: u64, launched: i64, curve: Option<&str>| {
         let service = Promised {
             name: JobName::new(format!("wf-0bad0001-{id}")).unwrap(),
+            started: true,
             memory_needed: Some(GIB),
             slots: Vec::new(),
             held: Memory::Known { bytes: GIB },
@@ -2836,7 +2839,7 @@ fn a_refusal_because_the_lock_was_busy_says_so_and_not_that_there_is_no_room() {
 const LAUNCHES_UNTIL_KILLED: &str = "WF_TEST_LAUNCHES_UNTIL_KILLED_IN";
 const ASKED: &str = "asked";
 
-fn machine_in(dir: &std::path::Path, systemd_run: &str) -> Systemd {
+fn machine_in(dir: &std::path::Path, systemd_run: &str, systemctl: &str) -> Systemd {
     let program = |name: &str, body: &str| {
         let path = dir.join(name);
         os::write_program(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -2845,7 +2848,7 @@ fn machine_in(dir: &std::path::Path, systemd_run: &str) -> Systemd {
     let meminfo = dir.join("meminfo");
     std::fs::write(&meminfo, "MemTotal: 1 kB\nMemAvailable: 13631488 kB\n").unwrap();
     Systemd::new()
-        .with_systemctl(program("systemctl", "exit 0"))
+        .with_systemctl(program("systemctl", systemctl))
         .with_systemd_run(program("systemd-run", systemd_run))
         .with_meminfo(meminfo)
         .with_admission_lock(dir.join("admission.lock"))
@@ -2859,6 +2862,7 @@ fn a_launch_made_only_to_be_killed_by_the_test_that_starts_it() {
     let machine = machine_in(
         &dir,
         &format!("touch {}/{ASKED}\nexec sleep 30", dir.display()),
+        "exit 0",
     );
     let fixture = Fixture::new();
     let mut store = fixture.other_store();
@@ -2895,7 +2899,7 @@ fn a_launcher_killed_before_its_job_started_gives_back_what_it_reserved_once_its
     launcher.wait().unwrap();
     assert!(machine.reserved().unwrap()[0].launcher_gone);
 
-    let machine = machine_in(shared.path(), "exit 0");
+    let machine = machine_in(shared.path(), "exit 0", "exit 0");
     let fixture = Fixture::new();
     let mut store = fixture.store();
     let mut jobs = Jobs::new(&mut store, &machine);
@@ -2911,6 +2915,96 @@ fn a_launcher_killed_before_its_job_started_gives_back_what_it_reserved_once_its
     assert_eq!(ended[0]["event"], "launcher_gone");
     assert_eq!(ended[0]["to"], "given_back");
     assert_eq!(machine.reserved(), Ok(Vec::new()));
+}
+
+fn first_job_shown(active: &str, sub: &str, exec_main_code: u8) -> String {
+    format!(
+        "Id={PREFIX}1.service
+LoadState=loaded
+ActiveState={active}
+SubState={sub}
+MainPID=0
+Result=success
+ExecMainCode={exec_main_code}
+ExecMainStatus=0
+MemoryCurrent=[not set]
+MemoryPeak=[not set]
+Environment=WF_MEMORY_NEEDED={} WF_SLOTS=heavy
+",
+        10 * GIB
+    )
+}
+
+#[test]
+fn a_stalled_launch_found_loaded_but_still_queued_holds_its_memory_and_slots_until_its_job_ends() {
+    let shared = tempfile::tempdir().unwrap();
+    let dir = shared.path().display();
+    let shown = shared.path().join("shown");
+    std::fs::write(&shown, first_job_shown("inactive", "dead", 0)).unwrap();
+    let machine = machine_in(
+        shared.path(),
+        &format!("[ -e {dir}/looked ] || exec sleep 60"),
+        &format!(
+            "case \"$*\" in *{PREFIX}1.service) touch {dir}/looked;; esac\n[ ! -e {dir}/looked ] || cat {dir}/shown"
+        ),
+    )
+    .with_limit(WAITS_FOR_A_FAKE_THAT_ANSWERS)
+    .with_launch_limits(LaunchLimits {
+        first_try: GIVES_UP,
+        look: WAITS_FOR_A_FAKE_THAT_ANSWERS,
+        second_try: WAITS_FOR_A_FAKE_THAT_ANSWERS,
+    });
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &machine).with_policy(heavy_slots(1));
+    let stalled = Request {
+        slots: vec![String::from("heavy")],
+        ..fixture.needing(10)
+    };
+    let (first, capture) = captured(|| jobs.launch(&stalled, "lane", at(0)).unwrap());
+    assert_eq!(first.state, State::Launching);
+    assert_eq!(capture.named("os.launch")[0]["ended"], "found_by_name");
+    assert_eq!(machine.observe(&first.name), Observed::NotStarted);
+    assert_eq!(machine.reserved(), Ok(Vec::new()));
+    let ended = capture.named(jobs::RESERVATION_ENDED_EVENT);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["event"], "loaded");
+    assert_eq!(ended[0]["to"], "held_by_its_job");
+
+    for second in [1, 31, 3600] {
+        let refused = no_room(jobs.launch(&fixture.needing(10), "lane", at(second)));
+        assert_eq!(refused.room.promised.len(), 1, "at {second}: {refused}");
+        assert_eq!(refused.room.promised[0].held_back, 10 * GIB);
+        let refused = no_room(jobs.launch(&fixture.taking(&["heavy"]), "lane", at(second)));
+        assert_eq!(
+            refused.room.slot("heavy").held_by,
+            std::slice::from_ref(&first.name)
+        );
+    }
+
+    std::fs::write(&shown, first_job_shown("active", "exited", 1)).unwrap();
+    jobs.launch(&stalled, "lane", at(3601)).unwrap();
+}
+
+#[test]
+fn a_queued_job_is_counted_at_its_commands_earlier_peak_as_it_was_admitted() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(20));
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let earlier = jobs.launch(&fixture.needing(1), "lane", at(-100)).unwrap();
+    fixture.os.set(&earlier.name, peaked(8 * GIB, -50));
+    jobs.observe(earlier.id, at(-50)).unwrap();
+    let queued = jobs.launch(&fixture.needing(1), "lane", at(0)).unwrap();
+    fixture.os.set(&queued.name, Observed::NotStarted);
+    let room = jobs.room(at(3600)).unwrap();
+    assert_eq!(room.promised.len(), 1);
+    assert_eq!(room.promised[0].name, queued.name);
+    assert_eq!(
+        room.promised[0].expected.basis,
+        Basis::EarlierRuns { peak: 8 * GIB }
+    );
+    assert_eq!(room.promised[0].held_back, 8 * GIB);
 }
 
 #[test]

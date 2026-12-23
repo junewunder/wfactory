@@ -1,6 +1,6 @@
 stateDiagram-v2
     [*] --> reserved
-    reserved --> held_by_its_job: started
+    reserved --> held_by_its_job: loaded
     reserved --> given_back: launch_failed
     reserved --> given_back: launcher_gone
     held_by_its_job --> [*]

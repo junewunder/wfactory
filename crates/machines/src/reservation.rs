@@ -13,7 +13,7 @@ pub enum State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, EnumIter, IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Event {
-    Started,
+    Loaded,
     LaunchFailed,
     LauncherGone,
 }
@@ -26,7 +26,7 @@ impl Machine for State {
     const NAME: &'static str = "reservation";
     const INITIAL: Self = S::Reserved;
     const TABLE: &'static [(Self, Event, Self)] = &[
-        (S::Reserved, E::Started, S::HeldByItsJob),
+        (S::Reserved, E::Loaded, S::HeldByItsJob),
         (S::Reserved, E::LaunchFailed, S::GivenBack),
         (S::Reserved, E::LauncherGone, S::GivenBack),
     ];
@@ -48,11 +48,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_started_job_takes_over_what_was_reserved_for_it() {
+    fn only_a_job_the_service_manager_has_loaded_takes_over_what_was_reserved_for_it() {
         for event in Event::iter() {
             assert_eq!(
                 State::Reserved.on(event) == Some(State::HeldByItsJob),
-                event == Event::Started,
+                event == Event::Loaded,
                 "{event}"
             );
         }

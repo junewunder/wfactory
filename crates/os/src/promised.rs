@@ -27,14 +27,16 @@ pub const PROMISE_ENV: [&str; 5] = [
     SLOTS_ENV,
 ];
 pub const PROMISED_PROPERTIES: &str =
-    "Id,ActiveState,SubState,Environment,MemoryCurrent,MemoryPeak";
+    "Id,ActiveState,SubState,ExecMainCode,Environment,MemoryCurrent,MemoryPeak";
 pub const ADMISSION_LOCK: &str = "wf/admission.lock";
 pub const ADMISSION_WAIT: Duration = Duration::from_secs(60);
+const NEVER_RAN: &str = "0";
 const ADMISSION_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Promised {
     pub name: JobName,
+    pub started: bool,
     pub memory_needed: Option<u64>,
     pub slots: Vec<String>,
     pub held: Memory,
@@ -171,10 +173,14 @@ pub fn parse_promised(text: &str) -> Vec<Promised> {
             };
             let name = get("Id")?.strip_suffix(".service")?;
             let name = JobName::new(name).ok()?;
-            if !holds_its_promise(get("ActiveState")?, get("SubState").unwrap_or("")) {
+            let env = environment(get("Environment").unwrap_or(""));
+            let active = get("ActiveState")?;
+            if active == "inactive" && get("ExecMainCode") == Some(NEVER_RAN) {
+                return Promised::not_started(name, &env);
+            }
+            if !holds_its_promise(active, get("SubState").unwrap_or("")) {
                 return None;
             }
-            let env = environment(get("Environment").unwrap_or(""));
             let peak = get("MemoryPeak")
                 .and_then(|text| text.parse::<u64>().ok())
                 .filter(|bytes| *bytes != u64::MAX);
@@ -187,18 +193,21 @@ pub fn parse_promised(text: &str) -> Vec<Promised> {
                     ),
                 },
             };
-            Promised::from_env(name, &env, held, peak)
+            Promised::started(name, &env, held, peak)
         })
         .collect()
 }
 
 impl Promised {
-    pub(crate) fn from_env(
-        name: JobName,
-        env: &[String],
-        held: Memory,
-        peak: Option<u64>,
-    ) -> Option<Promised> {
+    pub(crate) fn not_started(name: JobName, env: &[String]) -> Option<Promised> {
+        let started = Promised::started(name, env, Memory::Known { bytes: 0 }, None)?;
+        Some(Promised {
+            started: false,
+            ..started
+        })
+    }
+
+    fn started(name: JobName, env: &[String], held: Memory, peak: Option<u64>) -> Option<Promised> {
         let entry = |key: &str| {
             env.iter()
                 .find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
@@ -217,6 +226,7 @@ impl Promised {
         }
         Some(Promised {
             name,
+            started: true,
             memory_needed,
             slots,
             held,
@@ -441,11 +451,27 @@ Id=wf-0a1b2c3d-5.service
 ActiveState=failed
 SubState=failed
 MemoryCurrent=[not set]
+ExecMainCode=1
+Environment=WF_MEMORY_NEEDED=9
+
+Id=wf-0a1b2c3d-6.service
+ActiveState=inactive
+SubState=dead
+ExecMainCode=0
+MemoryCurrent=[not set]
+MemoryPeak=[not set]
+Environment=WF_MEMORY_NEEDED=9 WF_MEMORY_EARLIER_PEAK=7
+
+Id=wf-0a1b2c3d-7.service
+ActiveState=inactive
+SubState=dead
+ExecMainCode=1
+MemoryCurrent=[not set]
 Environment=WF_MEMORY_NEEDED=9
 ";
 
     #[test]
-    fn a_live_unit_that_carries_a_need_or_slots_is_a_promise_with_its_peak_earlier_peak_and_launch_time_and_an_ended_one_is_not()
+    fn a_live_or_queued_unit_that_carries_a_need_or_slots_is_a_promise_with_its_peak_earlier_peak_and_launch_time_and_an_ended_one_is_not()
      {
         let promised = parse_promised(SHOWN);
         assert_eq!(
@@ -453,6 +479,7 @@ Environment=WF_MEMORY_NEEDED=9
             vec![
                 Promised {
                     name: JobName::new("wf-0a1b2c3d-1").unwrap(),
+                    started: true,
                     memory_needed: Some(123),
                     slots: vec![String::from("heavy"), String::from("gpu")],
                     held: Memory::Known { bytes: 221_184 },
@@ -463,6 +490,7 @@ Environment=WF_MEMORY_NEEDED=9
                 },
                 Promised {
                     name: JobName::new("wf-0a1b2c3d-3").unwrap(),
+                    started: true,
                     memory_needed: None,
                     slots: vec![String::from("heavy")],
                     held: Memory::Unknown {
@@ -470,6 +498,17 @@ Environment=WF_MEMORY_NEEDED=9
                     },
                     peak: None,
                     earlier_peak: None,
+                    earlier_curve: None,
+                    launched_at: None,
+                },
+                Promised {
+                    name: JobName::new("wf-0a1b2c3d-6").unwrap(),
+                    started: false,
+                    memory_needed: Some(9),
+                    slots: Vec::new(),
+                    held: Memory::Known { bytes: 0 },
+                    peak: None,
+                    earlier_peak: Some(7),
                     earlier_curve: None,
                     launched_at: None,
                 },

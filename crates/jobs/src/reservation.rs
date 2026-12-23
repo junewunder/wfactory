@@ -20,8 +20,8 @@ impl Reservation {
         })
     }
 
-    pub(crate) fn started(mut self) {
-        self.end(Event::Started);
+    pub(crate) fn loaded(mut self) {
+        self.end(Event::Loaded);
     }
 
     fn end(&mut self, event: Event) {
@@ -55,7 +55,7 @@ fn ended(name: &JobName, from: State, event: Event) -> Option<State> {
         };
     }
     match event {
-        Event::Started => log!(tracing::Level::DEBUG),
+        Event::Loaded => log!(tracing::Level::DEBUG),
         Event::LaunchFailed | Event::LauncherGone => log!(tracing::Level::WARN),
     }
     Some(to)
@@ -85,7 +85,7 @@ impl Counted {
             let given_up = now.duration_since(reservation.at) > launch_timeout;
             if reservation.launcher_gone && (measured || given_up) {
                 let event = if seen {
-                    Event::Started
+                    Event::Loaded
                 } else {
                     Event::LauncherGone
                 };
@@ -97,6 +97,8 @@ impl Counted {
                 not_started.push(reservation.promised);
             }
         }
+        let (running, queued) = running.into_iter().partition(|service| service.started);
+        not_started.extend::<Vec<Promised>>(queued);
         Counted {
             running,
             not_started,
