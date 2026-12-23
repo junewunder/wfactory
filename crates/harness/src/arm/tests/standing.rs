@@ -13,10 +13,11 @@ use crate::{Given, Reported, judge_changes};
 const PLAN_FIRST: &str = "plan-first";
 const ANOTHER_MODEL: &str = "claude-test-1";
 
-pub fn one_candidate_per_kind_of_change() -> [&'static str; 7] {
+pub fn one_candidate_per_kind_of_change() -> [&'static str; 8] {
     [
         "current+no-rule-machine-first",
         "current+no-job-build",
+        "current+no-tool-read_inputs",
         "current+no-first-inputs",
         "current+up-front-machine-first",
         "current+cue-machine-first",
@@ -80,6 +81,13 @@ fn declared(from: Ask, written: &str) -> Ask {
                 ..from
             }
         }
+        Change::WithoutTool(tool) => Ask {
+            worker: Some(WorkerChoice {
+                name: Some(format!("claude-without-{tool}")),
+                ..from.worker.unwrap_or_default()
+            }),
+            ..from
+        },
         Change::WithoutFirstInputs => Ask {
             read_first: Vec::new(),
             ..from
@@ -149,6 +157,7 @@ fn each_arm_differs_from_its_base_only_in_the_fields_its_changes_declare() {
     for (name, field) in one_candidate_per_kind_of_change().into_iter().zip([
         Some("prompt"),
         Some("may_start"),
+        Some("worker"),
         Some("read_first"),
         Some("prompt"),
         Some("prompt"),
@@ -203,6 +212,53 @@ fn removing_one_job_by_clearing_the_jobs_is_caught() {
         undeclared(&arm(CURRENT), &cleared),
         BTreeSet::from(["may_start".to_owned()]),
         "Take away the one job the name declares and no other"
+    );
+}
+
+#[test]
+fn hiding_read_inputs_by_giving_nothing_to_read_is_caught() {
+    let emptied = Arm {
+        first_inputs: FirstInputs {
+            work: Vec::new(),
+            fix: Vec::new(),
+        },
+        ..arm("current+no-tool-read_inputs")
+    };
+    assert_eq!(
+        undeclared(&arm(CURRENT), &emptied),
+        BTreeSet::from(["read_first".to_owned()]),
+        "Hide the tool and still gather the inputs"
+    );
+}
+
+#[test]
+fn an_arm_that_hides_a_tool_asks_for_the_worker_registered_to_hide_it() {
+    let base = arm(CURRENT);
+    for tool in worker::hideable_tools() {
+        let hiding = arm(&format!("current+no-tool-{tool}"));
+        assert_eq!(hiding.hidden_tool(), Some(tool));
+        for (from, given) in both_asks(&base).into_iter().zip(both_asks(&hiding)) {
+            let worker = Some(WorkerChoice::named(&worker::name_without(tool)));
+            assert_eq!(given, Ask { worker, ..from });
+        }
+    }
+    let another_model = arm("current+model-claude-test-1+no-tool-job");
+    assert_eq!(
+        another_model.worker,
+        Some(WorkerChoice {
+            model: Some(ANOTHER_MODEL.to_owned()),
+            ..WorkerChoice::named("claude-without-job")
+        })
+    );
+}
+
+#[test]
+fn an_arm_that_hides_a_tool_is_another_arm_once_the_default_worker_changes() {
+    let hiding = arm("current+no-tool-read_inputs");
+    assert_ne!(
+        hiding.fingerprint(&worker::claude()),
+        hiding.fingerprint(&worker::claude().settings("{}")),
+        "Hash the default worker too: the one that hides a tool is made from it"
     );
 }
 
@@ -285,11 +341,13 @@ fn every_single_removal_and_guide_has_a_name_that_gives_back_its_fingerprint() {
     let jobs = cargo_jobs()
         .into_iter()
         .map(|job| format!("no-job-{}", job.name));
+    let tools = worker::hideable_tools().map(|tool| format!("no-tool-{tool}"));
     let guides = guide_names()
         .flat_map(|name| ["up-front", "cue", "edit"].map(|moment| format!("{moment}-{name}")));
     let candidates = rules
         .into_iter()
         .chain(jobs)
+        .chain(tools)
         .chain(guides)
         .chain([
             "no-first-inputs".into(),
@@ -337,6 +395,34 @@ fn a_name_that_spells_no_arm_is_refused_with_what_it_could_say() {
         (
             "current+no-job-biuld",
             &["\"biuld\"", "test, build, clippy, land_fifty"],
+        ),
+        (
+            "current+no-tool-submit",
+            &[
+                "\"submit\"",
+                "may hide: github_read, run_check, read_inputs, ask_owner, past_answers, start_job, job.",
+            ],
+        ),
+        (
+            "current+no-tool-read_input",
+            &["\"read_input\"", "may hide: github_read, run_check"],
+        ),
+        (
+            "current+no-tool-job+no-tool-start_job",
+            &["already hides job: hide one tool"],
+        ),
+        (
+            "current+no-first-inputs+no-tool-read_inputs",
+            &["no first inputs, so its sessions are not offered read_inputs"],
+        ),
+        (
+            "minimal+no-tool-start_job",
+            &["no jobs, so its sessions are not offered start_job"],
+        ),
+        ("minimal+no-tool-job", &["no jobs"]),
+        (
+            "current+no-tool-job+model-claude-test-1",
+            &["current+model-claude-test-1+no-tool-job"],
         ),
         (
             "current+cue-machine",
