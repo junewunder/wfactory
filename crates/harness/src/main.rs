@@ -49,6 +49,8 @@ use crate::red_base::RedBase;
 use crate::tell_owner::Told;
 use crate::trial::Trial;
 
+const MANIFEST: &str = "crates/harness/Cargo.toml";
+const BINARY: &str = env!("CARGO_BIN_NAME");
 const READY: &str = "wf-ready";
 const READINESS: &[&[readiness::Question]] = &[readiness::GENERAL, readiness::HOUSE];
 const WORDS_FROM: WordsFrom = WordsFrom::SignedInAccount;
@@ -91,7 +93,7 @@ fn factory_asked_for() -> Result<Factory, String> {
 fn usual_factory() -> Result<Factory, String> {
     let factory = Factory::new("wfactory")
         .gh(github())
-        .built_from("crates/harness/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .built_from(MANIFEST, BINARY)
         .requires("claude")
         .worker(worker::claude())
         .max_sessions(MAX_SESSIONS)
