@@ -159,6 +159,32 @@ fn the_red_base_mode_the_factory_starts_with_is_the_one_its_lanes_are_given() {
 }
 
 #[test]
+fn a_misspelled_effort_is_refused_at_startup_and_lanes_are_always_given_claudes() {
+    let checkout = Checkout::new();
+    for name in ["WFACTORY_CLAUDE_EFFORT", "WFACTORY_CODEX_EFFORT"] {
+        let misspelled = refusal(&checkout.previews_up(&[(name, "hihg")]));
+        assert!(
+            misspelled.contains(name) && misspelled.contains("low, medium, high, xhigh or max"),
+            "{misspelled}"
+        );
+    }
+    let seen = checkout.at().join("given-to-lanes");
+    let tells = format!(
+        "#!/bin/sh\necho \"$WFACTORY_CLAUDE_EFFORT\" > '{}'\n",
+        seen.display()
+    );
+    os::write_program(checkout.at().join("bin/gh"), tells).unwrap();
+    for (env, given) in [
+        (&[][..], "high\n"),
+        (&[("WFACTORY_CLAUDE_EFFORT", "medium")], "medium\n"),
+    ] {
+        let up = checkout.previews_up(env);
+        assert!(up.status.success(), "{up:?}");
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), given);
+    }
+}
+
+#[test]
 fn reviews_are_on_or_off_and_need_a_model() {
     let checkout = Checkout::new();
     checkout.installs("codex");

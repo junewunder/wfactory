@@ -277,13 +277,17 @@ fn sources(top: &Path, change: &Change) -> anyhow::Result<(Option<String>, Optio
     Ok((before, after))
 }
 
-fn is_rust(path: &Path) -> bool {
+pub fn is_rust(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension == "rs")
 }
 
-fn is_test_file(path: &Path) -> bool {
+pub fn is_in_a_tests_folder(path: &Path) -> bool {
     path.parent()
         .is_some_and(|folder| folder.iter().any(|part| part == TESTS))
+}
+
+fn is_test_file(path: &Path) -> bool {
+    is_in_a_tests_folder(path)
         || (is_rust(path) && path.file_stem().is_some_and(|stem| stem == TESTS))
 }
 

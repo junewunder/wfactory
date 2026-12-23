@@ -90,6 +90,13 @@ impl WindowName {
         }
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            WindowName::FiveHour => "five_hour",
+            WindowName::SevenDay => "seven_day",
+        }
+    }
+
     pub fn lasting(minutes: u64) -> Option<WindowName> {
         match minutes {
             300 => Some(WindowName::FiveHour),
@@ -269,6 +276,18 @@ impl Usage {
             }
         }
         changed
+    }
+
+    fn moved_since(&self, before: &Usage) -> Vec<(WindowName, Reading, Option<Reading>)> {
+        let shown = |reading: &Reading| (reading.window.used_percent, reading.window.resets_at);
+        self.readings()
+            .into_iter()
+            .zip(before.readings())
+            .filter_map(|((name, kept), (_, replaced))| {
+                let kept = kept?;
+                (Some(shown(kept)) != replaced.map(shown)).then(|| (name, *kept, replaced.copied()))
+            })
+            .collect()
     }
 
     pub fn trusted(&self, now: Timestamp) -> Usage {
@@ -596,6 +615,7 @@ pub(crate) fn change_kept<T: Default + DeserializeOwned + Serialize>(
 }
 
 pub fn take_reading(
+    plan: Plan,
     path: &Path,
     limits: &RateLimits,
     read_at: Timestamp,
@@ -604,18 +624,32 @@ pub fn take_reading(
     if limits.is_empty() {
         return Ok(());
     }
+    let mut moved = Vec::new();
     change_usage(path, |usage| {
+        let before = usage.clone();
         let changed = usage.take(limits, read_at, now);
-        if changed {
-            tracing::debug!(
-                name: "usage.read",
-                five_hour = usage.five_hour.map(|reading| reading.window.used_percent),
-                seven_day = usage.seven_day.map(|reading| reading.window.used_percent),
-                "usage.read"
-            );
-        }
+        moved = usage.moved_since(&before);
         changed
-    })
+    })?;
+    for (window, kept, replaced) in moved {
+        log_moved(plan, window, kept, replaced);
+    }
+    Ok(())
+}
+
+fn log_moved(plan: Plan, window: WindowName, kept: Reading, replaced: Option<Reading>) {
+    tracing::debug!(
+        name: "usage.read",
+        provider = plan.name(),
+        window = window.name(),
+        used_percent = kept.window.used_percent,
+        resets_at = %kept.window.resets_at,
+        read_at = %kept.read_at,
+        replaced_used_percent = replaced.map(|reading| reading.window.used_percent),
+        replaced_resets_at = replaced.map(|reading| reading.window.resets_at.to_string()),
+        replaced_read_at = replaced.map(|reading| reading.read_at.to_string()),
+        "usage.read"
+    );
 }
 
 pub fn take_limit_hit(path: &Path, why: &str, at: Timestamp, now: Timestamp) -> Result<(), Error> {
@@ -1034,8 +1068,8 @@ mod tests {
             five_hour: None,
             seven_day: Some(window(used, at(6000))),
         };
-        super::take_reading(&path, &seven_day(17), at(7), at(8)).unwrap();
-        super::take_reading(&path, &seven_day(11), at(1), at(8)).unwrap();
+        super::take_reading(Plan::Claude, &path, &seven_day(17), at(7), at(8)).unwrap();
+        super::take_reading(Plan::Claude, &path, &seven_day(11), at(1), at(8)).unwrap();
         assert_eq!(
             super::read_usage(&path)
                 .seven_day
@@ -1073,7 +1107,8 @@ mod tests {
                             seven_day: Some(window(10 + n, at(6000))),
                         },
                     };
-                    super::take_reading(path, &limits, at(i64::from(n)), at(8)).unwrap();
+                    super::take_reading(Plan::Claude, path, &limits, at(i64::from(n)), at(8))
+                        .unwrap();
                 });
             }
         });

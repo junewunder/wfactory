@@ -15,6 +15,15 @@ pub struct RunImage {
 }
 
 pub fn copy(state_dir: &Path, build: &Build, exe: &Path) -> anyhow::Result<RunImage> {
+    copy_of(state_dir, build, exe, Path::new(os::RUNNING_IMAGE))
+}
+
+pub fn copy_of(
+    state_dir: &Path,
+    build: &Build,
+    exe: &Path,
+    image: &Path,
+) -> anyhow::Result<RunImage> {
     let dir = state_dir.join("run");
     fs::create_dir_all(&dir)?;
     let dir = dir.canonicalize()?;
@@ -37,7 +46,7 @@ pub fn copy(state_dir: &Path, build: &Build, exe: &Path) -> anyhow::Result<RunIm
         None
     } else {
         let partial = tempfile::TempPath::try_from_path(partial)?;
-        fs::copy(os::RUNNING_IMAGE, &partial)
+        fs::copy(image, &partial)
             .with_context(|| format!("cannot copy wf build {build} to {}", path.display()))?;
         fs::set_permissions(&partial, fs::Permissions::from_mode(0o700))?;
         Some(partial)

@@ -40,7 +40,27 @@ fn write(state: &Path, write: impl FnOnce()) {
     drop(guard);
 }
 
+fn offer_nothing(state: &Path, session_job: i64) {
+    let store = rusqlite::Connection::open(state.join(wf::DATABASE_FILE)).unwrap();
+    store
+        .execute(
+            "INSERT INTO effect (id, unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 1, ?1, 'session', ?2, 0)",
+            rusqlite::params![session_job, json!({"may_run": [], "may_start": []}).to_string()],
+        )
+        .unwrap();
+    store
+        .execute(
+            "UPDATE effect SET result = ?2, ended_at = 1 WHERE id = ?1",
+            rusqlite::params![
+                session_job,
+                json!({"said": "silent", "job": session_job}).to_string()
+            ],
+        )
+        .unwrap();
+}
+
 fn log_session(state: &Path, session_job: i64, calls: &[ToolCall]) {
+    offer_nothing(state, session_job);
     let transcript: Vec<String> = calls
         .iter()
         .map(|(tool, input)| {

@@ -40,9 +40,17 @@ Otherwise a rerun could inject them in another order. The units they strike rise
 
 The keeper looks for a killed lane every 2 seconds, and the lane then needs a look or two of its own. Judged the moment its bound passes, a run in recovery would read as a loss. So the check looks many times over 10 seconds, and an idle lane, a lapsed claim with its holder gone or a commit on no branch counts only if every look saw it. A lease lasts 30 minutes, too long to wait out, so a claim whose lease still runs is listed as still moving. The check reads the store itself, since `toy status` records jobs it finds ended and would change what is judged.
 
+### A soak times a recovery to the unit's next move, not to the service's return
+
+A restarted lane has recovered nothing until it takes work, so a job running again ends no measure. Nor does a renewed lease, which a lane stuck on its work also writes, a unit back in the queue, or one gone stuck, which waits for a person. The end is the store's row, so how often the rig looks does not blur it. The rig writes nothing to the store it judges, so no row tells of a fault: the start is read just before the rig acts, on the wall clock that dates the rows. Rows are read before the run is stopped, so the stop is no recovery. A unit done before the undo has nothing to recover.
+
 ### A soak proves a landing from its own attempt's checks after the last rebase
 
 The branch can move until the last rebase, so an earlier pass may be on a commit that never landed. For a lander's candidate, each landing check it was handed off with must have passed there; with none, each gate check. A lane landing its own work leaves no list, so its checks after the rebase count, or the gate's when it ran none. The push step says where a landing begins, so a stray commit beneath it is not taken for the unit's. A push cut off before it was recorded is no breach while its attempt can still record it. A scope's checks are not in the store, so a soak refuses to judge its landings.
+
+### A reproduction file gives the last 80 log lines about its unit, from the fault to the breach
+
+What the unit did between the two explains the breach. The slice begins at the last fault that struck the unit, or else the last one of any unit, as a fault can harm a unit it did not strike. It ends a second after the breach, because a change is logged just after the time it carries. Past 80 lines the oldest go. Every absolute path becomes a placeholder, since the log holds paths outside the run's directory too. A unit neither done nor explained gets a file as well, as lost work is a broken promise. A slow recovery gets none: its bound is no promise.
 
 ### A case's repository is fetched, never linked
 
@@ -52,9 +60,37 @@ A case replays a past assignment, and the commit that landed is its answer. A wo
 
 Read through today's types and defaults, a job list nobody journaled looks like an empty one, and a statement drawn from rules the record left out looks invented. So the record of what a session was given copies the journaled fields as they are and gives a reason for each one that is missing.
 
+The issue's prerequisites are read the same way, or a judge would blame a worker for an order it was never shown. The gathering drops issues by accounts the factory does not read and does not say from which list. A complete list can thus lack a blocker, so the number dropped is printed beside it.
+
+### A synthetic case's repository is built from its base alone
+
+A case written by hand has its answer's check beside its base in the checkout, so committing the case's directory, or fetching from the factory's repository, would hand the worker the sealed files. The repository is therefore made from the files under `base/` and nothing else. Its one commit has a fixed author and date and ignores the machine's git settings, so every machine starts from the same commit. Files git ignores are left out: a cache left by running the base by hand would change the case. Naming a unit or a landed revision too is refused, because nobody could tell which of the two answers the case is judged by.
+
+### A synthetic case names its own gate, and the arm does not change with it
+
+The factory's gate needs this workspace, so in a small tree it would fail every candidate whatever the worker did. The gate is the case's because the tree is: were it part of the arm, one arm would be another on each case and no two cases could be compared. It keeps the name of the factory's check, since the arm's rules tell a session to run that name. It is always strict, because how a red base is forgiven is read from what the factory's own gate prints. A changed gate changes the case's fingerprint, as it is part of what the worker is given.
+
 ### Opening a case says what for, and the opening is what is logged
 
 A harness tuned on the cases it is judged on looks better than it is. wf cannot tell tuning from judging, so the caller must say which, and a default would answer for someone who never thought about it. The log records the opening, not the finished copy, because an evaluation that fails halfway has still used the case.
+
+### A case is cut from the landing, never from the candidate
+
+A squash merge or a rebase makes a new commit, so the commit a session handed in is not what reached the branch, and a unit still waiting has one too. A file naming it would call unlanded work the answer. So the landed revision comes only from a recorded landing. A landing before the attempt a case replays does not count: that attempt's base may hold it.
+
+When the parent's text came from an account the factory does not read, the journal says there is a parent but not which. Falling back to the issue's own key could put siblings on both sides of the split, so the cut asks for the goal instead.
+
+### A case's fingerprint names what was asked, not where or when
+
+Results are compared across machines, so the fingerprint covers only what decides the work and its judging. Commit ids stay out because the tree says what the work started from. The copy of the sent prompt stays out because it holds paths of the machine that sent it. The reason a field is unknown stays out, so rewording it moves no case.
+
+Only `--record` accepts a difference: a fingerprint renewed in passing would agree with every edit. A case's repository is a trial's to change, so it is rebuilt without asking. An edited assignment is refused, because someone should learn that a session wrote there.
+
+### A carried case is tied to its file by the fingerprint, not by the journal's silence
+
+A journal that never held the unit says nothing about a directory brought from elsewhere, so carried inputs are taken only when they match the fingerprint in the case's file. The two are never recorded from each other: `--record` with carried inputs would agree with whatever was carried.
+
+The prompt as sent and the reasons a field is unknown are outside the fingerprint, so a packed directory also holds a checksum of the given record. It catches a changed copy. It does not stop someone who rewrites both, but nothing they can change that way decides the work or its judging.
 
 ### A sealed check runs in a throwaway checkout, over the candidate's files
 
@@ -96,6 +132,14 @@ Requeueing a unit after a network failure took a model's wake and no judgement. 
 
 What an experiment asked and found must outlast the state directory and reach every clone, and a change to it belongs in a diff someone reads. So a record is found from the checkout a command runs in: one started in a work tree lands with that branch and is unseen elsewhere until then. The cost: two branches can both write the next id, and the second to land has to renumber. A gap in the ids is refused because a deleted experiment looks like one nobody tried; one given up is closed as abandoned instead.
 
+### An experiment's text is limited field by field
+
+A record is public and read by sessions that pay for each word. A limit on the whole file would let one pasted transcript use the room the other fields left, so each field has its own. A path from the filesystem root or a home directory means nothing in another clone and may name a person. Trial evidence stays under the state directory, where length and such paths do no harm.
+
+### A started experiment's design is held by a fingerprint in its own record
+
+A record is edited by hand, so only the loader the gate runs can see a design change under trials already counted. The fingerprint is over the parsed values, not the file's bytes, so tidying the file is free. How the arms are compared is part of it, because a pass mark moved after the results are in is drift too. A record closed before it ever started has no fingerprint, so deleting the line from a closed record goes unrefused and is left to whoever reads the diff.
+
 ### A search for an experiment takes any of its words
 
 A session searches before it starts an experiment, in its own words and not in the record's. Asking for every word would answer that an idea was never tried because one word differed, and that answer costs a repeated experiment. A weak match costs a line at the end of the list.
@@ -104,17 +148,49 @@ A session searches before it starts an experiment, in its own words and not in t
 
 A negative or abandoned experiment teaches as much as one that worked, and is the one most likely to be run again by someone who never heard of it. So all four outcomes ask for the same words and end the same way, with no exit status or log line that marks one as a failure. What stays uncertain and what comes next are asked for even when the answer is nothing, because a blank cannot be told from a question nobody considered.
 
+### A replaced experiment's own file does not say so
+
+The replacement is found in the record that says `replaces`. Written in both files, the link could be changed in one and not the other, and a branch that starts a replacement would edit a finished record. Only a closed experiment can be replaced, so that what it taught is written down before readers are sent past it, and by one other at most, so that they are sent to one place. The cost: a replaced file read by itself looks current.
+
 ### A trial record stays in the state directory
 
 A trial points at sessions and evidence that exist only on the machine that ran it, and trials pile up by the dozen, so they would bury an experiment's own diff. What they taught belongs in the experiment's tracked record. An arm is its name and fingerprint together: an arm changed under the same name is another arm, so its repeats count from one again.
+
+### The first trial fixes an arm for its experiment
+
+An arm edited after its held-out results and run again under its old name was designed on the cases that judge it. So the first record holds, not the latest, which would let the second edit in once one had slipped through. The record is checked again when a trial is written, since two runners can start before either has one. Development trials in the experiment fix the arm too: which case came first should not decide whether an edit is seen. A candidate branch opens a held-out case only when the record names its arm with the commit. Matching the bare name would let every new commit try it again.
 
 ### A trial is one attempt, and only the work can fail it
 
 A second attempt starts from what the first left and what ended it, so it is no longer the arm on the case. So a unit handed back ends its trial, and a usage limit is not waited out. A session that was lost, silent or stopped by a limit says nothing about the arm, and counting it as a fail would charge the arm for the machine's bad day; giving up, by the worker or by running out of rounds, is the arm's own doing. What an experiment would refuse at the end is refused before the first session, because by then the sessions are spent.
 
+### A trial's worker is answered once, from the case
+
+The answer sits in the case's file because a worker that could read it would have no reason to ask. It is given once: after a second question the trial would measure how well one answer happens to fit whatever is asked. When the options lack the recorded one, nothing is chosen for the owner. A worker that got no answer did nothing wrong the check could judge, so there is no verdict; a unit that used up its waits gets none either. Work done after filing the question counts as changed, since `ask_owner` asks for it. The answer is noted before it is given, so a runner that dies in between neither repeats it nor loses what had changed.
+
+### A recorded trial keeps its commit in the repository it was made in
+
+A few dozen trials kept whole would fill the disk the lanes need. A verdict nobody can check again is worth little, so the handed-in commit outlives its work tree under a ref in the trial's own repository, with every checked-out file gone. A ref in the factory's checkout would cost less, but it puts one trial's answer where later sessions can read it. A bundle or a repository that borrows the checkout's objects stops resolving when that history is pruned. The cost is one copy of the base's history per trial. A trial without a record stays whole, because its work trees are what it would resume from.
+
+### A trial's name is where it is kept
+
+A trial's sessions are the dear part, and its own factory loses none when the runner dies. So experiment, case, arm and repeat name one directory, and a runner that finds a unit there works it on instead of paying again. The unit is noted only once added, before any lane runs, so a directory without the note cost no session and is made afresh. One with the note but no readable state did cost sessions: starting over in silence would hide that, and a fail would charge the arm for the loss, so it gives no verdict. Trials outside any experiment count repeats too, since otherwise trying again could not be told from going on.
+
+### A candidate branch works a trial and never judges it
+
+A build that judged its own trial could pass with one edit to a case or to the comparison. So the build the command was started as judges, and it refuses a branch that changes what it reads, though it would not run that code: the branch would land with its evaluator untried. The candidate's log fills in sessions, usage, friction and how the work ended, never the arm or a pass. Its arm is named after its commit, because the same name under another build is another arm, and an experiment compares arms by name. This guards against mistakes, not hostile code: a candidate runs as the owner and could write to the real state directory by its path.
+
 ### An experiment's trials run in rounds, in an order drawn from its id
 
 Usage windows and the machine's load drift during a run, so the two arms of a case run back to back and a coin per pair says which goes first. Every case runs once before any is repeated, so an experiment its stop rule ends early has still tried its cases about equally often. Each draw is a hash of the seed, the repeat and the case, not a step of a generator: a program that replays gets the same order from any build, and raising the repeats or adding a case leaves the other pairs in the order they had.
+
+### Two arms are compared case by case, and a noisy case counts for neither
+
+Two pass rates can agree while cases moved both ways, so the comparison names each case that flipped. A case the baseline both passed and failed would have flipped with no change made; taking the majority of its repeats would report that as an effect. The arm with the change has to pass every repeat, because a case it passes only sometimes is not one it fixed. Below five clean cases one lucky case could decide the direction, so none is given. An arm that changed between trials is two arms, and the comparison is refused, since choosing one would quietly drop trials.
+
+### A trial's friction is counted as it is recorded, and what cannot be told is unknown
+
+An arm aimed at wasted calls can leave every verdict as it was, so the comparison shows the count beside the verdicts and lets it change none of them. Only the worker's calls count: the arm is judged on the work, and a reviewer's calls would hide a small change. A log with calls missing or cut short would read as an arm with less of the friction, so the count is then unknown, even where other calls matched. A session that started and never logged its end leaves its calls missing. A friction no detector could name is refused before the first session for the same reason: it would match nothing in either arm.
 
 ### Logging is `tracing`, stored in SQLite
 
@@ -226,6 +302,14 @@ The lander still protects the branch. A later pass clears the warning even on a 
 
 An issue taken on a broken branch meets failures before it has changed a line. Only the tip counts: an earlier red commit says nothing of the branch now and would hold for good. The hold starts no gate, so one unit may start on a new tip that is red too. With every lane held nothing else need fetch, so a scheduled function does while the tip is red, or a repair merged elsewhere would never be seen. `strict` holds nothing, since one flake on a change that alters no file would stop every lane. The cost: with `compare` a flake at the tip holds the queue until the branch moves or a gate passes there.
 
+### The search for the commit that broke the branch trusts the tip and counts every gate run
+
+A gate run can take half an hour, so none is spent on what the owner already said: the tip is red. If that is wrong, the note may name the tip, and says it was not gated. A run with no verdict still counts, or a gate that keeps getting killed would hold the owner's session without end.
+
+A pass of the stack lander's gate counts too: most commits of the branch have no other record.
+
+`cx.measure_at` checks the commit out in a step of its own. A program that moved the tree itself would, replayed after a crash, check out an earlier commit under the gate still running.
+
 ### An attempt keeps the red-base mode it began with
 
 The owner turns `WFACTORY_RED_BASE=compare` on when the branch is already red and units are repairing it. Their journals hold a repair where the new mode would ask for the merge base, so reading the setting on each replay would stop exactly those attempts. The mode is kept with the issue gathered at an attempt's start, and `strict` is written as nothing, so an attempt begun before the setting existed replays as strict. A step of its own would have made every such attempt diverge. The cost: a unit already repairing goes on until its next attempt.
@@ -254,6 +338,10 @@ An owner may want none of Codex's plan spent. Unsetting its model would do that,
 
 An alias such as `opus` lets the provider change the model between two sessions of one unit, with no commit to show for it. A quality or usage change then has no cause anyone can find. So the harness names a full model id, and a new model comes in by a pull request. The cost: a better model waits until someone writes it down. wf's own default stays an alias, since a factory that names no worker has asked for no particular model.
 
+### This factory names its effort too
+
+Claude Code picks an effort when none is passed, and a run worked at medium while its owner's settings said high, with nothing in the log to show it. So the harness pins Claude's effort beside its model and the log names the effort asked for. Unlike the model it can be changed without a build, with `WFACTORY_CLAUDE_EFFORT` and `WFACTORY_CODEX_EFFORT`, because an owner turns it up and down with how much of a plan is left. Codex keeps its model's own default unless told, since its model is the owner's choice as well. An arm's fingerprint takes in Claude's effort, so trials at two efforts are never counted together.
+
 ### This factory's sessions get the whole shell
 
 Chosen by the owner. In a live run about 30% of shell calls were refused, edit scripts among them, and the gate then ran on files without the edit. A list of prefixes still refused heredocs. What wf does itself is denied in its usual spellings: pushes, `gh pr` and `gh issue` writes, and whole-suite runs, which wf makes wait for room. That guards against a slip and is no boundary: another spelling, `gh api` or a script gets around it with the owner's sign-in. What protects the default branch is wf's lander, which pushes only a commit its own gate passed, and against other pushes only a branch rule on GitHub, which wf does not set. Reviewers stay read-only.
@@ -265,6 +353,18 @@ Chosen by the owner. In a live run about 30% of shell calls were refused, edit s
 ### A test job takes a target, not one job per test file
 
 Nine test files had a job of their own and over a hundred had none, so a session ran the whole gate to debug one test. A job for each would put every name in each session's prompt and in its journaled ask, so a new test file would hand back the units in flight, and a file the session had just written would still have no job. So one job takes a target, and the factory checks it against `cargo metadata` in the session's own work tree before anything starts. The check is a function of the factory, because wf knows nothing of Cargo. Only a whole target is taken: anything wider is the gate's work.
+
+### A guide is called for by the issue's own words, and left out of what is read first
+
+A guide's words are looked for in the title, the body and the discussion. The parent's text and the titles of linked issues describe other work, so a word there would offer the guide to sessions that have no use for it. The guide's file stays out of `read_first`, because `read_inputs` returns all of that at once, and then the log could not tell a session that chose to open the guide from one that did not. A guide an arm never offers is left out of the arm's fingerprint, so adding one does not start that arm's repeats over.
+
+### A guide given on edit is remembered by conversation, in the log
+
+A session continued after a job it waited on is a new step in the same conversation, which still holds the guide, so the step's id would hand it over twice. A fresh session has not seen it, so the unit's id would leave it out. Claude Code names the conversation in the hook's input. The log must say what was delivered anyway, so a second record could only disagree. Two subagents of one session that edit at the same instant can both get the guide, which costs a few hundred words and loses nothing. Codex runs no such hook, so an arm with a guide on edit gives a Codex session none, and the log shows no delivery.
+
+### An arm's name is all there is to it
+
+A candidate is built from the name an experiment's record or a unit's payload holds, so there is no list of candidates to keep, and a name cannot stand for more changes than it says. A change that would change nothing is refused, and changes stand in alphabetical order, because trials are counted by name and fingerprint and a second name for one arm would split its repeats. The words are joined with `+` and hold only letters, digits, dashes and underscores, since a trial's directory is named after its arm and builds run in it. `minimal` keeps the wording around the rules, because a different wording would be one more difference no name declares.
 
 ## Jobs, memory and systemd
 
@@ -344,9 +444,25 @@ A factory copies an entry back to the folder its step writes, which still holds 
 
 After a pull, even asking for status or opening an owner's session could rebuild the factory and move the next lane that restarted. A copy of the running image survives both a rebuild during `up` and deletion of the build directory. A session that outlives its lane can still call that copy to submit or start its tools. The job names the wf build that launched it because the step may have begun on an earlier one while waiting for room. The keeper service still needs its copy after `down` for the next login.
 
-### A wf build with a migration cannot be taken back
+### Installing an older wf build does not take a migration back
 
-The older wf build refuses the store a newer one migrated. A wf build without one can be: its processes see the version they understand. The first wf build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.
+The older wf build refuses the store a newer one migrated, so only `up --back` returns to it, with the store kept at the move. Without a migration the older one can be installed: its processes see the version they understand. The first wf build with the store's gate has none in the processes it replaces, so that once the lanes are stopped by hand before the install. An old process's log lines after the log's own schema moved are dropped, as any failed log write is.
+
+### `up` copies the store while it holds the store's write lock
+
+A copy made before the lock misses what the old lanes write next, and one made after the migration is no use to the old wf build. Under the lock a failed copy also leaves the run as it was. A migration then shuts the old processes out. Without one nothing would, so `up` stops the keeper, lanes and landers before it lets go of the lock. It leaves the stack lander, whose gate would be thrown away, so what that writes until its gate ends is missing from the copy. An old wf build whose own copy is gone or damaged does not hold `up` back, since the run could then never move: `up` says it kept nothing.
+
+### A failed `up` keeps its copy of the store once the new keeper may be installed
+
+An `up` that fails before it installs the new keeper drops the copy it made, since the run stays where it was. From the install on it keeps the copy, because systemd may start the new keeper even when it answered with an error.
+
+### `up --back` shuts the store by negating its schema version
+
+Every process compares the version before each read and write, so one committed write locks out both wf builds at once, those already running included. A lock file would bind only processes that look for it, and the build being left may be the broken one. The number is still there, so opening the store again loses nothing. From then until the prepared store is renamed into place nothing can be claimed or landed, which is what makes a cut-off move safe to finish.
+
+### `up --back` carries what the newer store recorded, but believes git and GitHub
+
+Starting from the kept store alone would lose units filed, questions answered and owner's decisions since the move, and would claim landed units again. Reversing each migration would need code nobody tests until it matters. So rows that differ are copied into the columns the older schema has, and the replaced store is set aside whole. The build being left may be the faulty one, so its word that a unit landed counts only when the branch holds the commit or GitHub merged the pull request. A changed unit starts a new attempt, uncounted, because the older build may not replay a newer journal.
 
 ### A store migration is numbered by its place in one list
 
@@ -386,7 +502,7 @@ Chosen by the owner on 2026-12-21. A seat that dies fast twice is left down so a
 
 ### Nobody moves a long run onto a newer wf build while the owner is away
 
-Chosen by the owner on 2026-12-21. A factory that lands fixes to its own harness does not run them until `up` moves the run, and that move is the risky part: `up` from a new build can hand back every unit in flight, and a build with a store migration cannot be taken back. With nobody watching, a week of inactive fixes costs less than a run that moved itself onto a build that breaks it. So the run keeps its build and the owner moves it on return. Reopen once `up --when-quiet` is settled and a soak has shown that a bad build is survived.
+Chosen by the owner on 2026-12-21. A factory that lands fixes to its own harness does not run them until `up` moves the run, and that move is the risky part: `up` from a new build can hand back every unit in flight, and going back with `up --back` stops every session begun since. With nobody watching, a week of inactive fixes costs less than a run that moved itself onto a build that breaks it. So the run keeps its build and the owner moves it on return. Reopen once `up --when-quiet` is settled and a soak has shown that a bad build is survived.
 
 ## GitHub issues and pull requests
 
@@ -409,6 +525,14 @@ The factory posts under the owner's login, so neither the login nor the associat
 ### A choice reserved for the owner is found by words, and never called settled
 
 Readers in a pilot always knew a choice was the owner's when asked, yet 10 of 18 asked only to plan made one. So code points at each such choice by a fixed table of phrases and quotes it, so a reader can dismiss it. An owner answers in the same words ("Owner's decision: hello"), so their comment after the first reservation is cited as speaking and reserves nothing. Whether a comment answers takes judgement, so the review says unknown. Given up: a new choice reserved in such a comment is only cited, and the record does not say when a text was edited, so an owner's comment from before an edit that added the choice counts as after it.
+
+### The gathered record opens with the reserved decisions
+
+A reader who weighs by length can build a long proposal that a short later comment by the owner overruled. So the record opens with each reserved choice and the owner's later words, whole. It is derived when the record is written, so a trial's frozen record gets it too and it cannot disagree with the text below. A comment between two of the owner's counts as an earlier proposal, since the first may only be a question. The body is listed there too, for its options on that choice and not for the rest of what it asks.
+
+### Two gatherings are compared by their texts
+
+A comment's creation time misses an edit, and GitHub's edited flag stays set from an edit made before the first gathering. So a comment is matched by its link and its text compared. One missing from the later record may have been deleted, or left out because another account edited it. The record only counts what it leaves out, so when it left anything out, the comparison says it could be either.
 
 ### A proposal is checked against every issue, closed ones too
 
@@ -514,6 +638,10 @@ A step that runs gh as a job can post a comment. Repeating it inside the step wo
 
 The gate runs in the candidate's own tree, so work can pass a gate it weakened. The files that hold the gate change for good reasons too often to refuse. So the reviewer and the pull request are told and decide. The list starts where the branch meets the one it lands on: an attempt commits each round, and a comparison with the last commit would lose what an earlier round changed. The list is journaled as a value and then gathered as a file, because the pull request shows every round and the file holds only the last. The cost: a fix made after the pull request opened is not on the list, which names the commit it covers.
 
+### A lost test is named, not counted
+
+The cheapest way through a gate is to delete the test that fails. The list of judge edits names each one, because a count per file hides a test swapped for an easier one. It reads both revisions' sources and builds neither, so a test that stopped running because its file is no longer compiled, or that a macro wrote, is not on it. A test whose name turns up as new elsewhere reads as moved even when its body changed: the list gives both places, and the reviewer compares them.
+
 ### The overseer sits outside the factories it watches
 
 A run can need attention precisely because no lane is making progress. Putting supervision in a lane would leave it waiting on the same capacity, and a decision about a shared machine can depend on several factories. The owner can delegate recovery without delegating a larger scope of work. Being away changes when to hear about a decision. It gives no reason to widen those permissions.
@@ -545,3 +673,11 @@ A client waits about 30 seconds for its MCP server, and building the factory aft
 ### News up to a time reads the same queries over the store as it stood
 
 `news --upto` lays views under the names of the tables, each with what was there at that time as far as the store can tell. The queries of `news` then run unchanged. Passing the time into each query instead would give two sets of conditions to keep alike, and a query added later would read the present unnoticed. A need and a draft pull request that failed to close keep no time, and a probe keeps only its latest check. The first two are read as they are now, less what cannot have been there yet, and an earlier check is lost, so the reading names what may be wrong.
+
+### Attention is counted over accepted issues, those corrected first among them
+
+Most corrections come after an issue lands. If an issue corrected before the owner saw it again did not count as accepted, its correction would count nowhere and the cost would look lower than it was. So an accepted issue is one whose goal the owner has seen since it landed, and whether it was corrected first is the other measure's question.
+
+### A gate pass is paired with its review by the order of an attempt's steps
+
+A failed gate may run again at the merge base under the same check name, and that run can pass. Counting it would give the change a pass it never had. A gate that fails only as the base does is recorded as failed, yet the work goes on to review. Leaving it out would hide what its reviewer found. The verdict alone tells neither apart, but the steps around it do.

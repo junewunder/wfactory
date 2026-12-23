@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use experiments::{New, Records};
+use experiments::{Event, New, Records};
 
+const FINGERPRINT: &str =
+    "design_fingerprint = \"42f8cb968e905d80ce258b14867f147f0f8980fc4059b75b5f5995c3cf0aeff9\"\n";
 const CONCLUSION: &str = "outcome = \"refuted\"\nlearned = [\"it did not help\"]\nuncertain = \"why\"\nnext = \"stop\"\n";
 
 struct Tree {
@@ -75,7 +77,12 @@ fn a_checkout_without_experiments_and_one_that_keeps_every_rule_have_no_problem(
         ),
         (
             "E-003",
-            with_status("E-003", "Three", "running", &child_of("E-001")),
+            with_status(
+                "E-003",
+                "Three",
+                "running",
+                &format!("{FINGERPRINT}{}", child_of("E-001")),
+            ),
         ),
     ]);
     assert_eq!(kept.problems(), [""; 0]);
@@ -200,8 +207,9 @@ fn a_closed_record_needs_each_part_of_its_conclusion_and_no_other_record_has_one
             ],
         );
         for status in ["open", "running"] {
+            let concluded = format!("{FINGERPRINT}{line}");
             refused(
-                &[("E-001", with_status("E-001", "One", status, line))],
+                &[("E-001", with_status("E-001", "One", status, &concluded))],
                 "E-001",
                 &[
                     &format!("is {status} and already has its {key}:"),
@@ -256,6 +264,7 @@ fn a_new_experiment_under_a_used_name_is_refused_and_writes_nothing() {
             name: String::from("nudge"),
             question: String::from("Does it help?"),
             goal: "#12".parse().unwrap(),
+            parent: None,
         })
         .unwrap_err()
         .to_string();
@@ -264,4 +273,200 @@ fn a_new_experiment_under_a_used_name_is_refused_and_writes_nothing() {
         "{refused}"
     );
     assert_eq!(tree.records().all().unwrap().len(), 1);
+}
+
+#[test]
+fn a_running_record_without_a_fingerprint_is_refused_and_a_closed_one_that_never_ran_is_not() {
+    refused(
+        &[("E-001", with_status("E-001", "One", "running", ""))],
+        "E-001",
+        &[
+            "One (E-001) is running without a design_fingerprint",
+            "experiment start E-001",
+        ],
+    );
+    let never_ran = Tree::of(&[("E-001", with_status("E-001", "One", "closed", CONCLUSION))]);
+    assert_eq!(never_ran.problems(), [""; 0]);
+}
+
+const WORD_LIMITS: [(&str, &str, usize); 13] = [
+    ("name", "name", 12),
+    ("former_names", "former_names (item 1)", 12),
+    ("question", "question", 60),
+    ("baseline", "baseline", 60),
+    ("change", "change", 60),
+    ("friction", "friction", 80),
+    ("cases", "cases (item 1)", 40),
+    ("stop_rule", "stop_rule", 60),
+    ("learned", "learned (item 1)", 120),
+    ("uncertain", "uncertain", 100),
+    ("next", "next", 80),
+    ("arms baseline", "arms.baseline", 10),
+    ("arms changed", "arms.changed", 10),
+];
+
+fn words(count: usize) -> String {
+    vec!["word"; count].join(" ")
+}
+
+fn closed_with(text_of: impl Fn(&str, usize) -> String) -> String {
+    let mut top = String::from(
+        "id = \"E-001\"\nstatus = \"closed\"\ngoal = \"#12\"\noutcome = \"refuted\"\n",
+    );
+    let mut arms = String::from("[arms]\nrepeats = 3\n");
+    for (key, _, limit) in WORD_LIMITS {
+        let text = text_of(key, limit);
+        match key {
+            "former_names" | "cases" | "learned" => {
+                top.push_str(&format!("{key} = [\"{text}\"]\n"));
+            }
+            _ => match key.strip_prefix("arms ") {
+                Some(key) => arms.push_str(&format!("{key} = \"{text}\"\n")),
+                None => top.push_str(&format!("{key} = \"{text}\"\n")),
+            },
+        }
+    }
+    top + &arms
+}
+
+#[test]
+fn every_text_may_be_as_long_as_its_own_limit_at_once_and_none_a_word_longer() {
+    let full = closed_with(|_, limit| words(limit));
+    assert_eq!(Tree::of(&[("E-001", full)]).problems(), [""; 0]);
+    for (long, field, limit) in WORD_LIMITS {
+        let one_more = closed_with(|key, limit| words(limit + usize::from(key == long)));
+        refused(
+            &[("E-001", one_more)],
+            "E-001",
+            &[
+                &format!(
+                    "has {} words in {field}, over the {limit} it may hold",
+                    limit + 1
+                ),
+                "with the trial evidence under the state directory",
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_long_finding_is_refused_however_short_the_rest_of_the_record_is() {
+    let conclusion = CONCLUSION.replace("it did not help", &words(400));
+    refused(
+        &[("E-001", with_status("E-001", "One", "closed", &conclusion))],
+        "E-001",
+        &["has 400 words in learned (item 1), over the 120 it may hold"],
+    );
+}
+
+#[test]
+fn a_closing_holds_seven_findings_and_no_more() {
+    let with_findings = |count: usize| {
+        let findings = vec!["\"it did not help\""; count].join(", ");
+        let conclusion = CONCLUSION.replace("\"it did not help\"", &findings);
+        with_status("E-001", "One", "closed", &conclusion)
+    };
+    assert_eq!(Tree::of(&[("E-001", with_findings(7))]).problems(), [""; 0]);
+    refused(
+        &[("E-001", with_findings(8))],
+        "E-001",
+        &[
+            "has 8 findings in learned, over the 7 a closing may hold",
+            "with the trial evidence under the state directory",
+        ],
+    );
+}
+
+#[test]
+fn no_text_names_a_path_outside_the_repo_and_each_may_name_one_inside_it() {
+    let inside = closed_with(|key, _| format!("{key} crates/harness/src/main.rs #494"));
+    assert_eq!(Tree::of(&[("E-001", inside)]).problems(), [""; 0]);
+    for (holder, field, _) in WORD_LIMITS {
+        for path in ["/made/up.log", "~/up.log"] {
+            let text = closed_with(|key, _| {
+                let path = if key == holder { path } else { "up.log" };
+                format!("{key} in ({path}).")
+            });
+            refused(
+                &[("E-001", text)],
+                "E-001",
+                &[
+                    &format!(
+                        "names 1 path outside the repo in {field}, over the 0 it may hold: {path}."
+                    ),
+                    "with the trial evidence under the state directory",
+                ],
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fingerprint_is_one_word_and_no_path_even_where_it_is_not_compared() {
+    for (written, says) in [
+        ("two words", "has 2 words in design_fingerprint, over the 1"),
+        (
+            "/made/up",
+            "names 1 path outside the repo in design_fingerprint",
+        ),
+    ] {
+        let more = format!("design_fingerprint = \"{written}\"\n");
+        refused(&[("E-001", open("E-001", "One", &more))], "E-001", &[says]);
+    }
+}
+
+fn replacing(parent: &str) -> String {
+    child_of(parent).replace("extends", "replaces")
+}
+
+#[test]
+fn a_replaced_record_must_be_closed_and_has_one_replacement() {
+    let closed = || ("E-001", with_status("E-001", "One", "closed", CONCLUSION));
+    let second = || ("E-002", open("E-002", "Two", &replacing("E-001")));
+    assert_eq!(Tree::of(&[closed(), second()]).problems(), [""; 0]);
+    for (status, more) in [("open", ""), ("running", FINGERPRINT)] {
+        refused(
+            &[
+                ("E-001", with_status("E-001", "One", status, more)),
+                second(),
+            ],
+            "E-002",
+            &[
+                &format!("replaces One (E-001), which is {status}"),
+                "another relation",
+            ],
+        );
+    }
+    refused(
+        &[
+            closed(),
+            second(),
+            ("E-003", open("E-003", "Three", &replacing("E-001"))),
+        ],
+        "E-003",
+        &["replaces One (E-001), which Two (E-002) replaces too"],
+    );
+}
+
+#[test]
+fn a_replaced_record_is_not_reopened() {
+    let tree = Tree::of(&[
+        ("E-001", with_status("E-001", "One", "closed", CONCLUSION)),
+        ("E-002", open("E-002", "Two", &replacing("E-001"))),
+    ]);
+    let mut record = tree.records().read("E-001".parse().unwrap()).unwrap();
+    record.outcome = None;
+    record.learned.clear();
+    record.uncertain = None;
+    record.next = None;
+    let refused = tree
+        .records()
+        .transition(record, Event::Reopen)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("replaces One (E-001), which is open"),
+        "{refused}"
+    );
+    assert_eq!(tree.problems(), [""; 0]);
 }

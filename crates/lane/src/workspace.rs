@@ -607,11 +607,11 @@ pub(crate) fn holders(porcelain: &str, local: &str) -> Vec<String> {
 }
 
 #[derive(Debug)]
-pub(crate) struct TreesHeld {
+pub struct TreesHeld {
     _file: File,
 }
 
-pub(crate) fn hold_trees(state_dir: &Path) -> Result<TreesHeld, Error> {
+pub fn hold_trees(state_dir: &Path) -> Result<TreesHeld, Error> {
     std::fs::create_dir_all(state_dir).map_err(|source| Error::Io {
         what: "create",
         path: state_dir.to_path_buf(),

@@ -1,0 +1,109 @@
+use wf::WorkerChoice;
+
+use crate::CLAUDE_MODEL;
+use crate::arm::{Arm, FirstInputs};
+use crate::guide::Moment;
+
+const NO_RULE: &str = "no-rule-";
+const NO_JOB: &str = "no-job-";
+const NO_FIRST_INPUTS: &str = "no-first-inputs";
+const UP_FRONT: &str = "up-front-";
+const CUE: &str = "cue-";
+const EDIT: &str = "edit-";
+const MODEL: &str = "model-";
+
+pub const FORMS: &str =
+    "no-rule-RULE, no-job-JOB, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change<'a> {
+    WithoutRule(&'a str),
+    WithoutJob(&'a str),
+    WithoutFirstInputs,
+    Guide { name: &'a str, moment: Moment },
+    Model(&'a str),
+}
+
+impl<'a> Change<'a> {
+    pub fn parse(written: &'a str) -> Result<Change<'a>, String> {
+        if written == NO_FIRST_INPUTS {
+            return Ok(Change::WithoutFirstInputs);
+        }
+        let after = |form: &str| written.strip_prefix(form);
+        let guide = |moment| move |name| Change::Guide { name, moment };
+        after(NO_RULE)
+            .map(Change::WithoutRule)
+            .or_else(|| after(NO_JOB).map(Change::WithoutJob))
+            .or_else(|| after(UP_FRONT).map(guide(Moment::UpFront)))
+            .or_else(|| after(CUE).map(guide(Moment::Cue)))
+            .or_else(|| after(EDIT).map(guide(Moment::Edit)))
+            .or_else(|| after(MODEL).map(Change::Model))
+            .ok_or_else(|| format!("{written:?} is no change an arm can take"))
+    }
+
+    pub fn apply(self, arm: &mut Arm) -> Result<(), String> {
+        match self {
+            Change::WithoutRule(id) => {
+                if !arm.rules.take_away(id) {
+                    let has = listed(arm.rules.iter().map(|rule| rule.id));
+                    return Err(format!("it has no rule {id:?}; its rules: {has}"));
+                }
+            }
+            Change::WithoutJob(name) => {
+                let Some(at) = arm.jobs.iter().position(|job| job.name == name) else {
+                    let has = listed(arm.jobs.iter().map(|job| job.name.as_str()));
+                    return Err(format!("it has no job {name:?}; its jobs: {has}"));
+                };
+                arm.jobs.remove(at);
+            }
+            Change::WithoutFirstInputs => {
+                let FirstInputs { work, fix } = &mut arm.first_inputs;
+                if work.is_empty() && fix.is_empty() {
+                    return Err("it has no first inputs left to take away".to_owned());
+                }
+                work.clear();
+                fix.clear();
+            }
+            Change::Guide { name, moment } => arm.guides.place(name, moment)?,
+            Change::Model(model) => {
+                if !names_one_model(model) {
+                    return Err(format!(
+                        "{model:?} may name another model tomorrow: write a full model id, such as {CLAUDE_MODEL}"
+                    ));
+                }
+                if arm.worker.is_some() {
+                    return Err("it already runs another model: name one".to_owned());
+                }
+                if model == CLAUDE_MODEL {
+                    return Err(format!(
+                        "it already runs {CLAUDE_MODEL}: name another model"
+                    ));
+                }
+                arm.worker = Some(WorkerChoice::model(model));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.collect();
+    match names[..] {
+        [] => "none".to_owned(),
+        _ => names.join(", "),
+    }
+}
+
+pub fn names_one_model(id: &str) -> bool {
+    let parts: Vec<&str> = id.split('-').collect();
+    let plain = |part: &&str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|it| it.is_ascii_lowercase() || it.is_ascii_digit())
+    };
+    parts.iter().all(plain)
+        && matches!(parts[..], ["claude", family, .., version]
+            if family.starts_with(|first: char| first.is_ascii_lowercase())
+                && version.chars().all(|digit| digit.is_ascii_digit()))
+}

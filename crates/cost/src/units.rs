@@ -11,7 +11,7 @@ use wf::UnitState;
 use crate::figures::Figures;
 use crate::sessions;
 
-const LOG: &str = "log.db";
+pub(crate) const LOG: &str = "log.db";
 const STATE: &str = "state.db";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -131,6 +131,29 @@ fn in_flight(state: UnitState) -> bool {
     }
 }
 
+fn figures(
+    conn: &Connection,
+    unit: UnitId,
+    attempt: u32,
+    used: &mut HashMap<i64, Figures>,
+) -> anyhow::Result<Figures> {
+    let counted = tracker::counted_attempts(conn, unit, attempt)?;
+    Ok(Figures {
+        attempts_counted: counted,
+        attempts_not_counted: attempt.saturating_sub(counted),
+        ..used.remove(&unit.0).unwrap_or_default()
+    })
+}
+
+pub fn unit_usage(state_dir: &Path, unit: UnitId) -> anyhow::Result<Figures> {
+    let (conn, reader) = open(state_dir)?;
+    let attempt = conn.query_row("SELECT attempt FROM unit WHERE id = ?1", [unit.0], |row| {
+        row.get(0)
+    })?;
+    let mut used = sessions::by_unit(&reader, Some(unit))?;
+    figures(&conn, unit, attempt, &mut used)
+}
+
 pub fn units(state_dir: &Path, since: Option<Timestamp>) -> anyhow::Result<Units> {
     let (conn, reader) = open(state_dir)?;
     let rows = attempted(&conn)?;
@@ -138,7 +161,7 @@ pub fn units(state_dir: &Path, since: Option<Timestamp>) -> anyhow::Result<Units
         .into_iter()
         .map(|landed| (landed.unit, landed.at))
         .collect();
-    let mut used = sessions::by_unit(&reader)?;
+    let mut used = sessions::by_unit(&reader, None)?;
     let mut units = Units {
         since,
         ..Units::default()
@@ -158,14 +181,9 @@ pub fn units(state_dir: &Path, since: Option<Timestamp>) -> anyhow::Result<Units
         if ended_at.zip(since).is_some_and(|(at, since)| at < since) {
             continue;
         }
-        let counted = tracker::counted_attempts(&conn, row.unit, row.attempt)?;
         group.push(UnitCost {
             unit: row.unit,
-            figures: Figures {
-                attempts_counted: counted,
-                attempts_not_counted: row.attempt.saturating_sub(counted),
-                ..used.remove(&row.unit.0).unwrap_or_default()
-            },
+            figures: figures(&conn, row.unit, row.attempt, &mut used)?,
             title: row.title,
             state: row.state,
         });

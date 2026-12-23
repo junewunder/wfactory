@@ -13,20 +13,21 @@ clap.workspace = true
 jiff.workspace = true
 jobs.workspace = true
 lane.workspace = true
+logdb.workspace = true
 machines.workspace = true
 os.workspace = true
+regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 store.workspace = true
 tempfile.workspace = true
 test-services.workspace = true
+toml.workspace = true
+tracing.workspace = true
 tracker.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-logdb.workspace = true
-toml.workspace = true
-tracing.workspace = true
 tracing-subscriber.workspace = true
 tracker.workspace = true

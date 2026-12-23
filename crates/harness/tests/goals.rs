@@ -94,6 +94,8 @@ impl Checkout {
             .env_remove("WFACTORY_CODEX_MODEL")
             .env_remove("WFACTORY_CODEX_SHARE")
             .env_remove("WFACTORY_CODEX_REVIEWS")
+            .env_remove("WFACTORY_CLAUDE_EFFORT")
+            .env_remove("WFACTORY_CODEX_EFFORT")
             .env_remove("WFACTORY_RED_BASE")
             .output()
             .unwrap()
@@ -355,6 +357,49 @@ fn a_number_that_is_no_goal_or_a_blank_text_records_nothing() {
 }
 
 #[test]
+fn a_mistake_no_correction_has_named_is_refused_with_the_names_in_use_unless_it_is_new() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let naming = |goal, name, more: &[&'static str]| {
+        let args = [
+            "goals",
+            "correct",
+            goal,
+            "--misunderstood",
+            "It",
+            "--mistake",
+            name,
+        ];
+        [&args[..], more].concat()
+    };
+    let first = checkout.refuses(&naming("1", "scope-narrowed", &[]));
+    assert!(first.contains("no name is in use"), "{first}");
+    let unfit = checkout.refuses(&naming("1", "Scope narrowed", &["--new-mistake"]));
+    assert!(unfit.contains("such as scope-narrowed"), "{unfit}");
+    checkout.says(&naming("1", "scope-narrowed", &["--new-mistake"]));
+    checkout.says(&naming("1", "wrong-reader", &["--new-mistake"]));
+
+    let refused = checkout.refuses(&naming("4", "scope-narowed", &[]));
+    for said in ["(scope-narrowed, wrong-reader)", "--new-mistake"] {
+        assert!(refused.contains(said), "{said:?}: {refused}");
+    }
+    assert!(checkout.events(4).is_empty());
+
+    let said = checkout.says(&naming("4", "scope-narrowed", &[]));
+    assert!(said.contains("mistake: scope-narrowed"), "{said}");
+    assert_eq!(
+        checkout.goal(4)["corrections"][0]["mistake"],
+        json!("scope-narrowed")
+    );
+    let shown: Value =
+        serde_json::from_str(&checkout.says(&["goals", "measures", "--json"])).unwrap();
+    assert_eq!(
+        shown["measures"][4]["repeated"],
+        json!([{"mistake": "scope-narrowed", "goals": [1, 4]}])
+    );
+}
+
+#[test]
 fn goals_group_issues_by_parent_and_carry_the_work_on_each() {
     let checkout = Checkout::new();
     checkout.says(&["goals", "refresh"]);
@@ -439,4 +484,91 @@ fn a_list_never_read_names_the_refresh_and_the_schedule_reads_it() {
     checkout.says(&["schedule", "run", "goals"]);
     let words = checkout.says(&["goals", "list"]);
     assert!(words.contains("Release on Fridays (#1)"), "{words}");
+}
+
+#[test]
+fn measures_carry_the_same_counts_in_words_and_json_and_take_a_time_or_a_length() {
+    let checkout = Checkout::new();
+    let unread = checkout.refuses(&["goals", "measures"]);
+    assert!(unread.contains("goals refresh"), "{unread}");
+    checkout.says(&["goals", "refresh"]);
+    let unit = checkout.lands_on_the_second_attempt(4);
+    let mut store = checkout.store();
+    let now = Timestamp::from_second(1_800_000_000).unwrap();
+    Tracker::new(&mut store)
+        .finish(wf::UnitId(unit), 2, "it landed", now)
+        .unwrap();
+    let unseen = checkout.says(&["goals", "measures"]);
+    assert_eq!(unseen.matches(": unknown, with no ").count(), 5, "{unseen}");
+    checkout.says(&["goals", "seen", "4"]);
+
+    let verified = |args: &[&str]| -> Value {
+        let args = [&["goals", "measures", "--json"][..], args].concat();
+        let shown: Value = serde_json::from_str(&checkout.says(&args)).unwrap();
+        let first = &shown["measures"][0];
+        json!([first["counted"], first["over"]])
+    };
+    assert_eq!(verified(&[]), json!([1, 1]));
+    let words = checkout.says(&["goals", "measures"]);
+    assert!(words.contains("correction: 1 of 1 "), "{words}");
+    for (since, counts) in [
+        ("2027-01-01T00:00", json!([1, 1])),
+        ("2027-01-15T08:00:01Z", json!([null, 0])),
+    ] {
+        assert_eq!(verified(&["--since", since]), counts, "{since}");
+    }
+    checkout.says(&["goals", "measures", "--since", "7d"]);
+    let refused = checkout.refuses(&["goals", "measures", "--since", "lately"]);
+    assert!(refused.contains("2026-12-10T07:30"), "{refused}");
+}
+
+#[test]
+fn measures_count_the_gates_the_harness_runs_and_read_the_same_without_the_log() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let unit = checkout.lands_on_the_second_attempt(4);
+    let store = checkout.store();
+    let sql = store.sql().unwrap();
+    for (seq, kind, input, result) in [
+        (
+            2,
+            "check",
+            json!({"name": "xtask_check", "commit": "a"}),
+            json!({"check": "xtask_check", "verdict": "pass"}),
+        ),
+        (
+            3,
+            "review",
+            json!({"commit": "a"}),
+            json!({"reviewed": "fix", "findings": "It misses a case"}),
+        ),
+    ] {
+        sql.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 2, ?2, ?3, ?4, 0)",
+            rusqlite::params![unit, seq, kind, input.to_string()],
+        )
+        .unwrap();
+        sql.execute(
+            "UPDATE effect SET result = ?2, ended_at = 0 WHERE id = ?1",
+            rusqlite::params![sql.last_insert_rowid(), result.to_string()],
+        )
+        .unwrap();
+    }
+    let measured = || -> Value {
+        let shown = checkout.says(&["goals", "measures", "--json"]);
+        serde_json::from_str::<Value>(&shown).unwrap()["measures"].clone()
+    };
+    let with_the_log = measured();
+    let judged = &with_the_log[2];
+    assert_eq!(
+        json!([judged["counted"], judged["over"], judged["recent"]]),
+        json!([1, 1, [{"title": "Sign the archive", "unit": unit}]])
+    );
+    let log = checkout.at().join("state/log.db");
+    assert!(log.is_file(), "no log at {}", log.display());
+    std::fs::remove_file(&log).unwrap();
+    for beside in ["log.db-wal", "log.db-shm"] {
+        let _ = std::fs::remove_file(checkout.at().join("state").join(beside));
+    }
+    assert_eq!(measured(), with_the_log);
 }

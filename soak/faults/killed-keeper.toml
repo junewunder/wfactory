@@ -1,6 +1,7 @@
 fault = "The keeper of a run is killed"
 promises = ["a-run-keeps-its-build", "a-crash-loses-nothing"]
 recovers = "alone"
+rig_fault = "kill-keeper"
 why = "systemd starts the keeper again from the run's own copy of the factory, and it brings its lanes and landers back."
 
 [[tests]]

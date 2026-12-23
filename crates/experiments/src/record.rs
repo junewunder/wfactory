@@ -4,6 +4,7 @@ use machines::experiment::State;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumIter, EnumString, IntoEnumIterator};
 
+use crate::problem::ways_to_change_design;
 use crate::{Goal, Id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +39,8 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) design_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arms: Option<Arms>,
@@ -50,8 +53,9 @@ pub struct Parent {
     pub relation: Relation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum Relation {
     Extends,
     Reproduces,
@@ -106,6 +110,32 @@ impl Record {
 
     pub fn title(&self) -> String {
         format!("{} ({})", self.name, self.id)
+    }
+
+    #[must_use]
+    pub fn ways_to_change_design(&self) -> String {
+        ways_to_change_design(self.id, self.status)
+    }
+
+    pub fn evaluates(&self, case: &str, arm: &str) -> bool {
+        self.names_case(case) && self.names_arm(arm)
+    }
+
+    pub fn names_case(&self, case: &str) -> bool {
+        self.cases.iter().any(|named| named == case)
+    }
+
+    fn names_arm(&self, arm: &str) -> bool {
+        self.arms
+            .as_ref()
+            .is_some_and(|arms| arms.baseline == arm || arms.changed == arm)
+    }
+
+    pub(crate) fn replaces(&self) -> Option<Id> {
+        self.parent
+            .as_ref()
+            .filter(|parent| parent.relation == Relation::Replaces)
+            .map(|parent| parent.id)
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = &String> {

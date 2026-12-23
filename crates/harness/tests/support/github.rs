@@ -15,13 +15,17 @@ pub struct GitHub {
 
 impl GitHub {
     pub fn with_a_ready_issue() -> GitHub {
+        Self::with_issue(issue())
+    }
+
+    pub fn with_issue(asked: Value) -> GitHub {
         let github = GitHub {
             world: World::new(),
         };
         github.remembers_a_small_stack_gate();
         github.sees_no_other_factorys_jobs();
         github.answers_ssh();
-        github.answers_gh();
+        github.answers_gh(asked);
         github.world.installs("claude", &github.world.worker());
         github
     }
@@ -96,7 +100,7 @@ exit 1"#,
         .unwrap();
     }
 
-    fn answers_gh(&self) {
+    fn answers_gh(&self, mut asked: Value) {
         let world = &self.world;
         let state = world.at("gh");
         std::fs::create_dir_all(state.join("pr")).unwrap();
@@ -110,7 +114,6 @@ exit 1"#,
             ),
         );
         let owner: Value = serde_json::from_str(OWNER).unwrap();
-        let mut asked = issue();
         asked["id"] = json!("I_wf_42");
         asked["labels"] = json!([{"name": READY}]);
         let mut record = asked.clone();
@@ -152,6 +155,10 @@ exit 1"#,
 
     pub fn unit(&self) -> Value {
         answers(self.runs(&["--json", "tracker", "show", "1"]))
+    }
+
+    pub fn pull_request_body(&self) -> String {
+        std::fs::read_to_string(self.world.at("gh/pr/1/body")).unwrap()
     }
 
     pub fn tip_of_main(&self) -> String {

@@ -289,6 +289,24 @@ fn the_reader_filters_and_refuses_to_write() {
         }),
         vec![(String::from("trouble"), 5)]
     );
+    let third = reader.events(&all).unwrap()[2].at_micros;
+    assert!(
+        reader
+            .events(&Filter {
+                until_micros: Some(third),
+                ..all.clone()
+            })
+            .unwrap()
+            .iter()
+            .all(|row| row.at_micros <= third)
+    );
+    assert_eq!(
+        names(Filter {
+            until_micros: Some(0),
+            ..all.clone()
+        }),
+        vec![]
+    );
     assert_eq!(
         names(Filter { limit: 2, ..all }),
         vec![(String::from("detail"), 4), (String::from("trouble"), 5)]

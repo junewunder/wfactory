@@ -13,6 +13,7 @@ mod issue_needs;
 mod job;
 mod logging;
 mod mcp;
+mod move_back;
 mod output;
 mod owner_take;
 #[cfg(test)]
@@ -27,6 +28,7 @@ mod status;
 mod tool_answer;
 mod up;
 mod usage;
+mod way_back;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -44,7 +46,7 @@ pub use crate::hand::Hand;
 pub use crate::logging::log_path;
 pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope};
 pub use crate::run_copy::{Holds, RunCopy};
-pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, PROBES_FUNCTION};
+pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
 pub use anyhow;
 pub use cache::{
@@ -56,16 +58,16 @@ pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
     Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, Candidate, Check, Checked,
-    ClaudeCode, Codex, Cx, FailedAt, FailureNames, Findings, GITHUB_KEY_PREFIX, Gathered, Gh,
-    HandedOff, HoldsFn, HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps,
+    ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, GITHUB_KEY_PREFIX, Gathered,
+    Gh, HandedOff, HoldsFn, HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps,
     Keyed, Landed, Lander, LaneKind, ListedIssues, MayChange, Measured, MergeMethod, MergedFiles,
     Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, Outcome, Pause, PermissionMode, Placed,
     Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND,
     Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver, ReviewAsk, Reviewed, Run, RunCheck,
     SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv, SessionRef, SessionStart,
-    Standing, Stands, Started, Stop, Take, TakeFailed, Took, ToolCall, ToolError, Transcript,
-    Trusted, Verdict, Wait, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
-    fence_around, issue_in_output, issue_key, parse_issue, sent_prompt_path,
+    SincePass, Standing, Stands, Started, Stop, Take, TakeFailed, Took, ToolCall, ToolError,
+    Transcript, Trusted, Verdict, Wait, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice,
+    Workspace, fence_around, issue_in_output, issue_key, parse_issue, sent_prompt_path,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;

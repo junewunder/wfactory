@@ -8,6 +8,7 @@ pub enum State {
     Planned,
     Injected,
     Undone,
+    Struck,
     NeverMet,
 }
 
@@ -16,6 +17,7 @@ pub enum State {
 pub enum Event {
     Inject,
     Undo,
+    Strike,
     GiveUp,
 }
 
@@ -28,6 +30,7 @@ impl Machine for State {
     const INITIAL: Self = S::Planned;
     const TABLE: &'static [(Self, Event, Self)] = &[
         (S::Planned, E::Inject, S::Injected),
+        (S::Planned, E::Strike, S::Struck),
         (S::Planned, E::GiveUp, S::NeverMet),
         (S::Injected, E::Undo, S::Undone),
     ];
@@ -49,5 +52,12 @@ mod tests {
     fn a_fault_is_injected_at_most_once() {
         assert_eq!(State::Undone.on(Event::Inject), None);
         assert_eq!(State::NeverMet.on(Event::Inject), None);
+        assert_eq!(State::Struck.on(Event::Strike), None);
+    }
+
+    #[test]
+    fn a_fault_struck_with_nothing_to_undo_is_over_at_once() {
+        assert_eq!(State::Planned.on(Event::Strike), Some(State::Struck));
+        assert!(State::Struck.is_final());
     }
 }

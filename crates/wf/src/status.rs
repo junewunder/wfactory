@@ -466,6 +466,8 @@ pub struct Status {
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     pub on_another_build: Option<OnAnotherBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub way_back: Option<crate::way_back::WayBack>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub github: Option<GithubLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_outage: Option<GithubLine>,
@@ -811,6 +813,9 @@ impl Render for Status {
                 crate::up::describe(run, &self.unit_scopes)
             )),
             None => text.push_str("no run is open\n"),
+        }
+        if let Some(way_back) = &self.way_back {
+            text.push_str(&format!("  {}\n", way_back.line()));
         }
         if self.run.is_some() {
             text.push_str(&format!(
@@ -1331,6 +1336,7 @@ pub fn status(
         evidence: faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner)?,
         mcp_json: None,
         on_another_build,
+        way_back: crate::way_back::newest(store.state_dir())?,
         github: None,
         github_outage: None,
         needs_the_owner,

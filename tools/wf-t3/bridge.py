@@ -2,11 +2,13 @@
 The thread follows the guide (overseer.md) and wakes itself by running the wait command in the background.
 
   python3 bridge.py ROOT FACTORY           serve MCP on stdio for the factory binary FACTORY run in ROOT
-  python3 bridge.py wait ROOT FACTORY [--minutes N]
+  python3 bridge.py wait ROOT FACTORY [--minutes N] [--attended-by NAME]
                                            block until any machine of ROOT reports news in the wake tier
                                            or a standing fault not told before, or N minutes (default 30)
                                            pass; print what happened, grouped by machine, with each told
-                                           fault that has cleared, ending with "woke: news" or "woke: time"; always exit 0
+                                           fault that has cleared, ending with "woke: news" or "woke: time"; always exit 0.
+                                           With NAME, wait as that overseer: once the local factory says
+                                           another attends, print the superseded line and move no cursor
   python3 bridge.py wakes ROOT FACTORY [--since TIME]
                                            print the record of every wait of ROOT, one JSON object a line, oldest
                                            first; --since leaves out the waits that ended before an ISO time
@@ -19,14 +21,16 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
 
 State lives in BASE = DIR/wf-oversee-<hash of ROOT>: cursors.json holds each machine's news cursor,
 which overseer_start and overseer_take_over set to the present and each wait moves on. faults.json holds the
-keys of the standing faults each machine's waits have told, which those two tools forget.
+keys of the standing faults each machine's waits have told, which those two tools forget. Who the overseer is
+lives in the factories, not here: those two tools attend every machine's run under a new name.
 wakes.jsonl is only ever appended to: each wait adds one line, under the lock that guards the cursors, with
   began, ended    UTC times
-  minutes, generation
-                  what it was asked for; generation is the overseer it was for, null when none was named
+  minutes, overseer
+                  what it was asked for; overseer is the name it waited as, null when none was given
+                  (older lines have a generation number instead)
   ended_by        news, fault, time, superseded, failed (error says why) or stopped (by a signal)
-  machines        by name: host, cursor_before, cursor_after, state (news, unreachable, stopped before it
-                  answered, or not_asked), items as the factory gave them, new_faults and cleared_faults,
+  machines        by name: host, cursor_before, cursor_after, state (news, unreachable, superseded when
+                  another overseer attends there, stopped before it answered, or not_asked), items as the factory gave them, new_faults and cleared_faults,
                   and error or faults_error where one could not be read
   text            what the wait printed; items a superseded wait got are in machines but were never shown
 
@@ -37,7 +41,7 @@ Each factory listed for a root is another machine of its runs: its command is an
 status and news arguments are appended, often bridge.py remote HOST DIR PROG.
 """
 import datetime as dt, queue, threading
-import argparse, fcntl, hashlib, json, os, pathlib, shlex, shutil, signal, socket, subprocess, sys, time
+import argparse, fcntl, hashlib, json, os, pathlib, secrets, shlex, shutil, signal, socket, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
@@ -45,9 +49,13 @@ Path = pathlib.Path
 HERE = Path(__file__).resolve().parent
 NOTES = Path('docs')/'overseeing-a-run.md'
 ROOT = FACTORY = NAME = BASE = None
+OVERSEER = None
 FAULTS_EVERY = 5*60
-SUPERSEDED = ('superseded: another thread has taken over as the overseer. Stop waiting, run nothing more for this run, '
-              'and tell the owner in one line that this thread has handed over.')
+
+
+def superseded_line(by):
+    return (f'superseded: another thread{f", {by}," if by else ""} has taken over as the overseer. Stop waiting, run nothing more '
+            'for this run, and tell the owner in one line that this thread has handed over.')
 
 
 def config():
@@ -164,21 +172,46 @@ def retire_watch(r):
     return unit
 
 
-def new_generation():
-    """Make every earlier wait superseded and forget the faults told, so the new overseer is told each one standing."""
+def attend():
+    """Become the overseer under a new name on every machine that answers, the local one first since it says who is current.
+    Forget the faults told, so the new overseer is told each one standing. Returns the machines not attended, with why."""
+    global OVERSEER
+    name = 'overseer-' + secrets.token_hex(4)
+    run(FACTORY, 'attend', name, '--json')
+    OVERSEER = name
+    others = {machine: command for machine, command in machines().items() if machine != 'local'}
+    missed = {}
+    with ThreadPoolExecutor(len(others) or 1) as pool:
+        for machine, f in {m: pool.submit(run, *command, 'attend', name, '--json') for m, command in others.items()}.items():
+            try:
+                f.result()
+            except Exception as e:
+                missed[machine] = str(e)[-400:]
     with exclusive():
-        generation = read(BASE/'overseer.json', {'generation': 0})['generation'] + 1
-        write(BASE/'overseer.json', {'generation': generation})
         write(BASE/'faults.json', {})
-    return generation
+    return missed
 
 
-def wait_command(generation):
-    return shlex.join([sys.executable, str(Path(__file__).resolve()), 'wait', str(ROOT), FACTORY, '--generation', str(generation)])
+def wait_command():
+    return shlex.join([sys.executable, str(Path(__file__).resolve()), 'wait', str(ROOT), FACTORY, '--attended-by', OVERSEER])
 
 
-def superseded(generation):
-    return generation is not None and read(BASE/'overseer.json', {'generation': 0})['generation'] != generation
+def attended_by(s):
+    return (s.get('attended') or {}).get('by')
+
+
+def superseded_by(name, s):
+    """Who attends the local run in this status, when it is not name."""
+    by = attended_by(s)
+    return by if name and by != name else None
+
+
+def superseded_now(name):
+    """superseded_by for a wait, which goes on when the local factory cannot say."""
+    try:
+        return superseded_by(name, status()) if name else None
+    except Exception:
+        return None
 
 
 def guide_path():
@@ -244,11 +277,13 @@ def keep(record, cursors, told):
     """Move the cursors and the faults told on, and record the wait, under one lock."""
     with exclusive():
         try:
+            if superseded_now(record['overseer']):
+                cursors, told = {}, {}
             if cursors:
                 write(BASE/'cursors.json', read(BASE/'cursors.json') | cursors)
                 for name, cursor in cursors.items():
                     record['machines'][name]['cursor_after'] = cursor
-            if told and not superseded(record['generation']):
+            if told:
                 write(BASE/'faults.json', read(BASE/'faults.json') | told)
         except Exception as e:
             fail(record, e)
@@ -291,13 +326,16 @@ def fault_news(told, faults):
 
 def handoff(s, *, retired):
     notes = ROOT/NOTES
+    not_attended = attend()
     unreachable = mark_now()
     result = dict(guide=guide(), project_notes=notes.read_text() if notes.exists() else None,
-                  run=s.get('run'), machines=views(s), wait_command=wait_command(new_generation()),
+                  run=s.get('run'), machines=views(s), wait_command=wait_command(),
                   next='Follow the guide as your job: orient from the notes and machines, report once to the owner, '
                        'then run wait_command in the background so its exit wakes you, and handle what it prints.')
     if retired:
         result['retired_watch'] = retired
+    if not_attended:
+        result['not_attended'] = not_attended
     if unreachable:
         result['news_unreachable'] = unreachable
     return result
@@ -331,6 +369,8 @@ def take_over():
 def stop():
     with exclusive():
         s = status()
+        if by := superseded_by(OVERSEER, s):
+            raise ValueError(superseded_line(by))
         if active(s):
             run(FACTORY, 'down', timeout=90)
         return dict(run=status().get('run'), machines=views())
@@ -463,12 +503,13 @@ def ignore_stops():
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
 
-def wait(minutes, generation=None):
-    """Watch for a wake, print it and record it, however it ended. Exits 0 whatever happens."""
-    record = dict(began=now(), ended=None, minutes=minutes, generation=generation, ended_by=None, machines={}, text='')
+def wait(minutes, overseer=None, before_names=False):
+    """Watch for a wake, print it and record it, however it ended. Exits 0 whatever happens.
+    before_names marks a wait command from when the bridge counted generations: its overseer has no name, so it is superseded."""
+    record = dict(began=now(), ended=None, minutes=minutes, overseer=overseer, ended_by=None, machines={}, text='')
     cursors, told = {}, {}
     try:
-        cursors, told = watch(record, minutes, generation)
+        cursors, told = watch(record, minutes, overseer, before_names)
     except Exception as e:
         fail(record, e)
     except BaseException:
@@ -482,7 +523,7 @@ def wait(minutes, generation=None):
             print(f'wait not recorded: {e}', file=sys.stderr, flush=True)
 
 
-def watch(record, minutes, generation):
+def watch(record, minutes, overseer, before_names):
     """Block on every machine's news at once, reading their standing faults now and then, and print what woke it.
     Returns the cursors to move and the faults told, by machine."""
     procs, outcome, done = {}, {}, queue.Queue()
@@ -495,13 +536,16 @@ def watch(record, minutes, generation):
 
     signal.signal(signal.SIGTERM, stop_children)
     signal.signal(signal.SIGHUP, stop_children)
-    late = superseded(generation)
     every = machines()
     cursors = read(BASE/'cursors.json')
     record['machines'] = {name: dict(host=host(name, command), cursor_before=cursors.get(name), cursor_after=cursors.get(name),
                                      state='not_asked', items=[], new_faults=[], cleared_faults=[]) for name, command in every.items()}
-    if late:
-        end(record, 'superseded', SUPERSEDED)
+    if before_names:
+        try:
+            by = attended_by(status())
+        except Exception:
+            by = None
+        end(record, 'superseded', superseded_line(by))
         return {}, {}
     began = time.monotonic()
 
@@ -516,6 +560,7 @@ def watch(record, minutes, generation):
 
     for name, command in every.items():
         args = [*command, 'news', '--json', '--wait', f'{minutes}m'] + (['--after', cursors[name]] if cursors.get(name) else [])
+        args += ['--attended-by', overseer] if overseer else []
         try:
             procs[name] = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                            text=True, start_new_session=True)
@@ -535,9 +580,9 @@ def watch(record, minutes, generation):
 
     deadline = began + minutes*60 + 120
     next_look = began + FAULTS_EVERY
-    woke, seen = False, None
+    woke, seen, by = False, None, None
     try:
-        while procs and not woke and time.monotonic() < deadline:
+        while procs and not woke and not by and time.monotonic() < deadline:
             if time.monotonic() >= next_look:
                 looked = look()
                 next_look = time.monotonic() + FAULTS_EVERY
@@ -553,6 +598,10 @@ def watch(record, minutes, generation):
                 news = json.loads(out)
                 if not isinstance(news, dict):
                     raise ValueError('news did not print an object')
+                if news.get('superseded_by'):
+                    settle(name, 'superseded', news['superseded_by'])
+                    by = news['superseded_by'] if name == 'local' else None
+                    continue
                 settle(name, 'news', news)
                 woke = woke or bool(news.get('woke'))
             except ValueError:
@@ -561,7 +610,10 @@ def watch(record, minutes, generation):
         for name, p in procs.items():
             kill(p)
             settle(name, 'stopped', None)
-    if all(o[0] == 'unreachable' for o in outcome.values()):
+    if by:
+        end(record, 'superseded', superseded_line(by))
+        return {}, {}
+    if all(o[0] in ('unreachable', 'superseded') for o in outcome.values()):
         time.sleep(max(0, began + minutes*60 - time.monotonic()))
     if seen is None:
         seen = look()
@@ -581,6 +633,9 @@ def watch(record, minutes, generation):
         lines.append(f'{name} ({host(name, command)}):')
         if kind == 'unreachable':
             lines.append(f'  unreachable: {value}')
+        elif kind == 'superseded':
+            lines.append(f'  its news is not read: {value} attends its run, not {overseer} (its cursor stays put). '
+                         f'While a run is open there, take it over with: {shlex.join([*command, "attend", overseer])}')
         elif kind == 'stopped':
             lines.append('  no news yet (stopped when something else ended the wait; its cursor stays put)'
                          if stopped_early else '  no answer before the deadline (its cursor stays put)')
@@ -594,8 +649,8 @@ def watch(record, minutes, generation):
             if chosen:
                 lines.append(f'  {tier}:')
                 lines.extend(describe(i) for i in chosen)
-    if superseded(generation):
-        end(record, 'superseded', SUPERSEDED)
+    if by := superseded_now(overseer):
+        end(record, 'superseded', superseded_line(by))
         return {}, {}
     lines.append('woke: news' if woke else 'woke: time')
     has_news = any(o[0] == 'news' and o[1].get('woke') for o in outcome.values())
@@ -643,10 +698,11 @@ if __name__ == '__main__':
         parser.add_argument('root')
         parser.add_argument('factory')
         parser.add_argument('--minutes', type=int, default=30)
-        parser.add_argument('--generation', type=int)
+        parser.add_argument('--attended-by', metavar='NAME')
+        parser.add_argument('--generation', help=argparse.SUPPRESS)
         a = parser.parse_args(argv[1:])
         setup(a.root, a.factory)
-        wait(max(1, a.minutes), a.generation)
+        wait(max(1, a.minutes), a.attended_by, before_names=a.generation is not None)
     elif argv[0] == 'wakes':
         parser = argparse.ArgumentParser(prog='bridge.py wakes')
         parser.add_argument('root')

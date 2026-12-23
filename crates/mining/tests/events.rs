@@ -428,7 +428,11 @@ fn a_renamed_event_or_a_dropped_field_names_the_event_the_field_and_the_reader()
         assert!(source.contains(from), "{path} holds no {from:?}");
         let lost = lost_from_source(path, &source.replace(from, to));
         assert_eq!(lost.len(), 1, "{lost:#?}");
-        for named in ["check.tried", "verdict", "crates/mining/src/detectors.rs"] {
+        for named in [
+            "check.tried",
+            "verdict",
+            "crates/mining/src/check_reruns.rs",
+        ] {
             assert!(lost[0].contains(named), "no {named} in: {}", lost[0]);
         }
     }

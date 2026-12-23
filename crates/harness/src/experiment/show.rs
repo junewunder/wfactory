@@ -1,12 +1,25 @@
-use experiments::Id;
+use experiments::{Id, Lineage, Record};
 use wf::anyhow::Result;
 use wf::clap::{self, Args};
-use wf::{Hand, Value};
+use wf::{Hand, Value, json};
 
-const IN_THE_FIRST_LINE: [&str; 5] = ["title", "id", "name", "status", "goal"];
+const SHOWN_OTHERWISE: [&str; 9] = [
+    "title",
+    "id",
+    "name",
+    "status",
+    "goal",
+    "parent",
+    "replaced_by",
+    "chain",
+    "children",
+];
 
 #[derive(Args)]
-#[command(about = "Show everything the record of one experiment holds")]
+#[command(
+    about = "Show everything the record of one experiment holds, the chain it follows from and what follows from it",
+    long_about = "Show everything the record of one experiment holds, then the chain it follows from, first ancestor first, then the experiments that follow directly from it. One that another replaces says so in its first line."
+)]
 pub struct Show {
     #[arg(help = "The experiment's id, such as E-001")]
     id: Id,
@@ -14,16 +27,78 @@ pub struct Show {
 
 impl Show {
     pub fn run(&self, hand: &Hand<'_>) -> Result<()> {
-        let record = super::records(hand)?.read(self.id)?;
-        let json = super::as_json(&record)?;
-        let mut lines = vec![super::line(&record)];
+        let lineage = super::records(hand)?.lineage(self.id)?;
+        let json = as_json(&lineage)?;
+        let mut lines = vec![super::line_with(&lineage.record, lineage.replacement())];
         for (key, value) in json.as_object().into_iter().flatten() {
-            if !IN_THE_FIRST_LINE.contains(&key.as_str()) {
+            if !SHOWN_OTHERWISE.contains(&key.as_str()) {
                 lines.extend(described(&key.replace('_', " "), value));
             }
         }
+        lines.extend(chain(&lineage));
+        lines.extend(children(&lineage));
         hand.show(&lines.join("\n"), &json)
     }
+}
+
+pub fn chain(lineage: &Lineage) -> Vec<String> {
+    let mut above: Option<&Record> = None;
+    links(lineage)
+        .into_iter()
+        .map(|record| {
+            let said = linked(record, above);
+            above = Some(record);
+            format!("chain: {said}")
+        })
+        .collect()
+}
+
+fn children(lineage: &Lineage) -> impl Iterator<Item = String> {
+    lineage
+        .children
+        .iter()
+        .map(|child| format!("followed by: {}", linked(child, Some(&lineage.record))))
+}
+
+fn links(lineage: &Lineage) -> Vec<&Record> {
+    if lineage.ancestors.is_empty() {
+        return Vec::new();
+    }
+    lineage
+        .ancestors
+        .iter()
+        .chain(std::iter::once(&lineage.record))
+        .collect()
+}
+
+fn linked(record: &Record, above: Option<&Record>) -> String {
+    match (&record.parent, above) {
+        (Some(parent), Some(above)) => {
+            format!("{} {} {}", record.title(), parent.relation, above.title())
+        }
+        _ => record.title(),
+    }
+}
+
+pub fn as_json(lineage: &Lineage) -> Result<Value> {
+    let mut shown = super::as_json_with(&lineage.record, lineage.replacement())?;
+    for (key, records) in [
+        ("chain", links(lineage)),
+        ("children", lineage.children.iter().collect()),
+    ] {
+        if !records.is_empty() {
+            shown[key] = records.into_iter().map(link_as_json).collect();
+        }
+    }
+    Ok(shown)
+}
+
+fn link_as_json(record: &Record) -> Value {
+    let mut link = super::named(record);
+    if let Some(parent) = &record.parent {
+        link["parent"] = json!(parent);
+    }
+    link
 }
 
 fn described(label: &str, value: &Value) -> Vec<String> {
