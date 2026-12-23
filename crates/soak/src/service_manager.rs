@@ -198,9 +198,9 @@ mod tests {
     #[test]
     fn a_slow_start_ends_before_wf_gives_up_on_the_service_manager() {
         assert!(
-            SLOW_START * 2 < os::DEFAULT_LIMIT,
+            SLOW_START * 2 < os::LAUNCH_LIMITS.first_try,
             "wf stops a start after {:?}, and the shim would then never pass it on: shorten SLOW_START",
-            os::DEFAULT_LIMIT
+            os::LAUNCH_LIMITS.first_try
         );
     }
 }

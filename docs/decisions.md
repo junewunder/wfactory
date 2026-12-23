@@ -570,6 +570,10 @@ A declared need says little: in one factory's store most jobs declared a copied 
 
 In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow. Replayed, this rule leaves at most 8,259 of them, the log halves, and a night's wait for room writes its 49 wait rows, not about 1,900. A stalled service manager still shows a read over a second with how long it took, a read with no answer as a warning with why, `job.unknown`, and each followed job's and wait's read count and slowest read. Given up: a stall under a second, and the count of a follower that dies, or reads nothing more, before it sees its job end.
 
+### A launch waits out a stall in one long try, and its unit name is what stops a second job
+
+A try killed at 5 seconds may already have been sent, so asking again at once adds work to a stalled manager. The first try therefore outlasts the 15-second stall the owner named. Only then is the job looked up, and only an absent one is launched again. The first request can still get through after that look, but systemd refuses a second unit of that name, so the late one is followed. A look with no answer ends the launch: a stall that long cannot be told from a manager that is gone. All of it ends before another process would call the job lost. Given up: a gone manager takes 19 seconds to be reported, not 5.
+
 ### A followed job keeps the most memory it used each minute
 
 The store kept only each job's final peak, so whether a fan-out's jobs peak together could not be replayed. The read that follows a job now asks for `MemoryCurrent` too and keeps each minute's most. A job nothing follows keeps nothing.
