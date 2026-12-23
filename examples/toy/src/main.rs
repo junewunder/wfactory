@@ -701,9 +701,7 @@ fn change_shared_code(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 }
 
 fn review_ask(name: &str, unit: &Unit) -> ReviewAsk {
-    let specification = toy::FUNCTIONS
-        .iter()
-        .find(|function| function.name == name)
+    let specification = toy::function_named(name)
         .map_or("Its tests are its specification.", |function| {
             function.description
         });
@@ -779,9 +777,7 @@ fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     })?;
     let mut children = Vec::new();
     for name in listed.lines() {
-        let description = toy::FUNCTIONS
-            .iter()
-            .find(|function| function.name == name)
+        let description = toy::function_named(name)
             .map_or("Implement it so that its tests pass.", |function| {
                 function.description
             });
