@@ -32,6 +32,7 @@ pub enum Kind {
     EmptyInput,
     SharedFix,
     GateFailure,
+    ReviewFinding,
 }
 
 impl Kind {
@@ -45,7 +46,13 @@ impl Kind {
             Kind::EmptyInput => "empty-input",
             Kind::SharedFix => "shared-fix",
             Kind::GateFailure => "gate-failure",
+            Kind::ReviewFinding => "review-finding",
         }
+    }
+
+    pub(crate) fn names(self, name: &str) -> bool {
+        name.split_once(':')
+            .is_some_and(|(kind, _)| kind == self.as_str())
     }
 
     fn fewest_calls(self, shape: &str) -> usize {

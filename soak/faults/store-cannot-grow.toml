@@ -1,0 +1,25 @@
+fault = "The disk fills, so the store cannot grow as a session's result is written or as its attempt is settled"
+promises = ["one-holder-at-a-time", "only-checked-work-lands", "a-crash-loses-nothing", "an-unlanded-attempt-keeps-its-cause"]
+recovers = "alone"
+why = "The session's commits are on the unit's branch and its job is in the store, so nothing is lost. A lane whose settle is refused too still holds its claim: once there is room the same attempt goes on from its journal, with no second session. If the lease lapses first, the unit is handed back without counting the attempt and lands at the next one, after a second session. When the release still fits and the session's result does not, the attempt counts, its cause is the disk, and the next attempt runs a second session; a unit out of attempts is then stuck and waits for a person to requeue it. The lane does not end while nothing else is queued. When it goes on to claim another unit, that claim is refused and the lane ends. Two such ends soon after a start leave the lane down, and the keeper tries it again after a growing pause."
+not_shown = "A disk that is really full. The tests cap the pages of the lane's own connection, so SQLite refuses the chosen writes with its full error while the session's submit, git and the log still have room."
+
+[[tests]]
+file = "crates/lane/tests/store_trouble.rs"
+function = "a_store_that_cannot_grow_as_a_sessions_result_is_written_loses_nothing_once_it_can"
+
+[[tests]]
+file = "crates/lane/tests/store_trouble.rs"
+function = "a_store_that_cannot_grow_as_the_attempt_is_settled_loses_nothing_once_it_can"
+
+[[tests]]
+file = "crates/lane/tests/store_trouble.rs"
+function = "a_store_with_room_for_the_release_but_not_the_sessions_result_costs_an_attempt_and_a_session"
+
+[[tests]]
+file = "crates/lane/tests/store_trouble.rs"
+function = "a_lane_on_a_store_that_cannot_grow_ends_only_when_it_goes_on_to_claim_another_unit"
+
+[[tests]]
+file = "crates/lane/tests/keeper.rs"
+function = "a_lane_and_a_lander_that_always_die_at_once_are_tried_after_a_doubling_pause_all_day"

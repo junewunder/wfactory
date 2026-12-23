@@ -1,0 +1,9 @@
+fault = "A lane is killed while its unit waits on a job its session started, or before that wait or after it"
+promises = ["a-crash-loses-nothing"]
+recovers = "alone"
+why = "The submission names the job, so the lane that resumes waits on that job and starts no other. The session's other jobs are stopped, the next session hears once how the job ended, and the unit lands once."
+not_shown = "A crash of the session itself between starting its job and its submission: the test's session starts it and submits with no lane clock read between."
+
+[[tests]]
+file = "crates/lane/tests/session_wait_crash.rs"
+function = "a_crash_at_every_clock_read_of_a_session_that_waits_on_its_job_starts_it_once_and_lands_once"

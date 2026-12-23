@@ -1,0 +1,8 @@
+fault = "A lane is killed while its program observes or measures"
+promises = ["a-check-runs-once", "a-crash-loses-nothing"]
+recovers = "alone"
+why = "The resumed program reads a journaled observation from the journal, whatever a fresh one would say, and takes again only one the crash kept out of the journal. A measure finds its job by the open step's tag and waits for it, so the command is not started a second time."
+
+[[tests]]
+file = "crates/lane/tests/crash_sweep.rs"
+function = "a_crash_at_every_clock_read_of_a_program_that_observes_and_measures_keeps_the_value_and_measures_once"

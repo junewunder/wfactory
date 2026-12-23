@@ -248,9 +248,17 @@ A merge changes nothing until `up` moves the run onto a build that has it, so co
 
 A pilot's note in a rule or a prompt reads like a decision, and every session pays for it. So an experiment's id there needs an adoption scoped to that file or to a directory that holds it: an adoption for one prompt says nothing about the next. A retired adoption keeps its file but no longer counts. This file and tests may cite freely, since neither is given to every session. A command's help may show what an id looks like, but not cite one. The gate sees ids only, so a finding repeated without its id passes; whoever reads the diff must catch that.
 
+### A change to what every session reads costs a record
+
+Chosen by the owner. The citation lint sees ids only, so a note from one experiment could reach every session as a plain sentence. The ground rules and `AGENTS.md` are both pinned, since a pin on one would send the line to the other. A record names the fingerprint it starts from as well as the one it leaves, or an old record would let a dropped line back in unseen. The tracked fingerprints are only where the records start: if a change could move them, moving them would be the easy way past. An issue is evidence enough here, because the owner's own edits have no experiment behind them.
+
 ### A retirement is held to the removal, and a dropped one leaves its number empty
 
 A removal keeps no trace of its reason, so a later session adds the thing back. The record holds the reason, and while what it retires is there the gate refuses it with the condition for its return, so whoever brings it back reads that first. A retired adoption keeps its file, or the next adoption would take its number and every mention of the old one would point at the new. A retirement's own number may be missing, because dropping the record is how a thing returns. What it retires is gone by then, so no check can tell a misspelled path or text from a removed one; whoever reads the diff must.
+
+### A migration's route is proved by itself, and an unlisted one is an error
+
+One success with a new implementation reads as leave to use it everywhere. So each situation is a route of its own, on the new side only by an experiment closed as supported, and a lookup never fills a gap: any default would answer for a situation nobody tried. A refuted experiment may carry an adoption but moves no route. An adoption stands when its evidence is reopened, but a route does not: the gate fails until it is back on the old side, since trusting what was trusted before is the safe answer while the doubt lasts. No check can tell that an experiment tried the route that cites it; whoever reads the diff must.
 
 ### A trial record stays in the state directory
 
@@ -304,6 +312,10 @@ A later attempt starts a new journal, and a trial run by hand is in none. So bef
 
 A session has a shell, so asking only for some unit would let any worker spend usage nobody approved. The unit must work the experiment and its plan must hold the trial, so an agent cannot widen what was admitted. A record that does not say a script stood in counts, because a miscount should cost a trial and not usage. Experiments worked side by side can pass a ceiling by the trials then running, since records are written at the end. This stops a mistake, not a worker that clears `WF_UNIT`. `job start` hands it on, since a trial is often detached; the variables every job gets leave it out, because they key kept results that units share.
 
+### One experiment may run 36 trials with a model worker, and any seven days 40
+
+A trial replays an old assignment in full and spends the same usage as the issue queue, and nothing spreads a week's allowance between them. At zero, every run would wait for the owner to start it from a shell. A ceiling per experiment alone would let three labels in one week start more than 90 trials. So the owner chose both (#641): 36 lets the largest run drafted so far, of 32, finish in a week, and 40 holds the worst week to about one such run.
+
 ### An experiment is approved by a label of its own
 
 An experiment spends sessions and opens no pull request, so the label that queues code work must not queue one. An issue lane would claim a branch and open a draft for work that lands nothing, so a scheduled function files the unit, under the experiment's id: two issues cannot pay for the same trials. With both labels either reading could be wrong, so each side refuses. Whoever edits the line naming the experiment chooses what is spent, so its writer is checked before it is used or quoted. A lane can take the unit between two runs, so it asks again before its first trial. An ended experiment is not run again; another run needs another issue.
@@ -318,7 +330,7 @@ An arm aimed at wasted calls can leave every verdict as it was, so the compariso
 
 ### A trial whose worker reached past the take proves nothing about its arm
 
-The merged fix is one fetch away, so a pass may be a copy of the answer. It counts neither for the arm nor against it. The rules of `case leaks` are not softened: a `gh` the trial refused counts too, since the worker was looking for the answer. What the sealed check said stays in the facts, so a rule that proves too strict can be seen from the records. The trial's own world is left open, because its history ends at the base and a worker is told to read its jobs' output there. A log with no calls leaves the verdict standing, or no scripted trial could have one.
+The merged fix is one fetch away, so a pass may be a copy of the answer. It counts neither for the arm nor against it. The rules of `case leaks` are not softened: a `gh` the trial refused counts too, since the worker was looking for the answer. What the sealed check said stays in the facts, so a rule that proves too strict can be seen from the records. The trial's own world is left open, because its history ends at the base and a worker is told to read its jobs' output there. A log with no calls leaves the verdict standing, or no trial whose stand-in prints none could have one.
 
 ### A shared fix is looked for as it stood before each merge
 
@@ -328,9 +340,19 @@ Once one unit lands a fix, every other unit that made it merges the default bran
 
 Grouping by the check alone would put every failure of a gate in one row, and by the whole output would give each failure its own. So a step counts under each lint, test or message it names. A lint goes by its own name, since its message changes with the code it is about. A test keeps its full name, file and digits included: two tests that differ only there are two tests. Cargo's closing lines, such as `could not compile`, never name a group, because they would join unrelated failures. A failure nothing was read from is still counted, so a rule that misses shows.
 
+### Review findings match by the sentence that states them, and join the group whose first finding is closest
+
+Two long findings share the words of any review, so only the first sentence that says something is compared. The same finding in other words often shares no more than half. Short unlike sentences can share that by chance, so read a group's examples before adding a check. Paths and quoted names are not compared: two findings about one file are not one finding. Holding each against a group's first keeps a chain of near matches from tying unlike findings together, and the group's name from changing.
+
+A review is split by one plain rule, though it splits some layouts wrongly. Rules that knew verdicts or section names needed another for every new layout, and each could drop findings unseen.
+
 ### A unit started after a fix was seen only if its first claim came later
 
 `friction news` answers whether landing a fix once would have spared later units. A unit already at work when the fix was first seen says nothing about that, even if it added the lines afterwards or was claimed again, so it is listed apart. Each unit is held against the fixes kept so far as well as against the other units in flight: by the time a later unit makes the fix, the first ones have often finished, and no two units in flight share it any more.
+
+### A unit's time is split by moment, never summed by row
+
+A wait for room lies inside the step that needed it, and a lane's pause can lie across several steps, so adding up rows gives more than the wall time. `spent unit` asks of each moment what held the unit: its state, then a wait of its lane, then the step. So the parts always add up, and unexplained time shows. A pause for usage names a lane and no unit, so it counts only where it kept that lane from a session: a lane may finish other steps while it is paused. The log names every lander the same, so a landing's comes from its candidate's scope and today's scopes.
 
 ### Logging is `tracing`, stored in SQLite
 
@@ -513,6 +535,10 @@ A session continued after a job it waited on is a new step in the same conversat
 ### An arm's name is all there is to it
 
 A candidate is built from the name an experiment's record or a unit's payload holds, so there is no list of candidates to keep, and a name cannot stand for more changes than it says. A change that would change nothing is refused, and changes stand in alphabetical order, because trials are counted by name and fingerprint and a second name for one arm would split its repeats. The words are joined with `+` and hold only letters, digits, dashes and underscores, since a trial's directory is named after its arm and builds run in it. `minimal` keeps the wording around the rules, because a different wording would be one more difference no name declares.
+
+### An arm is shown by building a session's ask, without the log line
+
+A description of an arm kept beside it would drift from what sessions get, so `arm show` builds the ask a session would get, and only leaves out `arm.given`, since reports count those lines as sessions. What differs from `current` is read from the two arms, not from the name, so a difference no change can name is still told. A lookup by fingerprint tries no other model: any model id makes an arm, so there is no list to go through.
 
 ### A job, rule or guide leaves by an entry that names its record
 
@@ -722,6 +748,10 @@ Whether a session may split an approved issue is the owner's decision (#636), so
 
 A trial graded readings against the issue's text alone, and marked readers wrong for knowing the ground rules and the state of a blocker. A choice in a body the factory wrote is still the owner's to make, and a later comment can replace an earlier one. So a grader's reference holds everything in the assignment but GitHub's internal ids, with whose words each text is and when each comment was written, plus the rules and the task, each labelled with its source and quoted so that issue text cannot pass for a label. A reader answers in JSON, because code can then name a missing part, where a grader would have to guess whether prose left it out.
 
+### A reader that changed the work tree is not read, and the next one starts from a restored tree
+
+Readers of one issue share a work tree, and wf commits what a session leaves in it. An answer written to a file, even one git ignores, would reach the next reader, and their agreement would then say nothing about the issue. So a change to any file counts, the gathered issue included, and the tree is put back before the next reader starts. The changed reading is kept as invalid instead of asked for again, because a reader that did more than read is a result too, and the owner approved a number of sessions. No reader is told that there are others.
+
 ### A trial's git is limited by its environment, not its repository's settings
 
 A worker in a trial can clone or start another repository, where settings of the first do not hold. A limit in the environment reaches every git its lane and its jobs start, so wf passes git's own list of allowed transports through to jobs when a factory runs under one. It holds against a mistake, not against a worker that sets out to get around it: the sign-in it needs for its model stays in its home directory, and the network stays open.
@@ -836,7 +866,7 @@ A run can need attention precisely because no lane is making progress. Putting s
 
 ### The chat thread is the overseer, and the background watch is retired
 
-Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a model loop in a user service, and the thread only steered it. Threads that took over never knew their job or how to wake, and the watch's messages never reached the owner. So the thread the owner talks to is the overseer: `overseer_start` and `overseer_take_over` hand it `docs/overseer.md` as its job and a wait command that blocks on every machine's news, which it runs in the background to wake. The `overseer` crate stays, unused by the bridge; removing it is a separate decision.
+Chosen by the owner on 2026-12-19. The bridge used to start a hidden watch, a model loop the thread only steered. Threads that took over never knew their job or how to wake, and the watch's messages never reached the owner. So the thread the owner talks to is the overseer: it gets `docs/overseer.md` as its job and a wait command that wakes it. The watch's crate is removed, since each behaviour has a home. Lanes idle beside takeable work are a standing fault in `status`, with one wake each. Whether a requeue worked is in `news`. What was tried is shown on the stuck unit, so nothing need be tried twice. The journal is now `report decisions`.
 
 ### The overseer is the last to attend, not the last to wait
 
@@ -873,3 +903,7 @@ A failed gate may run again at the merge base under the same check name, and tha
 ### A landed issue whose run cannot be read is unknown, and its last landing speaks for it
 
 A merge changes the branch, and the run keeps its own copy, so calling merged work active would tell the owner something works that the run does not have. With no run open, or a copy that is gone, `goals list` could still say landed. A reader would take that for not active, which nobody checked, so the issue is unknown and the landing stays in its evidence. An issue that landed twice is judged by its last landing, since a run that holds only the first lacks what the second one put right.
+
+### The report names ids inside the text it quotes
+
+The owner reads no tracker, so a bare id tells them nothing. A stuck unit's reason and an issue's own title are written by others and often hold one. Naming only what the report itself prints would leave those bare, so quoted text goes through the same names. Inside a title that is itself quoted, an id becomes "another issue" or "another unit", since two titles that cite each other would never end.

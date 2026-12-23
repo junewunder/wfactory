@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use machines::experiment::State;
 
 use crate::files::{Files, Loaded};
+use crate::migrations::{LoadedMigrations, MigrationFiles};
 use crate::rules::{outside_the_repo, too_long};
 use crate::text::{SCOPE_TEXT_MAX_WORDS, Text, texts_of_adoption, texts_of_retirement};
 use crate::{
@@ -17,12 +18,14 @@ pub struct Decisions {
     experiments: Records,
     pub adoptions: Files<Adoption>,
     pub retirements: Files<Retirement>,
+    pub migrations: MigrationFiles,
 }
 
 pub struct Decided {
     pub experiments: Loaded<Record>,
     pub adoptions: Loaded<Adoption>,
     pub retirements: Loaded<Retirement>,
+    pub migrations: LoadedMigrations,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +60,7 @@ impl Decisions {
             experiments: Records::of_checkout(root),
             adoptions: Files::in_directory(root.join(ADOPTIONS_DIRECTORY)),
             retirements: Files::in_directory(root.join(RETIREMENTS_DIRECTORY)),
+            migrations: MigrationFiles::of_checkout(root),
         }
     }
 
@@ -65,6 +69,7 @@ impl Decisions {
             experiments: self.experiments.loaded(),
             adoptions: self.adoptions.load(),
             retirements: self.retirements.load(),
+            migrations: self.migrations.load(),
         }
     }
 
@@ -76,6 +81,7 @@ impl Decisions {
         let mut problems = std::mem::take(&mut decided.experiments.problems);
         problems.append(&mut decided.adoptions.problems);
         problems.append(&mut decided.retirements.problems);
+        problems.append(&mut decided.migrations.problems);
         for (&id, adoption) in &decided.adoptions.records {
             problems.extend(self.problems_of_adoption(id, adoption, &decided, was_ever_settled));
         }
@@ -86,6 +92,9 @@ impl Decisions {
                 &decided,
                 was_ever_settled,
             ));
+        }
+        for (slug, migration) in &decided.migrations.migrations {
+            problems.extend(migration.problems(&self.migrations.path(slug), &decided.experiments));
         }
         Problems::none_in(problems)?;
         Ok(decided)
@@ -128,6 +137,16 @@ impl Decisions {
         };
         problems.extend(unfit_evidence(&path, &adoption.evidence, decided, fitness));
         let is_retired = decided.retirement_of(id).is_some();
+        if !is_retired {
+            problems.extend(
+                adoption
+                    .beyond_its_issue()
+                    .map(|scope| Problem::OnlyAnIssue {
+                        path: path.clone(),
+                        scope: scope.path.clone(),
+                    }),
+            );
+        }
         problems.extend(adoption.scope.iter().filter_map(|scope| {
             malformed(&path, scope).or_else(|| {
                 (!is_retired)
@@ -312,7 +331,7 @@ fn retired_twice(
     })
 }
 
-fn misworded<'a>(path: &Path, title: &str, texts: impl Fn() -> Vec<Text<'a>>) -> Vec<Problem> {
+pub fn misworded<'a>(path: &Path, title: &str, texts: impl Fn() -> Vec<Text<'a>>) -> Vec<Problem> {
     let spans_lines = title
         .contains(['\n', '\r'])
         .then(|| Problem::TitleSpansLines {
@@ -325,7 +344,7 @@ fn misworded<'a>(path: &Path, title: &str, texts: impl Fn() -> Vec<Text<'a>>) ->
         .collect()
 }
 
-fn malformed(path: &Path, scope: &Scope) -> Option<Problem> {
+pub fn malformed(path: &Path, scope: &Scope) -> Option<Problem> {
     if scope.path.trim().is_empty() {
         return None;
     }
@@ -368,6 +387,10 @@ fn unfit_evidence(
             })
         })
         .collect()
+}
+
+pub fn is_supported(record: &Record) -> bool {
+    record.status() == State::Closed && record.outcome == Some(Outcome::Supported)
 }
 
 fn is_settled(record: &Record) -> bool {

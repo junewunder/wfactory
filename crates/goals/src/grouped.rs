@@ -4,11 +4,10 @@ use serde::Serialize;
 use wf::Timestamp;
 
 use crate::listing::{Listed, Listing};
+use crate::names::{Name, issue_id};
 use crate::owner_view::Correction;
 use crate::progress::{Progress, Sources};
 use crate::work::{UnitWork, Work};
-
-const BY_ANOTHER_ACCOUNT: &str = "An issue another account wrote";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Goals {
@@ -159,10 +158,6 @@ pub fn goal_in_the_same_repo(issue: (u64, &str), parent: Option<(u64, &str)>) ->
     (repo_url(url) == repo_url(issue.1)).then_some(goal)
 }
 
-fn named(title: Option<&str>, reference: &str) -> String {
-    format!("{} ({reference})", title.unwrap_or(BY_ANOTHER_ACCOUNT))
-}
-
 impl Goal {
     pub(crate) fn elsewhere(&self) -> bool {
         self.issues
@@ -170,13 +165,16 @@ impl Goal {
             .any(|issue| repo_url(&issue.url) != repo_url(&self.url))
     }
 
-    pub(crate) fn name(&self) -> String {
-        let reference = if self.elsewhere() {
+    pub(crate) fn reference(&self) -> String {
+        if self.elsewhere() {
             self.url.clone()
         } else {
-            format!("#{}", self.number)
-        };
-        named(self.title.as_deref(), &reference)
+            issue_id(self.number)
+        }
+    }
+
+    pub(crate) fn name(&self) -> String {
+        Name::of(self.title.as_deref(), self.reference()).to_string()
     }
 }
 
@@ -190,7 +188,7 @@ impl GoalIssue {
         };
         format!(
             "{}: {}, {units}",
-            named(self.title.as_deref(), &format!("#{}", self.number)),
+            Name::of(self.title.as_deref(), issue_id(self.number)),
             self.state
         )
     }

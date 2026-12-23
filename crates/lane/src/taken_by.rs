@@ -7,7 +7,6 @@ use rusqlite::OptionalExtension;
 use store::Store;
 use tracker::{Unit, UnitId};
 
-use crate::gather::read_first_section;
 use crate::owner_calls::UnitsSpans;
 use crate::session::{Ask, Conversation, SaidRecord, SessionRecord, Submission};
 use crate::submit::Submitted;
@@ -231,8 +230,7 @@ impl Cx<'_> {
         ask: &Ask,
         in_flight: crate::journal::InFlight,
     ) -> Result<SessionRecord, Stop> {
-        let asked = format!("{}{}", ask.prompt, read_first_section(&ask.read_first));
-        let prompt = prompt_for_owners_session(&asked, ask, &workspace.path, &taken.checkout);
+        let prompt = prompt_for_owners_session(&ask.asked(), ask, &workspace.path, &taken.checkout);
         let spans = &taken.handover.units_spans;
         spans.prompted(self.step_started_at(in_flight.effect)?);
         taken.handover.set(Handing::Prompt(Box::new(Prompted {

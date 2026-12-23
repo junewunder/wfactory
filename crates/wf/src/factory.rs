@@ -1165,6 +1165,7 @@ impl Factory {
             clock,
             root: crate::logging::git_toplevel(),
             gh: self.gh.clone(),
+            scopes: self.scoped.clone(),
             out,
         };
         own.run.call(matches, hand)
@@ -1188,11 +1189,12 @@ impl Factory {
                 let every = crate::schedule::find(&self.scheduled, name)?;
                 let by_hand = crate::schedule::take_by_hand(&mut store, every, *taken, clock())?;
                 let (sent, finished) = std::sync::mpsc::channel();
-                let (function, state, root, gh) = (
+                let (function, state, root, gh, scopes) = (
                     every.run.clone(),
                     state_dir.to_path_buf(),
                     crate::logging::git_toplevel(),
                     self.gh.clone(),
+                    self.scoped.clone(),
                 );
                 let run = by_hand.taken.clone();
                 let span = tracing::info_span!("schedule", function = run.name, run = run.run);
@@ -1205,6 +1207,7 @@ impl Factory {
                             clock: &crate::now,
                             root,
                             gh,
+                            scopes,
                             out,
                         };
                         match &function {
@@ -2211,6 +2214,7 @@ impl Factory {
                 clock: &crate::now,
                 root: Some(root.clone()),
                 gh: self.gh.clone(),
+                scopes: self.scoped.clone(),
                 out,
             };
             hook(&mut hand)
@@ -3196,6 +3200,32 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(scoped.names(), [lane::SHARED_SCOPE]);
+    }
+
+    #[test]
+    fn a_factorys_own_command_reads_the_scopes_the_factory_lands_by() {
+        let mut factory = Factory::new("f")
+            .scope(lane::Scope::shared(["src/**"]).unwrap())
+            .scope(lane::Scope::new("zelda", ["fighters/zelda/**"]).unwrap())
+            .scope_of(shared_only)
+            .command(clap::Command::new("scopes"), |_, hand| {
+                let names = hand.scopes().map(lane::Scopes::names);
+                anyhow::ensure!(
+                    names == Some(vec![lane::SHARED_SCOPE, "zelda"]),
+                    "{names:?}"
+                );
+                Ok(())
+            });
+        factory.scoped = factory.checked_scopes().unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
+        let ran = factory.own_command(
+            &factory.commands[0],
+            &clap::ArgMatches::default(),
+            state_dir.path(),
+            &crate::now,
+            crate::output::Output { json: false },
+        );
+        assert!(ran.is_ok(), "{ran:?}");
     }
 
     #[test]

@@ -198,7 +198,7 @@ impl Rules {
         }
     }
 
-    fn without_what_varies(&self, line: &str) -> String {
+    pub(crate) fn without_what_varies(&self, line: &str) -> String {
         let placeholders = self.varies.replace_all(line, |found: &Captures<'_>| {
             let whole = &found[0];
             let has = |wanted: fn(&char) -> bool| whole.chars().any(|c| wanted(&c));

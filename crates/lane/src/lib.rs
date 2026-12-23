@@ -22,6 +22,7 @@ mod error;
 mod failed_at;
 mod failed_check_steps;
 mod fence;
+mod fixes_asked;
 mod gather;
 mod git;
 mod github;
@@ -101,8 +102,8 @@ pub use crate::build::{
 };
 pub use crate::cache_entry::waits_for_cache_entry;
 pub use crate::check::{
-    Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK, MayChange, NO_CHECKS,
-    NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,
+    CHECK_STEP, Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK, MayChange,
+    NO_CHECKS, NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,
     outside_what_it_may_change, verdict_of,
 };
 pub use crate::claude::{
@@ -126,6 +127,7 @@ pub use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Held, Looked,
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
 };
+pub use crate::fixes_asked::{FixAsked, fixes_asked};
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
@@ -202,9 +204,9 @@ pub use crate::run::{
 pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
 pub use crate::session::{
-    Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, Said, SessionEnded,
-    SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript, WF_ATTEMPT,
-    WF_EFFECT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
+    Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, SESSION_STEP, Said,
+    SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript,
+    WF_ATTEMPT, WF_EFFECT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
     fresh_session_id, log_session_ended, prompt_with_footer, prompt_with_tools_footer,
     sent_prompt_path, shell_join,
 };
