@@ -592,14 +592,12 @@ fn a_record_is_no_evidence_for_an_observed_claim_and_no_search_finds_one() {
     let mut world = World::new();
     let gone = absent("no-tax", "by = \"text\", for = \"levy\"");
     world.land("till", &format!("{}{gone}", seen_and_guessed()));
-    only(
-        &world.check(&quote(
-            "washed",
-            "questions/till.toml",
-            "says = \"It follows\"\n",
-        )),
-        &["claim \"washed\"", "quotes the record", "[[cited]]"],
-    );
+    for path in ["questions/till.toml", "questions/till.toml/"] {
+        only(
+            &world.check(&quote("washed", path, "says = \"It follows\"\n")),
+            &["claim \"washed\"", "quotes the record", "[[cited]]"],
+        );
+    }
     for search in [
         "by = \"text\", for = \"levy\"",
         "by = \"word\", for = \"levy\"",

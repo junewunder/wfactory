@@ -7,7 +7,7 @@ use wf::anyhow;
 use crate::record::{
     Absent, Cited, Evidence, Inferred, Observed, Quote, Record, SearchResult, is_record_path,
 };
-use crate::snapshot::{Snapshot, stays_inside};
+use crate::snapshot::{Snapshot, stays_inside, without_end_slash};
 
 const LINES_SHOWN: usize = 20;
 
@@ -252,10 +252,10 @@ fn quoted(snapshot: &Snapshot<'_>, quote: &Quote) -> anyhow::Result<Option<Strin
     if quote.lines.trim().is_empty() {
         return Ok(Some(format!("quotes no text from {}", quote.path)));
     }
-    if is_record_path(&quote.path) {
+    let read = without_end_slash(&quote.path);
+    if is_record_path(read) {
         return Ok(Some(format!(
-            "quotes the record {}, which says what someone concluded, not what the repository holds: cite its claim with [[cited]]",
-            quote.path
+            "quotes the record {read}, which says what someone concluded, not what the repository holds: cite its claim with [[cited]]"
         )));
     }
     let file = if stays_inside(&quote.path) {
