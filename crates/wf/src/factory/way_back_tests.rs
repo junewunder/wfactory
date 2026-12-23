@@ -9,9 +9,10 @@ use os::{Build, Call, End, How, JobName, Observed, Scripted, Unreachable};
 use rusqlite::{Connection, TransactionBehavior};
 use tracker::{Runs, Tracker};
 
-use super::tests::Sleeps;
-use super::{Factory, open_store};
+use super::Factory;
+use super::up::tests::Sleeps;
 use crate::cli::{FactoryCli, FactoryCommand};
+use crate::commands::open_store;
 use crate::output::Render;
 use crate::up::Upped;
 use crate::way_back::{WayBack, newest};

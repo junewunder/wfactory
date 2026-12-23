@@ -1,0 +1,236 @@
+use jiff::Timestamp;
+use lane::Preview;
+use os::{Installed, Lingering};
+use serde::Serialize;
+use tracker::Run;
+
+use super::fates::in_flight_lines;
+use super::preview::InFlightLine;
+use super::settings::{SettingChange, setting_lines};
+use super::sign_ins::{SignInLine, local_time, sign_in_lines};
+use crate::output::Render;
+
+#[derive(Debug, Serialize)]
+pub struct UpLine {
+    pub run: Run,
+    pub new: bool,
+    pub keeper: String,
+    pub installed: &'static str,
+    pub lingering: Lingering,
+    pub build: os::Build,
+    pub moves: bool,
+    pub unit_scopes: Vec<String>,
+    pub no_stack_lander: bool,
+    pub settings: Vec<SettingChange>,
+    pub in_flight: Vec<Preview>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sign_ins: Vec<SignInLine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub way_back: Option<crate::way_back::WayBack>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_way_back: Option<String>,
+    #[serde(skip)]
+    pub now: Timestamp,
+}
+
+pub const NO_STACK_LANDER: &str = "this run keeps no stack lander: finished pull requests land only while one runs, so unless another machine's run keeps it or it was started by hand, run up --stack-lander here";
+
+pub enum Upped {
+    Opened(Box<UpLine>),
+    Previewed(InFlightLine),
+    HeldUp(InFlightLine),
+}
+
+impl Render for UpLine {
+    fn human(&self) -> String {
+        let mut text = format!(
+            "{} run {}: {}, kept by {} on wf build {}",
+            if self.new { "opened" } else { "changed" },
+            self.run.id,
+            describe(&self.run, &self.unit_scopes),
+            self.keeper,
+            self.build
+        );
+        if self.moves {
+            text.push_str(&format!(
+                "\nthe keeper starts again on wf build {} and moves the lanes and lander onto it from {}; sessions keep running",
+                self.build,
+                shown_build(self.run.build.as_ref().map(|run| &run.build))
+            ));
+        }
+        if let Some(way_back) = &self.way_back {
+            text.push_str(&format!("\n{}", way_back.line()));
+        }
+        if let Some(why) = &self.no_way_back {
+            text.push_str(&format!(
+                "\nwarning: this move kept nothing to go back to: {why}"
+            ));
+        }
+        if self.no_stack_lander {
+            text.push_str(&format!("\n{NO_STACK_LANDER}"));
+        }
+        if !self.settings.is_empty() {
+            text.push_str(&format!(
+                "\nthese settings of the run changed, and each lane takes them once it next starts:{}",
+                setting_lines(&self.settings)
+            ));
+        }
+        text.push_str(&in_flight_lines(&self.in_flight, self.now));
+        if let Some(warning) = logout_warning(&self.lingering) {
+            text.push_str(&format!("\n{warning}"));
+        }
+        text.push_str(&sign_in_lines(&self.sign_ins));
+        text
+    }
+}
+
+fn shown_build(build: Option<&os::Build>) -> String {
+    build.map_or_else(
+        || String::from("a wf build from before runs named theirs"),
+        |build| format!("wf build {build}"),
+    )
+}
+
+pub(crate) fn describe(run: &Run, unit_scopes: &[String]) -> String {
+    let lanes = match run.lanes {
+        1 => String::from("1 lane"),
+        n => format!("{n} lanes"),
+    };
+    let lanes = match kinds_in_words(run) {
+        Some(kinds) => format!("{lanes} ({kinds})"),
+        None => lanes,
+    };
+    let until = match run.until {
+        Some(until) => format!("until {}", local_time(until)),
+        None => String::from("until down"),
+    };
+    let only = if run.only.is_empty() {
+        String::new()
+    } else {
+        format!(", only {}", run.only.join(", "))
+    };
+    let landers = if unit_scopes.is_empty() {
+        String::from(" and a lander")
+    } else {
+        format!(
+            ", the shared lander and the lander of each scope with something to land ({})",
+            unit_scopes.join(", ")
+        )
+    };
+    let stack_lander = if run.stack_lander {
+        ", keeping the stack lander"
+    } else {
+        ""
+    };
+    format!(
+        "{lanes}{landers} {until} (grace {:#}){only}{stack_lander}",
+        run.grace
+    )
+}
+
+fn kinds_in_words(run: &Run) -> Option<String> {
+    if run.kinds.is_empty() {
+        return None;
+    }
+    let mut counted: Vec<(&str, u32)> = Vec::new();
+    for seat in 1..=run.lanes {
+        let kind = run.kind_of(seat).unwrap_or("the first kind");
+        match counted.last_mut() {
+            Some((last, count)) if *last == kind => *count += 1,
+            _ => counted.push((kind, 1)),
+        }
+    }
+    Some(
+        counted
+            .iter()
+            .map(|(kind, count)| format!("{count} {kind}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
+pub fn installed_name(installed: Installed) -> &'static str {
+    match installed {
+        Installed::New => "new",
+        Installed::Unchanged => "unchanged",
+        Installed::Changed => "changed",
+    }
+}
+
+pub fn logout_warning(lingering: &Lingering) -> Option<String> {
+    match lingering {
+        Lingering::On => None,
+        Lingering::Off => Some(String::from(
+            "warning: lingering is off for this user, so the run ends at your last logout, and after a logout or a reboot nothing starts until you log in again: loginctl enable-linger turns it on",
+        )),
+        Lingering::Unknown { why } => Some(format!(
+            "warning: whether the run outlives your last logout is unknown, since wf cannot read whether lingering is on ({why}): if it is off, loginctl enable-linger turns it on"
+        )),
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct DownLine {
+    pub run: Run,
+    pub now: bool,
+}
+
+impl Render for DownLine {
+    fn human(&self) -> String {
+        if self.now {
+            format!(
+                "run {}: stopping now; sessions still running are stopped without counting their attempt",
+                self.run.id
+            )
+        } else {
+            format!(
+                "run {}: lanes stop claiming; sessions still running and units still waiting get {:#} to finish",
+                self.run.id, self.run.grace
+            )
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct Resized(pub Run);
+impl Render for Resized {
+    fn human(&self) -> String {
+        format!("run {} now requests {} lanes", self.0.id, self.0.lanes)
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+pub struct Granted(pub tracker::Grant);
+
+impl Render for Granted {
+    fn human(&self) -> String {
+        let tracker::Grant { run, action, .. } = &self.0;
+        format!(
+            "granted {action} in run {run}: whoever acts for the owner with --by may {} until the run ends",
+            action.allows()
+        )
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+pub struct GrantTable(pub Vec<tracker::Grant>);
+
+impl Render for GrantTable {
+    fn human(&self) -> String {
+        if self.0.is_empty() {
+            return String::from("no run holds a grant");
+        }
+        let mut rows = vec![["RUN", "ACTION", "GRANTED", "WHY"].map(String::from)];
+        rows.extend(self.0.iter().map(|grant| {
+            [
+                grant.run.to_string(),
+                grant.action.to_string(),
+                grant.at.to_string(),
+                grant.note.replace('\n', " ⏎ "),
+            ]
+        }));
+        crate::commands::table(&rows)
+    }
+}

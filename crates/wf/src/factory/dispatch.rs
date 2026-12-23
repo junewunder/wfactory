@@ -1,0 +1,258 @@
+use std::path::Path;
+use std::process::ExitCode;
+
+use clap::{CommandFactory, FromArgMatches};
+use jiff::Timestamp;
+
+use super::Factory;
+use super::news::attend;
+use super::run_changes::{grant, resize};
+use crate::cli::{FactoryCli, FactoryCommand, Global};
+use crate::hand::Hand;
+use crate::output::{self, Output};
+use crate::schedule::OwnCommand;
+
+impl Factory {
+    pub fn main(mut self) -> ExitCode {
+        if let Err(refused) = self.checked_queue_cap() {
+            output::error(&anyhow::anyhow!(refused));
+            return ExitCode::FAILURE;
+        }
+        lane::share_github_file(lane::github_file());
+        let kinds: Vec<&str> = self.programs.kinds().collect();
+        let about = format!(
+            "{}: a factory on wfactory 2, working units of kind {}",
+            self.name,
+            kinds.join(", ")
+        );
+        let mut command = FactoryCli::command().name(self.name.clone()).about(about);
+        if let Err(refused) =
+            crate::schedule::check_own_names(&command, &self.commands, &self.scheduled)
+                .and_then(|()| crate::schedule::check_own_help(&self.commands))
+        {
+            output::error(&anyhow::anyhow!(refused));
+            return ExitCode::FAILURE;
+        }
+        match self.checked_scopes() {
+            Ok(scoped) => self.scoped = scoped,
+            Err(refused) => {
+                output::error(&anyhow::anyhow!(refused));
+                return ExitCode::FAILURE;
+            }
+        }
+        if let Err(refused) = self.refused_owner_checks() {
+            output::error(&anyhow::anyhow!(refused));
+            return ExitCode::FAILURE;
+        }
+        self.probes = self.all_probes();
+        self.pull_requests_every = None;
+        if let Err(clash) = crate::schedule::check_probes(&self.probes, &self.scheduled) {
+            output::error(&anyhow::anyhow!(clash));
+            return ExitCode::FAILURE;
+        }
+        self.scheduled
+            .extend(crate::schedule::probes_function(&self.probes));
+        for own in &self.commands {
+            command = command.subcommand(own.command.clone());
+        }
+        let matches = command.get_matches();
+        if let Some((name, sub)) = matches.subcommand()
+            && let Some(own) = self
+                .commands
+                .iter()
+                .find(|own| own.command.get_name() == name)
+        {
+            let mut global = match Global::from_arg_matches(sub) {
+                Ok(global) => global,
+                Err(error) => error.exit(),
+            };
+            if crate::schedule::declares_its_own_by(&own.command, sub) {
+                global.by = None;
+            }
+            let ran = global.acting(None).and_then(|_| {
+                crate::run(&global, "factory", |state_dir, clock, out| {
+                    self.own_command(own, sub, state_dir, clock, out)
+                })
+            });
+            return crate::exit_code_or(ran, own.run.on_error());
+        }
+        let cli = match FactoryCli::from_arg_matches(&matches) {
+            Ok(cli) => cli,
+            Err(error) => error.exit(),
+        };
+        let acting = match cli.acting() {
+            Ok(acting) => acting,
+            Err(refused) => return crate::exit_code(Err(refused)),
+        };
+        let ran = match &cli.command {
+            FactoryCommand::Wf(command) => {
+                crate::run_command(&cli.global, command, |state_dir, clock, out| {
+                    let tracked = format!("{}/{}", self.remote, self.branch);
+                    let drafts = crate::logging::main_checkout()
+                        .ok()
+                        .map(|root| lane::Drafts {
+                            gh: self.gh.clone(),
+                            repo: self.repo(root),
+                            git_limit: lane::DEFAULT_GIT_LIMIT,
+                        });
+                    crate::commands::execute(
+                        command,
+                        state_dir,
+                        clock,
+                        self.memory_reserve,
+                        &crate::commands::FactoryKnows {
+                            branch: Some(&tracked),
+                            probes: Some(&self.probe_names()),
+                            drafts: drafts.as_ref(),
+                            issue_kinds: &self.issue_kinds(),
+                        },
+                        &acting,
+                        out,
+                    )
+                })
+            }
+            FactoryCommand::Lane(args) => crate::run(&cli.global, "lane", |state_dir, _, out| {
+                self.work_lane(args, state_dir, out)
+            }),
+            FactoryCommand::Mcp(args) if args.install => {
+                crate::run(&cli.global, "mcp", |_, _, out| self.write_mcp_json(out))
+            }
+            FactoryCommand::Mcp(args) => crate::run(&cli.global, "mcp", |state_dir, _, _| {
+                self.mcp(args, state_dir)
+            }),
+            FactoryCommand::Install => crate::run(&cli.global, "install", |_, _, out| {
+                self.install_on_path(out)
+            }),
+            FactoryCommand::Schedule(command) => {
+                crate::run(&cli.global, "schedule", |state_dir, clock, out| {
+                    self.schedule(command, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Lander(args) => {
+                crate::run(&cli.global, "lander", |state_dir, _, out| {
+                    self.land(args, state_dir, out)
+                })
+            }
+            FactoryCommand::StackLander(args) => {
+                crate::run(&cli.global, "stack-lander", |state_dir, clock, out| {
+                    self.land_stacks(args, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Up(args) => crate::run(&cli.global, "up", |state_dir, _, out| {
+                self.up(args, &acting, state_dir, out)
+            }),
+            FactoryCommand::Resize { run, from, to, .. } => {
+                crate::run(&cli.global, "resize", |state_dir, clock, out| {
+                    resize(*run, (*from, *to), &acting, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Grant(args) => {
+                crate::run(&cli.global, "grant", |state_dir, clock, out| {
+                    grant(args, &acting, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Down(args) => {
+                crate::run(&cli.global, "down", |state_dir, clock, out| {
+                    self.down(&crate::up::systemd(), args, &acting, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Status(args) => {
+                crate::run(&cli.global, "status", |state_dir, clock, out| {
+                    self.status(args, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Attend { name } => {
+                crate::run(&cli.global, "attend", |state_dir, clock, out| {
+                    attend(name, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::News(args) => {
+                crate::run(&cli.global, "news", |state_dir, clock, out| {
+                    self.news(args, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Usage => {
+                crate::run(&cli.global, "usage", |_, clock, out| self.usage(clock, out))
+            }
+            FactoryCommand::Keep => crate::run(&cli.global, "keep", |state_dir, _, out| {
+                self.keep(state_dir, out)
+            }),
+        };
+        crate::exit_code(ran)
+    }
+
+    fn own_command(
+        &self,
+        own: &OwnCommand,
+        matches: &clap::ArgMatches,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let span = tracing::info_span!("factory_command", name = own.command.get_name());
+        let _entered = span.enter();
+        std::fs::create_dir_all(state_dir)?;
+        let hand = Hand {
+            store: (),
+            state_dir,
+            clock,
+            root: crate::logging::git_toplevel(),
+            gh: self.gh.clone(),
+            scopes: self.scoped.clone(),
+            out,
+        };
+        own.run.call(matches, hand)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Factory;
+    use crate::factory::tests::shared_only;
+
+    #[test]
+    fn a_factorys_own_command_reads_the_scopes_the_factory_lands_by() {
+        let mut factory = Factory::new("f")
+            .scope(lane::Scope::shared(["src/**"]).unwrap())
+            .scope(lane::Scope::new("zelda", ["fighters/zelda/**"]).unwrap())
+            .scope_of(shared_only)
+            .command(clap::Command::new("scopes"), |_, hand| {
+                let names = hand.scopes().map(lane::Scopes::names);
+                anyhow::ensure!(
+                    names == Some(vec![lane::SHARED_SCOPE, "zelda"]),
+                    "{names:?}"
+                );
+                Ok(())
+            });
+        factory.scoped = factory.checked_scopes().unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
+        let ran = factory.own_command(
+            &factory.commands[0],
+            &clap::ArgMatches::default(),
+            state_dir.path(),
+            &crate::now,
+            crate::output::Output { json: false },
+        );
+        assert!(ran.is_ok(), "{ran:?}");
+    }
+
+    #[test]
+    fn only_the_command_that_declares_by_keeps_it_from_naming_who_acts() {
+        let own = clap::Command::new("spent")
+            .subcommand(clap::Command::new("unit"))
+            .subcommand(clap::Command::new("jobs").arg(clap::Arg::new("by").long("by")));
+        for (said, declared) in [
+            (&["spent", "jobs", "--by", "memory"][..], true),
+            (&["spent", "jobs"][..], true),
+            (&["spent", "unit"][..], false),
+            (&["spent"][..], false),
+        ] {
+            let asked = own.clone().try_get_matches_from(said).unwrap();
+            assert_eq!(
+                crate::schedule::declares_its_own_by(&own, &asked),
+                declared,
+                "{said:?}"
+            );
+        }
+    }
+}
