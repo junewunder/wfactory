@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wf::report::{SessionKey, Step};
 
-use crate::calls::{Session, SessionCalls, StateLog};
+use crate::calls::{Calls, Session, SessionCalls, StateLog};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LoggedSession {
@@ -88,6 +88,12 @@ pub(crate) fn once_each(sessions: &[SessionCalls]) -> impl Iterator<Item = &Sess
 }
 
 impl StateLog {
+    pub fn each_session_once(&self) -> anyhow::Result<Calls> {
+        let mut calls = self.calls(None, &[])?;
+        calls.sessions = once_each(&calls.sessions).cloned().collect();
+        Ok(calls)
+    }
+
     pub fn logged_sessions(&self, since_micros: Option<i64>) -> anyhow::Result<Vec<LoggedSession>> {
         let steps = self.steps()?;
         let mut ended = Vec::new();

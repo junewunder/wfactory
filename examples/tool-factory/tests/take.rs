@@ -565,6 +565,45 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     assert_eq!(Checkout::of(&checkout), before);
 }
 
+#[test]
+fn a_lanes_next_session_is_asked_with_the_line_the_failed_check_printed() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let scripted = factory.root.parent().unwrap().join("scripted");
+    std::fs::create_dir_all(&scripted).unwrap();
+    let worker = scripted.join("worker");
+    os::write_program(
+        &worker,
+        r#"#!/bin/bash
+set -eu
+root=$(dirname "$0")
+if [ -e "$root/first" ]; then
+  asked=second wrote=done
+else
+  asked=first wrote=almost
+fi
+cp "$WF_PROMPT_FILE" "$root/$asked"
+echo "$wrote" > notes.txt
+eval "$WF_SUBMIT --outcome done --report 'wrote $wrote'"
+"#,
+    )
+    .unwrap();
+
+    let worked = factory
+        .command(&["lane", "--name", "a", "--until-empty"])
+        .env("TOOL_FACTORY_WORKER", &worker)
+        .output()
+        .unwrap();
+
+    assert!(worked.status.success(), "{worked:?}");
+    assert_eq!(factory.unit(id)["state"], "done", "{worked:?}");
+    assert_eq!(factory.origin_notes(), "done");
+    let asked = |session: &str| std::fs::read_to_string(scripted.join(session)).unwrap();
+    let printed = "\nnotes.txt does not say done, only: almost\n";
+    assert!(!asked("first").contains(printed), "{}", asked("first"));
+    assert!(asked("second").contains(printed), "{}", asked("second"));
+}
+
 fn job_started(started: &str) -> i64 {
     started
         .split("as job ")

@@ -4,15 +4,15 @@ use std::path::Path;
 
 use cost::Usage;
 use goals::{
-    Demonstrated, Fact, Landed, Listed, Listing, Parent, Places, Report, Sources, TOLD_OWNER,
-    report,
+    Demonstrated, Fact, LISTING_FILE, Landed, Listed, Listing, Parent, Places, Report, Sources,
+    TOLD_OWNER, report,
 };
 use lane::{OBSERVE_STEP, Said, SessionEnded, Transcript};
 use regex::Regex;
 use store::Store;
 use tracing_subscriber::layer::SubscriberExt;
 use tracker::{
-    ADD_UNIT_STEP, AskedBy, FencePullRequest, NewFence, NewQuestion, Outside,
+    ADD_UNIT_STEP, AskedBy, Cursor, FencePullRequest, NewFence, NewQuestion, Outside,
     PULL_REQUEST_LANDED_STEP, QuestionOption,
 };
 use wf::{Holds, SignedDuration, Timestamp, Tracker, UnitId, Value, issue_key, json};
@@ -28,6 +28,12 @@ const PARTS: [(&str, &str); 5] = [
 
 fn now() -> Timestamp {
     Timestamp::from_second(1_800_000_000).unwrap()
+}
+
+fn later(seconds: i64) -> Timestamp {
+    now()
+        .checked_add(SignedDuration::from_secs(seconds))
+        .unwrap()
 }
 
 fn url(number: u64) -> String {
@@ -46,6 +52,8 @@ fn issue(number: u64, title: &str, reason: Option<&str>, parent: Option<(u64, &s
             url: url(number),
             title: Some(title.to_owned()),
         }),
+        created_at: Some(later(-3600)),
+        closed_at: None,
     }
 }
 
@@ -125,16 +133,6 @@ impl World {
             .unwrap();
         assert_eq!(claim.unit.id, unit);
         claim.attempt
-    }
-
-    fn files(&self, parent: UnitId, child: UnitId) {
-        self.journals(
-            parent,
-            1,
-            ADD_UNIT_STEP,
-            &json!({"key": "text"}),
-            &json!({"unit": child, "filed": true}),
-        );
     }
 
     fn of_two_goals() -> World {
@@ -233,6 +231,16 @@ impl World {
         );
     }
 
+    fn files(&self, parent: UnitId, child: UnitId) {
+        self.journals(
+            parent,
+            1,
+            ADD_UNIT_STEP,
+            &json!({"key": "text"}),
+            &json!({"unit": child, "filed": true}),
+        );
+    }
+
     fn sticks(&self, unit: UnitId, why: &str) {
         Tracker::new(&mut self.store())
             .escalate(unit, 1, why, now())
@@ -252,6 +260,22 @@ impl World {
     }
 
     fn reports(&self, active: &dyn Fn(&str) -> Holds) -> Report {
+        self.tries(active, None).unwrap()
+    }
+
+    fn since(&self, cursor: Cursor) -> Report {
+        self.tries(&holds_the_upload, Some(cursor)).unwrap()
+    }
+
+    fn cursor(&self) -> Cursor {
+        self.reports(&holds_the_upload).cursor
+    }
+
+    fn tries(
+        &self,
+        active: &dyn Fn(&str) -> Holds,
+        since: Option<Cursor>,
+    ) -> wf::anyhow::Result<Report> {
         report(
             self.dir.path(),
             "factory",
@@ -273,8 +297,8 @@ impl World {
                 },
                 active,
             },
+            since,
         )
-        .unwrap()
     }
 }
 
@@ -290,7 +314,9 @@ fn json_of(report: &Report) -> Value {
 }
 
 fn goals_in(words: &str) -> Vec<&str> {
-    words.split("\n--------\n").skip(1).collect()
+    let (goals, end) = words.rsplit_once("\n--------\n").unwrap();
+    assert!(end.lines().last().unwrap().starts_with("cursor: "), "{end}");
+    goals.split("\n--------\n").skip(1).collect()
 }
 
 fn parts_of(goal: &str) -> Vec<&str> {
@@ -590,6 +616,7 @@ fn every_unknown_fact_is_under_what_remains_uncertain_with_its_reason() {
                     },
                 },
             },
+            None,
         )
         .unwrap()
     };
@@ -945,7 +972,17 @@ Goals of o/r, by the issue list read at {}
 
     let shown = json_of(&report);
     let keys: Vec<&String> = shown.as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["needs_the_owner", "repo", "read_at", "goals"]);
+    assert_eq!(
+        keys,
+        [
+            "needs_the_owner",
+            "repo",
+            "read_at",
+            "goals",
+            "unchanged",
+            "cursor"
+        ]
+    );
     let needs = &shown["needs_the_owner"];
     let day = &needs["questions"][0];
     assert_eq!(
@@ -1146,4 +1183,185 @@ fn usage_that_cannot_be_read_is_uncertain_and_the_rest_of_the_report_stands() {
     assert_eq!(usage_line(goals[0]), None);
     assert_eq!(report.goals[0].usage, None);
     assert!(!goals[1].contains("sessions used"), "{words}");
+}
+
+fn shown(report: &Report) -> Vec<String> {
+    report
+        .goals
+        .iter()
+        .map(|goal| goal.what_you_asked_for.goal.to_string())
+        .collect()
+}
+
+fn unchanged(report: &Report) -> usize {
+    report.unchanged.as_ref().unwrap().goals
+}
+
+#[test]
+fn after_one_more_landing_only_its_goal_is_shown_with_the_count_of_the_others() {
+    let world = World::of_two_goals();
+    world.lands(2, "Sign the archive", 12);
+    let first = world.reports(&holds_the_upload);
+    assert_eq!(first.unchanged, None);
+    assert_eq!(shown(&first), ["Release on Fridays (#1)", "Tidy up (#9)"]);
+
+    world.lands(9, "Tidy up", 19);
+    let second = world.since(first.cursor);
+    assert_eq!(shown(&second), ["Tidy up (#9)"]);
+    assert_eq!(second.goals[0], world.reports(&holds_the_upload).goals[1]);
+    let words = second.human();
+    assert_eq!(goals_in(&words).len(), 1, "{words}");
+    let end = format!(
+        "\n--------\n\n1 goal did not change since {}\n\ncursor: {}",
+        first.cursor, second.cursor
+    );
+    assert!(words.ends_with(&end), "{words}");
+    assert_eq!(
+        json_of(&second)["unchanged"],
+        json!({"since": first.cursor, "goals": 1})
+    );
+    assert_eq!(json_of(&second)["cursor"], json!(second.cursor.to_string()));
+
+    let third = world.since(second.cursor);
+    assert_eq!((shown(&third).len(), unchanged(&third)), (0, 2));
+    assert_eq!(third.cursor, second.cursor);
+}
+
+#[test]
+fn readers_with_different_cursors_each_get_their_own_answer_every_time() {
+    let world = World::of_two_goals();
+    let early = world.cursor();
+    world.lands(2, "Sign the archive", 12);
+    let late = world.cursor();
+    world.lands(9, "Tidy up", 19);
+
+    let of_early = world.since(early);
+    let of_late = world.since(late);
+    assert_eq!(
+        shown(&of_early),
+        ["Release on Fridays (#1)", "Tidy up (#9)"]
+    );
+    assert_eq!(shown(&of_late), ["Tidy up (#9)"]);
+    world.reports(&holds_the_upload);
+    for (cursor, before) in [(late, &of_late), (early, &of_early), (late, &of_late)] {
+        assert_eq!(&world.since(cursor), before);
+        assert_eq!(world.since(cursor).human(), before.human());
+    }
+}
+
+#[test]
+fn a_question_still_open_is_listed_though_it_was_asked_before_the_cursor() {
+    let world = World::of_two_goals();
+    let announced = world.works_on(4, "Announce it");
+    world.asks(announced, Some("release-day"), "Which day?");
+    world.asks(announced, Some("settled"), "Which hour?");
+    Tracker::new(&mut world.store())
+        .answer(&"q:settled".parse().unwrap(), None, "Noon", now())
+        .unwrap();
+    let cursor = world.cursor();
+
+    let quiet = world.since(cursor);
+    assert_eq!((shown(&quiet).len(), unchanged(&quiet)), (0, 2));
+    let words = quiet.human();
+    let first = "Needs the owner: 1 open question\n\n- Which day? (q:release-day)\n  Goal: Release on Fridays (#1)\n";
+    assert!(words.starts_with(first), "{words}");
+    assert!(words.contains("\n2 goals did not change since "), "{words}");
+    assert_eq!(words.matches("(q:release-day)").count(), 1, "{words}");
+
+    world.asks(announced, Some("release-hour"), "Which minute?");
+    let asked = world.since(cursor);
+    assert_eq!(shown(&asked), ["Release on Fridays (#1)"]);
+    let words = asked.human();
+    assert!(
+        words.starts_with("Needs the owner: 2 open questions\n"),
+        "{words}"
+    );
+    let decisions =
+        "\nDecision needed\n- Which day? (q:release-day)\n- Which minute? (q:release-hour)\n";
+    assert!(words.contains(decisions), "{words}");
+}
+
+#[test]
+fn a_move_of_a_filed_child_shows_the_goal_of_the_unit_that_filed_it() {
+    let world = World::of_two_goals();
+    let parent = world.works_on(4, "Announce it");
+    let child = world.works_on(51, "Draft the text");
+    world.files(parent, child);
+    let cursor = world.cursor();
+    world.sticks(child, "it failed");
+    assert_eq!(shown(&world.since(cursor)), ["Release on Fridays (#1)"]);
+}
+
+#[test]
+fn a_renewed_claim_leaves_its_goal_unchanged_until_the_unit_really_moves() {
+    let world = World::of_two_goals();
+    let announced = world.works_on(4, "Announce it");
+    let cursor = world.cursor();
+    Tracker::new(&mut world.store())
+        .renew(announced, 1, SignedDuration::from_mins(5), later(200))
+        .unwrap();
+    let renewed = world.since(cursor);
+    assert!(renewed.cursor.transition > cursor.transition);
+    assert_eq!((shown(&renewed).len(), unchanged(&renewed)), (0, 2));
+
+    world.sticks(announced, "it failed");
+    let moved = world.since(cursor);
+    assert_eq!(shown(&moved), ["Release on Fridays (#1)"]);
+    assert_eq!(unchanged(&moved), 1);
+}
+
+#[test]
+fn tokens_used_after_the_cursor_show_no_goal_until_its_unit_moves_and_then_all_are_summed() {
+    let world = World::of_two_goals();
+    let announced = world.works_on(4, "Announce it");
+    world.has_a_session(announced, 1, Some([1, 20, 300]));
+    let cursor = world.cursor();
+    world.has_a_session(announced, 1, Some([2, 30, 400]));
+    let used = world.since(cursor);
+    assert_eq!((shown(&used).len(), unchanged(&used)), (0, 2));
+
+    world.sticks(announced, "it failed");
+    let moved = world.since(cursor);
+    assert_eq!(shown(&moved), ["Release on Fridays (#1)"]);
+    let words = moved.human();
+    assert_eq!(
+        usage_line(goals_in(&words)[0]),
+        Some("Tokens used: 3 in, 50 cached, 700 out (2 of 2 sessions reported)")
+    );
+}
+
+#[test]
+fn an_issue_created_or_closed_after_the_list_was_read_shows_its_goal_once_a_newer_list_has_it() {
+    let mut world = World::of_two_goals();
+    let cursor = world.cursor();
+    world.listing.read_at = later(1800);
+    assert_eq!(shown(&world.since(cursor)).len(), 0);
+
+    let before = world.listing.issues.clone();
+    world.listing.issues[4].closed_at = Some(later(1));
+    let closed = world.since(cursor);
+    assert_eq!(shown(&closed), ["Tidy up (#9)"]);
+    assert_eq!(shown(&world.since(closed.cursor)).len(), 0);
+
+    world.listing.issues = before;
+    let mut created = issue(5, "Thank them", None, Some((1, "Release on Fridays")));
+    created.created_at = Some(later(1));
+    world.listing.issues.push(created);
+    assert_eq!(shown(&world.since(cursor)), ["Release on Fridays (#1)"]);
+}
+
+#[test]
+fn a_kept_list_without_times_still_reports_but_since_a_cursor_asks_for_a_refresh() {
+    let mut world = World::of_two_goals();
+    let mut kept = serde_json::to_value(&world.listing).unwrap();
+    for issue in kept["issues"].as_array_mut().unwrap() {
+        let issue = issue.as_object_mut().unwrap();
+        issue.remove("created_at").unwrap();
+        issue.remove("closed_at").unwrap();
+    }
+    std::fs::write(world.dir.path().join(LISTING_FILE), kept.to_string()).unwrap();
+    world.listing = Listing::kept(world.dir.path()).unwrap().unwrap();
+    let cursor = world.cursor();
+    let refused = world.tries(&holds_the_upload, Some(cursor)).unwrap_err();
+    assert!(refused.to_string().contains("goals refresh"), "{refused}");
 }
